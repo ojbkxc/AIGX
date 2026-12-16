@@ -99,8 +99,14 @@ pub(crate) fn handler_to_outcome(result: HandlerResult) -> ToolOutcome {
 
 /// 成本/用量聚合报表（按模型：请求/token/销售价/成本/利润）。
 pub(crate) async fn cost_report(state: &AppState) -> HandlerResult {
+    Ok(Json(cost_report_from_logs(
+        state.log_store.requests.list_all(),
+    )))
+}
+
+fn cost_report_from_logs(logs: impl IntoIterator<Item = crate::log::RequestLog>) -> Value {
     use serde_json::json;
-    let logs = state.log_store.requests.list_all();
+    let mut unconfirmed_requests = 0_u64;
     let mut agg: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
     for log in logs {
@@ -111,6 +117,7 @@ pub(crate) async fn cost_report(state: &AppState) -> HandlerResult {
                 "input_tokens": 0u64,
                 "output_tokens": 0u64,
                 "cost": 0i64,
+                "station_charge_unconfirmed_requests": 0u64,
                 "channel_cost": 0i64,
                 "profit": 0i64,
                 "channel_cost_known_requests": 0u64,
@@ -120,7 +127,18 @@ pub(crate) async fn cost_report(state: &AppState) -> HandlerResult {
         e["requests"] = json!(e["requests"].as_u64().unwrap_or(0) + 1);
         e["input_tokens"] = json!(e["input_tokens"].as_u64().unwrap_or(0) + log.input_tokens);
         e["output_tokens"] = json!(e["output_tokens"].as_u64().unwrap_or(0) + log.output_tokens);
-        e["cost"] = json!(e["cost"].as_i64().unwrap_or(0) + log.cost);
+        if log.station_charge_unconfirmed {
+            unconfirmed_requests += 1;
+            e["station_charge_unconfirmed_requests"] = json!(
+                e["station_charge_unconfirmed_requests"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    + 1
+            );
+            e["profit"] = Value::Null;
+        } else {
+            e["cost"] = json!(e["cost"].as_i64().unwrap_or(0).saturating_add(log.cost));
+        }
         e["channel_cost"] = json!(e["channel_cost"].as_i64().unwrap_or(0) + log.channel_cost);
         if log.channel_cost_known {
             e["channel_cost_known_requests"] =
@@ -132,7 +150,7 @@ pub(crate) async fn cost_report(state: &AppState) -> HandlerResult {
         } else {
             e["channel_cost_unknown_requests"] =
                 json!(e["channel_cost_unknown_requests"].as_u64().unwrap_or(0) + 1);
-            e["profit"] = serde_json::Value::Null;
+            e["profit"] = Value::Null;
         }
     }
     let mut rows: Vec<serde_json::Value> = agg.into_values().collect();
@@ -142,5 +160,51 @@ pub(crate) async fn cost_report(state: &AppState) -> HandlerResult {
             .unwrap_or(0)
             .cmp(&a["cost"].as_i64().unwrap_or(0))
     });
-    Ok(Json(json!({ "success": true, "data": rows })))
+    json!({
+        "success": true,
+        "data": rows,
+        "station_charge_unconfirmed_requests": unconfirmed_requests,
+        "cost_basis": "logged_sales_excluding_unconfirmed_station_charges",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cost_report_from_logs;
+    use crate::log::RequestLog;
+
+    #[test]
+    fn cost_report_never_treats_unconfirmed_station_charge_as_revenue_or_profit() {
+        let mut confirmed = RequestLog::new();
+        confirmed.model = "mixed".into();
+        confirmed.cost = 17;
+        confirmed.record_channel_cost(Some(6), 0);
+        let mut unconfirmed = confirmed.clone();
+        // A nonzero placeholder must not slip into revenue either.
+        unconfirmed.cost = 999;
+        unconfirmed.station_charge_unconfirmed = true;
+        let mut unrelated = confirmed.clone();
+        unrelated.model = "other".into();
+        unrelated.cost = 8;
+        for report in [
+            cost_report_from_logs([confirmed.clone(), unconfirmed.clone(), unrelated.clone()]),
+            cost_report_from_logs([unconfirmed, confirmed, unrelated]),
+        ] {
+            assert_eq!(report["station_charge_unconfirmed_requests"], 1);
+            assert_eq!(
+                report["cost_basis"],
+                "logged_sales_excluding_unconfirmed_station_charges"
+            );
+            let mixed = &report["data"][0];
+            assert_eq!(mixed["model"], "mixed");
+            assert_eq!(mixed["requests"], 2);
+            assert_eq!(mixed["cost"], 17);
+            assert_eq!(mixed["channel_cost_known_requests"], 2);
+            assert_eq!(mixed["station_charge_unconfirmed_requests"], 1);
+            assert!(mixed["profit"].is_null());
+            let other = &report["data"][1];
+            assert_eq!(other["station_charge_unconfirmed_requests"], 0);
+            assert_eq!(other["profit"], 2);
+        }
+    }
 }

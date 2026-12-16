@@ -145,7 +145,7 @@ impl RequestLogStore {
         extra: &RequestLogExtraFilters,
     ) -> String {
         let mut buf = String::from(
-            "id,created_at,user_id,key_id,channel_id,channel_name,model,origin_model,input_tokens,output_tokens,cost,channel_cost,latency_ms,status_code,error_msg,ip,client_name,client_version\n",
+            "id,created_at,user_id,key_id,channel_id,channel_name,model,origin_model,input_tokens,output_tokens,cost,channel_cost,latency_ms,status_code,error_msg,ip,client_name,client_version,station_charge_unconfirmed,channel_cost_known\n",
         );
         for l in self.matching_export_logs(user_id, start, end, |log| {
             Self::matches(log, user_id, model, channel_id, start, end, admin)
@@ -171,7 +171,7 @@ impl RequestLogStore {
                 (l.visible_model(), "", "", "")
             };
             buf.push_str(&format!(
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
                 csv_escape(&l.id),
                 l.created_at,
                 csv_escape(l.user_id.as_deref().unwrap_or("")),
@@ -182,8 +182,12 @@ impl RequestLogStore {
                 csv_escape(origin_col),
                 l.input_tokens,
                 l.output_tokens,
-                l.cost,
-                if admin {
+                if l.station_charge_unconfirmed {
+                    String::new()
+                } else {
+                    l.cost.to_string()
+                },
+                if admin && l.channel_cost_known {
                     l.channel_cost.to_string()
                 } else {
                     String::new()
@@ -196,6 +200,12 @@ impl RequestLogStore {
                 // 与列表/JSON 口径一致。
                 csv_escape(&l.client_name),
                 csv_escape(&l.client_version),
+                l.station_charge_unconfirmed,
+                match (admin, l.channel_cost_known) {
+                    (true, true) => "true",
+                    (true, false) => "false",
+                    (false, _) => "",
+                },
             ));
         }
         buf

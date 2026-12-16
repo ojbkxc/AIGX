@@ -713,6 +713,7 @@ fn write_test_log(
         input_tokens: usage.prompt_tokens,
         output_tokens: usage.completion_tokens,
         cost: 0,
+        station_charge_unconfirmed: false,
         channel_cost: 0,
         channel_cost_known: false,
         latency_ms,

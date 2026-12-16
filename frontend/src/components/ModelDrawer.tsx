@@ -15,6 +15,7 @@
 // 数据与写入仍走既有端点（写接口回读完整视图），组件只负责收集输入与调用。
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import {
@@ -34,6 +35,8 @@ import { copyText } from '../lib/clipboard';
 import type { AliasEntry, ManagedModel, ManageView } from '../types';
 import type { ModelTestTarget } from './ModelTestDialog';
 import ConfirmDialog from './ConfirmDialog';
+import AliasPricingImpact, { aliasPricingCatalogKey } from './AliasPricingImpact';
+import { isAdmin } from '../lib/utils';
 
 export type ModelDrawerTab = 'mapping' | 'caps' | 'pricing';
 
@@ -87,6 +90,11 @@ function MappingTab({
 }): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
+  const queryClient = useQueryClient();
+  const markMappingSaved = (view?: ManageView): void => {
+    void queryClient.invalidateQueries({ queryKey: aliasPricingCatalogKey, refetchType: 'none' });
+    onChanged(view);
+  };
   const [newAlias, setNewAlias] = useState('');
   const [newLevel, setNewLevel] = useState('');
   const [customLevel, setCustomLevel] = useState('');
@@ -106,7 +114,7 @@ function MappingTab({
   async function toggleDefault(next: boolean): Promise<void> {
     try {
       const res = await api.setModelEnabled(model.provider, model.id, next);
-      onChanged(res?.data);
+      markMappingSaved(res?.data);
       addToast(next ? t('已启用') : t('已禁用'));
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
@@ -117,7 +125,7 @@ function MappingTab({
     setPendingAlias(alias);
     try {
       const res = await api.setModelAliasState(alias, next);
-      onChanged(res?.data);
+      markMappingSaved(res?.data);
       addToast(next ? t('映射已启用') : t('映射已关闭'));
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
@@ -135,7 +143,7 @@ function MappingTab({
     setSaving(true);
     try {
       const res = await api.setModelAlias(wanted, model.id, undefined, levelToSave || undefined);
-      onChanged(res?.data);
+      markMappingSaved(res?.data);
       addToast(t('已添加映射') + `：${wanted} → ${model.id}`);
       setNewAlias('');
       setNewLevel('');
@@ -150,7 +158,7 @@ function MappingTab({
   async function removeAlias(alias: string): Promise<void> {
     try {
       const res = await api.removeModelAlias(alias);
-      onChanged(res?.data);
+      markMappingSaved(res?.data);
       addToast(t('已删除映射'));
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
@@ -227,6 +235,9 @@ function MappingTab({
               onChange={(e) => setCustomLevel(e.target.value)}
             />
           ) : null}
+          {isAdmin() && newAlias.trim() && (
+            <AliasPricingImpact before={null} after={{ alias: newAlias.trim(), target: model.id }} />
+          )}
           <div className="mmd-form-foot">
             <span className="mmd-hint">
               {newAlias.trim() ? (
@@ -657,7 +668,7 @@ export default function ModelDrawer({
           {/* P2-20：三个 Tab 保持挂载（仅隐藏）—— 切 Tab 不再丢弃未保存的
               别名草稿；各 Tab 均无挂载时请求，多挂两个不产生额外流量。 */}
           <div style={{ display: tab === 'mapping' ? undefined : 'none' }}>
-            <MappingTab model={model} onChanged={onChanged} />
+            <MappingTab key={JSON.stringify([model.provider, model.id])} model={model} onChanged={onChanged} />
           </div>
           <div style={{ display: tab === 'caps' ? undefined : 'none' }}>
             <CapabilitiesTab model={model} onChanged={onChanged} />

@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use super::super::openai::AppState;
 use super::common::{error_response, verify_user};
+use crate::plan::DirectChargeOutcome;
 
 /// The exact sale quote chosen before dispatch; test admins are never charged.
 #[derive(Clone, Copy)]
@@ -58,12 +59,14 @@ fn collect_wallet_remainder(
     remaining: i64,
     permitted_at_admission: bool,
     permitted_at_completion: bool,
-    charge: impl FnOnce(i64) -> bool,
-) -> Option<i64> {
+    charge: impl FnOnce(i64) -> DirectChargeOutcome,
+) -> (i64, DirectChargeOutcome) {
+    use DirectChargeOutcome::Confirmed;
     if remaining <= 0 || !permitted_at_admission || !permitted_at_completion {
-        return Some(0);
+        return (0, Confirmed);
     }
-    charge(remaining).then_some(remaining)
+    let outcome = charge(remaining);
+    (if outcome == Confirmed { remaining } else { 0 }, outcome)
 }
 
 /// Playground 统一记账：扣费（普通用户）+ 落请求日志（所有用户都落，
@@ -126,7 +129,9 @@ fn record_playground_usage_with_quote(
         |quote| quote.quota,
     );
     let mut collected = 0;
+    let mut unconfirmed = false;
     if cost > 0 && !is_admin {
+        use DirectChargeOutcome::{Confirmed, Rejected, Unconfirmed};
         // 订阅池优先 + 钱包兜底（与数据面 charge_usage 相同顺序）
         let now = chrono::Utc::now().timestamp();
         let mut remaining = cost;
@@ -140,23 +145,37 @@ fn record_playground_usage_with_quote(
                 remaining
             };
             let take = pool.min(remaining);
-            if take > 0 && state.subscription_store.try_charge(&sub.id, take) {
-                remaining -= take;
+            if take > 0 {
+                match state
+                    .subscription_store
+                    .try_charge_with_receipt(&sub.id, take)
+                {
+                    Confirmed => {
+                        remaining -= take;
+                        collected += take;
+                    }
+                    Unconfirmed => {
+                        // The legacy debit was applied in memory. Do not charge
+                        // this remainder again or substitute a wallet debit.
+                        remaining -= take;
+                        unconfirmed = true;
+                    }
+                    Rejected => {}
+                }
             }
         }
-        collected = cost - remaining;
         let at_admission = audio_quote.is_none_or(|quote| quote.wallet_overflow_allowed);
         let at_completion = audio_quote.is_none()
             || state
                 .subscription_store
                 .wallet_overflow_allowed(user_id, now);
-        if let Some(credit) =
+        let (wallet_credit, outcome) =
             collect_wallet_remainder(remaining, at_admission, at_completion, |q| {
-                state.user_store.try_charge(user_id, q)
-            })
-        {
-            collected += credit;
-        } else {
+                state.user_store.try_charge_with_receipt(user_id, q)
+            });
+        collected += wallet_credit;
+        unconfirmed |= outcome == Unconfirmed;
+        if outcome == Rejected {
             // 入口预检挡住了「余额为 0」，但余额不足以覆盖**本次**成本时仍会走到
             // 这里：上游已经产出、响应已经构造，此时改 402 会丢掉用户已经拿到的
             // 结果。改为记一条安全事件，让管理员能看到「有用户长期欠费跑量」，
@@ -192,12 +211,17 @@ fn record_playground_usage_with_quote(
         input_tokens: prompt_tokens,
         output_tokens: completion_tokens,
         cost: if audio_quote.is_some() {
-            collected
+            if unconfirmed {
+                0
+            } else {
+                collected
+            }
         } else if is_admin {
             0
         } else {
             cost
         },
+        station_charge_unconfirmed: audio_quote.is_some() && unconfirmed,
         channel_cost: if audio_quote.is_some() { 0 } else { cost },
         channel_cost_known: false,
         latency_ms,
@@ -282,6 +306,7 @@ pub(crate) fn record_playground_failure(
         input_tokens: 0,
         output_tokens: 0,
         cost: 0,
+        station_charge_unconfirmed: false,
         channel_cost: 0,
         channel_cost_known: false,
         latency_ms,
@@ -767,20 +792,30 @@ pub async fn handle_playground_transcriptions(
 
 #[cfg(test)]
 mod tests {
-    use super::collect_wallet_remainder;
+    use super::{collect_wallet_remainder, DirectChargeOutcome::*};
 
     #[test]
     fn playground_wallet_is_only_called_when_both_policies_allow_it() {
         for (before, after) in [(false, false), (false, true), (true, false)] {
             assert_eq!(
                 collect_wallet_remainder(70, before, after, |_| panic!("wallet was blocked")),
-                Some(0)
+                (0, Confirmed)
             );
         }
         assert_eq!(
-            collect_wallet_remainder(70, true, true, |q| q == 70),
-            Some(70)
+            collect_wallet_remainder(70, true, true, |q| {
+                assert_eq!(q, 70);
+                Confirmed
+            }),
+            (70, Confirmed)
         );
-        assert_eq!(collect_wallet_remainder(70, true, true, |_| false), None);
+        assert_eq!(
+            collect_wallet_remainder(70, true, true, |_| Rejected),
+            (0, Rejected)
+        );
+        assert_eq!(
+            collect_wallet_remainder(70, true, true, |_| Unconfirmed),
+            (0, Unconfirmed)
+        );
     }
 }

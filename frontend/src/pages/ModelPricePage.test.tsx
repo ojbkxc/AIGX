@@ -1735,6 +1735,146 @@ describe('ModelPricePage — admin evidence boundaries', () => {
     expect(screen.queryByRole('button', { name: '批量上下架' })).toBeNull();
   });
 
+  function stubV2Pricing({
+    version = 2, base = 'ready', ratios = 'ready', outcome = 'complete',
+  }: { version?: number; base?: string; ratios?: string; outcome?: string } = {}) {
+    const price = {
+      model_name: 'v2-token', price_type: 'token', input_price: 4, output_price: 7, cache_price: 1,
+      count_price: null, official_input_price: null, official_output_price: null, official_cache_price: null,
+      listed: true, created_at: 100, updated_at: 200,
+    };
+    const count = { ...price, model_name: 'v2-count', price_type: 'count', cache_price: null, output_price: 0 };
+    const conflict = { ...price, model_name: 'v2-ratio-conflict' };
+    const noRatioEvidence = { ...price, model_name: 'v2-ratio-unknown' };
+    const sales = [price, count, conflict, noRatioEvidence];
+    const writes: unknown[] = [];
+    stubPricingApi(PRICING_DATA);
+    const good = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (path.includes('include_relationships=true')) return Promise.resolve(jsonResponse({
+        success: true, data: sales, listing_cas_version: 1,
+        pricing_batch_capability: { version, base_prices: base, model_ratios: ratios },
+        sales_catalog: sales.map(row => ({ sales_model: row.model_name, price_status: 'priced',
+          coverage: 'saved_declared_channels_only', eligible_channel_count: 0, relationships: [] })),
+        model_ratio_expectations: [
+          { model_name: price.model_name, state: 'absent' },
+          { model_name: count.model_name, state: 'configured', value: 1 },
+          { model_name: conflict.model_name, state: 'conflict' },
+        ],
+      }));
+      if (path.endsWith('/api/pricing') && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body));
+        writes.push(parsed);
+        const changes = parsed.base_price_changes ?? parsed.model_ratio_changes;
+        return Promise.resolve(jsonResponse({ success: outcome === 'complete', data: {
+          capability_version: outcome === 'wrong-version' ? 1 : 2, status: outcome,
+          rows: changes.map((row: { model: string }, index: number) => ({
+            model: row.model, status: outcome === 'complete' ? 'applied' : index === 0 ? 'applied' : 'stale',
+          })),
+        } }));
+      }
+      return good(url, init);
+    });
+    return { price, count, writes };
+  }
+
+  it('requires V2 readiness independently of the existing listing capability', async () => {
+    setAdmin();
+    stubV2Pricing({ version: 1 });
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    await enableShowAll();
+    await screen.findByText('v2-token');
+    expect(screen.getByRole('button', { name: '批量上下架' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '批量调基础价' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '批量调模型倍率' })).toBeNull();
+  });
+
+  it('reviews only explicit base patches with exact expectations, rejecting unsafe zero and count output', async () => {
+    setAdmin();
+    const { price, count, writes } = stubV2Pricing({ ratios: 'unavailable', outcome: 'partial' });
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    await enableShowAll();
+    fireEvent.click(await screen.findByRole('button', { name: '批量调基础价' }));
+    expect(screen.queryByRole('button', { name: '批量调模型倍率' })).toBeNull();
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('checkbox', { name: price.model_name }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: count.model_name }));
+    const tokens = within(dialog.getByRole('checkbox', { name: price.model_name }).closest('li')!);
+    const calls = within(dialog.getByRole('checkbox', { name: count.model_name }).closest('li')!);
+    expect(calls.queryByRole('textbox', { name: /输出基础价/ })).toBeNull();
+    fireEvent.change(tokens.getByRole('textbox', { name: /输入基础价/ }), { target: { value: '0' } });
+    fireEvent.change(tokens.getByRole('textbox', { name: /输出基础价/ }), { target: { value: '0' } });
+    fireEvent.click(tokens.getByRole('checkbox', { name: '清除缓存基础价' }));
+    fireEvent.change(calls.getByRole('textbox', { name: /输入基础价/ }), { target: { value: '6.5' } });
+    expect((dialog.getByRole('button', { name: '核对所选模型' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(tokens.getByRole('textbox', { name: /输入基础价/ }), { target: { value: '' } });
+    fireEvent.change(tokens.getByRole('textbox', { name: /输出基础价/ }), { target: { value: '' } });
+    fireEvent.click(dialog.getByRole('button', { name: '核对所选模型' }));
+    expect(dialog.getByText(/缓存基础价.*1.*清除/)).toBeTruthy();
+    expect(writes).toHaveLength(0);
+    fireEvent.click(dialog.getByRole('button', { name: '确认批量调整' }));
+    expect(await dialog.findByText('部分项目已保存，不会自动回滚')).toBeTruthy();
+    expect(dialog.getByText(/记录已变更/)).toBeTruthy();
+    expect(writes).toEqual([{ capability_version: 2, base_price_changes: [
+      { model: price.model_name, expected: price, patch: { cache_price: null } },
+      { model: count.model_name, expected: count, patch: { input_price: 6.5 } },
+    ] }]);
+  });
+
+  it('uses confirmed absent and true stored 1 for ratio CAS, not missing raw ratios or effective defaults', async () => {
+    setAdmin();
+    const { price, count, writes } = stubV2Pricing({ base: 'unavailable' });
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    await enableShowAll();
+    fireEvent.click(await screen.findByRole('button', { name: '批量调模型倍率' }));
+    expect(screen.queryByRole('button', { name: '批量调基础价' })).toBeNull();
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getAllByRole('checkbox')).toHaveLength(2);
+    fireEvent.click(dialog.getByRole('checkbox', { name: price.model_name }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: count.model_name }));
+    const absent = within(dialog.getByRole('checkbox', { name: price.model_name }).closest('li')!);
+    const configured = within(dialog.getByRole('checkbox', { name: count.model_name }).closest('li')!);
+    expect(absent.getByText(/当前显式倍率.*未覆盖/)).toBeTruthy();
+    expect(configured.getByText(/当前显式倍率.*×1/)).toBeTruthy();
+    fireEvent.change(absent.getByRole('textbox', { name: '新模型倍率' }), { target: { value: '0' } });
+    fireEvent.click(configured.getByRole('checkbox', { name: /清除显式覆盖/ }));
+    expect((dialog.getByRole('button', { name: '核对所选模型' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(absent.getByRole('textbox', { name: '新模型倍率' }), { target: { value: '1.25' } });
+    fireEvent.click(dialog.getByRole('button', { name: '核对所选模型' }));
+    expect(dialog.getByText(/清除显式覆盖，不预报最终计费倍率/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '确认批量调整' }));
+    expect(await dialog.findByText('本批已完成')).toBeTruthy();
+    expect(writes).toEqual([{ capability_version: 2, model_ratio_changes: [
+      { model: price.model_name, expected: null, value: 1.25 },
+      { model: count.model_name, expected: 1, value: null },
+    ] }]);
+  });
+
+  it('locks a V2 batch with an unrecognized result and does not retry via either mode', async () => {
+    setAdmin();
+    const { price, writes } = stubV2Pricing({ outcome: 'wrong-version' });
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    await enableShowAll();
+    fireEvent.click(await screen.findByRole('button', { name: '批量调基础价' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('checkbox', { name: price.model_name }));
+    fireEvent.change(dialog.getByRole('textbox', { name: /输入基础价/ }), { target: { value: '8' } });
+    fireEvent.click(dialog.getByRole('button', { name: '核对所选模型' }));
+    fireEvent.click(dialog.getByRole('button', { name: '确认批量调整' }));
+    expect(await dialog.findByText(/持久化结果未知，请核实后再操作/)).toBeTruthy();
+    const close = dialog.getAllByRole('button', { name: '关闭' }).find(button => button.textContent === '关闭')!;
+    await waitFor(() => expect((close as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(close);
+    fireEvent.click(screen.getByRole('button', { name: '批量调模型倍率' }));
+    expect(within(await screen.findByRole('dialog')).getByText(/持久化结果未知，请核实后再操作/)).toBeTruthy();
+    expect(writes).toHaveLength(1);
+  });
+
   it('does not call a failed catalog lookup zero results or expose edit for a partial snapshot', async () => {
     setAdmin();
     stubPricingApi(PRICING_DATA);
