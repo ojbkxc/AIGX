@@ -382,7 +382,7 @@ pub async fn handle_routing_queue(
         None,
     );
     // 在当前模型键上预演，不模拟真实请求的多目标、Key 权限或会话状态。
-    let routing_name = state.model_mapper.resolve(scope_name);
+    let routing_name = state.model_mapper.resolve_chain(scope_name);
     let selection = crate::api::openai::preview_request_candidates(
         &state,
         scope_name,
@@ -1008,7 +1008,7 @@ pub async fn handle_routing_preview(
     let selection = crate::api::openai::preview_request_candidates(
         &state,
         model,
-        &state.model_mapper.resolve(model),
+        &state.model_mapper.resolve_chain(model),
         profile.strategy,
         &policy,
     );

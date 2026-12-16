@@ -763,7 +763,7 @@ pub(crate) async fn handle_chat_completions(
         // 亲和命中判定与 resolve 同源（本渠道被粘滞置顶）。亲和键统一用
         // 全局映射后的 routing_model：写入（record_channel_success*）与
         // 查找必须同键，否则映射场景的粘性永不命中。
-        let affinity_model = state.model_mapper.resolve(&model);
+        let affinity_model = routing_model_for(&state.model_mapper, &model);
         let affinity_hit_id = session_id.as_deref().and_then(|sid| {
             state
                 .channel_store
@@ -2107,7 +2107,7 @@ pub(crate) async fn handle_chat_completions(
         // #32 路由回放：真实上游调用计数（unpriced 跳过不计——没发请求）
         let mut attempt_counter: u32 = 0;
         // 亲和命中判定与 resolve/写入同键：全局映射后的 routing_model。
-        let affinity_model = state.model_mapper.resolve(&model);
+        let affinity_model = routing_model_for(&state.model_mapper, &model);
         let affinity_hit_id = session_id.as_deref().and_then(|sid| {
             state
                 .channel_store

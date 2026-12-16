@@ -368,7 +368,7 @@ pub(crate) async fn handle_responses(
     // #40 §1：请求体 → 能力需求（tools / images / video）在选路前推出；
     // Responses 形态的消息在 `input` 里（推导层两个列表都扫）
     // 亲和写入键：与 resolve 的查找同键（全局映射后的 upstream 真名）。
-    let affinity_model = state.model_mapper.resolve(&model);
+    let affinity_model = routing_model_for(&state.model_mapper, &model);
     let provider_filter = api_key.provider_filter();
     let candidates = resolve_bridges_with_affinity_needs(
         &state,

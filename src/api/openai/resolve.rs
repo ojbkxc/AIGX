@@ -4155,6 +4155,19 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn chained_alias_and_terminal_model_share_session_channel() {
+        let mapper = test_mapper("affinity-chain");
+        mapper.set_custom("public".into(), "middle".into()).unwrap();
+        mapper.set_custom("middle".into(), "real".into()).unwrap();
+        let cache = crate::channel::affinity::AffinityCache::default();
+        let key = super::routing_model_for(&mapper, "PUBLIC");
+        cache.insert("session", &key, "channel-a");
+        assert_eq!(cache.lookup("session", "real").as_deref(), Some("channel-a"));
+        assert!(cache.lookup("session", "middle").is_none());
+        assert!(cache.lookup("other", "real").is_none());
+    }
+
     /// ★P2/F3：route_special 把请求改写到 target 后，选路键按改写后的名字
     /// **重新解析一次**；target 本身是全局别名时得到最终上游真名（渠道只声明
     /// 最终名字也能命中）。

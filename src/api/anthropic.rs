@@ -983,7 +983,7 @@ pub async fn handle_messages(
         };
         let mut attempt_counter: u32 = 0;
         // 亲和键统一用全局映射后的 routing_model（与写入同键）。
-        let affinity_model = state.model_mapper.resolve(&model);
+        let affinity_model = super::openai::routing_model_for(&state.model_mapper, &model);
         let affinity_hit_id = session_id.as_deref().and_then(|sid| {
             state
                 .channel_store
@@ -2187,7 +2187,7 @@ pub async fn handle_messages(
         };
         let mut attempt_counter: u32 = 0;
         // 亲和键统一用全局映射后的 routing_model（与写入同键）。
-        let affinity_model = state.model_mapper.resolve(&model);
+        let affinity_model = super::openai::routing_model_for(&state.model_mapper, &model);
         let affinity_hit_id = session_id.as_deref().and_then(|sid| {
             state
                 .channel_store
