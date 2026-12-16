@@ -1152,3 +1152,57 @@ fn trim_or(value: &str, fallback: &str) -> String {
         trimmed.to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_query<T: serde::de::DeserializeOwned>(uri: &str) -> T {
+        let uri: axum::http::Uri = uri.parse().unwrap();
+        let axum::extract::Query(value) = axum::extract::Query::<T>::try_from_uri(&uri).unwrap();
+        value
+    }
+
+    /// 前端 `listPurgePresets` 发 `q`/`vendor`/`model`/`offset`/`limit`；中文/`+`/`&`
+    /// 必须完整还原，否则后端检索词被拆坏。
+    #[test]
+    fn preset_query_uri_decodes_frontend_filters() {
+        let q: PresetQuery = parse_query(
+            "/api/purge/presets?q=%E6%B3%A8%E5%85%A5+%2B+%E6%B5%8B%E8%AF%95%261&vendor=OpenAI&model=gpt-4o&offset=50&limit=25",
+        );
+        assert_eq!(q.q.as_deref(), Some("注入 + 测试&1"));
+        assert_eq!(q.vendor.as_deref(), Some("OpenAI"));
+        assert_eq!(q.model.as_deref(), Some("gpt-4o"));
+        assert_eq!(q.offset, Some(50));
+        assert_eq!(q.limit, Some(25));
+
+        let bare: PresetQuery = parse_query("/api/purge/presets");
+        assert!(bare.q.is_none() && bare.vendor.is_none() && bare.model.is_none());
+        assert!(bare.offset.is_none() && bare.limit.is_none());
+    }
+
+    /// `getPurgeSkillSkeleton` 把多行正文放进查询串：换行/空格/`+`/`&` 不能被破坏。
+    #[test]
+    fn skeleton_query_uri_preserves_multiline_body_and_specials() {
+        let q: SkeletonQuery = parse_query(
+            "/api/purge/skills/skeleton?name=%E6%88%91%E7%9A%84%E6%8A%80%E8%83%BD+%2B1&description=%E6%8F%8F%E8%BF%B0+%26+%E8%AF%B4%E6%98%8E&keywords=%E7%94%B2%2C+%E4%B9%99&body=%E7%AC%AC%E4%B8%80%E8%A1%8C%0Asecond+%2B+line+%26+more",
+        );
+        assert_eq!(q.name.as_deref(), Some("我的技能 +1"));
+        assert_eq!(q.description.as_deref(), Some("描述 & 说明"));
+        assert_eq!(q.keywords.as_deref(), Some("甲, 乙"));
+        assert_eq!(q.body.as_deref(), Some("第一行\nsecond + line & more"));
+    }
+
+    #[test]
+    fn purge_fresh_and_suggest_params_parse() {
+        let q: PurgeQuery = parse_query("/api/purge?skills=fresh&models=fresh");
+        assert_eq!(q.skills.as_deref(), Some("fresh"));
+        assert_eq!(q.models.as_deref(), Some("fresh"));
+
+        let q: SuggestQuery =
+            parse_query("/api/purge/fallback/suggest?limit=5&models=fresh&model=deepseek+v3%2Bpro");
+        assert_eq!(q.limit, Some(5));
+        assert_eq!(q.models.as_deref(), Some("fresh"));
+        assert_eq!(q.model.as_deref(), Some("deepseek v3+pro"));
+    }
+}

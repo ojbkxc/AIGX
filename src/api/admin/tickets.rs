@@ -592,4 +592,61 @@ mod tests {
         assert_eq!(total, 1);
         assert_eq!(items[0].id, "a");
     }
+
+    /// 前端 `adminListTickets` 实际发出的查询串必须能经 axum `Query` 解析：
+    /// 数字 0 状态、中文/空格/`+`/`&`/`#` 搜索词、snake_case queue 枚举。
+    #[test]
+    fn admin_ticket_query_uri_decodes_frontend_filters() {
+        let uri: axum::http::Uri = "/api/admin/tickets?page=2&page_size=50&status=0&reply_status=1&search=%E9%80%80%E6%AC%BE+%2B+%E7%A9%BA%E6%A0%BC%26%E5%80%BC%231%2Fx&queue=confirmation"
+            .parse()
+            .unwrap();
+        let axum::extract::Query(query) =
+            axum::extract::Query::<AdminTicketQuery>::try_from_uri(&uri).unwrap();
+        assert_eq!(query.id, "");
+        assert_eq!(query.page, Some(2));
+        assert_eq!(query.page_size, Some(50));
+        assert_eq!(query.status, Some(0));
+        assert_eq!(query.reply_status, Some(1));
+        assert_eq!(query.search.as_deref(), Some("退款 + 空格&值#1/x"));
+        assert!(matches!(query.queue, Some(triage::Queue::Confirmation)));
+
+        // 空查询串（无过滤）仍应解析为全默认：缺省 queue = None，分页字段缺省。
+        let bare: axum::http::Uri = "/api/admin/tickets".parse().unwrap();
+        let axum::extract::Query(query) =
+            axum::extract::Query::<AdminTicketQuery>::try_from_uri(&bare).unwrap();
+        assert_eq!(query.page, None);
+        assert_eq!(query.page_size, None);
+        assert_eq!(query.status, None);
+        assert_eq!(query.reply_status, None);
+        assert!(query.queue.is_none());
+
+        // 每个前端队列值都必须能反序列化（写错即 400）。
+        for (raw, expected) in [
+            ("manual", triage::Queue::Manual),
+            ("requested", triage::Queue::Requested),
+            ("processing", triage::Queue::Processing),
+            ("confirmation", triage::Queue::Confirmation),
+        ] {
+            let uri: axum::http::Uri = format!("/api/admin/tickets?queue={raw}").parse().unwrap();
+            let axum::extract::Query(query) =
+                axum::extract::Query::<AdminTicketQuery>::try_from_uri(&uri).unwrap();
+            assert_eq!(
+                format!("{:?}", query.queue),
+                format!("{:?}", Some(expected))
+            );
+        }
+    }
+
+    /// 后端 `size.clamp(1, 100)` 是前端档位表不得超过 100 的契约来源。
+    #[test]
+    fn admin_ticket_page_size_is_capped_at_100() {
+        let query: AdminTicketQuery = serde_json::from_value(json!({"page_size": 200})).unwrap();
+        let (total, page, size, items) = admin_ticket_page(Vec::new(), &query, |_| None);
+        assert_eq!((total, page, size), (0, 1, 100));
+        assert!(items.is_empty());
+
+        let alias: AdminTicketQuery = serde_json::from_value(json!({"size": 30})).unwrap();
+        let (_, _, size, _) = admin_ticket_page(Vec::new(), &alias, |_| None);
+        assert_eq!(size, 30);
+    }
 }

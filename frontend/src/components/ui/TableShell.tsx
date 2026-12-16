@@ -21,6 +21,12 @@ import { type StorageKey, getString, remove, setString } from '../../lib/storage
 export const CLIENT_PAGE_SIZES = [20, 50, 100, 200, 'all'] as const;
 /** 服务端分页档位（无「全部」档） */
 export const SERVER_PAGE_SIZES = [20, 50, 100, 200] as const;
+/**
+ * 后端单页上限为 100 的接口（工单 `AdminTicketQuery` / 安全事件等）专用档位。
+ * 超过上限时后端会 clamp 到 100 并只回 100 行，前端仍按更大档位算页/跳页，
+ * 下一页会跳过中间记录；这类页面必须使用本档位表。
+ */
+export const SERVER_PAGE_SIZES_100 = [20, 50, 100] as const;
 
 export type PageSize = number | 'all';
 

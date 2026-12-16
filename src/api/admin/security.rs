@@ -90,3 +90,32 @@ pub async fn handle_security_events(
         }
     })))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 前端 `getSecurityEvents` 发 `page`/`size`/`range`/`type`（`size` 是历史别名）；
+    /// 值与 Security.tsx 选项逐字一致（1h/24h/7d/30d 与 5 个事件类型）。
+    #[test]
+    fn security_events_query_uri_parses_frontend_filters() {
+        let uri: axum::http::Uri =
+            "/api/monitor/security/events?page=2&size=50&range=7d&type=auth_failure"
+                .parse()
+                .unwrap();
+        let axum::extract::Query(q) =
+            axum::extract::Query::<SecurityEventsQuery>::try_from_uri(&uri).unwrap();
+        assert_eq!(q.page, Some(2));
+        assert_eq!(q.size, Some(50));
+        assert_eq!(q.page_size, None);
+        assert_eq!(q.range.as_deref(), Some("7d"));
+        assert_eq!(q.r#type.as_deref(), Some("auth_failure"));
+
+        let bare: axum::http::Uri = "/api/monitor/security/events".parse().unwrap();
+        let axum::extract::Query(q) =
+            axum::extract::Query::<SecurityEventsQuery>::try_from_uri(&bare).unwrap();
+        assert_eq!(q.page, None);
+        assert_eq!(q.range, None);
+        assert_eq!(q.r#type, None);
+    }
+}

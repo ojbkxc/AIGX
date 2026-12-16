@@ -293,3 +293,15 @@ it('filters open tickets by server queue and clears that filter', async () => {
   fireEvent.click(queue);
   await waitFor(() => expect(mocks.list.mock.calls.slice(-1)[0]?.[1].queue).toBeUndefined());
 });
+
+it('管理员分页档位不超过后端 100 行上限', async () => {
+  renderTickets();
+  await screen.findByText(first.subject);
+  const sizeSelect = screen.getByRole('combobox', { name: '每页条数' }) as HTMLSelectElement;
+  expect(Array.from(sizeSelect.options).map((option) => option.value)).toEqual(['20', '50', '100']);
+  fireEvent.change(sizeSelect, { target: { value: '50' } });
+  await waitFor(() => expect(mocks.list).toHaveBeenLastCalledWith(
+    undefined,
+    expect.objectContaining({ page: 1, page_size: 50 }),
+  ));
+});

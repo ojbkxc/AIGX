@@ -22,7 +22,7 @@ import {
 import { tableColcfgKey, tablePageSizeKey } from '../lib/storage-keys';
 import TableColumnSettings from '../components/ui/TableColumnSettings';
 import { useColumnResize } from '../components/ui/useColumnResize';
-import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES } from '../components/ui/TableShell';
+import { TablePaginationFooter, useServerPaging, SERVER_PAGE_SIZES_100 } from '../components/ui/TableShell';
 import PageHeader from '../components/PageHeader';
 import { TicketQueues, TicketReview, type TicketQueue } from '../components/TicketAutomation';
 import TicketThread, { needsHuman, ticketDate } from '../components/TicketThread';
@@ -140,7 +140,9 @@ export default function Tickets(): JSX.Element {
   // 筛选（状态/回复状态）与关键词变化回第 1 页。
   const { page, setPage, pageSize, size, setSize, total, setTotal, totalPages } = useServerPaging({
     key: LS_PSZ,
-    sizes: SERVER_PAGE_SIZES,
+    // 后端工单列表单页上限 100（`AdminTicketQuery` size.clamp(1, 100)）：
+    // 200 档会让响应只回 100 行而前端按 200 切页，翻页时跳过中间记录。
+    sizes: SERVER_PAGE_SIZES_100,
     fallback: 20,
     resetDeps: [statusFilter, replyFilter, search, queue],
   });
@@ -755,7 +757,7 @@ export default function Tickets(): JSX.Element {
             page={page}
             totalPages={totalPages}
             size={pageSize}
-            sizes={SERVER_PAGE_SIZES}
+            sizes={SERVER_PAGE_SIZES_100}
             onSizeChange={setSize}
             onPageChange={setPage}
           />
