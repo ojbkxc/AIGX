@@ -60,10 +60,14 @@ beforeEach(async () => {
 
 afterEach(() => cleanup());
 
-function renderPage(client = new QueryClient(), strict = false): ReturnType<typeof render> {
+function renderPage(
+  client = new QueryClient(),
+  strict = false,
+  initialEntries: string[] = ['/'],
+): ReturnType<typeof render> {
   const app = (
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={initialEntries}>
         <ToastProvider>
           <ModelManage />
         </ToastProvider>
@@ -202,5 +206,128 @@ describe('ModelManage — mapping pricing impact', () => {
     expect(impact.getAllByRole('link', { name: '售价状态未知' })).toHaveLength(2);
     expect(impact.queryByText('免费')).toBeNull();
     expect(impact.queryByText('快照已有同目标的候选渠道')).toBeNull();
+  });
+});
+
+describe('ModelManage — catalog filters', () => {
+  const priced = (name: string) => ({
+    model_name: name, input_price: 1, output_price: 2, price_type: 'token',
+  });
+  const FILTER_VIEW = {
+    providers: [
+      { id: 'openai', label: 'OpenAI', total: 2, enabled: 2, account: false },
+      { id: 'anthropic', label: 'Anthropic', total: 1, enabled: 0, account: false },
+      { id: 'gemini', label: 'Gemini', total: 1, enabled: 1, account: false },
+    ],
+    models: [
+      {
+        ...MODEL,
+        provider: 'openai', provider_label: 'OpenAI', id: 'GLM-4.7-Flash',
+        enabled: true, default_enabled: true, visibility: 'shown', model_ratio: 2,
+        price: priced('GLM-4.7-Flash'), aliases: ['Fast-Alias'],
+        alias_entries: [{ alias: 'Fast-Alias', target: 'GLM-4.7-Flash', enabled: true }],
+        sources: [{ kind: 'channel', channel_id: 'ch-1', name: 'Channel One' }],
+      },
+      {
+        ...MODEL,
+        provider: 'anthropic', provider_label: 'Anthropic', id: 'disabled-model',
+        enabled: false, default_enabled: false, visibility: 'shown', model_ratio: 1,
+        price: null, aliases: [], alias_entries: [],
+        sources: [{ kind: 'channel', channel_id: 'ch-2', name: 'Channel Two' }],
+      },
+      {
+        ...MODEL,
+        provider: 'openai', provider_label: 'OpenAI', id: 'undeclared-model',
+        enabled: true, default_enabled: true, model_ratio: 0.5,
+        price: priced('undeclared-model'), aliases: [], alias_entries: [],
+        sources: [{ kind: 'channel', channel_id: 'ch-1', name: 'Channel One' }],
+      },
+      {
+        ...MODEL,
+        provider: 'gemini', provider_label: 'Gemini', id: 'hidden-model',
+        enabled: true, default_enabled: true, visibility: 'hidden', model_ratio: 1,
+        price: priced('hidden-model'), aliases: [], alias_entries: [],
+        sources: [{ kind: 'channel', channel_id: 'ch-3', name: 'Channel Three' }],
+      },
+    ],
+    mappings: [],
+    mappingsFlat: {},
+    unpriced: 1,
+  } as unknown as ManageView;
+
+  const rowIds = (container: HTMLElement): string[] =>
+    Array.from(container.querySelectorAll('.mm-table .mm-c-model .mm-mid'))
+      .map((node) => node.textContent ?? '')
+      .sort();
+
+  async function renderFilterView() {
+    vi.mocked(api.listManageModels).mockResolvedValue({ success: true, data: FILTER_VIEW } as never);
+    const result = renderPage();
+    await waitFor(() => expect(rowIds(result.container)).toEqual(['GLM-4.7-Flash', 'disabled-model', 'undeclared-model']));
+    return result;
+  }
+
+  it('exact model links match case-insensitive IDs and aliases without partial matches', async () => {
+    vi.mocked(api.listManageModels).mockResolvedValue({ success: true, data: FILTER_VIEW } as never);
+    const lower = renderPage(new QueryClient(), false, ['/model-manage?model=glm-4.7-flash']);
+    await waitFor(() => expect(rowIds(lower.container)).toEqual(['GLM-4.7-Flash']));
+    cleanup();
+
+    const alias = renderPage(new QueryClient(), false, ['/model-manage?model=fast-alias']);
+    await waitFor(() => expect(rowIds(alias.container)).toEqual(['GLM-4.7-Flash']));
+    cleanup();
+
+    const partial = renderPage(new QueryClient(), false, ['/model-manage?model=glm-4.7']);
+    await waitFor(() => expect(screen.getByText('没有匹配「glm-4.7」的模型')).toBeTruthy());
+    expect(rowIds(partial.container)).toEqual([]);
+  });
+
+  it('fills each filter through the same scope and keeps the channel control aligned', async () => {
+    const { container } = await renderFilterView();
+
+    const stateTabs = within(screen.getByRole('tablist', { name: '状态筛选' }));
+    fireEvent.click(stateTabs.getByRole('button', { name: '已禁用' }));
+    expect(rowIds(container)).toEqual(['disabled-model']);
+    fireEvent.click(stateTabs.getByRole('button', { name: '有映射' }));
+    expect(rowIds(container)).toEqual(['GLM-4.7-Flash']);
+    fireEvent.click(stateTabs.getByRole('button', { name: '全部' }));
+
+    const priceSelect = screen.getByLabelText('定价筛选');
+    fireEvent.change(priceSelect, { target: { value: 'unpriced' } });
+    expect(rowIds(container)).toEqual(['disabled-model']);
+    fireEvent.change(priceSelect, { target: { value: 'priced' } });
+    expect(rowIds(container)).toEqual(['GLM-4.7-Flash', 'undeclared-model']);
+    fireEvent.change(priceSelect, { target: { value: 'all' } });
+
+    const visibilityTabs = within(screen.getByRole('tablist', { name: '可见性筛选' }));
+    fireEvent.click(visibilityTabs.getByRole('button', { name: '全部' }));
+    expect(rowIds(container)).toEqual(['GLM-4.7-Flash', 'disabled-model', 'hidden-model', 'undeclared-model']);
+    fireEvent.click(visibilityTabs.getByRole('button', { name: '不展示' }));
+    expect(rowIds(container)).toEqual(['hidden-model']);
+    fireEvent.click(visibilityTabs.getByRole('button', { name: '未声明' }));
+    expect(rowIds(container)).toEqual(['undeclared-model']);
+    fireEvent.click(visibilityTabs.getByRole('button', { name: '可见' }));
+
+    const channelSelect = screen.getByLabelText('供应商筛选');
+    fireEvent.change(channelSelect, { target: { value: 'ch-2' } });
+    await waitFor(() => expect(rowIds(container)).toEqual(['disabled-model']));
+    expect(container.querySelector('.mm-title-name')?.textContent).toBe('Channel Two');
+    expect(container.querySelector('.mm-rail-item.active .mm-rail-name')?.textContent).toBe('Channel Two');
+    fireEvent.change(channelSelect, { target: { value: 'all' } });
+    await waitFor(() => expect(container.querySelector('.mm-title-name')?.textContent).toBe('全部'));
+  });
+
+  it('falls back to safe defaults when stored filter values are invalid', async () => {
+    localStorage.setItem('aigx-mm-filters', JSON.stringify({
+      state: 'enabled', visibility: 'broken', price: 'free',
+      source: 'weird', sort: 'bogus', navKey: 'all', query: '',
+    }));
+    const { container } = await renderFilterView();
+    expect(rowIds(container)).toEqual(['GLM-4.7-Flash', 'disabled-model', 'undeclared-model']);
+    const persisted = JSON.parse(localStorage.getItem('aigx-mm-filters') || '{}') as Record<string, string>;
+    expect(persisted.state).toBe('all');
+    expect(persisted.visibility).toBe('visible');
+    expect(persisted.price).toBe('all');
+    expect(persisted.sort).toBe('default');
   });
 });

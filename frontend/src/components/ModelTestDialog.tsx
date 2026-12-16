@@ -95,8 +95,8 @@ export default function ModelTestDialog({ target, onClose }: Props): JSX.Element
   const [stream, setStream] = useState(true);
   /** 对话协议（#60 / #54）：chat_completions 默认 / responses / anthropic */
   const [protocol, setProtocol] = useState<'chat_completions' | 'responses' | 'anthropic'>('chat_completions');
-  /** 测试出口模式：#54 后端 proxy：'' = 跟随账号（不传）/ direct / pool / custom 节点或 URL */
-  const [proxyMode, setProxyMode] = useState<'' | 'direct' | 'pool' | 'custom'>('');
+  /** 测试出口模式：#54 后端 proxy：'' = 跟随账号（不传）/ direct / custom 节点或 URL（pool 轮询已下线） */
+  const [proxyMode, setProxyMode] = useState<'' | 'direct' | 'custom'>('');
   /** custom 模式下用户输入的节点/URL（node:<id> / pool:<id> / http://…） */
   const [proxyCustom, setProxyCustom] = useState('');
   /** 勾选的来源 key 集合（默认勾第一个账号来源，没有账号则第一个来源） */
@@ -140,15 +140,13 @@ export default function ModelTestDialog({ target, onClose }: Props): JSX.Element
     if (running) return;
     const chosen = usable.filter((s) => picked.has(sourceKey(s)));
     if (chosen.length === 0) return;
-    // 测试出口（#60）：'' = 跟随账号（不传）/ direct / pool / custom 节点或 URL
+    // 测试出口（#60）：'' = 跟随账号（不传）/ direct / custom 节点或 URL
     const proxySpec =
       proxyMode === 'direct'
         ? 'direct'
-        : proxyMode === 'pool'
-          ? 'pool'
-          : proxyMode === 'custom'
-            ? proxyCustom.trim()
-            : '';
+        : proxyMode === 'custom'
+          ? proxyCustom.trim()
+          : '';
     const seq = ++runSeq.current;
     const ac = new AbortController();
     abortRef.current = ac;
@@ -341,7 +339,6 @@ export default function ModelTestDialog({ target, onClose }: Props): JSX.Element
               >
                 <option value="">{t('跟随账号（不指定）')}</option>
                 <option value="direct">{t('直连')}</option>
-                <option value="pool">{t('代理池轮询')}</option>
                 <option value="custom">{t('指定节点 / URL')}</option>
               </select>
             </div>
