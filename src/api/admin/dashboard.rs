@@ -73,6 +73,15 @@ pub fn date_start_ts_at(date: &str, offset: i32) -> i64 {
         .unwrap_or(i64::MIN)
 }
 
+/// 明细回退路径的报表窗口判定（闭区间，与聚合日键同一口径）：
+/// `created_at` 必须落在 `[from_ts, date_start_ts(to) + 86_400 - 1]` 内。
+///
+/// 只判下界会让自定义结束日（历史区间）把窗口之后的日志一并算进趋势/分布/
+/// 缓存节省面板，与聚合读路径（`load_range(from, to)`）结果不一致。
+fn in_report_window(created_at: i64, from_ts: i64, to: &str) -> bool {
+    created_at >= from_ts && created_at <= date_start_ts(to) + 86_400 - 1
+}
+
 /// 从查询参数解析自然日窗口 `[from, to]`（含端点）与起点时间戳。
 ///
 /// - 语义统一为**自然日**（A2A 口径）：days=N → 含今天的 N 个自然日。
@@ -116,7 +125,7 @@ pub async fn handle_consumption_trend(
         let mut daily: std::collections::BTreeMap<String, (i64, u64)> =
             std::collections::BTreeMap::new();
         for l in &logs {
-            if l.created_at < from_ts {
+            if !in_report_window(l.created_at, from_ts, &to) {
                 continue;
             }
             let day = daily_agg::date_key(l.created_at);
@@ -151,7 +160,7 @@ pub async fn handle_model_distribution(
         let mut models: std::collections::HashMap<String, (String, u64)> =
             std::collections::HashMap::new();
         for l in &logs {
-            if l.created_at < from_ts {
+            if !in_report_window(l.created_at, from_ts, &to) {
                 continue;
             }
             // 大小写不敏感：GLM-5.3-Flash 与 glm-5.3-flash 视为同一模型，保留首次出现原大小写。
@@ -406,7 +415,7 @@ pub async fn handle_cache_savings(
 
     for log in logs.iter().filter(|l| {
         l.cache_hit
-            && l.created_at >= from_ts
+            && in_report_window(l.created_at, from_ts, &to)
             && user_in_scope(user_filter.as_deref(), l.user_id.as_deref())
     }) {
         hit_count += 1;
@@ -1167,6 +1176,11 @@ pub async fn handle_report_models(
 ///
 /// AIGX 日志的 `cache_hit` 是请求级布尔（无命中 token 数），口径取
 /// 「命中请求数 / 总请求数」，并附命中请求承担的输入 Token 作参考。
+/// 缓存命中率固定窗口（10m/1h/24h/7d）的统一扫描下界：始终回看 7d。
+fn cache_rates_wide_from(now: i64) -> i64 {
+    now - 7 * 24 * 3600
+}
+
 /// 窗口粒度到分钟级，日聚合覆盖不了——走 `reqlog:` 键区间读（时间戳
 /// 定宽 → 字典序=数值序），最大窗口 7d 也只扫近窗键段；超过护栏条数
 /// 时截断并在响应标 `sampled:true`（宁可标注抽样，不扫穿全表）。
@@ -1176,7 +1190,7 @@ pub async fn handle_report_cache_rates(
     Query(q): Query<ReportQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (user_filter, _is_admin) = report_scope(&state, &headers).await?;
-    let (from, to, from_ts) = resolve_window(q.days, q.start.as_deref(), q.end.as_deref());
+    let (from, to, _from_ts) = resolve_window(q.days, q.start.as_deref(), q.end.as_deref());
     let data = cached_report(
         "cache_rates",
         &format!("{from}:{to}"),
@@ -1193,7 +1207,9 @@ pub async fn handle_report_cache_rates(
                 ("7d", 7 * 24 * 3600),
             ];
             // 一次近窗读覆盖最大窗口（7d），四档在内存里各自过滤时间下界。
-            let wide_from = (now - 7 * 24 * 3600).max(from_ts);
+            // 固定窗口以「现在」为终点：不能用报表窗口起点（days=1 时 from_ts=今天
+            // 0 点）截短，否则 24h/7d 读数只剩当天几小时。
+            let wide_from = cache_rates_wide_from(now);
             let (logs, sampled) = state
                 .log_store
                 .requests
@@ -1530,6 +1546,26 @@ pub async fn handle_report_daily_trend(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 缓存命中率固定窗口的扫描下界不受所选报表窗口起点截短。
+    #[test]
+    fn cache_rates_lookback_is_fixed_seven_days() {
+        let now = 1_700_000_000;
+        assert_eq!(cache_rates_wide_from(now), now - 7 * 24 * 3600);
+    }
+
+    /// 明细回退路径的窗口上界：结束日最后一秒内仍命中，次日 0 点后不再计入。
+    #[test]
+    fn fallback_window_includes_end_day_only() {
+        let from = "2026-11-08";
+        let to = "2026-11-09";
+        let from_ts = date_start_ts(from);
+        let end_ts = date_start_ts(to) + 86_400 - 1;
+        assert!(in_report_window(from_ts, from_ts, to));
+        assert!(in_report_window(end_ts, from_ts, to));
+        assert!(!in_report_window(from_ts - 1, from_ts, to));
+        assert!(!in_report_window(end_ts + 1, from_ts, to));
+    }
 
     /// days 语义 = 含今天的 N 个自然日（A2A 口径），from_ts 对齐日起点。
     #[test]
