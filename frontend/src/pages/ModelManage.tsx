@@ -1732,7 +1732,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
               {/* 默认绑定 chip：开关 + `<id> → <id>` + 「默认」小标（对标 A2A .binding-default） */}
               <span
                 className={`mm-alias mm-binding-default${defaultOn ? '' : ' is-off'}`}
-                title={defaultOn ? `${row.id} → ${row.id}` : `${row.id} → ${row.id}（${t('已关闭，请求原样透传')}）`}
+                title={defaultOn ? `${row.id} → ${row.id}` : `${row.id} → ${row.id}（${t('此供应商的默认绑定已关闭；其他已启用的映射不受影响')}）`}
               >
                 <Switch
                   checked={defaultOn}
@@ -1755,7 +1755,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   title={
                     entry.enabled
                       ? `${entry.alias} → ${entry.target}${entry.reasoning_effort ? ` · 思考: ${entry.reasoning_effort}` : ''}`
-                      : `${entry.alias} → ${entry.target}（${t('已关闭，请求原样透传')}）`
+                      : `${entry.alias} → ${entry.target}（${t('此映射已停用，不会通过此映射转发')}）`
                   }
                 >
                   <Switch
