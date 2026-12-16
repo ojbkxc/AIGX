@@ -25,16 +25,11 @@ use super::common::{default_page, default_size, error_response, verify_admin, ve
 /// 把请求日志条目序列化为 JSON，并附加 user_email（user_id → 邮箱解析）。
 ///
 /// 前端用户列展示邮箱而非 UUID；解析失败（用户已删）回退原 user_id。
-/// 普通用户响应走 [`crate::log::strip_non_admin_fields`]：剥离 `debug` 等管理员
-/// 专属字段，并把上游身份（模型名 / 渠道 / 供应商 / 逐次尝试明细）遮掉 ——
-/// 普通用户不得看穿自己实际被哪个上游模型、哪家渠道服务。
-fn logs_with_user_email(state: &AppState, logs: Vec<serde_json::Value>, admin: bool) -> Vec<Value> {
+/// 调用方须先使用 RequestLog::response_value 按权限投影，统一剥离专属字段。
+fn logs_with_user_email(state: &AppState, logs: Vec<Value>) -> Vec<Value> {
     logs.into_iter()
         .map(|mut l| {
             if let Some(obj) = l.as_object_mut() {
-                if !admin {
-                    crate::log::strip_non_admin_fields(obj);
-                }
                 if let Some(uid) = obj.get("user_id").and_then(|v| v.as_str()) {
                     if let Some(u) = state.user_store.get_by_id(uid) {
                         obj.insert("user_email".into(), Value::String(u.email));
@@ -199,10 +194,9 @@ pub async fn handle_list_request_logs(
     let data = logs_with_user_email(
         &state,
         logs.into_iter()
-            .map(|l| serde_json::to_value(l).unwrap_or(Value::Null))
+            .map(|l| l.response_value(admin))
             .filter(|v| !v.is_null())
             .collect(),
-        admin,
     );
     Ok(Json(serde_json::json!({
         "success": true,
@@ -339,11 +333,7 @@ pub async fn handle_exact_request_log(
     })?;
     // Same 404 for unknown/expired/foreign IDs, including ownerless admin logs.
     let row = row.ok_or_else(|| error_response("Request log not found", StatusCode::NOT_FOUND))?;
-    let mut data = logs_with_user_email(
-        &state,
-        vec![serde_json::to_value(row).unwrap_or(Value::Null)],
-        admin,
-    );
+    let mut data = logs_with_user_email(&state, vec![row.response_value(admin)]);
     Ok(Json(
         serde_json::json!({ "success": true, "data": data.pop() }),
     ))
@@ -1258,6 +1248,7 @@ pub async fn handle_get_route_replay(
             "candidate_channels": log.candidate_channels,
             "filtered_channels": log.filtered_channels,
             "selected_channel": log.selected_channel,
+            "route_attribution": log.route_attribution(),
             "special_route": log.special_route,
             "first_response_ms": log.first_response_ms,
             "output_tokens": log.output_tokens,
@@ -1513,11 +1504,8 @@ mod tests {
             !src.contains(&needle),
             "本文件不得再抄剥离清单（唯一实现在 log::strip_non_admin_fields）"
         );
-        let wired = ["crate::log::", "strip_non_admin_fields(obj)"].concat();
-        assert!(
-            src.contains(&wired),
-            "列表 handler 必须调 crate::log::strip_non_admin_fields"
-        );
+        let wired = [".response", "_value(admin)"].concat();
+        assert!(src.contains(&wired), "列表 handler 必须复用权限隔离投影");
     }
 
     /// 迁移响应必须把四条坑原文吐给调用方（本单约定：**不许只写在文档里**）。

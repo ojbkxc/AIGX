@@ -2,9 +2,7 @@
 
 use serde_json::Value;
 
-use super::{
-    csv_escape, strip_non_admin_fields, RequestLog, RequestLogExtraFilters, RequestLogStore,
-};
+use super::{csv_escape, RequestLog, RequestLogExtraFilters, RequestLogStore};
 
 impl RequestLogStore {
     /// 导出全部（或按过滤条件）为 JSON 字符串（管理员视角，含全部字段）
@@ -67,15 +65,7 @@ impl RequestLogStore {
                     && extra.matches(log, admin)
             })
             .iter()
-            .map(|l| {
-                let mut v = serde_json::to_value(l).unwrap_or(Value::Null);
-                if !admin {
-                    if let Some(obj) = v.as_object_mut() {
-                        strip_non_admin_fields(obj);
-                    }
-                }
-                v
-            })
+            .map(|l| l.response_value(admin))
             .collect();
         serde_json::to_string_pretty(&filtered).unwrap_or_else(|_| "[]".to_string())
     }
@@ -145,8 +135,14 @@ impl RequestLogStore {
         extra: &RequestLogExtraFilters,
     ) -> String {
         let mut buf = String::from(
-            "id,created_at,user_id,key_id,channel_id,channel_name,model,origin_model,input_tokens,output_tokens,cost,channel_cost,latency_ms,status_code,error_msg,ip,client_name,client_version,station_charge_unconfirmed,channel_cost_known\n",
+            "id,created_at,user_id,key_id,channel_id,channel_name,model,origin_model,input_tokens,output_tokens,cost,channel_cost,latency_ms,status_code,error_msg,ip,client_name,client_version,station_charge_unconfirmed,channel_cost_known",
         );
+        if admin {
+            buf.push_str(
+                ",route_status,final_channel_id,final_channel_name,final_provider,logged_provider",
+            );
+        }
+        buf.push('\n');
         for l in self.matching_export_logs(user_id, start, end, |log| {
             Self::matches(log, user_id, model, channel_id, start, end, admin)
                 && extra.matches(log, admin)
@@ -171,7 +167,7 @@ impl RequestLogStore {
                 (l.visible_model(), "", "", "")
             };
             buf.push_str(&format!(
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 csv_escape(&l.id),
                 l.created_at,
                 csv_escape(l.user_id.as_deref().unwrap_or("")),
@@ -207,6 +203,20 @@ impl RequestLogStore {
                     (false, _) => "",
                 },
             ));
+            if admin {
+                let route = l.route_attribution();
+                for value in [
+                    route.status.as_str(),
+                    route.final_channel_id.unwrap_or(""),
+                    route.final_channel_name.unwrap_or(""),
+                    route.final_provider.unwrap_or(""),
+                    route.logged_provider.unwrap_or(""),
+                ] {
+                    buf.push(',');
+                    buf.push_str(&csv_escape(value));
+                }
+            }
+            buf.push('\n');
         }
         buf
     }
