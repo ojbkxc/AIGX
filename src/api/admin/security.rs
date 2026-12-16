@@ -50,7 +50,11 @@ pub async fn handle_security_events(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
     let page = params.page.unwrap_or(1).max(1);
-    let page_size = params.page_size.or(params.size).unwrap_or(20).clamp(1, 100);
+    let page_size = params
+        .page_size
+        .or(params.size)
+        .unwrap_or(20)
+        .clamp(1, crate::log::RequestLogStore::PAGE_SIZE_MAX);
     let start = params.range.as_deref().and_then(|r| {
         let secs = match r {
             "1h" => 3600,

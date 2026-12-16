@@ -165,4 +165,45 @@ describe('KeysPanel 状态分段筛选', () => {
     await waitFor(() => expect(dataRows().length).toBe(0));
     expect(screen.getByText('无匹配结果')).toBeTruthy();
   });
+
+  it('counts expired status, past expires_at and is_active=false as not enabled', async () => {
+    const expiredTokens = [
+      { id: 11, name: 'alive-key', group: 'default', key: 'sk-alive', status: 'active', is_active: true, expires_at: Math.floor(Date.now() / 1000) + 3600 },
+      { id: 12, name: 'expired-status-key', group: 'default', key: 'sk-es', status: 'expired' },
+      { id: 13, name: 'past-expiry-key', group: 'default', key: 'sk-pe', status: 'active', expires_at: 10 },
+      { id: 14, name: 'inactive-key', group: 'default', key: 'sk-in', status: 'active', is_active: false },
+    ];
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes('/api/tokens') && !url.includes('/tokens/')) return jsonResponse({ success: true, data: expiredTokens });
+      if (url.includes('/api/groups')) return jsonResponse({ success: true, data: [] });
+      if (url.includes('/api/models')) return jsonResponse({ success: true, data: [] });
+      return jsonResponse({ success: true, data: null });
+    });
+    renderPanel();
+    await waitFor(() => expect(dataRows().length).toBe(4));
+
+    fireEvent.click(segButton('停用'));
+    await waitFor(() => expect(dataRows().length).toBe(3));
+    expect(screen.getByText('expired-status-key')).toBeTruthy();
+    expect(screen.getByText('past-expiry-key')).toBeTruthy();
+    expect(screen.getByText('inactive-key')).toBeTruthy();
+    expect(screen.queryByText('alive-key')).toBeNull();
+
+    fireEvent.click(segButton('启用'));
+    await waitFor(() => expect(dataRows().length).toBe(1));
+    expect(screen.getByText('alive-key')).toBeTruthy();
+  });
+
+  it('clears an exact key_id filter when switching admin token scope', async () => {
+    const onClear = vi.fn();
+    render(
+      <MemoryRouter>
+        <KeysPanel focusedKeyId="11111111-1111-4111-8111-111111111111" onClearKeyFocus={onClear} />
+      </MemoryRouter>,
+    );
+    const scopeButton = await screen.findByRole('button', { name: '只看自己的' });
+    expect(dataRows().length).toBe(0);
+    fireEvent.click(scopeButton);
+    expect(onClear).toHaveBeenCalled();
+  });
 });

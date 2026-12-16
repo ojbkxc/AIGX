@@ -21,7 +21,7 @@ describe('gateway setup evidence', () => {
 
   it('does not accept an expired, disabled, exhausted, or incompatible key', () => {
     for (const extra of [
-      { expires_at: 10 }, { is_active: false }, { status: 'disabled' },
+      { expires_at: 10 }, { is_active: false }, { status: 'disabled' }, { status: 'expired' },
       { quota_limit: 5, used_quota: 5 }, { allowed_models: ['other'] },
     ]) {
       expect(deriveGatewaySetup({ ...ready, tokens: [{ ...key, ...extra }], logs: [request] }, 11))

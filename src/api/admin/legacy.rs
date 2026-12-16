@@ -2166,15 +2166,18 @@ pub async fn handle_add_ip_whitelist(
     Json(body): Json<AddIpRuleRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _ = verify_admin(&state, &headers).await?;
-    if body.pattern.trim().is_empty() {
+    let pattern = body.pattern.trim();
+    if pattern.is_empty() {
         return Err(error_response(
             "pattern is required",
             StatusCode::BAD_REQUEST,
         ));
     }
+    crate::ip::validate_pattern(pattern)
+        .map_err(|message| error_response(message, StatusCode::BAD_REQUEST))?;
     state
         .ip_filter
-        .add_whitelist(body.pattern.trim(), body.note.trim())
+        .add_whitelist(pattern, body.note.trim())
         .map_err(|e| {
             error_response(
                 &format!("Failed to add whitelist: {e}"),
@@ -2191,15 +2194,18 @@ pub async fn handle_add_ip_blacklist(
     Json(body): Json<AddIpRuleRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _ = verify_admin(&state, &headers).await?;
-    if body.pattern.trim().is_empty() {
+    let pattern = body.pattern.trim();
+    if pattern.is_empty() {
         return Err(error_response(
             "pattern is required",
             StatusCode::BAD_REQUEST,
         ));
     }
+    crate::ip::validate_pattern(pattern)
+        .map_err(|message| error_response(message, StatusCode::BAD_REQUEST))?;
     state
         .ip_filter
-        .add_blacklist(body.pattern.trim(), body.note.trim())
+        .add_blacklist(pattern, body.note.trim())
         .map_err(|e| {
             error_response(
                 &format!("Failed to add blacklist: {e}"),
