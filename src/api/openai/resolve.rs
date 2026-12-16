@@ -91,7 +91,7 @@ pub(crate) fn selection_targets(mapper: &crate::model::ModelMapper, model: &str)
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for entry in entries {
         // 链式兼容：条目 target 仍是别名时追到链尾（带环检测，与选路/出站同源）。
-        let target = mapper.resolve_chain(&entry.target);
+        let target = mapper.resolve_binding_target(&entry);
         if seen.insert(target.to_ascii_lowercase()) {
             out.push(target);
         }
@@ -109,7 +109,7 @@ pub(crate) fn explicit_routing_bindings(
     mapper
         .enabled_routing_bindings(requested)
         .into_iter()
-        .map(|entry| (mapper.resolve_chain(&entry.target), entry.provider))
+        .map(|entry| (mapper.resolve_binding_target(&entry), entry.provider))
         .collect()
 }
 
@@ -3489,6 +3489,25 @@ mod tests {
         assert!(pick("raw", None, &[]).is_empty());
         let forbidden = ["anthropic".to_string()];
         assert!(pick("sale", Some(&forbidden), &bindings).is_empty());
+    }
+
+    #[test]
+    fn binding_cycles_stop_before_returning_to_the_public_name() {
+        let mapper = test_mapper("binding-cycle");
+        mapper.set_custom("sale".into(), "hop".into()).unwrap();
+        mapper.set_custom("hop".into(), "real".into()).unwrap();
+        mapper.set_custom("real".into(), "SALE".into()).unwrap();
+        assert_eq!(super::selection_targets(&mapper, "sale"), vec!["real"]);
+        assert_eq!(
+            super::explicit_routing_bindings(&mapper, "sale"),
+            vec![("real".to_owned(), None)]
+        );
+        assert_eq!(super::routing_model_for(&mapper, "sale"), "real");
+        mapper
+            .upsert_mapping("sale", "sale", Some("vendor"), None, None, None)
+            .unwrap();
+        let bindings = super::explicit_routing_bindings(&mapper, "sale");
+        assert!(bindings.contains(&("sale".to_owned(), Some("vendor".to_owned()))));
     }
 
     /// ★§1 多 target 选路键：别名下全部启用条目按配置顺序 + target 去重 +

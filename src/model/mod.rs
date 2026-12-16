@@ -275,14 +275,24 @@ impl ModelMapper {
 
     /// [`resolve_chain`](Self::resolve_chain) 的 provider 维度版本。
     pub fn resolve_chain_for(&self, provider: Option<&str>, model: &str) -> String {
+        self.walk_chain(provider, model, model)
+    }
+
+    /// 多目标选路已经走过 alias → target。保留起点，避免回环时重新进入原别名。
+    pub(crate) fn resolve_binding_target(&self, entry: &Mapping) -> String {
+        if entry.alias.eq_ignore_ascii_case(&entry.target) {
+            return entry.target.clone();
+        }
+        self.walk_chain(None, &entry.target, &entry.alias)
+    }
+
+    fn walk_chain(&self, provider: Option<&str>, model: &str, origin: &str) -> String {
         if model.is_empty() {
             return String::new();
         }
         let mappings = self.mappings.read();
         let mut current = model.to_string();
-        let mut visited: HashSet<String> = HashSet::new();
-        visited.insert(current.to_ascii_lowercase());
-        let mut mapped = false;
+        let mut visited = HashSet::from([origin.to_ascii_lowercase(), model.to_ascii_lowercase()]);
         while let Some(mapping) = find_mapping(&mappings, provider, &current) {
             let next = mapping.target.as_str();
             if next.is_empty() {
@@ -298,13 +308,8 @@ impl ModelMapper {
                 break;
             }
             current = next.to_string();
-            mapped = true;
         }
-        if mapped {
-            current
-        } else {
-            model.to_string()
-        }
+        current
     }
 
     /// 请求别名对应的**全部**启用映射目标（多 target 选路，P1）。

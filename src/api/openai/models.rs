@@ -190,7 +190,7 @@ fn scoped_alias_has_saved_candidate(
     {
         return false;
     }
-    let target = mapper.resolve_chain(&entry.target);
+    let target = mapper.resolve_binding_target(entry);
     let bindings = [(target.clone(), entry.provider.clone())];
     store.has_saved_declared_dispatch_candidate(&target, |channel| {
         super::resolve::model_binding_exclusion(
