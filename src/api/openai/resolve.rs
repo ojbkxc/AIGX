@@ -2477,9 +2477,14 @@ fn next_backup_bridge(
     tried: usize,
     attempted: Option<&crate::channel::ChannelKey>,
 ) -> Option<(String, Arc<dyn Bridge>)> {
-    let entry = ch.trusted_backup_base_urls().into_iter().nth(tried)?;
-    let key = channel_entry_key(ch, attempted)?;
-    let bridge = build_channel_bridge_at_with_key(state, ch, &entry, &key)?;
+    let snapshot = state.channel_store.snapshot();
+    let current = current_chat_key_channel(&snapshot, ch)?;
+    if attempted.is_some_and(|key| !chat_key_is_current(current, key)) {
+        return None;
+    }
+    let entry = current.trusted_backup_base_urls().into_iter().nth(tried)?;
+    let key = channel_entry_key(current, attempted)?;
+    let bridge = build_channel_bridge_at_with_key(state, current, &entry, &key)?;
     Some((entry, bridge))
 }
 

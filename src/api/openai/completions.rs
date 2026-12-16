@@ -123,6 +123,18 @@ pub(crate) async fn handle_completions(
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
     for (bridge, cid, ch_ref, hit_target) in candidates {
+        if let Some(reason) = ch_ref.as_ref().and_then(|ch| {
+            super::resolve::formal_route_exclusion(
+                &state,
+                ch,
+                &model_owned,
+                hit_target.as_deref(),
+                false,
+            )
+        }) {
+            tracing::debug!(channel_id = ?cid, reason, "Skipping stale model route");
+            continue;
+        }
         // 标记渠道已使用（问题 4）
         if cid
             .as_deref()
