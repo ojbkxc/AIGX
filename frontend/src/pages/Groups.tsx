@@ -184,7 +184,8 @@ export default function Groups(): JSX.Element {
 
   // payload 与后端 GroupRequest 对齐
   const handleSave = async () => {
-    if (!form.name.trim()) {
+    const groupName = editing?.name ?? form.name.trim();
+    if (!groupName) {
       setModalError(t('分组名称为必填项'));
       return;
     }
@@ -211,16 +212,16 @@ export default function Groups(): JSX.Element {
       }
       const ratio = ratioNum;
       const payload = {
-        name: form.name.trim(),
+        name: groupName,
         ratio,
         allowed_models: allowedModels,
         purge_enabled: form.purge_enabled,
         description: form.description || '',
       };
       const stored = ratioBaseline[payload.name] ?? null;
-      const sameGroup = editing?.name === payload.name;
-      const unchanged = sameGroup && ratio === (stored ?? 1);
-      await api.upsertGroup(payload);
+      const unchanged = editing !== null && ratio === (stored ?? 1);
+      const response = editing ? await api.updateGroup(editing.name, payload) : await api.createGroup(payload);
+      if (!response.success) throw new Error(response.error?.message || t('分组保存失败'));
       metadataSaved = true;
       if (!unchanged && (stored !== null || ratio !== 1)) {
         await syncGroupRatio(payload.name, stored, ratio === 1 ? null : ratio);
@@ -232,6 +233,8 @@ export default function Groups(): JSX.Element {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (metadataSaved) {
+        // A create may have succeeded before the multiplier save failed.
+        if (!editing) setEditing({ name: groupName });
         void queryClient.invalidateQueries({ queryKey: GROUPS_KEY });
         void queryClient.invalidateQueries({ queryKey: RATIOS_KEY });
       }
@@ -444,12 +447,12 @@ export default function Groups(): JSX.Element {
         onSubmit={handleSave}
       >
         <div className="form-group">
-          <label>{t('分组名称')} *</label>
+          <label>{editing ? t('分组标识（不可修改）') : `${t('分组名称')} *`}</label>
           <input
             className="form-input"
             placeholder={t('例如：vip')}
-            value={form.name}
-            disabled={!!(editing && editing.name === 'default')}
+            value={editing?.name ?? form.name}
+            disabled={editing !== null}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
         </div>
