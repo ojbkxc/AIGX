@@ -854,7 +854,8 @@ mod tests {
         );
         assert_eq!(
             rank_user(&inactive_before, "", None, None, Some(&recent), &target),
-            None
+            Some(0),
+            "最近使用时间仍在阈值之前（75 < 150），属于未活跃用户"
         );
         let created_late = query(json!({"inactive_before": 50}));
         assert_eq!(

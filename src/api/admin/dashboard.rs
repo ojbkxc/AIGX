@@ -74,12 +74,12 @@ pub fn date_start_ts_at(date: &str, offset: i32) -> i64 {
 }
 
 /// 明细回退路径的报表窗口判定（闭区间，与聚合日键同一口径）：
-/// `created_at` 必须落在 `[from_ts, date_start_ts(to) + 86_400 - 1]` 内。
+/// `created_at` 必须落在 `[from_ts, date_start_ts(to) + 86_400)` 内。
 ///
 /// 只判下界会让自定义结束日（历史区间）把窗口之后的日志一并算进趋势/分布/
 /// 缓存节省面板，与聚合读路径（`load_range(from, to)`）结果不一致。
 fn in_report_window(created_at: i64, from_ts: i64, to: &str) -> bool {
-    created_at >= from_ts && created_at <= date_start_ts(to) + 86_400 - 1
+    created_at >= from_ts && created_at < date_start_ts(to) + 86_400
 }
 
 /// 从查询参数解析自然日窗口 `[from, to]`（含端点）与起点时间戳。
