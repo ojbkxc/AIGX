@@ -44,8 +44,9 @@ export function RequestLogDetail({ log, admin, onClose }: {
   };
   const { kind: channelKind, channel } = loggedChannelAttribution(log);
   const channelState = channelKind === 'cache' ? t('缓存响应，未记录本次最终渠道')
-    : channelKind === 'failed_attempt' ? t('最后一次失败尝试')
-      : channelKind === 'unconfirmed' ? t('最终渠道未确认') : null;
+    : channelKind === 'failed_attempt' ? t('最后记录的失败尝试')
+      : channelKind === 'attempted' ? t('已记录尝试，最终渠道未确认')
+        : channelKind === 'unconfirmed' ? t('最终渠道未确认') : null;
   const rows: Array<{ label: string; value: string; mono?: boolean }> = [
     { label: requestId ? t('请求 ID') : t('日志 ID'), value: requestId ?? String(log.id), mono: true },
     { label: t('时间'), value: log.created_at ? formatDateTime(log.created_at, lang) : '—' },

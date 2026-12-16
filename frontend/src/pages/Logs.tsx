@@ -1510,8 +1510,9 @@ export default function Logs(): JSX.Element {
                       {admin && visibleKeySet.has('channel') && (() => {
                         const { kind, channel } = loggedChannelAttribution(l);
                         const label = kind === 'cache' ? t('缓存响应，未记录本次最终渠道')
-                          : kind === 'failed_attempt' ? t('最后一次失败尝试')
-                            : kind === 'unconfirmed' ? t('最终渠道未确认') : null;
+                          : kind === 'failed_attempt' ? t('最后记录的失败尝试')
+                            : kind === 'attempted' ? t('已记录尝试，最终渠道未确认')
+                              : kind === 'unconfirmed' ? t('最终渠道未确认') : null;
                         const primary = channel && (channel.provider || channel.name || (channel.id ? `#${channel.id}` : ''));
                         const hint = channel?.provider && channel.name ? channel.name : null;
                         const title = !masked && channel

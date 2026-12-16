@@ -71,7 +71,7 @@ describe('administrator channel attribution', () => {
       <MemoryRouter><ToastProvider><Logs /></ToastProvider></MemoryRouter>
     </QueryClientProvider>);
     const failed = (await screen.findByText('failed-model')).closest('tr')!;
-    expect(within(failed).getByText('最后一次失败尝试')).toBeTruthy();
+    expect(within(failed).getByText('最后记录的失败尝试')).toBeTruthy();
     expect(within(failed).getByText('failed-channel')).toBeTruthy();
     expect(within(screen.getByText('hint-model').closest('tr')!).getByText('最终渠道未确认')).toBeTruthy();
     const ok = screen.getByText('true-model').closest('tr')!;
@@ -83,7 +83,7 @@ describe('administrator channel attribution', () => {
     });
     fireEvent.click(failed);
     const detail = within(screen.getByRole('dialog'));
-    expect(detail.getByText('渠道记录状态').nextElementSibling?.textContent).toBe('最后一次失败尝试');
+    expect(detail.getByText('渠道记录状态').nextElementSibling?.textContent).toBe('最后记录的失败尝试');
     fireEvent.click(detail.getByRole('tab', { name: '路由回放' }));
     expect(detail.queryByText(/^选中$/)).toBeNull();
     expect(within(await detail.findByRole('region', { name: '历史请求摘要' })).getByText('最终渠道：未记录')).toBeTruthy();

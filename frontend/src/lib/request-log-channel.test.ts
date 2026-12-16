@@ -24,6 +24,18 @@ describe('request log channel evidence', () => {
       .toBe('final');
   });
 
+  it('uses the administrative export contract instead of old fields when supplied', () => {
+    const legacy = { status_code: 200, channel_id: 'old', selected_channel: 'old' };
+    expect(loggedChannelAttribution({ ...legacy, route_attribution: { status: 'unknown' } }).kind)
+      .toBe('unconfirmed');
+    expect(loggedChannelAttribution({ ...legacy, route_attribution: {
+      status: 'confirmed', final_channel_id: 'actual', final_channel_name: 'final provider',
+    } })).toMatchObject({ kind: 'final', channel: { id: 'actual', name: 'final provider' } });
+    expect(loggedChannelAttribution({ status_code: 404, route_attribution: {
+      status: 'attempted_only', logged_channel_id: 'hint',
+    } })).toMatchObject({ kind: 'attempted', channel: { id: 'hint' } });
+  });
+
   it('does not attach a historical provider to a cache hit', () => {
     expect(loggedChannelAttribution({ cache_hit: true, status_code: 200, selected_channel: 'old', channel_id: 'old' }))
       .toEqual({ kind: 'cache', channel: undefined });

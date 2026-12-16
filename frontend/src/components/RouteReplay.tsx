@@ -23,7 +23,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { formatDateTime } from '../lib/format';
-import { loggedChannelAttribution } from '../lib/request-log-channel';
+import { loggedChannelAttribution, type AdminRouteAttribution } from '../lib/request-log-channel';
 import { EmptyState, Loading } from './ui';
 import type {
   AccountSkipGroup,
@@ -53,6 +53,7 @@ export interface RouteReplaySnapshotExt extends RouteReplaySnapshot {
   first_response_ms?: number | null;
   output_tokens?: number | null;
   cache_hit?: boolean;
+  route_attribution?: AdminRouteAttribution | null;
 }
 
 /** 秒/毫秒自适应（对齐账号页 expiryMillis 口径：<1e11 视为秒） */
@@ -282,6 +283,7 @@ export function RouteReplayView({
         .sort((a, b) => a.index - b.index)
       : [];
     const attribution = loggedChannelAttribution({
+      route_attribution: snap.route_attribution,
       selected_channel: recordedSelection,
       cache_hit: snap.cache_hit,
       status_code: snap.status_code,
@@ -339,7 +341,7 @@ export function RouteReplayView({
   // 字段」，不再是 route 对象/attempts 数组——后端 attempts 是计数）
   if (!view || (
     !view.candidates.length && !view.filtered.length
-    && !view.recordedSelection && !view.skipsGroups.length && !view.details.length && !snap?.route_config
+    && !view.selected && !view.recordedSelection && !view.skipsGroups.length && !view.details.length && !snap?.route_config
   )) {
     return (
       <div className="rr-degraded">
