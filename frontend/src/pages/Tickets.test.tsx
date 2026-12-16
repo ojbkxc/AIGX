@@ -187,7 +187,7 @@ describe('工单详情并发操作', () => {
     renderTickets();
     await open(first.subject);
     await screen.findByRole('heading', { name: first.subject });
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Draft' } });
+    fireEvent.change(screen.getByRole('textbox', { name: i18n.t('回复内容') }), { target: { value: 'Draft' } });
     const close = screen.getByRole('button', { name: '关闭工单' });
     fireEvent.click(close);
     fireEvent.click(close);
