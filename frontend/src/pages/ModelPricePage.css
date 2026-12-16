@@ -784,3 +784,13 @@
   .mpg-listing-toolbar { padding-inline: 0; }
   .mpg-listing-models label, .mpg-listing-toolbar button { min-height: 44px; }
 }
+
+.mpg-listing-toolbar { display: flex; flex-wrap: wrap; gap: 6px; }
+.mpg-value-batch-models fieldset {
+  min-width: 0;
+  margin: 4px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.mpg-value-batch-models fieldset label { flex-wrap: wrap; margin: 4px 0; }
+.mpg-value-batch-models .form-input { max-width: min(100%, 180px); }

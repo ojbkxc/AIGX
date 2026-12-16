@@ -21,7 +21,11 @@ use super::common::{
 use crate::api::openai::customer_visible_from_flags;
 use crate::model::metadata::ModelMetadataRegistry;
 use crate::pricing::exchange_rate::{Currency, ExchangeRateService, SUPPORTED_CURRENCIES};
-use crate::pricing::listing_batch::{ListingChange, ListingStatus, MAX_LISTING_CHANGES};
+use crate::pricing::listing_batch::{
+    validate_base_price_changes, validate_listing_changes, validate_model_ratio_changes,
+    BasePriceChange, ListingChange, ListingRowResult, ListingStatus, ModelRatioChange,
+    MAX_LISTING_CHANGES, SALES_BULK_CAPABILITY_VERSION,
+};
 use crate::pricing::{ModelPrice, PriceIdentityConflict, PricingStore};
 use crate::token_estimate;
 use crate::user_group::allow_list_allows;
@@ -244,7 +248,16 @@ pub async fn handle_list_pricing(
     axum::extract::Query(query): axum::extract::Query<PricingCatalogQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let all_prices = state.pricing_store.list_prices();
+    let batch = query
+        .include_relationships
+        .then(|| state.pricing_store.pricing_batch_read());
+    let ordinary_prices;
+    let all_prices = if let Some(batch) = &batch {
+        &batch.prices
+    } else {
+        ordinary_prices = state.pricing_store.list_prices();
+        &ordinary_prices
+    };
     let prices: Vec<Value> = all_prices
         .iter()
         .map(|p| {
@@ -265,11 +278,15 @@ pub async fn handle_list_pricing(
         })
         .collect();
     let mut response = json!({ "success": true, "data": prices });
-    if query.include_relationships {
+    if let Some(batch) = &batch {
         response["sales_catalog"] =
-            json!(super::pricing_catalog::sales_catalog(&state, &all_prices));
-        // Only an opt-in admin catalog response advertises the new write protocol.
+            json!(super::pricing_catalog::sales_catalog(&state, all_prices));
+        // Only an opt-in admin catalog response advertises write protocols.
         response["listing_cas_version"] = json!(1);
+        response["pricing_batch_capability"] = json!(&batch.capability);
+        if let Some(overrides) = &batch.model_ratio_expectations {
+            response["model_ratio_expectations"] = json!(overrides);
+        }
     }
     Ok(Json(response))
 }
@@ -601,20 +618,7 @@ impl ListingBatchWire {
         self.listing_changes
             .into_iter()
             .map(|wire| {
-                let expected = serde_json::from_value::<ModelPrice>(wire.expected.clone())
-                    .map_err(|_| "必须提供完整的待核对定价记录")?;
-                // ModelPrice has defaults for historical storage. In a CAS
-                // expectation every field must be present, even nullable ones.
-                let full = serde_json::to_value(&expected).map_err(|_| "无法核对定价记录")?;
-                let fields_complete = wire.expected.as_object().zip(full.as_object()).is_some_and(
-                    |(provided, full)| {
-                        provided.len() == full.len()
-                            && full.keys().all(|key| provided.contains_key(key))
-                    },
-                );
-                if !fields_complete {
-                    return Err("必须提供完整的待核对定价记录");
-                }
+                let expected = parse_complete_expectation(wire.expected)?;
                 Ok(ListingChange {
                     model: wire.model,
                     expected,
@@ -625,12 +629,147 @@ impl ListingBatchWire {
     }
 }
 
-fn has_listing_batch_tag(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(bytes).is_ok_and(|value| {
-        value
-            .as_object()
-            .is_some_and(|fields| fields.contains_key("listing_changes"))
-    })
+fn parse_complete_expectation(value: Value) -> Result<ModelPrice, &'static str> {
+    let expected = serde_json::from_value::<ModelPrice>(value.clone())
+        .map_err(|_| "必须提供完整的待核对定价记录")?;
+    // ModelPrice allows defaults for storage. A CAS must carry every field.
+    let complete = serde_json::to_value(&expected).map_err(|_| "无法核对定价记录")?;
+    if !value
+        .as_object()
+        .zip(complete.as_object())
+        .is_some_and(|(supplied, full)| {
+            supplied.len() == full.len() && full.keys().all(|key| supplied.contains_key(key))
+        })
+    {
+        return Err("必须提供完整的待核对定价记录");
+    }
+    Ok(expected)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BasePriceBatchWire {
+    capability_version: u8,
+    base_price_changes: Vec<BasePriceChangeWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BasePriceChangeWire {
+    model: String,
+    #[serde(deserialize_with = "unique_expected_price")]
+    expected: Value,
+    patch: BasePricePatchWire,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BasePricePatchWire {
+    #[serde(default, deserialize_with = "explicit_base_price")]
+    input_price: Option<f64>,
+    #[serde(default, deserialize_with = "explicit_base_price")]
+    output_price: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    cache_price: Option<Option<f64>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelRatioBatchWire {
+    capability_version: u8,
+    model_ratio_changes: Vec<ModelRatioChangeWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelRatioChangeWire {
+    model: String,
+    #[serde(deserialize_with = "required_nullable_ratio")]
+    expected: Option<f64>,
+    #[serde(deserialize_with = "required_nullable_ratio")]
+    value: Option<f64>,
+}
+
+fn explicit_base_price<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    f64::deserialize(d).map(Some)
+}
+
+fn required_nullable_ratio<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    Option::deserialize(d)
+}
+
+fn validate_bulk_version(version: u8, len: usize) -> Result<(), &'static str> {
+    if version != SALES_BULK_CAPABILITY_VERSION {
+        return Err("不支持此批量定价协议版本");
+    }
+    if len == 0 || len > MAX_LISTING_CHANGES {
+        return Err("每次必须提交 1 至 50 条定价操作");
+    }
+    Ok(())
+}
+
+impl BasePriceBatchWire {
+    fn into_changes(self) -> Result<Vec<BasePriceChange>, &'static str> {
+        validate_bulk_version(self.capability_version, self.base_price_changes.len())?;
+        self.base_price_changes
+            .into_iter()
+            .map(|wire| {
+                Ok(BasePriceChange {
+                    model: wire.model,
+                    expected: parse_complete_expectation(wire.expected)?,
+                    input_price: wire.patch.input_price,
+                    output_price: wire.patch.output_price,
+                    cache_price: wire.patch.cache_price,
+                })
+            })
+            .collect()
+    }
+}
+
+impl ModelRatioBatchWire {
+    fn into_changes(self) -> Result<Vec<ModelRatioChange>, &'static str> {
+        validate_bulk_version(self.capability_version, self.model_ratio_changes.len())?;
+        Ok(self
+            .model_ratio_changes
+            .into_iter()
+            .map(|wire| ModelRatioChange {
+                model: wire.model,
+                expected: wire.expected,
+                value: wire.value,
+            })
+            .collect())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PricingCommand {
+    Single,
+    Listing,
+    BasePrice,
+    ModelRatio,
+    InvalidBatch,
+    InvalidBody,
+}
+
+fn identify_price_command(bytes: &[u8]) -> PricingCommand {
+    let fields = match serde_json::from_slice(bytes) {
+        Ok(Value::Object(fields)) => fields,
+        Ok(_) => return PricingCommand::Single,
+        Err(_) => return PricingCommand::InvalidBody,
+    };
+    let mut commands = [
+        ("listing_changes", PricingCommand::Listing),
+        ("base_price_changes", PricingCommand::BasePrice),
+        ("model_ratio_changes", PricingCommand::ModelRatio),
+    ]
+    .into_iter()
+    .filter_map(|(key, command)| fields.contains_key(key).then_some(command));
+    match commands.next() {
+        Some(command) if commands.next().is_none() => command,
+        Some(_) => PricingCommand::InvalidBatch,
+        None if fields.contains_key("capability_version") => PricingCommand::InvalidBatch,
+        None => PricingCommand::Single,
+    }
 }
 
 /// Preserve the original Axum rejection response without making the error large.
@@ -664,73 +803,162 @@ pub async fn handle_pricing_command(
     // Reuse the original typed Json extraction, content type and syntax checks
     // on either branch instead of deserializing an untyped Value into PriceRequest.
     // A present tag selects the batch schema even when its value is invalid.
-    let is_batch = has_listing_batch_tag(&bytes);
+    let command = identify_price_command(&bytes);
     // Preserve the original content type for the typed JSON extraction.
     let mut request = Request::new(Body::from(bytes));
     *request.headers_mut() = headers.clone();
-    if !is_batch {
-        let Json(body) = Json::<PriceRequest>::from_request(request, &state)
-            .await
-            .map_err(PricingCommandRejection::new)?;
-        return save_single_price(&state, &headers, &body)
-            .await
-            .map(IntoResponse::into_response)
-            .map_err(PricingCommandRejection::new);
+    match command {
+        PricingCommand::Single => {
+            let Json(body) = Json::<PriceRequest>::from_request(request, &state)
+                .await
+                .map_err(PricingCommandRejection::new)?;
+            save_single_price(&state, &headers, &body)
+                .await
+                .map(IntoResponse::into_response)
+                .map_err(PricingCommandRejection::new)
+        }
+        PricingCommand::Listing => {
+            let Json(body) = Json::<ListingBatchWire>::from_request(request, &state)
+                .await
+                .map_err(PricingCommandRejection::new)?;
+            let changes = body.into_changes().map_err(invalid_bulk)?;
+            validate_listing_changes(&changes).map_err(invalid_bulk)?;
+            let store = state.pricing_store.clone();
+            let results = perform_bulk(move || store.apply_listing_changes(&changes)).await?;
+            audit_price_rows(&state, &headers, &results, "price.listed").await;
+            Ok(bulk_response(
+                &results,
+                results.iter().map(|row| &row.status),
+                None,
+            ))
+        }
+        PricingCommand::BasePrice => {
+            let Json(body) = Json::<BasePriceBatchWire>::from_request(request, &state)
+                .await
+                .map_err(PricingCommandRejection::new)?;
+            let changes = body.into_changes().map_err(invalid_bulk)?;
+            validate_base_price_changes(&changes).map_err(invalid_bulk)?;
+            let store = state.pricing_store.clone();
+            let results = perform_bulk(move || store.apply_base_price_changes(&changes)).await?;
+            audit_price_rows(&state, &headers, &results, "price.upsert").await;
+            Ok(bulk_response(
+                &results,
+                results.iter().map(|row| &row.status),
+                Some(SALES_BULK_CAPABILITY_VERSION),
+            ))
+        }
+        PricingCommand::ModelRatio => {
+            let Json(body) = Json::<ModelRatioBatchWire>::from_request(request, &state)
+                .await
+                .map_err(PricingCommandRejection::new)?;
+            let changes = body.into_changes().map_err(invalid_bulk)?;
+            validate_model_ratio_changes(&changes).map_err(invalid_bulk)?;
+            let store = state.pricing_store.clone();
+            let results = perform_bulk(move || store.apply_model_ratio_changes(&changes)).await?;
+            let admin_id = admin_id_from_session(&state, &headers).await;
+            for row in &results {
+                if let Some((before, after)) = row.applied {
+                    record_audit(
+                        &state,
+                        &admin_id,
+                        "ratio.update",
+                        &row.model,
+                        Some(json!({ "model_ratio": before })),
+                        Some(json!({ "model_ratio": after })),
+                    );
+                }
+            }
+            Ok(bulk_response(
+                &results,
+                results.iter().map(|row| &row.status),
+                state
+                    .pricing_store
+                    .ratio_catalog_ready()
+                    .then_some(SALES_BULK_CAPABILITY_VERSION),
+            ))
+        }
+        PricingCommand::InvalidBatch => {
+            Err(invalid_bulk("不能混合批量定价指令，且必须指定命令字段"))
+        }
+        PricingCommand::InvalidBody => Err(invalid_bulk("定价请求不是有效的 JSON")),
     }
-    let Json(body) = Json::<ListingBatchWire>::from_request(request, &state)
+}
+
+async fn perform_bulk<T: Send + 'static>(
+    run: impl FnOnce() -> Result<T, &'static str> + Send + 'static,
+) -> Result<T, PricingCommandRejection> {
+    tokio::task::spawn_blocking(run)
         .await
-        .map_err(PricingCommandRejection::new)?;
-    let changes = body.into_changes().map_err(|message| {
-        PricingCommandRejection::new(error_response(message, StatusCode::BAD_REQUEST))
-    })?;
-    crate::pricing::listing_batch::validate_listing_changes(&changes).map_err(|message| {
-        PricingCommandRejection::new(error_response(message, StatusCode::BAD_REQUEST))
-    })?;
-    let results = state
-        .pricing_store
-        .apply_listing_changes(&changes)
-        .map_err(|message| {
-            PricingCommandRejection::new(error_response(message, StatusCode::SERVICE_UNAVAILABLE))
-        })?;
-    let admin_id = admin_id_from_session(&state, &headers).await;
-    for row in &results {
+        .map_err(|error| {
+            tracing::error!(%error, "Pricing batch worker failed");
+            unavailable_bulk("批量操作结果未知，请重新读取定价后核对")
+        })?
+        .map_err(unavailable_bulk)
+}
+
+fn invalid_bulk(message: &'static str) -> PricingCommandRejection {
+    PricingCommandRejection::new(error_response(message, StatusCode::BAD_REQUEST))
+}
+
+fn unavailable_bulk(message: &'static str) -> PricingCommandRejection {
+    PricingCommandRejection::new(error_response(message, StatusCode::SERVICE_UNAVAILABLE))
+}
+
+async fn audit_price_rows(
+    state: &AppState,
+    headers: &HeaderMap,
+    rows: &[ListingRowResult],
+    action: &str,
+) {
+    let admin_id = admin_id_from_session(state, headers).await;
+    for row in rows {
         if let Some((before, after)) = &row.applied {
             record_audit(
-                &state,
+                state,
                 &admin_id,
-                "price.listed",
+                action,
                 &after.model_name,
                 serde_json::to_value(before).ok(),
                 serde_json::to_value(after).ok(),
             );
         }
     }
-    let applied = results
-        .iter()
-        .filter(|row| row.status == ListingStatus::Applied)
-        .count();
-    let unchanged = results
-        .iter()
-        .filter(|row| row.status == ListingStatus::Unchanged)
-        .count();
-    let complete = applied + unchanged == results.len();
+}
+
+fn bulk_response<'a>(
+    rows: &impl serde::Serialize,
+    statuses: impl Iterator<Item = &'a ListingStatus>,
+    version: Option<u8>,
+) -> Response {
+    let mut applied = 0usize;
+    let mut unchanged = 0usize;
+    let mut total = 0usize;
+    let mut storage_unknown = false;
+    for status in statuses {
+        total += 1;
+        match status {
+            ListingStatus::Applied => applied += 1,
+            ListingStatus::Unchanged => unchanged += 1,
+            ListingStatus::StorageUnknown => storage_unknown = true,
+            _ => {}
+        }
+    }
+    let complete = applied + unchanged == total;
     let status = if complete {
         "complete"
-    } else if results
-        .iter()
-        .any(|row| row.status == ListingStatus::StorageUnknown)
-    {
+    } else if storage_unknown {
         "storage_unknown"
     } else if applied > 0 {
         "partial"
     } else {
         "not_applied"
     };
-    Ok(Json(json!({
-        "success": complete,
-        "data": { "status": status, "applied": applied, "unchanged": unchanged, "rows": results }
-    }))
-    .into_response())
+    let mut data =
+        json!({ "status": status, "applied": applied, "unchanged": unchanged, "rows": rows });
+    if let Some(version) = version {
+        data["capability_version"] = json!(version);
+    }
+    Json(json!({ "success": complete, "data": data })).into_response()
 }
 
 /// 删除模型定价
@@ -1188,7 +1416,10 @@ mod tests {
             r#"{"listing_changes":[],"listing_changes":[]}"#,
             r#"{"listing_changes":[{"model":"m","expected":{"model_name":"other","model_name":"m"},"listed":false}]}"#,
         ] {
-            assert!(has_listing_batch_tag(invalid.as_bytes()));
+            assert_eq!(
+                identify_price_command(invalid.as_bytes()),
+                PricingCommand::Listing
+            );
             assert!(serde_json::from_str::<ListingBatchWire>(invalid).is_err());
         }
         let incomplete: ListingBatchWire = serde_json::from_str(
@@ -1196,9 +1427,10 @@ mod tests {
         )
         .unwrap();
         assert!(incomplete.into_changes().is_err());
-        assert!(!has_listing_batch_tag(
-            br#"{"model_name":"m","listed":false}"#
-        ));
+        assert_eq!(
+            identify_price_command(br#"{"model_name":"m","listed":false}"#),
+            PricingCommand::Single
+        );
 
         let expected = ModelPrice::new("m", 1.0, 2.0);
         let complete: ListingBatchWire = serde_json::from_value(json!({
@@ -1206,6 +1438,62 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(complete.into_changes().unwrap()[0].expected, expected);
+    }
+
+    #[test]
+    fn price_and_ratio_commands_require_explicit_version_and_exact_patch_fields() {
+        assert_eq!(
+            identify_price_command(br#"{"model_name":"m","base_price_changes":1e999}"#),
+            PricingCommand::InvalidBody
+        );
+        assert_eq!(
+            identify_price_command(br#"{"base_price_changes":[],"model_ratio_changes":[]}"#),
+            PricingCommand::InvalidBatch
+        );
+        assert_eq!(
+            identify_price_command(br#"{"capability_version":2,"model_name":"m"}"#),
+            PricingCommand::InvalidBatch
+        );
+
+        let expected = ModelPrice::new("m", 1.0, 2.0);
+        let valid = json!({
+            "capability_version": 2,
+            "base_price_changes": [{"model": "m", "expected": &expected, "patch": {"cache_price": null}}]
+        });
+        let parsed: BasePriceBatchWire = serde_json::from_value(valid.clone()).unwrap();
+        let items = parsed.into_changes().unwrap();
+        assert_eq!(items[0].expected, expected);
+        assert_eq!(items[0].cache_price, Some(None));
+        assert!(items[0].input_price.is_none());
+
+        let mut wrong_version = valid.clone();
+        wrong_version["capability_version"] = json!(1);
+        let parsed: BasePriceBatchWire = serde_json::from_value(wrong_version).unwrap();
+        assert!(parsed.into_changes().is_err());
+        for patch in [
+            json!({"input_price": null}),
+            json!({"listed": true}),
+            json!({"unknown": 1}),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["base_price_changes"][0]["patch"] = patch;
+            assert!(serde_json::from_value::<BasePriceBatchWire>(invalid).is_err());
+        }
+        for invalid in [
+            r#"{"capability_version":2,"model_ratio_changes":[{"model":"m","value":2}]}"#,
+            r#"{"capability_version":2,"model_ratio_changes":[{"model":"m","expected":2}]}"#,
+            r#"{"capability_version":2,"model_ratio_changes":[],"group_ratio":{"g":2}}"#,
+        ] {
+            assert_eq!(
+                identify_price_command(invalid.as_bytes()),
+                PricingCommand::ModelRatio
+            );
+            assert!(serde_json::from_str::<ModelRatioBatchWire>(invalid).is_err());
+        }
+        let parsed: ModelRatioBatchWire = serde_json::from_str(
+            r#"{"capability_version":2,"model_ratio_changes":[{"model":"m","expected":null,"value":2}]}"#,
+        ).unwrap();
+        assert_eq!(parsed.into_changes().unwrap()[0].expected, None);
     }
 
     #[test]
