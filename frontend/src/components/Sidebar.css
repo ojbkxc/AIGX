@@ -135,11 +135,3 @@
 .sidebar-user-menu .sidebar-checkin-row[data-eligible='true']:hover {
   background: var(--primary-hover);
 }
-
-.sidebar-remember-account {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 40px;
-  cursor: pointer;
-}

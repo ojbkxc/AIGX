@@ -499,6 +499,11 @@ function officialPayloadOf(row: PublicPricingModel): {
   };
 }
 
+function isFreeForBillingMode(row: PublicPricingModel, billingMode: BillingMode): boolean {
+  if (isUnpriced(row)) return false;
+  return billingMode === 'count' ? priceTypeOf(row.price_type) === 'free' : isFreeModel(row);
+}
+
 /**
  * 模型名单元格：展开箭头 + 名称（ellipsis，title 全名）+ 徽标。
  * - 免费徽标只针对当前套餐；按次套餐不会把按量免费当作免费调用；
@@ -522,9 +527,7 @@ function renderModelCell(
   displayRow: PublicPricingModel = row,
 ): ReactNode {
   const unpriced = isUnpriced(row);
-  const free = !unpriced && (billingMode === 'count'
-    ? priceTypeOf(displayRow.price_type) === 'free'
-    : isFreeModel(displayRow));
+  const free = !unpriced && isFreeForBillingMode(displayRow, billingMode);
   // 免费不是折扣：免费时不渲染折扣徽标（即便预览行价格碰巧命中）。
   const deal = free ? null : officialDealOf(displayRow, groupRatio, language);
   const delisted = isDelisted(row);
@@ -1276,20 +1279,22 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const picked = useMemo(() => baseRows.filter(row => selected.has(row.model_name)), [baseRows, selected]);
   const comparing = compareOnly && picked.length > 0;
   const compareBox = (name: string) => (
-    <input
-      type="checkbox"
-      className="mpg-compare-box"
-      aria-label={t('对比 {{model}}', { model: name })}
-      title={t('对比 {{model}}', { model: name })}
-      checked={selected.has(name)}
-      onChange={() => {
-        const next = new Set(selected);
-        if (next.has(name)) next.delete(name);
-        else next.add(name);
-        if (picked.length <= 1) setCompareOnly(false);
-        setSelected(next);
-      }}
-    />
+    <label className="mpg-compare-target">
+      <input
+        type="checkbox"
+        className="mpg-compare-box"
+        aria-label={t('对比 {{model}}', { model: name })}
+        title={t('对比 {{model}}', { model: name })}
+        checked={selected.has(name)}
+        onChange={() => {
+          const next = new Set(selected);
+          if (next.has(name)) next.delete(name);
+          else next.add(name);
+          if (picked.length <= 1) setCompareOnly(false);
+          setSelected(next);
+        }}
+      />
+    </label>
   );
 
   /** 搜索（模型名）+ 计价类型 + 有缓存价 筛选后的可见行（排序前）。 */
@@ -1299,11 +1304,15 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     return baseRows.filter((m) => {
       const name = m.model_name.toLowerCase();
       if (q && (exactModel ? name !== q : !name.includes(q))) return false;
-      if (priceType !== 'all' && priceTypeOf(m.price_type) !== priceType) return false;
+      if (priceType === 'free') {
+        if (!isFreeForBillingMode(m, billingMode)) return false;
+      } else if (priceType !== 'all' && priceTypeOf(m.price_type) !== priceType) {
+        return false;
+      }
       if (cacheFilter === 'has' && !hasCachePrice(m)) return false;
       return true;
     });
-  }, [baseRows, query, exactModel, priceType, cacheFilter, comparing, picked]);
+  }, [baseRows, query, exactModel, priceType, cacheFilter, comparing, picked, billingMode]);
 
   /**
    * 输入/输出价排序只适用于同口径的按量视图。
@@ -1325,7 +1334,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     // 每行只算一次。全表共用同一币种和单位，换算不影响实付价的相对顺序。
     const ranked = visibleRows.map(row => {
       const unpriced = isUnpriced(row);
-      const free = !unpriced && isFreeModel(row);
+      const free = isFreeForBillingMode(row, billingMode);
       const base = effectiveSort.key === 'input' ? row.input_price : row.output_price;
       const price = effectiveSort.key === 'model' || unpriced
         ? null : applyRatios(base ?? null, rowModelRatio(row), groupRatio);
@@ -1339,7 +1348,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       return (a.price - b.price) * dir;
     });
     return ranked.map(item => item.row);
-  }, [visibleRows, effectiveSort, groupRatio]);
+  }, [visibleRows, effectiveSort, groupRatio, billingMode]);
 
   const isEmpty = !isLoading && !isError && data != null && filtered.length === 0;
 
@@ -1638,8 +1647,16 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const symbol = currencySymbol(currency);
   const unitLabel = t('百万 Token');
   /** 表头动态单位：按量价（¥/百万 Token）、按次价（¥/次）—— 货币/单位切换即更新。 */
+  const volumeUnit = `${symbol} / ${unitLabel}`;
+  const countUnit = `${symbol} / ${t('次')}`;
   const volumeHeader = `${t('按量价')}（${symbol}/${unitLabel}）`;
   const countHeader = `${t('按次价')}（${symbol}/${t('次')}）`;
+  const priceHeader = (name: string, units: string, accessible: string, title: string) => (
+    <th className="ta-right mpg-price-heading" title={title} aria-label={accessible}>
+      <span>{name}</span>
+      <small className="mpg-price-unit">{units}</small>
+    </th>
+  );
   const sortValue =
     effectiveSort.key === 'model' ? 'model' : `${effectiveSort.key}-${effectiveSort.dir}`;
 
@@ -1908,18 +1925,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 <tr>
                   <th>{t('模型')}</th>
                   <th>{t('计价类型')}</th>
-                  <th
-                    className="ta-right"
-                    title={t('输入 / 输出 / 缓存价；按当前货币与单位换算')}
-                  >
-                    {volumeHeader}
-                  </th>
-                  <th
-                    className="ta-right"
-                    title={t('每次调用的价格；按不同套餐分别标注')}
-                  >
-                    {countHeader}
-                  </th>
+                  {priceHeader(t('按量价'), volumeUnit, volumeHeader, t('输入 / 输出 / 缓存价；按当前货币与单位换算'))}
+                  {priceHeader(t('按次价'), countUnit, countHeader, t('每次调用的价格；按不同套餐分别标注'))}
                   <th className="ta-right">{t('操作')}</th>
                 </tr>
               </thead>
@@ -2052,18 +2059,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               <thead>
                 <tr>
                   <th>{t('模型')}</th>
-                  <th
-                    className="ta-right"
-                    title={t('输入 / 输出 / 缓存价；按当前货币与单位换算')}
-                  >
-                    {volumeHeader}
-                  </th>
-                  <th
-                    className="ta-right"
-                    title={t('每次调用的价格；按不同套餐分别标注')}
-                  >
-                    {countHeader}
-                  </th>
+                  {priceHeader(t('按量价'), volumeUnit, volumeHeader, t('输入 / 输出 / 缓存价；按当前货币与单位换算'))}
+                  {priceHeader(t('按次价'), countUnit, countHeader, t('每次调用的价格；按不同套餐分别标注'))}
                   {admin && <th className="ta-right">{t('操作')}</th>}
                 </tr>
               </thead>

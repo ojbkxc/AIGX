@@ -47,7 +47,7 @@ export const endpoints = {
 
   // Auth
   logout: (): Promise<ApiResponse<MessageResult>> =>
-    request<ApiResponse<MessageResult>>('POST', `${API_BASE}/auth/logout`),
+    request<ApiResponse<MessageResult>>('POST', `${API_BASE}/auth/logout`, null, { skipAuthRedirect: true }),
 
   // Models（网关可用模型列表，用于对话调试模型下拉）
   // 通用网关语义：模型来自渠道声明的 models 聚合。登录用户均可访问

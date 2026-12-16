@@ -831,6 +831,7 @@ test.describe('模型管理', () => {
   test('价格页（普通用户）：极简 3 列双计价、无操作列、免费显示免费', async ({
     page,
     pageErrors,
+    isMobile,
   }) => {
     // 捕获普通用户拿到的公开定价原文：桩故意含 2 行 listed=false（泄漏形态），
     // 用来证明「不渲染」是前端防御过滤的结果，而不是桩根本没下发。
@@ -843,6 +844,8 @@ test.describe('模型管理', () => {
 
     const displayCurrency = page.getByRole('combobox', { name: '货币' });
     await expect(displayCurrency).toHaveValue('USD');
+    await expect(page.locator('.mpg-price-unit').nth(0)).toHaveText('$ / 百万 Token');
+    await expect(page.locator('.mpg-price-unit').nth(1)).toHaveText('$ / 次');
     await displayCurrency.selectOption('CNY');
 
     // 顶部计费方式提示条对普通用户同样可见（知道自己是哪种扣费）
@@ -899,6 +902,18 @@ test.describe('模型管理', () => {
     expect(customerPayload.data.models.filter((m) => m.priced === false).length).toBe(1);
     // 用户端不显示计价类型图例块（图例已整体移除）
     await expect(page.locator('.mpg-legend')).toHaveCount(0);
+
+    const compare = glmRow.getByRole('checkbox', { name: '对比 glm-4.7-flash' });
+    const hitArea = glmRow.locator('.mpg-compare-target');
+    if (isMobile) {
+      const target = await hitArea.boundingBox();
+      expect(target?.width).toBeGreaterThanOrEqual(44);
+      expect(target?.height).toBeGreaterThanOrEqual(44);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+    }
+    await hitArea.click();
+    await expect(compare).toBeChecked();
+    await expect(page.getByRole('button', { name: /对比已选/ })).toBeVisible();
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

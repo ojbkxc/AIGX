@@ -1,7 +1,9 @@
 import React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { clearSession } from '../api/auth-session';
-import { readLastSignIn, saveLastSignIn } from '../lib/last-sign-in';
+import { saveLastSignIn } from '../lib/last-sign-in';
+import { getString } from '../lib/storage';
+import { STORAGE_KEYS } from '../lib/storage-keys';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getLanguageCycle, setLanguage } from '../i18n';
@@ -19,7 +21,6 @@ import MobileDrawer from './ui/MobileDrawer';
 import MobilePrimaryNav from './MobilePrimaryNav';
 import SidebarCheckin from './SidebarCheckin';
 import GlobalSearchEntry from './GlobalSearchEntry';
-import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
 import { useSidebarLayout } from '../hooks/useSidebarLayout';
 import {
   SIDEBAR_GROUPS,
@@ -96,22 +97,20 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
     };
   }, [userMenuOpen]);
 
-  const rememberOnLogout = React.useRef(false);
-  const handleLogout = async (): Promise<void> => {
-    const remembered = rememberOnLogout.current ? email : null;
-    try {
-      await api.logout();
-    } catch {
-      // Ignore logout errors
-    }
-    saveLastSignIn(remembered);
+  const loggingOut = React.useRef(false);
+  const handleLogout = (): void => {
+    if (loggingOut.current) return;
+    loggingOut.current = true;
+    setUserMenuOpen(false);
+    // Keep the browser-local sign-in hint, never the authenticated session.
+    saveLastSignIn(getString(STORAGE_KEYS.AUTH.EMAIL));
+    // request() captures the old authorization header synchronously. Exiting
+    // the local session doesn't have to wait for the server response.
+    void api.logout().catch(() => undefined);
     clearSession();
     queryClient.clear();
     navigate('/login', { replace: true });
   };
-
-  // 退出登录二次确认：误触不应直接登出丢上下文
-  const [logoutConfirmOpen, setLogoutConfirmOpen] = React.useState<boolean>(false);
 
   const toggleTheme = (): void => {
     void cycleTheme();
@@ -289,7 +288,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
                 {currentLanguage.label}
               </span>
             </button>
-            <button type="button" className="sidebar-user-menu-danger" onClick={() => { setUserMenuOpen(false); rememberOnLogout.current = readLastSignIn() === email; setLogoutConfirmOpen(true); }}>
+            <button type="button" className="sidebar-user-menu-danger" onClick={handleLogout}>
               <LogOut size={13} />
               <span>{t('退出登录')}</span>
             </button>
@@ -297,26 +296,6 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
         </div>
       </div>
 
-      {/* 退出登录二次确认：误触不应直接登出 */}
-      <ConfirmDialog
-        state={logoutConfirmOpen ? {
-          title: t('退出登录'),
-          message: (
-            <>
-              <p>{t('确定要退出当前账号吗？')}</p>
-              <label className="sidebar-remember-account">
-                <input type="checkbox" defaultChecked={rememberOnLogout.current}
-                  onChange={(event) => { rememberOnLogout.current = event.currentTarget.checked; }} />
-                {t('在此浏览器记住账号')}
-              </label>
-            </>
-          ),
-          confirmText: t('退出'),
-          danger: true,
-          onConfirm: () => handleLogout(),
-        } as ConfirmState : null}
-        onClose={() => setLogoutConfirmOpen(false)}
-      />
     </aside>
   );
 }

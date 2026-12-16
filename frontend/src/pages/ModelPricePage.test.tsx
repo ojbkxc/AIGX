@@ -673,6 +673,29 @@ describe('ModelPricePage — 计费方式横幅（user_billing_mode）', () => {
 });
 
 describe('ModelPricePage — 筛选栏', () => {
+  for (const billingMode of ['token', 'count'] as const) {
+    it(`免费筛选跟随当前套餐：${billingMode}`, async () => {
+      stubPricingApi({
+        ...PRICING_DATA,
+        user_billing_mode: billingMode,
+        models: [
+          { model_name: 'explicit-free', price_type: 'free', input_price: 0, output_price: 0 },
+          { model_name: 'zero-token', price_type: 'token', input_price: 0, output_price: 0 },
+          { model_name: 'dual-paid', price_type: 'token', input_price: 0, output_price: 0, count_price: 0.2 },
+          { model_name: 'missing-price', price_type: 'token', priced: false, input_price: 0, output_price: 0 },
+        ],
+      });
+      renderPage();
+      await screen.findByText('dual-paid');
+      expect(rowOf('zero-token').querySelector('.mpg-free-badge') !== null).toBe(billingMode === 'token');
+      fireEvent.click(within(priceTypeGroup()).getByRole('button', { name: /^免费$/ }));
+      expect(screen.getByText('explicit-free')).toBeTruthy();
+      expect(Boolean(screen.queryByText('zero-token'))).toBe(billingMode === 'token');
+      expect(screen.queryByText('dual-paid')).toBeNull();
+      expect(screen.queryByText('missing-price')).toBeNull();
+    });
+  }
+
   it('计价类型分段：按次只留 count 模型', async () => {
     setAdmin();
     stubPricingApi();

@@ -101,61 +101,66 @@ test('provider discovery failure leaves the password form and policy links usabl
   await expect(page.getByRole('link', { name: '使用条款' })).toBeVisible();
 });
 
-for (const remember of [false, true]) {
-  test(`logout ${remember ? 'explicitly remembers an account' : 'does not remember by default'}`, async ({ page, isMobile }) => {
-    const email = 'reader@example.test';
-    await page.addInitScript((accountEmail) => {
-      if (sessionStorage.getItem('test-session-seeded')) return;
-      sessionStorage.setItem('test-session-seeded', '1');
-      localStorage.setItem('i18n_lang', 'zh');
-      localStorage.setItem('email', accountEmail);
-      localStorage.setItem('role', 'user');
-      localStorage.setItem('token', 'mock-login-session');
-      localStorage.setItem('expires_at', String(Date.now() + 3600000));
-    }, email);
-    await page.route('**/api/auth/logout', (route) => route.fulfill({ json: { success: true } }));
-    await page.goto('/');
-    if (isMobile) await page.getByRole('button', { name: '打开菜单', exact: true }).click();
-    await page.getByRole('button', { name: '账户菜单', exact: true }).click();
-    await page.getByRole('button', { name: '退出登录', exact: true }).click();
-    const logout = page.getByRole('dialog', { name: '退出登录', exact: true });
-    const toggle = logout.getByRole('checkbox', { name: '在此浏览器记住账号' });
-    await expect(toggle).not.toBeChecked();
-    if (remember) await toggle.check();
-    await logout.getByRole('button', { name: '退出', exact: true }).click();
-    await expect(page).toHaveURL(/\/login$/);
-    expect(await page.evaluate(() => localStorage.getItem('token'))).toBeNull();
-    await page.reload();
-    const last = page.getByRole('button', { name: /^上次登录的账号 / });
-    const input = page.getByRole('textbox', { name: '邮箱 / 用户名' });
-    if (!remember) {
-      await expect(input).toHaveValue('');
-      await expect(last).toHaveCount(0);
-      return;
-    }
-    await expect(input).toHaveCount(0);
-    await expect(page.getByRole('group', { name: '第三方登录' })).toHaveCount(0);
-    await expect(page.getByRole('link', { name: '创建账户', exact: true })).toHaveAttribute('href', '/register');
-    await expect(last).toContainText('r•••@example.test');
-    await expect(last).not.toContainText(email);
-    await page.getByRole('button', { name: '登录其他账户', exact: true }).click();
-    await expect(input).toHaveValue('');
-    await expect(input).toBeFocused();
-    await page.getByRole('button', { name: '返回账户选择', exact: true }).click();
-    await expect(last).toBeFocused();
-    await last.click();
-    await expect(input).toHaveValue(email);
-    await expect(page.getByLabel('密码', { exact: true })).toBeFocused();
-    await expect(page.getByLabel('密码', { exact: true })).toHaveValue('');
-    expect(await page.evaluate(() => localStorage.getItem('token'))).toBeNull();
-    await page.reload();
-    await page.getByRole('button', { name: '移除上次登录的账号', exact: true }).click();
-    await expect(input).toBeFocused();
-    await page.reload();
-    await expect(last).toHaveCount(0);
-    await expect(input).toHaveValue('');
+test('logout immediately clears the session and silently remembers the account', async ({ page, isMobile }) => {
+  const email = 'reader@example.test';
+  await page.addInitScript((accountEmail) => {
+    if (sessionStorage.getItem('test-session-seeded')) return;
+    sessionStorage.setItem('test-session-seeded', '1');
+    localStorage.setItem('i18n_lang', 'zh');
+    localStorage.setItem('email', accountEmail);
+    localStorage.setItem('role', 'user');
+    localStorage.setItem('token', 'mock-login-session');
+    localStorage.setItem('expires_at', String(Date.now() + 3600000));
+  }, email);
+  let releaseLogout: () => void = () => {};
+  const pendingLogout = new Promise<void>((resolve) => { releaseLogout = resolve; });
+  let requests = 0;
+  let authorization: string | undefined;
+  await page.route('**/api/auth/logout', async (route) => {
+    requests++;
+    authorization = route.request().headers().authorization;
+    await pendingLogout;
+    await route.fulfill({ status: 401, json: { success: false } });
   });
-}
+  await page.goto('/');
+  if (isMobile) await page.getByRole('button', { name: '打开菜单', exact: true }).click();
+  await page.getByRole('button', { name: '账户菜单', exact: true }).click();
+  await page.getByRole('button', { name: '退出登录', exact: true }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole('dialog', { name: '退出登录', exact: true })).toHaveCount(0);
+  await expect.poll(() => requests).toBe(1);
+  expect(authorization).toBe('Bearer mock-login-session');
+  expect(await page.evaluate(() =>
+    ['token', 'email', 'username', 'role', 'expires_at'].map((key) => localStorage.getItem(key)),
+  )).toEqual([null, null, null, null, null]);
+  const completed = page.waitForResponse('**/api/auth/logout');
+  releaseLogout();
+  await completed;
+  await page.reload();
+  const last = page.getByRole('button', { name: /^上次登录的账号 / });
+  const input = page.getByRole('textbox', { name: '邮箱 / 用户名' });
+  await expect(input).toHaveCount(0);
+  await expect(page.getByRole('group', { name: '第三方登录' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: '创建账户', exact: true })).toHaveAttribute('href', '/register');
+  await expect(last).toContainText('r•••@example.test');
+  await expect(last).not.toContainText(email);
+  await page.getByRole('button', { name: '登录其他账户', exact: true }).click();
+  await expect(input).toHaveValue('');
+  await expect(input).toBeFocused();
+  await page.getByRole('button', { name: '返回账户选择', exact: true }).click();
+  await expect(last).toBeFocused();
+  await last.click();
+  await expect(input).toHaveValue(email);
+  await expect(page.getByLabel('密码', { exact: true })).toBeFocused();
+  await expect(page.getByLabel('密码', { exact: true })).toHaveValue('');
+  expect(await page.evaluate(() => localStorage.getItem('token'))).toBeNull();
+  await page.reload();
+  await page.getByRole('button', { name: '移除上次登录的账号', exact: true }).click();
+  await expect(input).toBeFocused();
+  await page.reload();
+  await expect(last).toHaveCount(0);
+  await expect(input).toHaveValue('');
+});
 
 test('a password reset link is not intercepted by the remembered-account view', async ({ page }) => {
   await page.addInitScript(() => {

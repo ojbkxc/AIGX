@@ -8,7 +8,7 @@ function validEmail(raw: string | null): string | null {
   return email && email.length <= 254 && /^[^@\s]+@[^@\s]+$/.test(email) ? email : null;
 }
 
-/** Optional browser-local convenience. Never reads or stores a credential. */
+/** Browser-local sign-in hint. Never reads or stores a credential. */
 export function readLastSignIn(): string | null {
   try {
     return validEmail(getString(key));
