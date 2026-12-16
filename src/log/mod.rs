@@ -4389,14 +4389,24 @@ mod tests {
         };
 
         let ok_rows = rows_for("OK");
-        assert_eq!(ok_rows.len(), 3, "ok = 2xx without a real error (cache hit stays ok)");
+        assert_eq!(
+            ok_rows.len(),
+            3,
+            "ok = 2xx without a real error (cache hit stays ok)"
+        );
         assert!(ok_rows.iter().all(|row| row.status_code == 200));
         assert!(ok_rows.iter().any(|row| row.cache_hit));
-        assert!(ok_rows.iter().any(|row| row.error_msg.as_deref() == Some("   ")));
+        assert!(ok_rows
+            .iter()
+            .any(|row| row.error_msg.as_deref() == Some("   ")));
 
         for status in ["error", "failed"] {
             let rows = rows_for(status);
-            assert_eq!(rows.len(), 3, "failed alias == error (running and cache hits excluded)");
+            assert_eq!(
+                rows.len(),
+                3,
+                "failed alias == error (running and cache hits excluded)"
+            );
             assert!(rows.iter().all(|row| row.status_code != 0));
             assert!(rows.iter().all(|row| !row.cache_hit));
         }

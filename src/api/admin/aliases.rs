@@ -1682,10 +1682,7 @@ mod alias_extension_tests {
 
     #[test]
     fn stats_status_param_accepts_a2a_aliases_and_reports_unknown() {
-        assert_eq!(
-            normalize_status_request(&params(&[])),
-            (None, false)
-        );
+        assert_eq!(normalize_status_request(&params(&[])), (None, false));
         assert_eq!(
             normalize_status_request(&params(&[("status", " OK ")])),
             (Some("ok"), false)
@@ -1730,8 +1727,7 @@ mod alias_extension_tests {
         assert_eq!(page.limit, STATS_REQUESTS_DEFAULT_LIMIT);
         let page = StatsPage::from_params(&params(&[("limit", "9999")]));
         assert_eq!(
-            page.limit,
-            STATS_REQUESTS_MAX_LIMIT,
+            page.limit, STATS_REQUESTS_MAX_LIMIT,
             "limit must not exceed the store clamp or pagination skips rows"
         );
         assert_eq!(page.limit, crate::log::RequestLogStore::PAGE_SIZE_MAX);

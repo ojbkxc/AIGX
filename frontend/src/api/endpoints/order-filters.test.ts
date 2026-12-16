@@ -14,10 +14,10 @@ const jsonResponse = (): Response => new Response(
   { status: 200, headers: { 'Content-Type': 'application/json' } },
 );
 
-let fetchMock: ReturnType<typeof vi.fn>;
+const fetchMock = vi.fn<Parameters<typeof fetch>, Promise<Response>>(async () => jsonResponse());
 
 beforeEach(() => {
-  fetchMock = vi.fn(async () => jsonResponse());
+  fetchMock.mockClear();
   vi.stubGlobal('fetch', fetchMock);
 });
 
