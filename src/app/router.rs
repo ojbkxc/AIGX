@@ -16,7 +16,7 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
     let body_limit_state = state.clone();
     let body_limit_mw = tower::ServiceBuilder::new().map_request(
         move |mut req: axum::http::Request<axum::body::Body>| {
-            let limit = body_limit_state.config_manager.max_request_body_mb().max(1) * 1024 * 1024;
+            let limit = body_limit_state.config_manager.max_request_body_bytes();
             req.extensions_mut()
                 .insert(axum::extract::DefaultBodyLimit::max(limit));
             req

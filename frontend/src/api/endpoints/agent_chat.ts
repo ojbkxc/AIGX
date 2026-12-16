@@ -69,8 +69,8 @@ export const endpoints = {
   getAgentConfig: (): Promise<ApiResponse<AgentConfigView>> =>
     request<ApiResponse<AgentConfigView>>('GET', `${API_BASE}/agent/config`),
   // ==================== 聊天会话（按用户隔离的对话记录） ====================
-  listChatSessions: (): Promise<ApiResponse<Array<ChatSessionSummary>>> =>
-    request<ApiResponse<Array<ChatSessionSummary>>>('GET', `${API_BASE}/chat/sessions`),
+  listChatSessions: (): Promise<ApiResponse<Array<ChatSessionSummary>> & { max_request_body_bytes?: number }> =>
+    request<ApiResponse<Array<ChatSessionSummary>> & { max_request_body_bytes?: number }>('GET', `${API_BASE}/chat/sessions`),
   createChatSession: (data: { title?: string; model?: string; updated_at?: number; dreamland_character_ids?: string[] } = {}): Promise<ApiResponse<ChatSessionSummary>> =>
     request<ApiResponse<ChatSessionSummary>>('POST', `${API_BASE}/chat/sessions`, data),
   getChatSession: (id: string, signal?: AbortSignal): Promise<ApiResponse<{ session: ChatSessionSummary; messages: Array<{ role: string; content: string; extra?: unknown }> }>> =>
