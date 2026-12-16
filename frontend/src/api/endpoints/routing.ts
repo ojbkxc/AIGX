@@ -63,14 +63,34 @@ import { handleUnauthorized } from '../auth-session';
 import { API_BASE, authHeaders, buildQuery, request } from '../client';
 import { testChannelChatStream } from '../stream';
 
+/** Backend caps `?model=` at 256 UTF-8 bytes; bound before sending instead of
+ * turning a pasted/overlong value into a 400. */
+function boundRoutingModel(raw?: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const encoder = new TextEncoder();
+  if (encoder.encode(trimmed).length <= 256) return trimmed;
+  let out = '';
+  let bytes = 0;
+  for (const ch of Array.from(trimmed)) {
+    const size = encoder.encode(ch).length;
+    if (bytes + size > 256) break;
+    out += ch;
+    bytes += size;
+  }
+  return out || undefined;
+}
+
 export const endpoints = {
   // ── 路由工作台（be-routing）：workspace 覆盖对比 / flow 请求流向 / trace 跟踪 ──
   // 契约形状见 types/routing-workspace.ts；端点未就绪时 404，调用方按空态降级。
-  getRoutingWorkspace: (model?: string): Promise<ApiResponse<RoutingWorkspaceView>> =>
-    request<ApiResponse<RoutingWorkspaceView>>(
+  getRoutingWorkspace: (model?: string): Promise<ApiResponse<RoutingWorkspaceView>> => {
+    const bounded = boundRoutingModel(model);
+    return request<ApiResponse<RoutingWorkspaceView>>(
       'GET',
-      `${API_BASE}/routing/workspace${model ? `?model=${encodeURIComponent(model)}` : ''}`,
-    ),
+      `${API_BASE}/routing/workspace${bounded ? `?model=${encodeURIComponent(bounded)}` : ''}`,
+    );
+  },
   getRoutingFlow: (query: RoutingFlowQuery): Promise<ApiResponse<RoutingFlowSnapshot>> =>
     request<ApiResponse<RoutingFlowSnapshot>>('GET', `${API_BASE}/routing/flow?${buildQuery({ ...query })}`),
   getRoutingTrace: (query: RoutingTraceQuery): Promise<ApiResponse<RoutingTraceList>> =>

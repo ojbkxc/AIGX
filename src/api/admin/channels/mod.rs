@@ -97,7 +97,34 @@ const KNOWN_CHANNEL_TYPE_FILTERS: &[&str] = &[
     "vertex-ai",
     "vertex_ai",
     "google_vertex",
+    "plugin",
 ];
+
+#[cfg(test)]
+mod channel_filter_contract_tests {
+    use super::KNOWN_CHANNEL_TYPE_FILTERS;
+    use crate::channel::ChannelType;
+
+    #[test]
+    fn legacy_channel_type_filter_accepts_every_canonical_type() {
+        for kind in [
+            ChannelType::Cloudflare,
+            ChannelType::OpenaiCompatible,
+            ChannelType::Anthropic,
+            ChannelType::Gemini,
+            ChannelType::Zai,
+            ChannelType::Account,
+            ChannelType::Vertex,
+            ChannelType::Plugin,
+        ] {
+            assert!(
+                KNOWN_CHANNEL_TYPE_FILTERS.contains(&kind.as_str()),
+                "legacy ?channel_type={} must not be silently ignored",
+                kind.as_str()
+            );
+        }
+    }
+}
 
 /// 多 Key 编辑输入（三态见 [`ChannelRequest::api_keys`]）。
 ///

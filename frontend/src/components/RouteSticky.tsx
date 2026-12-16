@@ -118,8 +118,11 @@ export default function RouteSticky(): JSX.Element {
    * 不会误清别的模型 —— A2A 的确认文案与按钮也随 model 变化。
    */
   const [modelScope, setModelScope] = useState('');
-  /** 每个模型的粘滞条数（筛选下拉的候选，取自当前快照） */
-  const modelsInScope = Array.from(new Set(entries.map((e) => splitStickyId(e.id).model).filter(Boolean))).sort();
+  /** 每个模型的粘滞条数（筛选下拉的候选，取自当前快照；保留已选模型） */
+  const modelsInScope = Array.from(new Set([
+    ...entries.map((e) => splitStickyId(e.id).model).filter(Boolean),
+    ...(modelScope ? [modelScope] : []),
+  ])).sort();
   const visible = modelScope ? entries.filter((e) => splitStickyId(e.id).model === modelScope) : entries;
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const debounceRef = useRef<number | null>(null);

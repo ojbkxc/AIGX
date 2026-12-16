@@ -1780,7 +1780,8 @@ export interface DiagnosticsSummary {
   };
   errors_24h: {
     total_failures: number;
-    top: Array<{ status_code: number; count: number; error_msg?: string }>;
+    /** `last_message` is the backend field; `error_msg` is kept for older snapshots. */
+    top: Array<{ status_code: number; count: number; last_message?: string | null; error_msg?: string }>;
   };
   /** Recorded holds only; older backends do not include this aggregate. */
   subscription_pending_holds?: {
