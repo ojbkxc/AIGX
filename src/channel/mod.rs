@@ -45,6 +45,7 @@ pub(crate) mod image_options;
 pub mod prober;
 /// 路由策略配置（对照 Agent2API「设置 → 路由」：策略/粘性/断路器/调度权重可配）
 pub mod routing_policy;
+mod test_observation;
 // ── 阶段3：响应质量分级（喂给断路器/调度器）──────────────────────────
 //
 // （延迟/错误率/吞吐量），用于渠道选择。
@@ -2231,16 +2232,38 @@ impl ChannelStore {
         true
     }
 
-    /// 保存最近一次连通性测试结果（response_time/test_time），持久化。
-    pub fn save_test_result(&self, id: &str, latency_ms: u64) {
-        let mut channels = self.channels.write();
-        if let Some(ch) = channels.iter_mut().find(|c| c.id == id) {
+    /// 保存当前渠道的探测延迟，不允许已等待的旧请求覆盖新探测或新配置。
+    pub fn save_test_result(&self, observed: &Channel, started_at: i64, latency_ms: u64) {
+        let updated_at = chrono::Utc::now().timestamp();
+        {
+            let mut channels = self.channels.write();
+            let Some(ch) = channels.iter_mut().find(|c| c.id == observed.id) else {
+                return;
+            };
+            if !test_observation::same_probe_target(observed, ch)
+                || ch.test_time.is_some_and(|previous| previous >= started_at)
+            {
+                return;
+            }
             ch.response_time = Some(latency_ms);
-            ch.test_time = Some(chrono::Utc::now().timestamp());
-            ch.updated_at = chrono::Utc::now().timestamp();
-            self.persist_async(ch);
+            ch.test_time = Some(started_at);
+            ch.updated_at = ch.updated_at.max(updated_at);
+            self.publish_snapshot(&channels);
         }
-        self.publish_snapshot(&channels);
+        let store = self.store.clone();
+        let observed = observed.clone();
+        let flush = move || {
+            if let Err(error) =
+                test_observation::persist(&store, observed, started_at, updated_at, latency_ms)
+            {
+                tracing::warn!(%error, "Channel probe observation was not persisted");
+            }
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn_blocking(flush));
+        } else {
+            flush();
+        }
     }
 
     /// 保存最近一次查询到的上游余额（balance/credit），持久化。
