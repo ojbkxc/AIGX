@@ -888,7 +888,7 @@ pub(crate) async fn handle_chat_completions(
                     &gateway_prompt,
                 )
                 .map(|mut rebuilt| {
-                    crate::purge::apply_request(&mut rebuilt, &purge_cfg, &model);
+                    crate::purge::apply_request_without_stats(&mut rebuilt, &purge_cfg, &model);
                     rebuilt
                 })
             });
@@ -1401,6 +1401,7 @@ pub(crate) async fn handle_chat_completions(
                 log.record_purge_evaluation(
                     purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
                 );
+                log.record_purge_detail(&purge_applied);
                 log.special_route = special_route.clone();
                 log.user_id = api_key.user_id.clone();
                 log.key_id = Some(api_key.id.clone());
@@ -2038,6 +2039,7 @@ pub(crate) async fn handle_chat_completions(
             log.record_purge_evaluation(
                 purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
             );
+            log.record_purge_detail(&purge_applied);
             log.special_route = special_route.clone();
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
@@ -2222,7 +2224,7 @@ pub(crate) async fn handle_chat_completions(
                     &gateway_prompt,
                 )
                 .map(|mut rebuilt| {
-                    crate::purge::apply_request(&mut rebuilt, &purge_cfg, &model);
+                    crate::purge::apply_request_without_stats(&mut rebuilt, &purge_cfg, &model);
                     rebuilt
                 })
             });
@@ -2722,6 +2724,7 @@ pub(crate) async fn handle_chat_completions(
                 log.record_purge_evaluation(
                     purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
                 );
+                log.record_purge_detail(&purge_applied);
                 log.special_route = special_route.clone();
                 log.user_id = api_key.user_id.clone();
                 log.key_id = Some(api_key.id.clone());
@@ -2912,6 +2915,7 @@ pub(crate) async fn handle_chat_completions(
             log.record_purge_evaluation(
                 purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
             );
+            log.record_purge_detail(&purge_applied);
             log.special_route = special_route.clone();
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());

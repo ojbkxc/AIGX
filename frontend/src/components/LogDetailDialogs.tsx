@@ -84,6 +84,12 @@ export function RequestLogDetail({ log, admin, onClose }: {
     { label: t('状态码'), value: String(log.status_code ?? '—') },
     // 破甲控制台使用标记（后端仅对管理员下发，普通用户已剥离）
     ...(admin && hasPurgeObservation(log) ? [{ label: t('破甲控制台'), value: `${t(purgeObservationLabel(log.purge_applied, log.purge_evaluated))} · ${t(REQUEST_FLAG_NOTE)}` }] : []),
+    ...(admin && log.purge_preset_id ? [{
+      label: t('命中的预设'),
+      value: `${log.purge_preset_id}${log.purge_match_kind ? ` (${log.purge_match_kind})` : ''}`,
+      mono: true,
+    }] : []),
+    ...(admin && log.purge_structured_appended === true ? [{ label: t('结构化后缀'), value: t('已追加') }] : []),
     ...(admin && log.key_id && !src ? [{ label: 'API Key ID', value: log.key_id, mono: true }] : []),
     ...(admin && log.ip ? [{ label: 'IP', value: log.ip, mono: true }] : []),
   ];

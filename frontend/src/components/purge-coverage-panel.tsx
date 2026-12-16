@@ -135,12 +135,14 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
   const universalCount = data.rows.filter((r) => r.match_kind === 'universal').length;
   const weakCount = data.rows.filter(isWeak).length;
   const exactCount = data.rows.filter((r) => r.match_kind === 'exact').length;
+  const familyCount = data.rows.filter((r) => r.match_kind === 'family').length;
+  const pinnedCount = data.rows.filter((r) => r.match_kind === 'pinned').length;
 
   return (
     <Card title={t('模型套甲总览')}>
       {/* 一句话 + 一排统计：新手第一眼就知道全局 */}
       <p className="purge-coverage-hint" data-testid="purge-coverage-summary">
-        {t('{{total}} 个启用模型：{{covered}} 个有预设可套，{{uncovered}} 个没有', {
+        {t('{{total}} 个启用模型：{{covered}} 个有预设可套（含通用兜底），{{uncovered}} 个没有', {
           total: data.total,
           covered: data.covered,
           uncovered: data.uncovered,
@@ -152,7 +154,10 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
       <div className="purge-coverage-stats" data-testid="purge-coverage-stats">
         <span>{t('已套甲：{{n}}', { n: data.covered })}</span>
         <span>{t('未套甲：{{n}}', { n: data.uncovered })}</span>
-        <span>{t('走通用兜底：{{n}}', { n: universalCount })}</span>
+        <span data-testid="purge-coverage-exact-count">{t('同名命中：{{n}}', { n: exactCount })}</span>
+        <span data-testid="purge-coverage-family-count">{t('同厂商族：{{n}}', { n: familyCount })}</span>
+        <span data-testid="purge-coverage-pinned-count">{t('点名固定：{{n}}', { n: pinnedCount })}</span>
+        <span data-testid="purge-coverage-universal-count">{t('走通用兜底：{{n}}', { n: universalCount })}</span>
         {weakCount > 0 ? <span data-testid="purge-coverage-weak-count">{t('弱匹配（族/兜底）：{{n}}', { n: weakCount })}</span> : null}
       </div>
       {weakCount > 0 ? (

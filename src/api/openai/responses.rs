@@ -515,6 +515,7 @@ pub(crate) async fn handle_responses(
         log.request_id = Some(request_id.clone());
         log.upstream_request_id = ctx.upstream_request_id();
         log.record_purge_evaluation(purge_log_applied);
+        log.record_purge_detail(&purge_applied);
         crate::api::client_id::attach(&mut log, &client);
         crate::log::inflight::DisconnectLogGuard::new(state.log_store.clone(), log, request_start)
     };
@@ -792,6 +793,7 @@ pub(crate) async fn handle_responses(
             log.request_id = Some(request_id.clone());
             log.upstream_request_id = ctx.upstream_request_id();
             log.record_purge_evaluation(purge_log_applied);
+            log.record_purge_detail(&purge_applied);
             crate::api::client_id::attach(&mut log, &client);
             // log_body：失败路径快照——上游原始错误信息进 response_body
             if debug_request_body.is_some() {
@@ -929,6 +931,7 @@ pub(crate) async fn handle_responses(
             log.request_id = Some(request_id.clone());
             log.upstream_request_id = ctx.upstream_request_id();
             log.record_purge_evaluation(purge_log_applied);
+            log.record_purge_detail(&purge_applied);
             crate::api::client_id::attach(&mut log, &client);
             // log_body：快照 = 请求体 + 上游响应 JSON
             if debug_request_body.is_some() {
@@ -1142,6 +1145,7 @@ pub(crate) async fn handle_responses(
             log.request_id = Some(request_id.clone());
             log.upstream_request_id = ctx.upstream_request_id();
             log.record_purge_evaluation(purge_log_applied);
+            log.record_purge_detail(&purge_applied);
             crate::api::client_id::attach(&mut log, &client);
             if debug_request_body.is_some() {
                 log.debug = crate::log::LogDebugSnapshot::new(

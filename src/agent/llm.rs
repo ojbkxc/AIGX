@@ -818,6 +818,9 @@ fn record_agent_request_log(
     let log = crate::log::RequestLog {
         purge_applied: false,
         purge_evaluated: None,
+        purge_preset_id: None,
+        purge_match_kind: None,
+        purge_structured_appended: None,
         chat_surface: None,
         special_route: None,
         upstream_request_id: None,

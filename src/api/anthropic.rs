@@ -1074,7 +1074,7 @@ pub async fn handle_messages(
                     &gateway_prompt,
                 )
                 .map(|mut rebuilt| {
-                    crate::purge::apply_request(&mut rebuilt, &purge_cfg, &model);
+                    crate::purge::apply_request_without_stats(&mut rebuilt, &purge_cfg, &model);
                     rebuilt
                 })
             });
@@ -1468,6 +1468,7 @@ pub async fn handle_messages(
                 log.record_purge_evaluation(
                     purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
                 );
+                log.record_purge_detail(&purge_applied);
                 log.user_id = api_key.user_id.clone();
                 log.key_id = Some(api_key.id.clone());
                 // 全失败：可重试失败分支从不写 used_channel_id，这里回填最后一次
@@ -2272,7 +2273,7 @@ pub async fn handle_messages(
                     &gateway_prompt,
                 )
                 .map(|mut rebuilt| {
-                    crate::purge::apply_request(&mut rebuilt, &purge_cfg, &model);
+                    crate::purge::apply_request_without_stats(&mut rebuilt, &purge_cfg, &model);
                     rebuilt
                 })
             });
@@ -2673,6 +2674,7 @@ pub async fn handle_messages(
                 log.record_purge_evaluation(
                     purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
                 );
+                log.record_purge_detail(&purge_applied);
                 log.user_id = api_key.user_id.clone();
                 log.key_id = Some(api_key.id.clone());
                 // 全失败：可重试失败分支从不写 used_channel_id，这里回填最后一次
@@ -2867,6 +2869,7 @@ pub async fn handle_messages(
             log.record_purge_evaluation(
                 purge_cfg.enabled && (purge_applied.changed || purge_applied.skill_hit),
             );
+            log.record_purge_detail(&purge_applied);
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
             log.channel_id = used_channel_id.clone();

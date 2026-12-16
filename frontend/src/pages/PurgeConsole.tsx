@@ -4244,6 +4244,9 @@ export default function PurgeConsole(): JSX.Element {
             })}
           </p>
         ) : null}
+        <p className="purge-hint" data-testid="purge-stats-scope-note">
+          {t('以上为当前进程内计数，服务重启后归零；持久化的逐请求记录请在请求日志中查看。')}
+        </p>
         {/* CSV 列说明：文件是发给别人的，列名是机器名，界面不给对照就没人看得懂 */}
         <details className="purge-csv-help" data-testid="purge-csv-help">
           <summary>{t('导出 CSV 的列是什么意思？')}</summary>

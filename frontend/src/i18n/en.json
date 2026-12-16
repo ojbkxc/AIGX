@@ -9252,5 +9252,14 @@
   "最终渠道未确认": "Final channel not confirmed",
   "渠道记录状态": "Channel attribution",
   "此供应商的默认绑定已关闭；其他已启用的映射不受影响": "This provider’s default binding is off; other enabled mappings are unaffected.",
-  "此映射已停用，不会通过此映射转发": "This mapping is disabled and will not forward requests."
+  "此映射已停用，不会通过此映射转发": "This mapping is disabled and will not forward requests.",
+  "同名命中：{{n}}": "Exact match: {{n}}",
+  "同厂商族：{{n}}": "Same vendor family: {{n}}",
+  "点名固定：{{n}}": "Pinned: {{n}}",
+  "命中的预设": "Matched preset",
+  "预设": "Preset",
+  "结构化后缀": "Structured suffix",
+  "已追加": "Appended",
+  "{{total}} 个启用模型：{{covered}} 个有预设可套（含通用兜底），{{uncovered}} 个没有": "{{total}} enabled models: {{covered}} have a preset (including universal fallback), {{uncovered}} have none",
+  "以上为当前进程内计数，服务重启后归零；持久化的逐请求记录请在请求日志中查看。": "These are in-process counters and reset on restart; see the request logs for persisted per-request records."
 }

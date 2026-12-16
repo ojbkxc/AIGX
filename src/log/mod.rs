@@ -220,6 +220,15 @@ pub struct RequestLog {
     /// 是否到达请求治理判断点；旧日志或未留痕入口不猜测。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) purge_evaluated: Option<bool>,
+    /// 本次实际套用的预设 id（仅当按模型自动套用命中时有值；旧日志缺省 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_preset_id: Option<String>,
+    /// 预设匹配档位：`exact` / `family` / `universal` / `pinned`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_match_kind: Option<String>,
+    /// 是否追加了结构化提示后缀（与「预设命中」分开，便于排查日志）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_structured_appended: Option<bool>,
     /// 已登录客户端自报的页面（仅供管理员排障，不是已认证的来源）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) chat_surface: Option<ChatLogSurface>,
@@ -847,6 +856,23 @@ impl RequestLog {
         self.purge_applied = applied;
     }
 
+    /// 记录本次请求治理的命中明细（预设 id / 匹配档位 / 是否追加结构化后缀）。
+    ///
+    /// 只在入口应用点调用；failover 重建重放不重复写入统计。
+    pub(crate) fn record_purge_detail(&mut self, applied: &crate::purge::Applied) {
+        if applied.detail.auto_preset_applied {
+            if !applied.detail.auto_preset_id.is_empty() {
+                self.purge_preset_id = Some(applied.detail.auto_preset_id.clone());
+            }
+            if !applied.detail.auto_preset_match.is_empty() {
+                self.purge_match_kind = Some(applied.detail.auto_preset_match.clone());
+            }
+        }
+        if applied.detail.structured_appended {
+            self.purge_structured_appended = Some(true);
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
@@ -878,6 +904,9 @@ impl RequestLog {
             cache_hit: false,
             purge_applied: false,
             purge_evaluated: None,
+            purge_preset_id: None,
+            purge_match_kind: None,
+            purge_structured_appended: None,
             chat_surface: None,
             special_route: None,
             debug: None,
@@ -2255,6 +2284,9 @@ pub(crate) fn strip_non_admin_fields(obj: &mut serde_json::Map<String, Value>) {
         "special_route",
         "purge_applied",
         "purge_evaluated",
+        "purge_preset_id",
+        "purge_match_kind",
+        "purge_structured_appended",
         "channel_cost",
         "channel_cost_known",
         "chat_surface",
@@ -3162,6 +3194,27 @@ mod tests {
         assert!(!csv.contains("private-image-model-ci-fixture-84e3"));
     }
 
+    /// `purge_detail`：命中预设的 id / 档位 / 结构化后缀标记能落到日志，并可往返序列化。
+    #[test]
+    fn record_purge_detail_keeps_preset_and_suffix_fields() {
+        let mut applied = crate::purge::Applied::default();
+        applied.detail.auto_preset_applied = true;
+        applied.detail.auto_preset_id = "openai-gpt-6-3-astra".to_string();
+        applied.detail.auto_preset_match = "exact".to_string();
+        applied.detail.structured_appended = true;
+
+        let mut log = RequestLog::new();
+        log.record_purge_detail(&applied);
+        assert_eq!(log.purge_preset_id.as_deref(), Some("openai-gpt-6-3-astra"));
+        assert_eq!(log.purge_match_kind.as_deref(), Some("exact"));
+        assert_eq!(log.purge_structured_appended, Some(true));
+
+        let json = serde_json::to_string(&log).expect("序列化");
+        assert!(json.contains("\"purge_preset_id\":\"openai-gpt-6-3-astra\""));
+        assert!(json.contains("\"purge_match_kind\":\"exact\""));
+        assert!(json.contains("\"purge_structured_appended\":true"));
+    }
+
     /// `purge_applied`：new() 默认 false；序列化含该字段、反序列化保留；
     /// 老日志缺字段按 `#[serde(default)]` 落 false（零迁移语义）。
     #[test]
@@ -3193,16 +3246,30 @@ mod tests {
 
         let mut observed = decoded;
         observed.purge_evaluated = Some(false);
+        observed.purge_preset_id = Some("openai-gpt-6-3-astra".to_string());
+        observed.purge_match_kind = Some("exact".to_string());
+        observed.purge_structured_appended = Some(true);
         observed.chat_surface = ChatLogSurface::from_client_hint(&serde_json::json!("dreamland"));
         raw = serde_json::to_value(&observed).unwrap();
         assert_eq!(raw["purge_evaluated"], false);
+        assert_eq!(raw["purge_preset_id"], "openai-gpt-6-3-astra");
+        assert_eq!(raw["purge_match_kind"], "exact");
+        assert_eq!(raw["purge_structured_appended"], true);
         assert_eq!(raw["chat_surface"], "dreamland");
         let roundtrip: RequestLog = serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(roundtrip.chat_surface, Some(ChatLogSurface::Dreamland));
         assert_eq!(roundtrip.purge_evaluated, Some(false));
+        assert_eq!(
+            roundtrip.purge_preset_id.as_deref(),
+            Some("openai-gpt-6-3-astra")
+        );
+        assert_eq!(roundtrip.purge_match_kind.as_deref(), Some("exact"));
         strip_non_admin_fields(raw.as_object_mut().unwrap());
         assert!(raw.get("purge_applied").is_none());
         assert!(raw.get("purge_evaluated").is_none());
+        assert!(raw.get("purge_preset_id").is_none());
+        assert!(raw.get("purge_match_kind").is_none());
+        assert!(raw.get("purge_structured_appended").is_none());
         assert!(raw.get("chat_surface").is_none());
 
         observed.record_purge_evaluation(false);

@@ -116,6 +116,10 @@ export interface RequestLogItem extends LoggedChannelEvidence {
   /** 是否使用破甲控制台（仅 admin 下发，普通用户已被后端剥离） */
   purge_applied?: boolean;
   purge_evaluated?: boolean;
+  /** 命中的预设 id / 匹配档位 / 是否追加结构化后缀（仅 admin） */
+  purge_preset_id?: string | null;
+  purge_match_kind?: string | null;
+  purge_structured_appended?: boolean | null;
   chat_surface?: string;
 }
 
@@ -257,7 +261,7 @@ const LS_TCOLS_AUDIT = tableColcfgKey('logs.audit');
 const LS_PSZ = tablePageSizeKey('logs');
 
 /** 请求日志列声明（check/user 渠道为管理员专属，非管理员 defs 不含即不可见不可拖） */
-function logsReqColDefs(admin: boolean, showPurge = admin): TableColumnDef[] {
+function logsReqColDefs(admin: boolean): TableColumnDef[] {
   return [
     ...(admin ? [{ key: 'check', label: '选择', align: 'center' as const, width: 36, locked: true }] : []),
     ...(admin ? [{ key: 'user', label: '用户', width: 190 }] : []),
@@ -276,7 +280,7 @@ function logsReqColDefs(admin: boolean, showPurge = admin): TableColumnDef[] {
     // 让「一次就通」与「试了三家才通」在同一列上可比。
     { key: 'retry', label: '重试', align: 'center' as const, width: 70 },
     { key: 'status', label: '状态', align: 'center' as const, width: 90 },
-    ...(admin && showPurge ? [{ key: 'purge', label: '破甲', align: 'center' as const, width: 70 }] : []),
+    ...(admin ? [{ key: 'purge', label: '破甲', align: 'center' as const, width: 70 }] : []),
   ];
 }
 
@@ -529,21 +533,17 @@ export default function Logs(): JSX.Element {
   const activeColState = tab === 'requests' ? reqCols : auditCols;
   const activeSetColState = tab === 'requests' ? setReqCols : setAuditCols;
   const activeLSKey = tab === 'requests' ? LS_TCOLS_REQ : LS_TCOLS_AUDIT;
-  // A local role can be stale after server-side demotion. Even a column
-  // preference must not expose the internal field if the server removed it.
-  const showPurge = admin && tab === 'requests' && logs.some((log) => hasPurgeObservation(log as RequestLogItem));
-  const activeDefs = tab === 'requests' ? logsReqColDefs(admin, showPurge) : logsAuditColDefs(admin);
+  // 管理员始终可见破甲列（旧日志无观测字段时显示 —），不再依赖当前页是否恰好带字段。
+  const activeDefs = tab === 'requests' ? logsReqColDefs(admin) : logsAuditColDefs(admin);
   /** 列设置变更（面板回调；persist=true 才落盘） */
   const commitCols = useCallback((next: TableColumnItem[], persist: boolean) => {
     activeSetColState((prev) => {
-      const items = tab === 'requests' && admin && !showPurge && !next.some((item) => item.key === 'purge')
-        ? [...next, ...prev.items.filter((item) => item.key === 'purge')]
-        : next;
+      const items = next;
       const nextState: TableColumnState = { ...prev, items };
       if (persist) writeTableColumns(activeLSKey, nextState);
       return nextState;
     });
-  }, [activeSetColState, activeLSKey, tab, admin, showPurge]);
+  }, [activeSetColState, activeLSKey]);
   const resetCols = useCallback(() => {
     activeSetColState(resetTableColumns(activeLSKey, tab === 'requests' ? logsReqColDefs(admin) : logsAuditColDefs(admin)));
   }, [activeSetColState, activeLSKey, tab, admin]);
@@ -1576,12 +1576,22 @@ export default function Logs(): JSX.Element {
                       {visibleKeySet.has('purge') && (
                       <td>
                         {hasPurgeObservation(l) ? (
-                          <span
-                            className={l.purge_applied === true ? 'badge badge-warning' : 'badge badge-neutral'}
-                            title={t(REQUEST_FLAG_NOTE)}
-                          >
-                            {t(purgeObservationLabel(l.purge_applied, l.purge_evaluated))}
-                          </span>
+                          <>
+                            <span
+                              className={l.purge_applied === true ? 'badge badge-warning' : 'badge badge-neutral'}
+                              title={[
+                                t(REQUEST_FLAG_NOTE),
+                                l.purge_preset_id ? `${t('预设')}: ${l.purge_preset_id}${l.purge_match_kind ? ` (${l.purge_match_kind})` : ''}` : '',
+                              ].filter(Boolean).join(' · ')}
+                            >
+                              {t(purgeObservationLabel(l.purge_applied, l.purge_evaluated))}
+                            </span>
+                            {l.purge_preset_id ? (
+                              <span className="lg-muted" data-testid="log-purge-preset" style={{ marginLeft: 4 }}>
+                                {l.purge_preset_id}
+                              </span>
+                            ) : null}
+                          </>
                         ) : '—'}
                       </td>
                       )}

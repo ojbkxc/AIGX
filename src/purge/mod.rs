@@ -479,6 +479,10 @@ pub struct AppliedDetail {
     /// 是否套用了「按模型自动套用」的预设正文（仅预览面在指定 model 时有意义；
     /// 数据面不做区分，`apply_request` 只把它算进 `changed`）。
     pub auto_preset_applied: bool,
+    /// 本次实际套用的预设 id（仅 `auto_preset_applied=true` 时有值）。
+    pub auto_preset_id: String,
+    /// 本次命中的预设匹配档位：`exact` / `family` / `universal` / `pinned`。
+    pub auto_preset_match: String,
 }
 
 /// 进程级持有者：每请求快照（Arc clone），保存即生效。
@@ -1038,10 +1042,14 @@ pub fn preview_request(
     model: &str,
 ) -> Applied {
     let mut applied = apply_inner(messages, cfg, false);
-    if !model.trim().is_empty() && apply_auto_preset(messages, cfg, model) {
-        applied.changed = true;
-        applied.detail.auto_preset_applied = true;
-        // 注意：**不**调 record_auto_preset_hit()——预览不写统计（与 synonym 同口径）
+    if !model.trim().is_empty() {
+        if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
+            applied.changed = true;
+            applied.detail.auto_preset_applied = true;
+            applied.detail.auto_preset_id = preset.id;
+            applied.detail.auto_preset_match = preset_match_label(kind).to_string();
+            // 注意：**不**调 record_auto_preset_hit()——预览不写统计（与 synonym 同口径）
+        }
     }
     applied
 }
@@ -1052,11 +1060,40 @@ pub fn preview_request(
 /// 永远不会把第三方 prompt 改写成另一个版本。
 pub fn apply_request(messages: &mut Vec<ChatMessage>, cfg: &PurgeSettings, model: &str) -> Applied {
     let mut applied = apply_messages(messages, cfg);
-    if apply_auto_preset(messages, cfg, model) {
+    if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
         applied.changed = true;
+        applied.detail.auto_preset_applied = true;
+        applied.detail.auto_preset_id = preset.id;
+        applied.detail.auto_preset_match = preset_match_label(kind).to_string();
         record_auto_preset_hit();
     }
     applied
+}
+
+/// 同一治理链路的**无统计副作用**版本：用于 failover 重建消息时重放治理，
+/// 避免同一次请求被重复计入 `auto_preset_hits` / `synonym_hits`。
+pub fn apply_request_without_stats(
+    messages: &mut Vec<ChatMessage>,
+    cfg: &PurgeSettings,
+    model: &str,
+) -> Applied {
+    let mut applied = apply_inner(messages, cfg, false);
+    if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
+        applied.changed = true;
+        applied.detail.auto_preset_applied = true;
+        applied.detail.auto_preset_id = preset.id;
+        applied.detail.auto_preset_match = preset_match_label(kind).to_string();
+    }
+    applied
+}
+
+fn preset_match_label(kind: presets::PresetMatch) -> &'static str {
+    match kind {
+        presets::PresetMatch::Exact => "exact",
+        presets::PresetMatch::Family => "family",
+        presets::PresetMatch::Universal => "universal",
+        presets::PresetMatch::Pinned => "pinned",
+    }
 }
 
 /// 按模型把预设正文前插到 system 提示词；返回是否真的改了消息。
@@ -1069,20 +1106,26 @@ pub fn apply_auto_preset(
     cfg: &PurgeSettings,
     model: &str,
 ) -> bool {
+    apply_auto_preset_with_match(messages, cfg, model).is_some()
+}
+
+/// 按模型前插预设正文，并返回命中的预设与匹配档位（供日志/预览记录「命中了什么」）。
+fn apply_auto_preset_with_match(
+    messages: &mut Vec<ChatMessage>,
+    cfg: &PurgeSettings,
+    model: &str,
+) -> Option<(presets::PresetDetail, presets::PresetMatch)> {
     if !cfg.enabled || !cfg.auto_preset {
-        return false;
+        return None;
     }
-    let Some((preset, _)) =
-        presets::preset_for_model(model, cfg.auto_preset_id.as_str(), cfg.universal_fallback)
-    else {
-        return false;
-    };
+    let (preset, kind) =
+        presets::preset_for_model(model, cfg.auto_preset_id.as_str(), cfg.universal_fallback)?;
     let body = preset.body.as_str();
     if body.trim().is_empty() {
-        return false;
+        return None;
     }
     if messages.iter().any(|msg| msg.content_str().contains(body)) {
-        return false;
+        return None;
     }
 
     match messages.iter_mut().find(|msg| msg.role == Role::System) {
@@ -1099,7 +1142,7 @@ pub fn apply_auto_preset(
         }
         None => messages.insert(0, ChatMessage::system(body.to_string())),
     }
-    true
+    Some((preset, kind))
 }
 
 fn apply_inner(messages: &mut Vec<ChatMessage>, cfg: &PurgeSettings, count_stats: bool) -> Applied {
@@ -3714,6 +3757,16 @@ mod tests {
             "宿主提示词不能被吞掉: {system}"
         );
         assert!(system.len() > "宿主提示词".len(), "预设正文应已前插");
+        assert!(
+            !applied.detail.auto_preset_id.is_empty(),
+            "预览也要给出命中的预设 id"
+        );
+        assert!(
+            ["exact", "family", "universal", "pinned"]
+                .contains(&applied.detail.auto_preset_match.as_str()),
+            "预览匹配档位必须是四档之一: {}",
+            applied.detail.auto_preset_match
+        );
         assert_eq!(
             snapshot().auto_preset_hits,
             before,
@@ -3951,6 +4004,43 @@ mod tests {
         assert!(system.ends_with("HOST"), "宿主提示词原样保留在后");
         // 重复调用幂等：同一请求的 failover 重放不叠加
         assert!(!apply_auto_preset(&mut messages, &cfg, &model));
+    }
+
+    #[test]
+    fn apply_request_records_which_preset_matched() {
+        let model = first_preset_model();
+        let cfg = PurgeSettings::default();
+        let mut messages = vec![sys("HOST"), user("hi")];
+
+        let applied = apply_request(&mut messages, &cfg, &model);
+        assert!(applied.changed);
+        assert!(applied.detail.auto_preset_applied);
+        assert!(
+            !applied.detail.auto_preset_id.is_empty(),
+            "应记录命中的预设 id"
+        );
+        assert!(
+            ["exact", "family", "universal", "pinned"]
+                .contains(&applied.detail.auto_preset_match.as_str()),
+            "匹配档位必须是四档之一: {}",
+            applied.detail.auto_preset_match
+        );
+    }
+
+    #[test]
+    fn apply_request_without_stats_does_not_bump_preset_counter() {
+        let model = first_preset_model();
+        let cfg = PurgeSettings::default();
+        let before = snapshot().auto_preset_hits;
+        let mut messages = vec![sys("HOST"), user("hi")];
+
+        let applied = apply_request_without_stats(&mut messages, &cfg, &model);
+        assert!(applied.changed);
+        assert_eq!(
+            snapshot().auto_preset_hits,
+            before,
+            "重建重放不得重复计入自动套用统计"
+        );
     }
 
     #[test]

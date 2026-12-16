@@ -1258,6 +1258,10 @@ pub async fn handle_get_route_replay(
             "attempt_details_truncated": log.attempt_details_truncated,
             "account_skips": log.account_skips,
             "purge_applied": log.purge_applied,
+            "purge_evaluated": log.purge_evaluated,
+            "purge_preset_id": log.purge_preset_id,
+            "purge_match_kind": log.purge_match_kind,
+            "purge_structured_appended": log.purge_structured_appended,
         }
     })))
 }
@@ -1279,6 +1283,8 @@ mod tests {
             "cost": 0.12,
             "status_code": 200,
             "purge_applied": true,
+            "purge_preset_id": "openai-gpt-6-3-astra",
+            "purge_match_kind": "exact",
             "debug": { "request_body": "x" },
             "conversation": { "messages": [] },
             "candidate_channels": ["ch-a"],
@@ -1292,6 +1298,8 @@ mod tests {
         // admin 专属字段全部剥离（含破甲标记）
         for k in [
             "purge_applied",
+            "purge_preset_id",
+            "purge_match_kind",
             "debug",
             "conversation",
             "candidate_channels",
