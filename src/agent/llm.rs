@@ -808,20 +808,21 @@ fn record_agent_request_log(
     status_code: u16,
     error: Option<&str>,
 ) {
-    let (input_tokens, output_tokens) = reported_tokens(resp.map(|r| r.usage)).unwrap_or_else(|| {
-        let input_text = req
-            .messages
-            .iter()
-            .filter_map(|m| m.content.as_deref())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let input = crate::token_estimate::count_text(model, &input_text) as u64;
-        let output = resp.map_or(0, |r| {
-            let text = r.message.content.as_deref().unwrap_or_default();
-            crate::token_estimate::count_text(model, text) as u64
+    let (input_tokens, output_tokens) =
+        reported_tokens(resp.map(|r| r.usage)).unwrap_or_else(|| {
+            let input_text = req
+                .messages
+                .iter()
+                .filter_map(|m| m.content.as_deref())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let input = crate::token_estimate::count_text(model, &input_text) as u64;
+            let output = resp.map_or(0, |r| {
+                let text = r.message.content.as_deref().unwrap_or_default();
+                crate::token_estimate::count_text(model, text) as u64
+            });
+            (input, output)
         });
-        (input, output)
-    });
     let log = crate::log::RequestLog {
         id: request_id.to_string(),
         user_id: None,

@@ -124,8 +124,8 @@ fn record_playground_usage_with_quote(
     log.key_id = Some(format!("playground:{kind}"));
     log.channel_id = channel_id.map(str::to_owned);
     log.channel_name = channel_name.map(str::to_owned);
-    log.provider = channel_id
-        .and_then(|cid| crate::api::openai::resolve::provider_of_channel_id(state, cid));
+    log.provider =
+        channel_id.and_then(|cid| crate::api::openai::resolve::provider_of_channel_id(state, cid));
     log.origin_model = Some(model.to_string());
     log.input_tokens = prompt_tokens;
     log.output_tokens = completion_tokens;

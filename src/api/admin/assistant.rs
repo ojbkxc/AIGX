@@ -234,12 +234,9 @@ fn assistant_terminal_log(
 
 impl AssistantBilling {
     fn write(&mut self, completed: bool) {
-        let Some(mut log) = assistant_terminal_log(
-            &mut self.handled,
-            completed,
-            self.error.take(),
-            self.rounds,
-        ) else {
+        let Some(mut log) =
+            assistant_terminal_log(&mut self.handled, completed, self.error.take(), self.rounds)
+        else {
             return;
         };
         log.model = self.upstream_model.clone();
