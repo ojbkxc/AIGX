@@ -329,13 +329,14 @@ pub(crate) async fn handle_responses(
     let session_id: Option<String> = api_key.user_id.clone();
 
     // 图片兼容（#7）：与 chat 面同一裁决。有图请求按快照做 describe / reroute；
-    // reroute 命中时把 routing_model 换成视觉模型（选路 / 计费 / 日志归属全按
-    // 视觉模型；视觉模型未定价时 build 内自动降级回原模型）。源模型已在上面
+    // reroute 命中时只改选路模型，销售计费仍用请求名。视觉模型未定价时
+    // build 内自动降级回原模型。源模型已在上面
     // 完成鉴权 / 限流 / 分组 / 定价校验，切换只影响后续转发口径。
     let body_needs = from_chat_body(&body);
     let image_ctx =
         crate::image_compat::RequestImageContext::build(&state, &model, body_needs.images);
-    let mut model = image_ctx.routing_model(&model);
+    let sales_model = model;
+    let mut model = image_ctx.routing_model(&sales_model);
     // 特殊路由（compact/title）：与 chat 面同一裁决，但读 Responses 原生
     // `input` 数组 / `client_metadata`（协议翻译前判，块类型与轮次边界才完整）。
     // 源模型已在上面完成鉴权 / 限流 / 分组 / 定价校验；改写后的目标同样要求已定价。
@@ -451,7 +452,7 @@ pub(crate) async fn handle_responses(
         &state,
         &api_key,
         &request_id,
-        &model,
+        &sales_model,
         &model,
         &billing_group,
         estimated_prompt,

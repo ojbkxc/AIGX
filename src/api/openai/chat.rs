@@ -386,7 +386,7 @@ pub(crate) async fn handle_chat_completions(
     // 供选路能力过滤——chat 侧 messages 列表 + 顶层 tools/tool_choice
     let body_needs = super::needs::from_chat_body(&body);
     // 图片兼容上下文（#7）：按快照裁决 describe/switch（switch 命中时把
-    // routing_model 换成视觉模型——选路、计费预留、日志归属全按视觉模型；
+    // routing_model 换成视觉模型——选路用视觉模型，销售计费仍用请求名；
     // 视觉模型未定价时 build 内自动降级回原模型）。压缩在每轮尝试发送前做。
     let image_ctx =
         crate::image_compat::RequestImageContext::build(&state, &model, body_needs.images);
@@ -398,7 +398,8 @@ pub(crate) async fn handle_chat_completions(
     {
         return pinned_route_conflict();
     }
-    let mut model = image_ctx.routing_model(&model);
+    let sales_model = model;
+    let mut model = image_ctx.routing_model(&sales_model);
     // 特殊路由（compact/title）：识别 + 改写 body.model；命中后选路用新模型。
     // 位置必须在鉴权/分组/定价校验之后——校验对象是用户请求的 source 模型
     // （与 image switch 先校验 source 再换 routing_model 同款语义）。
@@ -706,7 +707,7 @@ pub(crate) async fn handle_chat_completions(
         &state,
         &api_key,
         &request_id,
-        &model,
+        &sales_model,
         &model,
         &billing_group,
         estimated_prompt_tokens,
@@ -1978,32 +1979,8 @@ pub(crate) async fn handle_chat_completions(
                 .and_then(|u| u.get("completion_tokens"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
-            // 计费只走一条路：按次订阅固定扣额度；否则按 token 量计费。
-            // 命中意味着整个 prompt 由网关内部响应缓存直接回放（未消耗上游资源），
-            // prompt_tokens 全部按「缓存读」价格计费；cache_price 未配置的模型
-            // 该部分为 0，维持旧的命中免费行为（升级零破坏）。
-            let cache_cost = if is_count_billing(&state, &api_key) {
-                crate::config::billing_flat_quota()
-            } else {
-                match state.pricing_store.calculate_cost_quoted_with_cache(
-                    &model,
-                    0,
-                    0,
-                    prompt_tokens,
-                    &billing_group,
-                ) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracing::warn!("cache hit billing: {e}, billing as 0");
-                        0
-                    }
-                }
-            };
-            // P0-1：缓存命中必须结算此前预留的配额，否则预留冻结到 TTL 才释放。
-            // 走与正常路径一致的分配逻辑（订阅池 → 用户钱包 → key），按
-            // cache_cost 结算并逐笔摘除预留：预留归零，实扣 == cache_cost；
-            // cache_cost==0（未配 cache_price）时即全额退还预留。
-            let cache_cost = settle_cache_hit(&state, &api_key, &reservation, cache_cost);
+            // 网关命中使用本次预留的销售价格，不重新读取目录或套餐。
+            let cache_cost = settle_cache_hit(&state, &api_key, &reservation, prompt_tokens);
             // 事后限流记账：缓存命中是**成功**请求（HTTP 200、已回放内容），
             // 本次请求必须计入 RPM/RPH/RPD 与 TPM。此前这条路径直接 return、
             // 从不 commit——请求计数只因旧的「永不回滚」缺陷而意外留下，
@@ -3202,6 +3179,27 @@ fn response_cache_key(key_id: &str, model: &str, body: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_chat_protocols_keep_sales_name_separate_from_internal_rewrite() {
+        // Wiring regression: behavioral price and route tests cover each half
+        // separately, but each protocol must pass the correct name at the join.
+        for source in [
+            include_str!("chat.rs"),
+            include_str!("responses.rs"),
+            include_str!("../anthropic.rs"),
+        ] {
+            let handler = source.split("#[cfg(test)]").next().unwrap();
+            let snapshot = handler.split("let sales_model = model;").nth(1).unwrap();
+            let (before_reserve, reserve) = snapshot.split_once("reserve_usage(").unwrap();
+            assert!(snapshot.contains("image_ctx.routing_model(&sales_model)"));
+            assert!(reserve.starts_with(
+                "\n        &state,\n        &api_key,\n        &request_id,\n        &sales_model,\n        &model,"
+            ));
+            assert!(before_reserve.contains("model = rewrite.target.clone();"));
+            assert!(before_reserve.contains("ensure_model_priced(&state, &model)"));
+        }
+    }
 
     #[test]
     fn replay_notice_counts_only_same_channel_key_switches() {

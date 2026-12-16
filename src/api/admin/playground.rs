@@ -15,6 +15,57 @@ use serde_json::{json, Value};
 use super::super::openai::AppState;
 use super::common::{error_response, verify_user};
 
+/// The exact sale quote chosen before dispatch; test admins are never charged.
+#[derive(Clone, Copy)]
+struct AudioSaleQuote {
+    quota: i64,
+    wallet_overflow_allowed: bool,
+}
+
+fn quote_playground_audio(
+    state: &AppState,
+    user: &crate::user::User,
+    model: &str,
+    prompt_tokens: u64,
+) -> Result<AudioSaleQuote, (StatusCode, Json<Value>)> {
+    if user.is_admin() {
+        return Ok(AudioSaleQuote {
+            quota: 0,
+            wallet_overflow_allowed: false,
+        });
+    }
+    // Recheck the final public name, including an inferred model on a blank input.
+    if model.is_empty() || !state.user_group_store.allows_model(&user.group, model) {
+        return Err(error_response(
+            "模型不在当前分组允许范围内",
+            StatusCode::FORBIDDEN,
+        ));
+    }
+    crate::api::openai::ensure_model_priced(state, model)?;
+    let quota = state
+        .pricing_store
+        .calculate_cost_quoted(model, prompt_tokens, 0, &user.group)
+        .map_err(|_| error_response("模型未设置销售价格", StatusCode::FORBIDDEN))?;
+    Ok(AudioSaleQuote {
+        quota,
+        wallet_overflow_allowed: state
+            .subscription_store
+            .wallet_overflow_allowed(&user.id, chrono::Utc::now().timestamp()),
+    })
+}
+
+fn collect_wallet_remainder(
+    remaining: i64,
+    permitted_at_admission: bool,
+    permitted_at_completion: bool,
+    charge: impl FnOnce(i64) -> bool,
+) -> Option<i64> {
+    if remaining <= 0 || !permitted_at_admission || !permitted_at_completion {
+        return Some(0);
+    }
+    charge(remaining).then_some(remaining)
+}
+
 /// Playground 统一记账：扣费（普通用户）+ 落请求日志（所有用户都落，
 /// 管理员 cost=0）+ usage 统计。
 ///
@@ -33,15 +84,48 @@ pub(crate) fn record_playground_usage(
     completion_tokens: u64,
     latency_ms: u64,
 ) {
+    record_playground_usage_with_quote(
+        state,
+        user_id,
+        is_admin,
+        kind,
+        model,
+        channel_id,
+        channel_name,
+        prompt_tokens,
+        completion_tokens,
+        latency_ms,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_playground_usage_with_quote(
+    state: &AppState,
+    user_id: &str,
+    is_admin: bool,
+    kind: &str,
+    model: &str,
+    channel_id: Option<&str>,
+    channel_name: Option<&str>,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    latency_ms: u64,
+    audio_quote: Option<AudioSaleQuote>,
+) {
     let Some(u) = state.user_store.get_by_id(user_id) else {
         return;
     };
-    let group = u.group.clone();
-    // 计价（失败按 0，与 charge_usage 的兜底一致）
-    let cost = state
-        .pricing_store
-        .calculate_cost_quoted(model, prompt_tokens, completion_tokens, &group)
-        .unwrap_or(0);
+    let cost = audio_quote.map_or_else(
+        || {
+            state
+                .pricing_store
+                .calculate_cost_quoted(model, prompt_tokens, completion_tokens, &u.group)
+                .unwrap_or(0)
+        },
+        |quote| quote.quota,
+    );
+    let mut collected = 0;
     if cost > 0 && !is_admin {
         // 订阅池优先 + 钱包兜底（与数据面 charge_usage 相同顺序）
         let now = chrono::Utc::now().timestamp();
@@ -60,7 +144,19 @@ pub(crate) fn record_playground_usage(
                 remaining -= take;
             }
         }
-        if remaining > 0 && !state.user_store.try_charge(user_id, remaining) {
+        collected = cost - remaining;
+        let at_admission = audio_quote.is_none_or(|quote| quote.wallet_overflow_allowed);
+        let at_completion = audio_quote.is_none()
+            || state
+                .subscription_store
+                .wallet_overflow_allowed(user_id, now);
+        if let Some(credit) =
+            collect_wallet_remainder(remaining, at_admission, at_completion, |q| {
+                state.user_store.try_charge(user_id, q)
+            })
+        {
+            collected += credit;
+        } else {
             // 入口预检挡住了「余额为 0」，但余额不足以覆盖**本次**成本时仍会走到
             // 这里：上游已经产出、响应已经构造，此时改 402 会丢掉用户已经拿到的
             // 结果。改为记一条安全事件，让管理员能看到「有用户长期欠费跑量」，
@@ -95,8 +191,14 @@ pub(crate) fn record_playground_usage(
         origin_model: Some(model.to_string()),
         input_tokens: prompt_tokens,
         output_tokens: completion_tokens,
-        cost: if is_admin { 0 } else { cost },
-        channel_cost: cost,
+        cost: if audio_quote.is_some() {
+            collected
+        } else if is_admin {
+            0
+        } else {
+            cost
+        },
+        channel_cost: if audio_quote.is_some() { 0 } else { cost },
         latency_ms,
         status_code: 200,
         error_msg: None,
@@ -348,6 +450,12 @@ pub async fn handle_playground_tts(
     // 上游名解析：渠道级映射优先，其次全局别名映射（与数据面同口径）。
     // 旧实现只做渠道级映射，全局别名（origin → target）下的 tts 会把
     // 对外名原样发给上游（F2）。
+    // Preserve the existing station estimate; do not reinterpret it as metered audio.
+    let est_tokens = (body.input.chars().count() as u64) / 4;
+    let quote = match quote_playground_audio(&state, &user, &model, est_tokens) {
+        Ok(quote) => quote,
+        Err(response) => return response.into_response(),
+    };
     let upstream =
         crate::api::openai::resolve_upstream_model(&model, Some(&ch), &state.model_mapper);
     let api_key = crate::api::openai::first_usable_key(&ch);
@@ -411,9 +519,7 @@ pub async fn handle_playground_tts(
                 .to_string();
             match resp.bytes().await {
                 Ok(b) => {
-                    // 计费（管理员豁免）+ 日志；TTS 无 usage，按输入字符数近似估 token
-                    let est_tokens = (body.input.chars().count() as u64) / 4;
-                    record_playground_usage(
+                    record_playground_usage_with_quote(
                         &state,
                         &user.id,
                         user.is_admin(),
@@ -424,6 +530,7 @@ pub async fn handle_playground_tts(
                         est_tokens,
                         0,
                         request_start.elapsed().as_millis() as u64,
+                        Some(quote),
                     );
                     Json(json!({
                         "success": true,
@@ -556,6 +663,12 @@ pub async fn handle_playground_transcriptions(
         model
     };
     // F2：上游名解析 = 渠道级映射 → 全局映射（旧实现把 origin 原样发出）
+    // Preserve the existing station estimate; do not reinterpret it as metered audio.
+    let est_tokens = (audio_data.len() as u64) / 1024;
+    let quote = match quote_playground_audio(&state, &user, &model, est_tokens) {
+        Ok(quote) => quote,
+        Err(response) => return response.into_response(),
+    };
     let upstream =
         crate::api::openai::resolve_upstream_model(&model, Some(&ch), &state.model_mapper);
     let api_key = crate::api::openai::first_usable_key(&ch);
@@ -622,9 +735,7 @@ pub async fn handle_playground_transcriptions(
             }
             match resp.json::<Value>().await {
                 Ok(j) => {
-                    // 计费（管理员豁免）+ 日志；转写按音频字节数近似估 token
-                    let est_tokens = (audio_data.len() as u64) / 1024;
-                    record_playground_usage(
+                    record_playground_usage_with_quote(
                         &state,
                         &user.id,
                         user.is_admin(),
@@ -635,6 +746,7 @@ pub async fn handle_playground_transcriptions(
                         est_tokens,
                         0,
                         request_start.elapsed().as_millis() as u64,
+                        Some(quote),
                     );
                     Json(json!({ "success": true, "data": j })).into_response()
                 }
@@ -648,5 +760,25 @@ pub async fn handle_playground_transcriptions(
         Err(e) => {
             error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY).into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_wallet_remainder;
+
+    #[test]
+    fn playground_wallet_is_only_called_when_both_policies_allow_it() {
+        for (before, after) in [(false, false), (false, true), (true, false)] {
+            assert_eq!(
+                collect_wallet_remainder(70, before, after, |_| panic!("wallet was blocked")),
+                Some(0)
+            );
+        }
+        assert_eq!(
+            collect_wallet_remainder(70, true, true, |q| q == 70),
+            Some(70)
+        );
+        assert_eq!(collect_wallet_remainder(70, true, true, |_| false), None);
     }
 }

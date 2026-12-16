@@ -88,7 +88,7 @@ pub(crate) async fn handle_embeddings(
     let billing_group = check_group_model_permission(&state, &api_key, &model_owned)?;
 
     // B09：前置校验模型定价——未配置价格的模型拒绝请求，避免免费用量
-    ensure_model_priced(&state, &model_owned)?;
+    let sales_quote = quote_usage(&state, &api_key, &model_owned, &billing_group)?;
 
     // B06：获取候选渠道列表（priority/weight 排序），失败时逐个 failover
     let provider_filter = api_key.provider_filter();
@@ -392,9 +392,7 @@ pub(crate) async fn handle_embeddings(
         let cost = charge_usage(
             &state,
             &api_key,
-            &model_owned,
-            billing_model,
-            &billing_group,
+            &sales_quote,
             prompt_tokens,
             0,
             // embedding 无缓存语义

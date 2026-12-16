@@ -152,7 +152,7 @@ pub(crate) async fn handle_audio_transcriptions(
     let billing_group = check_group_model_permission(&state, &api_key, &model)?;
 
     // B09：前置校验模型定价——未配置价格的模型拒绝请求，避免免费用量
-    ensure_model_priced(&state, &model)?;
+    let sales_quote = quote_usage(&state, &api_key, &model, &billing_group)?;
 
     let mime_type = mime_guess::from_path(&filename)
         .first_or_octet_stream()
@@ -201,7 +201,7 @@ pub(crate) async fn handle_audio_transcriptions(
             state.usage_tracker.accumulate(0, 0, 0, 0, 0, 0.0);
 
             // 计费扣减（按次计价，问题 2/5/6）
-            let cost = charge_usage(&state, &api_key, &model, &model, &billing_group, 0, 0, 0);
+            let cost = charge_usage(&state, &api_key, &sales_quote, 0, 0, 0);
 
             // 事后限流记账（按次计价，记 0 token）
             rate_bundle.commit_tokens(0).await;
@@ -338,7 +338,7 @@ pub(crate) async fn handle_audio_translations(
     let billing_group = check_group_model_permission(&state, &api_key, &model)?;
 
     // B09：前置校验模型定价——未配置价格的模型拒绝请求，避免免费用量
-    ensure_model_priced(&state, &model)?;
+    let sales_quote = quote_usage(&state, &api_key, &model, &billing_group)?;
 
     let mime_type = mime_guess::from_path(&filename)
         .first_or_octet_stream()
@@ -386,7 +386,7 @@ pub(crate) async fn handle_audio_translations(
             state.usage_tracker.accumulate(0, 0, 0, 0, 0, 0.0);
 
             // 计费扣减（按次计价，问题 2/5/6）
-            let cost = charge_usage(&state, &api_key, &model, &model, &billing_group, 0, 0, 0);
+            let cost = charge_usage(&state, &api_key, &sales_quote, 0, 0, 0);
 
             // 事后限流记账（按次计价，记 0 token）
             rate_bundle.commit_tokens(0).await;
@@ -496,7 +496,7 @@ pub(crate) async fn handle_audio_speech(
     let billing_group = check_group_model_permission(&state, &api_key, &model_owned)?;
 
     // B09：前置校验模型定价——未配置价格的模型拒绝请求，避免免费用量
-    ensure_model_priced(&state, &model_owned)?;
+    let sales_quote = quote_usage(&state, &api_key, &model_owned, &billing_group)?;
 
     let input = body.get("input").and_then(|i| i.as_str()).ok_or_else(|| {
         openai_error_response(
@@ -528,16 +528,7 @@ pub(crate) async fn handle_audio_speech(
             state.usage_tracker.accumulate(0, 0, 0, 0, 0, 0.0);
 
             // 计费扣减（按次计价，问题 2/5/6）
-            let cost = charge_usage(
-                &state,
-                &api_key,
-                &model_owned,
-                &model_owned,
-                &billing_group,
-                0,
-                0,
-                0,
-            );
+            let cost = charge_usage(&state, &api_key, &sales_quote, 0, 0, 0);
 
             // 事后限流记账（按次计价，记 0 token）
             rate_bundle.commit_tokens(0).await;

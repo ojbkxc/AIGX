@@ -636,11 +636,12 @@ pub async fn handle_messages(
     //（from_chat_body 对两个列表通用；能力推导与 openai 面同口径）
     let body_needs = crate::api::openai::from_chat_body(&body);
     // 图片兼容上下文（#7）：describe/switch 裁决与 chat 端点同口径；
-    // switch 命中时把 model 换成视觉模型（选路/计费/日志全按视觉模型，
-    // 视觉模型未定价时 build 内自动降级回原模型）。
+    // switch 命中时仅将选路切换至视觉模型，销售计费仍用请求名；
+    // 视觉模型未定价时 build 内自动降级回原模型。
     let image_ctx =
         crate::image_compat::RequestImageContext::build(&state, &model, body_needs.images);
-    let mut model = image_ctx.routing_model(&model);
+    let sales_model = model;
+    let mut model = image_ctx.routing_model(&sales_model);
     // 特殊路由（compact/title）：与 chat 面同一裁决，读 Anthropic 原生
     // `messages` + `content` 文本块（协议翻译前判；system 在顶层不影响标题判据
     // ——Claude Code 的标题请求是 user 措辞，ZCode 走 chat 协议）。
@@ -913,7 +914,7 @@ pub async fn handle_messages(
         &state,
         &api_key,
         &request_id,
-        &model,
+        &sales_model,
         &model,
         &billing_group,
         estimated_prompt_tokens,

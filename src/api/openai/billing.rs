@@ -25,37 +25,29 @@ fn quota_to_micro_usd_with_rate(quota: i64, quota_per_yuan: f64) -> u64 {
     micro.round().clamp(0.0, u64::MAX as f64) as u64
 }
 
-/// 执行计费扣减（用户 quota + key used_quota）。
-///
-/// 参照 new-api：优先扣 key 绑定用户 quota，再扣 key 自身额度；
-/// 用户余额不足时跳过 key 扣费以保持计费一致性。
-///
-/// 当 `try_charge` 失败或扣费后余额低于阈值时，发送 `QuotaLow` 通知
-/// （参照非流式分支阈值计算，与 handle_chat_completions 非流式分支一致）。
-// 与同族 charge_usage_with_tools / settle_usage 参数对齐（含缓存量透传），
-// 不为规避参数计数拆散计费语义。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn charge_usage(
+/// Capture the listed sales terms before dispatching an unreserved request.
+pub(crate) fn quote_usage(
     state: &AppState,
     api_key: &crate::api::auth::ApiKey,
     requested_model: &str,
-    model: &str,
     group: &str,
+) -> Result<PriceSnapshot, (StatusCode, Json<Value>)> {
+    let row = super::resolve::listed_sales_price(state, requested_model)?;
+    Ok(capture_price_snapshot(state, api_key, &row, group))
+}
+
+/// Charge successful unreserved usage using the quote captured before dispatch.
+pub(crate) fn charge_usage(
+    state: &AppState,
+    api_key: &crate::api::auth::ApiKey,
+    quote: &PriceSnapshot,
     prompt_tokens: u64,
     completion_tokens: u64,
     cached_tokens: u64,
 ) -> i64 {
-    charge_usage_with_tools(
-        state,
-        api_key,
-        requested_model,
-        model,
-        group,
-        prompt_tokens,
-        completion_tokens,
-        cached_tokens,
-        None,
-    )
+    let cost =
+        compute_cost_from_snapshot_pure(quote, prompt_tokens, completion_tokens, cached_tokens);
+    collect_unreserved_usage(state, api_key, cost)
 }
 /// 订阅按次计费：用户任一活跃订阅为 `billing_mode=count` 模式即整体按次。
 pub(crate) fn is_count_billing(state: &AppState, api_key: &crate::api::auth::ApiKey) -> bool {
@@ -126,6 +118,11 @@ pub(crate) fn resolve_billing_quota(
         return resolve_count_billing_quota(state, requested_model, model, group);
     }
 
+    let sale = state.pricing_store.get_price(requested_model);
+    if sale.as_ref().is_some_and(|price| price.is_free()) {
+        return 0;
+    }
+
     // 实时结算和预扣都只使用对外模型。
     // 走**上游缓存**口径（`calculate_cost_quoted_upstream_cache`）：
     // 这里的缓存量来自上游 usage（prompt caching），上游确实处理了这些
@@ -141,11 +138,14 @@ pub(crate) fn resolve_billing_quota(
     ) {
         Ok(mut c) => {
             if let Some(tools) = tool_calls {
-                c = c.saturating_add(state.pricing_store.calculate_tool_surcharge(
-                    tools,
-                    requested_model,
-                    group,
-                ));
+                c = c.saturating_add(
+                    state.pricing_store.calculate_tool_surcharge(
+                        tools,
+                        sale.as_ref()
+                            .map_or(requested_model, |price| price.model_name.as_str()),
+                        group,
+                    ),
+                );
             }
             c
         }
@@ -236,6 +236,14 @@ pub(crate) fn charge_usage_with_tools(
         cached_tokens,
         tool_calls,
     );
+    collect_unreserved_usage(state, api_key, cost)
+}
+
+fn collect_unreserved_usage(
+    state: &AppState,
+    api_key: &crate::api::auth::ApiKey,
+    cost: i64,
+) -> i64 {
     // Prometheus 成本指标：pricing 以 USD 计价，cost 是向上取整后的配额（额度），
     // 统一折算为微美元累加，供 /metrics 展示 aigx_cost_usd_total。
     // P1-5：返回「实际扣除额」而非名义 cost，未扣到的一律不计收入。
@@ -566,7 +574,9 @@ fn compute_cost_from_snapshot(
 ) -> i64 {
     let cost =
         compute_cost_from_snapshot_pure(snapshot, prompt_tokens, completion_tokens, cached_tokens);
-    if snapshot_is_count_mode(snapshot) {
+    if snapshot_is_count_mode(snapshot)
+        || snapshot.price.as_ref().is_some_and(|price| price.is_free())
+    {
         return cost;
     }
     let surcharge = snapshot
@@ -688,6 +698,25 @@ impl Reservation {
         !self
             .finalized
             .swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn finalize_cache_hit(&self, prompt_tokens: u64) -> Option<i64> {
+        if !self.try_finalize() {
+            return None;
+        }
+        let snapshot = &self.price_snapshot;
+        let cache_or_fixed_price = snapshot_is_count_mode(snapshot)
+            || snapshot
+                .price
+                .as_ref()
+                .is_some_and(|p| p.price_type == "count" || p.cache_price.is_some());
+        // A gateway replay used no upstream resources: absent cache terms
+        // are free here, unlike missing terms for upstream prompt caching.
+        Some(if cache_or_fixed_price {
+            compute_cost_from_snapshot_pure(snapshot, 0, 0, prompt_tokens).max(0)
+        } else {
+            0
+        })
     }
 
     fn without_precharge(price_snapshot: PriceSnapshot, wallet_overflow_allowed: bool) -> Self {
@@ -1056,8 +1085,8 @@ pub(crate) fn settle_usage(
 }
 /// 结算**网关响应缓存命中**的预留（P0-1）。
 ///
-/// 命中请求不消耗上游资源，费用 = 调用方算好的 `cache_cost`（按缓存读价，
-/// 未配 cache_price 时为 0）。本函数按与正常路径**完全一致**的口径结算：
+/// 命中请求不消耗上游资源，使用预留时冻结的销售价：按次使用冻结固定价，
+/// 按量只收已配置的缓存读价。本函数与正常路径共用同一配额分配逻辑：
 /// 订阅池承接 → 用户钱包 → key 侧，逐笔摘除预留。返回实际入账额
 /// （禁止钱包兜底时不超过订阅承接额，已处理的预留返回 0），调用方据此写
 /// `log.cost`，保证「预留归零、实扣 == 记录值」。`cache_cost == 0` 时
@@ -1066,12 +1095,11 @@ pub(crate) fn settle_cache_hit(
     state: &AppState,
     api_key: &crate::api::auth::ApiKey,
     reservation: &Reservation,
-    cache_cost: i64,
+    prompt_tokens: u64,
 ) -> i64 {
-    if !reservation.try_finalize() {
+    let Some(cache_cost) = reservation.finalize_cache_hit(prompt_tokens) else {
         return 0;
-    }
-    let cache_cost = cache_cost.max(0);
+    };
     if cache_cost > 0 {
         crate::metrics::global().record_cost("usd", quota_to_micro_usd(cache_cost));
     }
@@ -2151,6 +2179,115 @@ mod price_snapshot_tests {
         // → 0.03 + 0.03 = 0.06 CNY → ×200 = 12 额度
         let snap = token_snapshot(30.0, 60.0, None, 1.0, 1.0);
         assert_eq!(compute_cost_from_snapshot_pure(&snap, 1000, 500, 0), 12);
+    }
+
+    #[test]
+    fn unreserved_usage_keeps_frozen_token_and_fixed_tariffs() {
+        let admitted = token_snapshot(30.0, 60.0, None, 1.0, 1.0);
+        let mut edited = admitted.clone();
+        let row = edited.price.as_mut().unwrap();
+        row.price_type = "count".into();
+        row.input_price = 0.5;
+
+        // Embeddings/completions continue to use measured usage, audio/images
+        // without billing units only use their configured fixed tariff.
+        assert_eq!(
+            compute_cost_from_snapshot_pure(&admitted, 1_000, 500, 0),
+            12
+        );
+        assert_eq!(compute_cost_from_snapshot_pure(&edited, 1_000, 500, 0), 100);
+        assert_eq!(compute_cost_from_snapshot_pure(&admitted, 0, 0, 0), 0);
+        assert_eq!(compute_cost_from_snapshot_pure(&edited, 0, 0, 0), 100);
+    }
+
+    #[test]
+    fn inflight_gateway_cache_settles_at_admission_price_only_once() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let storage = Arc::new(crate::storage::FileStore::new(dir.path().to_path_buf()));
+        let pricing = crate::pricing::PricingStore::new(storage);
+        let mut row = ModelPrice::new("m", 30.0, 60.0);
+        row.cache_price = Some(5.0);
+        pricing.upsert_price(row.clone()).unwrap();
+        let admitted = PriceSnapshot {
+            price: pricing.get_price("m"),
+            ..token_snapshot(0.0, 0.0, None, 2.0, 3.0)
+        };
+        let reservation = Reservation::without_precharge(admitted, true);
+
+        // Simulate an admin editing the sales price while this request is in flight.
+        row.cache_price = Some(15.0);
+        pricing.upsert_price(row).unwrap();
+        let next_snapshot = PriceSnapshot {
+            price: pricing.get_price("m"),
+            ..reservation.price_snapshot.clone()
+        };
+        let next = Reservation::without_precharge(next_snapshot, true);
+
+        assert_eq!(reservation.finalize_cache_hit(1_000), Some(6));
+        assert_eq!(reservation.clone().finalize_cache_hit(1_000), None);
+        assert_eq!(next.finalize_cache_hit(1_000), Some(18));
+    }
+
+    #[test]
+    fn gateway_cache_preserves_free_fixed_and_upstream_cache_distinction() {
+        let token = token_snapshot(30.0, 60.0, None, 1.0, 1.0);
+        assert_eq!(compute_cost_from_snapshot_pure(&token, 0, 0, 1_000), 6);
+        let cache_cost =
+            |snapshot| Reservation::without_precharge(snapshot, true).finalize_cache_hit(1_000);
+        assert_eq!(cache_cost(token.clone()), Some(0));
+        let mut model_count = token.clone();
+        let price = model_count.price.as_mut().unwrap();
+        price.price_type = "count".into();
+        price.input_price = 0.05;
+        assert_eq!(cache_cost(model_count), Some(10));
+        let mut free = token.clone();
+        let price = free.price.as_mut().unwrap();
+        price.price_type = "free".into();
+        price.cache_price = Some(5.0);
+        assert_eq!(cache_cost(free), Some(0));
+        assert_eq!(
+            cache_cost(PriceSnapshot {
+                count_price: Some(0.10),
+                ..token.clone()
+            }),
+            Some(20)
+        );
+        assert_eq!(
+            cache_cost(PriceSnapshot {
+                count_flat: Some(42),
+                ..token.clone()
+            }),
+            Some(42)
+        );
+        assert_eq!(
+            cache_cost(PriceSnapshot {
+                count_flat: Some(0),
+                ..token
+            }),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn explicitly_free_sales_row_never_adds_a_tool_surcharge() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let storage = Arc::new(crate::storage::FileStore::new(dir.path().to_path_buf()));
+        let pricing = crate::pricing::PricingStore::new(storage);
+        pricing
+            .set_tool_prices([("lookup".into(), 50.0)].into())
+            .unwrap();
+        let mut quote = token_snapshot(1.0, 1.0, None, 1.0, 1.0);
+        quote.tool_prices = Some(pricing.tool_price_snapshot());
+        let tools = [("lookup".into(), 10)].into();
+        assert_eq!(
+            compute_cost_from_snapshot(&quote, "provider", 0, 0, 0, Some(&tools)),
+            100
+        );
+        quote.price.as_mut().unwrap().price_type = "free".into();
+        assert_eq!(
+            compute_cost_from_snapshot(&quote, "provider", 1000, 1000, 0, Some(&tools)),
+            0
+        );
     }
 
     #[test]

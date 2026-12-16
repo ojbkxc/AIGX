@@ -229,7 +229,7 @@ pub(crate) async fn handle_images_generations(
     let billing_group = check_group_model_permission(&state, &api_key, &model_owned)?;
 
     // B09：前置校验模型定价——未配置价格的模型拒绝请求，避免免费用量
-    ensure_model_priced(&state, &model_owned)?;
+    let sales_quote = quote_usage(&state, &api_key, &model_owned, &billing_group)?;
 
     // B06：获取候选渠道列表（priority/weight 排序），失败时逐个 failover
     // #40 §1：generations 是文生图、请求无输入图 → 空需求（双短路放行；
@@ -510,19 +510,9 @@ pub(crate) async fn handle_images_generations(
         let latency_ms = request_start.elapsed().as_millis() as u64;
         state.usage_tracker.accumulate(0, 0, 0, 0, 0, 0.0);
 
-        // 计费扣减（按次计价，问题 2/5/6）——日志用映射后的上游模型名；
-        // 计价键双名感知：对外请求名优先、上游名兜底
+        // 计费使用冻结的对外报价；日志保留映射后的上游模型名。
         let billing_model = used_upstream.as_deref().unwrap_or(&model_owned);
-        let cost = charge_usage(
-            &state,
-            &api_key,
-            &model_owned,
-            billing_model,
-            &billing_group,
-            0,
-            0,
-            0,
-        );
+        let cost = charge_usage(&state, &api_key, &sales_quote, 0, 0, 0);
 
         // 事后限流记账（按次计价，记 1 个请求 token 占位以维持 RPM 一致性）
         rate_bundle.commit_tokens(0).await;
@@ -762,7 +752,7 @@ pub(crate) async fn handle_images_edits(
     let billing_group = check_group_model_permission(&state, &api_key, &model_owned)?;
 
     // B09：前置校验模型定价
-    ensure_model_priced(&state, &model_owned)?;
+    let sales_quote = quote_usage(&state, &api_key, &model_owned, &billing_group)?;
 
     // B06：获取候选渠道列表，失败时逐个 failover（与 generations 同语义）
     // #40 §1：edits 的输入图走 multipart（from_chat_body 读不到），端点级
@@ -1016,16 +1006,7 @@ pub(crate) async fn handle_images_edits(
 
         // 计费扣减（按次计价，与 generations 一致）
         let billing_model = used_upstream.as_deref().unwrap_or(&model_owned);
-        let cost = charge_usage(
-            &state,
-            &api_key,
-            &model_owned,
-            billing_model,
-            &billing_group,
-            0,
-            0,
-            0,
-        );
+        let cost = charge_usage(&state, &api_key, &sales_quote, 0, 0, 0);
 
         rate_bundle.commit_tokens(0).await;
 
