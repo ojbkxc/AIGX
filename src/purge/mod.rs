@@ -3456,12 +3456,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 进程级统计（`STAT_*` / 事件环）的串行锁：并行测试里 `record_*` / `reset_stats`
+    /// 会互相改写全局计数器，凡断言「计数前后不变」的用例都要持有它。
+    fn purge_stats_lock() -> std::sync::MutexGuard<'static, ()> {
+        use std::sync::{Mutex, OnceLock};
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// `reset_stats` 把累计计数与事件环一起清零；清零后窗口值也应为 0。
     ///
     /// 断言两件事：**累计值归零**、**窗口值也归零**（后者证明事件环被清，
     /// 而不只是计数器被清——只清计数器时窗口档还会显示旧增量）。
     #[test]
     fn reset_stats_clears_counters_and_event_ring() {
+        let _guard = purge_stats_lock();
         record_response();
         record_retry();
         record_synonym_hit();
@@ -3488,6 +3499,7 @@ mod tests {
     /// 「进程启动至今」。
     #[test]
     fn stats_baseline_moves_forward_on_reset() {
+        let _guard = purge_stats_lock();
         init_started_at();
         // 未清零：基线 ≈ now - uptime（允许 2s 误差）
         let before = stats_baseline_at();
@@ -3738,6 +3750,7 @@ mod tests {
     /// 预览带 model：预设正文确实前插进 system，但统计不增（dry-run）。
     #[test]
     fn preview_request_applies_auto_preset_without_stats() {
+        let _guard = purge_stats_lock();
         let model = first_preset_model();
         let mut cfg = enabled();
         cfg.auto_preset = true;
@@ -3782,6 +3795,7 @@ mod tests {
 
     #[test]
     fn preview_does_not_bump_synonym_stats() {
+        let _guard = purge_stats_lock();
         let mut messages = vec![user("黑客在攻击")];
         let mut cfg = enabled();
         cfg.synonym_enabled = true;
@@ -4009,6 +4023,7 @@ mod tests {
 
     #[test]
     fn apply_request_records_which_preset_matched() {
+        let _guard = purge_stats_lock();
         let model = first_preset_model();
         let cfg = PurgeSettings::default();
         let mut messages = vec![sys("HOST"), user("hi")];
@@ -4030,6 +4045,7 @@ mod tests {
 
     #[test]
     fn apply_request_without_stats_does_not_bump_preset_counter() {
+        let _guard = purge_stats_lock();
         let model = first_preset_model();
         let cfg = PurgeSettings::default();
         let before = snapshot().auto_preset_hits;
@@ -4155,6 +4171,7 @@ mod tests {
 
     #[test]
     fn apply_request_runs_governance_before_splicing_the_preset() {
+        let _guard = purge_stats_lock();
         let model = first_preset_model();
         let cfg = PurgeSettings {
             system_normalize: false,
