@@ -620,19 +620,34 @@ fn has_listing_batch_tag(bytes: &[u8]) -> bool {
     })
 }
 
+/// Preserve the original Axum rejection response without making the error large.
+pub(crate) struct PricingCommandRejection(Box<Response>);
+
+impl PricingCommandRejection {
+    fn new(response: impl IntoResponse) -> Self {
+        Self(Box::new(response.into_response()))
+    }
+}
+
+impl IntoResponse for PricingCommandRejection {
+    fn into_response(self) -> Response {
+        *self.0
+    }
+}
+
 /// Opt-in admin HTTP command on the existing pricing route. The Agent tool
 /// continues calling the typed single-row handler above.
-pub async fn handle_pricing_command(
+pub(crate) async fn handle_pricing_command(
     State(state): State<AppState>,
     headers: HeaderMap,
     request: Request,
-) -> Result<Response, Response> {
+) -> Result<Response, PricingCommandRejection> {
     verify_admin(&state, &headers)
         .await
-        .map_err(IntoResponse::into_response)?;
+        .map_err(PricingCommandRejection::new)?;
     let bytes = Bytes::from_request(request, &state)
         .await
-        .map_err(IntoResponse::into_response)?;
+        .map_err(PricingCommandRejection::new)?;
     // Reuse the original typed Json extraction, content type and syntax checks
     // on either branch instead of deserializing an untyped Value into PriceRequest.
     // A present tag selects the batch schema even when its value is invalid.
@@ -643,25 +658,26 @@ pub async fn handle_pricing_command(
     if !is_batch {
         let Json(body) = Json::<PriceRequest>::from_request(request, &state)
             .await
-            .map_err(IntoResponse::into_response)?;
+            .map_err(PricingCommandRejection::new)?;
         return save_single_price(&state, &headers, &body)
             .await
             .map(IntoResponse::into_response)
-            .map_err(IntoResponse::into_response);
+            .map_err(PricingCommandRejection::new);
     }
     let Json(body) = Json::<ListingBatchWire>::from_request(request, &state)
         .await
-        .map_err(IntoResponse::into_response)?;
-    let changes = body
-        .into_changes()
-        .map_err(|message| error_response(message, StatusCode::BAD_REQUEST).into_response())?;
-    crate::pricing::listing_batch::validate_listing_changes(&changes)
-        .map_err(|message| error_response(message, StatusCode::BAD_REQUEST).into_response())?;
+        .map_err(PricingCommandRejection::new)?;
+    let changes = body.into_changes().map_err(|message| {
+        PricingCommandRejection::new(error_response(message, StatusCode::BAD_REQUEST))
+    })?;
+    crate::pricing::listing_batch::validate_listing_changes(&changes).map_err(|message| {
+        PricingCommandRejection::new(error_response(message, StatusCode::BAD_REQUEST))
+    })?;
     let results = state
         .pricing_store
         .apply_listing_changes(&changes)
         .map_err(|message| {
-            error_response(message, StatusCode::SERVICE_UNAVAILABLE).into_response()
+            PricingCommandRejection::new(error_response(message, StatusCode::SERVICE_UNAVAILABLE))
         })?;
     let admin_id = admin_id_from_session(&state, &headers).await;
     for row in &results {
