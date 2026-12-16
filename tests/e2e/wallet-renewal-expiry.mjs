@@ -55,6 +55,7 @@ export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, origin
   const evidenceUserKey = `user:${evidenceFixture.userId}`;
   const evidenceWalletPrefix = `wallet_event:v1:${Buffer.from(evidenceFixture.userId, 'utf8').toString('hex')}:%`;
   const pendingId = `req-${randomUUID()}`;
+  const interruptedHoldId = `req-${randomUUID()}`;
   const committedId = `req-${randomUUID()}`;
   const absentId = `req-${randomUUID()}`;
   const observeEvidence = (db) => {
@@ -75,6 +76,7 @@ export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, origin
     assert.equal((await request('invalid', evidenceFixture.adminToken)).status, 400);
     for (const [id, evidence] of [
       [pendingId, 'recorded_pending'],
+      [interruptedHoldId, 'recorded_pending'],
       [committedId, 'recorded_committed_allocation'],
       [absentId, 'unknown'],
     ]) {
@@ -138,12 +140,25 @@ export async function verifyWalletRenewalExpiry({ workdir, dataDir, base, origin
     assert.equal(evidenceSub.status, 'active');
     assert.equal(evidenceSub.amount_used, 0);
     assert.ok(evidenceSub.amount_total >= 25);
-    assert.ok(!evidenceSub.next_reset_time || evidenceSub.next_reset_time > Math.floor(Date.now() / 1000));
+    const now = Math.floor(Date.now() / 1000);
+    const agedAt = now - 60 * 60;
+    // Model a hold created inside its subscription cycle, not before the
+    // synthetic purchase: move this fixture's entire cycle back two hours.
+    for (const key of ['start_time', 'end_time', 'last_reset_time', 'next_reset_time']) {
+      if (evidenceSub[key] > 0) evidenceSub[key] -= 2 * 60 * 60;
+    }
+    assert.ok(evidenceSub.start_time <= agedAt && evidenceSub.last_reset_time <= agedAt);
+    assert.ok(evidenceSub.end_time > now);
+    assert.ok(!evidenceSub.next_reset_time || evidenceSub.next_reset_time > now);
     evidenceSub.amount_used = 25;
-    evidenceSub.pending_holds = [{
-      id: randomUUID(), amount: 20, cycle: evidenceSub.last_reset_time,
-      created_at: Math.floor(Date.now() / 1000), request_id: pendingId,
-    }];
+    evidenceSub.pending_holds = [
+      { id: randomUUID(), amount: 17, cycle: evidenceSub.last_reset_time,
+        created_at: now, request_id: pendingId },
+      // An interruption older than the wallet/key timeout, with no committed allocation.
+      // Age alone is not evidence that it can be released or charged on restart.
+      { id: randomUUID(), amount: 3, cycle: evidenceSub.last_reset_time,
+        created_at: agedAt, request_id: interruptedHoldId },
+    ];
     evidenceSub.recent_committed_debits = [
       { request_id: pendingId, applied_quota: 2 },
       { request_id: committedId, applied_quota: 3 },
