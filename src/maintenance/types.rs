@@ -383,4 +383,31 @@ mod tests {
         assert!(encoded.get("currentVersion").is_none());
         assert!(encoded.get("latestVersion").is_none());
     }
+
+    /// 前端 `getMaintenanceOverview` 发 camelCase `taskId` + 中文/`+`/空格关键词；
+    /// 容器级 `#[serde(default, rename_all = "camelCase")]` 缺省时各字段回落默认值。
+    #[test]
+    fn query_uri_decodes_frontend_camel_case_and_defaults() {
+        let uri: axum::http::Uri = "/api/maintenance?taskId=modelRefresh&source=manual&status=success&keyword=%E8%B4%A6%E5%8F%B7+%2B+%E7%A9%BA%E6%A0%BC&offset=0&limit=10"
+            .parse()
+            .unwrap();
+        let axum::extract::Query(query) =
+            axum::extract::Query::<Query>::try_from_uri(&uri).unwrap();
+        assert_eq!(query.task_id, "modelRefresh");
+        assert_eq!(query.source, "manual");
+        assert_eq!(query.status, "success");
+        assert_eq!(query.keyword, "账号 + 空格");
+        assert_eq!(query.offset, 0);
+        assert_eq!(query.limit, 10);
+
+        let bare: axum::http::Uri = "/api/maintenance".parse().unwrap();
+        let axum::extract::Query(query) =
+            axum::extract::Query::<Query>::try_from_uri(&bare).unwrap();
+        assert_eq!(query.task_id, "");
+        assert_eq!(query.source, "");
+        assert_eq!(query.status, "");
+        assert_eq!(query.keyword, "");
+        assert_eq!(query.offset, 0);
+        assert_eq!(query.limit, 0);
+    }
 }

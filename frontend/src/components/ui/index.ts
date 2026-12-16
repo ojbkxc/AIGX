@@ -33,6 +33,7 @@ export {
   useServerPaging,
   CLIENT_PAGE_SIZES,
   SERVER_PAGE_SIZES,
+  SERVER_PAGE_SIZES_100,
 } from './TableShell';
 export type { PageSize, ServerPaging, UseServerPagingOptions } from './TableShell';
 export { default as TableColumnSettings } from './TableColumnSettings';

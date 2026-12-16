@@ -416,4 +416,17 @@ mod tests {
             other => assert_eq!(arch_label(), other),
         }
     }
+
+    #[test]
+    fn hide_username_query_parses_frontend_flag() {
+        let uri: axum::http::Uri = "/api/system-info?hideUsername=1".parse().unwrap();
+        let axum::extract::Query(params) =
+            axum::extract::Query::<SystemInfoParams>::try_from_uri(&uri).unwrap();
+        assert_eq!(params.hide_username.as_deref(), Some("1"));
+
+        let uri: axum::http::Uri = "/api/system-info".parse().unwrap();
+        let axum::extract::Query(params) =
+            axum::extract::Query::<SystemInfoParams>::try_from_uri(&uri).unwrap();
+        assert_eq!(params.hide_username, None);
+    }
 }
