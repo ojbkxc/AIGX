@@ -205,7 +205,12 @@ pub(crate) async fn handle_rerank(
     let mut failure_trace = AttemptTrace::new();
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
+    let (mut budget, window) = crate::api::failover::FailoverBudget::for_nonstream();
     for (bridge, cid, ch_ref, hit_target) in candidates {
+        if !budget.can_attempt() {
+            tracing::debug!("{}", budget.exhausted_reason());
+            break;
+        }
         let route_exclusion = || {
             ch_ref.as_ref().and_then(|ch| {
                 super::resolve::formal_route_exclusion(
@@ -252,7 +257,9 @@ pub(crate) async fn handle_rerank(
         let health_start = std::time::Instant::now();
         let attempt_started_at = chrono::Utc::now().timestamp();
         // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样）
-        let (attempt_result, used_bridge) = super::resolve::call_with_backup_entries_guarded(
+        budget.record_attempt();
+        let original_bridge = std::sync::Arc::clone(&bridge);
+        let attempt = super::resolve::call_with_backup_entries_guarded(
             &state,
             ch_ref.as_ref(),
             bridge,
@@ -262,8 +269,15 @@ pub(crate) async fn handle_rerank(
                 let ctx = &ctx;
                 async move { b.rerank(attempt_req, ctx).await }
             },
-        )
-        .await;
+        );
+        let ((attempt_result, used_bridge), gateway_deadline) =
+            match budget.run_candidate(Some(window), attempt).await {
+                Ok(result) => (result, false),
+                Err(deadline) => {
+                    let gateway_deadline = deadline.request_budget_exhausted;
+                    ((Err(deadline.into_bridge_error()), original_bridge), gateway_deadline)
+                }
+            };
         match attempt_result {
             Ok(resp) => {
                 response_opt = Some(resp);
@@ -290,6 +304,11 @@ pub(crate) async fn handle_rerank(
                     attempt_started_at,
                     &e,
                 );
+                if gateway_deadline {
+                    last_error = Some(e);
+                    break;
+                }
+
                 // P1-3（失败隔离审计）：副端点此前只 mark_cooldown、不记账——
                 // 同一渠道在 chat 上会熔断、在这里却永远健康。统一按 chat
                 // 口径记渠道失败 + 建立确定性失败隔离（404/余额类）。
