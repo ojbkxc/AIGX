@@ -191,6 +191,7 @@ pub(crate) async fn serve_recovering(
     // 在途连接跟踪：每个连接任务持一个 close_rx，全部 drop 后 close_tx.closed() 就绪。
     let (close_tx, close_rx) = tokio::sync::watch::channel(());
 
+    let tcp_nodelay = !matches!(std::env::var("AIGX_INBOUND_TCP_NODELAY").as_deref(), Ok("0"));
     let mut recovery = AcceptRecovery::default();
     loop {
         let (stream, remote_addr) = tokio::select! {
@@ -229,6 +230,13 @@ pub(crate) async fn serve_recovering(
                 }
             }
         };
+
+        // Small SSE frames (especially the terminal frame) can be delayed by
+        // Nagle plus delayed ACK on an accepted socket. The reqwest client's
+        // TCP_NODELAY setting only affects connections to upstreams.
+        if let Err(error) = stream.set_nodelay(tcp_nodelay) {
+            tracing::debug!(%error, "could not set TCP_NODELAY on accepted connection");
+        }
 
         // 逐连接服务（与 axum 0.7 serve 的内部实现同构）：
         // ConnectInfo 以 Extension 注入（`ConnectInfo` 提取器先读扩展，再回退）。

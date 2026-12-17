@@ -1,0 +1,45 @@
+name: Gateway benchmark binary
+
+# Opt-in single-platform artifact for local performance measurement.
+# Never publish a release or build production images.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[gateway-bench]')
+    runs-on: ubuntu-latest
+    container: debian:12
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: "-C link-arg=-Wl,-z,relro,-z,now -C link-arg=-Wl,-z,noexecstack"
+      CFLAGS: "-fstack-protector-strong"
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git curl ca-certificates build-essential pkg-config zstd
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gateway-bench-linux-debian12-release
+      - name: Build optimized gateway and record provenance
+        run: |
+          cargo build --locked --release --features "sqlite-kv,postgres"
+          mkdir -p benchmark-linux-amd64
+          install -m 0755 target/release/aigx benchmark-linux-amd64/aigx
+          git rev-parse HEAD > benchmark-linux-amd64/COMMIT
+          cd benchmark-linux-amd64
+          sha256sum aigx > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aigx-benchmark-linux-amd64
+          path: benchmark-linux-amd64/
+          retention-days: 3
+          if-no-files-found: error
