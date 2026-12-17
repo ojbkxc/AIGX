@@ -57,7 +57,7 @@ enum Cmd {
     },
     Delete {
         key: String,
-        reply: SyncSender<anyhow::Result<()>>,
+        reply: SyncSender<anyhow::Result<bool>>,
     },
     List {
         prefix: String,
@@ -200,7 +200,7 @@ impl PgStore {
     }
 
     /// 删除键
-    pub fn delete(&self, key: &str) -> anyhow::Result<()> {
+    pub fn delete(&self, key: &str) -> anyhow::Result<bool> {
         let (reply, rx) = sync_channel(1);
         self.send(Cmd::Delete {
             key: key.to_string(),
@@ -425,7 +425,7 @@ fn pg_worker(rx: Receiver<Cmd>, url: &str, max_conn: u32) -> anyhow::Result<()> 
                         .bind(&key)
                         .execute(&pool)
                         .await
-                        .map(|_| ())
+                        .map(|result| result.rows_affected() > 0)
                         .map_err(|e| anyhow::anyhow!("pg delete: {e}"));
                     let _ = reply.send(r);
                 }
