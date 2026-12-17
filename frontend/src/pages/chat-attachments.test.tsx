@@ -84,8 +84,11 @@ beforeEach(() => {
   apiMock.listChannels.mockResolvedValue({ data: [] });
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // 卸载时 saveActiveNow 的串行写入在微任务里才发出，先排空再清校验记录，
+  // 避免上一条用例的保存请求污染下一条的 mock 计数。
+  await new Promise((resolve) => setTimeout(resolve, 0));
   vi.clearAllMocks();
 });
 
