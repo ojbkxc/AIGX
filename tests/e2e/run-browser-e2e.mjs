@@ -19,6 +19,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyProtectedRetry } from './protected-retry.mjs';
 import { verifyWalletRenewalExpiry } from './wallet-renewal-expiry.mjs';
 import { verifyImageSizeDispatch } from './image-size-dispatch.mjs';
 
@@ -979,6 +980,14 @@ try {
     }
   }
   log('PASS — Chat / Responses / Messages 流式和非流式共享限流不重放，坏 Key 切换后只结算一次');
+
+  await verifyProtectedRetry({
+    gateway: base, upstream: `http://127.0.0.1:${mockInfo.port}`,
+    admin: (method, reqPath, body) => api(base, method, reqPath, body, adminToken),
+    newKey, password: E2E_PASS,
+  });
+  log('PASS — 保护单 Key 遇短 503 仅原地重试，JSON/SSE 不重复出字，成功仅结算一次');
+
 
   // The shared chat handler must not let a website request use diagnostic
   // fallback, even with an admin session and a client-supplied debug surface.
