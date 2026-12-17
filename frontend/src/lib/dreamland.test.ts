@@ -774,8 +774,8 @@ describe('loadCharactersFromServer', () => {
 
 describe('pushCharacterToServer / delete / setDefault', () => {
   it('端点缺方法时静默不 throw', async () => {
-    await expect(pushCharacterToServer({}, card({ id: 'x', name: '甲' }))).resolves.toBeUndefined();
-    await expect(deleteCharacterOnServer({}, 'x')).resolves.toBeUndefined();
+    await expect(pushCharacterToServer({}, card({ id: 'x', name: '甲' }))).resolves.toBe(false);
+    await expect(deleteCharacterOnServer({}, 'x')).resolves.toBe(false);
     await expect(setDefaultOnServer({}, 'x')).resolves.toBeUndefined();
   });
 
@@ -785,18 +785,19 @@ describe('pushCharacterToServer / delete / setDefault', () => {
       deleteDreamlandCharacter: async () => { throw new Error('boom'); },
       setDefaultDreamlandCharacter: async () => { throw new Error('boom'); },
     };
-    await expect(pushCharacterToServer(api, card({ id: 'x', name: '甲' }))).resolves.toBeUndefined();
-    await expect(deleteCharacterOnServer(api, 'x')).resolves.toBeUndefined();
+    await expect(pushCharacterToServer(api, card({ id: 'x', name: '甲' }))).resolves.toBe(false);
+    await expect(deleteCharacterOnServer(api, 'x')).resolves.toBe(false);
     await expect(setDefaultOnServer(api, 'x')).resolves.toBeUndefined();
   });
 
   it('端点可用时把卡推上去', async () => {
     let pushed: unknown = null;
     const api: DreamlandApiLike = {
-      upsertDreamlandCharacter: async (c) => { pushed = c; return {}; },
+      upsertDreamlandCharacter: async (c) => { pushed = c; return { success: true }; },
     };
     const c = card({ id: 'x', name: '甲' });
-    await pushCharacterToServer(api, c);
+    await expect(pushCharacterToServer(api, c)).resolves.toBe(true);
+    await expect(deleteCharacterOnServer({ deleteDreamlandCharacter: async () => ({ success: false }) }, c.id)).resolves.toBe(false);
     expect((pushed as DreamCharacter).id).toBe('x');
   });
 });

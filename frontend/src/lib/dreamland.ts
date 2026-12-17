@@ -544,8 +544,8 @@ export function saveCharacters(items: DreamCharacter[], owner?: string): void {
  *  避免 `unknown` 在逆变位置拒绝具体类型。 */
 export interface DreamlandApiLike {
   listDreamlandCharacters?: (signal?: AbortSignal) => Promise<{ success?: boolean; data?: unknown[]; default_id?: string | null }>;
-  upsertDreamlandCharacter?: (card: DreamCharacter) => Promise<unknown>;
-  deleteDreamlandCharacter?: (id: string) => Promise<unknown>;
+  upsertDreamlandCharacter?: (card: DreamCharacter) => Promise<{ success?: boolean }>;
+  deleteDreamlandCharacter?: (id: string) => Promise<{ success?: boolean }>;
   setDefaultDreamlandCharacter?: (id: string) => Promise<unknown>;
 }
 
@@ -573,25 +573,21 @@ export async function loadCharactersFromServer(
   }
 }
 
-/** 推一张卡到服务端（fire-and-forget；端点未就绪静默）。 */
-export async function pushCharacterToServer(apiLike: DreamlandApiLike, card: DreamCharacter): Promise<void> {
-  const fn = apiLike.upsertDreamlandCharacter;
-  if (typeof fn !== 'function') return;
+/** 只接受服务端明确的写入确认，失败或不可用时交给调用方重试。 */
+export async function pushCharacterToServer(apiLike: DreamlandApiLike, card: DreamCharacter): Promise<boolean> {
   try {
-    await fn(card);
+    return (await apiLike.upsertDreamlandCharacter?.(card))?.success === true;
   } catch {
-    /* 端点未就绪 / 离线：本机缓存仍生效，不回滚 */
+    return false;
   }
 }
 
-/** 删除服务端的一张卡（fire-and-forget）。 */
-export async function deleteCharacterOnServer(apiLike: DreamlandApiLike, id: string): Promise<void> {
-  const fn = apiLike.deleteDreamlandCharacter;
-  if (typeof fn !== 'function') return;
+/** 删除也需等待服务端明确确认，避免刷新后角色重新出现。 */
+export async function deleteCharacterOnServer(apiLike: DreamlandApiLike, id: string): Promise<boolean> {
   try {
-    await fn(id);
+    return (await apiLike.deleteDreamlandCharacter?.(id))?.success === true;
   } catch {
-    /* 静默 */
+    return false;
   }
 }
 
