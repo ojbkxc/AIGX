@@ -744,8 +744,9 @@ impl OpenaiCompatibleBridge {
                 id,
                 model,
                 false,
+                false,
             ),
-            |(mut byte_stream, mut buf, mut start, mut scan, id, model, mut started)| async move {
+            |(mut byte_stream, mut buf, mut start, mut scan, id, model, mut started, mut ended)| async move {
                 use futures::StreamExt;
                 loop {
                     // start=已消费起点；scan=已扫描上限。不变量：start>0 时 scan==start。
@@ -788,9 +789,10 @@ impl OpenaiCompatibleBridge {
                             scan = 0;
                         }
                         if let Some(chunk) = chunk {
+                            ended |= !matches!(&chunk, Ok(frame) if frame.finish_reason.is_none());
                             return Some((
                                 chunk,
-                                (byte_stream, buf, start, scan, id, model, started),
+                                (byte_stream, buf, start, scan, id, model, started, ended),
                             ));
                         }
                         continue;
@@ -815,14 +817,15 @@ impl OpenaiCompatibleBridge {
                                         "SSE event exceeds {} bytes without terminator",
                                         crate::sse::MAX_EVENT_BYTES
                                     ))),
-                                    (byte_stream, buf, start, scan, id, model, started),
+                                    (byte_stream, buf, start, scan, id, model, started, true),
                                 ));
                             }
                         }
                         Some(Err(e)) => {
+                            ended = true;
                             return Some((
                                 Err(BridgeError::Transport(e.to_string())),
-                                (byte_stream, buf, start, scan, id, model, started),
+                                (byte_stream, buf, start, scan, id, model, started, ended),
                             ));
                         }
                         None => {
@@ -849,11 +852,20 @@ impl OpenaiCompatibleBridge {
                                 start = 0;
                                 scan = 0;
                                 if let Some(chunk) = chunk {
+                                    ended |= !matches!(&chunk, Ok(frame) if frame.finish_reason.is_none());
                                     return Some((
                                         chunk,
-                                        (byte_stream, buf, start, scan, id, model, started),
+                                        (byte_stream, buf, start, scan, id, model, started, ended),
                                     ));
                                 }
+                            }
+                            // Clean HTTP EOF alone is not an OpenAI SSE completion.
+                            // After content, surface the truncation without replaying it.
+                            if started && !ended {
+                                return Some((
+                                    Err(BridgeError::StreamAborted),
+                                    (byte_stream, buf, start, scan, id, model, started, true),
+                                ));
                             }
                             return None;
                         }
@@ -1352,7 +1364,7 @@ async fn peek_responses_stream(
             return Err(BridgeError::Timeout {
                 elapsed_ms: deadline.as_millis() as u64,
                 cause: "Responses 响应前缀未在等待上限内到达，上游疑似挂起".into(),
-            })
+            });
         }
     };
     let replayed = futures::stream::iter(peeked.into_iter().map(Ok)).chain(stream);

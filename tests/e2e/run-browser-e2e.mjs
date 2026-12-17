@@ -19,7 +19,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { verifyBackupTakeover, verifyProtectedRetry } from './protected-retry.mjs';
+import { verifyBackupTakeover, verifyCommittedStreamEof, verifyProtectedRetry } from './protected-retry.mjs';
 import { verifyWalletRenewalExpiry } from './wallet-renewal-expiry.mjs';
 import { verifyImageSizeDispatch } from './image-size-dispatch.mjs';
 
@@ -994,6 +994,13 @@ try {
     newKey, password: E2E_PASS,
   });
   log('PASS — 上游空流与 503 由同模型备用接管，不等待失败渠道或重复派发');
+
+  await verifyCommittedStreamEof({
+    gateway: base, upstream: `http://127.0.0.1:${mockInfo.port}`,
+    admin: (method, reqPath, body) => api(base, method, reqPath, body, adminToken),
+    newKey, password: E2E_PASS,
+  });
+  log('PASS — 首字后无终止帧按中断处理，不补 DONE，不重放；两类正常终帧仍兼容');
 
 
 

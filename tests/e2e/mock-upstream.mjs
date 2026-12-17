@@ -104,6 +104,18 @@ const server = http.createServer((req, res) => {
         } }));
       }
     }
+    if (model.startsWith('e2e-stream-eof-') && req.url === '/v1/chat/completions') {
+      const primary = req.headers.authorization === 'Bearer sk-fixture-eof-primary';
+      const name = `${model}:${primary ? 'primary' : 'backup'}`;
+      requestOnlyCalls.set(name, (requestOnlyCalls.get(name) ?? 0) + 1);
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"unique EOF fixture reply"}}]}\n\n');
+      if (model.endsWith('-finish')) {
+        return res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}');
+      }
+      if (model.endsWith('-done')) return res.end('data: [DONE]\n\n');
+      return res.end();
+    }
     if (model.startsWith('e2e-backup-takeover-') && req.url === '/v1/chat/completions') {
       const primary = req.headers.authorization === 'Bearer sk-fixture-takeover-primary';
       const name = `${model}:${primary ? 'primary' : 'backup'}`;

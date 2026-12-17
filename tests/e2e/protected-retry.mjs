@@ -125,3 +125,63 @@ export async function verifyBackupTakeover({ gateway, upstream, admin, newKey, p
     }
   }
 }
+
+
+// A successfully accepted HTTP body can still end before the SSE protocol does.
+export async function verifyCommittedStreamEof({ gateway, upstream, admin, newKey, password }) {
+  for (const ending of ['truncated', 'finish', 'done']) {
+    const model = `e2e-stream-eof-${ending}`;
+    const price = await admin('POST', '/api/pricing', {
+      model_name: model, input_price: 5000, output_price: 10000, price_type: 'token',
+    });
+    assert.ok(price.ok, `${model}: fixture tariff`);
+    const routes = [];
+    for (const route of ['primary', 'backup']) {
+      const result = await admin('POST', '/api/channels', {
+        name: `${model}-${route}`, channel_type: 'openai_compatible',
+        base_url: `${upstream}/v1`, models: [model], status: 'enabled',
+        priority: route === 'primary' ? 200 : 100, weight: 100,
+        api_key: `sk-fixture-eof-${route}`,
+      });
+      assert.ok(result.ok && result.body?.data?.id, `${model}: configure ${route}`);
+      routes.push(result.body.data.id);
+    }
+    const key = await newKey(model, [model]);
+    const res = await fetch(`${gateway}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key.key}` },
+      body: JSON.stringify({
+        model, stream: true, messages: [{ role: 'user', content: 'fixture' }],
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    assert.equal(res.status, 200, `${model}: stream was already committed`);
+    const body = await res.text();
+    assert.equal(body.split('unique EOF fixture reply').length - 1, 1, `${model}: one content delta`);
+    const truncated = ending === 'truncated';
+    assert.equal(body.split('event: error').length - 1, Number(truncated), `${model}: correct error termination`);
+    assert.equal(body.split('data: [DONE]').length - 1, Number(!truncated), `${model}: correct success termination`);
+    const counter = await fetch(`${upstream}/test/request-only-counts`, { signal: AbortSignal.timeout(5_000) });
+    assert.ok(counter.ok);
+    const counts = await counter.json();
+    assert.equal(counts[`${model}:primary`], 1, `${model}: committed stream not retried`);
+    assert.equal(counts[`${model}:backup`] ?? 0, 0, `${model}: committed stream not replayed`);
+    let rows = [];
+    let quota;
+    for (let i = 0; i < 30; i++) {
+      const logs = await admin('GET', `/api/logs/requests?model=${model}&size=10`);
+      const keys = await admin('GET', '/api/tokens?all=1');
+      assert.ok(logs.ok && keys.ok);
+      rows = (logs.body?.data ?? []).filter((row) => row.key_id === key.id);
+      quota = keys.body?.data?.find((row) => row.id === key.id)?.used_quota;
+      if (rows.length === 1 && rows[0].cost === quota) break;
+      await delay(250);
+    }
+    assert.equal(rows.length, 1, `${model}: one settlement log`);
+    assert.equal(rows[0].status_code === 200, !truncated, `${model}: truthful log outcome`);
+    assert.equal(rows[0].cost, quota, `${model}: one consistent settlement`);
+    for (const id of routes) {
+      assert.ok((await admin('DELETE', `/api/channels/${id}`, { password })).ok, `${model}: remove fixture route`);
+    }
+  }
+}
