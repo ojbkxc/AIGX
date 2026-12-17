@@ -9339,5 +9339,16 @@
   "结构化后缀": "Structured suffix",
   "已追加": "Appended",
   "{{total}} 个启用模型：{{covered}} 个有预设可套（含通用兜底），{{uncovered}} 个没有": "{{total}} enabled models: {{covered}} have a preset (including universal fallback), {{uncovered}} have none",
-  "以上为当前进程内计数，服务重启后归零；持久化的逐请求记录请在请求日志中查看。": "These are in-process counters and reset on restart; see the request logs for persisted per-request records."
+  "以上为当前进程内计数，服务重启后归零；持久化的逐请求记录请在请求日志中查看。": "These are in-process counters and reset on restart; see the request logs for persisted per-request records.",
+  "已保存待审核检查回执。": "Inspection receipt saved for review.",
+  "同一插件版本已有不同摘要的回执。": "A receipt with a different digest already exists for this plugin version.",
+  "未保存：重新检查未通过或摘要不匹配。": "Not saved: reinspection failed or the digest did not match.",
+  "当前服务器不支持事务回执存储。": "This server does not support transactional receipt storage.",
+  "检查回执已达存储上限。": "The receipt storage limit has been reached.",
+  "无法完成回执操作。": "Could not complete the receipt operation.",
+  "插件检查回执": "Plugin inspection receipts",
+  "检查回执仅待审核，不表示插件已安装、运行或通过来源验证。": "Receipts are pending review. They do not install, run, or verify the source of a plugin.",
+  "保存检查回执": "Save inspection receipt",
+  "查看检查回执": "View inspection receipts",
+  "暂无检查回执。": "No inspection receipts yet."
 }

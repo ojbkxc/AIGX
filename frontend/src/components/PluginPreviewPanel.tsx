@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   PLUGIN_DIGEST, PREVIEW_FILE_LIMITS, SCRIPT_MANIFEST_LIMIT_KIB, isZipPreview, previewPluginFile, type PluginPreview, type PreviewKind,
+  listPluginReceipts, savePluginReceipt, type PluginReceipt, type ZipPreviewKind,
 } from '../api/pluginPreview';
 import { adminHttpStatus } from '../lib/admin-api-message';
 import { Badge, Button } from './ui';
@@ -145,14 +146,65 @@ export default function PluginPreviewPanel(): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<PluginPreview | null>(null);
+  const [accepted, setAccepted] = useState<{ kind: ZipPreviewKind; file: File; digest: string } | null>(null);
+  const [receipts, setReceipts] = useState<PluginReceipt[] | null>(null);
+  const [receiptBusy, setReceiptBusy] = useState<'save' | 'list' | null>(null);
+  const [receiptError, setReceiptError] = useState('');
+  const [receiptNotice, setReceiptNotice] = useState('');
+  const actionPending = busy || receiptBusy !== null;
   const inFlight = useRef<AbortController | null>(null);
 
   useEffect(() => () => { inFlight.current?.abort(); }, []);
 
+  function resetSelection(): void {
+    setResult(null);
+    setAccepted(null);
+    setReceiptError('');
+    setReceiptNotice('');
+  }
+
+  async function receiptAction(action: 'save' | 'list'): Promise<void> {
+    if (inFlight.current || (action === 'save' && !accepted)) return;
+    const snapshot = accepted;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setReceiptBusy(action);
+    setReceiptError('');
+    setReceiptNotice('');
+    if (action === 'list') setReceipts(null);
+    try {
+      if (action === 'save' && snapshot) {
+        await savePluginReceipt(snapshot.kind, snapshot.file, snapshot.digest, controller.signal);
+        if (!controller.signal.aborted) {
+          setReceipts(null);
+          setReceiptNotice(t('已保存待审核检查回执。'));
+        }
+      } else {
+        const rows = await listPluginReceipts(controller.signal);
+        if (!controller.signal.aborted) setReceipts(rows);
+      }
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      switch (adminHttpStatus(failure)) {
+        case 409: setReceiptError(t('同一插件版本已有不同摘要的回执。')); break;
+        case 422: setReceiptError(t('未保存：重新检查未通过或摘要不匹配。')); break;
+        case 501: setReceiptError(t('当前服务器不支持事务回执存储。')); break;
+        case 507: setReceiptError(t('检查回执已达存储上限。')); break;
+        case 429: setReceiptError(t('已有 ZIP 检查正在进行，请稍后重试。')); break;
+        default: setReceiptError(t('无法完成回执操作。'));
+      }
+    } finally {
+      if (inFlight.current === controller) {
+        inFlight.current = null;
+        if (!controller.signal.aborted) setReceiptBusy(null);
+      }
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (!file || inFlight.current) return;
-    setResult(null);
+    resetSelection();
     const maxBytes = kind === 'script_manifest' ? SCRIPT_MANIFEST_LIMIT_KIB * 1024 : PREVIEW_FILE_LIMITS[kind] * 1024 * 1024;
     if (file.size === 0 || file.size > maxBytes) {
       setError(kind === 'script_manifest'
@@ -171,7 +223,13 @@ export default function PluginPreviewPanel(): JSX.Element {
     setError('');
     try {
       const data = await previewPluginFile(kind, file, expected, controller.signal);
-      if (!controller.signal.aborted) setResult(data);
+      if (!controller.signal.aborted) {
+        setResult(data);
+        if (isZipPreview(kind) && data.kind === 'package' && data.inspection.layout === 'recognized'
+            && data.inspection.expectedDigest !== 'mismatch' && data.inspection.findings.length === 0) {
+          setAccepted({kind, file, digest: expected});
+        }
+      }
     } catch (failure) {
       if (controller.signal.aborted) return;
       switch (adminHttpStatus(failure)) {
@@ -200,11 +258,11 @@ export default function PluginPreviewPanel(): JSX.Element {
         <form onSubmit={event => void submit(event)}>
           <div className="form-group">
             <label htmlFor={`${id}-kind`}>{t('检查类型')}</label>
-            <select id={`${id}-kind`} value={kind} disabled={busy}
+            <select id={`${id}-kind`} value={kind} disabled={actionPending}
               onChange={event => {
                 const value = event.currentTarget.value;
                 setKind(value === 'script_manifest' || value === 'package' || value === 'scheduled_task' || value === 'local_collector' ? value : 'catalog');
-                setFile(null); setDigest(''); setError(''); setResult(null);
+                setFile(null); setDigest(''); setError(''); resetSelection();
               }}>
               <option value="catalog">{t('目录 JSON')}</option>
               <option value="script_manifest">{t('Magpie / OpenCode 清单 JSON')}</option>
@@ -215,11 +273,11 @@ export default function PluginPreviewPanel(): JSX.Element {
           </div>
           <div className="form-group">
             <label htmlFor={`${id}-file`}>{t('插件文件')}</label>
-            <input id={`${id}-file`} key={kind} type="file" disabled={busy}
+            <input id={`${id}-file`} key={kind} type="file" disabled={actionPending}
               accept={isZipPreview(kind) ? '.zip,application/zip' : '.json,application/json'}
               aria-describedby={`${id}-limit`}
               onChange={event => {
-                setFile(event.currentTarget.files?.[0] ?? null); setError(''); setResult(null);
+                setFile(event.currentTarget.files?.[0] ?? null); setError(''); resetSelection();
               }} />
             <p className="form-hint" id={`${id}-limit`}>{kind === 'script_manifest'
               ? t('最大 {{limit}} KiB，服务器可能设置更低的限制。', { limit: SCRIPT_MANIFEST_LIMIT_KIB })
@@ -228,18 +286,37 @@ export default function PluginPreviewPanel(): JSX.Element {
           {isZipPreview(kind) && (
             <div className="form-group">
               <label htmlFor={`${id}-digest`}>{t('预期 SHA-256（可选）')}</label>
-              <input id={`${id}-digest`} type="text" value={digest} disabled={busy}
+              <input id={`${id}-digest`} type="text" value={digest} disabled={actionPending}
                 autoComplete="off" autoCapitalize="off" spellCheck={false}
-                onChange={event => { setDigest(event.currentTarget.value); setError(''); setResult(null); }} />
+                onChange={event => { setDigest(event.currentTarget.value); setError(''); resetSelection(); }} />
             </div>
           )}
-          <Button type="submit" size="sm" loading={busy} disabled={!file}>{t('检查文件')}</Button>
+          <Button type="submit" size="sm" loading={busy} disabled={!file || actionPending}>{t('检查文件')}</Button>
         </form>
         <p className="form-hint" role="status">
           {busy ? t('正在上传并检查…') : result ? t('文件检查已返回结果。') : ''}
         </p>
         {error && <p className="plugin-preview-alert" role="alert">{error}</p>}
         {result && <PreviewResult result={result} />}
+        <div className="plugin-preview-result">
+          <h4>{t('插件检查回执')}</h4>
+          <p className="form-hint">{t('检查回执仅待审核，不表示插件已安装、运行或通过来源验证。')}</p>
+          <div className="plugin-preview-badges">
+            {isZipPreview(kind) && <Button type="button" size="sm" disabled={!accepted || actionPending}
+              loading={receiptBusy === 'save'} onClick={() => void receiptAction('save')}>{t('保存检查回执')}</Button>}
+            <Button type="button" size="sm" disabled={actionPending}
+              loading={receiptBusy === 'list'} onClick={() => void receiptAction('list')}>{t('查看检查回执')}</Button>
+          </div>
+          {receiptNotice && <p className="form-hint" role="status">{receiptNotice}</p>}
+          {receiptError && <p className="plugin-preview-alert" role="alert">{receiptError}</p>}
+          {receipts && (receipts.length === 0 ? <p>{t('暂无检查回执。')}</p> :
+            <ul className="plugin-preview-list plugin-preview-entries" aria-label={t('插件检查回执')}>
+              {receipts.map(row => <li key={`${row.kind}:${row.id}:${row.version}`}>
+                <strong>{row.id}</strong> <code>{row.version}</code> · <code>{row.kind}</code>
+                <br /><code>{row.sha256}</code>
+              </li>)}
+            </ul>)}
+        </div>
       </div>
     </section>
   );

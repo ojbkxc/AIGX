@@ -108,3 +108,55 @@ export async function previewPluginFile(
   }
   throw new Error('Invalid plugin preview response');
 }
+
+export type ZipPreviewKind = Exclude<PreviewKind, 'catalog' | 'script_manifest'>;
+export type PluginReceipt = {
+  kind: 'provider_wasm' | 'scheduled_task' | 'local_collector';
+  id: string;
+  version: string;
+  sha256: string;
+  expected_digest_matched: boolean;
+  state: 'inspected_pending';
+};
+
+function isReceipt(value: unknown): value is PluginReceipt {
+  const row = objectOf(value);
+  return !!row && ['provider_wasm', 'scheduled_task', 'local_collector'].some(kind => kind === row.kind)
+    && typeof row.id === 'string' && /^[a-z0-9-]{1,64}$/.test(row.id)
+    && typeof row.version === 'string' && /^[a-z0-9.+-]{1,128}$/i.test(row.version)
+    && typeof row.sha256 === 'string' && PLUGIN_DIGEST.test(row.sha256)
+    && typeof row.expected_digest_matched === 'boolean' && row.state === 'inspected_pending';
+}
+
+async function receiptRequest(options: RequestInit): Promise<Record<string, unknown>> {
+  const response = await fetch('/api/plugins/package/receipts', {
+    ...options, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+  });
+  if (response.status === 401) handleUnauthorized();
+  if (!response.ok) throw Object.assign(new Error('Plugin receipt request failed'), { status: response.status });
+  const payload = objectOf(await response.json());
+  const data = objectOf(payload?.data);
+  if (payload?.success !== true || !data) throw new Error('Invalid receipt response');
+  return data;
+}
+
+export async function savePluginReceipt(kind: ZipPreviewKind, file: File, digest: string, signal: AbortSignal): Promise<PluginReceipt> {
+  const data = await receiptRequest({
+    method: 'POST', body: file, signal,
+    headers: {
+      ...authHeaders(), 'Content-Type': 'application/zip',
+      ...(kind !== 'package' ? { 'X-Plugin-Package-Kind': kind } : {}),
+      ...(digest ? { 'X-Plugin-Sha256': digest } : {}),
+    },
+  });
+  if (!isReceipt(data.receipt)) throw new Error('Invalid saved receipt');
+  return data.receipt;
+}
+
+export async function listPluginReceipts(signal: AbortSignal): Promise<PluginReceipt[]> {
+  const data = await receiptRequest({ method: 'GET', headers: authHeaders(), signal });
+  if (!Array.isArray(data.receipts) || data.receipts.length > 128 || !data.receipts.every(isReceipt)) {
+    throw new Error('Invalid receipt list');
+  }
+  return data.receipts;
+}

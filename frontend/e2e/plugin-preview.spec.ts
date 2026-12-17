@@ -151,3 +151,53 @@ test('Magpie manifest is an explicit capped JSON upload and candidate labels are
   await expect(panel.getByRole('link')).toHaveCount(0);
   expect(calls).toBe(1);
 });
+
+test('receipt persistence and list require separate explicit actions', async ({ page }) => {
+  await loginAsAdmin(page, { language: 'en' });
+  const hash = 'c'.repeat(64);
+  const fixture = Buffer.from('inert receipt test');
+  const receipt = { kind: 'provider_wasm', id: 'receipt-fixture', version: '1.0.0', sha256: hash,
+    expected_digest_matched: true, state: 'inspected_pending' };
+  let saves = 0;
+  let reads = 0;
+  await page.route('**/api/plugins/package/inspect', route => route.fulfill({ json: {
+    success: true, data: { mode: 'offline_archive_inspection',
+      inspection: { sha256: hash, expectedDigest: 'matched', layout: 'recognized',
+        pack: { id: 'receipt-fixture', version: '1.0.0', protocol: 1 }, permissions: null, findings: [] } },
+  } }));
+  await page.route('**/api/plugins/package/receipts', async route => {
+    const req = route.request();
+    if (req.method() === 'POST') {
+      saves += 1;
+      expect(req.postDataBuffer()).toEqual(fixture);
+      expect(req.headers()['x-plugin-sha256']).toEqual(hash);
+      await route.fulfill({ json: { success: true, data: { receipt } } });
+      return;
+    }
+    expect(req.method()).toBe('GET');
+    reads += 1;
+    await route.fulfill({ json: { success: true, data: { receipts: [receipt] } } });
+  });
+  await page.goto(maintenance);
+  const panel = page.getByRole('region', { name: 'Plugin file inspection' });
+  const save = panel.getByRole('button', { name: 'Save inspection receipt' });
+  await expect(save).toHaveCount(0);
+  await panel.getByLabel('Inspection type').selectOption('package');
+  await panel.getByLabel('Plugin file', { exact: true }).setInputFiles({
+    name: 'fixture.zip', mimeType: 'application/zip', buffer: fixture,
+  });
+  await panel.getByLabel(/Expected SHA-256/).fill(hash);
+  await expect(save).toBeDisabled();
+  await panel.getByRole('button', { name: 'Inspect file' }).click();
+  await expect(save).toBeEnabled();
+  expect([saves, reads]).toEqual([0, 0]);
+  await save.click();
+  await expect(panel.getByText('Inspection receipt saved for review.')).toBeVisible();
+  expect([saves, reads]).toEqual([1, 0]);
+  await panel.getByRole('button', { name: 'View inspection receipts' }).click();
+  await expect(panel.getByRole('list', { name: 'Plugin inspection receipts' })).toContainText(hash);
+  expect([saves, reads]).toEqual([1, 1]);
+  await panel.getByLabel(/Expected SHA-256/).fill('d'.repeat(64));
+  await expect(save).toBeDisabled();
+  expect([saves, reads]).toEqual([1, 1]);
+});
