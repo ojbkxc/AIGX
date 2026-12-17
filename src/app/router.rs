@@ -647,6 +647,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/plugins/catalog/preview",
             post(api::admin::plugin_catalog::handle_preview),
         )
+        .route(
+            "/api/plugins/package/inspect",
+            post(api::admin::plugin_catalog::handle_inspect_package),
+        )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(
             "/api/web-tool-emulation",

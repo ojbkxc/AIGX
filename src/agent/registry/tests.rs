@@ -432,6 +432,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "由管理员上传外部目录 JSON 的静态预览，不联网、不执行；不开放给 AI 运维",
         ),
         (
+            "/api/plugins/package/inspect",
+            "管理员手工提交的插件归档离线检查，不运行、不安装；不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/capacity",
             "运行容量并发/内存预算：直接改变数据面准入与 503 行为，须人工在环",
         ),

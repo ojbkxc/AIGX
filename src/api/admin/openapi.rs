@@ -139,6 +139,24 @@ fn op_body(tag: &str, summary: &str, body: &str) -> Value {
     v
 }
 
+fn plugin_package_inspection_op() -> Value {
+    let mut v = op("插件", "离线检查提供商 WASM ZIP（不安装、不执行）");
+    v["parameters"] = json!([{
+        "name": "X-Plugin-Sha256",
+        "in": "header",
+        "schema": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "description": "可选：要与上传 ZIP 原始字节核对的 SHA-256"
+    }]);
+    v["requestBody"] = json!({
+        "required": true,
+        "content": {
+            "application/zip": { "schema": { "type": "string", "format": "binary" } },
+            "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
+        }
+    });
+    v
+}
+
 /// 路径参数条目。
 fn path_param(name: &str) -> Value {
     json!({ "name": name, "in": "path", "required": true, "schema": { "type": "string" } })
@@ -1296,6 +1314,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/catalog/preview": {
             "post": op_body("插件", "预览目录声明（不联网、不执行）", "schemaVersion/schema: 1|2, plugins: array")
         },
+        "/api/plugins/package/inspect": {
+            "post": plugin_package_inspection_op()
+        },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
             "patch": op_body("插件", "更新运行容量设置（热生效）", "capacity 配置字段")
@@ -1723,6 +1744,7 @@ mod tests {
         add("/api/routing/errors", &["get", "put"]);
         add("/api/plugins/capacity", &["get", "patch"]);
         add("/api/plugins/catalog/preview", &["post"]);
+        add("/api/plugins/package/inspect", &["post"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);

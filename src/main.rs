@@ -83,6 +83,7 @@ mod oauth;
 mod payment;
 mod plan;
 mod plugin_catalog;
+mod plugin_package;
 mod pricing;
 mod prompt;
 mod proxy;
