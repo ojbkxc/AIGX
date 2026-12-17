@@ -1209,7 +1209,23 @@ pub async fn handle_cost_estimate(
         }
     };
 
-    Ok(Json(json!({
+    Ok(Json(cost_estimate_response(
+        &body,
+        (input_tokens, output_tokens, token_source),
+        &price,
+        cost,
+        cost_quoted,
+    )))
+}
+
+fn cost_estimate_response(
+    body: &CostEstimateRequest,
+    (input_tokens, output_tokens, token_source): (u64, u64, &str),
+    price: &ModelPrice,
+    cost_cny: f64,
+    cost_quoted: i64,
+) -> Value {
+    json!({
         "success": true,
         "data": {
             "model": body.model,
@@ -1217,7 +1233,9 @@ pub async fn handle_cost_estimate(
             "output_tokens": output_tokens,
             "token_source": token_source,
             "group": body.group,
-            "cost_usd": cost,
+            "cost_cny": cost_cny,
+            // Deprecated: retain the historical CNY value under its old name.
+            "cost_usd": cost_cny,
             "cost_quoted": cost_quoted,
             "pricing": {
                 "input_price": price.input_price,
@@ -1226,7 +1244,7 @@ pub async fn handle_cost_estimate(
                 "price_type": price.price_type,
             }
         }
-    })))
+    })
 }
 
 // ── 缺失模型检测（P1「模型元信息同步」）──────────────────────────────
@@ -1564,6 +1582,38 @@ mod tests {
         };
         let (input, output, source) = resolve_estimate_tokens(&req).unwrap();
         assert_eq!((input, output, source), (100, 50, "explicit"));
+    }
+
+    #[test]
+    fn cost_estimate_reports_cny_without_changing_legacy_value_or_quota() {
+        let req = CostEstimateRequest {
+            model: "public-test-alias".to_string(),
+            messages: None,
+            input_tokens: Some(1_000_000),
+            output_tokens: Some(500_000),
+            group: "default".to_string(),
+        };
+        let dir = TempDir::new().unwrap();
+        let store = PricingStore::new(Arc::new(FileStore::new(dir.path().to_path_buf())));
+        let price = ModelPrice::new("public-test-alias", 3.0, 4.0);
+        store.upsert_price(price.clone()).unwrap();
+        let usage = resolve_estimate_tokens(&req).unwrap();
+        let cost_cny = store
+            .calculate_cost(&req.model, usage.0, usage.1, &req.group)
+            .unwrap();
+        assert_eq!(cost_cny, 5.0);
+
+        // The quota field is independent of the currency field and retains
+        // its previous wire value. No FX rate is involved.
+        let response = cost_estimate_response(&req, usage, &price, cost_cny, 1000);
+        assert_eq!(response["success"], true);
+        let data = &response["data"];
+        assert_eq!(data["cost_cny"], 5.0);
+        assert_eq!(data["cost_usd"], data["cost_cny"]);
+        assert_eq!(data["cost_quoted"], 1000);
+        assert_eq!(data["pricing"]["input_price"], 3.0);
+        assert_eq!(data["model"], "public-test-alias");
+        assert_eq!(data["token_source"], "explicit");
     }
 
     #[test]
