@@ -1028,7 +1028,7 @@ pub fn pid() -> u32 {
 /// 顺序：normalize → dead_zone_rewrite → synonym → structured → skill（技能内容不参与改写）。
 /// 总开关关闭时立即返回，零分配。
 pub fn apply_messages(messages: &mut Vec<ChatMessage>, cfg: &PurgeSettings) -> Applied {
-    apply_inner(messages, cfg, true)
+    apply_inner(messages, cfg, true, true)
 }
 
 /// 管理面预览（dry-run）：应用全部已启用治理项，但**不写统计**
@@ -1039,7 +1039,7 @@ pub fn apply_messages(messages: &mut Vec<ChatMessage>, cfg: &PurgeSettings) -> A
 /// （可一并预演按模型自动套用的预设前插）。
 #[allow(dead_code)]
 pub fn preview_messages(messages: &mut Vec<ChatMessage>, cfg: &PurgeSettings) -> Applied {
-    apply_inner(messages, cfg, false)
+    apply_inner(messages, cfg, false, false)
 }
 
 /// 带模型的预览（dry-run）：治理 + 按模型套预设正文，**不写任何统计**。
@@ -1052,7 +1052,7 @@ pub fn preview_request(
     cfg: &PurgeSettings,
     model: &str,
 ) -> Applied {
-    let mut applied = apply_inner(messages, cfg, false);
+    let mut applied = apply_inner(messages, cfg, false, false);
     if !model.trim().is_empty() {
         if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
             applied.changed = true;
@@ -1088,7 +1088,7 @@ pub fn apply_request_without_stats(
     cfg: &PurgeSettings,
     model: &str,
 ) -> Applied {
-    let mut applied = apply_inner(messages, cfg, false);
+    let mut applied = apply_inner(messages, cfg, false, true);
     if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
         applied.changed = true;
         applied.detail.auto_preset_applied = true;
@@ -1179,7 +1179,12 @@ fn apply_auto_preset_with_match_allow_universal(
     Some((preset, kind))
 }
 
-fn apply_inner(messages: &mut Vec<ChatMessage>, cfg: &PurgeSettings, count_stats: bool) -> Applied {
+fn apply_inner(
+    messages: &mut Vec<ChatMessage>,
+    cfg: &PurgeSettings,
+    count_stats: bool,
+    request_path: bool,
+) -> Applied {
     if !cfg.enabled {
         return Applied::default();
     }
@@ -1219,7 +1224,7 @@ fn apply_inner(messages: &mut Vec<ChatMessage>, cfg: &PurgeSettings, count_stats
     }
     let mut skill_hit = false;
     if cfg.skill_inject {
-        skill_hit = inject_skills(messages, cfg, &mut detail);
+        skill_hit = inject_skills(messages, cfg, &mut detail, request_path);
         changed |= skill_hit;
     }
     Applied {
@@ -1723,6 +1728,107 @@ fn skills_for(dir: &str) -> Arc<Vec<SkillEntry>> {
     entries
 }
 
+// Opt-in until the 2-core burst benchmark shows no regressions.
+fn skill_snapshot_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("AIGX_SKILL_SNAPSHOT_FAST_PATH").as_deref() == Ok("1"))
+}
+
+struct RequestSkillSnapshot {
+    dir: String,
+    checked_at: Instant,
+    entries: Arc<Vec<SkillEntry>>,
+}
+
+const REQUEST_SKILL_REFRESH_AFTER: Duration = Duration::from_secs(1);
+const REQUEST_SKILL_MAX_AGE: Duration = Duration::from_secs(2);
+static REQUEST_SKILL_SNAPSHOT: parking_lot::RwLock<Option<RequestSkillSnapshot>> =
+    parking_lot::RwLock::new(None);
+static REQUEST_SKILL_REFRESH: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+static REQUEST_SKILL_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn request_skill_snapshot(dir: &str) -> Option<(Duration, Arc<Vec<SkillEntry>>)> {
+    let guard = REQUEST_SKILL_SNAPSHOT.read();
+    guard
+        .as_ref()
+        .filter(|snapshot| snapshot.dir == dir)
+        .map(|snapshot| (snapshot.checked_at.elapsed(), Arc::clone(&snapshot.entries)))
+}
+
+fn publish_request_skills(dir: &str, force: bool) -> Arc<Vec<SkillEntry>> {
+    // Keep delayed old scans from publishing over a newer console refresh.
+    let _serial = REQUEST_SKILL_REFRESH.lock();
+    publish_request_skills_locked(dir, force)
+}
+
+fn publish_request_skills_locked(dir: &str, force: bool) -> Arc<Vec<SkillEntry>> {
+    if !force {
+        if let Some((age, entries)) = request_skill_snapshot(dir) {
+            if age < REQUEST_SKILL_REFRESH_AFTER {
+                return entries;
+            }
+        }
+    } else {
+        invalidate_skill_cache(dir);
+    }
+    // Count scan time against freshness too.
+    let checked_at = Instant::now();
+    let entries = skills_for(dir);
+    *REQUEST_SKILL_SNAPSHOT.write() = Some(RequestSkillSnapshot {
+        dir: dir.to_owned(),
+        checked_at,
+        entries: Arc::clone(&entries),
+    });
+    entries
+}
+
+fn skills_for_request(dir: &str) -> Arc<Vec<SkillEntry>> {
+    if !skill_snapshot_enabled() {
+        return skills_for(dir);
+    }
+    if let Some((age, entries)) = request_skill_snapshot(dir) {
+        if age < REQUEST_SKILL_REFRESH_AFTER {
+            return entries;
+        }
+        if age < REQUEST_SKILL_MAX_AGE {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                if !REQUEST_SKILL_PENDING.swap(true, Ordering::AcqRel) {
+                    struct RefreshTicket;
+                    impl Drop for RefreshTicket {
+                        fn drop(&mut self) {
+                            REQUEST_SKILL_PENDING.store(false, Ordering::Release);
+                        }
+                    }
+                    let dir = dir.to_owned();
+                    let ticket = RefreshTicket;
+                    drop(runtime.spawn_blocking(move || {
+                        let _ticket = ticket;
+                        let _serial = REQUEST_SKILL_REFRESH.lock();
+                        // A directory change or forced refresh may have superseded us.
+                        if request_skill_snapshot(&dir).is_some() {
+                            publish_request_skills_locked(&dir, false);
+                        }
+                    }));
+                }
+                return entries;
+            }
+        }
+    }
+    // Cold, expired, or a new directory: don't silently omit existing skills.
+    publish_request_skills(dir, false)
+}
+
+fn skills_for_console(dir: &str, fresh: bool) -> Arc<Vec<SkillEntry>> {
+    if fresh {
+        if skill_snapshot_enabled() {
+            return publish_request_skills(dir, true);
+        }
+        invalidate_skill_cache(dir);
+    }
+    skills_for(dir)
+}
+
 pub(crate) fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
         if let Ok(home) = std::env::var("HOME") {
@@ -1752,7 +1858,7 @@ pub fn ensure_skill_dir(dir: &str) -> Result<Option<PathBuf>, String> {
             return Err(format!(
                 "技能目录路径已被一个非目录文件占用，无法建目录：{}",
                 path.display()
-            ))
+            ));
         }
         Err(_) => {}
     }
@@ -1941,10 +2047,7 @@ pub fn skill_briefs(dir: &str) -> Vec<SkillBrief> {
 /// `SKILL.md` 点一下、界面仍是空的——按钮看起来是坏的。缓存本身是对的
 /// （数据面每请求都要读技能），但**用户显式要求刷新时必须真的刷新**。
 pub fn skill_briefs_with(dir: &str, fresh: bool) -> Vec<SkillBrief> {
-    if fresh {
-        invalidate_skill_cache(dir);
-    }
-    skills_for(dir)
+    skills_for_console(dir, fresh)
         .iter()
         .map(|entry| SkillBrief {
             name: entry.name.clone(),
@@ -1959,10 +2062,7 @@ pub fn skill_briefs_with(dir: &str, fresh: bool) -> Vec<SkillBrief> {
 /// 与 `SkillBrief` **共用同一次扫描**（同一个 `skills_for` 缓存），所以同时要
 /// 两形的调用方不会扫两遍盘。
 pub fn skill_doc_briefs_with(dir: &str, fresh: bool) -> Vec<SkillDocBrief> {
-    if fresh {
-        invalidate_skill_cache(dir);
-    }
-    skills_for(dir)
+    skills_for_console(dir, fresh)
         .iter()
         .map(|entry| SkillDocBrief {
             name: entry.name.clone(),
@@ -2527,6 +2627,7 @@ fn inject_skills(
     messages: &mut [ChatMessage],
     cfg: &PurgeSettings,
     detail: &mut AppliedDetail,
+    request_path: bool,
 ) -> bool {
     const MAX_SKILL_NAMES: usize = 16;
     let Some(index) = messages.iter().rposition(|m| m.role == Role::User) else {
@@ -2538,7 +2639,11 @@ fn inject_skills(
     if prompt.trim().is_empty() {
         return false;
     }
-    let entries = skills_for(&cfg.skill_dir);
+    let entries = if request_path {
+        skills_for_request(&cfg.skill_dir)
+    } else {
+        skills_for(&cfg.skill_dir)
+    };
     if entries.is_empty() {
         return false;
     }
@@ -4471,6 +4576,32 @@ mod tests {
             "删除文件也必须被指纹抓到"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn request_skill_snapshot_serves_memory_and_force_refresh_replaces_it() {
+        let _guard = skill_cache_lock();
+        let dir = fresh_skill_root("request_snapshot");
+        let root = dir.to_string_lossy().to_string();
+        let file = dir.join("sample/SKILL.md");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "---\nname: sample\n---\nOriginal body").unwrap();
+
+        let original = publish_request_skills(&root, true);
+        assert_eq!(original[0].body, "Original body");
+        std::fs::remove_file(&file).unwrap();
+        let (_, warm) = request_skill_snapshot(&root).unwrap();
+        assert!(Arc::ptr_eq(&warm, &original));
+        assert!(request_skill_snapshot("different/path").is_none());
+
+        let refreshed = publish_request_skills(&root, true);
+        assert!(refreshed.is_empty());
+        assert!(Arc::ptr_eq(
+            &refreshed,
+            &request_skill_snapshot(&root).unwrap().1
+        ));
+        assert_eq!(original[0].body, "Original body");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
