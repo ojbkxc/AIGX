@@ -4,11 +4,17 @@ name: Pinned original A2A metadata discovery
 # deployment. The runnable guest is never committed or uploaded as an artifact.
 on:
   workflow_dispatch:
+    inputs:
+      verify_source_match:
+        description: "Also check exact publisher archive with the read-only AIGX source matcher"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
       - .github/workflows/a2a-original-discovery.yml
       - tests/a2a_original_discovery.rs
+      - src/plugin_package/source_match.rs
       - Cargo.toml
 
 permissions:
@@ -23,6 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
+      AIGX_VERIFY_CODEARTS_SOURCE_MATCH: ${{ contains(github.event.head_commit.message, '[codearts-source-match]') || inputs.verify_source_match == true }}
       OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +61,23 @@ jobs:
           shutil.copyfile(exe, stage / "discovery-test")
           (stage / "discovery-test").chmod(0o555)
           PY
+          if [[ "$AIGX_VERIFY_CODEARTS_SOURCE_MATCH" == true ]]; then
+            cargo test --locked --bin aigx --no-run --message-format=json-render-diagnostics > "$stage/app-cargo.jsonl"
+            python3 - "$stage" <<'PY'
+          import json, shutil, sys
+          from pathlib import Path
+          stage = Path(sys.argv[1]).resolve()
+          records = [json.loads(line) for line in (stage / "app-cargo.jsonl").read_text().splitlines()]
+          [match] = [r for r in records if r.get("reason") == "compiler-artifact"
+                     and r.get("target", {}).get("name") == "aigx" and r.get("executable")
+                     and r.get("target", {}).get("kind") == ["bin"] and r.get("profile", {}).get("test")]
+          assert Path(match["target"]["src_path"]).resolve() == Path("src/main.rs").resolve()
+          exe = Path(match["executable"]).resolve(strict=True)
+          assert exe.is_relative_to(stage / "target")
+          shutil.copyfile(exe, stage / "source-match-test")
+          (stage / "source-match-test").chmod(0o555)
+          PY
+          fi
       - name: Verify the publisher ZIP and exact WASM bytes as data
         run: |
           set -eu
@@ -85,8 +109,15 @@ jobs:
           assert hashlib.sha256(data).hexdigest() == "fbc3af1c45cabebe910e405ba301262b73aac5bbc7fa0c65775d843190b08760"
           (stage / "verified-codearts.wasm").write_bytes(data)
           (stage / "verified-codearts.wasm").chmod(0o444)
-          (stage / "original.zip").unlink()
+          if (stage / "source-match-test").is_file():
+              (stage / "original.zip").rename(stage / "verified-codearts.zip")
+              (stage / "verified-codearts.zip").chmod(0o444)
+          else:
+              (stage / "original.zip").unlink()
           PY
+          if [[ "$AIGX_VERIFY_CODEARTS_SOURCE_MATCH" == true ]]; then
+            (cd "$stage"; sha256sum source-match-test verified-codearts.zip > source-match.sha256)
+          fi
       - name: Run fixed discovery calls with no guest host calls permitted
         shell: bash
         run: |
@@ -122,6 +153,43 @@ jobs:
           test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
           grep -Fx 'test original_codearts_provider_info_without_host_calls ... pinned-codearts-provider-info-verified-with-zero-host-calls' "$stage/result.log"
           grep -Fx 'pinned-codearts-accountless-catalog-verified-with-zero-host-calls' "$stage/result.log"
+      - name: Inspect exact publisher ZIP through the app source matcher without executing it
+        if: env.AIGX_VERIFY_CODEARTS_SOURCE_MATCH == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$AIGX_CODEARTS_STAGE"
+          (cd "$stage"; sha256sum --strict --check source-match.sha256)
+          id=""
+          trap 'if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null; fi' EXIT
+          target=plugin_package::source_match::tests::pinned_original_codearts_source_match
+          id="$(docker create --platform linux/amd64 --pull never --network none --ipc none \
+            --cgroupns private --read-only --user 65534:65534 --cap-drop ALL \
+            --security-opt no-new-privileges=true --pids-limit 64 --cpus 1 \
+            --memory 384m --memory-swap 384m --no-healthcheck \
+            --env HOME=/nonexistent --env AIGX_PINNED_CODEARTS_SOURCE_MATCH_OCI=1 \
+            --mount "type=bind,source=$stage/source-match-test,target=/source-match-test,readonly" \
+            --mount "type=bind,source=$stage/verified-codearts.zip,target=/verified-codearts.zip,readonly" \
+            --entrypoint /source-match-test "$OCI_IMAGE" --ignored --exact "$target" --nocapture)"
+          docker inspect "$id" | python3 -c '
+          import json,sys
+          [d]=json.load(sys.stdin)
+          h,c=d["HostConfig"],d["Config"]
+          assert c["User"]=="65534:65534" and c["Entrypoint"]==["/source-match-test"]
+          assert c["Cmd"]==["--ignored","--exact",sys.argv[2],"--nocapture"]
+          assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
+          assert h["ReadonlyRootfs"] and not h["Privileged"] and not h["PortBindings"]
+          assert h["CapDrop"]==["ALL"] and not h["CapAdd"]
+          assert set(h["SecurityOpt"])=={"no-new-privileges=true"}
+          assert h["PidsLimit"]==64 and h["NanoCpus"]==10**9
+          assert h["Memory"]==h["MemorySwap"]==384*1024**2
+          assert len(d["Mounts"])==2 and {m["Destination"] for m in d["Mounts"]}=={"/source-match-test","/verified-codearts.zip"}
+          assert all(m["Type"]=="bind" and not m["RW"] and m["Source"]==sys.argv[1]+m["Destination"] for m in d["Mounts"])
+          ' "$stage" "$target"
+          timeout --kill-after=5s 35s docker start --attach "$id" | tee "$stage/source-match.log"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
+          grep -F 'pinned-original-codearts-source-match-with-local-catalog-fixture-verified ' "$stage/source-match.log"
+          grep -F '1 passed; 0 failed' "$stage/source-match.log"
       - name: Drop ephemeral inputs and test artifacts
         if: always()
         run: |

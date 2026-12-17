@@ -104,6 +104,119 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "only the pinned CodeArts archive in the offline OCI fixture"]
+    fn pinned_original_codearts_source_match() -> anyhow::Result<()> {
+        use anyhow::ensure;
+        use std::{fs, io::Read};
+
+        const ID: &str = "agent2api-wasm-codearts";
+        const VERSION: &str = "0.1.0-beta.1";
+        const TARGET: &str = "wasm32-unknown-unknown";
+        const SHA: &str = "ba0df16bd0a579ef0ea6d71408dd07d4cccb39e2d65357d784d045cd0194f5c1";
+        const LIMIT: usize = 1024 * 1024;
+
+        ensure!(std::env::var("AIGX_PINNED_CODEARTS_SOURCE_MATCH_OCI").as_deref() == Ok("1"));
+        let mut interfaces = fs::read_dir("/sys/class/net")?;
+        ensure!(
+            interfaces
+                .next()
+                .transpose()?
+                .is_some_and(|entry| entry.file_name() == "lo")
+                && interfaces.next().is_none(),
+            "container must be offline"
+        );
+        let file = fs::File::open("/verified-codearts.zip")?;
+        let mut package = Vec::new();
+        file.take((LIMIT + 1) as u64).read_to_end(&mut package)?;
+        ensure!(
+            !package.is_empty() && package.len() <= LIMIT,
+            "wrong bounded archive size"
+        );
+        let digest =
+            crate::plugin_package::parse_expected_digest(SHA).expect("valid pinned digest");
+        assert_eq!(<[u8; 32]>::from(Sha256::digest(&package)), digest);
+        let inspected =
+            inspect(&package, Some(digest), PackageKind::ProviderWasm).expect("bounded archive");
+        assert!(matches!(inspected.expected_digest, ExpectedDigest::Matched));
+        assert!(
+            matches!(inspected.layout, Layout::Recognized),
+            "original package inspection: {:?}",
+            inspected.findings
+        );
+        assert!(
+            inspected.findings.is_empty(),
+            "original package inspection: {:?}",
+            inspected.findings
+        );
+        let pack = inspected.pack.as_ref().expect("recognized provider pack");
+        assert_eq!(
+            (pack.id.as_str(), pack.version.as_str(), pack.protocol),
+            (ID, VERSION, 1)
+        );
+        assert_eq!(
+            pack.entry.get(TARGET).map(String::as_str),
+            Some("codearts.wasm")
+        );
+        assert_eq!(
+            pack.providers
+                .iter()
+                .map(|provider| provider.id.as_str())
+                .collect::<Vec<_>>(),
+            ["codearts"]
+        );
+        assert_eq!(
+            inspected
+                .permissions
+                .as_ref()
+                .expect("recognized permissions")
+                .abi,
+            1
+        );
+
+        // A local stand-in for catalog declarations; not a verified publisher catalog.
+        let catalog = serde_json::to_vec(&json!({"schemaVersion":2,"plugins":[{
+            "id":ID,"category":"agent","version":VERSION,"protocol":1,"abi":1,
+            "asset":{"size":package.len(),"target":TARGET,"sha256":SHA}
+        }]}))?;
+        let catalog_digest: [u8; 32] = Sha256::digest(&catalog).into();
+        let matched = verify(&catalog, &package, catalog_digest, ID, VERSION)
+            .expect("original package source match");
+        assert_eq!(
+            (
+                matched.id.as_str(),
+                matched.version.as_str(),
+                matched.target
+            ),
+            (ID, VERSION, TARGET)
+        );
+        assert_eq!(matched.catalog_sha256, hex::encode(catalog_digest));
+        assert_eq!(matched.archive_sha256, SHA);
+        assert_eq!(matched.archive_bytes, package.len() as u64);
+        assert_eq!(
+            verify(
+                &catalog,
+                &package[..package.len() - 1],
+                catalog_digest,
+                ID,
+                VERSION
+            )
+            .unwrap_err(),
+            Refusal::PackageSize
+        );
+        package[0] ^= 1;
+        assert_eq!(
+            verify(&catalog, &package, catalog_digest, ID, VERSION).unwrap_err(),
+            Refusal::PackageDigest
+        );
+        println!(
+            "pinned-original-codearts-source-match-with-local-catalog-fixture-verified {}",
+            matched.archive_bytes
+        );
+        Ok(())
+    }
+
     #[test]
     fn ties_the_original_bytes_to_the_explicit_release() {
         let zip = package("fixture", "1.0.0");
