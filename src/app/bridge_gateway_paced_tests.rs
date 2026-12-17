@@ -7,6 +7,7 @@ use std::{
 };
 use tokio::{net::TcpListener, task::JoinSet};
 
+pub(crate) static WARM: AtomicBool = AtomicBool::new(false);
 pub(crate) static PLANNED: AtomicUsize = AtomicUsize::new(0);
 const MAX_INFLIGHT: usize = 32;
 const WINDOW_US: u64 = 1_000_000;
@@ -22,6 +23,7 @@ struct Results {
     rejected: usize,
     complete: HashSet<String>,
     complete_us: Vec<u64>,
+    reused_attempts: usize,
 }
 
 type Wire = (StatusCode, axum::http::HeaderMap, bytes::Bytes);
@@ -54,14 +56,41 @@ impl Results {
     }
 }
 
-async fn paced(addr: SocketAddr, auth: String, width: usize) -> anyhow::Result<Results> {
+async fn paced(
+    addr: SocketAddr,
+    auth: String,
+    width: usize,
+    warm: bool,
+) -> anyhow::Result<Results> {
+    let mut connections = JoinSet::new();
+    let mut idle = Vec::new();
+    if warm {
+        for _ in 0..MAX_INFLIGHT {
+            let (mut sender, connection) = overload::connect(addr).await?;
+            connections.spawn(connection);
+            let health = overload::exchange(
+                &mut sender,
+                Request::get("/livez")
+                    .header("host", addr.to_string())
+                    .body(Body::empty())?,
+            )
+            .await?;
+            assert_eq!(health.0, StatusCode::OK);
+            assert!(!sender.is_closed(), "prewarm socket opened and then closed");
+            idle.push(sender);
+        }
+    }
     let start = Instant::now();
     let mut next = 0;
     let mut jobs = JoinSet::new();
     let mut report = Results::default();
     loop {
         while let Some(job) = jobs.try_join_next() {
-            report.add(job?)?;
+            let (attempt, sender): (Attempt, Option<overload::Sender>) = job?;
+            report.add(attempt)?;
+            if let Some(sender) = sender {
+                idle.push(sender);
+            }
         }
         let elapsed = start.elapsed().as_micros() as u64;
         if elapsed >= WINDOW_US {
@@ -72,16 +101,26 @@ async fn paced(addr: SocketAddr, auth: String, width: usize) -> anyhow::Result<R
         if due > next {
             report.driver_missed += due - next - 1;
             next = due;
-            if jobs.len() == MAX_INFLIGHT {
+            if jobs.len() == MAX_INFLIGHT || (warm && idle.is_empty()) {
                 report.inflight_overflow += 1;
             } else {
                 let id = format!("{PREFIX}{:03}", due - 1);
                 let auth = auth.clone();
                 let issued = Instant::now();
                 report.attempted += 1;
+                let mut sender = if warm { idle.pop() } else { None };
+                if warm {
+                    assert!(sender.is_some());
+                    report.reused_attempts += 1;
+                }
                 jobs.spawn(async move {
-                    let wire = overload::one(addr, &auth, &id).await;
-                    (id, issued.elapsed().as_micros() as u64, wire)
+                    let wire = if let Some(owned) = &mut sender {
+                        overload::request_on(owned, addr, &auth, &id).await
+                    } else {
+                        overload::one(addr, &auth, &id).await
+                    };
+                    let ready = sender.filter(|socket| wire.is_ok() && !socket.is_closed());
+                    ((id, issued.elapsed().as_micros() as u64, wire), ready)
                 });
             }
         }
@@ -90,8 +129,22 @@ async fn paced(addr: SocketAddr, auth: String, width: usize) -> anyhow::Result<R
         tokio::time::sleep_until(next_slot).await;
     }
     while let Some(job) = jobs.join_next().await {
-        report.add(job?)?;
+        let (attempt, sender) = job?;
+        report.add(attempt)?;
+        if let Some(sender) = sender {
+            idle.push(sender);
+        }
     }
+    if warm {
+        assert_eq!(
+            idle.len(),
+            MAX_INFLIGHT,
+            "a warmed socket closed; no silent reconnect"
+        );
+        assert_eq!(report.reused_attempts, report.attempted);
+    }
+    drop(idle);
+    connections.shutdown().await;
     Ok(report)
 }
 
@@ -118,7 +171,9 @@ pub(crate) async fn exercise(
         })
         .await
     });
-    let observed = tokio::time::timeout(Duration::from_secs(12), paced(addr, auth, width)).await;
+    let warm = WARM.swap(false, Ordering::AcqRel);
+    let observed =
+        tokio::time::timeout(Duration::from_secs(12), paced(addr, auth, width, warm)).await;
     let _ = stop.send(());
     let stopped = tokio::time::timeout(Duration::from_secs(2), &mut server).await;
     if stopped.is_err() {
@@ -147,7 +202,7 @@ pub(crate) async fn exercise(
     println!(
         "synthetic-paced-report {}",
         json!({
-            "transport":"fresh_http1_loopback", "window_ms":1000, "planned":width,
+            "transport":if warm {"prewarmed_http1_loopback"} else {"fresh_http1_loopback"}, "reused_attempts":observed.reused_attempts, "window_ms":1000, "planned":width,
             "driver_attempted":observed.attempted, "driver_missed":observed.driver_missed,
             "local_inflight_overflow":observed.inflight_overflow, "driver_inflight_cap":MAX_INFLIGHT,
             "complete":n, "gateway_busy":observed.rejected, "transport_errors":observed.transport_errors,

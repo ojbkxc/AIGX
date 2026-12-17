@@ -10,15 +10,32 @@ const HELD: usize = 4;
 const REJECTED: usize = 8;
 const RECOVERY: &str = "fixture-slot-recovery";
 
-pub(super) async fn one(
+pub(super) type Sender = hyper::client::conn::http1::SendRequest<Body>;
+pub(super) type Connection =
+    hyper::client::conn::http1::Connection<hyper_util::rt::TokioIo<TcpStream>, Body>;
+pub(super) type Wire = (StatusCode, axum::http::HeaderMap, bytes::Bytes);
+
+pub(super) async fn connect(addr: SocketAddr) -> anyhow::Result<(Sender, Connection)> {
+    let io = hyper_util::rt::TokioIo::new(TcpStream::connect(addr).await?);
+    Ok(hyper::client::conn::http1::handshake(io).await?)
+}
+
+pub(super) async fn one(addr: SocketAddr, auth: &str, marker: &str) -> anyhow::Result<Wire> {
+    let (mut sender, connection) = connect(addr).await?;
+    let mut tasks = JoinSet::new();
+    tasks.spawn(connection);
+    let result = request_on(&mut sender, addr, auth, marker).await;
+    drop(sender);
+    tasks.shutdown().await;
+    result
+}
+
+pub(super) async fn request_on(
+    sender: &mut Sender,
     addr: SocketAddr,
     auth: &str,
     marker: &str,
-) -> anyhow::Result<(StatusCode, axum::http::HeaderMap, bytes::Bytes)> {
-    let io = hyper_util::rt::TokioIo::new(TcpStream::connect(addr).await?);
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await?;
-    let mut tasks = JoinSet::new();
-    tasks.spawn(connection);
+) -> anyhow::Result<Wire> {
     let message = Request::post("/v1/chat/completions")
         .header("host", addr.to_string())
         .header("authorization", auth)
@@ -30,12 +47,15 @@ pub(super) async fn one(
             })
             .to_string(),
         ))?;
+    exchange(sender, message).await
+}
+
+pub(super) async fn exchange(sender: &mut Sender, message: Request<Body>) -> anyhow::Result<Wire> {
+    sender.ready().await?;
     let response = sender.send_request(message).await?;
     assert_eq!(response.version(), axum::http::Version::HTTP_11);
     let (parts, body) = response.into_parts();
     let body = to_bytes(Body::new(body), 256 * 1024).await?;
-    drop(sender);
-    tasks.shutdown().await;
     Ok((parts.status, parts.headers, body))
 }
 

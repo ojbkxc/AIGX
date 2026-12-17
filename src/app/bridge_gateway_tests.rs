@@ -26,6 +26,8 @@ const LOOPBACK_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_loo
 const OVERLOAD_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_overload_child";
 const PACED_SMALL_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_paced_256_child";
 const PACED_LARGE_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_paced_512_child";
+const PACED_WARM_256: &str = "app::bootstrap::bridge_gateway_tests::isolated_paced_warm_256";
+const PACED_WARM_512: &str = "app::bootstrap::bridge_gateway_tests::isolated_paced_warm_512";
 const MODEL: &str = "aigx-synthetic-bridge-route";
 const HOME_PREFIX: &str = "aigx-gateway-fixture-";
 const MARKER: &str = ".aigx-test-disposable";
@@ -65,8 +67,10 @@ fn isolated_overload_subprocess() -> anyhow::Result<()> {
 #[test]
 #[ignore = "fixed paced cases in a network-isolated container"]
 fn isolated_paced_subprocess() -> anyhow::Result<()> {
-    launch_fixture_child(PACED_SMALL_CHILD, "synthetic-paced-256-passed", 25)?;
-    launch_fixture_child(PACED_LARGE_CHILD, "synthetic-paced-512-passed", 25)
+    launch_fixture_child(PACED_SMALL_CHILD, "synthetic-paced-256-fresh-passed", 25)?;
+    launch_fixture_child(PACED_WARM_256, "synthetic-paced-256-warm-passed", 25)?;
+    launch_fixture_child(PACED_WARM_512, "synthetic-paced-512-warm-passed", 25)?;
+    launch_fixture_child(PACED_LARGE_CHILD, "synthetic-paced-512-fresh-passed", 25)
 }
 fn launch_fixture_child(name: &str, expected: &str, timeout_secs: u64) -> anyhow::Result<()> {
     require_network_isolation()?;
@@ -145,23 +149,37 @@ async fn isolated_overload_child() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "child test: launch isolated_paced_subprocess only"]
 async fn isolated_paced_256_child() -> anyhow::Result<()> {
-    run_paced_child(256).await
+    run_paced_child(256, false).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "child test: launch isolated_paced_subprocess only"]
 async fn isolated_paced_512_child() -> anyhow::Result<()> {
-    run_paced_child(512).await
+    run_paced_child(512, false).await
 }
-async fn run_paced_child(width: usize) -> anyhow::Result<()> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "child test: launch isolated_paced_subprocess only"]
+async fn isolated_paced_warm_256() -> anyhow::Result<()> {
+    run_paced_child(256, true).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "child test: launch isolated_paced_subprocess only"]
+async fn isolated_paced_warm_512() -> anyhow::Result<()> {
+    run_paced_child(512, true).await
+}
+async fn run_paced_child(width: usize, warm: bool) -> anyhow::Result<()> {
     require_disposable_fixture()?;
     crate::install_rustls_provider_for_tests();
+    paced::WARM.store(warm, Ordering::Release);
     paced::PLANNED.store(width, Ordering::Release);
     run().await?;
     anyhow::ensure!(
         paced::PLANNED.load(Ordering::Acquire) == 0,
         "paced fixture hook was not reached"
     );
-    println!("synthetic-paced-{width}-passed");
+    println!(
+        "synthetic-paced-{width}-{}-passed",
+        if warm { "warm" } else { "fresh" }
+    );
     Ok(())
 }
 fn require_disposable_fixture() -> anyhow::Result<()> {
