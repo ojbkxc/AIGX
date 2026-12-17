@@ -43,7 +43,7 @@ test('登录方式支持键盘切换，重置密码弹窗能返回原表单', as
   await expect(page.locator('#password')).toBeVisible();
 });
 
-test('登录页在桌面和手机都居中，第三方入口在大屏单列、矮屏并排，支持明暗主题', async ({ page, isMobile }) => {
+test('登录页在桌面和手机都居中，第三方入口为一排圆形图标，支持明暗主题', async ({ page, isMobile }) => {
   await page.addInitScript(() => localStorage.setItem('theme', 'light'));
   await page.route('**/api/auth/oauth/providers', (route) =>
     route.fulfill({ json: {
@@ -52,7 +52,7 @@ test('登录页在桌面和手机都居中，第三方入口在大屏单列、�
     } }),
   );
   // desktop project 的 devices['Desktop Chrome'] 会覆盖全局 viewport（实际 1280×720，
-  // 命中矮屏紧凑布局）；先显式设大屏验证单列，再验证矮屏并排。mobile 保持原生视口。
+  // 命中矮屏紧凑布局）；先显式设大屏，再验证矮屏。mobile 保持原生视口。
   if (!isMobile) await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/login');
 
@@ -71,12 +71,21 @@ test('登录页在桌面和手机都居中，第三方入口在大屏单列、�
   const viewport = page.viewportSize();
   if (!cardBox || !first || !last || !viewport) throw new Error('登录页布局未渲染');
   expect(Math.abs(cardBox.x + cardBox.width / 2 - viewport.width / 2)).toBeLessThan(2);
-  expect(first.x).toBeCloseTo(last.x, 0);
-  expect(last.y).toBeGreaterThan(first.y + first.height);
+  expect(first.y).toBeCloseTo(last.y, 0);
+  expect(last.x).toBeGreaterThan(first.x + first.width);
+  expect((first.x + last.x + last.width) / 2).toBeCloseTo(viewport.width / 2, 0);
+  for (const [index, name] of ['Google', 'GitHub', 'LinuxDO'].entries()) {
+    const button = providers.nth(index);
+    await expect(button).toHaveAccessibleName(`使用 ${name} 账号继续`);
+    await expect(button).toHaveText('');
+    await expect(button.locator('svg')).toBeVisible();
+    await expect(button).toHaveCSS('border-radius', '50%');
+    const box = (await button.boundingBox())!;
+    expect(box.width).toBe(box.height);
+    expect(box.width).toBeGreaterThanOrEqual(isMobile ? 44 : 40);
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
 
-  // 矮屏桌面（高 ≤ 860）：第三方入口并排以压缩纵向占用（46e440cca 的紧凑布局），
-  // 卡片仍居中、不溢出版面；大屏/手机保持上面的单列口径。
   if (!isMobile) {
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.goto('/login');
@@ -100,6 +109,10 @@ test('登录页在桌面和手机都居中，第三方入口在大屏单列、�
 
   await screen.getByRole('button', { name: '切换主题' }).click();
   await expect(screen).toHaveCSS('background-color', 'rgb(22, 22, 22)');
+  await expect(providers.first()).toBeVisible();
+  await providers.first().focus();
+  await page.keyboard.press('Tab');
+  await expect(providers.nth(1)).toBeFocused();
   await expect(card.getByRole('textbox', { name: '邮箱 / 用户名' })).toBeVisible();
 });
 

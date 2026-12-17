@@ -629,6 +629,7 @@ export default function Login(): JSX.Element {
             <button
               type="button"
               onClick={() => handleOAuthLogin('google')}
+              aria-label={t('使用 Google 账号继续')}
               className="btn btn-outline login-oauth-btn"
             >
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" className="login-oauth-icon" aria-hidden="true">
@@ -637,7 +638,6 @@ export default function Login(): JSX.Element {
                 <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" />
                 <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
               </svg>
-              {t('使用 Google 账号继续')}
             </button>
             )}
 
@@ -645,12 +645,12 @@ export default function Login(): JSX.Element {
             <button
               type="button"
               onClick={() => handleOAuthLogin('github')}
+              aria-label={t('使用 GitHub 账号继续')}
               className="btn btn-outline login-oauth-btn"
             >
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" className="login-oauth-icon-sm" aria-hidden="true">
                 <path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
               </svg>
-              {t('使用 GitHub 账号继续')}
             </button>
             )}
 
@@ -658,11 +658,11 @@ export default function Login(): JSX.Element {
             <button
               type="button"
               onClick={() => handleOAuthLogin('linuxdo')}
+              aria-label={t('使用 LinuxDO 账号继续')}
               className="btn btn-outline login-oauth-btn"
             >
               {/* LinuxDO 品牌图标（参照 new-api icon-linuxdo） */}
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" className="login-oauth-icon-sm" aria-hidden="true">
-                <title>LinuxDO</title>
                 <path
                   d="M7.44 0h.13c.09 0 .19 0 .28 0h.43c.09 0 .18 0 .27 0h.25c.09 0 .17.03.26.08.15.03.29.06.44.08 1.97.38 3.78 1.47 4.95 3.11.04.06.09.12.13.18.67.96 1.15 2.11 1.3 3.28v.26c0 .15 0 .29 0 .44v.13c0 .09 0 .19 0 .28v.43c0 .09 0 .18 0 .27v.25c0 .09-.03.17-.08.26-.03.15-.06.29-.08.44-.38 1.97-1.47 3.78-3.11 4.95-.06.04-.12.09-.18.13-.96.67-2.11 1.15-3.28 1.3h-.26c-.15 0-.29 0-.44 0h-.13c-.09 0-.19 0-.28 0h-.43c-.09 0-.18 0-.27 0h-.25c-.09 0-.17-.03-.26-.08-.15-.03-.29-.06-.44-.08-1.97-.38-3.78-1.47-4.95-3.11L.59 12.6c-.67-.96-1.15-2.11-1.3-3.28v-.26c0-.15 0-.29 0-.44v-.13c0-.09 0-.19 0-.28v-.43c0-.09 0-.18 0-.27v-.25c0-.09.03-.17.08-.26.03-.15.06-.29.08-.44.38-1.97 1.47-3.78 3.11-4.95.06-.04.12-.09.18-.13C4.42.73 5.57.26 6.74.1c.26-.03.41-.1.7-.1Z"
                   fill="#efefef"
@@ -676,7 +676,6 @@ export default function Login(): JSX.Element {
                   fill="#1d1d1f"
                 />
               </svg>
-              {t('使用 LinuxDO 账号继续')}
             </button>
             )}
           </div>
