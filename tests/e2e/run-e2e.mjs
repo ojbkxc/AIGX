@@ -5,6 +5,7 @@
 // admin/123456）已移除：默认直连生产属于凭据入库 + 生产误击风险，CI 由
 // run-browser-e2e.mjs 起本地真后端 + mock 上游后注入 env。
 import { chromium } from '../../frontend/node_modules/playwright-core/index.mjs';
+import { verifyPluginPreviews } from './plugin-preview.mjs';
 
 const BASE = process.env.AIGX_E2E_BASE;
 const USER = process.env.AIGX_E2E_USER;
@@ -162,6 +163,9 @@ try {
   const promptsHeading = await page.getByRole('heading', { name: /提示词库|Prompts/ }).count();
   const promptsNewBtn = await page.locator('button', { hasText: /新建提示词|New Prompt/ }).first().isVisible().catch(() => false);
   check('提示词库页面渲染', promptsHeading > 0 || promptsNewBtn, 'heading/新按钮可见');
+
+  await verifyPluginPreviews(page, BASE);
+  check('插件清单与目录预览（桌面与移动端，不访问外部源）', true);
 
   // 9. 会话撤销：登出后旧 token 立即失效（P1 收尾验收项）
   await page.evaluate(async () => {

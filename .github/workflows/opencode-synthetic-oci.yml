@@ -1,0 +1,86 @@
+name: OpenCode synthetic init OCI acceptance
+
+# This job tests original fixtures only; never runs a supplied plugin package.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/opencode-synthetic-oci.yml
+      - tests/opencode-init/**
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-linux-amd64:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+      BUN_VERSION: '1.4.5'
+      # Official GitHub release asset digest (bun-linux-x64.zip).
+      BUN_ARCHIVE_SHA256: 94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify fixed runtime and run repository fixture with no network
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-opencode-oci.XXXXXX")"
+          id=""
+          cleanup() {
+            if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null || true; fi
+            rm -rf -- "$stage"
+          }
+          trap cleanup EXIT
+
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 --max-filesize 52000000 -o "$stage/bun.zip" \
+            "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip"
+          printf '%s  %s\n' "$BUN_ARCHIVE_SHA256" "$stage/bun.zip" | sha256sum --strict --check
+          install -d -m 0755 "$stage/probe"
+          unzip -p "$stage/bun.zip" bun-linux-x64/bun > "$stage/bun"
+          rm "$stage/bun.zip"
+          install -m 0555 "$stage/bun" "$stage/probe/bun"
+          install -m 0444 tests/opencode-init/fixture.mjs tests/opencode-init/smoke.mjs "$stage/probe/"
+          chmod 0555 "$stage/probe"
+          docker pull --platform linux/amd64 "$OCI_IMAGE"
+
+          id="$(docker create --platform linux/amd64 --pull never \
+            --network none --ipc none --cgroupns private --read-only --user 65534:65534 \
+            --cap-drop ALL --security-opt no-new-privileges=true --no-healthcheck \
+            --pids-limit 64 --cpus 1 --memory 512m --memory-swap 512m \
+            --mount "type=bind,source=$stage/probe,target=/probe,readonly" \
+            --workdir /probe --env HOME=/nonexistent --env BUN_INSTALL_CACHE_DIR=/nonexistent \
+            --env "AIGX_EXPECTED_BUN=$BUN_VERSION" \
+            --entrypoint /probe/bun "$OCI_IMAGE" --no-install --no-env-file /probe/smoke.mjs)"
+
+          docker inspect "$id" | python3 -c '
+          import json, sys
+          [c] = json.load(sys.stdin)
+          cfg, host = c["Config"], c["HostConfig"]
+          assert cfg["User"] == "65534:65534"
+          assert cfg["Entrypoint"] == ["/probe/bun"]
+          assert cfg["Cmd"] == ["--no-install", "--no-env-file", "/probe/smoke.mjs"]
+          assert cfg["WorkingDir"] == "/probe"
+          assert "AIGX_EXPECTED_BUN=" + sys.argv[2] in cfg["Env"]
+          assert host["NetworkMode"] == host["IpcMode"] == "none"
+          assert host["ReadonlyRootfs"] and not host["Privileged"]
+          assert host["CgroupnsMode"] == "private" and host["CapDrop"] == ["ALL"] and not host["CapAdd"]
+          assert set(host["SecurityOpt"]) == {"no-new-privileges=true"}
+          assert host["PidsLimit"] == 64 and host["NanoCpus"] == 10**9
+          assert host["Memory"] == host["MemorySwap"] == 512 * 1024**2
+          [m] = c["Mounts"]
+          assert m["Type"] == "bind" and not m["RW"] and m["Destination"] == "/probe"
+          assert m["Source"] == sys.argv[1] + "/probe"
+          ' "$stage" "$BUN_VERSION"
+
+          timeout --kill-after=5s 30s docker start --attach "$id"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
+          printf 'Synthetic OpenCode v1 only. Bun %s / archive sha256:%s\n' \
+            "$BUN_VERSION" "$BUN_ARCHIVE_SHA256" >> "$GITHUB_STEP_SUMMARY"
