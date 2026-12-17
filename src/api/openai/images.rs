@@ -395,7 +395,7 @@ pub(crate) async fn handle_images_generations(
 
     // B09：前置校验模型定价——未配置价格的模型拒绝请求，避免免费用量
     let sales_quote = quote_usage(&state, &api_key, &model_owned, &billing_group)?;
-    let astra_payload = if model_owned.eq_ignore_ascii_case(ASTRA_IMAGE_MODEL) {
+    let astra_actor_id = if model_owned.eq_ignore_ascii_case(ASTRA_IMAGE_MODEL) {
         if !sales_quote.has_positive_fixed_image_price() {
             return Err(openai_error_response(
                 "astra_image_price_required",
@@ -407,12 +407,16 @@ pub(crate) async fn handle_images_generations(
             return Err(studio_size_unavailable());
         }
         let actor_id = api_key.user_id.as_deref().unwrap_or(&api_key.id);
-        Some(astra_image_payload(&body, actor_id).map_err(|message| {
+        // 先用原始 body 做一次结构校验（失败即 400，不进入候选链）；
+        // 治理后的最终 payload 在循环内按 attempt_body 重建。
+        astra_image_payload(&body, actor_id).map_err(|message| {
             openai_error_response("invalid_image_options", message, StatusCode::BAD_REQUEST)
-        })?)
+        })?;
+        Some(actor_id.to_string())
     } else {
         None
     };
+    let astra_mode = astra_actor_id.is_some();
 
     // B06：获取候选渠道列表（priority/weight 排序），失败时逐个 failover
     // #40 §1：generations 是文生图、请求无输入图 → 空需求（双短路放行；
@@ -518,7 +522,7 @@ pub(crate) async fn handle_images_generations(
         }
         last_attempt_provider = Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
         // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名（§1 多 target）。
-        let upstream = if astra_payload.is_some() {
+        let upstream = if astra_mode {
             let direct = ch_ref.as_ref().is_some_and(|channel| {
                 channel.channel_type == crate::channel::ChannelType::OpenaiCompatible
                     && matches!(
@@ -579,6 +583,19 @@ pub(crate) async fn handle_images_generations(
                 }
             }
         }
+        // Astra 生图走原生 Responses 的 image_generation 工具：input 取自
+        // 治理后的 prompt（与普通 Images 请求同一份）。
+        let astra_payload = if let Some(actor_id) = astra_actor_id.as_deref() {
+            match astra_image_payload(&attempt_body, actor_id) {
+                Ok(payload) => Some(payload),
+                Err(message) => {
+                    last_error.get_or_insert_with(|| BridgeError::Unsupported(message.into()));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         let health_start = std::time::Instant::now();
         let attempt_started_at = chrono::Utc::now().timestamp();
         // E1：主入口 DNS/连接失败时按序改试 backup_base_urls（其余错误原样）
