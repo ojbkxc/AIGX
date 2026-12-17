@@ -1,0 +1,42 @@
+.plugin-preview-panel {
+  margin-top: 1rem;
+  min-width: 0;
+}
+
+.plugin-preview-panel select,
+.plugin-preview-panel input {
+  max-width: 100%;
+}
+
+.plugin-preview-alert {
+  color: var(--danger, #b42318);
+  overflow-wrap: anywhere;
+}
+
+.plugin-preview-result,
+.plugin-preview-entries,
+.plugin-preview-list {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.plugin-preview-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.plugin-preview-entries,
+.plugin-preview-list {
+  padding-inline-start: 1.15rem;
+}
+
+.plugin-preview-entries {
+  max-height: 20rem;
+  overflow-y: auto;
+}
+
+.plugin-preview-entries summary,
+.plugin-preview-result summary {
+  cursor: pointer;
+}

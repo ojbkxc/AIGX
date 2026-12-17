@@ -1,0 +1,189 @@
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  PLUGIN_DIGEST, PREVIEW_FILE_LIMITS, previewPluginFile, type PluginPreview, type PreviewKind,
+} from '../api/pluginPreview';
+import { adminHttpStatus } from '../lib/admin-api-message';
+import { Badge, Button } from './ui';
+import './PluginPreviewPanel.css';
+
+function CodeList({ values }: { values: string[] }): JSX.Element {
+  return (
+    <ul className="plugin-preview-list">
+      {values.map((value, index) => <li key={index}><code>{value}</code></li>)}
+    </ul>
+  );
+}
+
+function PreviewResult({ result }: { result: PluginPreview }): JSX.Element {
+  const { t } = useTranslation();
+  if (result.kind === 'catalog') {
+    const { catalog } = result;
+    return (
+      <div className="plugin-preview-result" role="region" aria-label={t('检查结果')}>
+        <h4>{t('目录预览')}</h4>
+        <div className="plugin-preview-badges">
+          <Badge tone="neutral">{t('目录格式 v{{version}}', { version: catalog.schemaVersion })}</Badge>
+          {!catalog.enabled && <Badge tone="warning">{t('目录声明已禁用')}</Badge>}
+        </div>
+        <p>{t('预览 {{count}} 项；资产未核验。', { count: catalog.entries.length })}</p>
+        {catalog.omittedEntries > 0 && <p>{t('另有 {{count}} 项未纳入预览。', { count: catalog.omittedEntries })}</p>}
+        <ul className="plugin-preview-entries">
+          {catalog.entries.map(entry => (
+            <li key={entry.index}>
+              <details>
+                <summary>{entry.name || entry.id || t('未命名条目')} {entry.category && <code>{entry.category}</code>}</summary>
+                {entry.releases.length > 0 && (
+                  <ul className="plugin-preview-list">
+                    {entry.releases.map((release, index) => (
+                      <li key={index}>
+                        <code>{release.version}</code> · {release.channel === 'stable' ? t('稳定版') : t('预发布版')}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {entry.findings.length > 0 && <><p>{t('诊断代码')}</p><CodeList values={entry.findings} /></>}
+              </details>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+
+  const { inspection } = result;
+  const mismatch = inspection.expectedDigest === 'mismatch';
+  const permissions = inspection.permissions;
+  return (
+    <div className="plugin-preview-result" role="region" aria-label={t('检查结果')}>
+      <h4>{t('ZIP 检查')}</h4>
+      <div className="plugin-preview-badges">
+        {inspection.expectedDigest === 'matched' && <Badge tone="success">{t('摘要匹配')}</Badge>}
+        {inspection.expectedDigest === 'not_supplied' && <Badge tone="neutral">{t('未提供预期摘要')}</Badge>}
+        {inspection.layout === 'recognized' && <Badge tone="neutral">{t('已识别归档布局')}</Badge>}
+        {inspection.layout === 'rejected' && <Badge tone="warning">{t('归档布局未通过检查')}</Badge>}
+      </div>
+      {mismatch && (
+        <p role="alert" className="plugin-preview-alert">
+          {t('摘要不匹配。未检查归档内容；请核对文件和预期摘要。')}
+        </p>
+      )}
+      <p><strong>{t('文件 SHA-256')}</strong> <code>{inspection.sha256}</code></p>
+      {inspection.pack && (
+        <p>
+          <strong>{inspection.pack.id}</strong> <code>{inspection.pack.version}</code>
+          {' · '}{t('协议 {{version}}', { version: inspection.pack.protocol })}
+        </p>
+      )}
+      {permissions && (
+        <details>
+          <summary>{t('权限声明')} · ABI {permissions.abi}</summary>
+          <CodeList values={[...permissions.requires, ...permissions.origins, ...permissions.helpers, ...permissions.additional_fields]} />
+        </details>
+      )}
+      {inspection.findings.length > 0 && <><p>{t('诊断代码')}</p><CodeList values={inspection.findings} /></>}
+      <p className="form-hint">{t('未验证发布者签名或运行兼容性，未授予权限。')}</p>
+    </div>
+  );
+}
+
+/** Manual file upload only; neither selecting a file nor opening this page sends it. */
+export default function PluginPreviewPanel(): JSX.Element {
+  const { t } = useTranslation();
+  const id = useId();
+  const [kind, setKind] = useState<PreviewKind>('catalog');
+  const [file, setFile] = useState<File | null>(null);
+  const [digest, setDigest] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<PluginPreview | null>(null);
+  const inFlight = useRef<AbortController | null>(null);
+
+  useEffect(() => () => { inFlight.current?.abort(); }, []);
+
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (!file || inFlight.current) return;
+    setResult(null);
+    if (file.size === 0 || file.size > PREVIEW_FILE_LIMITS[kind] * 1024 * 1024) {
+      setError(t('请选择非空文件，且大小不超过 {{limit}} MiB。', { limit: PREVIEW_FILE_LIMITS[kind] }));
+      return;
+    }
+    const expected = digest.trim();
+    if (kind === 'package' && expected && !PLUGIN_DIGEST.test(expected)) {
+      setError(t('SHA-256 必须是 64 位十六进制字符。'));
+      return;
+    }
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setBusy(true);
+    setError('');
+    try {
+      const data = await previewPluginFile(kind, file, expected, controller.signal);
+      if (!controller.signal.aborted) setResult(data);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      switch (adminHttpStatus(failure)) {
+        case 400: setError(t('文件格式无效。请核对所选检查类型与文件。')); break;
+        case 403: setError(t('当前会话无权执行此检查。')); break;
+        case 404: setError(t('当前服务器版本未提供此检查。')); break;
+        case 408: setError(t('上传超时，请重试。')); break;
+        case 413: setError(t('文件超过服务器的上传限制。')); break;
+        case 415: setError(t('文件不是支持的上传类型。')); break;
+        case 429: setError(t('已有 ZIP 检查正在进行，请稍后重试。')); break;
+        default: setError(t('未能完成检查。请检查连接后重试。'));
+      }
+    } finally {
+      if (inFlight.current === controller) {
+        inFlight.current = null;
+        if (!controller.signal.aborted) setBusy(false);
+      }
+    }
+  }
+
+  return (
+    <section className="card plugin-preview-panel" aria-labelledby={`${id}-title`}>
+      <div className="card-header"><h3 id={`${id}-title`}>{t('插件文件检查')}</h3></div>
+      <div className="card-body">
+        <p className="form-hint">{t('文件只在你提交后上传至当前 AIGX。不会访问外部源、安装或运行插件。')}</p>
+        <form onSubmit={event => void submit(event)}>
+          <div className="form-group">
+            <label htmlFor={`${id}-kind`}>{t('检查类型')}</label>
+            <select id={`${id}-kind`} value={kind} disabled={busy}
+              onChange={event => {
+                setKind(event.currentTarget.value === 'package' ? 'package' : 'catalog');
+                setFile(null); setDigest(''); setError(''); setResult(null);
+              }}>
+              <option value="catalog">{t('目录 JSON')}</option>
+              <option value="package">{t('提供商 WASM ZIP')}</option>
+            </select>
+          </div>
+          <div className="form-group">
+            <label htmlFor={`${id}-file`}>{t('插件文件')}</label>
+            <input id={`${id}-file`} key={kind} type="file" disabled={busy}
+              accept={kind === 'catalog' ? '.json,application/json' : '.zip,application/zip'}
+              aria-describedby={`${id}-limit`}
+              onChange={event => {
+                setFile(event.currentTarget.files?.[0] ?? null); setError(''); setResult(null);
+              }} />
+            <p className="form-hint" id={`${id}-limit`}>{t('最大 {{limit}} MiB，服务器可能设置更低的限制。', { limit: PREVIEW_FILE_LIMITS[kind] })}</p>
+          </div>
+          {kind === 'package' && (
+            <div className="form-group">
+              <label htmlFor={`${id}-digest`}>{t('预期 SHA-256（可选）')}</label>
+              <input id={`${id}-digest`} type="text" value={digest} disabled={busy}
+                autoComplete="off" autoCapitalize="off" spellCheck={false}
+                onChange={event => { setDigest(event.currentTarget.value); setError(''); setResult(null); }} />
+            </div>
+          )}
+          <Button type="submit" size="sm" loading={busy} disabled={!file}>{t('检查文件')}</Button>
+        </form>
+        <p className="form-hint" role="status">
+          {busy ? t('正在上传并检查…') : result ? t('文件检查已返回结果。') : ''}
+        </p>
+        {error && <p className="plugin-preview-alert" role="alert">{error}</p>}
+        {result && <PreviewResult result={result} />}
+      </div>
+    </section>
+  );
+}

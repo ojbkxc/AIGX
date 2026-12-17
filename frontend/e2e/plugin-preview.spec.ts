@@ -1,0 +1,82 @@
+import { expect, loginAsAdmin, test } from './fixtures';
+
+const maintenance = '/settings?tab=about&section=settings-sec-maintenance';
+
+test('English catalog preview waits for submit and displays untrusted text without links', async ({ page }) => {
+  await loginAsAdmin(page, { language: 'en' });
+  const content = Buffer.from('{"schemaVersion":2,"plugins":[]}');
+  let uploads = 0;
+  await page.route('**/api/plugins/catalog/preview', async (route) => {
+    uploads += 1;
+    expect(route.request().headers().authorization).toBe('Bearer e2e-token');
+    expect(route.request().headers()['content-type']).toBe('application/json');
+    expect(route.request().postDataBuffer()).toEqual(content);
+    await route.fulfill({ json: { success: true, data: {
+      mode: 'metadata_only',
+      catalog: { schemaVersion: 2, enabled: true, omittedEntries: 0, entries: [
+        { index: 0, id: 'sample', name: '<img src=x> https://example.test', category: 'agent',
+          releases: [], findings: ['missing_release'] },
+      ] },
+    } } });
+  });
+  await page.goto(maintenance);
+  const panel = page.getByRole('region', { name: 'Plugin file inspection' });
+  await panel.getByLabel('Plugin file', { exact: true }).setInputFiles({ name: 'catalog.json', mimeType: 'application/json', buffer: content });
+  expect(uploads).toBe(0);
+  await panel.getByRole('button', { name: 'Inspect file' }).click();
+  await expect(panel.getByText('<img src=x> https://example.test', { exact: false })).toBeVisible();
+  await expect(panel.locator('img, a[href*="example.test"]')).toHaveCount(0);
+  expect(uploads).toBe(1);
+});
+
+test('Chinese ZIP checks reject malformed checksum locally and show mismatch separately from upload failure', async ({ page }) => {
+  await loginAsAdmin(page);
+  const content = Buffer.from('harmless fixture bytes');
+  let uploads = 0;
+  await page.route('**/api/plugins/package/inspect', async (route) => {
+    uploads += 1;
+    expect(route.request().headers()['content-type']).toBe('application/zip');
+    expect(route.request().headers()['x-plugin-sha256']).toBe('a'.repeat(64));
+    expect(route.request().postDataBuffer()).toEqual(content);
+    await route.fulfill({ json: { success: true, data: {
+      mode: 'offline_archive_inspection',
+      inspection: { sha256: 'b'.repeat(64), expectedDigest: 'mismatch', layout: 'not_checked',
+        pack: null, permissions: null, findings: [] },
+    } } });
+  });
+  await page.goto(maintenance);
+  const panel = page.getByRole('region', { name: '插件文件检查' });
+  await panel.getByLabel('检查类型').selectOption('package');
+  await panel.getByLabel('插件文件', { exact: true }).setInputFiles({ name: 'fixture.zip', mimeType: 'application/zip', buffer: content });
+  const digest = panel.getByLabel('预期 SHA-256（可选）');
+  await digest.fill('not-a-hash');
+  await panel.getByRole('button', { name: '检查文件' }).click();
+  await expect(panel.getByRole('alert')).toContainText('64 位');
+  expect(uploads).toBe(0);
+  await digest.fill('a'.repeat(64));
+  await panel.getByRole('button', { name: '检查文件' }).click();
+  await expect(panel.getByRole('alert')).toContainText('摘要不匹配');
+  await expect(panel.getByText('b'.repeat(64))).toBeVisible();
+  expect(uploads).toBe(1);
+});
+
+test('file size guard and server-specific cap produce distinct safe errors', async ({ page }) => {
+  await loginAsAdmin(page);
+  let uploads = 0;
+  await page.route('**/api/plugins/catalog/preview', async (route) => {
+    uploads += 1;
+    await route.fulfill({ status: 413, body: '<html>private proxy message</html>' });
+  });
+  await page.goto(maintenance);
+  const panel = page.getByRole('region', { name: '插件文件检查' });
+  const file = panel.getByLabel('插件文件', { exact: true });
+  await file.setInputFiles({ name: 'huge.json', mimeType: 'application/json', buffer: Buffer.alloc(4 * 1024 * 1024 + 1) });
+  await panel.getByRole('button', { name: '检查文件' }).click();
+  await expect(panel.getByRole('alert')).toContainText('4 MiB');
+  expect(uploads).toBe(0);
+  await file.setInputFiles({ name: 'small.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await panel.getByRole('button', { name: '检查文件' }).click();
+  await expect(panel.getByRole('alert')).toContainText('文件超过服务器的上传限制');
+  await expect(panel.getByText('private proxy message')).toHaveCount(0);
+  expect(uploads).toBe(1);
+});

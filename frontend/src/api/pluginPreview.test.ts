@@ -1,0 +1,51 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { previewPluginFile } from './pluginPreview';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.removeItem('token');
+});
+
+it('sends raw ZIP bytes and optional checksum only to the fixed first-party endpoint', async () => {
+  localStorage.setItem('token', 'fixture-token');
+  const inspection = { sha256: 'b'.repeat(64), expectedDigest: 'mismatch', layout: 'not_checked',
+    pack: null, permissions: null, findings: [] };
+  const fetch = vi.fn().mockResolvedValue(Response.json({
+    success: true, data: { mode: 'offline_archive_inspection', inspection },
+  }));
+  vi.stubGlobal('fetch', fetch);
+  const file = new File(['fixture-bytes'], 'fixture.zip');
+  const signal = new AbortController().signal;
+  await expect(previewPluginFile('package', file, 'a'.repeat(64), signal))
+    .resolves.toEqual({ kind: 'package', inspection });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith('/api/plugins/package/inspect', {
+    method: 'POST', body: file, headers: {
+      Authorization: 'Bearer fixture-token',
+      'Content-Type': 'application/zip', 'X-Plugin-Sha256': 'a'.repeat(64),
+    }, signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+  });
+});
+
+it('uses raw JSON upload without checksum and rejects unexpected success envelopes', async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({
+    success: true, data: { mode: 'offline_archive_inspection' },
+  }));
+  vi.stubGlobal('fetch', fetch);
+  const file = new File(['{}'], 'fixture.json');
+  const signal = new AbortController().signal;
+  await expect(previewPluginFile('catalog', file, 'a'.repeat(64), signal)).rejects.toThrow('Invalid plugin preview response');
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith('/api/plugins/catalog/preview', {
+    method: 'POST', body: file, headers: { 'Content-Type': 'application/json' },
+    signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+  });
+});
+
+it('preserves a server cap status without displaying a raw proxy response', async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response('<html>private body</html>', { status: 413 }));
+  vi.stubGlobal('fetch', fetch);
+  const file = new File(['{}'], 'fixture.json');
+  await expect(previewPluginFile('catalog', file, '', new AbortController().signal))
+    .rejects.toMatchObject({ status: 413, message: 'Plugin preview request failed' });
+});
