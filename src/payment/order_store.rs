@@ -438,7 +438,6 @@ impl OrderStore {
     }
 
     /// 用户自己的订单分页 + 关键字搜索。
-    #[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
     pub fn list_paged_by_user(
         &self,
         user_id: &str,
@@ -446,7 +445,8 @@ impl OrderStore {
         page: usize,
         page_size: usize,
     ) -> (Vec<TopUpOrder>, usize) {
-        let mut all = self.list_by_user(user_id);
+        let orders = self.by_no.read();
+        let mut all: Vec<_> = orders.values().filter(|o| o.user_id == user_id).collect();
         let kw = keyword.unwrap_or("").trim().to_lowercase();
         if !kw.is_empty() {
             all.retain(|o| {
@@ -454,16 +454,17 @@ impl OrderStore {
                     || o.payment_method.to_lowercase().contains(&kw)
             });
         }
+        // Same-second orders need a stable tie-break between pages. Clone
+        // only the requested rows, not the user's full history.
+        all.sort_unstable_by(|a, b| {
+            b.create_time
+                .cmp(&a.create_time)
+                .then_with(|| b.trade_no.cmp(&a.trade_no))
+        });
         let total = all.len();
-        let page = page.max(1);
-        let page_size = page_size.max(1);
-        let start = (page - 1) * page_size;
-        let items = if start >= total {
-            Vec::new()
-        } else {
-            let end = (start + page_size).min(total);
-            all[start..end].to_vec()
-        };
+        let size = page_size.max(1);
+        let start = page.saturating_sub(1).saturating_mul(size);
+        let items = all.into_iter().skip(start).take(size).cloned().collect();
         (items, total)
     }
 }
@@ -1106,6 +1107,22 @@ mod tests {
         let (items, total) = s.list_paged(Some("u1"), Some("pending"), 1, 10);
         assert_eq!(total, 2);
         assert!(items.iter().all(|o| o.status == "pending"));
+    }
+
+    #[test]
+    fn customer_order_pages_are_stable_scoped_and_bound_overflow() {
+        let dir = TempDir::new().unwrap();
+        let s = store(&dir);
+        s.insert(&order("a", "u1", "pending", 10)).unwrap();
+        s.insert(&order("b", "u2", "paid", 10)).unwrap();
+        s.insert(&order("c", "u1", "paid", 10)).unwrap();
+        let list = |page, size| s.list_paged_by_user("u1", None, page, size);
+        let (first, total) = list(1, 1);
+        let (second, second_total) = list(2, 1);
+        assert_eq!((total, second_total), (2, 2));
+        assert_eq!(first[0].trade_no, "c");
+        assert_eq!(second[0].trade_no, "a");
+        assert!(list(usize::MAX, 200).0.is_empty());
     }
 
     #[test]

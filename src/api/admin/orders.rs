@@ -827,21 +827,77 @@ pub async fn handle_get_subscription_order(
     }
 }
 
-/// GET /api/subscription-orders/me - 当前用户全部订阅订单（按时间倒序）。
+/// 参数不传时保留旧客户端的完整列表响应。页码与每页条数均从 1 开始。
+#[derive(Debug, Default, Deserialize)]
+pub struct MyOrdersQuery {
+    page: Option<usize>,
+    page_size: Option<usize>,
+}
+
+impl MyOrdersQuery {
+    pub(super) fn pagination(&self) -> Option<(usize, usize)> {
+        (self.page.is_some() || self.page_size.is_some()).then(|| {
+            (
+                self.page.unwrap_or(1).max(1),
+                self.page_size.unwrap_or(20).clamp(1, 200),
+            )
+        })
+    }
+
+    pub(super) fn response(&self, data: Vec<Value>, total: usize) -> Json<Value> {
+        if let Some((page, size)) = self.pagination() {
+            Json(
+                json!({ "success": true, "data": data, "total": total, "page": page, "size": size }),
+            )
+        } else {
+            Json(json!({ "success": true, "data": data }))
+        }
+    }
+}
+
+/// GET /api/subscription-orders/me - 当前用户订阅订单（按时间倒序，可选分页）。
 pub async fn handle_my_subscription_orders(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<MyOrdersQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user = verify_user(&state, &headers).await?;
-    let orders = state.subscription_order_store.list_by_user(&user.id);
-    let items: Vec<Value> = orders.iter().map(subscription_order_json).collect();
-    Ok(Json(json!({ "success": true, "data": items })))
+    let (orders, total) = if let Some((page, size)) = query.pagination() {
+        state
+            .subscription_order_store
+            .list_paged_by_user(&user.id, None, None, None, page, size)
+    } else {
+        let orders = state.subscription_order_store.list_by_user(&user.id);
+        let total = orders.len();
+        (orders, total)
+    };
+    let items = orders.iter().map(subscription_order_json).collect();
+    Ok(query.response(items, total))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn my_order_pages_keep_the_legacy_array_and_bound_page_size() {
+        let legacy = MyOrdersQuery::default();
+        assert_eq!(legacy.pagination(), None);
+        assert_eq!(
+            legacy.response(vec![json!("mine")], 1).0,
+            json!({ "success": true, "data": ["mine"] })
+        );
+        let requested = MyOrdersQuery {
+            page: Some(0),
+            page_size: Some(usize::MAX),
+        };
+        assert_eq!(requested.pagination(), Some((1, 200)));
+        assert_eq!(
+            requested.response(vec![], 23).0,
+            json!({ "success": true, "data": [], "total": 23, "page": 1, "size": 200 })
+        );
+    }
 
     fn epay() -> EpayConfig {
         EpayConfig {

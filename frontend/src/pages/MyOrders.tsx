@@ -3,22 +3,21 @@ import QuotaAmount from '../components/QuotaAmount';
  * 我的订单（登录用户）：充值订单 + 订阅订单 双 Tab。
  *
  * 数据口径：
- * - 充值订单 `GET /api/orders/me` → `{ data: [TopUpOrder] }`（全量，时间倒序）。
- * - 订阅订单 `GET /api/subscription-orders/me` → `{ data: [SubscriptionOrder] }`（全量倒序）。
+ * - 充值和订阅订单默认按页获取；旧服务端缺少分页元数据时回退到本地切片。
  * - 顶部套餐概览：`GET /api/subscription/self`（有活跃订阅才显示，失败静默）。
  *
  * 订单号主色加粗可点（与「查看」按钮同效）→ 详情弹窗；用户端没有订单详情接口，
  * 弹窗直接用列表行数据（后端列表已返回完整字段）。
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, Navigate } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import { Button, Card, EmptyState, Modal, SkeletonTable, TabPageShell } from '../components/ui';
-import { CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize } from '../components/ui/TableShell';
+import { CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize, type PageSize } from '../components/ui/TableShell';
 import { api } from '../api';
 import { asArray, isAdmin } from '../lib/utils';
-import type { OrderItem, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
+import type { ApiList, OrderItem, OrderPageRequest, SubscriptionOrderItem, UserSubscriptionItem } from '../types';
 import { tablePageSizeKey } from '../lib/storage-keys';
 import { formatCurrency, formatNumber } from '../lib/format';
 import { supportOrderNumber } from '../lib/order-support';
@@ -126,65 +125,78 @@ function SubscriptionOverview(): JSX.Element | null {
   );
 }
 
-/** 只刷新当前订单列表，不触发任何支付操作；失败时保留最近一次成功的快照。 */
-function useOrderRows<T>(read: () => Promise<{ success?: boolean; data?: T[] | null }>) {
-  const [data, setData] = useState<T[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+type OrderSnapshot<T> = { rows: T[]; key: string; total: number; full: boolean; refresh: number };
+
+/** Only requested pages are fetched. An older server that returns a full array is cached and sliced locally. */
+function useOrderRows<T>(
+  read: (page?: OrderPageRequest, signal?: AbortSignal) => Promise<ApiList<T>>,
+  size: PageSize,
+) {
+  const [page, setPage] = useState(1);
+  const [snapshot, setSnapshot] = useState<OrderSnapshot<T> | null>(null);
+  const latest = useRef<OrderSnapshot<T> | null>(null);
+  const [failure, setFailure] = useState<{ key: string; refresh: number } | null>(null);
   const [reload, setReload] = useState(0);
+  const key = size === 'all' ? 'all' : `${size}:${page}`;
 
   useEffect(() => {
-    let alive = true;
+    if (latest.current?.full && latest.current.refresh === reload) return;
+    const controller = new AbortController();
+    const pageRequest = size === 'all' ? undefined : { page, page_size: size };
     void (async () => {
       try {
-        const res = await read();
-        if (res?.success === false || !Array.isArray(res?.data)) {
-          if (alive) setFailed(true);
-          return;
-        }
-        if (alive) {
-          setData(res.data);
-          setFailed(false);
-        }
+        const res = await read(pageRequest, controller.signal);
+        if (controller.signal.aborted) return;
+        if (res?.success === false || !Array.isArray(res?.data)) throw new Error('Invalid order list');
+        const total = res.total;
+        const full = !pageRequest || total === undefined;
+        if (!full && (
+          typeof total !== 'number' || !Number.isSafeInteger(total) || total < res.data.length ||
+          res.page !== page || res.size !== size || res.data.length > pageRequest.page_size
+        )) throw new Error('Invalid order page');
+        const next = { rows: res.data, key, total: full ? res.data.length : (total ?? res.data.length), full, refresh: reload };
+        latest.current = next;
+        setSnapshot(next);
+        setFailure(null);
+        const last = size === 'all' ? 1 : Math.max(1, Math.ceil(next.total / size));
+        // A refresh can remove the final page. Display the new last page, not a false empty state.
+        if (page > last) setPage(last);
       } catch {
-        if (alive) setFailed(true);
-      } finally {
-        if (alive) setLoading(false);
+        if (!controller.signal.aborted) setFailure({ key, refresh: reload });
       }
     })();
-    return () => { alive = false; };
-  }, [read, reload]);
+    return () => controller.abort();
+  }, [key, page, read, reload, size]);
 
-  const refresh = (): void => {
-    if (loading) return;
-    setLoading(true);
-    setReload((value) => value + 1);
-  };
-  return { data, loading, failed, refresh };
+  const total = snapshot?.total ?? 0;
+  const totalPages = size === 'all' ? 1 : Math.max(1, Math.ceil(total / size));
+  const safePage = Math.min(page, totalPages);
+  const failed = failure?.key === key && failure.refresh === reload;
+  const usable = snapshot?.full || snapshot?.key === key;
+  const data = !snapshot || !usable ? null
+    : snapshot.full && size !== 'all' ? snapshot.rows.slice((safePage - 1) * size, safePage * size)
+      : snapshot.rows;
+  const loading = !failed && (!snapshot || !usable || snapshot.refresh !== reload);
+  return { data, total, totalPages, page: safePage, setPage, loading, failed, refresh: () => {
+    if (!loading) setReload((value) => value + 1);
+  } };
 }
 
 /* ────────────────────────── 充值订单 Tab ────────────────────────── */
 
 function MyTopUpPanel(): JSX.Element {
   const { t, i18n } = useTranslation();
-  const { data, loading, failed, refresh } = useOrderRows<OrderItem>(api.myOrders);
+  const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-topup'), CLIENT_PAGE_SIZES, 20);
+  const { data, total, totalPages, page, setPage, loading, failed, refresh } =
+    useOrderRows<OrderItem>(api.myOrders, pageSize);
   const rows = data ?? [];
   const [detail, setDetail] = useState<OrderItem | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-topup'), CLIENT_PAGE_SIZES, 20);
 
   const openDetail = (row: OrderItem): void => {
     setDetail(row);
     setDetailOpen(true);
   };
-
-  // 客户端分页切片（'all' 档不分页）
-  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(rows.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const pagedRows = pageSize === 'all'
-    ? rows
-    : rows.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   return (
     <>
@@ -192,7 +204,7 @@ function MyTopUpPanel(): JSX.Element {
         title={
           <>
             {t('充值订单')}
-            {data !== null && <span className="ord-count">({rows.length})</span>}
+            {data !== null && <span className="ord-count">({total})</span>}
           </>
         }
         actions={<Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
@@ -227,7 +239,7 @@ function MyTopUpPanel(): JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {pagedRows.map((o, i) => (
+                {rows.map((o, i) => (
                   <tr key={o.trade_no ?? o.id ?? i}>
                     <td>
                       <button
@@ -261,15 +273,17 @@ function MyTopUpPanel(): JSX.Element {
                 ))}
               </tbody>
             </table>
-            <TablePaginationFooter
-              total={rows.length}
-              page={safePage}
-              totalPages={totalPages}
-              size={pageSize}
-              onSizeChange={setPageSize}
-              onPageChange={setPage}
-            />
           </div>
+        )}
+        {total > 0 && (
+          <TablePaginationFooter
+            total={total}
+            page={page}
+            totalPages={totalPages}
+            size={pageSize}
+            onSizeChange={setPageSize}
+            onPageChange={setPage}
+          />
         )}
       </Card>
 
@@ -311,23 +325,17 @@ function MyTopUpPanel(): JSX.Element {
 
 function MySubscriptionPanel(): JSX.Element {
   const { t, i18n } = useTranslation();
-  const { data, loading, failed, refresh } = useOrderRows<SubscriptionOrderItem>(api.mySubscriptionOrders);
+  const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-sub'), CLIENT_PAGE_SIZES, 20);
+  const { data, total, totalPages, page, setPage, loading, failed, refresh } =
+    useOrderRows<SubscriptionOrderItem>(api.mySubscriptionOrders, pageSize);
   const rows = data ?? [];
   const [detail, setDetail] = useState<SubscriptionOrderItem | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-sub'), CLIENT_PAGE_SIZES, 20);
 
   const openDetail = (row: SubscriptionOrderItem): void => {
     setDetail(row);
     setDetailOpen(true);
   };
-
-  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(rows.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const pagedRows = pageSize === 'all'
-    ? rows
-    : rows.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   return (
     <>
@@ -335,7 +343,7 @@ function MySubscriptionPanel(): JSX.Element {
         title={
           <>
             {t('订阅订单')}
-            {data !== null && <span className="ord-count">({rows.length})</span>}
+            {data !== null && <span className="ord-count">({total})</span>}
           </>
         }
         actions={<Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
@@ -370,7 +378,7 @@ function MySubscriptionPanel(): JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {pagedRows.map((o, i) => (
+                {rows.map((o, i) => (
                   <tr key={o.order_no ?? i}>
                     <td>
                       <button
@@ -404,15 +412,17 @@ function MySubscriptionPanel(): JSX.Element {
                 ))}
               </tbody>
             </table>
-            <TablePaginationFooter
-              total={rows.length}
-              page={safePage}
-              totalPages={totalPages}
-              size={pageSize}
-              onSizeChange={setPageSize}
-              onPageChange={setPage}
-            />
           </div>
+        )}
+        {total > 0 && (
+          <TablePaginationFooter
+            total={total}
+            page={page}
+            totalPages={totalPages}
+            size={pageSize}
+            onSizeChange={setPageSize}
+            onPageChange={setPage}
+          />
         )}
       </Card>
 

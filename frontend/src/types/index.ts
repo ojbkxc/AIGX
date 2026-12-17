@@ -143,6 +143,11 @@ export type ApiList<T> = ApiResponse<T[]> & {
   size?: number;
 };
 
+export interface OrderPageRequest {
+  page: number;
+  page_size: number;
+}
+
 export type ApiRecord = ApiResponse<Record<string, unknown>>;
 
 export interface ApiError {

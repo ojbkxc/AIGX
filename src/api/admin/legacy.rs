@@ -358,13 +358,22 @@ fn make_return_path(suffix: &str) -> String {
     }
 }
 
-/// POST /api/topup - 用户发起充值
+/// GET /api/orders/me - 当前用户充值订单（按时间倒序，可选分页）。
 pub async fn handle_my_orders(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<super::orders::MyOrdersQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let u = verify_user(&state, &headers).await?;
-    let orders = state.order_store.list_by_user(&u.id);
+    let (orders, total) = if let Some((page, size)) = query.pagination() {
+        state
+            .order_store
+            .list_paged_by_user(&u.id, None, page, size)
+    } else {
+        let orders = state.order_store.list_by_user(&u.id);
+        let total = orders.len();
+        (orders, total)
+    };
     let public_orders: Vec<_> = orders
         .iter()
         .map(|order| {
@@ -376,9 +385,7 @@ pub async fn handle_my_orders(
             value
         })
         .collect();
-    Ok(Json(
-        serde_json::json!({ "success": true, "data": public_orders }),
-    ))
+    Ok(query.response(public_orders, total))
 }
 
 /// GET /api/aff - 获取当前用户邀请码（对齐 new-api GetAffCode）。

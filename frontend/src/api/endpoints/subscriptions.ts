@@ -7,6 +7,8 @@
 
 import type {
   ApiResponse,
+  ApiList,
+  OrderPageRequest,
   PagedList,
   MembershipTier,
   PlanItem,
@@ -76,7 +78,7 @@ export const endpoints = {
   /** 管理端订阅订单详情（不存在时 404 {success:false,error}） */
   adminGetSubscriptionOrder: (orderNo: string): Promise<ApiResponse<SubscriptionOrderItem>> =>
     request<ApiResponse<SubscriptionOrderItem>>('GET', `${API_BASE}/admin/subscription-orders/${encodeURIComponent(orderNo)}`),
-  /** 当前用户全部订阅订单（无分页，create_time 倒序） */
-  mySubscriptionOrders: (): Promise<ApiResponse<SubscriptionOrderItem[]>> =>
-    request<ApiResponse<SubscriptionOrderItem[]>>('GET', `${API_BASE}/subscription-orders/me`),
+  /** Current user's subscription orders; without a page, keep the legacy array. */
+  mySubscriptionOrders: (page?: OrderPageRequest, signal?: AbortSignal): Promise<ApiList<SubscriptionOrderItem>> =>
+    request<ApiList<SubscriptionOrderItem>>('GET', `${API_BASE}/subscription-orders/me${page ? `?${buildQuery({ ...page })}` : ''}`, null, { signal }),
 };

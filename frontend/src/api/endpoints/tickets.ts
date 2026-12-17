@@ -16,6 +16,7 @@ import type {
   MessageResult,
   ChannelItem,
   OrderItem,
+  OrderPageRequest,
   TicketItem,
   AgentSettingsItem,
   ChatSettingsItem,
@@ -181,8 +182,8 @@ export const endpoints = {
     if (opts.cursor) query.set('cursor', opts.cursor);
     return request<ApiResponse<WalletLedgerPage>>('GET', `${API_BASE}${path}?${query}`, null, { signal: opts.signal });
   },
-  myOrders: (): Promise<ApiList<OrderItem>> =>
-    request<ApiList<OrderItem>>('GET', `${API_BASE}/orders/me`),
+  myOrders: (page?: OrderPageRequest, signal?: AbortSignal): Promise<ApiList<OrderItem>> =>
+    request<ApiList<OrderItem>>('GET', `${API_BASE}/orders/me${page ? `?${buildQuery({ ...page })}` : ''}`, null, { signal }),
   topup: (amount: number, payment_method: string, expected_quote?: { pay_money_cents: number; quota: number }): Promise<ApiResponse<OrderItem>> =>
     request<ApiResponse<OrderItem>>('POST', `${API_BASE}/topup`, { amount, payment_method, expected_quote }),
   /** 管理端手动补单（对齐 new-api AdminCompleteTopUp）：pending → paid 并入账 */

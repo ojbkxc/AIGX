@@ -717,7 +717,10 @@ fn paths_payment() -> Value {
             "post": op_body("支付", "创建待确认的人工充值订单（不入账）", "user_id: string, amount: integer, request_id: UUID, remark?: string")
         },
         "/api/orders/me": {
-            "get": op("支付", "列出本人订单")
+            "get": op_params("支付", "列出本人订单（不传分页参数时返回完整列表）", &[
+                query_param("page", "integer", "页码，默认 1"),
+                query_param("page_size", "integer", "每页条数 1–200，默认 20")
+            ])
         },
         "/api/orders/{id}": {
             "get": op_params("支付", "订单详情", &[path_param("id")]),
@@ -803,7 +806,10 @@ fn paths_payment() -> Value {
             "get": op_params("支付", "订阅订单详情", &[path_param("order_no")])
         },
         "/api/subscription-orders/me": {
-            "get": op("支付", "列出本人订阅订单")
+            "get": op_params("支付", "列出本人订阅订单（不传分页参数时返回完整列表）", &[
+                query_param("page", "integer", "页码，默认 1"),
+                query_param("page_size", "integer", "每页条数 1–200，默认 20")
+            ])
         }
     })
 }

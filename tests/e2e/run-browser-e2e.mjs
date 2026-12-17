@@ -1542,6 +1542,29 @@ try {
     }, inviteeToken);
     if (!purchased.ok || !purchased.body?.data?.id) die('无法建立已支付的续费测试周期');
     const subscriptionId = purchased.body.data.id;
+    const ownOrders = async (endpoint, owner, other, idField, containsFixture) => {
+      const path = `/api/${endpoint}/me`;
+      const get = (suffix, token) => api(base, 'GET', path + suffix, undefined, token);
+      const [legacy, first, overflow, foreign, anonymous] = await Promise.all([
+        get('', owner), get('?page=1&page_size=1', owner),
+        get('?page=99999&page_size=200', owner),
+        get('?page=1&page_size=200', other), get('?page=1&page_size=1'),
+      ]);
+      const owned = legacy.body?.data;
+      const firstRows = first.body?.data;
+      if (!legacy.ok || 'total' in legacy.body || !Array.isArray(owned) || !owned.some(containsFixture) ||
+          !first.ok || first.body.total !== owned.length || first.body.page !== 1 || first.body.size !== 1 ||
+          firstRows?.length !== 1 || !owned.some((row) => row[idField] === firstRows[0][idField]) ||
+          !overflow.ok || overflow.body?.data?.length !== 0 || overflow.body?.total !== owned.length ||
+          !foreign.ok || !Array.isArray(foreign.body?.data) || foreign.body.data.some(containsFixture) ||
+          ![401, 403].includes(anonymous.status)) {
+        die(`本人订单分页边界失败: ${endpoint}`);
+      }
+    };
+    await ownOrders('orders', customerToken, inviteeToken, 'trade_no', (row) => row.trade_no === pending.trade_no);
+    await ownOrders('subscription-orders', inviteeToken, customerToken, 'order_no', (row) => row.plan_id === planId);
+    log('PASS — 本人充值与订阅订单分页不越权，无参数兼容原列表');
+
     const membership = await api(base, 'GET', '/api/subscription/self', undefined, inviteeToken);
     if (purchased.body.data.membership_tier != null ||
         membership.body?.membership_tier !== 'default' ||

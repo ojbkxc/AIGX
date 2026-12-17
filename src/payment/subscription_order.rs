@@ -216,7 +216,6 @@ impl SubscriptionOrderStore {
     }
 
     /// 用户自己的订阅订单分页 + 筛选。
-    #[allow(dead_code)] // 预留：用户端当前返回全量，分页留给后续
     pub fn list_paged_by_user(
         &self,
         user_id: &str,
@@ -226,7 +225,8 @@ impl SubscriptionOrderStore {
         page: usize,
         page_size: usize,
     ) -> (Vec<SubscriptionOrder>, usize) {
-        let mut all = self.list_by_user(user_id);
+        let orders = self.by_no.read();
+        let mut all: Vec<_> = orders.values().filter(|o| o.user_id == user_id).collect();
         let kw = keyword.unwrap_or("").trim().to_lowercase();
         let ot = order_type.unwrap_or("").trim().to_lowercase();
         let st = status.unwrap_or("").trim().to_lowercase();
@@ -245,16 +245,17 @@ impl SubscriptionOrderStore {
             }
             true
         });
+        // Same-second orders need a stable tie-break between pages. Clone
+        // only the requested rows, not the user's full history.
+        all.sort_unstable_by(|a, b| {
+            b.create_time
+                .cmp(&a.create_time)
+                .then_with(|| b.order_no.cmp(&a.order_no))
+        });
         let total = all.len();
-        let page = page.max(1);
-        let page_size = page_size.max(1);
-        let start = (page - 1) * page_size;
-        let items = if start >= total {
-            Vec::new()
-        } else {
-            let end = (start + page_size).min(total);
-            all[start..end].to_vec()
-        };
+        let size = page_size.max(1);
+        let start = page.saturating_sub(1).saturating_mul(size);
+        let items = all.into_iter().skip(start).take(size).cloned().collect();
         (items, total)
     }
 
@@ -403,6 +404,22 @@ mod tests {
         assert_eq!(p3.len(), 1);
         let (p4, _) = s.list_paged(None, None, None, 4, 2);
         assert!(p4.is_empty());
+    }
+
+    #[test]
+    fn customer_order_pages_are_stable_scoped_and_bound_overflow() {
+        let dir = TempDir::new().unwrap();
+        let s = store(&dir);
+        s.create(order("a", "u1", "new", "paid", 10)).unwrap();
+        s.create(order("b", "u2", "new", "paid", 10)).unwrap();
+        s.create(order("c", "u1", "renew", "paid", 10)).unwrap();
+        let list = |page, size| s.list_paged_by_user("u1", None, None, None, page, size);
+        let (first, total) = list(1, 1);
+        let (second, second_total) = list(2, 1);
+        assert_eq!((total, second_total), (2, 2));
+        assert_eq!(first[0].order_no, "c");
+        assert_eq!(second[0].order_no, "a");
+        assert!(list(usize::MAX, 200).0.is_empty());
     }
 
     #[test]
