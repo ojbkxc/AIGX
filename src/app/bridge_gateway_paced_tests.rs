@@ -3,7 +3,7 @@ use super::*;
 use std::{
     collections::HashSet,
     net::{Ipv4Addr, SocketAddr},
-    sync::atomic::AtomicUsize,
+    sync::{atomic::AtomicUsize, OnceLock},
 };
 use tokio::{net::TcpListener, task::JoinSet};
 
@@ -13,9 +13,54 @@ const MAX_INFLIGHT: usize = 32;
 const WINDOW_US: u64 = 1_000_000;
 const PREFIX: &str = "fixture-slot-paced-";
 
+pub(super) const SEQUENCE_HEADER: &str = "x-aigx-fixture-paced-sequence";
+
+struct Arrivals {
+    start: OnceLock<Instant>,
+    first: Vec<OnceLock<Duration>>,
+    invalid: AtomicUsize,
+    duplicates: AtomicUsize,
+}
+
+impl Arrivals {
+    fn new(width: usize) -> Self {
+        Self {
+            start: OnceLock::new(),
+            first: (0..width).map(|_| OnceLock::new()).collect(),
+            invalid: AtomicUsize::new(0),
+            duplicates: AtomicUsize::new(0),
+        }
+    }
+
+    fn record(&self, request: &Request<Body>) {
+        if request.uri().path() != "/v1/chat/completions" {
+            return;
+        }
+        let at = Instant::now();
+        let values = request.headers().get_all(SEQUENCE_HEADER);
+        let mut sequences = values.iter();
+        let first = sequences
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok())
+            .and_then(|id| self.first.get(id));
+        match (self.start.get(), first, sequences.next()) {
+            (Some(start), Some(first), None) if at >= *start => {
+                if first.set(at.duration_since(*start)).is_err() {
+                    self.duplicates.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            _ => {
+                self.invalid.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Results {
-    attempted: usize,
+    attempted_ids: HashSet<usize>,
+    response_ids: HashSet<usize>,
     driver_missed: usize,
     inflight_overflow: usize,
     transport_errors: usize,
@@ -27,10 +72,13 @@ struct Results {
 }
 
 type Wire = (StatusCode, axum::http::HeaderMap, bytes::Bytes);
-type Attempt = (String, u64, anyhow::Result<Wire>);
+type Attempt = (usize, String, u64, anyhow::Result<Wire>);
 
 impl Results {
-    fn add(&mut self, (id, us, result): Attempt) -> anyhow::Result<()> {
+    fn add(&mut self, (sequence, id, us, result): Attempt) -> anyhow::Result<()> {
+        if result.is_ok() {
+            assert!(self.response_ids.insert(sequence));
+        }
         match result {
             Err(_) => self.transport_errors += 1,
             Ok(wire) if wire.0 == StatusCode::OK => {
@@ -61,6 +109,7 @@ async fn paced(
     auth: String,
     width: usize,
     warm: bool,
+    arrivals: &Arrivals,
 ) -> anyhow::Result<Results> {
     let mut connections = JoinSet::new();
     let mut idle = Vec::new();
@@ -81,6 +130,7 @@ async fn paced(
         }
     }
     let start = Instant::now();
+    assert!(arrivals.start.set(start).is_ok());
     let mut next = 0;
     let mut jobs = JoinSet::new();
     let mut report = Results::default();
@@ -104,10 +154,11 @@ async fn paced(
             if jobs.len() == MAX_INFLIGHT || (warm && idle.is_empty()) {
                 report.inflight_overflow += 1;
             } else {
-                let id = format!("{PREFIX}{:03}", due - 1);
+                let sequence = due - 1;
+                let id = format!("{PREFIX}{sequence:03}");
                 let auth = auth.clone();
                 let issued = Instant::now();
-                report.attempted += 1;
+                assert!(report.attempted_ids.insert(sequence));
                 let mut sender = if warm { idle.pop() } else { None };
                 if warm {
                     assert!(sender.is_some());
@@ -115,12 +166,15 @@ async fn paced(
                 }
                 jobs.spawn(async move {
                     let wire = if let Some(owned) = &mut sender {
-                        overload::request_on(owned, addr, &auth, &id).await
+                        overload::request_on(owned, addr, &auth, &id, Some(sequence)).await
                     } else {
-                        overload::one(addr, &auth, &id).await
+                        overload::one_with_sequence(addr, &auth, &id, Some(sequence)).await
                     };
                     let ready = sender.filter(|socket| wire.is_ok() && !socket.is_closed());
-                    ((id, issued.elapsed().as_micros() as u64, wire), ready)
+                    (
+                        (sequence, id, issued.elapsed().as_micros() as u64, wire),
+                        ready,
+                    )
                 });
             }
         }
@@ -141,7 +195,7 @@ async fn paced(
             MAX_INFLIGHT,
             "a warmed socket closed; no silent reconnect"
         );
-        assert_eq!(report.reused_attempts, report.attempted);
+        assert_eq!(report.reused_attempts, report.attempted_ids.len());
     }
     drop(idle);
     connections.shutdown().await;
@@ -159,7 +213,18 @@ pub(crate) async fn exercise(
     let (bridge, user, auth) = provision_route(&state, MODEL)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = listener.local_addr()?;
-    let router = build_router(state, config);
+    let arrivals = Arc::new(Arrivals::new(width));
+    let server_arrivals = Arc::clone(&arrivals);
+    // At the parsed HTTP layer, before gateway admission. Not a TCP arrival time.
+    let router = build_router(state, config).layer(axum::middleware::from_fn(
+        move |request: Request<Body>, next: axum::middleware::Next| {
+            let arrivals = Arc::clone(&server_arrivals);
+            async move {
+                arrivals.record(&request);
+                next.run(request).await
+            }
+        },
+    ));
     let (stop, shutdown) = tokio::sync::oneshot::channel::<()>();
     let mut server = tokio::spawn(async move {
         axum::serve(
@@ -172,8 +237,11 @@ pub(crate) async fn exercise(
         .await
     });
     let warm = WARM.swap(false, Ordering::AcqRel);
-    let observed =
-        tokio::time::timeout(Duration::from_secs(12), paced(addr, auth, width, warm)).await;
+    let observed = tokio::time::timeout(
+        Duration::from_secs(12),
+        paced(addr, auth, width, warm, &arrivals),
+    )
+    .await;
     let _ = stop.send(());
     let stopped = tokio::time::timeout(Duration::from_secs(2), &mut server).await;
     if stopped.is_err() {
@@ -183,12 +251,30 @@ pub(crate) async fn exercise(
     let mut observed = observed??;
     stopped???;
 
+    let attempted = observed.attempted_ids.len();
+    let window = Duration::from_micros(WINDOW_US);
+    let mut in_window = 0;
+    let mut arrived = HashSet::new();
+    for (id, first) in arrivals.first.iter().enumerate() {
+        if let Some(at) = first.get() {
+            arrived.insert(id);
+            if *at < window {
+                in_window += 1;
+            }
+        }
+    }
+    let missing_attempted = observed.attempted_ids.difference(&arrived).count();
+    let unexpected = arrived.difference(&observed.attempted_ids).count();
+    let missing_response = observed.response_ids.difference(&arrived).count();
+    let invalid = arrivals.invalid.load(Ordering::Relaxed);
+    let duplicates = arrivals.duplicates.load(Ordering::Relaxed);
+
     assert_eq!(
-        observed.attempted + observed.driver_missed + observed.inflight_overflow,
+        attempted + observed.driver_missed + observed.inflight_overflow,
         width
     );
     assert_eq!(
-        observed.attempted,
+        attempted,
         observed.complete.len()
             + observed.transport_errors
             + observed.other_http
@@ -203,12 +289,21 @@ pub(crate) async fn exercise(
         "synthetic-paced-report {}",
         json!({
             "transport":if warm {"prewarmed_http1_loopback"} else {"fresh_http1_loopback"}, "reused_attempts":observed.reused_attempts, "window_ms":1000, "planned":width,
-            "driver_attempted":observed.attempted, "driver_missed":observed.driver_missed,
+            "driver_attempted":attempted, "driver_missed":observed.driver_missed,
+            "gateway_arrived_in_window":in_window, "gateway_arrived_after_window":arrived.len()-in_window,
+            "attempted_without_gateway_arrival":missing_attempted, "unexpected_gateway_arrival_ids":unexpected,
+            "response_without_gateway_arrival":missing_response, "invalid_gateway_arrivals":invalid,
+            "duplicate_gateway_arrivals":duplicates,
             "local_inflight_overflow":observed.inflight_overflow, "driver_inflight_cap":MAX_INFLIGHT,
             "complete":n, "gateway_busy":observed.rejected, "transport_errors":observed.transport_errors,
             "other_http":observed.other_http, "complete_client_p99_us":p99
         })
     );
+    assert_eq!(
+        (unexpected, missing_response, invalid, duplicates),
+        (0, 0, 0, 0)
+    );
+    assert!(missing_attempted <= observed.transport_errors);
     assert!(n > 0, "empty completed cohort");
     assert_eq!(
         observed.transport_errors + observed.other_http,

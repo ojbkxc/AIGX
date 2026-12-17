@@ -21,10 +21,19 @@ pub(super) async fn connect(addr: SocketAddr) -> anyhow::Result<(Sender, Connect
 }
 
 pub(super) async fn one(addr: SocketAddr, auth: &str, marker: &str) -> anyhow::Result<Wire> {
+    one_with_sequence(addr, auth, marker, None).await
+}
+
+pub(super) async fn one_with_sequence(
+    addr: SocketAddr,
+    auth: &str,
+    marker: &str,
+    sequence: Option<usize>,
+) -> anyhow::Result<Wire> {
     let (mut sender, connection) = connect(addr).await?;
     let mut tasks = JoinSet::new();
     tasks.spawn(connection);
-    let result = request_on(&mut sender, addr, auth, marker).await;
+    let result = request_on(&mut sender, addr, auth, marker, sequence).await;
     drop(sender);
     tasks.shutdown().await;
     result
@@ -35,18 +44,22 @@ pub(super) async fn request_on(
     addr: SocketAddr,
     auth: &str,
     marker: &str,
+    sequence: Option<usize>,
 ) -> anyhow::Result<Wire> {
-    let message = Request::post("/v1/chat/completions")
+    let mut request = Request::post("/v1/chat/completions")
         .header("host", addr.to_string())
         .header("authorization", auth)
-        .header("content-type", "application/json")
-        .body(Body::from(
-            json!({
-                "model":MODEL,"stream":true,"max_tokens":32,
-                "messages":[{"role":"user","content":marker}]
-            })
-            .to_string(),
-        ))?;
+        .header("content-type", "application/json");
+    if let Some(sequence) = sequence {
+        request = request.header(super::paced::SEQUENCE_HEADER, sequence.to_string());
+    }
+    let message = request.body(Body::from(
+        json!({
+            "model":MODEL,"stream":true,"max_tokens":32,
+            "messages":[{"role":"user","content":marker}]
+        })
+        .to_string(),
+    ))?;
     exchange(sender, message).await
 }
 
