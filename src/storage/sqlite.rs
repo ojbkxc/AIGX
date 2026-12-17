@@ -212,11 +212,10 @@ impl SqliteStore {
     }
 
     /// 删除键
-    pub fn delete(&self, key: &str) -> anyhow::Result<()> {
-        run_blocking(|| -> anyhow::Result<()> {
+    pub fn delete(&self, key: &str) -> anyhow::Result<bool> {
+        run_blocking(|| -> anyhow::Result<bool> {
             let conn = self.conn.lock();
-            conn.execute("DELETE FROM kv WHERE key = ?1", [key])?;
-            Ok(())
+            Ok(conn.execute("DELETE FROM kv WHERE key = ?1", [key])? > 0)
         })
     }
 

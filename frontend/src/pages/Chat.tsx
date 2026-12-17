@@ -267,7 +267,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   // Exact immutable snapshot from a successful read, creation, or isolated save.
   // Viewing a server-owned history must not send it back as a whole-list write.
   const loadedMessagesRef = useRef<DebugMessage[] | null>(null);
-  const historySaveRef = useRef<Promise<boolean>>(Promise.resolve(true));
+  const historySaveRef = useRef<Promise<boolean> | null>(null);
   const acceptLoadedMessages = useCallback((snapshot: DebugMessage[]) => {
     loadedMessagesRef.current = snapshot;
     messagesRef.current = snapshot;
@@ -488,9 +488,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     const id = activeRef.current;
     const snapshot = messagesRef.current;
     const token = getToken();
+    if (pendingAdmissionRef.current) return Promise.resolve(false);
     const stillCurrent = () => token === getToken() && activeRef.current === id
       && messagesRef.current === snapshot;
-    const save = historySaveRef.current.then(async () => {
+    const run = async (): Promise<boolean> => {
       if (!stillCurrent() || pendingAdmissionRef.current) return false;
       if (!id || !loadedRef.current || snapshot === loadedMessagesRef.current) return true;
       // Serialize whole-history writes; an older response must never win a race.
@@ -504,8 +505,14 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       } catch {
         return false;
       }
-    });
+    };
+    // Start immediately if idle (including the unmount flush). Only overlapping
+    // writes need to wait; deferring idle writes can cross account/page boundaries.
+    const save = historySaveRef.current ? historySaveRef.current.then(run) : run();
     historySaveRef.current = save;
+    void save.then(() => {
+      if (historySaveRef.current === save) historySaveRef.current = null;
+    });
     return save;
   }, []);
 

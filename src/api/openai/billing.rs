@@ -685,6 +685,7 @@ pub(crate) struct Reservation {
     /// Each allocation owns a distinct subscription hold.
     sub_allocs: Vec<SubscriptionAllocation>,
     wallet_overflow_allowed: bool,
+    request_id: Option<String>,
     /// 价格快照（P1-8：结算用预留时冻结的单价/倍率，防改价漂移）
     pub price_snapshot: PriceSnapshot,
 }
@@ -723,6 +724,7 @@ impl Reservation {
             reserved_sub: 0,
             sub_allocs: Vec::new(),
             wallet_overflow_allowed,
+            request_id: None,
             price_snapshot,
         }
     }
@@ -787,10 +789,10 @@ pub(crate) fn reserve_usage(
     if estimated_cost <= 0 {
         // Zero estimated cost is not a missing price: a free or zero-rate
         // request must not start using newly configured prices at settlement.
-        return Ok(Reservation::without_precharge(
-            price_snapshot,
-            wallet_overflow_allowed,
-        ));
+        let mut reservation =
+            Reservation::without_precharge(price_snapshot, wallet_overflow_allowed);
+        reservation.request_id = Some(request_id.to_owned());
+        return Ok(reservation);
     }
 
     // P2 订阅化：优先尝试用活跃订阅池承接（最早到期的先用）。
@@ -916,6 +918,7 @@ pub(crate) fn reserve_usage(
         reserved_sub,
         sub_allocs,
         wallet_overflow_allowed,
+        request_id: Some(request_id.to_owned()),
         price_snapshot,
     })
 }
@@ -944,26 +947,59 @@ fn apply_wallet_policy(actual_cost: i64, overflow: i64, allowed: bool) -> (i64, 
     }
 }
 
+/// Quota receipts establish applied usage, not a cash or supplier payment.
+#[derive(Default)]
+struct SettlementEvidence {
+    confirmed: i64,
+    unpaid: i64,
+    unconfirmed: i64,
+    overdraft: i64,
+}
+
+impl SettlementEvidence {
+    fn record(&mut self, requested: i64, applied: Option<i64>, overdraft: i64) {
+        if let Some(applied) = applied {
+            let applied = applied.clamp(0, requested);
+            let overdraft = overdraft.clamp(0, applied);
+            self.confirmed += applied - overdraft;
+            self.unpaid += requested - applied;
+            self.overdraft += overdraft;
+        } else {
+            self.unconfirmed += requested;
+        }
+    }
+
+    fn record_direct_wallet(&mut self, requested: i64, outcome: crate::plan::DirectChargeOutcome) {
+        use crate::plan::DirectChargeOutcome::{Confirmed, Rejected, Unconfirmed};
+        self.record(
+            requested,
+            match outcome {
+                Confirmed => Some(requested),
+                Rejected => Some(0),
+                Unconfirmed => None,
+            },
+            0,
+        );
+    }
+}
+
 /// 把一笔实际消费按「订阅池 → 用户钱包 → API key」分配结算，并摘除预留。
 ///
 /// `settle_usage` 与 `settle_cache_hit` 共用此分配逻辑，保证两条路径对
 /// 预留的结算口径完全一致（P0-1：缓存命中此前只做 release，没有走这套
 /// 分配，导致预留虽归零但记账与正常路径不一致）。
-/// 禁止钱包兜底时返回订阅预留实际承接的额度。
+/// 返回有确证的额度消费；API key 仍统计有权计费的用量，而非支付回执。
 fn distribute_settlement(
     state: &AppState,
     api_key: &crate::api::auth::ApiKey,
     reservation: &Reservation,
     actual_cost: i64,
 ) -> i64 {
-    // P2 订阅化：结算订阅池预留（多订阅逐个结算，含「承接额为 0 = 全额归还」
-    // 的那几笔——不能因为剩余实际消费已经归零就 break，理由见
-    // [`plan_sub_settlement`]）。
+    // Settle every hold, including unused holds. Never substitute a wallet
+    // debit for a failed/ambiguous subscription write.
     let (sub_takes, overflow) =
         plan_sub_settlement(reservation.sub_allocs.iter().map(|a| a.amount), actual_cost);
-    // Both the admitted and current policy must allow wallet charging: an
-    // in-flight expiry/replacement must not turn a subscription-only request
-    // into a wallet debit, nor override a newly active prohibition.
+    // Admission and the current policy must both permit wallet overflow.
     let wallet_allowed = reservation.wallet_overflow_allowed
         && (overflow == 0
             || api_key.user_id.as_deref().is_none_or(|uid| {
@@ -971,20 +1007,29 @@ fn distribute_settlement(
                     .subscription_store
                     .wallet_overflow_allowed(uid, chrono::Utc::now().timestamp())
             }));
-    let (wallet_cost, billed_cost) = apply_wallet_policy(actual_cost, overflow, wallet_allowed);
+    let (wallet_cost, metered_cost) = apply_wallet_policy(actual_cost, overflow, wallet_allowed);
+    let mut evidence = SettlementEvidence::default();
     for (allocation, take) in reservation.sub_allocs.iter().zip(sub_takes) {
-        state
-            .subscription_store
-            .settle(&allocation.subscription_id, &allocation.hold_id, take);
+        let receipt = state.subscription_store.settle_with_receipt(
+            &allocation.subscription_id,
+            &allocation.hold_id,
+            take,
+        );
+        evidence.record(take, receipt, 0);
     }
 
-    // 结算用户配额（按 token 精确摘除预留；超额记 overdraft，P0-3）
     if let Some(uid) = &api_key.user_id {
         if reservation.user_token != 0 {
-            state
-                .user_store
-                .settle_quota(uid, reservation.user_token, wallet_cost);
-            // 余额通知
+            let receipt = state.user_store.settle_quota_with_breakdown(
+                uid,
+                reservation.user_token,
+                wallet_cost,
+            );
+            evidence.record(
+                wallet_cost,
+                receipt.as_ref().map(|r| r.applied),
+                receipt.as_ref().map_or(0, |r| r.overdraft),
+            );
             if let Some(u) = state.user_store.get_by_id(uid) {
                 let remaining = u.remaining();
                 let threshold = (u.quota / 10).clamp(1000, 10000);
@@ -998,32 +1043,34 @@ fn distribute_settlement(
                 }
             }
         } else if wallet_cost > 0 {
-            // 下单时订阅池承接了**全部**估算额（user_token == 0），但实际消费
-            // 超出预留总额：这段钱只能从钱包扣。旧实现把它和「已结算完」混为
-            // 一谈直接丢弃，结果是「日志记满 actual_cost、用户余额一分不动」
-            // ——少扣全部溢出部分。
-            //
-            // 没有预留 token 可摘，只能直接扣减；余额不足时扣不到，记 WARN
-            // 不静默（真正的欠账口径需要 user_store 提供一个无预留结算入口，
-            // 属跨模块契约改动，见交付说明的「已确认未修」）。
-            if !state.user_store.try_charge(uid, wallet_cost) {
-                tracing::warn!(
-                    user = %uid,
-                    overflow = wallet_cost,
-                    actual_cost,
-                    "subscription reservation covered the whole estimate but actual cost overflowed; \
-                     wallet charge failed (insufficient balance) — undercharge recorded"
-                );
-            }
+            evidence.record_direct_wallet(
+                wallet_cost,
+                state.user_store.try_charge_with_receipt(uid, wallet_cost),
+            );
         }
+    } else {
+        // An unbound key is itself the quota ledger; no user wallet or plan.
+        evidence.record(wallet_cost, Some(wallet_cost), 0);
     }
 
-    // Even a zero estimate can produce billable usage, for example tool calls
-    // only known after generation. The key ledger handles an empty hold.
+    // Track eligible usage independently of collections so failed accounting
+    // cannot restore a caller's spending limit. Token 0 is an empty hold.
     state
         .api_key_store
-        .settle_quota(&api_key.id, reservation.key_token, billed_cost);
-    billed_cost
+        .settle_quota(&api_key.id, reservation.key_token, metered_cost);
+    if evidence.unpaid > 0 || evidence.unconfirmed > 0 || evidence.overdraft > 0 {
+        tracing::warn!(
+            request_id = reservation.request_id.as_deref().unwrap_or(""),
+            assessed_quota = actual_cost,
+            metered_quota = metered_cost,
+            confirmed_quota = evidence.confirmed,
+            unpaid_quota = evidence.unpaid,
+            unconfirmed_quota = evidence.unconfirmed,
+            overdraft_quota = evidence.overdraft,
+            "Usage settlement not fully funded and confirmed; do not automatically retry"
+        );
+    }
+    evidence.confirmed
 }
 
 /// 结算预留配额（P1：两段式计费第二步）。
@@ -2105,6 +2152,36 @@ mod price_snapshot_tests {
         let (held, overflow) = plan_sub_settlement([30, 70], 20);
         assert_eq!(held, vec![20, 0]);
         assert_eq!(apply_wallet_policy(20, overflow, false), (0, 20));
+    }
+
+    #[test]
+    fn subscription_overflow_only_counts_confirmed_collections() {
+        use crate::plan::DirectChargeOutcome::{Confirmed, Rejected, Unconfirmed};
+
+        for (outcome, confirmed, unpaid, unconfirmed) in [
+            (Confirmed, 150, 0, 0),
+            (Rejected, 100, 50, 0),
+            (Unconfirmed, 100, 0, 50),
+        ] {
+            let mut evidence = SettlementEvidence::default();
+            evidence.record(100, Some(100), 0);
+            evidence.record_direct_wallet(50, outcome);
+            assert_eq!(evidence.confirmed, confirmed);
+            assert_eq!(evidence.unpaid, unpaid);
+            assert_eq!(evidence.unconfirmed, unconfirmed);
+        }
+    }
+
+    #[test]
+    fn settlement_distinguishes_failed_writes_capped_pool_and_wallet_debt() {
+        let mut evidence = SettlementEvidence::default();
+        evidence.record(40, None, 0);
+        evidence.record(60, Some(45), 0);
+        evidence.record(50, Some(50), 20);
+        assert_eq!(evidence.confirmed, 75);
+        assert_eq!(evidence.unpaid, 15);
+        assert_eq!(evidence.unconfirmed, 40);
+        assert_eq!(evidence.overdraft, 20);
     }
 
     #[test]
