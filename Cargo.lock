@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "aigx"
-version = "1.0.210"
+version = "1.0.211"
 dependencies = [
  "aes-gcm",
  "anyhow",
