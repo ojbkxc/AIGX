@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
+mod local_collector;
 mod scheduled_task;
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
@@ -16,6 +17,7 @@ type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 pub(crate) enum PackageKind {
     ProviderWasm,
     ScheduledTask,
+    LocalCollector,
 }
 
 impl PackageKind {
@@ -23,6 +25,7 @@ impl PackageKind {
         match self {
             Self::ProviderWasm => 24 * 1024 * 1024,
             Self::ScheduledTask => 2 * 1024 * 1024,
+            Self::LocalCollector => 16 * 1024 * 1024,
         }
     }
 
@@ -30,6 +33,7 @@ impl PackageKind {
         match self {
             Self::ProviderWasm => 32 * 1024 * 1024,
             Self::ScheduledTask => 8 * 1024 * 1024,
+            Self::LocalCollector => 24 * 1024 * 1024,
         }
     }
 }
@@ -66,6 +70,8 @@ pub(crate) enum Finding {
     WasmTooLarge,
     MissingTaskScript,
     AmbiguousTaskLayout,
+    AmbiguousCollectorLayout,
+    UnsupportedCollectorCapability,
     TaskScriptTooLarge,
     InvalidTaskHeader,
     InvalidTaskPack,
@@ -99,6 +105,8 @@ pub(crate) struct Inspection {
     permissions: Option<Permissions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scheduled_task: Option<scheduled_task::TaskPreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_collector: Option<local_collector::CollectorPreview>,
     findings: Vec<Finding>,
 }
 
@@ -170,6 +178,7 @@ pub(crate) fn inspect(
         pack: None,
         permissions: None,
         scheduled_task: None,
+        local_collector: None,
         findings: Vec::new(),
     };
     if !matches!(result.expected_digest, ExpectedDigest::Mismatch) {
@@ -178,6 +187,10 @@ pub(crate) fn inspect(
                 PackageKind::ProviderWasm => inspect_provider(&mut archive, &mut result),
                 PackageKind::ScheduledTask => {
                     result.scheduled_task = Some(scheduled_task::inspect(&mut archive)?);
+                    Ok(())
+                }
+                PackageKind::LocalCollector => {
+                    result.local_collector = Some(local_collector::inspect(&mut archive)?);
                     Ok(())
                 }
             },
@@ -330,7 +343,11 @@ fn inspect_provider(archive: &mut Archive<'_>, result: &mut Inspection) -> Resul
     let Some(wasm_path) = pack.entry.get(TARGET).filter(|_| pack.entry.len() == 1) else {
         return Err(Finding::UnsupportedTarget);
     };
-    if archive_path(wasm_path) != Some(wasm_path.as_str()) || !wasm_path.ends_with(".wasm") {
+    check_wasm_entry(archive, wasm_path)
+}
+
+fn check_wasm_entry(archive: &mut Archive<'_>, wasm_path: &str) -> Result<(), Finding> {
+    if archive_path(wasm_path) != Some(wasm_path) || !wasm_path.ends_with(".wasm") {
         return Err(Finding::InvalidWasmPath);
     }
     let mut wasm = archive
@@ -568,5 +585,53 @@ mod tests {
         );
         let bytes = vec![0; PackageKind::ScheduledTask.max_bytes() + 1];
         assert!(super::inspect(&bytes, None, PackageKind::ScheduledTask).is_none());
+    }
+    #[test]
+    fn collector_preview_exposes_root_categories_but_not_private_paths() {
+        let pack = br#"{"id":"fixture","version":"1.0.0","protocol":1,"category":"local_collector","collector":{"id":"fixture","pathHint":"PRIVATE_HINT"},"entry":{"wasm32-unknown-unknown":"fixture.wasm"}}"#;
+        let permissions = br#"{"abi":1,"requires":["collector.fs.v1"],"allowed_roots":[{"base":"env_or_home","env":"PRIVATE_ENV","rel":"PRIVATE_ROOT"}]}"#;
+        let bytes = archive(&[
+            ("pack.json", pack),
+            ("wasm.json", permissions),
+            ("fixture.wasm", &WASM_V1_HEADER),
+        ]);
+        let result = super::inspect(&bytes, None, PackageKind::LocalCollector).unwrap();
+        assert!(matches!(result.layout, Layout::Recognized));
+        let json = serde_json::to_value(result).unwrap();
+        assert_eq!(
+            json["localCollector"]["rootCategoryCounts"]["env_or_home"],
+            1
+        );
+        assert!(!json.to_string().contains("PRIVATE_"));
+        assert!(matches!(
+            super::inspect(&bytes, Some([0; 32]), PackageKind::LocalCollector)
+                .unwrap()
+                .layout,
+            Layout::NotChecked
+        ));
+        let mixed = archive(&[
+            ("pack.json", pack),
+            ("wasm.json", permissions),
+            ("plugin.js", b"fixture"),
+        ]);
+        assert_eq!(
+            super::inspect(&mixed, None, PackageKind::LocalCollector)
+                .unwrap()
+                .findings,
+            [Finding::AmbiguousCollectorLayout]
+        );
+        let invalid = archive(&[
+            ("pack.json", pack),
+            (
+                "wasm.json",
+                br#"{"abi":1,"requires":["http.v1"],"allowed_roots":[{"base":"home"}]}"#,
+            ),
+        ]);
+        assert_eq!(
+            super::inspect(&invalid, None, PackageKind::LocalCollector)
+                .unwrap()
+                .findings,
+            [Finding::UnsupportedCollectorCapability]
+        );
     }
 }

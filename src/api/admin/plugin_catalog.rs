@@ -145,6 +145,7 @@ fn package_kind(
         (Some(value), None) => match value.to_str().ok() {
             Some("provider_wasm") => plugin_package::PackageKind::ProviderWasm,
             Some("scheduled_task") => plugin_package::PackageKind::ScheduledTask,
+            Some("local_collector") => plugin_package::PackageKind::LocalCollector,
             _ => {
                 return Err(error_response(
                     "Invalid X-Plugin-Package-Kind",

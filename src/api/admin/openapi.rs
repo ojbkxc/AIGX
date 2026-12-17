@@ -152,7 +152,7 @@ fn plugin_package_inspection_op() -> Value {
     }, {
         "name": "X-Plugin-Package-Kind",
         "in": "header",
-        "schema": { "type": "string", "enum": ["provider_wasm", "scheduled_task"], "default": "provider_wasm" },
+        "schema": { "type": "string", "enum": ["provider_wasm", "scheduled_task", "local_collector"], "default": "provider_wasm" },
         "description": "可选：显式选择 ZIP 检查格式，默认提供商 WASM；不自动识别或运行脚本"
     }]);
     v["requestBody"] = json!({
