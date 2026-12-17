@@ -200,6 +200,23 @@ fn to_anthropic_stop_reason(fr: &FinishReason) -> &'static str {
     }
 }
 
+// An error event is terminal. On ordinary EOF preserve the fallback for
+// upstreams that omit the explicit finish reason.
+fn anthropic_stream_stop_reason(
+    errored: bool,
+    finish_reason: Option<FinishReason>,
+    has_tool: bool,
+) -> Option<&'static str> {
+    if errored {
+        return None;
+    }
+    Some(match finish_reason {
+        Some(reason) => to_anthropic_stop_reason(&reason),
+        None if has_tool => "tool_use",
+        None => "end_turn",
+    })
+}
+
 /// Anthropic `image` 块 → 内部 content_blocks 的 OpenAI `image_url` 形态。
 ///
 /// - `source.type == "base64"` → 拼成 `data:<media_type>;base64,<data>` URI
@@ -1605,8 +1622,7 @@ pub async fn handle_messages(
             _ => stream,
         };
         // 护栏（输出侧，默认关闭）：命中输出词表时把标准错误帧作为流的最后
-        // 一项吐出（middle 的 Err 分支按既有错误帧收尾；suffix 照常收尾，
-        // 日志记流错误）。词表为空时原流逐字下发。
+        // 一项吐出（middle 发错误终帧；suffix 仅结算与记录，不发成功终帧）。
         let stream = crate::guardrail::guard_output_stream(stream, &guardrail);
         {
             let acc = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
@@ -1689,6 +1705,17 @@ pub async fn handle_messages(
             // 已发过 content_block_stop（finish_reason 分支置位）——force_finish 兜底用
             let stop_emitted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stop_emitted_middle = stop_emitted.clone();
+            let finish_reason = std::sync::Arc::new(parking_lot::Mutex::new(None));
+            let finish_reason_middle = finish_reason.clone();
+            let errored_before_poll = stream_errored.clone();
+            let mut stream = stream;
+            let stream = futures::stream::poll_fn(move |cx| {
+                if errored_before_poll.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::task::Poll::Ready(None)
+                } else {
+                    stream.as_mut().poll_next(cx)
+                }
+            });
             let middle = stream.flat_map(move |chunk_result| {
                     use std::sync::atomic::Ordering;
                     let mut events: Vec<std::result::Result<Event, Infallible>> = Vec::new();
@@ -1838,7 +1865,12 @@ pub async fn handle_messages(
                             // finish_reason chunk 到达时，用中间流自己的块 index 状态
                             // 发 content_block_stop——此时这些状态才是实际开启过的块。
                             // 后缀只负责 message_delta + message_stop，不再重复发 stop。
-                            if chunk.finish_reason.is_some() {
+                            if let Some(reason) = chunk.finish_reason {
+                                *finish_reason_middle.lock() = Some(reason);
+                            }
+                            if chunk.finish_reason.is_some()
+                                && !stop_emitted_middle.swap(true, Ordering::Relaxed)
+                            {
                                 if let Some(i) = thinking_block_index {
                                     events.push(Ok(Event::default().event("content_block_stop").data(
                                         serde_json::json!({"type": "content_block_stop", "index": i})
@@ -1857,8 +1889,6 @@ pub async fn handle_messages(
                                             .to_string(),
                                     )));
                                 }
-                                // 已收尾：后缀无需再补
-                                stop_emitted_middle.store(true, Ordering::Relaxed);
                             }
                             if events.is_empty() {
                                 events.push(Ok(Event::default().event("ping").data("{}")));
@@ -2050,7 +2080,13 @@ pub async fn handle_messages(
                 // finish_reason chunk 处发出（用中间流自己的块 index 状态），
                 // 后缀只负责：空流兜底 + force_finish 兜底 + message_delta + message_stop。
                 let mut events: Vec<std::result::Result<Event, Infallible>> = Vec::new();
-                let has_tool = has_tool_fin.load(std::sync::atomic::Ordering::Relaxed);
+                let Some(stop_reason) = anthropic_stream_stop_reason(
+                    errored,
+                    *finish_reason.lock(),
+                    has_tool_fin.load(std::sync::atomic::Ordering::Relaxed),
+                ) else {
+                    return events;
+                };
                 let has_any_block = has_any_block_fin.load(std::sync::atomic::Ordering::Relaxed);
                 let stop_sent = stop_emitted_fin.load(std::sync::atomic::Ordering::Relaxed);
                 // force_finish 兜底（参照 aisix AnthropicSseEncoder::force_finish）：
@@ -2081,8 +2117,6 @@ pub async fn handle_messages(
                         )));
                     }
                 }
-                // 结束事件（工具调用时 stop_reason=tool_use）
-                let stop_reason = if has_tool { "tool_use" } else { "end_turn" };
                 events.push(Ok(Event::default().event("message_delta").data(
                     serde_json::json!({
                         "type": "message_delta",
@@ -3129,6 +3163,27 @@ mod tests {
     use super::parse_anthropic_messages;
     use crate::bridge::Role;
     use serde_json::json;
+
+    #[test]
+    fn streaming_stop_reason_uses_upstream_finish_and_never_succeeds_after_error() {
+        use crate::bridge::FinishReason;
+        let reason = super::anthropic_stream_stop_reason;
+        assert_eq!(
+            reason(false, Some(FinishReason::Length), true),
+            Some("max_tokens")
+        );
+        assert_eq!(
+            reason(false, Some(FinishReason::ContentFilter), false),
+            Some("refusal")
+        );
+        assert_eq!(
+            reason(false, Some(FinishReason::ToolCalls), false),
+            Some("tool_use")
+        );
+        assert_eq!(reason(false, None, true), Some("tool_use"));
+        assert_eq!(reason(false, None, false), Some("end_turn"));
+        assert_eq!(reason(true, Some(FinishReason::Stop), false), None);
+    }
 
     #[test]
     fn non_stream_messages_only_rotates_on_explicit_credential_rejection() {
