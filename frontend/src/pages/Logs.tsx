@@ -46,6 +46,7 @@ export interface RequestLogItem extends LoggedChannelEvidence {
   /** AIGX correlation ID, distinct from the internal row ID. */
   request_id?: string;
   cache_hit?: boolean;
+  outcome?: 'ok' | 'error' | 'unknown';
   created_at?: number;
   user_id?: string;
   /** 后端解析的邮箱展示（user_id → email，解析失败缺省回退 user_id） */
@@ -165,15 +166,9 @@ export function requestSourceLabel(
   return surface ? t('{{surface}}（客户端标注）', { surface: t(surface) }) : sourceLabel(log.key_id, t);
 }
 
-/**
- * 状态码归类：`0`/缺省视为「未记录」（中性），`<400` 成功，其余失败。
- *
- * 后端 `RequestLog.status_code` 是 `u16` 且 `#[serde(default)]` —— 未完成/被中断的
- * 老日志会落成 0。旧实现把 `0` 当成功（`<400`）并渲染成绿色「成功」，属于误导；
- * 这里把「无状态码」单独归为 unknown，表格与时间线都按中性处理。
- */
-const statusKind = (code?: number | null): 'ok' | 'error' | 'unknown' =>
-  code == null || code === 0 ? 'unknown' : code < 400 ? 'ok' : 'error';
+/** An older API may not report the execution outcome; HTTP status alone is not enough. */
+const statusKind = (log: Pick<RequestLogItem, 'outcome'>): 'ok' | 'error' | 'unknown' =>
+  log.outcome ?? 'unknown';
 
 /** 生成速度口径的流式段下限（毫秒，与上游 A2A requests 页 `nft` 一致）。
  *  流式段用时（总用时 − 首响）低于此值时算出的速率虚高，退回总用时计。 */
@@ -930,8 +925,8 @@ export default function Logs(): JSX.Element {
     return email || id || '—';
   };
   /** 状态徽标：成功 / 失败 / 未记录（status_code=0 或缺失 → 中性） */
-  const renderStatusBadge = (code: number | undefined, small = false): JSX.Element => {
-    const k = statusKind(code);
+  const renderStatusBadge = (log: RequestLogItem, small = false): JSX.Element => {
+    const k = statusKind(log);
     const cls = k === 'ok' ? 'badge badge-success' : k === 'error' ? 'badge badge-danger' : 'badge badge-neutral';
     return (
       <span className={small ? `${cls} lg-badge-sm` : cls}>
@@ -948,7 +943,7 @@ export default function Logs(): JSX.Element {
       const hour = Math.floor(l.created_at / 3600) * 3600;
       const b = map.get(hour) || { ok: 0, fail: 0, models: new Set<string>() };
       // 无状态码（0/缺省）不计入成功也不计入失败，避免把「未记录」误报成成功
-      const kind = statusKind(l.status_code);
+      const kind = statusKind(l);
       if (kind === 'ok') b.ok += 1;
       else if (kind === 'error') b.fail += 1;
       if (l.model) b.models.add(l.model);
@@ -1496,7 +1491,7 @@ export default function Logs(): JSX.Element {
                         <td className="lg-nowrap">
                           {fmtTime(l.created_at)}
                           <div>
-                            {renderStatusBadge(l.status_code, true)}
+                            {renderStatusBadge(l, true)}
                             {requestSourceLabel(l, admin, t) && (
                               <span className="badge badge-info lg-badge-inline" title={l.key_id}>
                                 {requestSourceLabel(l, admin, t)}
@@ -1581,7 +1576,7 @@ export default function Logs(): JSX.Element {
                       {visibleKeySet.has('status') && (
                       <td>
                         {l.status_code ? (
-                          <span className={statusKind(l.status_code) === 'ok' ? 'badge badge-success' : 'badge badge-danger'}>
+                          <span className="badge badge-neutral">
                             {l.status_code}
                           </span>
                         ) : (
