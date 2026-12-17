@@ -23,6 +23,26 @@ function bounded(value, fallback, max) {
   return n;
 }
 
+function benchmarkKeys(pool, single) {
+  if (!pool) return single;
+  assert(!single, 'Set a key pool or a single key, not both');
+  let keys;
+  try {
+    keys = JSON.parse(pool);
+  } catch {
+    assert.fail('A key pool must be valid JSON');
+  }
+  assert(Array.isArray(keys) && keys.length >= 1 && keys.length <= 256 &&
+    keys.every((key) => typeof key === 'string' && key.length > 0 && key.length <= 2048
+      && /^[!-~]+$/.test(key)) && new Set(keys).size === keys.length,
+  'A key pool must contain 1–256 distinct nonempty keys');
+  return keys;
+}
+
+function keyFor(key, index) {
+  return Array.isArray(key) ? key[index % key.length] : key;
+}
+
 function sse(res, id, model, values, done, reportedUsage = false) {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   for (const content of values) {
@@ -111,7 +131,7 @@ async function request(endpoint, key, name, deadlineMs, injectOverload = false) 
   const id = `bench:${randomUUID()}`;
   const result = { id, status: null, headersMs: null, firstMs: null, lastContentMs: null, terminalMs: null,
     done: false, terminals: 0, contentAfterTerminal: false, errorFrame: false,
-    duplicate: false, content: [], transportError: false };
+    duplicate: false, content: [], transportError: false, transportFailure: null };
   try {
     const res = await fetch(`${endpoint}/chat/completions`, {
       method: 'POST',
@@ -159,8 +179,10 @@ async function request(endpoint, key, name, deadlineMs, injectOverload = false) 
         }
       }
     }
-  } catch {
+  } catch (error) {
     result.transportError = true;
+    result.transportFailure = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+      ? 'client-deadline' : 'transport-or-decode';
   } finally {
     const text = result.content.join('');
     result.duplicate = payloadTexts.some((needle) => text.split(needle).length > 2);
@@ -192,9 +214,14 @@ function summarize(name, rows, events) {
   const terminal = sample((row) => row.terminalMs);
   const fixtureObserved = rows.filter((row) => events[row.id]).length;
   const statuses = {};
+  const transportFailures = {};
   for (const row of rows) {
     const code = row.status == null ? 'no-response' : String(row.status);
     statuses[code] = (statuses[code] ?? 0) + 1;
+    if (row.transportFailure) {
+      const failure = row.transportFailure;
+      transportFailures[failure] = (transportFailures[failure] ?? 0) + 1;
+    }
   }
   return {
     requests: rows.length,
@@ -203,6 +230,7 @@ function summarize(name, rows, events) {
       && !row.transportError && !validRows.has(row)).length,
     fixtureObserved,
     statuses,
+    transportFailures,
     validContinuations: name === 'midstream'
       ? rows.filter((row) => row.content.join('') === payloadTexts[0] && !row.done
         && (row.errorFrame || row.transportError) && !events[row.id]?.backup).length
@@ -232,7 +260,10 @@ async function run(endpoint, key, origin, samples, concurrency, deadlineMs, scen
     let i = 0;
     const started = performance.now();
     await Promise.all(Array.from({ length: concurrency }, async () => {
-      while (i++ < samples) rows.push(await request(endpoint, key, name, deadlineMs));
+      let slot;
+      while ((slot = i++) < samples) {
+        rows.push(await request(endpoint, keyFor(key, slot), name, deadlineMs));
+      }
     }));
     const elapsed = Math.max(performance.now() - started, 0.01);
     const data = await fetch(`${origin}/events`, { redirect: 'error', signal: AbortSignal.timeout(2_000) });
@@ -254,6 +285,7 @@ async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs,
   const maxLate = Math.max(1.25, 0.75 * interval);
   let lastDispatch = -Infinity;
   let peakInFlight = 0;
+  let dispatched = 0;
   let firstBurstDispatch = null;
   let lastBurstDispatch = null;
   let lastBurstCompletion = null;
@@ -295,7 +327,7 @@ async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs,
         lastBurstDispatch = dispatchAt;
       }
       const selectedForFault = phase === 'burst' && faultEvery > 0 && j % faultEvery === 0;
-      const pending = request(endpoint, key, 'healthy', deadlineMs, selectedForFault).then((row) => {
+      const pending = request(endpoint, keyFor(key, dispatched++), 'healthy', deadlineMs, selectedForFault).then((row) => {
         rows.push({ ...row, phase, selectedForFault });
         if (phase === 'burst') lastBurstCompletion = performance.now();
       });
@@ -438,7 +470,7 @@ if (process.argv[2] === '--fixture') {
     assert(injected.status === 503 && !injected.done);
 
     const slow = await request(`${origin}/primary/v1`, '', 'slow', 200);
-    assert(slow.firstMs === null && slow.transportError);
+    assert(slow.firstMs === null && slow.transportFailure === 'client-deadline');
     const disrupted = await request(`${origin}/primary/v1`, '', 'midstream', 2000);
     assert(disrupted.content.join('') === payloadTexts[0] && !disrupted.done && disrupted.transportError);
     const events = await (await fetch(`${origin}/events`)).json();
@@ -456,6 +488,10 @@ if (process.argv[2] === '--fixture') {
       assert.equal(summary.p95TerminalMs, null);
     }
     assert(confirmLoopbackOnly());
+    assert.equal(keyFor(benchmarkKeys('["fixture-a","fixture-b"]'), 3), 'fixture-b');
+    assert.throws(() => benchmarkKeys('["fixture-a","fixture-a"]'), /distinct/);
+    assert.throws(() => benchmarkKeys('{"secret":"do-not-print"}'), /key pool/);
+
     const paired = await pairedHealthy([
       ['AIGX', `${origin}/primary/v1`, ''], ['Agent2API', `${origin}/backup/v1`, ''],
     ], origin, { rounds: 4, warmup: 2, samples: 100, concurrency: 2, deadlineMs: 2000 });
@@ -520,15 +556,15 @@ if (process.argv[2] === '--fixture') {
   const concurrency = bounded(process.env.FAILOVER_CONCURRENCY, 4, burstWidth ? 1152 : 64);
   const deadlineMs = bounded(process.env.FAILOVER_DEADLINE_MS, 10_000, 120_000);
   const targets = [
-    ['AIGX', process.env.AIGX_BENCH_URL, process.env.AIGX_BENCH_KEY],
+    ['AIGX', process.env.AIGX_BENCH_URL, benchmarkKeys(process.env.AIGX_BENCH_KEYS, process.env.AIGX_BENCH_KEY)],
     ['Agent2API', process.env.A2A_BENCH_URL, process.env.A2A_BENCH_KEY],
     ['AIGX → Agent2API', process.env.AIGX_A2A_BENCH_URL, process.env.AIGX_A2A_BENCH_KEY],
   ];
   if (paired) {
     const comparison = socket || builds ? [
-      [builds ? 'AIGX candidate' : 'TCP_NODELAY=1', process.env.AIGX_BENCH_URL, process.env.AIGX_BENCH_KEY],
-      [builds ? 'AIGX baseline' : 'TCP_NODELAY=0',
-        process.env.AIGX_BASELINE_BENCH_URL, process.env.AIGX_BASELINE_BENCH_KEY],
+      [builds ? 'AIGX candidate' : 'TCP_NODELAY=1', process.env.AIGX_BENCH_URL, targets[0][2]],
+      [builds ? 'AIGX baseline' : 'TCP_NODELAY=0', process.env.AIGX_BASELINE_BENCH_URL,
+        benchmarkKeys(process.env.AIGX_BASELINE_BENCH_KEYS, process.env.AIGX_BASELINE_BENCH_KEY)],
     ] : targets;
     const report = await pairedHealthy(comparison, origin, {
       samples, concurrency, deadlineMs, socket, builds, offeredRps, burstWidth, faultEvery,
