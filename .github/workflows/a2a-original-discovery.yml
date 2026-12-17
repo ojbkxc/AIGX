@@ -120,7 +120,7 @@ jobs:
           ' "$stage"
           timeout --kill-after=5s 75s docker start --attach "$id" | tee "$stage/result.log"
           test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
-          grep -Fx 'pinned-codearts-provider-info-verified-with-zero-host-calls' "$stage/result.log"
+          grep -Fx 'test original_codearts_provider_info_without_host_calls ... pinned-codearts-provider-info-verified-with-zero-host-calls' "$stage/result.log"
       - name: Drop ephemeral inputs and test artifacts
         if: always()
         run: |
