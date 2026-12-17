@@ -480,6 +480,16 @@ pub(crate) async fn handle_responses(
             .filter_map(|(name, value)| value.to_str().ok().map(|v| (name.as_str(), v))),
     );
 
+    // 与 Chat / Messages 一致：登记所有通过预扣的请求。流式响应交接
+    // 给 GuardedStream 后，可通过现有管理员入口终止；非流仅展示在途。
+    let (_inflight_id, inflight_guard) = state.inflight.begin(
+        model.clone(),
+        is_stream,
+        api_key.user_id.clone(),
+        Some(api_key.id.clone()),
+    );
+    let cancel_signal = inflight_guard.cancel_signal();
+
     // B06：failover 循环——依次尝试候选渠道透传，仅对上游可重试错误切换
     let mut result_opt = None;
     let mut used_channel_id: Option<String> = None;
@@ -1027,9 +1037,8 @@ pub(crate) async fn handle_responses(
             let guarded = GuardedStream {
                 inner: Box::pin(keepalive_stream),
                 _guard: ResponsesStreamGuard { billing },
-                // Responses 透传路径未登记在途请求，不参与取消
-                cancel: None,
-                _inflight: None,
+                cancel: Some(cancel_signal),
+                _inflight: Some(inflight_guard),
                 // 用量租约随流存活：断连/结束才释放在途占额
                 _usage_lease: usage_lease.take(),
             };
@@ -1415,9 +1424,8 @@ pub(crate) async fn handle_responses(
             let guarded = GuardedStream {
                 inner: Box::pin(keepalive_stream),
                 _guard: ResponsesStreamGuard { billing },
-                // 转换路径未登记在途请求，不参与取消
-                cancel: None,
-                _inflight: None,
+                cancel: Some(cancel_signal),
+                _inflight: Some(inflight_guard),
                 // 用量租约随流存活：断连/结束才释放在途占额
                 _usage_lease: usage_lease.take(),
             };
