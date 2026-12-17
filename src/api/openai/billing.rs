@@ -970,6 +970,7 @@ impl SettlementEvidence {
             0,
         );
     }
+
     fn apply_direct_subscription(
         &mut self,
         remaining: &mut i64,
