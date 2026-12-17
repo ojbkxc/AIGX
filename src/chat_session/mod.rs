@@ -928,7 +928,10 @@ mod tests {
             .import_legacy("u1", "Title", "model", Some(100), input("u1"))
             .unwrap();
         assert_eq!(replay.id, imported.id);
-        assert_eq!(st.messages("u1", &replay.id).unwrap()[0].content, "later edit");
+        assert_eq!(
+            st.messages("u1", &replay.id).unwrap()[0].content,
+            "later edit"
+        );
         st.delete("u1", &replay.id).unwrap();
         st.import_legacy("u1", "Title", "model", Some(100), input("u1"))
             .unwrap();
