@@ -9,7 +9,7 @@ use super::image_quote::{declared_image_sizes, studio_size_channel, studio_size_
 use super::resolve::{attempt_provider, provider_of_channel_id, resolve_log_provider};
 use super::*;
 use crate::api::common::extract_client_ip;
-use crate::bridge::{BridgeContext, ImageEditFormPart};
+use crate::bridge::{BridgeContext, BridgeError, ImageEditFormPart, ResponsesPassthrough};
 use crate::channel::{image_options::ImageSize, Channel};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::Value;
@@ -156,9 +156,71 @@ fn same_studio_size_route(
         && declared_image_sizes(captured, model).contains(&size)
 }
 
+const ASTRA_MODEL: &str = "gpt-6.3-astra";
+
+fn astra_image_payload(body: &Value, actor_id: &str) -> Result<Value, &'static str> {
+    use sha2::{Digest, Sha256};
+
+    let fields = body.as_object().ok_or("Expected an image request object")?;
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "model" | "prompt" | "n" | "response_format"))
+        || fields.get("n").is_some_and(|n| n.as_u64() != Some(1))
+        || fields
+            .get("response_format")
+            .is_some_and(|format| format.as_str() != Some("b64_json"))
+    {
+        return Err("Astra image generation supports one image with default options and b64_json");
+    }
+    let prompt = fields
+        .get("prompt")
+        .and_then(Value::as_str)
+        .filter(|prompt| !prompt.trim().is_empty())
+        .ok_or("An image prompt is required")?;
+    if prompt.chars().count() > 32_000 {
+        return Err("The image prompt must be at most 32000 characters");
+    }
+    // https://developers.openai.com/api/docs/guides/tools-image-generation
+    Ok(serde_json::json!({
+        "model": ASTRA_MODEL,
+        "input": prompt,
+        "tools": [{"type": "image_generation", "model": "gpt-image-2.5-flare"}],
+        "tool_choice": {"type": "image_generation"},
+        "max_tool_calls": 1,
+        "store": false,
+        "safety_identifier": format!("{:x}", Sha256::digest(actor_id.as_bytes())),
+    }))
+}
+
+fn astra_image_result(response: ResponsesPassthrough) -> Result<Value, BridgeError> {
+    let missing = || BridgeError::UpstreamDecode("Astra did not return a completed image".into());
+    let ResponsesPassthrough::Json(mut response) = response else {
+        return Err(missing());
+    };
+    if response["status"] != "completed" || !response["error"].is_null() {
+        return Err(missing());
+    }
+    let outputs = response["output"].as_array_mut().ok_or_else(missing)?;
+    let mut images = outputs
+        .iter_mut()
+        .filter(|item| item["type"] == "image_generation_call");
+    let image = images.next().ok_or_else(missing)?;
+    if images.next().is_some() || image["status"] != "completed" {
+        return Err(missing());
+    }
+    let image = image["result"].take();
+    if !image.as_str().is_some_and(|data| !data.trim().is_empty()) {
+        return Err(missing());
+    }
+    Ok(serde_json::json!({
+        "created": response["created_at"].as_u64().unwrap_or_default(),
+        "data": [{"b64_json": image}],
+    }))
+}
+
 /// POST /v1/images/generations - 图片生成
 ///
-/// 通过 Bridge::generate_image 委托给 Bridge 处理
+/// 通过 Bridge 调用原生 Images；Astra 生图专用名走原生 Responses。
 pub(crate) async fn handle_images_generations(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -230,6 +292,24 @@ pub(crate) async fn handle_images_generations(
 
     // B09：前置校验模型定价——未配置价格的模型拒绝请求，避免免费用量
     let sales_quote = quote_usage(&state, &api_key, &model_owned, &billing_group)?;
+    let astra_payload = if model_owned.eq_ignore_ascii_case(ASTRA_IMAGE_MODEL) {
+        if !sales_quote.has_positive_fixed_image_price() {
+            return Err(openai_error_response(
+                "astra_image_price_required",
+                "Configure a positive per-image price for the Astra image model before use.",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        if studio_size.is_some() {
+            return Err(studio_size_unavailable());
+        }
+        let actor_id = api_key.user_id.as_deref().unwrap_or(&api_key.id);
+        Some(astra_image_payload(&body, actor_id).map_err(|message| {
+            openai_error_response("invalid_image_options", message, StatusCode::BAD_REQUEST)
+        })?)
+    } else {
+        None
+    };
 
     // B06：获取候选渠道列表（priority/weight 排序），失败时逐个 failover
     // #40 §1：generations 是文生图、请求无输入图 → 空需求（双短路放行；
@@ -335,7 +415,32 @@ pub(crate) async fn handle_images_generations(
         }
         last_attempt_provider = Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
         // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名（§1 多 target）。
-        let upstream = if studio_size.is_some() {
+        let upstream = if astra_payload.is_some() {
+            let direct = ch_ref.as_ref().is_some_and(|channel| {
+                channel.channel_type == crate::channel::ChannelType::OpenaiCompatible
+                    && matches!(
+                        channel.base_url.trim().trim_end_matches('/'),
+                        "https://api.openai.com" | "https://api.openai.com/v1"
+                    )
+                    && channel.backup_base_urls.is_empty()
+                    && channel.resolve_channel_mapping(&model_owned).is_none()
+                    && !channel.quirks.has_extra_body()
+                    && channel
+                        .models
+                        .iter()
+                        .any(|model| model.eq_ignore_ascii_case(ASTRA_IMAGE_MODEL))
+            });
+            if !direct {
+                last_error.get_or_insert_with(|| {
+                    BridgeError::Unsupported(
+                        "Astra images need an official OpenAI channel declaring gpt-6.3-astra-image without a model mapping or body overrides"
+                            .into(),
+                    )
+                });
+                continue;
+            }
+            ASTRA_MODEL.to_string()
+        } else if studio_size.is_some() {
             // The exact outbound name was proven against the captured candidate.
             model_owned.clone()
         } else {
@@ -367,7 +472,15 @@ pub(crate) async fn handle_images_generations(
             |b| {
                 let attempt_body = &attempt_body;
                 let ctx = &ctx;
-                async move { b.generate_image(attempt_body, ctx).await }
+                let astra_payload = astra_payload.as_ref();
+                async move {
+                    if let Some(payload) = astra_payload {
+                        return astra_image_result(
+                            b.responses_passthrough(payload, false, ctx).await?,
+                        );
+                    }
+                    b.generate_image(attempt_body, ctx).await
+                }
             },
         )
         .await;
@@ -1600,8 +1713,61 @@ mod tests {
         }
     }
 
-    use crate::bridge::BridgeError;
     use serde_json::json;
+
+    #[test]
+    fn astra_images_use_a_single_native_responses_tool() {
+        let request =
+            astra_image_payload(&json!({"prompt": "  city at night ", "n": 1}), "user-1").unwrap();
+        assert_eq!(request["model"], ASTRA_MODEL);
+        assert_eq!(request["input"], "  city at night ");
+        assert_eq!(
+            request["tools"],
+            json!([{"type": "image_generation", "model": "gpt-image-2.5-flare"}])
+        );
+        assert_eq!(request["tool_choice"]["type"], "image_generation");
+        assert_eq!(request["store"], false);
+        assert_eq!(request["max_tool_calls"], 1);
+        assert_eq!(request["safety_identifier"].as_str().unwrap().len(), 64);
+        for invalid in [
+            json!({"prompt": "city", "n": 2}),
+            json!({"prompt": "city", "response_format": "url"}),
+            json!({"prompt": "city", "size": "1024x1024"}),
+            json!({"prompt": " "}),
+        ] {
+            assert!(astra_image_payload(&invalid, "user-1").is_err());
+        }
+    }
+
+    #[test]
+    fn astra_images_only_accept_a_completed_image_not_text_or_partial_output() {
+        let completed = json!({
+            "type": "image_generation_call", "status": "completed", "result": "aW1hZ2U="
+        });
+        let result = astra_image_result(ResponsesPassthrough::Json(json!({
+            "status": "completed", "created_at": 123,
+            "output": [{"type": "reasoning"}, completed.clone()]
+        })))
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({"created": 123, "data": [{"b64_json": "aW1hZ2U="}]})
+        );
+        for invalid in [
+            json!({"status": "completed", "output": [{"type": "message"}]}),
+            json!({"status": "incomplete", "output": [completed.clone()]}),
+            json!({"status": "completed", "output": [completed.clone(), completed]}),
+            json!({"status": "completed", "output": [
+                {"type": "image_generation_call", "status": "in_progress", "result": "aW1hZ2U="}
+            ]}),
+        ] {
+            let error = astra_image_result(ResponsesPassthrough::Json(invalid)).unwrap_err();
+            assert_eq!(
+                image_failure_disposition(&error),
+                ImageFailureDisposition::Uncertain
+            );
+        }
+    }
 
     #[test]
     fn keeps_valid_image_results_and_metadata() {

@@ -336,6 +336,23 @@ pub(crate) struct PriceSnapshot {
 }
 
 impl PriceSnapshot {
+    /// Hosted image tools incur an upstream charge even though the legacy Images
+    /// endpoint settles zero text tokens. Require an explicit positive fixed price.
+    pub(super) fn has_positive_fixed_image_price(&self) -> bool {
+        let price = if let Some(price) = self.count_price {
+            price
+        } else if self.count_flat.is_none() {
+            match &self.price {
+                Some(price) if price.price_type == "count" => price.input_price,
+                _ => return false,
+            }
+        } else {
+            return false;
+        };
+        let quota = compute_cost_from_snapshot_pure(self, 0, 0, 0);
+        price.is_finite() && price > 0.0 && quota > 0 && quota < i64::MAX
+    }
+
     fn has_price_terms(&self) -> bool {
         self.count_flat.is_some() || self.count_price.is_some() || self.price.is_some()
     }

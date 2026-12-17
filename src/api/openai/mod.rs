@@ -53,6 +53,9 @@ pub use embeddings::*;
 pub(crate) use image_quote::handle_image_quote;
 #[allow(unused_imports)]
 pub use images::*;
+
+/// Separate sales name: regular Astra chat retains its existing token price.
+pub(crate) const ASTRA_IMAGE_MODEL: &str = "gpt-6.3-astra-image";
 #[allow(unused_imports)]
 pub use messages::*;
 #[allow(unused_imports)]

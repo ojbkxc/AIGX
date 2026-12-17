@@ -91,6 +91,11 @@ pub fn catalog(state: &AppState) -> ImageCatalog {
         .into_iter()
         .filter(|model| {
             model.enabled
+                // This paid alias belongs to the gateway's Images endpoint,
+                // not to the internal, unmetered MCP image runtime.
+                && !model
+                    .id
+                    .eq_ignore_ascii_case(crate::api::openai::ASTRA_IMAGE_MODEL)
                 && (has_tag(&model.capabilities, "image")
                     || has_tag(&model.capabilities, "image_editing")
                     || has_tag(&model.capabilities, "image_edit"))
