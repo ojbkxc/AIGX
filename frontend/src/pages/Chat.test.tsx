@@ -83,6 +83,39 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('/chat 旧会话迁移', () => {
+  const legacyKey = 'aigx_playground_sessions';
+  const cached = JSON.stringify([{ id: 'old-local', title: '本机会话', model: 'gpt-4o-mini', messages: [] }]);
+
+  it.each(['unavailable', 'old server'] as const)('不自动导入且保留缓存：%s', async (kind) => {
+    localStorage.setItem(legacyKey, cached);
+    if (kind === 'unavailable') apiMock.listChatSessions.mockRejectedValueOnce(new Error('fixture offline'));
+    else apiMock.listChatSessions.mockResolvedValueOnce({ success: true, data: [] });
+    render(<Chat />);
+    await screen.findByText('开始一个新对话');
+    expect(screen.queryByRole('button', { name: '导入本机会话' })).toBeNull();
+    expect(apiMock.createChatSession.mock.calls.some(([body]) => body?.legacy_import)).toBe(false);
+    expect(localStorage.getItem(legacyKey)).toBe(cached);
+  });
+
+  it('有迁移能力时仍需确认，并将本机记录绑定到核实过的当前账号', async () => {
+    localStorage.setItem(legacyKey, cached);
+    apiMock.listChatSessions.mockResolvedValue({ success: true, data: [], legacy_import_supported: true });
+    apiMock.createChatSession.mockImplementation(async (body) => body.legacy_import
+      ? { success: true, legacy_import_applied: true, data: { id: 'remote-migrated', user_id: 'test-owner' } }
+      : { success: true, data: { id: 'sess-1' } });
+    render(<Chat />);
+    fireEvent.click(await screen.findByRole('button', { name: '导入本机会话' }));
+    const confirm = await screen.findByRole('dialog', { name: '导入本机会话' });
+    expect(apiMock.createChatSession.mock.calls.some(([body]) => body?.legacy_import)).toBe(false);
+    fireEvent.click(within(confirm).getByRole('button', { name: /^导入$/ }));
+    await waitFor(() => expect(localStorage.getItem(legacyKey)).toBe('[]'));
+    expect(apiMock.createChatSession).toHaveBeenCalledWith(expect.objectContaining({
+      legacy_import: { owner_id: 'test-owner', source_id: 'old-local', messages: [] },
+    }));
+  });
+});
+
 describe('/chat 对话形态', () => {
   it.each(['chat', 'dreamland'])('提示词从加号进入，经预览后才追加，既不发送也不覆盖原稿 (%s)', async (surface) => {
     localStorage.setItem('aigx_prompts', JSON.stringify([

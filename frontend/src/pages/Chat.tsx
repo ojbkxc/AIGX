@@ -374,6 +374,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const [roster, setRoster] = useState<Array<{ id: string; name: string; avatar: string }>>([]);
   /** 删除消息的确认弹窗（A2A 删除要二次确认，且提示工具结果一并删除） */
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [legacyMigrationAvailable, setLegacyMigrationAvailable] = useState(false);
   /** 反推角色卡（批 6）：busy 标记 + 结果预览（card=null 时展示原始输出） */
   const [reverseBusy, setReverseBusy] = useState(false);
   const [reversePreview, setReversePreview] = useState<{
@@ -553,12 +554,10 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
             requestBodyLimitRef.current = limit;
           }
           list = (res.data ?? []).map(toSessionItem);
+          if (!cancelled) setLegacyMigrationAvailable(res.success === true && res.legacy_import_supported === true && Array.isArray(res.data)
+            && readLegacySessions().length > 0);
         } catch {
           list = [];
-        }
-        if (!list.length) {
-          // 旧版本把会话存在 localStorage：一次性搬进后端，搬完清旧键
-          if (readLegacySessions().length) list = await importLegacySessions();
         }
         try { active = localStorage.getItem(ACTIVE_SESSION_KEY) ?? ''; } catch { /* noop */ }
         if (!list.some((item) => item.id === active)) active = list[0]?.id ?? '';
@@ -1899,6 +1898,30 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
                   </span>
                 ))}
               </div>
+            )}
+            {legacyMigrationAvailable && modelAccount && modelAccount.token === accountToken && (
+              <Button variant="outline" onClick={() => {
+                const { id, token } = modelAccount;
+                setConfirmState({
+                  title: t('导入本机会话'),
+                  message: t('这些旧会话来自当前浏览器，无法识别归属。仅在确认是你自己的会话时，才导入当前账号。'),
+                  confirmText: t('导入'),
+                  onConfirm: async () => {
+                    if (getToken() !== token) return;
+                    const added = await importLegacySessions(id, token);
+                    if (getToken() !== token) return;
+                    const refreshed = await api.listChatSessions();
+                    if (getToken() !== token) return;
+                    if (refreshed.success === true && Array.isArray(refreshed.data)) {
+                      persistSessions(refreshed.data.map(toSessionItem));
+                    }
+                    const pending = readLegacySessions().length > 0;
+                    setLegacyMigrationAvailable(pending);
+                    if (added.length > 0) addToast(t('已导入 {{n}} 个会话', { n: added.length }));
+                    if (pending) throw new Error(t('部分失败'));
+                  },
+                });
+              }}>{t('导入本机会话')}</Button>
             )}
             <div className="asst-scroll-wrap">
               {switchingSessionId && (
