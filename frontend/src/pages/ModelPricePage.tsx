@@ -2320,6 +2320,13 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   const isOpen = expanded === row.model_name;
                   const cols = admin ? 4 : 3;
                   if (row.price_conflict) return renderConflictRow(row, cols);
+                  // In narrow customer cards, omit empty tariff blocks, never an
+                  // applicable price or the per-call plan's fixed-quota fallback.
+                  const kind = priceTypeOf(row.price_type);
+                  const compact = !admin && !isUnpriced(row);
+                  const volumePlaceholder = compact && kind === 'count' && !isFreeModel(row);
+                  const countPlaceholder = compact && (kind === 'free' ||
+                    (billingMode === 'token' && kind === 'token' && countPriceOf(row) == null));
                   return (
                     <Fragment key={row.model_name}>
                       <tr
@@ -2343,7 +2350,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             displayRowOf(row),
                           )}
                         </td>
-                        <td className="ta-right" data-col={volumeHeader}>
+                        <td className={volumePlaceholder ? 'ta-right mpg-price-placeholder' : 'ta-right'} data-col={volumeHeader}>
                           {renderVolumePriceCell(
                             row,
                             fx,
@@ -2355,7 +2362,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             t,
                           )}
                         </td>
-                        <td className="ta-right" data-col={countHeader}>
+                        <td className={countPlaceholder ? 'ta-right mpg-price-placeholder' : 'ta-right'} data-col={countHeader}>
                           {renderCountPriceCell(row, fx, currency, groupRatio, billingMode, t)}
                         </td>
                         {admin && (

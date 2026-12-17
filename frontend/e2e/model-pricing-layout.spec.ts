@@ -1,0 +1,41 @@
+import { expect, loginAsUser, test } from './fixtures';
+
+const models = [
+  { model_name: 'token-only', price_type: 'token', input_price: 8, output_price: 16, cache_price: 4 },
+  { model_name: 'token-dual', price_type: 'token', input_price: 8, output_price: 16, count_price: 4 },
+  { model_name: 'per-call', price_type: 'count', input_price: 8 },
+  { model_name: 'no-charge', price_type: 'free' },
+].map((model) => ({ ...model, priced: true, listed: true }));
+
+test('customer cards keep real tariffs visible and remove only irrelevant price blocks on mobile', async ({ page }, info) => {
+  await loginAsUser(page);
+  let mode = 'token';
+  await page.route('**/api/pricing/public', (route) => route.fulfill({
+    json: { success: true, data: { currencies: { CNY: 8 }, models, user_billing_mode: mode } },
+  }));
+  await page.goto('/pricing');
+  const row = (name: string) => page.locator('.mpg-table-simple tbody tr').filter({ hasText: name });
+  const volume = (name: string) => row(name).locator('td[data-col^="按量价"]');
+  const count = (name: string) => row(name).locator('td[data-col^="按次价"]');
+  await expect(volume('token-only')).toContainText(/输入.*\$1.*输出.*\$2/s);
+  await expect(volume('token-only')).toBeVisible();
+  await expect(volume('token-dual')).toBeVisible();
+  await expect(count('token-dual')).toBeVisible();
+  await expect(count('token-dual')).toContainText('$0.5');
+  await expect(count('per-call')).toContainText('按量套餐每次价');
+  await expect(count('per-call')).toContainText('$1');
+  await expect(volume('no-charge')).toContainText('免费');
+
+  for (const empty of [count('token-only'), volume('per-call'), count('no-charge')]) {
+    await expect(empty).toHaveCount(1);
+    if (info.project.name === 'mobile') await expect(empty).toBeHidden();
+    else await expect(empty).toBeVisible();
+  }
+
+  mode = 'count';
+  await page.reload();
+  await expect(count('token-only')).toBeVisible();
+  await expect(count('token-only')).toContainText('按固定额度');
+  await expect(count('per-call')).toContainText('按固定额度');
+  await expect(count('token-dual')).toContainText('$0.5');
+});
