@@ -395,7 +395,11 @@ fn paths_tokens() -> Value {
 }
 
 fn paths_pricing() -> Value {
-    let mut estimate = op_body("定价", "费用试算", "model/input_tokens/output_tokens 等估算字段");
+    let mut estimate = op_body(
+        "定价",
+        "费用试算",
+        "model/input_tokens/output_tokens 等估算字段",
+    );
     estimate["responses"]["200"]["description"] = json!(
         "data.cost_cny 为人民币预计费用，data.cost_quoted 为预计额度；data.cost_usd 为已弃用的兼容字段，数值仍为人民币，并非美元。"
     );
