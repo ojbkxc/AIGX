@@ -69,8 +69,10 @@ async function fixture(port = 0, reportedUsage = false) {
       // Some gateways expose a route-group alias while the fixture sees its backing model.
       const fixtureModel = typeof model === 'string' ? model.replace(/^upstream-/, '') : '';
       const name = fixtureModel.startsWith(prefix) ? fixtureModel.slice(prefix.length) : '';
-      const id = messages?.map((m) => typeof m.content === 'string' ? m.content : '')
-        .map((line) => /(?:^|\s)(bench:[0-9a-f-]{36})(?:$|\s)/.exec(line)?.[1]).find(Boolean);
+      const marker = messages?.map((m) => typeof m.content === 'string' ? m.content : '')
+        .map((line) => /(?:^|\s)(bench:[0-9a-f-]{36})(:overload)?(?:$|\s)/.exec(line)).find(Boolean);
+      const id = marker?.[1];
+      const injectOverload = !!marker?.[2];
       if (!id || !cases.includes(name)) return res.writeHead(400).end();
       if (counts.size >= 100_000 && !counts.has(id)) return res.writeHead(503).end();
       const lane = match[1];
@@ -78,7 +80,8 @@ async function fixture(port = 0, reportedUsage = false) {
       item[lane] += 1;
       counts.set(id, item);
       if (lane === 'primary') {
-        if (name === 'reject' || (name === 'protected' && item.primary === 1)) {
+        if (injectOverload || name === 'reject' || (name === 'protected' && item.primary === 1)) {
+          if (injectOverload) item.injectedOverloads = (item.injectedOverloads ?? 0) + 1;
           res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '1' });
           return res.end(JSON.stringify({ error: { message: 'fixture upstream overloaded', type: 'server_error' } }));
         }
@@ -103,7 +106,7 @@ async function fixture(port = 0, reportedUsage = false) {
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
 
-async function request(endpoint, key, name, deadlineMs) {
+async function request(endpoint, key, name, deadlineMs, injectOverload = false) {
   const start = performance.now();
   const id = `bench:${randomUUID()}`;
   const result = { id, status: null, headersMs: null, firstMs: null, lastContentMs: null, terminalMs: null,
@@ -115,7 +118,7 @@ async function request(endpoint, key, name, deadlineMs) {
       redirect: 'error',
       headers: { 'content-type': 'application/json', ...(key && { authorization: `Bearer ${key}` }) },
       signal: AbortSignal.timeout(deadlineMs),
-      body: JSON.stringify({ model: prefix + name, messages: [{ role: 'user', content: id }],
+      body: JSON.stringify({ model: prefix + name, messages: [{ role: 'user', content: injectOverload ? id + ':overload' : id }],
         stream: true, max_tokens: 32 }),
     });
     result.headersMs = performance.now() - start;
@@ -236,7 +239,7 @@ async function run(endpoint, key, origin, samples, concurrency, deadlineMs, scen
 
 // An absolute schedule gives both gateways the same offered load. If the
 // generator misses a slot, never make it up in a burst or hide it from the gate.
-async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs, rps, burstWidth = 0) {
+async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs, rps, burstWidth = 0, faultEvery = 0) {
   const rows = [];
   const inFlight = new Set();
   const lateness = [];
@@ -285,8 +288,9 @@ async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs,
         firstBurstDispatch ??= dispatchAt;
         lastBurstDispatch = dispatchAt;
       }
-      const pending = request(endpoint, key, 'healthy', deadlineMs).then((row) => {
-        rows.push({ ...row, phase });
+      const selectedForFault = phase === 'burst' && faultEvery > 0 && j % faultEvery === 0;
+      const pending = request(endpoint, key, 'healthy', deadlineMs, selectedForFault).then((row) => {
+        rows.push({ ...row, phase, selectedForFault });
         if (phase === 'burst') lastBurstCompletion = performance.now();
       });
       inFlight.add(pending);
@@ -304,6 +308,19 @@ async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs,
   const byPhase = Object.fromEntries(Object.entries(phases).map(([phase, summary]) => [phase, {
     ...summarize('healthy', rows.filter((row) => row.phase === phase), events), ...summary,
   }]));
+  if (faultEvery) {
+    const selected = rows.filter((row) => row.selectedForFault);
+    const overloaded = selected.filter((row) => events[row.id]?.injectedOverloads);
+    byPhase.burst.overload = {
+      scheduled: Math.ceil(burstWidth / faultEvery),
+      dispatched: selected.length,
+      exercised: overloaded.length,
+      responses503: overloaded.reduce((sum, row) => sum + events[row.id].injectedOverloads, 0),
+      recovered: summarize('healthy', overloaded, events).complete,
+      uninjectedFailures: summarize('healthy',
+        rows.filter((row) => row.phase === 'burst' && !row.selectedForFault), events).userVisibleErrors,
+    };
+  }
   if (burstWidth && firstBurstDispatch != null) {
     byPhase.burst.dispatchSpreadMs = Math.round(lastBurstDispatch - firstBurstDispatch);
     byPhase.burst.drainMs = byPhase.burst.requests === burstWidth
@@ -322,20 +339,24 @@ async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs,
 // Alternate which measured run goes first, and never score a faster failure
 // as a win. Cold-start and fault behavior belong to a different report.
 async function pairedHealthy(targets, origin, {
-  rounds, warmup, samples, concurrency, deadlineMs, socket = false, offeredRps = null, burstWidth = 0,
+  rounds, warmup, samples, concurrency, deadlineMs, socket = false, offeredRps = null, burstWidth = 0, faultEvery = 0,
 }) {
   const [candidate, baseline] = targets;
   assert(candidate[1] && baseline[1] && !targets[2]?.[1],
     'Paired healthy mode requires exactly two configured gateways');
   assert.notEqual(localUrl(candidate[1]), localUrl(baseline[1]), 'Use separate gateway endpoints');
   assert(rounds >= 4 && rounds % 2 === 0, 'Paired runs need at least four rounds and an even round count');
-  assert(samples >= 100 && samples >= concurrency && warmup >= concurrency,
-    'Use at least 100 measured requests per round and a warmup batch at least as large as concurrency');
+  assert(samples >= 100 && samples >= concurrency
+    && warmup >= (offeredRps ? Math.min(32, concurrency) : concurrency),
+  'Use enough measured and warmup requests for the selected arrival mode');
   assert(2 * rounds * (warmup + samples) <= 50_000, 'Use fewer measured or warmup runs per fixture');
   assert(!burstWidth || (offeredRps && burstWidth <= concurrency && samples - burstWidth >= 20),
     'Burst mode needs a fixed rate, enough in-flight slots and at least 20 baseline/recovery requests');
+  assert(!faultEvery || (burstWidth && faultEvery >= 2 && faultEvery <= burstWidth),
+    'Burst overload injection requires a cadence from 2 through the wave width');
   const sample = async (endpoint, key, count, burst = 0) => offeredRps
-    ? runPaced(localUrl(endpoint), key, origin, count, concurrency, deadlineMs, offeredRps, burst)
+    ? runPaced(localUrl(endpoint), key, origin, count, concurrency, deadlineMs,
+      offeredRps, burst, burst ? faultEvery : 0)
     : (await run(localUrl(endpoint), key, origin, count, concurrency, deadlineMs, ['healthy'])).healthy;
   const perRound = [];
   for (let i = 0; i < rounds; i++) {
@@ -365,7 +386,9 @@ async function pairedHealthy(targets, origin, {
     for (const phase of ['baseline', 'burst', 'recovery']) {
       const valid = perRound.map(({ reports }) => [
         reports[candidate[0]].phases[phase], reports[baseline[0]].phases[phase],
-      ]).filter((items) => items.every((item) => item && qualified(item, item.scheduled)));
+      ]).filter((items) => items.every((item) => item && qualified(item, item.scheduled))
+        && (phase !== 'burst' || !faultEvery || items.every((item) =>
+          item.overload?.exercised === item.overload?.scheduled)));
       const wins = (key) => valid.filter(([left, right]) => left[key] < right[key]).length;
       phaseComparisons[phase] = {
         qualifiedPairs: valid.length,
@@ -379,10 +402,10 @@ async function pairedHealthy(targets, origin, {
   return {
     mode: socket ? 'paired-same-build-socket' : 'paired-warm-healthy',
     arrivalMode: burstWidth ? 'fixed-rate-with-burst' : offeredRps ? 'fixed-rate' : 'fixed-concurrency',
-    offeredRps, burstWidth, samplesPerGateway: samples * rounds, concurrency, warmupPerRound: warmup,
+    offeredRps, burstWidth, faultEvery, samplesPerGateway: samples * rounds, concurrency, warmupPerRound: warmup,
     rounds: perRound, healthGatePassed: allHealthy,
     ...(burstWidth ? { phaseComparisons } : {}),
-    [socket ? 'nodelayWins' : 'aigxWins']: allHealthy ? {
+    [socket ? 'nodelayWins' : 'aigxWins']: allHealthy && !faultEvery ? {
       p95: better('p95FirstContentMs', -1),
       p99: better('p99FirstContentMs', -1),
       p95Tail: better('p95LastContentToTerminalMs', -1),
@@ -405,12 +428,16 @@ if (process.argv[2] === '--fixture') {
     assert(healthy.done && healthy.content.join('') === payloadTexts.join(''));
     const bad = await request(`${origin}/primary/v1`, '', 'reject', 2000);
     assert(bad.status === 503 && !bad.done);
+    const injected = await request(`${origin}/primary/v1`, '', 'healthy', 2000, true);
+    assert(injected.status === 503 && !injected.done);
+
     const slow = await request(`${origin}/primary/v1`, '', 'slow', 200);
     assert(slow.firstMs === null && slow.transportError);
     const disrupted = await request(`${origin}/primary/v1`, '', 'midstream', 2000);
     assert(disrupted.content.join('') === payloadTexts[0] && !disrupted.done && disrupted.transportError);
     const events = await (await fetch(`${origin}/events`)).json();
     assert.equal(summarize('midstream', [disrupted], events).validContinuations, 1);
+    assert.equal(events[injected.id]?.injectedOverloads, 1);
     const healthySummary = summarize('healthy', [healthy], events);
     assert.equal(healthySummary.fixtureObserved, 1);
     assert(healthy.headersMs <= healthy.firstMs && healthy.firstMs <= healthy.lastContentMs
@@ -478,10 +505,12 @@ if (process.argv[2] === '--fixture') {
   const paired = socket || process.argv[2] === '--paired-healthy';
   const offeredRps = bounded(process.env.FAILOVER_OFFERED_RPS, null, 1000);
   assert(paired || !offeredRps, 'Fixed-rate mode requires a paired benchmark');
-  const burstWidth = bounded(process.env.FAILOVER_BURST_WIDTH, 0, 256);
+  const burstWidth = bounded(process.env.FAILOVER_BURST_WIDTH, 0, 1024);
+  const faultEvery = bounded(process.env.FAILOVER_BURST_OVERLOAD_EVERY, 0, 1024);
+  assert(!faultEvery || burstWidth, 'Overload injection requires a burst');
   assert(!burstWidth || (paired && offeredRps), 'Burst mode requires a paired fixed-rate benchmark');
   const samples = bounded(process.env.FAILOVER_SAMPLES, paired ? 200 : 30, 10_000);
-  const concurrency = bounded(process.env.FAILOVER_CONCURRENCY, 4, burstWidth ? 256 : 64);
+  const concurrency = bounded(process.env.FAILOVER_CONCURRENCY, 4, burstWidth ? 1152 : 64);
   const deadlineMs = bounded(process.env.FAILOVER_DEADLINE_MS, 10_000, 120_000);
   const targets = [
     ['AIGX', process.env.AIGX_BENCH_URL, process.env.AIGX_BENCH_KEY],
@@ -494,7 +523,7 @@ if (process.argv[2] === '--fixture') {
       ['TCP_NODELAY=0', process.env.AIGX_BASELINE_BENCH_URL, process.env.AIGX_BASELINE_BENCH_KEY],
     ] : targets;
     const report = await pairedHealthy(comparison, origin, {
-      samples, concurrency, deadlineMs, socket, offeredRps, burstWidth,
+      samples, concurrency, deadlineMs, socket, offeredRps, burstWidth, faultEvery,
       rounds: bounded(process.env.FAILOVER_ROUNDS, 6, 40),
       warmup: bounded(process.env.FAILOVER_WARMUP, 30, 1000),
     });

@@ -122,6 +122,8 @@ pub struct Metrics {
     /// 冷却中渠道数（push 式快照，由 channel/mod.rs 的冷却事件刷新）
     channels_cooldown: AtomicU64,
     assessed_sales_micro_cny: AtomicU64,
+    recovery_capacity_admitted: AtomicU64,
+    recovery_capacity_denied: AtomicU64,
     /// 标签组合超限告警（每进程一次，防刷屏）
     series_overflow_warned: AtomicBool,
 }
@@ -141,6 +143,8 @@ impl Metrics {
             channels_disabled: AtomicU64::new(0),
             channels_cooldown: AtomicU64::new(0),
             assessed_sales_micro_cny: AtomicU64::new(0),
+            recovery_capacity_admitted: AtomicU64::new(0),
+            recovery_capacity_denied: AtomicU64::new(0),
             series_overflow_warned: AtomicBool::new(false),
         }
     }
@@ -201,6 +205,16 @@ impl Metrics {
         } else {
             self.warn_series_overflow();
         }
+    }
+
+    /// Count one recovery-pool capacity check on a process with that pool enabled.
+    pub(crate) fn record_recovery_capacity(&self, admitted: bool) {
+        let counter = if admitted {
+            &self.recovery_capacity_admitted
+        } else {
+            &self.recovery_capacity_denied
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
     }
 
     /// 记录渠道级结果（成功率/p95 数据源）：`success=true` 计 ok 并计延迟
@@ -324,6 +338,18 @@ impl Metrics {
                 ));
             }
         }
+        out.push_str("# HELP aigx_recovery_capacity_total Recovery pool capacity checks.\n");
+        out.push_str("# TYPE aigx_recovery_capacity_total counter\n");
+        for (result, counter) in [
+            ("admitted", &self.recovery_capacity_admitted),
+            ("denied", &self.recovery_capacity_denied),
+        ] {
+            out.push_str(&format!(
+                "aigx_recovery_capacity_total{{result=\"{result}\"}} {}\n",
+                counter.load(Ordering::Relaxed)
+            ));
+        }
+
         out.push_str("# HELP aigx_request_errors_total Requests by error type.\n");
         out.push_str("# TYPE aigx_request_errors_total counter\n");
         {
@@ -523,6 +549,17 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_pool_metrics_count_checks_without_route_labels() {
+        let metrics = Metrics::new();
+        metrics.record_recovery_capacity(true);
+        metrics.record_recovery_capacity(false);
+        metrics.record_recovery_capacity(false);
+        let text = metrics.render();
+        assert!(text.contains("aigx_recovery_capacity_total{result=\"admitted\"} 1\n"));
+        assert!(text.contains("aigx_recovery_capacity_total{result=\"denied\"} 2\n"));
+    }
 
     #[test]
     fn render_contains_expected_metrics() {

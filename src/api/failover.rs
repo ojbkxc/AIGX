@@ -231,9 +231,13 @@ impl FailoverBudget {
         match pool.try_acquire() {
             Ok(permit) => {
                 *lease = Some(permit);
+                crate::metrics::global().record_recovery_capacity(true);
                 true
             }
-            Err(_) => false,
+            Err(_) => {
+                crate::metrics::global().record_recovery_capacity(false);
+                false
+            }
         }
     }
 
