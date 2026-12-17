@@ -230,18 +230,20 @@ async function run(endpoint, key, origin, samples, concurrency, deadlineMs, scen
 
 // Alternate which measured run goes first, and never score a faster failure
 // as a win. Cold-start and fault behavior belong to a different report.
-async function pairedHealthy(targets, origin, { rounds, warmup, samples, concurrency, deadlineMs }) {
-  const [aigx, a2a] = targets;
-  assert(aigx[1] && a2a[1] && !targets[2]?.[1],
-    'Paired healthy mode compares only AIGX and Agent2API fixtures');
-  assert.notEqual(localUrl(aigx[1]), localUrl(a2a[1]), 'Use separate gateway endpoints');
+async function pairedHealthy(targets, origin, {
+  rounds, warmup, samples, concurrency, deadlineMs, socket = false,
+}) {
+  const [candidate, baseline] = targets;
+  assert(candidate[1] && baseline[1] && !targets[2]?.[1],
+    'Paired healthy mode requires exactly two configured gateways');
+  assert.notEqual(localUrl(candidate[1]), localUrl(baseline[1]), 'Use separate gateway endpoints');
   assert(rounds >= 4 && rounds % 2 === 0, 'Paired runs need at least four rounds and an even round count');
   assert(samples >= 100 && samples >= concurrency && warmup >= concurrency,
     'Use at least 100 measured requests per round and a warmup batch at least as large as concurrency');
   assert(2 * rounds * (warmup + samples) <= 50_000, 'Use fewer measured or warmup runs per fixture');
   const perRound = [];
   for (let i = 0; i < rounds; i++) {
-    const order = i % 2 === 0 ? [aigx, a2a] : [a2a, aigx];
+    const order = i % 2 === 0 ? [candidate, baseline] : [baseline, candidate];
     const reports = {};
     for (const [label, endpoint, key] of order) {
       const warm = (await run(localUrl(endpoint), key, origin, warmup, concurrency, deadlineMs, ['healthy'])).healthy;
@@ -253,16 +255,19 @@ async function pairedHealthy(targets, origin, { rounds, warmup, samples, concurr
     perRound.push({ order: order.map(([label]) => label), reports });
   }
   const better = (field, direction) => perRound.filter(({ reports }) =>
-    (reports.AIGX[field] - reports.Agent2API[field]) * direction > 0).length;
+    (reports[candidate[0]][field] - reports[baseline[0]][field]) * direction > 0).length;
   const allHealthy = perRound.every(({ reports }) => Object.values(reports).every((item) =>
     item.complete === samples && item.extraDispatches === 0 && !item.duplicateOutput &&
     !item.userVisibleErrors && !item.silentIncomplete));
   return {
-    mode: 'paired-warm-healthy', samplesPerGateway: samples * rounds, concurrency, warmupPerRound: warmup,
+    mode: socket ? 'paired-same-build-socket' : 'paired-warm-healthy',
+    samplesPerGateway: samples * rounds, concurrency, warmupPerRound: warmup,
     rounds: perRound, healthGatePassed: allHealthy,
-    aigxWins: allHealthy ? {
+    [socket ? 'nodelayWins' : 'aigxWins']: allHealthy ? {
       p95: better('p95FirstContentMs', -1),
       p99: better('p99FirstContentMs', -1),
+      p95Tail: better('p95LastContentToTerminalMs', -1),
+      p95Done: better('p95TerminalMs', -1),
       throughput: better('completionsPerSecond', 1),
     } : null,
   };
@@ -302,6 +307,14 @@ if (process.argv[2] === '--fixture') {
     assert.equal(paired.healthGatePassed, true);
     assert.equal(paired.samplesPerGateway, 400);
     assert.deepEqual(paired.rounds.map(({ order }) => order[0]), ['AIGX', 'Agent2API', 'AIGX', 'Agent2API']);
+    const socket = await pairedHealthy([
+      ['TCP_NODELAY=1', `${origin}/primary/v1`, ''], ['TCP_NODELAY=0', `${origin}/backup/v1`, ''],
+    ], origin, { rounds: 4, warmup: 2, samples: 100, concurrency: 2, deadlineMs: 2000, socket: true });
+    assert.equal(socket.mode, 'paired-same-build-socket');
+    assert(socket.healthGatePassed && socket.nodelayWins && !socket.aigxWins);
+    assert.deepEqual(socket.rounds.map(({ order }) => order[0]),
+      ['TCP_NODELAY=1', 'TCP_NODELAY=0', 'TCP_NODELAY=1', 'TCP_NODELAY=0']);
+
     await assert.rejects(pairedHealthy([
       ['AIGX', `${origin}/primary/v1`, ''], ['Agent2API', `${origin}/primary/v1`, ''],
     ], origin, { rounds: 4, warmup: 2, samples: 100, concurrency: 2, deadlineMs: 2000 }), /separate gateway/);
@@ -312,7 +325,8 @@ if (process.argv[2] === '--fixture') {
   }
 } else {
   const origin = localUrl(process.env.FAILOVER_FIXTURE_URL);
-  const paired = process.argv[2] === '--paired-healthy';
+  const socket = process.argv[2] === '--paired-socket';
+  const paired = socket || process.argv[2] === '--paired-healthy';
   const samples = bounded(process.env.FAILOVER_SAMPLES, paired ? 200 : 30, 10_000);
   const concurrency = bounded(process.env.FAILOVER_CONCURRENCY, 4, 64);
   const deadlineMs = bounded(process.env.FAILOVER_DEADLINE_MS, 10_000, 120_000);
@@ -322,8 +336,12 @@ if (process.argv[2] === '--fixture') {
     ['AIGX → Agent2API', process.env.AIGX_A2A_BENCH_URL, process.env.AIGX_A2A_BENCH_KEY],
   ];
   if (paired) {
-    const report = await pairedHealthy(targets, origin, {
-      samples, concurrency, deadlineMs,
+    const comparison = socket ? [
+      ['TCP_NODELAY=1', process.env.AIGX_BENCH_URL, process.env.AIGX_BENCH_KEY],
+      ['TCP_NODELAY=0', process.env.AIGX_BASELINE_BENCH_URL, process.env.AIGX_BASELINE_BENCH_KEY],
+    ] : targets;
+    const report = await pairedHealthy(comparison, origin, {
+      samples, concurrency, deadlineMs, socket,
       rounds: bounded(process.env.FAILOVER_ROUNDS, 6, 40),
       warmup: bounded(process.env.FAILOVER_WARMUP, 30, 1000),
     });

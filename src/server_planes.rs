@@ -191,7 +191,10 @@ pub(crate) async fn serve_recovering(
     // 在途连接跟踪：每个连接任务持一个 close_rx，全部 drop 后 close_tx.closed() 就绪。
     let (close_tx, close_rx) = tokio::sync::watch::channel(());
 
-    let tcp_nodelay = !matches!(std::env::var("AIGX_INBOUND_TCP_NODELAY").as_deref(), Ok("0"));
+    let tcp_nodelay = !matches!(
+        std::env::var("AIGX_INBOUND_TCP_NODELAY").as_deref(),
+        Ok("0")
+    );
     let mut recovery = AcceptRecovery::default();
     loop {
         let (stream, remote_addr) = tokio::select! {

@@ -62,4 +62,4 @@ AIGX v1.0.218（`30524d2`）与 Agent2API v3.7.2（`d11b649`），官方 Linux a
 | 完整结束帧 | 56 / 29 ms | 57 / 48.5 ms |
 | 最后内容到结束帧 | 未单独采集 | 48 / 0 ms（取整） |
 
-两次实验 AIGX 的首字 P95/P99 与完成吞吐均六轮领先，但完整结束 P95 不是。该差距集中在最后一段文本到结束帧之间。入站 TCP 小帧延迟和服务端结算都是可能因素；后续同环境对照应核验关闭入站 Nagle 后的收益，不把原因假设当成结果，也不拿 CI 调试构建替代发布基线。 入站连接默认开启 TCP_NODELAY；`AIGX_INBOUND_TCP_NODELAY=0` 可在隔离环境做同构建对照或作为回退。只在提交消息明确带 `[gateway-bench]` 或手动触发时，Gateway benchmark binary 工作流会产出带提交号与校验值的单平台优化二进制，不发版。
+两次实验 AIGX 的首字 P95/P99 与完成吞吐均六轮领先，但完整结束 P95 不是。该差距集中在最后一段文本到结束帧之间。入站 TCP 小帧延迟和服务端结算都是可能因素；后续同环境对照应核验关闭入站 Nagle 后的收益，不把原因假设当成结果，也不拿 CI 调试构建替代发布基线。 入站连接默认开启 TCP_NODELAY；`AIGX_INBOUND_TCP_NODELAY=0` 可在隔离环境做同构建对照或作为回退。 同构建对照时用同一 SHA 的两个 AIGX 进程，分别配置 TCP_NODELAY 为默认和 0，使用同一夹具并传入 `AIGX_BENCH_URL` 与 `AIGX_BASELINE_BENCH_URL`，运行 `node tools/bench/failover-compare.mjs --paired-socket`。只在提交消息明确带 `[gateway-bench]` 或手动触发时，Gateway benchmark binary 工作流会产出带提交号与校验值的单平台优化二进制，不发版。
