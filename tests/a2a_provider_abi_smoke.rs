@@ -315,3 +315,152 @@ fn provider_abi_limits_module_size_and_stops_guest_when_fuel_runs_out() {
     });
     assert!(matches!(invoke(&budget, INPUT), Err(Rejected::Call)));
 }
+
+// Linux CI proof, not a worker launcher: only this integration-test binary
+// can enter the child test, and only a byte-identical, repository-authored
+// fixture is executed. The pipe is not a production isolation boundary.
+#[cfg(target_os = "linux")]
+mod separated_process {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::{self, Read, Write},
+        process::{Child, Command, ExitStatus, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    const CHILD_TEST: &str = "separated_process::synthetic_ping_child";
+    const NONCE: [u8; 16] = [0xa5; 16];
+    const CAP: u64 = 4096;
+    const DEADLINE: Duration = Duration::from_secs(20);
+
+    // Reuse the v1 wire layout from a2a_worker_protocol.rs: length
+    // prefix, kind, policy, method, nonce, then payload. The child requires
+    // exact equality with its internally generated fixture, not merely a
+    // digest offered by its parent.
+    fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = u32::try_from(20 + payload.len())
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        bytes.extend([kind, 0, 1, 1]); // request/ACK, policy v1, Ping
+        bytes.extend(NONCE);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    #[test]
+    #[ignore = "explicit child entry used only by the Linux integration test"]
+    fn synthetic_ping_child() {
+        let args = std::env::args_os().collect::<Vec<_>>();
+        if !args
+            .windows(2)
+            .any(|pair| pair[0] == "--exact" && pair[1] == CHILD_TEST)
+        {
+            return;
+        }
+
+        let module = fixture(Fixture::default());
+        let expected = frame(1, &module);
+        // Read one extra byte at most, the EOF and exact comparison reject
+        // truncation, trailing bytes, and alternative module code.
+        let mut input = Vec::new();
+        io::stdin()
+            .lock()
+            .take(u64::try_from(expected.len() + 1).unwrap())
+            .read_to_end(&mut input)
+            .unwrap();
+        assert_eq!(input, expected, "unexpected synthetic worker request");
+
+        let reply = invoke(&module, INPUT).unwrap();
+        let ack = frame(2, &Sha256::digest(&module));
+        // Use stderr directly (not libtest's captured output); stdout is
+        // discarded. The bounded test reply follows the ACK as raw bytes.
+        let mut output = io::stderr().lock();
+        output.write_all(&ack).unwrap();
+        output.write_all(&reply).unwrap();
+        output.flush().unwrap();
+    }
+
+    struct ReapOnDrop(Child);
+
+    impl Drop for ReapOnDrop {
+        fn drop(&mut self) {
+            if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    impl ReapOnDrop {
+        fn spawn() -> Self {
+            Self(
+                Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", CHILD_TEST, "--ignored", "--test-threads=1"])
+                    .env_clear()
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+
+        fn wait_until(&mut self, started: Instant, budget: Duration) -> Option<ExitStatus> {
+            loop {
+                if let Some(status) = self.0.try_wait().unwrap() {
+                    return Some(status);
+                }
+                if started.elapsed() >= budget {
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    fn exact_ping_roundtrips_through_a_contained_test_child() {
+        let module = fixture(Fixture::default());
+        let request = frame(1, &module);
+        assert!(request.len() < CAP as usize && request.len() <= 4096);
+        let started = Instant::now();
+        let mut child = ReapOnDrop::spawn();
+        // Initially empty Linux pipe; fixed write below PIPE_BUF. Closing
+        // the writer is part of the test protocol, not a cancellable API.
+        child.0.stdin.take().unwrap().write_all(&request).unwrap();
+        let status = child
+            .wait_until(started, DEADLINE)
+            .expect("synthetic worker exceeded its deadline");
+        assert!(status.success(), "synthetic worker failed: {status}");
+        let mut output = Vec::new();
+        child
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .take(CAP + 1)
+            .read_to_end(&mut output)
+            .unwrap();
+        let mut expected = frame(2, &Sha256::digest(&module));
+        expected.extend(REPLY);
+        assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn read_deadline_kills_and_reaps_the_test_child() {
+        let started = Instant::now();
+        let mut child = ReapOnDrop::spawn();
+        // Keep stdin open without sending data to exercise the timeout.
+        assert!(child
+            .wait_until(started, Duration::from_millis(30))
+            .is_none());
+        child.0.kill().unwrap();
+        let status = child.0.wait().unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(9)); // Linux Child::kill sends SIGKILL
+        assert_eq!(child.0.try_wait().unwrap(), Some(status)); // already reaped
+    }
+}

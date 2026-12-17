@@ -16,6 +16,9 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
+
+use crate::metrics::WalletQuotaLockOp;
 
 use crate::plan::auto_renew::{
     operation_id as renewal_operation_id, RenewalConsent, RenewalStatus, OP_PREFIX,
@@ -1495,6 +1498,27 @@ impl UserStore {
         }
     }
 
+    /// Take one paired observation around the existing wallet write guard.
+    fn with_wallet_quota_write<T>(
+        &self,
+        operation: WalletQuotaLockOp,
+        update: impl FnOnce(&mut HashMap<String, User>) -> T,
+    ) -> T {
+        let waiting = operation.should_sample().then(Instant::now);
+        let mut by_id = self.by_id.write();
+        let acquired = waiting.map(|_| Instant::now());
+        let result = update(&mut by_id);
+        let finished = acquired.map(|_| Instant::now());
+        drop(by_id);
+        if let (Some(waiting), Some(acquired), Some(finished)) = (waiting, acquired, finished) {
+            operation.record(
+                acquired.duration_since(waiting),
+                finished.duration_since(acquired),
+            );
+        }
+        result
+    }
+
     /// 预留配额（P0-2：逐笔预留，返回 token）。
     ///
     /// 在请求发起前调用，把 `amount` 冻结为一笔带 token 的预留记录。
@@ -1508,21 +1532,22 @@ impl UserStore {
         if amount <= 0 {
             return Some(0);
         }
-        let mut by_id = self.by_id.write();
-        let user = by_id.get_mut(id)?;
-        if user.remaining() < amount {
-            return None;
-        }
-        let token = user.next_reservation_token.wrapping_add(1);
-        user.next_reservation_token = token;
-        user.reservations.push(ReservationEntry {
-            token,
-            amount,
-            at: chrono::Utc::now().timestamp(),
-        });
-        user.bump_version();
-        let snapshot = user.clone();
-        drop(by_id);
+        let (token, snapshot) =
+            self.with_wallet_quota_write(WalletQuotaLockOp::Reserve, |by_id| {
+                let user = by_id.get_mut(id)?;
+                if user.remaining() < amount {
+                    return None;
+                }
+                let token = user.next_reservation_token.wrapping_add(1);
+                user.next_reservation_token = token;
+                user.reservations.push(ReservationEntry {
+                    token,
+                    amount,
+                    at: chrono::Utc::now().timestamp(),
+                });
+                user.bump_version();
+                Some((token, user.clone()))
+            })?;
         // 锁外异步落盘（并发安全：后续修改会再次落盘最新值）
         self.persist_async(&snapshot);
         Some(token)
@@ -1560,44 +1585,45 @@ impl UserStore {
             return None;
         }
         let actual = actual.max(0);
-        let mut by_id = self.by_id.write();
-        let user = by_id.get_mut(id)?;
-        // A removed reservation is no longer chargeable (including a retry of
-        // a completed settlement). Do not emit a second wallet debit.
-        let pos = user.reservations.iter().position(|r| r.token == token)?;
-        let mut next = user.clone();
-        next.reservations.remove(pos);
-        let over = accrue_usage(
-            &mut next.used_quota,
-            &mut next.overdraft_quota,
-            Some(next.quota),
-            actual,
-        );
-        if over > 0 {
-            tracing::warn!(
-                user = %next.id,
-                overdraft_delta = over,
-                used_quota = next.used_quota,
-                quota = next.quota,
-                "settle_quota exceeded user quota; recorded as overdraft"
+        self.with_wallet_quota_write(WalletQuotaLockOp::Settle, |by_id| {
+            let user = by_id.get_mut(id)?;
+            // A removed reservation is no longer chargeable (including a retry of
+            // a completed settlement). Do not emit a second wallet debit.
+            let pos = user.reservations.iter().position(|r| r.token == token)?;
+            let mut next = user.clone();
+            next.reservations.remove(pos);
+            let over = accrue_usage(
+                &mut next.used_quota,
+                &mut next.overdraft_quota,
+                Some(next.quota),
+                actual,
             );
-        }
-        next.bump_version();
-        if actual > 0 {
-            let applied = next.used_quota.saturating_sub(user.used_quota);
-            self.finish_wallet_usage(user, next)
-                .then_some(WalletUsageReceipt {
-                    applied,
-                    overdraft: over,
+            if over > 0 {
+                tracing::warn!(
+                    user = %next.id,
+                    overdraft_delta = over,
+                    used_quota = next.used_quota,
+                    quota = next.quota,
+                    "settle_quota exceeded user quota; recorded as overdraft"
+                );
+            }
+            next.bump_version();
+            if actual > 0 {
+                let applied = next.used_quota.saturating_sub(user.used_quota);
+                self.finish_wallet_usage(user, next)
+                    .then_some(WalletUsageReceipt {
+                        applied,
+                        overdraft: over,
+                    })
+            } else {
+                *user = next;
+                self.persist_async(user);
+                Some(WalletUsageReceipt {
+                    applied: 0,
+                    overdraft: 0,
                 })
-        } else {
-            *user = next;
-            self.persist_async(user);
-            Some(WalletUsageReceipt {
-                applied: 0,
-                overdraft: 0,
-            })
-        }
+            }
+        })
     }
 
     /// 释放预留配额（P0-2：按 token 精确归还，不产生任何消费）。
@@ -1608,18 +1634,15 @@ impl UserStore {
         if token == 0 {
             return;
         }
-        let mut by_id = self.by_id.write();
-        let user = match by_id.get_mut(id) {
-            Some(u) => u,
-            None => return,
-        };
-        let Some(pos) = user.reservations.iter().position(|r| r.token == token) else {
+        let Some(snapshot) = self.with_wallet_quota_write(WalletQuotaLockOp::Release, |by_id| {
+            let user = by_id.get_mut(id)?;
+            let pos = user.reservations.iter().position(|r| r.token == token)?;
+            user.reservations.remove(pos);
+            user.bump_version();
+            Some(user.clone())
+        }) else {
             return;
         };
-        user.reservations.remove(pos);
-        user.bump_version();
-        let snapshot = user.clone();
-        drop(by_id);
         self.persist_async(&snapshot);
     }
 

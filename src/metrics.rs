@@ -46,7 +46,7 @@ const PHASE_BUCKETS_US: [u64; 15] = [
     50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
     1_000_000, 5_000_000,
 ];
-const PHASE_LABELS: [&str; 10] = [
+const PHASE_LABELS: [&str; 16] = [
     "admission",
     "prompt_estimate",
     "reserve",
@@ -57,6 +57,12 @@ const PHASE_LABELS: [&str; 10] = [
     "prompt_estimate_queue",
     "prompt_estimate_compute",
     "prompt_estimate_resume",
+    "wallet_reserve_lock_wait",
+    "wallet_reserve_lock_held",
+    "wallet_settle_lock_wait",
+    "wallet_settle_lock_held",
+    "wallet_release_lock_wait",
+    "wallet_release_lock_held",
 ];
 
 #[derive(Clone, Copy)]
@@ -72,6 +78,12 @@ pub(crate) enum GatewayPhase {
     PromptEstimateQueue,
     PromptEstimateCompute,
     PromptEstimateResume,
+    WalletReserveLockWait,
+    WalletReserveLockHeld,
+    WalletSettleLockWait,
+    WalletSettleLockHeld,
+    WalletReleaseLockWait,
+    WalletReleaseLockHeld,
 }
 
 #[must_use]
@@ -100,21 +112,54 @@ pub(crate) fn record_prompt_estimate_parts(
 
 // Disabled by default. Each phase has its own sample sequence so a regular
 // request visiting several phases cannot systematically skip some phases.
-pub(crate) fn sample_gateway_phase(phase: GatewayPhase) -> Option<GatewayPhaseSample> {
+fn should_sample_gateway_phase(phase: GatewayPhase) -> bool {
     static EVERY: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     static SEQUENCE: [AtomicU64; PHASE_LABELS.len()] =
         [const { AtomicU64::new(0) }; PHASE_LABELS.len()];
-    let every = (*EVERY.get_or_init(|| {
+    let Some(every) = *EVERY.get_or_init(|| {
         std::env::var("AIGX_PHASE_SAMPLE_EVERY")
             .ok()
             .and_then(|value| value.parse().ok())
             .filter(|every| (1..=1024).contains(every))
-    }))?;
+    }) else {
+        return false;
+    };
     let sample = SEQUENCE[phase as usize].fetch_add(1, Ordering::Relaxed);
-    sample.is_multiple_of(every).then(|| GatewayPhaseSample {
+    sample.is_multiple_of(every)
+}
+
+pub(crate) fn sample_gateway_phase(phase: GatewayPhase) -> Option<GatewayPhaseSample> {
+    should_sample_gateway_phase(phase).then(|| GatewayPhaseSample {
         phase,
         started: std::time::Instant::now(),
     })
+}
+
+/// Wait and held metrics always use the same sampling decision.
+#[derive(Clone, Copy)]
+pub(crate) enum WalletQuotaLockOp {
+    Reserve,
+    Settle,
+    Release,
+}
+
+impl WalletQuotaLockOp {
+    fn phases(self) -> (GatewayPhase, GatewayPhase) {
+        use GatewayPhase::*;
+        match self {
+            Self::Reserve => (WalletReserveLockWait, WalletReserveLockHeld),
+            Self::Settle => (WalletSettleLockWait, WalletSettleLockHeld),
+            Self::Release => (WalletReleaseLockWait, WalletReleaseLockHeld),
+        }
+    }
+
+    pub(crate) fn should_sample(self) -> bool {
+        should_sample_gateway_phase(self.phases().0)
+    }
+
+    pub(crate) fn record(self, wait: std::time::Duration, held: std::time::Duration) {
+        global().record_wallet_quota_lock(self, wait, held);
+    }
 }
 
 struct PhaseHistogram {
@@ -324,6 +369,17 @@ impl Metrics {
         self.record_gateway_phase(GatewayPhase::PromptEstimateQueue, micros(queue));
         self.record_gateway_phase(GatewayPhase::PromptEstimateCompute, micros(compute));
         self.record_gateway_phase(GatewayPhase::PromptEstimateResume, micros(resume));
+    }
+
+    fn record_wallet_quota_lock(
+        &self,
+        op: WalletQuotaLockOp,
+        wait: std::time::Duration,
+        held: std::time::Duration,
+    ) {
+        let (wait_phase, held_phase) = op.phases();
+        self.record_gateway_phase(wait_phase, micros(wait));
+        self.record_gateway_phase(held_phase, micros(held));
     }
 
     /// Count one recovery-pool capacity check on a process with that pool enabled.
@@ -698,6 +754,39 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wallet_quota_lock_uses_fixed_paired_labels() {
+        use std::time::Duration;
+        let m = Metrics::new();
+        let cases = [
+            (WalletQuotaLockOp::Reserve, "reserve", 1),
+            (WalletQuotaLockOp::Settle, "settle", 2),
+            (WalletQuotaLockOp::Release, "release", 3),
+        ];
+        for (op, _, repeats) in cases {
+            for _ in 0..repeats {
+                m.record_wallet_quota_lock(
+                    op,
+                    Duration::from_micros(37),
+                    Duration::from_micros(83),
+                );
+            }
+        }
+        let text = m.render();
+        for (_, name, repeats) in cases {
+            for (part, micros) in [("wait", 37), ("held", 83)] {
+                let label = format!("wallet_{name}_lock_{part}");
+                let sum = repeats * micros;
+                assert!(text.contains(&format!(
+                    "aigx_gateway_phase_us_count{{phase=\"{label}\"}} {repeats}\n"
+                )));
+                assert!(text.contains(&format!(
+                    "aigx_gateway_phase_us_sum{{phase=\"{label}\"}} {sum}\n"
+                )));
+            }
+        }
+    }
 
     #[test]
     fn sampled_prompt_estimate_parts_record_distinct_durations() {
