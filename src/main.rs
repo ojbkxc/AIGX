@@ -82,6 +82,7 @@ mod notify;
 mod oauth;
 mod payment;
 mod plan;
+mod plugin_catalog;
 mod pricing;
 mod prompt;
 mod proxy;

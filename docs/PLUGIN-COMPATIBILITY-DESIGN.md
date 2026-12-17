@@ -4,6 +4,19 @@
 [Agent2API v3.7.2](https://github.com/aimod-cc/Agent2API/tree/d11b649bac0042cc5afbe8e0b36de5fedfd6f8db)。
 目标是原包可用、默认不启用，性能与管理体验分别验收。先确定边界和测试，再接入执行。
 
+## 0. 首个切片：目录元数据预览
+
+`POST /api/plugins/catalog/preview` 接受管理员直接提交的 JSON 文档（不接收外部源订阅请求），
+通过标准管理员会话校验后才读正文。限制取全局请求体上限与 4 MiB 中较小者，最多预览
+200 项，每项最多预览 32 个版本。支持 Agent2API v1/v2、`schemaVersion`/`schema`
+与 `agent`/`provider`、`web`、`scheduled_task`、`local_collector` 分类，
+识别稳定及预发布版本，不替用户挑选安装版本。不支持的条目与禁用状态有独立诊断。
+
+响应标记 `mode=metadata_only`、`runtime_supported=false`；地址、大小、SHA-256
+和能力均为目录声明，资产始终标为 `not_verified`。本接口不解析 DNS、不下载、不安装、
+不执行、不写配置、不接客户路由。当前只接受无账号口令的 HTTPS 域名资产地址用于静态
+展示；这不是联网安全认证。该切片不代表原包、WASM、喜鹊或运行时兼容。
+
 ## 1. 不重做网关，新增可选的渠道驱动
 
 AIGX 的鉴权、客户分组、模型身份、路由、预算、用量和结算保持原有权威。

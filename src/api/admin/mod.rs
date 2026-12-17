@@ -31,6 +31,7 @@ pub mod openapi;
 pub mod orders;
 pub mod plans;
 pub mod playground;
+pub(crate) mod plugin_catalog;
 pub mod pricing;
 mod pricing_catalog;
 pub mod prompts;

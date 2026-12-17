@@ -643,6 +643,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::handle_get_runtime_capacity)
                 .patch(api::admin::handle_update_runtime_capacity),
         )
+        .route(
+            "/api/plugins/catalog/preview",
+            post(api::admin::plugin_catalog::handle_preview),
+        )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(
             "/api/web-tool-emulation",

@@ -1293,6 +1293,9 @@ fn paths_settings_ops() -> Value {
             "get": op("路由", "查询统一错误处理策略（重试/换号判定）"),
             "put": op_body("路由", "更新错误处理策略（热生效）", "retry/fallback/switch 策略字段")
         },
+        "/api/plugins/catalog/preview": {
+            "post": op_body("插件", "预览目录声明（不联网、不执行）", "schemaVersion/schema: 1|2, plugins: array")
+        },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
             "patch": op_body("插件", "更新运行容量设置（热生效）", "capacity 配置字段")
@@ -1719,6 +1722,7 @@ mod tests {
         // ── beta.2 配置面新增（路由按参考树路径，方法集与 handler 一致）──────────
         add("/api/routing/errors", &["get", "put"]);
         add("/api/plugins/capacity", &["get", "patch"]);
+        add("/api/plugins/catalog/preview", &["post"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);
