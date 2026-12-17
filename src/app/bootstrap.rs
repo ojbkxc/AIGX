@@ -674,6 +674,11 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     };
 
     #[cfg(all(test, target_os = "linux", feature = "sqlite-kv"))]
+    if bridge_gateway_tests::OVERLOAD_ACTIVE.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return bridge_gateway_tests::overload::exercise(state, &config).await;
+    }
+
+    #[cfg(all(test, target_os = "linux", feature = "sqlite-kv"))]
     if bridge_gateway_tests::LOOPBACK_ACTIVE.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return bridge_gateway_tests::exercise_loopback(state, &config).await;
     }

@@ -7,12 +7,17 @@ on:
         description: 'Also run the 256-request sequential localhost smoke'
         type: boolean
         default: false
+      verify_overload:
+        description: 'Also verify fixed localhost overload rejection and wallet invariants'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
       - .github/workflows/synthetic-bridge-gateway-oci.yml
       - src/app/bootstrap.rs
       - src/app/bridge_gateway_tests.rs
+      - src/app/bridge_gateway_overload_tests.rs
       - src/plugin_package/receipts.rs
       - src/hub.rs
 
@@ -68,6 +73,7 @@ jobs:
         shell: bash
         env:
           AIGX_VERIFY_LOOPBACK: ${{ contains(github.event.head_commit.message, '[gateway-loopback]') || inputs.verify_loopback == true }}
+          AIGX_VERIFY_OVERLOAD: ${{ contains(github.event.head_commit.message, '[gateway-overload]') || inputs.verify_overload == true }}
         run: |
           stage="$GATEWAY_FIXTURE_STAGE"
           (cd "$stage"; sha256sum --strict --check SHA256SUMS)
@@ -85,6 +91,9 @@ jobs:
           tests=(app::bootstrap::bridge_gateway_tests::isolated_gateway_subprocess)
           if [[ "$AIGX_VERIFY_LOOPBACK" == true ]]; then
             tests+=(app::bootstrap::bridge_gateway_tests::isolated_loopback_subprocess)
+          fi
+          if [[ "$AIGX_VERIFY_OVERLOAD" == true ]]; then
+            tests+=(app::bootstrap::bridge_gateway_tests::isolated_overload_subprocess)
           fi
           for test_name in "${tests[@]}"; do
           id="$(docker create --platform linux/amd64 --pull never \

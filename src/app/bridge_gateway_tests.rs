@@ -13,10 +13,15 @@ use std::{
 };
 use tower::ServiceExt;
 
+#[path = "bridge_gateway_overload_tests.rs"]
+pub(super) mod overload;
+
 pub(super) static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static LOOPBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(super) static OVERLOAD_ACTIVE: AtomicBool = AtomicBool::new(false);
 const CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_gateway_child";
 const LOOPBACK_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_loopback_child";
+const OVERLOAD_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_overload_child";
 const MODEL: &str = "aigx-synthetic-bridge-route";
 const HOME_PREFIX: &str = "aigx-gateway-fixture-";
 const MARKER: &str = ".aigx-test-disposable";
@@ -45,6 +50,12 @@ fn isolated_gateway_subprocess() -> anyhow::Result<()> {
 #[ignore = "bounded HTTP transport smoke in a no-network container"]
 fn isolated_loopback_subprocess() -> anyhow::Result<()> {
     launch_fixture_child(LOOPBACK_CHILD, "synthetic-loopback-256-passed", 50)
+}
+
+#[test]
+#[ignore = "fixed overload invariant in an isolated loopback container"]
+fn isolated_overload_subprocess() -> anyhow::Result<()> {
+    launch_fixture_child(OVERLOAD_CHILD, "synthetic-overload-guard-passed", 30)
 }
 
 fn launch_fixture_child(name: &str, expected: &str, timeout_secs: u64) -> anyhow::Result<()> {
@@ -109,6 +120,12 @@ async fn isolated_loopback_child() -> anyhow::Result<()> {
     run_child(&LOOPBACK_ACTIVE, "synthetic-loopback-256-passed").await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "child test: launch isolated_overload_subprocess only"]
+async fn isolated_overload_child() -> anyhow::Result<()> {
+    run_child(&OVERLOAD_ACTIVE, "synthetic-overload-guard-passed").await
+}
+
 async fn run_child(active: &AtomicBool, success: &str) -> anyhow::Result<()> {
     require_network_isolation()?;
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("missing fixture HOME"))?;
@@ -158,6 +175,7 @@ struct OrderedBridge {
     success: crate::hub::tests::Fixture,
     calls: parking_lot::Mutex<Vec<String>>,
     loopback_markers: parking_lot::Mutex<Vec<String>>,
+    hold_admission: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 #[async_trait::async_trait]
@@ -189,6 +207,14 @@ impl crate::bridge::Bridge for OrderedBridge {
             .find(|content| content.starts_with("fixture-slot-"))
         {
             self.loopback_markers.lock().push(marker.to_owned());
+            if let Some(gate) = &self.hold_admission {
+                if marker.starts_with("fixture-slot-hold-") {
+                    gate.acquire()
+                        .await
+                        .map_err(|_| crate::bridge::BridgeError::StreamAborted)?
+                        .forget();
+                }
+            }
         }
         if req.model == PRIMARY {
             return Err(crate::bridge::BridgeError::upstream_status(
@@ -215,7 +241,16 @@ fn provision_route(
     model: &str,
 ) -> anyhow::Result<(Arc<OrderedBridge>, String, String)> {
     let bridge = Arc::new(OrderedBridge::default());
-    state.hub.register_specialized("cloudflare", bridge.clone());
+    let (user_id, auth) = provision_with_bridge(state, model, bridge.clone())?;
+    Ok((bridge, user_id, auth))
+}
+
+fn provision_with_bridge(
+    state: &AppState,
+    model: &str,
+    bridge: Arc<OrderedBridge>,
+) -> anyhow::Result<(String, String)> {
+    state.hub.register_specialized("cloudflare", bridge);
     let interrupted = model == INTERRUPTED_MODEL;
     let candidates: &[(&str, &str, i64)] = if model == FAILOVER_MODEL {
         &[
@@ -261,7 +296,7 @@ fn provision_route(
             max_concurrent: None,
             custom_key: None,
         })?;
-    Ok((bridge, user.id, format!("Bearer {}", key.key)))
+    Ok((user.id, format!("Bearer {}", key.key)))
 }
 
 async fn verify_route(

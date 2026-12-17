@@ -184,6 +184,15 @@ try {
       trial.data?.trial?.heartbeats === 1 && trial.data?.trial?.terminated === true &&
       trial.data?.customer_routing === 'disabled' && trial.data?.billing === 'not_applicable' &&
       trial.data?.third_party_execution === 'not_granted');
+    const panel = page.getByRole('region', { name: '插件文件检查' });
+    await panel.getByText('内置 worker 试跑', { exact: true }).click();
+    const received = page.waitForResponse(response =>
+      response.url() === new URL('/api/plugins/trials/builtin', BASE).href &&
+      response.request().method() === 'POST'
+    );
+    await panel.getByRole('button', { name: '开始内置试跑', exact: true }).click();
+    check('管理员页面按钮已调用真实内置 worker', (await received).status() === 200);
+    await panel.getByText('内置试跑通过：心跳和终止均已确认。', { exact: true }).waitFor();
   } else {
     check('内置 worker 默认不可用且未经登录无法访问', trial.denied === 401 && trial.status === 501);
   }
