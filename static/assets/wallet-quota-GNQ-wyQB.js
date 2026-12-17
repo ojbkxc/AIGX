@@ -1,0 +1,1 @@
+function r(e){return typeof e=="string"&&/^(0|[1-9]\d{0,18})$/.test(e)?e:void 0}function o(e){const a=r(e?.wallet_balance?.available_quota),i=e?.remaining,t=a===void 0?i:Number(a),n=typeof t=="number"&&Number.isSafeInteger(t)&&t>=0?t:void 0;return{available:a??n,reserved:r(e?.wallet_balance?.reserved_quota),estimateInput:n}}export{o as r};
