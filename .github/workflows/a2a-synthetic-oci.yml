@@ -1,0 +1,126 @@
+name: A2A synthetic ABI OCI acceptance
+
+# Explicit CI probe only. No publish, and no arbitrary plugin inputs.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/a2a-synthetic-oci.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-linux-amd64:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(github.event.head_commit.message, '[a2a-oci]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and identify only the repository ABI test executable
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-synthetic-abi.XXXXXX")"
+          echo "AIGX_ABI_STAGE=$stage" >> "$GITHUB_ENV"
+          export CARGO_TARGET_DIR="$stage/target"
+          cargo test --locked --test a2a_provider_abi_smoke --no-run \
+            --message-format=json-render-diagnostics > "$stage/cargo.jsonl"
+          python3 - "$stage" <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import shutil
+          import sys
+
+          stage = Path(sys.argv[1]).resolve()
+          built = []
+          for line in (stage / "cargo.jsonl").read_text().splitlines():
+              item = json.loads(line)
+              if item.get("reason") != "compiler-artifact":
+                  continue
+              target = item.get("target", {})
+              if (
+                  target.get("name") == "a2a_provider_abi_smoke"
+                  and target.get("kind") == ["test"]
+                  and item.get("profile", {}).get("test") is True
+                  and item.get("executable")
+              ):
+                  assert Path(target["src_path"]).resolve() == (
+                      Path.cwd() / "tests/a2a_provider_abi_smoke.rs"
+                  ).resolve()
+                  built.append(Path(item["executable"]).resolve(strict=True))
+          assert len(built) == 1 and built[0].is_relative_to(stage / "target")
+          binary = stage / "synthetic-abi"
+          shutil.copyfile(built[0], binary)
+          binary.chmod(0o555)
+          with binary.open("rb") as source:
+              assert source.read(6) == b"\x7fELF\x02\x01"
+              source.seek(0)
+              digest = hashlib.file_digest(source, "sha256").hexdigest()
+          (stage / "SHA256SUMS").write_text(digest + "  synthetic-abi\n")
+          PY
+      - name: Run the fixed synthetic ABI tests in one isolated OCI container
+        shell: bash
+        run: |
+          stage="$AIGX_ABI_STAGE"
+          (
+            cd "$stage"
+            sha256sum --strict --check SHA256SUMS
+          )
+
+          docker pull --platform linux/amd64 "$OCI_IMAGE"
+          id=""
+          cleanup() {
+            if [[ -n "$id" ]]; then
+              timeout 20s docker rm --force "$id" >/dev/null
+            fi
+          }
+          trap cleanup EXIT
+
+          id="$(docker create --platform linux/amd64 --pull never \
+            --network none --ipc none --cgroupns private \
+            --read-only --user 65534:65534 \
+            --cap-drop ALL --security-opt no-new-privileges=true \
+            --pids-limit 64 --cpus 1 --memory 512m --memory-swap 512m \
+            --no-healthcheck --env HOME=/nonexistent \
+            --mount "type=bind,source=$stage/synthetic-abi,target=/synthetic-abi,readonly" \
+            --entrypoint /synthetic-abi "$OCI_IMAGE" --test-threads=1)"
+
+          # Fail closed if the daemon reports a different container policy.
+          docker inspect "$id" | python3 -c '
+          import json, sys
+          [container] = json.load(sys.stdin)
+          cfg, host = container["Config"], container["HostConfig"]
+          mount, = container["Mounts"]
+          assert cfg["User"] == "65534:65534"
+          assert cfg["Entrypoint"] == ["/synthetic-abi"] and cfg["Cmd"] == ["--test-threads=1"]
+          assert host["NetworkMode"] == host["IpcMode"] == "none"
+          assert host["ReadonlyRootfs"] and not host["Privileged"]
+          assert host["CgroupnsMode"] == "private"
+          assert host["CapDrop"] == ["ALL"] and not host["CapAdd"]
+          assert set(host["SecurityOpt"]) == {"no-new-privileges=true"}
+          assert host["PidsLimit"] == 64 and host["NanoCpus"] == 10**9
+          assert host["Memory"] == host["MemorySwap"] == 512 * 1024**2
+          assert mount["Type"] == "bind" and mount["Destination"] == "/synthetic-abi"
+          assert not mount["RW"] and mount["Source"] == sys.argv[1]
+          ' "$stage/synthetic-abi"
+
+          timeout --kill-after=5s 75s docker start --attach "$id"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
+          cleanup
+          id=""
+          {
+            printf '### Synthetic A2A ABI OCI acceptance\n\n'
+            printf 'Source: `%s`\n\nBase: `%s`\n\n' "$GITHUB_SHA" "$OCI_IMAGE"
+            printf 'Test SHA-256: `%s`\n' "$(cut -d' ' -f1 "$stage/SHA256SUMS")"
+          } >> "$GITHUB_STEP_SUMMARY"
