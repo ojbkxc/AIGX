@@ -223,15 +223,19 @@ mod tests {
         let left = FileStore::open(dir.path().to_owned()).unwrap();
         let right = FileStore::open(dir.path().to_owned()).unwrap();
         let barrier = std::sync::Barrier::new(2);
+        fn attempt(
+            store: &FileStore,
+            barrier: &std::sync::Barrier,
+            marker: u8,
+        ) -> anyhow::Result<Receipt> {
+            let bytes = fixture("1.0.0", &[marker]);
+            let i = inspect(&bytes, None, PackageKind::ProviderWasm).unwrap();
+            barrier.wait();
+            record(store, &i)
+        }
         let result = std::thread::scope(|t| {
-            let attempt = |store: &FileStore, marker| {
-                let bytes = fixture("1.0.0", &[marker]);
-                let i = inspect(&bytes, None, PackageKind::ProviderWasm).unwrap();
-                barrier.wait();
-                record(store, &i)
-            };
-            let a = t.spawn(|| attempt(&left, 0x61));
-            let b = t.spawn(|| attempt(&right, 0x62));
+            let a = t.spawn(|| attempt(&left, &barrier, 0x61));
+            let b = t.spawn(|| attempt(&right, &barrier, 0x62));
             [a.join().unwrap(), b.join().unwrap()]
         });
         let mut saved = None;
