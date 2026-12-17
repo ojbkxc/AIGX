@@ -1212,7 +1212,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let listener = crate::server_planes::bind_data_listener(&addr).await?;
     tracing::info!("Server listening on {}", addr);
 
     // 优雅关闭：收到 SIGTERM/SIGINT 后

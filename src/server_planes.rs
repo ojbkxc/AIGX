@@ -504,6 +504,62 @@ async fn wait_shutdown(mut rx: tokio::sync::broadcast::Receiver<()>) {
     let _ = rx.recv().await;
 }
 
+// Only the Linux data listener is eligible for the isolated experiment.
+#[cfg(target_os = "linux")]
+fn parse_data_listen_backlog(raw: Option<&str>) -> Option<u32> {
+    raw?.parse::<u32>()
+        .ok()
+        .filter(|backlog| (129..=4096).contains(backlog))
+}
+
+pub(crate) async fn bind_data_listener(addr: &str) -> std::io::Result<tokio::net::TcpListener> {
+    #[cfg(target_os = "linux")]
+    if let Some(backlog) =
+        parse_data_listen_backlog(std::env::var("AIGX_DATA_LISTEN_BACKLOG").ok().as_deref())
+    {
+        let listener = bind_with_data_backlog(addr, backlog).await?;
+        tracing::info!(
+            backlog,
+            "data listener requested an explicit TCP accept backlog"
+        );
+        return Ok(listener);
+    }
+    tokio::net::TcpListener::bind(addr).await
+}
+
+#[cfg(target_os = "linux")]
+async fn bind_with_data_backlog(
+    addr: &str,
+    backlog: u32,
+) -> std::io::Result<tokio::net::TcpListener> {
+    use tokio::net::TcpSocket;
+    let mut last_err = None;
+    for addr in tokio::net::lookup_host(addr).await? {
+        let result = (|| {
+            let socket = if addr.is_ipv4() {
+                TcpSocket::new_v4()?
+            } else {
+                TcpSocket::new_v6()?
+            };
+            // Match Mio's Linux bind defaults. Windows remains on the original
+            // path, where Mio deliberately does not enable SO_REUSEADDR.
+            socket.set_reuseaddr(true)?;
+            socket.bind(addr)?;
+            socket.listen(backlog)
+        })();
+        match result {
+            Ok(listener) => return Ok(listener),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "could not resolve to any address",
+        )
+    }))
+}
+
 /// 双监听 serve（`admin_bind` 已配置时）。
 ///
 /// - 先 bind 两个监听器：任一失败立即返回错误（配置错误 fail-fast）；
@@ -527,7 +583,7 @@ pub async fn serve_split(
     let admin_addr = validate_admin_bind(admin_bind, &server.host, server.port)
         .map_err(|e| anyhow::anyhow!("admin_bind 配置非法：{e}"))?;
 
-    let data_listener = tokio::net::TcpListener::bind(&main_addr)
+    let data_listener = bind_data_listener(&main_addr)
         .await
         .with_context(|| format!("无法监听数据面地址 {main_addr}"))?;
     let admin_listener = tokio::net::TcpListener::bind(&admin_addr)
@@ -617,6 +673,33 @@ pub async fn serve_split(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn data_listen_backlog_is_opt_in_and_bounded() {
+        assert_eq!(super::parse_data_listen_backlog(None), None);
+        for invalid in ["", "bad", "-1", "0", "128", "4097", " 512"] {
+            assert_eq!(super::parse_data_listen_backlog(Some(invalid)), None);
+        }
+        assert_eq!(super::parse_data_listen_backlog(Some("129")), Some(129));
+        assert_eq!(super::parse_data_listen_backlog(Some("4096")), Some(4096));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn data_backlog_binds_accepts_and_reports_addr_in_use() {
+        let listener = super::bind_with_data_backlog("127.0.0.1:0", 512)
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let error = super::bind_with_data_backlog(&addr.to_string(), 512)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (_, peer) = listener.accept().await.unwrap();
+        assert_eq!(peer, client.local_addr().unwrap());
+    }
+
     #[test]
     fn chat_ingress_stamp_is_opt_in_and_route_limited() {
         use std::sync::atomic::{AtomicU64, Ordering};

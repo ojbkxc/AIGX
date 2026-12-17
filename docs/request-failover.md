@@ -110,6 +110,8 @@ Chat Completions 进入处理函数后，预估 token 之前依次记录四个�
 
 `AIGX_CHAT_INGRESS_SAMPLE_EVERY=32`（可设 32–1024；未设或无效时关闭）独立抽样两种 Chat Completions POST 路径。从 Hyper 请求映射（请求头已解析）到 axum JSON 提取成功、进入 handler 记 `chat_service_to_handler`。该区间合并服务端排队/调度、请求体读取、路由、中间件和 JSON 解析，不能从该指标单独判断各项耗时；JSON 或中间件拒绝不会有样本。客户端派发/连接池、代理、TCP/SYN、accept 与服务入口前的 HTTP 解析均不计。用同一构建先跑开关关闭对照，确认该阶段计数为零，再以低频采样复测观察开销。
 
+Linux 隔离压测可设置 `AIGX_DATA_LISTEN_BACKLOG=129..4096`（填整数），仅变更数据面或未拆分的主监听器；未设、无效值或非 Linux 保留原 `TcpListener::bind`，拆分的管理面也不变。锁定的 Tokio 1.53.3 经 Mio 1.2.2 在 Linux 默认向 listen 请求 128，生效值仍受运行环境 `somaxconn` 限制；此开关不修改内核设置。用同一构建交替做关闭/开启的全新连接突发，控制 CPU、到达量、连接复用和埋点，比较成功数、P99、ListenOverflows/ListenDrops/TCPSynRetrans。内核计数是网络命名空间总量，需隔离其他流量，不能单独归因到某个监听器。
+
 Chat Completions 已采中的 `prompt_estimate` 再拆为 `prompt_estimate_queue`（提交到阻塞工作线程开始）和 `prompt_estimate_compute`（BPE 计算墙钟时间，包含操作系统抢占，并非 CPU 时间）。另记录 `prompt_estimate_resume`（计数结束到异步请求恢复执行，包含结果交接和调度），直接测量，不用不同分位数相减。三项沿用同一抽样，仅在阻塞任务成功返回时记录；提前取消时外层样本数可能不同。关闭采样时沿用原估算路径，计数和计费算法不变。
 
 余额路径额外报告 `wallet_reserve_lock_wait/held`、`wallet_settle_lock_wait/held`、`wallet_release_lock_wait/held`。每次操作只作一次采样决定，解锁后才写成对指标；无须拿锁的空操作不计，已拿锁但提前返回的操作仍计。持锁时间可包括结算同步 SQLite 事务，不包括预留或释放后在锁外提交的异步落盘；不改变事务和计费规则。
