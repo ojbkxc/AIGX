@@ -2,7 +2,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use parking_lot::RwLock;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::storage::FileStore;
@@ -209,6 +209,10 @@ pub struct ApiKeyStore {
     user_store: Option<std::sync::Arc<crate::user::UserStore>>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("API key snapshot is obsolete")]
+struct ObsoleteApiKeySnapshot;
+
 impl ApiKeyStore {
     pub fn new(store: Arc<FileStore>, data_dir: PathBuf) -> Self {
         Self {
@@ -228,11 +232,14 @@ impl ApiKeyStore {
     /// 加密失败时退化为旧 `enc:` 可逆混淆（`seal_or_keep` 语义），绝不
     /// 把明文写回存储。
     fn for_storage(&self, api_key: &ApiKey) -> ApiKey {
-        let mut k = api_key.clone();
-        if !k.key.is_empty() && !k.key.starts_with("enc1:") {
-            k.key = crate::crypto::secret::seal_or_keep(&k.key, &self.data_dir);
+        Self::seal_for_storage(api_key.clone(), &self.data_dir)
+    }
+
+    fn seal_for_storage(mut api_key: ApiKey, data_dir: &Path) -> ApiKey {
+        if !api_key.key.is_empty() && !api_key.key.starts_with("enc1:") {
+            api_key.key = crate::crypto::secret::seal_or_keep(&api_key.key, data_dir);
         }
-        k
+        api_key
     }
 
     /// 注入用户存储（启动时由 main 调用，供余额预检）。
@@ -526,15 +533,42 @@ impl ApiKeyStore {
         Ok(api_key)
     }
 
-    /// 锁外异步落盘（P1-4：落盘前比较 version，旧快照丢弃，防乱序覆盖）。
-    fn persist_async(&self, api_key: &ApiKey) {
-        let key = format!("apikey_{}", api_key.id);
-        if let Ok(Some(current)) = self.store.get::<ApiKey>(&key) {
-            if current.version >= api_key.version {
-                return;
+    /// Keep encryption and storage IO off the request worker. Recheck the
+    /// version within the write transaction, not before scheduling it.
+    fn persist_async(&self, snapshot: ApiKey) {
+        let store = Arc::clone(&self.store);
+        let data_dir = self.data_dir.clone();
+        let write = move || {
+            let id = snapshot.id.clone();
+            if let Err(error) = Self::persist_usage_snapshot(&store, &data_dir, snapshot) {
+                tracing::error!(key_id = %id, %error, "Failed to persist API key usage");
             }
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn_blocking(write));
+        } else {
+            write();
         }
-        self.store.put_async(key, self.for_storage(api_key));
+    }
+
+    fn persist_usage_snapshot(
+        store: &FileStore,
+        data_dir: &Path,
+        snapshot: ApiKey,
+    ) -> Result<(), anyhow::Error> {
+        let key = format!("apikey_{}", snapshot.id);
+        let desired = Self::seal_for_storage(snapshot, data_dir);
+        let result = store.mutate::<ApiKey, _>(&key, move |current| match current {
+            Some(current) if current.version < desired.version => Ok(desired),
+            // Either a newer snapshot is already durable, or the key was
+            // deleted. Never write the old value back or recreate the key.
+            _ => Err(ObsoleteApiKeySnapshot.into()),
+        });
+        match result {
+            Ok(_) => Ok(()),
+            Err(error) if error.is::<ObsoleteApiKeySnapshot>() => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// 预留令牌额度（P0-2：逐笔预留，返回 token）。
@@ -564,7 +598,7 @@ impl ApiKeyStore {
         api_key.bump_version();
         let snapshot = api_key.clone();
         drop(keys);
-        self.persist_async(&snapshot);
+        self.persist_async(snapshot);
         Some(token)
     }
 
@@ -614,7 +648,7 @@ impl ApiKeyStore {
         api_key.bump_version();
         let snapshot = api_key.clone();
         drop(keys);
-        self.persist_async(&snapshot);
+        self.persist_async(snapshot);
     }
 
     /// 释放令牌预留额度（P0-2：按 token 精确归还，不产生 used 消费）。
@@ -634,7 +668,7 @@ impl ApiKeyStore {
         api_key.bump_version();
         let snapshot = api_key.clone();
         drop(keys);
-        self.persist_async(&snapshot);
+        self.persist_async(snapshot);
     }
 
     /// 回收超时未结算的预留（P0-2：只清 `at < cutoff` 的逐笔条目）。
@@ -656,7 +690,7 @@ impl ApiKeyStore {
             }
         }
         // 锁外异步落盘（P1-4：version 单调校验防乱序覆盖）
-        for snapshot in &dirty {
+        for snapshot in dirty {
             self.persist_async(snapshot);
         }
         count
@@ -671,7 +705,7 @@ impl ApiKeyStore {
             api_key.bump_version();
             let snapshot = api_key.clone();
             drop(keys);
-            self.persist_async(&snapshot);
+            self.persist_async(snapshot);
             true
         } else {
             false
@@ -1162,6 +1196,28 @@ mod session_registry_tests {
             custom_key: Some("enc1:evil".to_string()),
         };
         assert!(s.generate_with_options(opts).is_err());
+    }
+
+    #[test]
+    fn api_usage_snapshot_cannot_rollback_or_resurrect_key() {
+        let store = key_store();
+        let initial = store.generate("versioned usage").unwrap();
+        let mut newest = initial.clone();
+        newest.version = 3;
+        newest.used_quota = 60;
+        let mut stale = initial.clone();
+        stale.version = 2;
+        stale.used_quota = 10;
+        let path = format!("apikey_{}", initial.id);
+        for snapshot in [newest.clone(), stale] {
+            ApiKeyStore::persist_usage_snapshot(&store.store, &store.data_dir, snapshot).unwrap();
+        }
+        let saved = store.store.get::<ApiKey>(&path).unwrap().unwrap();
+        assert_eq!((saved.version, saved.used_quota), (3, 60));
+        assert!(saved.key.starts_with("enc1:"));
+        store.delete(&initial.id).unwrap();
+        ApiKeyStore::persist_usage_snapshot(&store.store, &store.data_dir, newest).unwrap();
+        assert!(store.store.get::<ApiKey>(&path).unwrap().is_none());
     }
 
     /// 预留 → 结算：按 token 摘除预留，used 增加实际消费。
