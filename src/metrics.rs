@@ -42,6 +42,78 @@ const LATENCY_BUCKETS_MS: [u64; 12] = [
     10, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 20_000, 40_000, 60_000,
 ];
 
+const PHASE_BUCKETS_US: [u64; 15] = [
+    50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
+    1_000_000, 5_000_000,
+];
+const PHASE_LABELS: [&str; 7] = [
+    "admission",
+    "prompt_estimate",
+    "reserve",
+    "plan_assemble",
+    "upstream_attempt",
+    "settle",
+    "stream_finish",
+];
+
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(crate) enum GatewayPhase {
+    Admission,
+    PromptEstimate,
+    Reserve,
+    PlanAssemble,
+    UpstreamAttempt,
+    Settle,
+    StreamFinish,
+}
+
+#[must_use]
+pub(crate) struct GatewayPhaseSample {
+    phase: GatewayPhase,
+    started: std::time::Instant,
+}
+
+impl Drop for GatewayPhaseSample {
+    fn drop(&mut self) {
+        let micros = self.started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        global().record_gateway_phase(self.phase, micros);
+    }
+}
+
+// Disabled by default. Each phase has its own sample sequence so a regular
+// request visiting several phases cannot systematically skip some phases.
+pub(crate) fn sample_gateway_phase(phase: GatewayPhase) -> Option<GatewayPhaseSample> {
+    static EVERY: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    static SEQUENCE: [AtomicU64; PHASE_LABELS.len()] =
+        [const { AtomicU64::new(0) }; PHASE_LABELS.len()];
+    let every = (*EVERY.get_or_init(|| {
+        std::env::var("AIGX_PHASE_SAMPLE_EVERY")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .filter(|every| (1..=1024).contains(every))
+    }))?;
+    let sample = SEQUENCE[phase as usize].fetch_add(1, Ordering::Relaxed);
+    sample.is_multiple_of(every).then(|| GatewayPhaseSample {
+        phase,
+        started: std::time::Instant::now(),
+    })
+}
+
+struct PhaseHistogram {
+    counts: [AtomicU64; PHASE_BUCKETS_US.len() + 1],
+    sum: AtomicU64,
+}
+
+impl PhaseHistogram {
+    fn new() -> Self {
+        Self {
+            counts: std::array::from_fn(|_| AtomicU64::new(0)),
+            sum: AtomicU64::new(0),
+        }
+    }
+}
+
 /// 单指标序列上限（防标签组合无界增长：模型×渠道×状态理论上可随渠道
 /// 增删无限膨胀）。超限的**新**组合跳过记录（存量序列不受影响），
 /// 损失的是个别新组合的计数精度，换取内存上界。
@@ -124,8 +196,19 @@ pub struct Metrics {
     assessed_sales_micro_cny: AtomicU64,
     recovery_capacity_admitted: AtomicU64,
     recovery_capacity_denied: AtomicU64,
+    gateway_phases: [PhaseHistogram; PHASE_LABELS.len()],
     /// 标签组合超限告警（每进程一次，防刷屏）
     series_overflow_warned: AtomicBool,
+}
+
+/// A request stays in-flight until its response body is dropped.
+#[must_use]
+pub(crate) struct InflightMetricGuard<'a>(&'a Metrics);
+
+impl Drop for InflightMetricGuard<'_> {
+    fn drop(&mut self) {
+        self.0.request_finished();
+    }
 }
 
 impl Metrics {
@@ -145,6 +228,7 @@ impl Metrics {
             assessed_sales_micro_cny: AtomicU64::new(0),
             recovery_capacity_admitted: AtomicU64::new(0),
             recovery_capacity_denied: AtomicU64::new(0),
+            gateway_phases: std::array::from_fn(|_| PhaseHistogram::new()),
             series_overflow_warned: AtomicBool::new(false),
         }
     }
@@ -207,6 +291,13 @@ impl Metrics {
         }
     }
 
+    fn record_gateway_phase(&self, phase: GatewayPhase, micros: u64) {
+        let histogram = &self.gateway_phases[phase as usize];
+        let bucket = PHASE_BUCKETS_US.partition_point(|upper| *upper < micros);
+        histogram.counts[bucket].fetch_add(1, Ordering::Relaxed);
+        histogram.sum.fetch_add(micros, Ordering::Relaxed);
+    }
+
     /// Count one recovery-pool capacity check on a process with that pool enabled.
     pub(crate) fn record_recovery_capacity(&self, admitted: bool) {
         let counter = if admitted {
@@ -263,6 +354,11 @@ impl Metrics {
     /// 冷却中渠道数快照（push 式：由 channel/mod.rs 的冷却事件刷新）。
     pub fn set_channels_cooldown(&self, n: u64) {
         self.channels_cooldown.store(n, Ordering::Relaxed);
+    }
+
+    pub(crate) fn track_inflight(&self) -> InflightMetricGuard<'_> {
+        self.request_started();
+        InflightMetricGuard(self)
     }
 
     /// 记录一次请求开始（in-flight 计数 +1）。
@@ -347,6 +443,31 @@ impl Metrics {
             out.push_str(&format!(
                 "aigx_recovery_capacity_total{{result=\"{result}\"}} {}\n",
                 counter.load(Ordering::Relaxed)
+            ));
+        }
+
+        out.push_str(
+            "# HELP aigx_gateway_phase_us Sampled gateway phase duration in microseconds.\n",
+        );
+        out.push_str("# TYPE aigx_gateway_phase_us histogram\n");
+        for (label, histogram) in PHASE_LABELS.iter().zip(&self.gateway_phases) {
+            let mut cumulative = 0;
+            for (upper, count) in PHASE_BUCKETS_US.iter().zip(&histogram.counts) {
+                cumulative += count.load(Ordering::Relaxed);
+                out.push_str(&format!(
+                    "aigx_gateway_phase_us_bucket{{phase=\"{label}\",le=\"{upper}\"}} {cumulative}\n"
+                ));
+            }
+            cumulative += histogram.counts[PHASE_BUCKETS_US.len()].load(Ordering::Relaxed);
+            out.push_str(&format!(
+                "aigx_gateway_phase_us_bucket{{phase=\"{label}\",le=\"+Inf\"}} {cumulative}\n"
+            ));
+            out.push_str(&format!(
+                "aigx_gateway_phase_us_count{{phase=\"{label}\"}} {cumulative}\n"
+            ));
+            out.push_str(&format!(
+                "aigx_gateway_phase_us_sum{{phase=\"{label}\"}} {}\n",
+                histogram.sum.load(Ordering::Relaxed)
             ));
         }
 
@@ -549,6 +670,34 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampled_gateway_phase_histogram_has_fixed_labels_and_cumulative_buckets() {
+        let m = Metrics::new();
+        m.record_gateway_phase(super::GatewayPhase::Admission, 50);
+        m.record_gateway_phase(super::GatewayPhase::Admission, 51);
+        m.record_gateway_phase(super::GatewayPhase::Admission, 6_000_000);
+        let text = m.render();
+        assert!(text.contains("aigx_gateway_phase_us_bucket{phase=\"admission\",le=\"50\"} 1\n"));
+        assert!(text.contains("aigx_gateway_phase_us_bucket{phase=\"admission\",le=\"100\"} 2\n"));
+        assert!(text.contains("aigx_gateway_phase_us_bucket{phase=\"admission\",le=\"+Inf\"} 3\n"));
+        assert!(text.contains("aigx_gateway_phase_us_sum{phase=\"admission\"} 6000101\n"));
+        assert!(text.contains("aigx_gateway_phase_us_count{phase=\"settle\"} 0\n"));
+    }
+
+    #[test]
+    fn inflight_metric_returns_to_zero_on_early_rejection() {
+        let metrics = Metrics::new();
+        let reject = || {
+            let _guard = metrics.track_inflight();
+            assert!(metrics.render().contains("aigx_requests_inflight 1"));
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        };
+        for _ in 0..3 {
+            assert_eq!(reject(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+            assert!(metrics.render().contains("aigx_requests_inflight 0"));
+        }
+    }
 
     #[test]
     fn recovery_pool_metrics_count_checks_without_route_labels() {

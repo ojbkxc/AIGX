@@ -191,12 +191,18 @@ function summarize(name, rows, events) {
     ? null : row.terminalMs - row.lastContentMs);
   const terminal = sample((row) => row.terminalMs);
   const fixtureObserved = rows.filter((row) => events[row.id]).length;
+  const statuses = {};
+  for (const row of rows) {
+    const code = row.status == null ? 'no-response' : String(row.status);
+    statuses[code] = (statuses[code] ?? 0) + 1;
+  }
   return {
     requests: rows.length,
     complete: valid.length,
     silentIncomplete: rows.filter((row) => row.status === 200 && !row.errorFrame
       && !row.transportError && !validRows.has(row)).length,
     fixtureObserved,
+    statuses,
     validContinuations: name === 'midstream'
       ? rows.filter((row) => row.content.join('') === payloadTexts[0] && !row.done
         && (row.errorFrame || row.transportError) && !events[row.id]?.backup).length
@@ -339,7 +345,7 @@ async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs,
 // Alternate which measured run goes first, and never score a faster failure
 // as a win. Cold-start and fault behavior belong to a different report.
 async function pairedHealthy(targets, origin, {
-  rounds, warmup, samples, concurrency, deadlineMs, socket = false, offeredRps = null, burstWidth = 0, faultEvery = 0,
+  rounds, warmup, samples, concurrency, deadlineMs, socket = false, builds = false, offeredRps = null, burstWidth = 0, faultEvery = 0,
 }) {
   const [candidate, baseline] = targets;
   assert(candidate[1] && baseline[1] && !targets[2]?.[1],
@@ -400,12 +406,12 @@ async function pairedHealthy(targets, origin, {
     }
   }
   return {
-    mode: socket ? 'paired-same-build-socket' : 'paired-warm-healthy',
+    mode: builds ? 'paired-aigx-builds' : socket ? 'paired-same-build-socket' : 'paired-warm-healthy',
     arrivalMode: burstWidth ? 'fixed-rate-with-burst' : offeredRps ? 'fixed-rate' : 'fixed-concurrency',
     offeredRps, burstWidth, faultEvery, samplesPerGateway: samples * rounds, concurrency, warmupPerRound: warmup,
     rounds: perRound, healthGatePassed: allHealthy,
     ...(burstWidth ? { phaseComparisons } : {}),
-    [socket ? 'nodelayWins' : 'aigxWins']: allHealthy && !faultEvery ? {
+    [builds ? 'candidateWins' : socket ? 'nodelayWins' : 'aigxWins']: allHealthy && !faultEvery ? {
       p95: better('p95FirstContentMs', -1),
       p99: better('p99FirstContentMs', -1),
       p95Tail: better('p95LastContentToTerminalMs', -1),
@@ -502,7 +508,8 @@ if (process.argv[2] === '--fixture') {
 } else {
   const origin = localUrl(process.env.FAILOVER_FIXTURE_URL);
   const socket = process.argv[2] === '--paired-socket';
-  const paired = socket || process.argv[2] === '--paired-healthy';
+  const builds = process.argv[2] === '--paired-aigx-builds';
+  const paired = socket || builds || process.argv[2] === '--paired-healthy';
   const offeredRps = bounded(process.env.FAILOVER_OFFERED_RPS, null, 1000);
   assert(paired || !offeredRps, 'Fixed-rate mode requires a paired benchmark');
   const burstWidth = bounded(process.env.FAILOVER_BURST_WIDTH, 0, 1024);
@@ -518,12 +525,13 @@ if (process.argv[2] === '--fixture') {
     ['AIGX → Agent2API', process.env.AIGX_A2A_BENCH_URL, process.env.AIGX_A2A_BENCH_KEY],
   ];
   if (paired) {
-    const comparison = socket ? [
-      ['TCP_NODELAY=1', process.env.AIGX_BENCH_URL, process.env.AIGX_BENCH_KEY],
-      ['TCP_NODELAY=0', process.env.AIGX_BASELINE_BENCH_URL, process.env.AIGX_BASELINE_BENCH_KEY],
+    const comparison = socket || builds ? [
+      [builds ? 'AIGX candidate' : 'TCP_NODELAY=1', process.env.AIGX_BENCH_URL, process.env.AIGX_BENCH_KEY],
+      [builds ? 'AIGX baseline' : 'TCP_NODELAY=0',
+        process.env.AIGX_BASELINE_BENCH_URL, process.env.AIGX_BASELINE_BENCH_KEY],
     ] : targets;
     const report = await pairedHealthy(comparison, origin, {
-      samples, concurrency, deadlineMs, socket, offeredRps, burstWidth, faultEvery,
+      samples, concurrency, deadlineMs, socket, builds, offeredRps, burstWidth, faultEvery,
       rounds: bounded(process.env.FAILOVER_ROUNDS, 6, 40),
       warmup: bounded(process.env.FAILOVER_WARMUP, 30, 1000),
     });

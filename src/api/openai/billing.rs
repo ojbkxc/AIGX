@@ -668,6 +668,18 @@ pub(crate) fn stream_billing_tokens(
     }
 }
 
+/// The high-burst benchmark showed a first-byte trade-off; require opt-in
+/// while measuring under the target workload.
+pub(crate) fn stream_estimate_fast_path_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        matches!(
+            std::env::var("AIGX_STREAM_ESTIMATE_FAST_PATH").as_deref(),
+            Ok("1")
+        )
+    })
+}
+
 fn missing_stream_token_estimates(usage: Option<&crate::bridge::UsageStats>) -> (bool, bool) {
     (
         usage.is_none_or(|usage| usage.billing_tokens().0 == 0),
@@ -779,6 +791,7 @@ pub(crate) fn reserve_usage(
     estimated_prompt_tokens: u64,
     estimated_completion_tokens: u64,
 ) -> Result<Reservation, (StatusCode, Json<Value>)> {
+    let _phase = crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::Reserve);
     // P1-8：冻结计价参数（单价/倍率/按次扣额）供结算复用，防改价漂移。
     // 快照与 live 查价在 reserve 时刻等价，但 settle 时用快照而非重查。
     let row = super::resolve::listed_sales_price(state, requested_model)?;
@@ -1125,6 +1138,7 @@ pub(crate) fn settle_usage(
     if !reservation.try_finalize() {
         return 0;
     }
+    let _phase = crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::Settle);
     // P1-8：优先用预留时冻结的价格快照结算，而非实时查价——避免预留期间
     // 改价导致实扣额与预留冻结价漂移（实扣额 ≠ 预留额）。快照为空（Reservation
     // 未携带快照的异常路径）时回退实时查价，保持与旧行为一致、避免误记 0 扣费。

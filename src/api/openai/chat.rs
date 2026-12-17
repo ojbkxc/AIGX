@@ -42,6 +42,7 @@ pub(crate) fn build_attempt_plan<'a>(
     needs: crate::channel::routing_policy::RequestNeeds,
     cfg: &'a crate::purge::PurgeSettings,
 ) -> Vec<(&'a str, BridgeCandidate)> {
+    let _phase = crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::PlanAssemble);
     let mut plan: Vec<(&'a str, BridgeCandidate)> = candidates
         .into_iter()
         .map(|candidate| (model, candidate))
@@ -739,9 +740,12 @@ pub(crate) async fn handle_chat_completions(
     // P1 性能：BPE 估算（纯 CPU，每 64KB 切片一次正则编码）移到阻塞线程
     // 池执行，避免每请求阻塞 tokio worker 数毫秒到数十毫秒；R4：估算接口
     // 收 `Arc`，不再为估算深拷贝整包请求。
-    let estimated_prompt_tokens =
+    let estimated_prompt_tokens = {
+        let _phase =
+            crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::PromptEstimate);
         crate::token_estimate::count_chat_prompt_blocking_arc(model.clone(), Arc::clone(&chat_req))
-            .await as u64;
+            .await as u64
+    };
     let estimated_completion_tokens = chat_req.max_tokens.unwrap_or(256).clamp(256, 4096) as u64;
     let reservation = match reserve_usage(
         &state,
@@ -1022,6 +1026,8 @@ pub(crate) async fn handle_chat_completions(
                             },
                         )
                 });
+            let wait_sample =
+                crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::UpstreamAttempt);
             let budget_result = failover_budget
                 .run_stream_candidate(provider_window, fast, async {
                     loop {
@@ -1118,6 +1124,7 @@ pub(crate) async fn handle_chat_completions(
                     }
                 })
                 .await;
+            drop(wait_sample);
             let (attempt, request_budget_exhausted, early_cutover) = match budget_result {
                 Ok(result) => (result, false, false),
                 Err(deadline) => {
@@ -1896,7 +1903,16 @@ pub(crate) async fn handle_chat_completions(
                 && Arc::ptr_eq(&billing_fin.chat_req, &chat_req))
             .then_some(estimated_prompt_tokens);
             let final_event = async move {
-                let usage = *stream_usage.lock();
+                let _phase = crate::metrics::sample_gateway_phase(
+                    crate::metrics::GatewayPhase::StreamFinish,
+                );
+                let fast_path = super::billing::stream_estimate_fast_path_enabled();
+                let usage = if fast_path {
+                    *stream_usage.lock()
+                } else {
+                    None
+                };
+                let admission_prompt = if fast_path { admission_prompt } else { None };
                 let (est_prompt, est_completion) = billing_fin
                     .estimate_missing_tokens(usage.as_ref(), admission_prompt)
                     .await;
@@ -2353,6 +2369,8 @@ pub(crate) async fn handle_chat_completions(
             let mut overload_retries: u32 = 0;
             let provider_window =
                 crate::api::failover::managed_gateway_window(ch_ref.as_ref(), false, body_window);
+            let wait_sample =
+                crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::UpstreamAttempt);
             let budget_result = failover_budget
                 .run_candidate(Some(provider_window), async {
                     loop {
@@ -2462,6 +2480,7 @@ pub(crate) async fn handle_chat_completions(
                     }
                 })
                 .await;
+            drop(wait_sample);
             let (chat_result, request_budget_exhausted) = match budget_result {
                 Ok(result) => (result, false),
                 Err(deadline) => {

@@ -4,25 +4,10 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::config;
 
-/// in-flight 计数守卫：Drop 时把 `aigx_requests_inflight` 减一。
-///
-/// 用 Drop 而非「handler 返回后减一」是必须的：axum 的响应体是流式的，
-/// handler 返回时 body 往往尚未发送完毕；只有 body 被读完或客户端断开
-/// （body 被丢弃）时才真正算一次请求结束。
-struct InflightGuard(bool);
-
-impl Drop for InflightGuard {
-    fn drop(&mut self) {
-        if self.0 {
-            crate::metrics::global().request_finished();
-        }
-    }
-}
-
 /// 包装响应体，把守卫的生命周期绑到 body 上。
 struct InflightBody {
     inner: axum::body::Body,
-    _guard: InflightGuard,
+    _guard: crate::metrics::InflightMetricGuard<'static>,
     /// 运行容量票据：随 body 结束/丢弃释放并发计数（数据面路径才有）。
     _capacity: Option<crate::runtime_capacity::Ticket>,
 }
@@ -57,8 +42,11 @@ pub(crate) async fn track_inflight(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    crate::metrics::global().request_started();
+    // Own the counter before admission can return 503. Admitted requests
+    // move the guard into their body instead of decrementing at header time.
+    let guard = crate::metrics::global().track_inflight();
     let capacity = if is_data_plane_path(req.uri().path()) {
+        let _phase = crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::Admission);
         match crate::runtime_capacity::try_acquire(crate::runtime_capacity::Class::Request, "") {
             Ok(ticket) => Some(ticket),
             Err(()) => {
@@ -80,9 +68,6 @@ pub(crate) async fn track_inflight(
     } else {
         None
     };
-    // 若本中间件在构造响应前被取消（客户端断开/任务 abort），守卫随之 Drop，
-    // 计数仍然会被正确回收，不会泄漏。
-    let guard = InflightGuard(true);
     let res = next.run(req).await;
     let (parts, body) = res.into_parts();
     axum::response::Response::from_parts(

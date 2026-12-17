@@ -2046,7 +2046,13 @@ pub async fn handle_messages(
                 && std::sync::Arc::ptr_eq(&billing_fin.chat_req, &chat_req))
             .then_some(estimated_prompt_tokens);
             let suffix = futures::stream::once(async move {
-                let usage = *stream_usage.lock();
+                let fast_path = super::openai::stream_estimate_fast_path_enabled();
+                let usage = if fast_path {
+                    *stream_usage.lock()
+                } else {
+                    None
+                };
+                let admission_prompt = if fast_path { admission_prompt } else { None };
                 let (est_prompt, est_completion) = billing_fin
                     .estimate_missing_tokens(usage.as_ref(), admission_prompt)
                     .await;
