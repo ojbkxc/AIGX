@@ -62,6 +62,11 @@ jobs:
         run: |
           stage="$GATEWAY_FIXTURE_STAGE"
           (cd "$stage"; sha256sum --strict --check SHA256SUMS)
+          # The minimal image has no root certificates. reqwest constructs
+          # its TLS client at bootstrap even though the fixture cannot dial.
+          install -m 0444 /etc/ssl/certs/ca-certificates.crt "$stage/public-ca.pem"
+          grep -q '^-----BEGIN CERTIFICATE-----$' "$stage/public-ca.pem"
+          if grep -q 'PRIVATE KEY' "$stage/public-ca.pem"; then exit 1; fi
           docker pull --platform linux/amd64 "$OCI_IMAGE"
           id=""
           cleanup() {
@@ -74,6 +79,7 @@ jobs:
             --cap-drop ALL --security-opt no-new-privileges=true --no-healthcheck \
             --pids-limit 64 --cpus 1 --memory 512m --memory-swap 512m \
             --mount "type=bind,source=$stage/aigx-gateway-test,target=/aigx-gateway-test,readonly" \
+            --mount "type=bind,source=$stage/public-ca.pem,target=/etc/ssl/certs/ca-certificates.crt,readonly" \
             --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777 \
             --env HOME=/tmp --env TMPDIR=/tmp \
             --entrypoint /aigx-gateway-test "$OCI_IMAGE" --ignored --exact "$test_name" --nocapture)"
@@ -92,10 +98,16 @@ jobs:
           assert host["PidsLimit"] == 64 and host["NanoCpus"] == 10**9
           assert host["Memory"] == host["MemorySwap"] == 512 * 1024**2
           assert host["Tmpfs"] == {"/tmp": "rw,nosuid,nodev,noexec,size=128m,mode=1777"}
-          [Mount] = [m for m in c["Mounts"] if m["Type"] != "tmpfs"]
-          assert Mount["Type"] == "bind" and not Mount["RW"]
-          assert Mount["Source"] == sys.argv[1] + "/aigx-gateway-test"
-          assert Mount["Destination"] == "/aigx-gateway-test"
+          mounts = {m["Destination"]: m for m in c["Mounts"] if m["Type"] != "tmpfs"}
+          targets = {
+              "/aigx-gateway-test": "/aigx-gateway-test",
+              "/etc/ssl/certs/ca-certificates.crt": "/public-ca.pem",
+          }
+          assert set(mounts) == set(targets)
+          for target, file in targets.items():
+              mount = mounts[target]
+              assert mount["Type"] == "bind" and not mount["RW"]
+              assert mount["Source"] == sys.argv[1] + file
           ' "$stage" "$test_name"
           timeout --kill-after=5s 65s docker start --attach "$id" | tee "$stage/result"
           test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"

@@ -52,6 +52,7 @@ fn isolated_gateway_subprocess() -> anyhow::Result<()> {
         .env_clear()
         .env("HOME", home)
         .env("TMPDIR", home)
+        .env("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt")
         .current_dir(home)
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)
