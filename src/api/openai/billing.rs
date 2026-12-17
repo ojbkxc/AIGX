@@ -1630,7 +1630,7 @@ impl ResponsesBillingState {
         log.cost = cost;
         log.latency_ms = self.request_start.elapsed().as_millis() as u64;
         log.status_code = 200;
-        log.error = self.stream_log_error().map(str::to_owned);
+        log.error_msg = self.stream_log_error().map(str::to_owned);
         log.ip = self.client_ip.clone();
         log.request_id = Some(self.request_id.clone());
         // 破甲实际应用状态由请求入口传入（流式日志在本结构体统一落库，
