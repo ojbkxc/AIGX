@@ -428,6 +428,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "统一错误处理策略（重试/换号/冷却动作）：直接改变数据面失败处理行为，须人工在环（与 /api/settings 同性质）",
         ),
         (
+            "/api/plugins/catalog/preview",
+            "由管理员上传外部目录 JSON 的静态预览，不联网、不执行；不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/capacity",
             "运行容量并发/内存预算：直接改变数据面准入与 503 行为，须人工在环",
         ),
