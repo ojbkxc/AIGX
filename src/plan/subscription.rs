@@ -665,6 +665,7 @@ impl SubscriptionStore {
     }
 
     /// Settle only the matching hold, at most once, without altering wallet policy.
+    #[cfg(test)]
     pub fn settle(&self, id: &str, hold_id: &str, actual: i64) {
         let _ = self.settle_with_receipt(id, hold_id, actual);
     }

@@ -1394,6 +1394,7 @@ impl UserStore {
     }
 
     /// 扣除已用配额，返回是否成功（余额不足则不扣）
+    #[cfg(test)]
     pub fn try_charge(&self, id: &str, amount: i64) -> bool {
         self.try_charge_with_receipt(id, amount) != crate::plan::DirectChargeOutcome::Rejected
     }
@@ -1427,9 +1428,9 @@ impl UserStore {
 
     /// 扣费或记欠账（P0-1：单发计费路径的原子入口）。
     ///
-    /// 与 [`try_charge`](Self::try_charge) 的区别：余额不足时**不吞单**——
+    /// 与 [`try_charge_with_receipt`](Self::try_charge_with_receipt) 的区别：余额不足时**不吞单**——
     /// 全额计入 `used_quota`，超出 `quota` 的增量累计进 `overdraft_quota`
-    /// （与 [`settle_quota`](Self::settle_quota) 的欠账口径逐字一致）。
+    /// （与 [`settle_quota_with_breakdown`](Self::settle_quota_with_breakdown) 的欠账口径逐字一致）。
     /// 单发 `charge_usage` 端点（completions/embeddings/images/responses/
     /// audio）此前在余额不足时整单不扣费、日志 cost=0，可无限白嫖；改走
     /// 本入口后至少如实记账，且 `remaining()` 归零后入口预检会拦住后续请求。
@@ -1503,6 +1504,7 @@ impl UserStore {
     /// 摘除该 token 的预留并把 `actual` 计入 `used_quota`。若结算后
     /// `used_quota` 超过 `quota`，本次新增的超出部分累计进 `overdraft_quota`
     /// —— 债务照记不白送，同时 `remaining()` 以 0 为下限不会为负。
+    #[cfg(test)]
     pub fn settle_quota(&self, id: &str, token: u64, actual: i64) {
         let _ = self.settle_quota_with_receipt(id, token, actual);
     }
