@@ -456,6 +456,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "管理员手动试跑内置 worker，不接客户流量，不开放给 AI 运维",
         ),
         (
+            "/api/plugins/trials/builtin/grant",
+            "管理员会话显式允许或撤销一次性内置试跑，不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/capacity",
             "运行容量并发/内存预算：直接改变数据面准入与 503 行为，须人工在环",
         ),

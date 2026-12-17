@@ -9385,5 +9385,11 @@
   "内置试跑未启用。": "The built-in trial is disabled.",
   "已有内置试跑正在进行。": "Another built-in trial is already running.",
   "内置试跑未通过。": "The built-in trial failed.",
-  "内置试跑通过：心跳和终止均已确认。": "Built-in trial passed: heartbeat and termination verified."
+  "内置试跑通过：心跳和终止均已确认。": "Built-in trial passed: heartbeat and termination verified.",
+  "允许一次内置试跑": "Allow one built-in trial",
+  "撤销试跑授权": "Revoke trial authorization",
+  "已允许一次内置试跑，{{time}} 秒内有效。": "One built-in trial is authorized for {{time}} seconds.",
+  "已撤销尚未开始的试跑。": "The pending trial was revoked.",
+  "没有可撤销的待运行授权。": "There is no pending trial authorization to revoke.",
+  "单次授权已失效，请重新允许。": "The one-time authorization expired. Allow another trial to continue."
 }

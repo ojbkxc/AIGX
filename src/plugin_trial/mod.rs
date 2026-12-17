@@ -5,6 +5,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{Read, Write};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+pub(crate) mod grant;
+
 const MAX_FRAME: usize = 192;
 const ARG: &str = "--internal-aigx-plugin-trial-v1";
 const VERSION: u8 = 1;
@@ -58,10 +60,6 @@ pub(crate) fn worker_mode() -> bool {
 
 pub(crate) fn enabled() -> bool {
     std::env::var_os("AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL").is_some_and(|value| value == "1")
-}
-
-pub(crate) fn try_permit() -> Option<tokio::sync::SemaphorePermit<'static>> {
-    TRIAL.try_acquire().ok()
 }
 
 fn frame_size(prefix: [u8; 4]) -> Result<usize> {
@@ -163,11 +161,10 @@ async fn send_request(mut input: impl AsyncWrite + Unpin, nonce: u64) -> Result<
     Ok(())
 }
 
-pub(crate) async fn run() -> Result<Summary> {
-    use std::{process::Stdio, time::Duration};
-    // Linux procfs names the already-running installation; no PATH lookup,
-    // configurable executable, plugin bytes or admin-supplied arguments.
-    let mut child = tokio::process::Command::new("/proc/self/exe")
+fn spawn_worker() -> Result<tokio::process::Child> {
+    use std::process::Stdio;
+    // Linux procfs names the already-running installation, with no caller path.
+    tokio::process::Command::new("/proc/self/exe")
         .arg(ARG)
         .env_clear()
         .current_dir("/")
@@ -176,7 +173,11 @@ pub(crate) async fn run() -> Result<Summary> {
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .context("could not start built-in trial")?;
+        .context("could not start built-in trial")
+}
+
+async fn finish(mut child: tokio::process::Child) -> Result<Summary> {
+    use std::time::Duration;
     let input = child.stdin.take().context("trial input unavailable")?;
     let output = child.stdout.take().context("trial output unavailable")?;
     // Owned worker only, unique across attempts; no caller-supplied values.

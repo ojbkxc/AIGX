@@ -1354,7 +1354,11 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "重新核对并显式保存首份固定记录，不授予安装或运行权限", "multipart catalog / package; X-Plugin-Catalog-Sha256, X-Plugin-Id, X-Plugin-Version")
         },
         "/api/plugins/trials/builtin": {
-            "post": op("插件", "管理员内置 worker 试跑，空请求；默认禁用，不接客户请求或计费")
+            "post": op("插件", "管理员内置 worker 试跑，空请求与一次性 X-AIGX-Trial-Grant；默认禁用")
+        },
+        "/api/plugins/trials/builtin/grant": {
+            "post": op("插件", "显式允许同一管理员会话执行一次内置试跑，最长 30 秒"),
+            "delete": op("插件", "撤销尚未开始的一次性内置试跑，不终止已开始的试跑")
         },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
@@ -1789,6 +1793,7 @@ mod tests {
         add("/api/plugins/package/source-match", &["post"]);
         add("/api/plugins/package/source-locks", &["get", "post"]);
         add("/api/plugins/trials/builtin", &["post"]);
+        add("/api/plugins/trials/builtin/grant", &["delete", "post"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);

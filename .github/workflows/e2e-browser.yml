@@ -41,6 +41,10 @@ jobs:
           args=()
           if [[ "$AIGX_E2E_BUILTIN_TRIAL" == true ]]; then args+=(--features experimental-plugin-trial); fi
           cargo build --locked "${args[@]}"
+      - name: Built-in worker protocol and one-time authorization tests
+        if: env.AIGX_E2E_BUILTIN_TRIAL == 'true'
+        run: |
+          cargo test --locked --features experimental-plugin-trial --bin aigx plugin_trial::
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

@@ -273,12 +273,21 @@ test('receipt persistence and list require separate explicit actions', async ({ 
 test('built-in admin worker trial is explicit, empty and reports disabled separately', async ({ page }) => {
   await loginAsAdmin(page);
   let runs = 0;
+  let grants = 0;
+  const id = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+  await page.route('**/api/plugins/trials/builtin/grant', async route => {
+    grants += 1;
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postData()).toBeNull();
+    if (grants === 1) return route.fulfill({ status: 503, body: 'not user-visible' });
+    return route.fulfill({ json: { success: true, data: { grant: id, expires_in_seconds: 30 } } });
+  });
   await page.route('**/api/plugins/trials/builtin', async route => {
     runs += 1;
     expect(route.request().method()).toBe('POST');
     expect(route.request().postData()).toBeNull();
     expect(route.request().headers().authorization).toBe('Bearer e2e-token');
-    if (runs === 1) return route.fulfill({ status: 503, body: 'not user-visible' });
+    expect(route.request().headers()['x-aigx-trial-grant']).toBe(id);
     return route.fulfill({ json: { success: true, data: {
       mode: 'builtin_admin_trial', customer_routing: 'disabled', billing: 'not_applicable', third_party_execution: 'not_granted',
       trial: { fixture: 'builtin-fixture-v1', protocol: 1, heartbeats: 1, output: 'builtin fixture completed', terminated: true },
@@ -287,12 +296,18 @@ test('built-in admin worker trial is explicit, empty and reports disabled separa
   await page.goto(maintenance);
   const panel = page.getByRole('region', { name: '插件文件检查' });
   await panel.getByText('内置 worker 试跑', { exact: true }).click();
-  expect(runs).toBe(0);
+  expect([grants, runs]).toEqual([0, 0]);
   const run = panel.getByRole('button', { name: '开始内置试跑' });
-  await run.click();
+  const grant = panel.getByRole('button', { name: '允许一次内置试跑' });
+  await expect(run).toBeDisabled();
+  await grant.click();
   await expect(panel.getByRole('alert')).toHaveText('内置试跑未启用。');
   await expect(panel.getByText('not user-visible')).toHaveCount(0);
+  await grant.click();
+  await expect(run).toBeEnabled();
+  expect([grants, runs]).toEqual([2, 0]);
   await run.click();
   await expect(panel.getByText('内置试跑通过：心跳和终止均已确认。', { exact: true })).toBeVisible();
-  expect(runs).toBe(2);
+  await expect(run).toBeDisabled();
+  expect([grants, runs]).toEqual([2, 1]);
 });

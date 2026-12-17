@@ -153,6 +153,17 @@ pub async fn verify_admin(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<AppConfig, (StatusCode, Json<Value>)> {
+    verify_admin_principal(state, headers)
+        .await
+        .map(|(config, _, _, _)| config)
+}
+
+/// The same gate, with only the verified internal principal/session identifiers
+/// and expiry retained for one-shot operations. Never return the token.
+pub(crate) async fn verify_admin_principal(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(AppConfig, String, String, i64), (StatusCode, Json<Value>)> {
     let token = extract_session_token(headers)
         .ok_or_else(|| error_response("Not authenticated", StatusCode::UNAUTHORIZED))?;
 
@@ -189,7 +200,7 @@ pub async fn verify_admin(
                         return Err(password_change_required());
                     }
                 }
-                return Ok(config);
+                return Ok((config, u.id, sess.session_id, sess.expires_at));
             }
             if u.status == "active" {
                 return Err(error_response(

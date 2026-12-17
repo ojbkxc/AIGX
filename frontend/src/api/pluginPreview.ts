@@ -277,20 +277,48 @@ export async function listPluginSourceLocks(signal: AbortSignal): Promise<Plugin
   return data.locks.map(copyEvidence);
 }
 
-export async function runBuiltinPluginTrial(signal: AbortSignal): Promise<void> {
-  const res = await fetch('/api/plugins/trials/builtin', {
-    method: 'POST', signal, headers: authHeaders(), credentials: 'same-origin', redirect: 'error', cache: 'no-store',
-  });
+const TRIAL_GRANT_PATH = '/api/plugins/trials/builtin/grant';
+const TRIAL_GRANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export type BuiltinTrialGrant = { grant: string; expires_in_seconds: number };
+
+async function builtinTrialRequest(path: typeof TRIAL_GRANT_PATH | '/api/plugins/trials/builtin',
+  method: 'POST' | 'DELETE', signal: AbortSignal, grant?: string): Promise<Record<string, unknown>> {
+  const res = await fetch(path, { method, signal,
+    headers: { ...authHeaders(), ...(grant ? { 'X-AIGX-Trial-Grant': grant } : {}) },
+    credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
   if (res.status === 401) handleUnauthorized();
   if (!res.ok) throw Object.assign(new Error('Built-in trial request failed'), { status: res.status });
   const payload = objectOf(await res.json());
   const data = objectOf(payload?.data);
-  const trial = objectOf(data?.trial);
-  if (payload?.success !== true || data?.mode !== 'builtin_admin_trial' ||
-      data.customer_routing !== 'disabled' || data.billing !== 'not_applicable' ||
-      data.third_party_execution !== 'not_granted' || trial?.fixture !== 'builtin-fixture-v1' ||
-      trial.protocol !== 1 || trial.heartbeats !== 1 || trial.terminated !== true ||
-      trial.output !== 'builtin fixture completed') {
+  if (payload?.success !== true || !data) throw new Error('Invalid built-in trial response');
+  return data;
+}
+
+export async function issueBuiltinTrialGrant(signal: AbortSignal): Promise<BuiltinTrialGrant> {
+  const data = await builtinTrialRequest(TRIAL_GRANT_PATH, 'POST', signal);
+  if (typeof data.grant !== 'string' || !TRIAL_GRANT_ID.test(data.grant) ||
+      typeof data.expires_in_seconds !== 'number' || !Number.isInteger(data.expires_in_seconds) ||
+      data.expires_in_seconds < 1 || data.expires_in_seconds > 30) {
+    throw new Error('Invalid built-in trial authorization');
+  }
+  return { grant: data.grant, expires_in_seconds: data.expires_in_seconds };
+}
+
+export async function revokeBuiltinTrialGrant(grant: string, signal: AbortSignal): Promise<boolean> {
+  if (!TRIAL_GRANT_ID.test(grant)) throw new Error('Invalid built-in trial authorization');
+  const data = await builtinTrialRequest(TRIAL_GRANT_PATH, 'DELETE', signal, grant);
+  if (typeof data.revoked_pending !== 'boolean') throw new Error('Invalid built-in trial revocation response');
+  return data.revoked_pending;
+}
+
+export async function runBuiltinPluginTrial(grant: string, signal: AbortSignal): Promise<void> {
+  if (!TRIAL_GRANT_ID.test(grant)) throw new Error('Invalid built-in trial authorization');
+  const data = await builtinTrialRequest('/api/plugins/trials/builtin', 'POST', signal, grant);
+  const trial = objectOf(data.trial);
+  if (data.mode !== 'builtin_admin_trial' || data.customer_routing !== 'disabled' ||
+      data.billing !== 'not_applicable' || data.third_party_execution !== 'not_granted' ||
+      trial?.fixture !== 'builtin-fixture-v1' || trial.protocol !== 1 || trial.heartbeats !== 1 ||
+      trial.terminated !== true || trial.output !== 'builtin fixture completed') {
     throw new Error('Invalid built-in trial response');
   }
 }

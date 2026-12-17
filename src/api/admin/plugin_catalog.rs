@@ -123,42 +123,39 @@ pub(crate) async fn handle_builtin_plugin_trial(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<Json<Value>, SourceResponseError> {
-    verify_admin(&state, request.headers()).await?;
     #[cfg(not(all(target_os = "linux", feature = "experimental-plugin-trial")))]
     {
-        Err(error_response(
-            "Built-in plugin trial not available",
-            StatusCode::NOT_IMPLEMENTED,
-        ))
+        verify_admin(&state, request.headers()).await?;
+        Err(trial_unavailable())
     }
     #[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
     {
-        use crate::plugin_trial;
-        if !plugin_trial::enabled() {
+        use crate::plugin_trial::grant::{start, Owner};
+        let (_, user, session, expires_at) =
+            super::common::verify_admin_principal(&state, request.headers()).await?;
+        trial_enabled()?;
+        let generation = trial_grant_id(request.headers())?;
+        let headers = request.headers().clone();
+        require_empty_trial_input(request).await?;
+        // Authentication may have changed while the body was being read.
+        let (_, current_user, current_session, _) =
+            super::common::verify_admin_principal(&state, &headers).await?;
+        if user != current_user || session != current_session {
             return Err(error_response(
-                "Built-in plugin trial is disabled",
-                StatusCode::SERVICE_UNAVAILABLE,
+                "Trial session changed",
+                StatusCode::UNAUTHORIZED,
             ));
         }
-        let _permit = plugin_trial::try_permit().ok_or_else(|| {
-            error_response(
-                "Another built-in trial is in progress",
-                StatusCode::TOO_MANY_REQUESTS,
-            )
-        })?;
-        let empty = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            axum::body::to_bytes(request.into_body(), 1),
-        )
-        .await
-        .is_ok_and(|body| body.is_ok_and(|bytes| bytes.is_empty()));
-        if !empty {
-            return Err(error_response(
-                "Built-in trial requires an empty body",
-                StatusCode::BAD_REQUEST,
-            ));
-        }
-        let trial = plugin_trial::run().await.map_err(|_| {
+        let owner = Owner {
+            user: &user,
+            session: &session,
+            expires_at,
+        };
+        let handle = start(&owner, generation, || {
+            !state.session_registry.is_revoked(&session)
+        })
+        .map_err(trial_grant_error)?;
+        let trial = handle.await.ok().and_then(Result::ok).ok_or_else(|| {
             error_response(
                 "Built-in plugin trial did not complete",
                 StatusCode::BAD_GATEWAY,
@@ -169,6 +166,136 @@ pub(crate) async fn handle_builtin_plugin_trial(
             "customer_routing":"disabled", "billing":"not_applicable",
             "third_party_execution":"not_granted",
         }})))
+    }
+}
+
+pub(crate) async fn handle_issue_builtin_trial_grant(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Json<Value>, SourceResponseError> {
+    #[cfg(not(all(target_os = "linux", feature = "experimental-plugin-trial")))]
+    {
+        verify_admin(&state, request.headers()).await?;
+        Err(trial_unavailable())
+    }
+    #[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
+    {
+        use crate::plugin_trial::grant::{issue, Owner};
+        verify_admin(&state, request.headers()).await?;
+        trial_enabled()?;
+        let headers = request.headers().clone();
+        require_empty_trial_input(request).await?;
+        let (_, user, session, expires_at) =
+            super::common::verify_admin_principal(&state, &headers).await?;
+        let owner = Owner {
+            user: &user,
+            session: &session,
+            expires_at,
+        };
+        let grant = issue(&owner).map_err(trial_grant_error)?;
+        Ok(Json(json!({"success":true, "data":grant})))
+    }
+}
+
+pub(crate) async fn handle_revoke_builtin_trial_grant(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, SourceResponseError> {
+    #[cfg(not(all(target_os = "linux", feature = "experimental-plugin-trial")))]
+    {
+        verify_admin(&state, &headers).await?;
+        Err(trial_unavailable())
+    }
+    #[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
+    {
+        use crate::plugin_trial::grant::{revoke, Owner};
+        let (_, user, session, expires_at) =
+            super::common::verify_admin_principal(&state, &headers).await?;
+        let owner = Owner {
+            user: &user,
+            session: &session,
+            expires_at,
+        };
+        let removed = revoke(&owner, trial_grant_id(&headers)?);
+        Ok(Json(
+            json!({"success":true, "data":{"revoked_pending":removed}}),
+        ))
+    }
+}
+
+#[cfg(not(all(target_os = "linux", feature = "experimental-plugin-trial")))]
+fn trial_unavailable() -> SourceResponseError {
+    error_response(
+        "Built-in plugin trial not available",
+        StatusCode::NOT_IMPLEMENTED,
+    )
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
+fn trial_enabled() -> Result<(), SourceResponseError> {
+    if crate::plugin_trial::enabled() {
+        Ok(())
+    } else {
+        Err(trial_grant_error(
+            crate::plugin_trial::grant::Error::Disabled,
+        ))
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
+fn trial_grant_id(headers: &HeaderMap) -> Result<uuid::Uuid, SourceResponseError> {
+    let raw = exact_header(headers, "x-aigx-trial-grant", 36)?;
+    uuid::Uuid::parse_str(&raw)
+        .ok()
+        .filter(|id| id.to_string() == raw)
+        .ok_or_else(|| {
+            error_response(
+                "Invalid built-in trial authorization",
+                StatusCode::BAD_REQUEST,
+            )
+        })
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
+fn trial_grant_error(error: crate::plugin_trial::grant::Error) -> SourceResponseError {
+    use crate::plugin_trial::grant::Error;
+    let (message, status) = match error {
+        Error::Disabled => (
+            "Built-in plugin trial is disabled",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        Error::Busy => (
+            "Another built-in trial or authorization is in progress",
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        Error::Missing => (
+            "Built-in trial authorization is not pending for this session",
+            StatusCode::CONFLICT,
+        ),
+        Error::Expired => ("Built-in trial authorization expired", StatusCode::GONE),
+        Error::Worker => (
+            "Built-in plugin trial did not complete",
+            StatusCode::BAD_GATEWAY,
+        ),
+    };
+    error_response(message, status)
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
+async fn require_empty_trial_input(request: Request) -> Result<(), SourceResponseError> {
+    let empty = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        axum::body::to_bytes(request.into_body(), 1),
+    )
+    .await
+    .is_ok_and(|body| body.is_ok_and(|bytes| bytes.is_empty()));
+    if empty {
+        Ok(())
+    } else {
+        Err(error_response(
+            "Built-in trial requires an empty body",
+            StatusCode::BAD_REQUEST,
+        ))
     }
 }
 

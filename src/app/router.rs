@@ -673,6 +673,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/plugins/trials/builtin",
             post(api::admin::plugin_catalog::handle_builtin_plugin_trial),
         )
+        .route(
+            "/api/plugins/trials/builtin/grant",
+            post(api::admin::plugin_catalog::handle_issue_builtin_trial_grant)
+                .delete(api::admin::plugin_catalog::handle_revoke_builtin_trial_grant),
+        )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(
             "/api/web-tool-emulation",
