@@ -1,0 +1,126 @@
+name: Pinned original Magpie metadata discovery
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/magpie-original-discovery.yml
+      - tests/magpie-discovery/**
+
+permissions:
+  contents: read
+
+jobs:
+  litellm-metadata-linux-amd64:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(github.event.head_commit.message, '[magpie-original-discovery]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Probe only the pinned originals in a container without credentials or network
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-magpie-original.XXXXXX")"
+          id=""
+          cleanup() {
+            if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null || true; fi
+            rm -rf -- "$stage"
+          }
+          trap cleanup EXIT
+          get() {
+            curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 120 --max-filesize "$1" -o "$stage/$2" "$3"
+            printf '%s  %s\n' "$4" "$stage/$2" | sha256sum --check --strict
+          }
+          get 52000000 bun.zip 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip' \
+            94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+          get 1048576 provider.tgz 'https://registry.npmjs.org/magpie-provider-litellm/-/magpie-provider-litellm-0.1.5.tgz' \
+            2cf8727c87077ff93c76e294c8bb76501bf89c39c52b3dd06409107779aa11f7
+          get 2097152 zod.tgz 'https://registry.npmjs.org/zod/-/zod-4.6.7.tgz' \
+            84efd155bed93270286e793fc951be270b536cbd5b0eeb111f0fa3967201d698
+
+          install -d -m 0755 "$stage/probe"
+          unzip -p "$stage/bun.zip" bun-linux-x64/bun > "$stage/probe/bun"
+          chmod 0555 "$stage/probe/bun"
+          install -m 0444 tests/magpie-discovery/smoke.mjs "$stage/probe/smoke.mjs"
+          # Materialize exact data files independently; no npm/Bun install, install hooks or symlinks.
+          python3 - "$stage" <<'PY'
+          import json, re, shutil, sys, tarfile
+          from pathlib import Path, PurePosixPath
+          stage = Path(sys.argv[1])
+          for tar_name, package, version in [
+              ("provider.tgz", "magpie-provider-litellm", "0.1.5"),
+              ("zod.tgz", "zod", "4.6.7"),
+          ]:
+              out = stage / "probe" / "node_modules" / package
+              out.mkdir(parents=True, exist_ok=False)
+              seen = set()
+              total = 0
+              with tarfile.open(stage / tar_name, "r:gz") as src:
+                  for i, member in enumerate(src, start=1):
+                      assert i <= 2400
+                      parts = PurePosixPath(member.name).parts
+                      assert len(parts) >= 2 and parts[0] == "package"
+                      assert len(parts) <= 16 and all(re.fullmatch(r"[A-Za-z0-9._@+-]{1,128}", x)
+                                                     and x not in {".", ".."} for x in parts)
+                      assert parts not in seen
+                      seen.add(parts)
+                      dest = out.joinpath(*parts[1:])
+                      if member.isdir():
+                          dest.mkdir(parents=True, exist_ok=True)
+                          continue
+                      assert member.isfile() and 0 <= member.size <= 2*1024*1024
+                      total += member.size
+                      assert total <= 16*1024*1024
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      with src.extractfile(member) as data, dest.open("xb") as target:
+                          shutil.copyfileobj(data, target, 65536)
+                      dest.chmod(0o444)
+              doc = json.loads((out / "package.json").read_bytes())
+              assert (doc["name"], doc["version"]) == (package, version)
+              for key in ("optionalDependencies", "peerDependencies", "bundledDependencies", "bundleDependencies"):
+                  assert not doc.get(key)
+              if package == "zod":
+                  assert not doc.get("dependencies")
+              else:
+                  assert doc["dependencies"] == {"zod": "4.6.7"}
+                  assert doc["main"] == "./src/index.ts"
+          PY
+          docker pull --platform linux/amd64 "$OCI_IMAGE"
+          id="$(docker create --platform linux/amd64 --pull never --network none --ipc none \
+            --cgroupns private --read-only --user 65534:65534 --cap-drop ALL \
+            --security-opt no-new-privileges=true --pids-limit 64 --cpus 1 \
+            --memory 384m --memory-swap 384m --no-healthcheck \
+            --mount "type=bind,source=$stage/probe,target=/probe,readonly" \
+            --workdir /probe --env HOME=/nonexistent --env BUN_INSTALL_CACHE_DIR=/nonexistent \
+            --env AIGX_PINNED_MAGPIE_OCI=1 \
+            --entrypoint /probe/bun "$OCI_IMAGE" --no-env-file --no-install /probe/smoke.mjs)"
+          docker inspect "$id" | python3 -c '
+          import json,sys
+          [d]=json.load(sys.stdin)
+          h,c=d["HostConfig"],d["Config"]
+          assert c["User"]=="65534:65534" and c["Entrypoint"]==["/probe/bun"]
+          assert c["Cmd"]==["--no-env-file","--no-install","/probe/smoke.mjs"] and c["WorkingDir"]=="/probe"
+          assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
+          assert h["ReadonlyRootfs"] and not h["Privileged"]
+          assert h["CapDrop"]==["ALL"] and not h["CapAdd"]
+          assert set(h["SecurityOpt"])=={"no-new-privileges=true"}
+          assert h["PidsLimit"]==64 and h["NanoCpus"]==10**9
+          assert h["Memory"]==h["MemorySwap"]==384*1024**2
+          [m]=d["Mounts"]
+          assert m["Type"]=="bind" and not m["RW"] and m["Source"]==sys.argv[1]+"/probe" and m["Destination"]=="/probe"
+          ' "$stage"
+          timeout --kill-after=5s 30s docker start --attach "$id" | tee "$stage/result.log"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
+          grep -Fx 'pinned-magpie-litellm-offline-config-metadata-verified' "$stage/result.log"
