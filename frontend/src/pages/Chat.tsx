@@ -276,6 +276,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const loadedRef = useRef(false);
   // An optimistic turn is not part of saved conversation history before the input policy decision.
   const pendingAdmissionRef = useRef(false);
+  const requestBodyLimitRef = useRef<number | null>(null);
   const [sessionCast, setSessionCast] = useState<ActiveCast | null>(null);
   const modelMemoryOwner = !dreamlandSessionId && !(sessionCast?.sessionId === activeId && sessionCast.required)
     && modelAccount?.token === accountToken ? modelAccount?.id : undefined;
@@ -296,6 +297,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     requestId: string | null;
     status: number | null;
     retained: boolean;
+    localLimit?: boolean;
   } | null>(null);
   const [blockedSessionId, setBlockedSessionId] = useState<string | null>(null);
   /** 会话详情读取失败（P0-1）：{ id }。非空时 `loadedRef` 保持 false，
@@ -537,11 +539,16 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      requestBodyLimitRef.current = null;
       let list: PlaygroundSession[] = [];
       let active = dreamlandSessionId ?? '';
       if (!dreamlandSessionId) {
         try {
           const res = await api.listChatSessions();
+          const limit = res.max_request_body_bytes;
+          if (!cancelled && typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0) {
+            requestBodyLimitRef.current = limit;
+          }
           list = (res.data ?? []).map(toSessionItem);
         } catch {
           list = [];
@@ -806,46 +813,6 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       } else break;
     }
 
-    const assistantId = makeId();
-    const sessionId = activeRef.current;
-    const userMessage: DebugMessage = {
-      role: 'user',
-      content,
-      ...(attachments.length ? { attachments } : {}),
-      // P2-3：文本附件随消息落库/回显（此前 files 字段恒空，用户气泡无文件条）
-      ...(extraFiles.length ? { files: extraFiles } : {}),
-      // 稳定 key + 真实时间戳（跨线契约：线 A 的 types.ts 字段，线 A 渲染用 id ?? index）
-      id: makeId(),
-      createdAt: Date.now(),
-    };
-    pendingAdmissionRef.current = true;
-    setBlockedSessionId(null);
-    setRequestFailure(null);
-    setMessages((prev) => [
-      ...(base ?? prev),
-      userMessage,
-      { role: 'assistant', content: '…', toolState: 'streaming', model, id: assistantId, createdAt: Date.now() },
-    ]);
-    // Retain the submitted draft until the server has admitted the input. Regeneration
-    // and any newer composer edit are independent and never cleared by this request.
-    let draftHandedOff = false;
-    const completeDraftHandoff = (): void => {
-      if (draftHandedOff) return;
-      draftHandedOff = true;
-      pendingAdmissionRef.current = false;
-      if (!reusePostedContent && activeRef.current === sessionId && composerRevision.current === submittedRevision) {
-        setDraft('');
-        setEditingIndex(null);
-        resetAttachments();
-      }
-    };
-    setBusy(true);
-    busyRef.current = true;
-    setStreamPhase('thinking');
-    setLastEventAt(Date.now());
-
-    const controller = new AbortController();
-    controllerRef.current = controller;
     const body: Record<string, unknown> = {
       channel_id: '',
       protocol: 'openai',
@@ -894,6 +861,57 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     const reasoning = chatReasoningValue(declaredLevels.get(model), cfg.reasoning);
     if (reasoning) body.reasoning_effort = reasoning;
 
+    // Count the actual UTF-8 JSON including previous turns and base64 attachments.
+    // Older servers may not advertise a limit; proxy and config changes can still return 413.
+    const bodyLimit = dreamlandSessionId ? null : requestBodyLimitRef.current;
+    if (bodyLimit !== null && new Blob([JSON.stringify(body)]).size > bodyLimit) {
+      setBlockedSessionId(null);
+      setRequestFailure({
+        sessionId: activeRef.current, requestId: null, status: 413, retained: true, localLimit: true,
+      });
+      return;
+    }
+
+    const assistantId = makeId();
+    const sessionId = activeRef.current;
+    const userMessage: DebugMessage = {
+      role: 'user',
+      content,
+      ...(attachments.length ? { attachments } : {}),
+      // P2-3：文本附件随消息落库/回显（此前 files 字段恒空，用户气泡无文件条）
+      ...(extraFiles.length ? { files: extraFiles } : {}),
+      // 稳定 key + 真实时间戳（跨线契约：线 A 的 types.ts 字段，线 A 渲染用 id ?? index）
+      id: makeId(),
+      createdAt: Date.now(),
+    };
+    pendingAdmissionRef.current = true;
+    setBlockedSessionId(null);
+    setRequestFailure(null);
+    setMessages((prev) => [
+      ...(base ?? prev),
+      userMessage,
+      { role: 'assistant', content: '…', toolState: 'streaming', model, id: assistantId, createdAt: Date.now() },
+    ]);
+    // Retain the submitted draft until the server has admitted the input. Regeneration
+    // and any newer composer edit are independent and never cleared by this request.
+    let draftHandedOff = false;
+    const completeDraftHandoff = (): void => {
+      if (draftHandedOff) return;
+      draftHandedOff = true;
+      pendingAdmissionRef.current = false;
+      if (!reusePostedContent && activeRef.current === sessionId && composerRevision.current === submittedRevision) {
+        setDraft('');
+        setEditingIndex(null);
+        resetAttachments();
+      }
+    };
+    setBusy(true);
+    busyRef.current = true;
+    setStreamPhase('thinking');
+    setLastEventAt(Date.now());
+
+    const controller = new AbortController();
+    controllerRef.current = controller;
     let started = false;
     let hasModelOutput = false;
     /** P2-26：本轮是否收到过错误帧。收尾时若为 true，保持 toolState='error'，
@@ -1154,7 +1172,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     if (detail.model) persistConfig({ ...configRef.current, model: detail.model });
   }, [acceptCast, acceptLoadedMessages, dreamlandSessionId, persistConfig, persistSessions]);
 
-  const newChat = useCallback(async (): Promise<void> => {
+  const newChat = useCallback(async (keepDraft = false): Promise<void> => {
     setSidebarOpen(false);
     // P2-24：首启加载期间不允许新建（否则首启结果返回会整体覆盖用户操作）
     if (loading || creatingSessionRef.current || guardBusy()) return;
@@ -1194,9 +1212,11 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     activeRef.current = freshId;
     setActiveId(freshId);
     acceptLoadedMessages([]);
-    setDraft('');
+    if (!keepDraft) {
+      setDraft('');
+      resetAttachments();
+    }
     setEditingIndex(null);
-    resetAttachments();
     setRoster([]);
     // 新会话已经在服务端创建，不存在「覆盖历史」风险：
     // 清掉读取错误并恢复持久化路径
@@ -1945,17 +1965,24 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
 
             {requestFailure?.sessionId === activeId && !loadError && (requestFailure.requestId || blockedSessionId !== activeId) ? (
               <div className="asst-edit-bar" role="status">
-                {blockedSessionId !== activeId ? <span>{requestFailure.status === 429
+                {blockedSessionId !== activeId ? <span>{requestFailure.status === 413
+                  ? t('当前消息和对话历史合计过大。请减少附件，或新开对话。')
+                  : requestFailure.status === 429
                   ? t('请求受到限流，请稍后再手动发送。')
                   : requestFailure.retained ? t('请求未被接受，草稿已保留。')
                     : t('未能取得完整回复，请先查看这次请求的状态。')}</span> : null}
+                {requestFailure.status === 413 && !dreamlandSessionId ? (
+                  <button type="button" className="asst-link-btn" onClick={() => void newChat(true)}>
+                    {t('保留草稿并新开对话')}
+                  </button>
+                ) : null}
                 {requestFailure.requestId ? <>
                   <Link to={`/logs?request=${encodeURIComponent(requestFailure.requestId)}`}>{t('查看此请求日志')}</Link>
                   <button type="button" className="asst-link-btn" onClick={() => {
                     const id = requestFailure.requestId;
                     if (id) void copyText(id).then((ok) => toastRef.current(ok ? t('已复制') : t('复制失败'), ok ? 'success' : 'error'));
                   }}>{t('复制请求编号')}</button>
-                </> : (
+                </> : requestFailure.localLimit ? null : (
                   <span>{t('本次未收到可查询的请求编号。')}</span>
                 )}
               </div>

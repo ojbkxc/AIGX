@@ -58,6 +58,7 @@ const apiMock = vi.hoisted(() => ({
 vi.mock('../api', () => ({ api: apiMock, testChannelChatStream: apiMock.testChannelChatStream }));
 
 import Chat from './Chat';
+import { ChatRequestError } from '../api/stream';
 
 const jsonFile = (name: string): File => new File(['{"a":1}'], name, { type: '' });
 const zipFile = (name: string): File => new File(['PK'], name, { type: 'application/zip' });
@@ -163,4 +164,62 @@ describe('/chat 附件接线', () => {
     };
     expect(videoBlock.video_url.url).toMatch(/^data:video\/mp4;base64,/);
   });
+  it('第五条 4 MiB 视频超限时不发送，旧历史不动，新对话带上草稿和附件', async () => {
+    localStorage.setItem('token', 'fixture-token');
+    const old = { id: 'old-session', title: '视频对话', model: 'gpt-4o-mini' };
+    const newSession = { id: 'new-session', title: '', model: 'gpt-4o-mini' };
+    apiMock.listChatSessions.mockResolvedValueOnce({ data: [old], max_request_body_bytes: 25 * 1024 * 1024 });
+    apiMock.createChatSession.mockResolvedValueOnce({ data: newSession });
+    const url = 'data:video/mp4;base64,' + 'A'.repeat(5_592_404) + 'AA==';
+    apiMock.getChatSession.mockResolvedValueOnce({ data: {
+      session: old,
+      messages: Array.from({ length: 4 }, (_, i) => ([
+        { role: 'user', content: `视频 ${i + 1}`, extra: { attachments: [{ kind: 'video', url }] } },
+        { role: 'assistant', content: '收到。' },
+      ])).flat(),
+    } });
+    apiMock.testChannelChatStream.mockResolvedValueOnce(undefined);
+
+    render(<Chat />);
+    await screen.findByText('视频 4');
+    paste([new File([new Uint8Array(4 * 1024 * 1024)], 'fifth.mp4', { type: 'video/mp4' })]);
+    const input = screen.getByRole('textbox', { name: '聊天输入框' }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '第五条视频草稿' } });
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: '发送' });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+
+    await screen.findByText('当前消息和对话历史合计过大。请减少附件，或新开对话。');
+    expect(apiMock.testChannelChatStream).not.toHaveBeenCalled();
+    expect(apiMock.replaceChatMessages).not.toHaveBeenCalled();
+    expect(input.value).toBe('第五条视频草稿');
+    expect(screen.getByText('视频 4')).toBeTruthy();
+    expect(document.querySelector('video.asst-att-img')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '保留草稿并新开对话' }));
+    await waitFor(() => expect(screen.queryByText('视频 4')).toBeNull());
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '聊天输入框' }).value).toBe('第五条视频草稿');
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalledTimes(1));
+    expect(apiMock.testChannelChatStream.mock.calls[0][0]).toMatchObject({
+      history: [],
+      message: expect.arrayContaining([{ type: 'video_url', video_url: { url: expect.stringMatching(/^data:video\/mp4;base64,/) } }]),
+    });
+  });
+
+  it('服务器或代理返回 413 时回退到同样的恢复提示并保留草稿', async () => {
+    localStorage.setItem('token', 'fixture-token');
+    apiMock.testChannelChatStream.mockRejectedValueOnce(new ChatRequestError('Payload Too Large', 413));
+    render(<Chat />);
+    await screen.findByText('开始一个新对话');
+    const input = screen.getByRole('textbox', { name: '聊天输入框' }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '请总结视频' } });
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: '发送' });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    await screen.findByRole('button', { name: '保留草稿并新开对话' });
+    expect(input.value).toBe('请总结视频');
+    expect(apiMock.testChannelChatStream).toHaveBeenCalledTimes(1);
+  });
+
 });

@@ -443,7 +443,11 @@ pub async fn handle_list_chat_sessions(
         .chat_sessions
         .list_for_user(&user.id)
         .map_err(|e| error_response(&e.to_string(), StatusCode::INTERNAL_SERVER_ERROR))?;
-    Ok(Json(json!({ "success": true, "data": sessions })))
+    Ok(Json(json!({
+        "success": true,
+        "data": sessions,
+        "max_request_body_bytes": state.config_manager.max_request_body_bytes(),
+    })))
 }
 
 /// POST /api/chat/sessions —— 新建会话。

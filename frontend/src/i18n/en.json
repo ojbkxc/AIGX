@@ -8719,6 +8719,8 @@
   "你的账号暂时没有可用模型。价格信息不代表账号已获得使用权限。": "No model is available for your account. Pricing does not indicate access.",
   "查看当前模型价格": "View pricing for this model",
   "请求受到限流，请稍后再手动发送。": "This request was rate-limited. Try again when ready.",
+  "当前消息和对话历史合计过大。请减少附件，或新开对话。": "The message and chat history are too large together. Remove attachments or start a new chat.",
+  "保留草稿并新开对话": "Keep draft and start a new chat",
   "请求未被接受，草稿已保留。": "The request was not accepted. Your draft is kept.",
   "未能取得完整回复，请先查看这次请求的状态。": "No complete reply was received. Check the request status first.",
   "查看此请求日志": "View this request log",
