@@ -40,6 +40,16 @@ QuickJS 定时任务 ZIP。省略此头仍按提供商 WASM 检查。定时任�
 仅为版本、协议、ABI、四类既有只读能力声明和符号化根目录类别计数；不返回目录路径、
 标签、环境变量名，不解析路径、不扫描本机、不运行插件、不授予能力。签名和运行兼容性未验证。
 
+`POST /api/plugins/script/manifest/preview` 只接受管理员提交的本地 `package.json`，
+上传限制取全局限制与 64 KiB 中较小者。按固定 A2A 基线 `d11b649` 的
+`script/host/entries.mjs` 顺序展示候选：`exports["./server"]`、`main`、
+`exports["."]`、`exports`，最后单独标记惯用文件名。条件按 import、default、
+node、require、bun 优先级；忽略数组。只接受包内相对路径，不访问链接、不读取脚本、
+不判断提供商身份或入口存在，不导入、不运行。结果不是 Magpie 或 OpenCode 运行时兼容证明。
+[Magpie 社区清单](https://github.com/magpie-community/plugins/blob/020ecc61a5e47439c06957cbaba7ebad77ab86c6/README.md)
+与 [Magpie 提供商契约](https://github.com/yetone/magpie/blob/2cf5f35ef09add4d86eb5d5bdf613897b12688be/docs/subsystems/provider-plugins.md)
+区分运行期提供商与其他类型扩展；包名和候选文件不用于判定 `auth.provider`。
+
 ## 1. 不重做网关，新增可选的渠道驱动
 
 AIGX 的鉴权、客户分组、模型身份、路由、预算、用量和结算保持原有权威。

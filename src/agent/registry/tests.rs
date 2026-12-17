@@ -432,6 +432,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "由管理员上传外部目录 JSON 的静态预览，不联网、不执行；不开放给 AI 运维",
         ),
         (
+            "/api/plugins/script/manifest/preview",
+            "仅管理员上传的 npm 清单静态预览，不读取脚本、不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/package/inspect",
             "管理员手工提交的插件归档离线检查，不运行、不安装；不开放给 AI 运维",
         ),

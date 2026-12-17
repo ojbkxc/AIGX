@@ -16,6 +16,43 @@ use crate::{
     plugin_package,
 };
 
+mod script_manifest;
+
+pub(crate) async fn handle_preview_script_manifest(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, request.headers()).await?;
+    let limit = state
+        .config_manager
+        .max_request_body_bytes()
+        .min(script_manifest::MAX_MANIFEST);
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        read_plugin_body(request.into_body(), limit),
+    )
+    .await
+    .map_err(|_| error_response("Plugin upload timed out", StatusCode::REQUEST_TIMEOUT))??;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| error_response("Invalid package.json", StatusCode::BAD_REQUEST))?;
+    let preview = script_manifest::parse(&value).map_err(|error| {
+        let message = match error {
+            script_manifest::Error::Invalid => "Expected a valid npm package name and version",
+            script_manifest::Error::UnsafeEntry => "Package entry must be a safe relative path",
+        };
+        error_response(message, StatusCode::BAD_REQUEST)
+    })?;
+    Ok(Json(json!({
+        "success": true,
+        "data": {
+            "mode": "script_manifest_metadata_only",
+            "entry_existence": "not_checked",
+            "runtime_compatibility": "not_checked",
+            "preview": preview,
+        }
+    })))
+}
+
 pub(crate) async fn handle_preview(
     State(state): State<AppState>,
     request: Request,

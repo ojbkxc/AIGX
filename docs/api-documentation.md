@@ -1165,6 +1165,7 @@ DELETE：带任一筛选参数 = 只删命中；不带筛选必须带 `all=1`（
 | --- | --- | --- |
 | GET | `/api/plugins` | 列表。`packs[]` 每包追加 A2A 对齐字段：`icons`（图标目录相对路径）、`ui`（页面清单 `{id,title,icon,url,group,order}`）、`providerEnabled`（`{provider:bool}`）、`startup`（`{phase,running,crashes,error}`）、`homepage`、`providerCategory`；顶层追加 `maxPackBytes`、`scripts`（脚本宿主摘要）、`startup`（启动总览） |
 | POST | `/api/plugins/catalog/preview` | 管理员提交 A2A v1/v2 JSON；只预览元数据，不请求任何地址、不安装。最大 4 MiB，返回 `runtime_supported=false`。 |
+| POST | `/api/plugins/script/manifest/preview` | 管理员直接提交本地 package.json（上限 64 KiB），仅返回声明与推断的相对入口候选，不读取文件、不执行脚本。 |
 | POST | `/api/plugins/package/inspect` | 管理员上传 ZIP，可提供 `X-Plugin-Sha256`。默认检查 WASM；定时任务 ZIP 须显式发送 `X-Plugin-Package-Kind: scheduled_task`（上限 2 MiB）；本机采集器使用 `X-Plugin-Package-Kind: local_collector`（上限 16 MiB，仅回显根目录类别计数）。只读取限定元数据，不验证发布者、不安装、不执行。 |
 | GET | `/api/plugins/startup` | 启动/加载阶段快照：`{packs:[{id,enabled,running,phase,error}], pending, script, now}` |
 | GET | `/api/plugins/settings` | 插件更新通道与检查计划（`[update]` 段的 A2A 形状投影）：`{autoCheck, interval, stable, beta, autoUpdate, channelMode:"follow", checkMode:"follow"}` |
