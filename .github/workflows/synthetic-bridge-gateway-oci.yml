@@ -264,7 +264,7 @@ jobs:
                   result[m["Destination"]]=(m["Source"],m["RW"])
               return result
           assert gateway["HostConfig"]["Tmpfs"]=={"/tmp":"rw,nosuid,nodev,noexec,size=128m,mode=1777"}
-          assert not bun["HostConfig"]["Tmpfs"]
+          assert not bun["HostConfig"].get("Tmpfs")  # Docker may omit an empty map.
           assert binds(gateway)=={
               "/aigx-gateway-test":(stage+"/aigx-gateway-test",False),
               "/etc/ssl/certs/ca-certificates.crt":(stage+"/public-ca.pem",False),
