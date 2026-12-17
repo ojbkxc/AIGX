@@ -664,6 +664,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/plugins/package/source-match",
             post(api::admin::plugin_catalog::handle_match_package_source),
         )
+        .route(
+            "/api/plugins/package/source-locks",
+            get(api::admin::plugin_catalog::handle_list_source_locks)
+                .post(api::admin::plugin_catalog::handle_record_source_lock),
+        )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(
             "/api/web-tool-emulation",

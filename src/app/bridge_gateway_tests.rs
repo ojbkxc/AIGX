@@ -505,9 +505,10 @@ async fn verify_source_match(
 ) -> anyhow::Result<()> {
     use sha2::{Digest, Sha256};
     const URL: &str = "/api/plugins/package/source-match";
+    const LOCKS: &str = "/api/plugins/package/source-locks";
     const CONTENT_TYPE: &str = "multipart/form-data; boundary=aigx-source-fixture";
-    let request = |auth: &str, pin: &str| {
-        Request::post(URL)
+    let request = |path: &str, auth: &str, pin: &str| {
+        Request::post(path)
             .header("authorization", auth)
             .header("content-type", CONTENT_TYPE)
             .header("x-plugin-catalog-sha256", pin)
@@ -527,13 +528,13 @@ async fn verify_source_match(
     ));
     let denied = router
         .clone()
-        .oneshot(request(ordinary, &pin).body(unread)?)
+        .oneshot(request(LOCKS, ordinary, &pin).body(unread)?)
         .await?;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
 
-    let upload = || -> Body {
+    let upload = |catalog: &[u8]| -> Body {
         let mut bytes = b"--aigx-source-fixture\r\nContent-Disposition: form-data; name=\"catalog\"; filename=\"catalog.json\"\r\nContent-Type: application/json\r\n\r\n".to_vec();
-        bytes.extend_from_slice(&catalog);
+        bytes.extend_from_slice(catalog);
         bytes.extend_from_slice(b"\r\n--aigx-source-fixture\r\nContent-Disposition: form-data; name=\"package\"; filename=\"provider.zip\"\r\nContent-Type: application/zip\r\n\r\n");
         bytes.extend_from_slice(archive);
         bytes.extend_from_slice(b"\r\n--aigx-source-fixture--\r\n");
@@ -541,12 +542,12 @@ async fn verify_source_match(
     };
     let wrong_pin = router
         .clone()
-        .oneshot(request(admin, &"0".repeat(64)).body(upload())?)
+        .oneshot(request(LOCKS, admin, &"0".repeat(64)).body(upload(&catalog))?)
         .await?;
     assert_eq!(wrong_pin.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let good = router
         .clone()
-        .oneshot(request(admin, &pin).body(upload())?)
+        .oneshot(request(URL, admin, &pin).body(upload(&catalog))?)
         .await?;
     let status = good.status();
     let raw = to_bytes(good.into_body(), 256 * 1024).await?;
@@ -561,6 +562,35 @@ async fn verify_source_match(
     assert_eq!(data["matched"]["catalog_sha256"], pin);
     assert_eq!(data["matched"]["archive_bytes"], archive.len() as u64);
     assert!(!data.to_string().contains("example.test"));
+    receipt_request(router, ordinary, "GET", LOCKS, None, StatusCode::FORBIDDEN).await?;
+    assert_eq!(
+        receipt_request(router, admin, "GET", LOCKS, None, StatusCode::OK).await?["data"]["locks"],
+        json!([])
+    );
+    for _ in 0..2 {
+        let locked = router
+            .clone()
+            .oneshot(request(LOCKS, admin, &pin).body(upload(&catalog))?)
+            .await?;
+        let status = locked.status();
+        let raw = to_bytes(locked.into_body(), 256 * 1024).await?;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&raw));
+        let payload: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(payload["data"]["authorization"], "not_granted");
+        assert_eq!(payload["data"]["lock"], data["matched"]);
+    }
+    let mut changed = catalog.clone();
+    changed.push(b'\n');
+    let changed_pin = hex::encode(Sha256::digest(&changed));
+    let conflict = router
+        .clone()
+        .oneshot(request(LOCKS, admin, &changed_pin).body(upload(&changed))?)
+        .await?;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        receipt_request(router, admin, "GET", LOCKS, None, StatusCode::OK).await?["data"]["locks"],
+        json!([data["matched"]])
+    );
     Ok(())
 }
 

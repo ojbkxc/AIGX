@@ -6,6 +6,10 @@ use sha2::{Digest, Sha256};
 use super::{inspect, ExpectedDigest, Layout, PackageKind};
 use crate::plugin_catalog::selection;
 
+#[cfg(feature = "sqlite-kv")]
+#[path = "source_locks.rs"]
+pub(crate) mod source_locks;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     CatalogDigest,
@@ -75,7 +79,7 @@ mod tests {
     use serde_json::json;
     use std::io::{Cursor, Write};
 
-    fn package(id: &str, version: &str) -> Vec<u8> {
+    pub(super) fn package(id: &str, version: &str) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
         zip.start_file("pack.json", options).unwrap();
@@ -90,7 +94,7 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
 
-    fn catalog(bytes: &[u8], size: usize) -> Vec<u8> {
+    pub(super) fn catalog(bytes: &[u8], size: usize) -> Vec<u8> {
         serde_json::to_vec(&json!({"schemaVersion":2, "plugins":[{
             "id":"fixture", "category":"agent", "version":"1.0.0",
             "asset":{"size":size,"target":"wasm32-unknown-unknown",

@@ -117,14 +117,144 @@ fn package_permit() -> Result<tokio::sync::SemaphorePermit<'static>, (StatusCode
     })
 }
 
+type SourceResponseError = (StatusCode, Json<Value>);
+
 pub(crate) async fn handle_match_package_source(
     State(state): State<AppState>,
     request: Request,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    use crate::plugin_package::source_match::{verify, Refusal};
+) -> Result<Json<Value>, SourceResponseError> {
+    verify_admin(&state, request.headers()).await?;
+    let matched = source_upload(&state, request, |catalog, package, pin, id, version| {
+        plugin_package::source_match::verify(catalog, package, pin, id, version)
+            .map_err(|reason| source_refusal(&reason))
+    })
+    .await?;
+    Ok(Json(json!({"success":true, "data":{
+        "mode":"offline_catalog_consistency",
+        "matched":matched, "publisher_signature":"not_checked",
+        "runtime_compatibility":"not_checked", "authorization":"not_granted",
+    }})))
+}
+
+pub(crate) async fn handle_record_source_lock(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Json<Value>, SourceResponseError> {
+    verify_admin(&state, request.headers()).await?;
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(source_storage_required())
+    }
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let store = state.alert_store.clone();
+        let lock = source_upload(
+            &state,
+            request,
+            move |catalog, package, pin, id, version| {
+                plugin_package::source_match::source_locks::record(
+                    &store, catalog, package, pin, id, version,
+                )
+                .map_err(source_lock_error)
+            },
+        )
+        .await?;
+        Ok(Json(json!({"success":true, "data":{
+            "mode":"offline_source_evidence", "lock":lock, "publisher_signature":"not_checked",
+            "runtime_compatibility":"not_checked", "authorization":"not_granted",
+        }})))
+    }
+}
+
+pub(crate) async fn handle_list_source_locks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, SourceResponseError> {
+    verify_admin(&state, &headers).await?;
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(source_storage_required())
+    }
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let permit = package_permit()?;
+        let store = state.alert_store.clone();
+        let locks = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            plugin_package::source_match::source_locks::list(&store)
+        })
+        .await
+        .map_err(|_| source_storage_error())?
+        .map_err(source_lock_error)?;
+        Ok(Json(
+            json!({"success":true, "data":{"mode":"offline_source_evidence","locks":locks}}),
+        ))
+    }
+}
+
+#[cfg(not(feature = "sqlite-kv"))]
+fn source_storage_required() -> SourceResponseError {
+    error_response(
+        "Offline source locks require transactional storage",
+        StatusCode::NOT_IMPLEMENTED,
+    )
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn source_storage_error() -> SourceResponseError {
+    error_response(
+        "Could not access offline source locks",
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn source_lock_error(error: anyhow::Error) -> SourceResponseError {
+    use plugin_package::source_match::source_locks::Refusal;
+    match error.downcast_ref::<Refusal>() {
+        Some(Refusal::Invalid(reason)) => source_refusal(reason),
+        Some(Refusal::Conflict) => error_response(
+            "This plugin version already has different pinned evidence",
+            StatusCode::CONFLICT,
+        ),
+        Some(Refusal::Capacity) => error_response(
+            "Offline source lock capacity reached",
+            StatusCode::INSUFFICIENT_STORAGE,
+        ),
+        _ => source_storage_error(),
+    }
+}
+
+fn source_refusal(reason: &plugin_package::source_match::Refusal) -> SourceResponseError {
+    use plugin_package::source_match::Refusal;
+    let message = match reason {
+        Refusal::CatalogDigest => "Catalog digest did not match",
+        Refusal::CatalogSelection(crate::plugin_catalog::selection::Error::Bounds) => {
+            "Catalog or selected release is outside inspection limits"
+        }
+        Refusal::CatalogSelection(_) => "Could not select one exact provider version",
+        Refusal::PackageSize => "Package size did not match the catalog",
+        Refusal::PackageDigest => "Package digest did not match the catalog",
+        Refusal::PackageIdentity => "Package layout or identity did not match the catalog",
+    };
+    error_response(message, StatusCode::UNPROCESSABLE_ENTITY)
+}
+
+/// Shared bounded reader for the read-only check and explicit durable recorder.
+/// Both entry points authenticate before this function gets the request.
+async fn source_upload<T, F>(
+    state: &AppState,
+    request: Request,
+    finish: F,
+) -> Result<T, SourceResponseError>
+where
+    T: Send + 'static,
+    F: FnOnce(&[u8], &[u8], [u8; 32], &str, &str) -> Result<T, SourceResponseError>
+        + Send
+        + 'static,
+{
     let max_zip = plugin_package::PackageKind::ProviderWasm.max_bytes();
     const MAX_ENVELOPE: usize = 16 * 1024;
-    verify_admin(&state, request.headers()).await?;
     let limit = state
         .config_manager
         .max_request_body_bytes()
@@ -141,9 +271,9 @@ pub(crate) async fn handle_match_package_source(
     )
     .await
     .map_err(|_| error_response("Plugin upload timed out", StatusCode::REQUEST_TIMEOUT))??;
-    let matched = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        verify(&catalog, &package, catalog_pin, &id, &version)
+        finish(&catalog, &package, catalog_pin, &id, &version)
     })
     .await
     .map_err(|_| {
@@ -152,24 +282,6 @@ pub(crate) async fn handle_match_package_source(
             StatusCode::INTERNAL_SERVER_ERROR,
         )
     })?
-    .map_err(|reason| {
-        let message = match reason {
-            Refusal::CatalogDigest => "Catalog digest did not match",
-            Refusal::CatalogSelection(crate::plugin_catalog::selection::Error::Bounds) => {
-                "Catalog or selected release is outside inspection limits"
-            }
-            Refusal::CatalogSelection(_) => "Could not select one exact provider version",
-            Refusal::PackageSize => "Package size did not match the catalog",
-            Refusal::PackageDigest => "Package digest did not match the catalog",
-            Refusal::PackageIdentity => "Package layout or identity did not match the catalog",
-        };
-        error_response(message, StatusCode::UNPROCESSABLE_ENTITY)
-    })?;
-    Ok(Json(json!({"success":true, "data":{
-        "mode":"offline_catalog_consistency",
-        "matched":matched, "publisher_signature":"not_checked",
-        "runtime_compatibility":"not_checked", "authorization":"not_granted",
-    }})))
 }
 
 async fn read_source_files(

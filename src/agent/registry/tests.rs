@@ -448,6 +448,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "管理员手工核对固定目录与原包，不联网、不运行，不开放给 AI 运维",
         ),
         (
+            "/api/plugins/package/source-locks",
+            "固定首份离线目录与原包证据，须由管理员显式保存，不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/capacity",
             "运行容量并发/内存预算：直接改变数据面准入与 503 行为，须人工在环",
         ),
