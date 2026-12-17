@@ -43,8 +43,9 @@ class Mock(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(1.3)
             last = dict(base, choices=[dict(index=0, delta={}, finish_reason='stop')])
+            usage = dict(base, choices=[], usage=dict(prompt_tokens=10, completion_tokens=20, total_tokens=30))
             try:
-                self.wfile.write(('data: ' + json.dumps(last) + '\n\ndata: [DONE]\n\n').encode())
+                self.wfile.write(('data: ' + json.dumps(last) + '\n\ndata: ' + json.dumps(usage) + '\n\ndata: [DONE]\n\n').encode())
                 state['completed'] = True
             except (BrokenPipeError, ConnectionResetError):
                 state['completed'] = False
@@ -65,10 +66,11 @@ class Mock(http.server.BaseHTTPRequestHandler):
         base = dict(id='fixture-id', object='chat.completion.chunk', created=int(time.time()), model='fixture-upstream')
         if q.get('stream'):
             rows = [dict(base, choices=[dict(index=0, delta=dict(role='assistant', content='fixture reply'), finish_reason=None)]), dict(base, choices=[dict(index=0, delta={}, finish_reason='stop')])]
+            rows.append(dict(base, choices=[], usage=dict(prompt_tokens=10, completion_tokens=20, total_tokens=30)))
             b = (''.join(('data: ' + json.dumps(x) + '\n\n' for x in rows)) + 'data: [DONE]\n\n').encode()
             self.emit(200, 'text/event-stream', b)
         else:
-            self.send_json(200, dict(base, object='chat.completion', choices=[dict(index=0, message=dict(role='assistant', content='fixture reply'), finish_reason='stop')]))
+            self.send_json(200, dict(base, object='chat.completion', choices=[dict(index=0, message=dict(role='assistant', content='fixture reply'), finish_reason='stop')], usage=dict(prompt_tokens=10, completion_tokens=20, total_tokens=30)))
 
     def emit(self, status, content_type, body):
         self.send_response(status)

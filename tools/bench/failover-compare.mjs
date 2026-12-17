@@ -100,7 +100,7 @@ async function fixture(port = 0) {
 async function request(endpoint, key, name, deadlineMs) {
   const start = performance.now();
   const id = `bench:${randomUUID()}`;
-  const result = { id, status: null, headersMs: null, firstMs: null, terminalMs: null,
+  const result = { id, status: null, headersMs: null, firstMs: null, lastContentMs: null, terminalMs: null,
     done: false, terminals: 0, contentAfterTerminal: false, errorFrame: false,
     duplicate: false, content: [], transportError: false };
   try {
@@ -142,7 +142,8 @@ async function request(endpoint, key, name, deadlineMs) {
         for (const item of chunk.choices ?? []) {
           const piece = item.delta?.content;
           if (typeof piece === 'string' && piece.length > 0) {
-            result.firstMs ??= performance.now() - start;
+            result.lastContentMs = performance.now() - start;
+            result.firstMs ??= result.lastContentMs;
             result.contentAfterTerminal ||= result.done;
             result.content.push(piece);
           }
@@ -177,6 +178,8 @@ function summarize(name, rows, events) {
     ? null : row.firstMs - row.headersMs);
   const firstToTerminal = sample((row) => row.terminalMs == null || row.firstMs == null
     ? null : row.terminalMs - row.firstMs);
+  const lastToTerminal = sample((row) => row.terminalMs == null || row.lastContentMs == null
+    ? null : row.terminalMs - row.lastContentMs);
   const terminal = sample((row) => row.terminalMs);
   const fixtureObserved = rows.filter((row) => events[row.id]).length;
   return {
@@ -201,6 +204,7 @@ function summarize(name, rows, events) {
     p95HeadersMs: percentile(headers, 0.95),
     p95HeadersToFirstContentMs: percentile(headerToContent, 0.95),
     p95FirstContentToTerminalMs: percentile(firstToTerminal, 0.95),
+    p95LastContentToTerminalMs: percentile(lastToTerminal, 0.95),
     p95TerminalMs: percentile(terminal, 0.95),
     p99TerminalMs: percentile(terminal, 0.99),
   };
@@ -282,7 +286,8 @@ if (process.argv[2] === '--fixture') {
     assert.equal(summarize('midstream', [disrupted], events).validContinuations, 1);
     const healthySummary = summarize('healthy', [healthy], events);
     assert.equal(healthySummary.fixtureObserved, 1);
-    assert(healthy.headersMs <= healthy.firstMs && healthy.firstMs <= healthy.terminalMs);
+    assert(healthy.headersMs <= healthy.firstMs && healthy.firstMs <= healthy.lastContentMs
+      && healthy.lastContentMs <= healthy.terminalMs);
     assert(healthySummary.p95TerminalMs >= healthySummary.p95FirstContentMs);
     for (const invalid of [{ ...healthy, terminals: 2 }, { ...healthy, contentAfterTerminal: true }]) {
       const summary = summarize('healthy', [invalid], events);

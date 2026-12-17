@@ -32,20 +32,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo build (debug, 供 runner spawn)
         run: cargo build --locked
-      # Reuse the test binary already built above. Only run the pinned
-      # third-party server probe when requested, never against a live gateway.
-      - name: Verify AIGX → Agent2API cancellation on loopback
-        if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[gateway-probe]')) || (github.event_name == 'workflow_dispatch' && inputs.managed_gateway_probe)
-        run: |
-          dir="$(mktemp -d)"
-          trap 'rm -rf "$dir"' EXIT
-          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
-            https://github.com/aimod-cc/Agent2API/releases/download/v3.7.2/agent2api-server-linux-amd64.tar.gz \
-            --output "$dir/agent2api.tar.gz"
-          printf '%s  %s\n' f3d9d79c55016f7f231249912d79fbf2ce86e752da067afbd967be21d40fed7f "$dir/agent2api.tar.gz" | sha256sum --check
-          tar -xOzf "$dir/agent2api.tar.gz" agent2api-server > "$dir/agent2api-server"
-          chmod 700 "$dir/agent2api-server"
-          python3 tools/bench/a2a-cancel-probe.py "$dir/agent2api-server" --aigx-bin target/debug/aigx
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -66,6 +52,20 @@ jobs:
         env:
           AIGX_E2E_ARTIFACT_DIR: ${{ github.workspace }}/tests/e2e/e2e-run
         run: node tests/e2e/run-browser-e2e.mjs
+      # Reuse the test binary already built above. Only run the pinned
+      # third-party server probe when requested, never against a live gateway.
+      - name: Verify AIGX → Agent2API cancellation on loopback
+        if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[gateway-probe]')) || (github.event_name == 'workflow_dispatch' && inputs.managed_gateway_probe)
+        run: |
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://github.com/aimod-cc/Agent2API/releases/download/v3.7.2/agent2api-server-linux-amd64.tar.gz \
+            --output "$dir/agent2api.tar.gz"
+          printf '%s  %s\n' f3d9d79c55016f7f231249912d79fbf2ce86e752da067afbd967be21d40fed7f "$dir/agent2api.tar.gz" | sha256sum --check
+          tar -xOzf "$dir/agent2api.tar.gz" agent2api-server > "$dir/agent2api-server"
+          chmod 700 "$dir/agent2api-server"
+          python3 tools/bench/a2a-cancel-probe.py "$dir/agent2api-server" --aigx-bin target/debug/aigx
       - name: Upload E2E artifacts on failure
         if: failure()
         uses: actions/upload-artifact@v4
