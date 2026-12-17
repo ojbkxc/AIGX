@@ -463,4 +463,68 @@ mod separated_process {
         assert_eq!(status.signal(), Some(9)); // Linux Child::kill sends SIGKILL
         assert_eq!(child.0.try_wait().unwrap(), Some(status)); // already reaped
     }
+
+    // Only the explicit OCI workflow mounts the experimental worker at
+    // this absolute path. No operator module paths or command flags enter CI.
+    #[cfg(feature = "experimental-a2a-probe")]
+    #[test]
+    #[ignore = "requires isolated OCI workflow and its fixed worker mount"]
+    fn experimental_probe_accepts_only_pinned_synthetic_ping() {
+        let module = fixture(Fixture::default());
+        let digest = hex::encode(Sha256::digest(&module));
+        for (request, expected_status, expected_outcome, expected_nonce) in [
+            (frame(1, &module), true, "pong", Some(hex::encode(NONCE))),
+            (
+                {
+                    let mut bad = frame(1, &module);
+                    *bad.last_mut().unwrap() ^= 1;
+                    bad
+                },
+                false,
+                "digest_mismatch",
+                None,
+            ),
+            (
+                {
+                    let mut bad = frame(1, &module);
+                    bad.push(0);
+                    bad
+                },
+                false,
+                "frame_trailing_data",
+                None,
+            ),
+        ] {
+            assert!(request.len() < CAP as usize && request.len() <= 4096);
+            let started = Instant::now();
+            let mut child = ReapOnDrop(
+                Command::new("/experimental-a2a-probe")
+                    .args(["--policy-v1", &digest])
+                    .env_clear()
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            child.0.stdin.take().unwrap().write_all(&request).unwrap();
+            let status = child
+                .wait_until(started, DEADLINE)
+                .expect("probe timed out");
+            assert_eq!(status.success(), expected_status);
+            let mut output = Vec::new();
+            child
+                .0
+                .stdout
+                .take()
+                .unwrap()
+                .take(513)
+                .read_to_end(&mut output)
+                .unwrap();
+            assert!(output.len() <= 512 && output.ends_with(b"\n"));
+            let reply: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(reply["outcome"], expected_outcome);
+            assert_eq!(reply["nonce"].as_str(), expected_nonce.as_deref());
+        }
+    }
 }

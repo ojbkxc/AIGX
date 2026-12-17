@@ -33,7 +33,7 @@ jobs:
           stage="$(mktemp -d "$RUNNER_TEMP/aigx-synthetic-abi.XXXXXX")"
           echo "AIGX_ABI_STAGE=$stage" >> "$GITHUB_ENV"
           export CARGO_TARGET_DIR="$stage/target"
-          cargo test --locked --test a2a_provider_abi_smoke --no-run \
+          cargo test --locked --features experimental-a2a-probe --test a2a_provider_abi_smoke --no-run \
             --message-format=json-render-diagnostics > "$stage/cargo.jsonl"
           python3 - "$stage" <<'PY'
           import hashlib
@@ -43,31 +43,43 @@ jobs:
           import sys
 
           stage = Path(sys.argv[1]).resolve()
-          built = []
+          built = {}
           for line in (stage / "cargo.jsonl").read_text().splitlines():
               item = json.loads(line)
               if item.get("reason") != "compiler-artifact":
                   continue
               target = item.get("target", {})
-              if (
-                  target.get("name") == "a2a_provider_abi_smoke"
-                  and target.get("kind") == ["test"]
-                  and item.get("profile", {}).get("test") is True
-                  and item.get("executable")
-              ):
-                  assert Path(target["src_path"]).resolve() == (
-                      Path.cwd() / "tests/a2a_provider_abi_smoke.rs"
-                  ).resolve()
-                  built.append(Path(item["executable"]).resolve(strict=True))
-          assert len(built) == 1 and built[0].is_relative_to(stage / "target")
-          binary = stage / "synthetic-abi"
-          shutil.copyfile(built[0], binary)
-          binary.chmod(0o555)
-          with binary.open("rb") as source:
-              assert source.read(6) == b"\x7fELF\x02\x01"
-              source.seek(0)
-              digest = hashlib.file_digest(source, "sha256").hexdigest()
-          (stage / "SHA256SUMS").write_text(digest + "  synthetic-abi\n")
+              name = target.get("name")
+              expected = {
+                  "a2a_provider_abi_smoke": (
+                      "test", True, "tests/a2a_provider_abi_smoke.rs", "synthetic-abi"
+                  ),
+                  "experimental-a2a-probe": (
+                      "bin", False, "tools/a2a-wasm-probe/main.rs", "experimental-a2a-probe"
+                  ),
+              }.get(name)
+              if expected is None or not item.get("executable"):
+                  continue
+              kind, profile_test, source, output = expected
+              assert target.get("kind") == [kind]
+              assert item.get("profile", {}).get("test") is profile_test
+              assert Path(target["src_path"]).resolve() == (Path.cwd() / source).resolve()
+              assert output not in built
+              built[output] = Path(item["executable"]).resolve(strict=True)
+
+          checksums = []
+          assert set(built) == {"synthetic-abi", "experimental-a2a-probe"}
+          for output, executable in sorted(built.items()):
+              assert executable.is_relative_to(stage / "target")
+              binary = stage / output
+              shutil.copyfile(executable, binary)
+              binary.chmod(0o555)
+              with binary.open("rb") as source:
+                  assert source.read(6) == b"\x7fELF\x02\x01"
+                  source.seek(0)
+                  digest = hashlib.file_digest(source, "sha256").hexdigest()
+              checksums.append(digest + "  " + output)
+          (stage / "SHA256SUMS").write_text("\n".join(checksums) + "\n")
           PY
       - name: Run the fixed synthetic ABI tests in one isolated OCI container
         shell: bash
@@ -94,16 +106,17 @@ jobs:
             --pids-limit 64 --cpus 1 --memory 512m --memory-swap 512m \
             --no-healthcheck --env HOME=/nonexistent \
             --mount "type=bind,source=$stage/synthetic-abi,target=/synthetic-abi,readonly" \
-            --entrypoint /synthetic-abi "$OCI_IMAGE" --test-threads=1)"
+            --mount "type=bind,source=$stage/experimental-a2a-probe,target=/experimental-a2a-probe,readonly" \
+            --entrypoint /synthetic-abi "$OCI_IMAGE" --test-threads=1 --include-ignored)"
 
           # Fail closed if the daemon reports a different container policy.
           docker inspect "$id" | python3 -c '
           import json, sys
           [container] = json.load(sys.stdin)
           cfg, host = container["Config"], container["HostConfig"]
-          mount, = container["Mounts"]
+          mounts = {m["Destination"]: m for m in container["Mounts"]}
           assert cfg["User"] == "65534:65534"
-          assert cfg["Entrypoint"] == ["/synthetic-abi"] and cfg["Cmd"] == ["--test-threads=1"]
+          assert cfg["Entrypoint"] == ["/synthetic-abi"] and cfg["Cmd"] == ["--test-threads=1", "--include-ignored"]
           assert host["NetworkMode"] == host["IpcMode"] == "none"
           assert host["ReadonlyRootfs"] and not host["Privileged"]
           assert host["CgroupnsMode"] == "private"
@@ -111,9 +124,12 @@ jobs:
           assert set(host["SecurityOpt"]) == {"no-new-privileges=true"}
           assert host["PidsLimit"] == 64 and host["NanoCpus"] == 10**9
           assert host["Memory"] == host["MemorySwap"] == 512 * 1024**2
-          assert mount["Type"] == "bind" and mount["Destination"] == "/synthetic-abi"
-          assert not mount["RW"] and mount["Source"] == sys.argv[1]
-          ' "$stage/synthetic-abi"
+          assert len(container["Mounts"]) == 2
+          assert set(mounts) == {"/synthetic-abi", "/experimental-a2a-probe"}
+          for dest, mount in mounts.items():
+              assert mount["Type"] == "bind" and not mount["RW"]
+              assert mount["Source"] == sys.argv[1] + dest
+          ' "$stage"
 
           timeout --kill-after=5s 75s docker start --attach "$id"
           test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
@@ -122,5 +138,7 @@ jobs:
           {
             printf '### Synthetic A2A ABI OCI acceptance\n\n'
             printf 'Source: `%s`\n\nBase: `%s`\n\n' "$GITHUB_SHA" "$OCI_IMAGE"
-            printf 'Test SHA-256: `%s`\n' "$(cut -d' ' -f1 "$stage/SHA256SUMS")"
+            printf 'Artifact SHA-256:\n\n```\n'
+            cat "$stage/SHA256SUMS"
+            printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"

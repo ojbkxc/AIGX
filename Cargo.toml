@@ -14,6 +14,7 @@ name = "aigx"
 version = "1.0.220"
 description = "AIGX — OpenAI-compatible AI gateway with multi-account Cloudflare Workers AI and Epay support"
 edition = "2021"
+default-run = "aigx"
 license-file = "LICENSE"
 
 # ── Feature flags ────────────────────────────────────────────────────
@@ -30,7 +31,13 @@ license-file = "LICENSE"
 # - 默认构建（FileStore + rusqlite）：cargo build
 # - PostgreSQL 后端：cargo build --no-default-features --features "sea-orm,postgres"
 # - MySQL 后端：cargo build --no-default-features --features "sea-orm,mysql"
+[[bin]]
+name = "experimental-a2a-probe"
+path = "tools/a2a-wasm-probe/main.rs"
+required-features = ["experimental-a2a-probe"]
+
 [features]
+experimental-a2a-probe = []
 default = ["sqlite-kv"]
 # rusqlite KV 存储（SqliteStore）— 默认启用，提供 SQLite KV 后端
 sqlite-kv = ["dep:rusqlite"]
