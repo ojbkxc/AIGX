@@ -763,10 +763,9 @@ try {
     if (attemptsBefore !== 2 || await revokedTargetAttempts() !== 0) {
       die('夹具调用前首选与待停用渠道不应收到额外请求');
     }
-    // The existing ordinary 429 fixture returns Retry-After: 60; formal chat
-    // waits its 10s cap before the next candidate. Observe dispatch, then
-    // require the update to finish within 5s of starting, not 5s after polling.
-    // This proves it lands before the backup even if CI schedules polling late.
+    // Hold the fixture response while disabling the stale route and editing
+    // the tariff. This tests the dispatch and price guards without requiring
+    // the gateway to sleep before dispatching to an independent backup.
     const start = performance.now();
     const updateDeadline = start + 5_000;
     const pendingSale = invoke(sale, 'original tariff');
@@ -796,8 +795,11 @@ try {
         repriced.body?.data?.output_price !== 25000 || performance.now() >= updateDeadline) {
       die('未能在首笔请求切换渠道前确认更新售价；本次不能验证价格快照');
     }
+    const released = await fetch(`http://127.0.0.1:${mockInfo.port}/test/release-alias-throttle`, { method: 'POST' });
+    if (!released.ok) die('未能放行销售别名的首个上游响应');
+    const afterRelease = performance.now();
     assertReply(await pendingSale, sale);
-    if (performance.now() - start < 10_000) die('首笔请求未经过现有的 429 等待窗口');
+    if (performance.now() - afterRelease >= 8_000) die('备选渠道不应等待首选渠道的 Retry-After');
 
     // Snapshot order matters. Matching two sale rows by their unordered costs
     // below cannot catch first/new tariffs being swapped between these requests.

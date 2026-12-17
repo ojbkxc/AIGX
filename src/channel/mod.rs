@@ -579,6 +579,11 @@ impl Channel {
         self.api_keys.len() > 1 || self.failure_policy == ChannelFailurePolicy::RequestOnly
     }
 
+    /// Extra in-place overload recovery is opt-in for single-credential channels.
+    pub(crate) fn retries_in_place(&self) -> bool {
+        self.failure_policy == ChannelFailurePolicy::RequestOnly && self.api_keys.len() <= 1
+    }
+
     /// 是否启用
     pub fn is_enabled(&self) -> bool {
         self.status == "enabled"

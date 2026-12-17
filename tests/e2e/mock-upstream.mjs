@@ -14,6 +14,7 @@ const USAGE = { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 };
 let supportCalls = 0;
 let modelTest429Calls = 0;
 let aliasRevokedTargetCalls = 0;
+let releaseAliasThrottle = null;
 const requestOnlyCalls = new Map();
 const rejectedFixtures = new Map();
 const server = http.createServer((req, res) => {
@@ -24,6 +25,11 @@ const server = http.createServer((req, res) => {
   if (req.url === '/test/model-test-429-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ count: modelTest429Calls }));
+  }
+  if (req.url === '/test/release-alias-throttle' && req.method === 'POST' && releaseAliasThrottle) {
+    releaseAliasThrottle();
+    res.writeHead(204);
+    return res.end();
   }
   if (req.url === '/test/alias-revoked-target-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -43,10 +49,14 @@ const server = http.createServer((req, res) => {
     let model = 'deepseek-chat';
     let stream = false;
     let content = CONTENT;
+    let holdAliasThrottle = false;
     try {
       const j = JSON.parse(body || '{}');
       if (j.model) model = j.model;
       stream = !!j.stream;
+      holdAliasThrottle = Array.isArray(j.messages) && j.messages.some(
+        (message) => message?.content === 'alias-catalog replay: e2e-alias-pricing-sale / original tariff',
+      );
       if (j.messages?.[0]?.content?.startsWith('AIGX_TICKET_GUIDANCE_V1')) {
         supportCalls++;
         const input = JSON.parse(j.messages[1].content);
@@ -124,11 +134,32 @@ const server = http.createServer((req, res) => {
     if (model === 'e2e-routing-cooldown' || model === 'e2e-rate-limit') {
       modelTest429Calls++;
       const cooldown = model === 'e2e-routing-cooldown';
-      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '60' });
-      return res.end(JSON.stringify({ error: {
-        message: cooldown ? 'Routing is cooling down.' : 'Too Many Requests',
-        code: cooldown ? 'routing_cooldown' : 'rate_limit_exceeded',
-      } }));
+      const reject = () => {
+        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '60' });
+        res.end(JSON.stringify({ error: {
+          message: cooldown ? 'Routing is cooling down.' : 'Too Many Requests',
+          code: cooldown ? 'routing_cooldown' : 'rate_limit_exceeded',
+        } }));
+      };
+      if (holdAliasThrottle) {
+        const deadline = setTimeout(() => {
+          releaseAliasThrottle = null;
+          reject();
+        }, 10_000);
+        releaseAliasThrottle = () => {
+          releaseAliasThrottle = null;
+          clearTimeout(deadline);
+          reject();
+        };
+        res.once('close', () => {
+          if (releaseAliasThrottle) {
+            releaseAliasThrottle = null;
+            clearTimeout(deadline);
+          }
+        });
+        return;
+      }
+      return reject();
     }
     if (stream) {
       res.writeHead(200, {

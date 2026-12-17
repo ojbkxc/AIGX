@@ -280,6 +280,15 @@ fn decode_message(message: &str, events: &mut Vec<SseEvent>) {
 
 // ────────────────────────────────────────────────────────────────
 
+/// Let reverse proxies flush model frames and comment heartbeats promptly.
+pub(crate) fn mark_unbuffered(headers: &mut http::HeaderMap) {
+    headers.insert("x-accel-buffering", http::HeaderValue::from_static("no"));
+    headers.insert(
+        http::header::CACHE_CONTROL,
+        http::HeaderValue::from_static("no-cache, no-transform"),
+    );
+}
+
 // Wrapper stream that injects ": keepalive\n\n" SSE comment events
 // during idle periods. Used for passthrough SSE streams (Responses API)
 // that cannot use axum Sse::keep_alive. Prevents CDN/proxy timeout.
@@ -287,6 +296,8 @@ fn decode_message(message: &str, events: &mut Vec<SseEvent>) {
 pub struct KeepaliveStream<S> {
     inner: std::pin::Pin<Box<S>>,
     interval: tokio::time::Interval,
+    at_frame_boundary: bool,
+    line_has_data: bool,
     done: bool,
 }
 
@@ -298,8 +309,32 @@ impl<S> KeepaliveStream<S> {
         Self {
             inner: Box::pin(inner),
             interval: i,
+            at_frame_boundary: true,
+            line_has_data: false,
             done: false,
         }
+    }
+
+    /// Passthrough chunks are not necessarily event-aligned. A comment in
+    /// the middle of a data line (or before a split CRLF) corrupts JSON.
+    fn track_boundary(&mut self, bytes: &[u8]) {
+        const LF: u8 = b'\n';
+        const CR: u8 = b'\r';
+        if bytes.is_empty() {
+            return;
+        }
+        let Some(last) = bytes.iter().rposition(|&byte| byte == LF) else {
+            self.line_has_data |= bytes.iter().any(|&byte| byte != CR);
+            self.at_frame_boundary = false;
+            return;
+        };
+        let preceding = bytes[..last].iter().rposition(|&byte| byte == LF);
+        let start = preceding.map_or(0, |index| index + 1);
+        let continued_line = preceding.is_none() && self.line_has_data;
+        self.at_frame_boundary = last + 1 == bytes.len()
+            && !continued_line
+            && bytes[start..last].iter().all(|&byte| byte == CR);
+        self.line_has_data = bytes[last + 1..].iter().any(|&byte| byte != CR);
     }
 }
 
@@ -322,7 +357,9 @@ impl<S: futures::Stream<Item = Result<bytes::Bytes, E>>, E: std::fmt::Debug> fut
         // We poll inner, and if pending, we check the timer.
         match this.inner.as_mut().poll_next(cx) {
             std::task::Poll::Ready(Some(item)) => {
-                // Reset interval on data
+                if let Ok(bytes) = &item {
+                    this.track_boundary(bytes);
+                }
                 this.interval.reset();
                 std::task::Poll::Ready(Some(item))
             }
@@ -330,8 +367,9 @@ impl<S: futures::Stream<Item = Result<bytes::Bytes, E>>, E: std::fmt::Debug> fut
                 this.done = true;
                 std::task::Poll::Ready(None)
             }
+            std::task::Poll::Pending if !this.at_frame_boundary => std::task::Poll::Pending,
             std::task::Poll::Pending => {
-                // Check interval timer
+                // Check interval timer only between complete events.
                 match this.interval.poll_tick(cx) {
                     std::task::Poll::Ready(_) => std::task::Poll::Ready(Some(Ok(
                         bytes::Bytes::from_static(b": keepalive\n\n"),
@@ -556,6 +594,39 @@ mod tests {
     /// OpenAI / Anthropic 的官方流里都没有 `ping` 事件，硬塞会让严格按事件
     /// 类型解析的 SDK 收到未知事件；注释行按 SSE 规范必须被忽略，但同样能
     /// 刷新 TCP/CDN 的空闲计时器 —— 这正是保活的目的。
+    #[tokio::test(start_paused = true)]
+    async fn raw_sse_heartbeat_waits_for_split_frame_boundary() {
+        use bytes::Bytes;
+        use futures::StreamExt;
+        use std::time::Duration;
+
+        let (send, recv) = futures::channel::mpsc::unbounded::<Result<Bytes, std::io::Error>>();
+        let mut stream = KeepaliveStream::new(recv, Duration::from_secs(2));
+        let first = Bytes::from_static(b"data: {\"x\":");
+        send.unbounded_send(Ok(first.clone())).unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap(), first);
+        assert!(tokio::time::timeout(Duration::from_secs(4), stream.next())
+            .await
+            .is_err());
+
+        let second = Bytes::from_static(b"1}\r\n\r");
+        send.unbounded_send(Ok(second.clone())).unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap(), second);
+        assert!(tokio::time::timeout(Duration::from_secs(4), stream.next())
+            .await
+            .is_err());
+
+        send.unbounded_send(Ok(Bytes::from_static(b"\n"))).unwrap();
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            Bytes::from_static(b"\n")
+        );
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            Bytes::from_static(b": keepalive\n\n")
+        );
+    }
+
     #[test]
     fn keepalive_frame_is_an_sse_comment() {
         let frame = b": keepalive\n\n";

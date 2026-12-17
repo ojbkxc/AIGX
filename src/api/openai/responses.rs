@@ -1073,6 +1073,7 @@ pub(crate) async fn handle_responses(
                 axum::http::header::CONTENT_TYPE,
                 axum::http::HeaderValue::from_static("text/event-stream"),
             );
+            crate::sse::mark_unbuffered(response.headers_mut());
             response
         }
         // 降级路径（Responses → Chat）：非流式。计费口径与 chat 非流式一致：
@@ -1461,6 +1462,7 @@ pub(crate) async fn handle_responses(
                 axum::http::header::CONTENT_TYPE,
                 axum::http::HeaderValue::from_static("text/event-stream"),
             );
+            crate::sse::mark_unbuffered(response.headers_mut());
             response
         }
     }

@@ -2588,6 +2588,7 @@ where
     Fut: std::future::Future<Output = Result<T, crate::bridge::BridgeError>>,
 {
     let request_only = ch.is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
+    let explicit_single = ch.is_some_and(crate::channel::Channel::retries_in_place);
     let Some(ch) = ch.filter(|ch| !ch.api_keys.is_empty()) else {
         if !request_only {
             return call_with_backup_entries_guarded(state, ch, bridge, guard, call).await;
@@ -2596,15 +2597,17 @@ where
             return denied;
         }
         let result = call(Arc::clone(&bridge)).await;
-        if !guard.is_some_and(|check| check().is_some())
-            && result
-                .as_ref()
-                .is_err_and(|e| super::request_only_retry(e, budget))
-        {
-            crate::purge::record_retry();
-            return (call(Arc::clone(&bridge)).await, bridge);
-        }
-        return (result, bridge);
+        return match &result {
+            Err(error)
+                if !guard.is_some_and(|check| check().is_some())
+                    && super::retry_protected_channel(error, budget, explicit_single).await
+                    && !guard.is_some_and(|check| check().is_some()) =>
+            {
+                crate::purge::record_retry();
+                (call(Arc::clone(&bridge)).await, bridge)
+            }
+            _ => (result, bridge),
+        };
     };
     if let Some(denied) = dispatch_denial(guard, &mut None, &bridge) {
         return denied;
@@ -2638,7 +2641,7 @@ where
         if guard.is_some_and(|check| check().is_some()) {
             return (Err(error), used_bridge);
         }
-        if request_only && super::request_only_retry(&error, budget) {
+        if request_only && super::retry_protected_channel(&error, budget, explicit_single).await {
             crate::purge::record_retry();
             previous = guard.map(|_| (error, Arc::clone(&used_bridge)));
             bridge = used_bridge;

@@ -88,7 +88,7 @@ pub struct FailoverBudget {
     attempts: usize,
     // run_candidate borrows the deadline while its future reserves retries.
     recoveries: AtomicUsize,
-    retried_connection: AtomicBool,
+    retried_same_channel: AtomicBool,
     max_attempts: usize,
     total_budget: Duration,
 }
@@ -117,7 +117,7 @@ impl FailoverBudget {
             started: Instant::now(),
             attempts: 0,
             recoveries: AtomicUsize::new(0),
-            retried_connection: AtomicBool::new(false),
+            retried_same_channel: AtomicBool::new(false),
             max_attempts: max_attempts.max(1),
             total_budget,
         }
@@ -149,8 +149,8 @@ impl FailoverBudget {
             .is_ok()
     }
 
-    pub(crate) fn reserve_connect_retry(&self) -> bool {
-        !self.retried_connection.swap(true, Ordering::Relaxed) && self.reserve_recovery()
+    pub(crate) fn reserve_same_channel_retry(&self) -> bool {
+        !self.retried_same_channel.swap(true, Ordering::Relaxed) && self.reserve_recovery()
     }
 
     pub fn attempts(&self) -> usize {
@@ -220,15 +220,15 @@ mod tests {
         let mut budget = FailoverBudget::with_limits(4, Duration::from_secs(60));
         budget.record_attempt();
         budget.record_attempt();
-        assert!(budget.reserve_connect_retry());
-        assert!(!budget.reserve_connect_retry());
+        assert!(budget.reserve_same_channel_retry());
+        assert!(!budget.reserve_same_channel_retry());
         assert!(budget.reserve_recovery());
         assert!(!budget.reserve_recovery());
         assert!(!budget.can_attempt());
         assert_eq!(budget.attempts(), 4);
         let expired = FailoverBudget::with_limits(5, Duration::ZERO);
         assert!(!expired.reserve_recovery());
-        assert!(!expired.reserve_connect_retry());
+        assert!(!expired.reserve_same_channel_retry());
     }
 
     #[test]

@@ -90,12 +90,6 @@ fn cap_chat_filtered_channels(filtered: &mut Vec<crate::log::FilteredChannel>) -
     omitted
 }
 
-/// failover 前 Retry-After 等待上限（秒）：上游告知的等待时间超过此值时
-/// 不再等待——failover 总预算只有 90s，且给请求凭空增加几十秒延迟不如
-/// 立即切换下一个候选（失败渠道已被冷却 max(60, retry_after) 秒，不会
-/// 被本轮或近期请求再次选中）。
-pub(crate) const RETRY_AFTER_WAIT_CAP_SECS: u64 = 10;
-
 /// 从桥接错误提取 Retry-After 秒数（P1）：上游 429/503 常带 `Retry-After`
 /// 头（`capture_upstream_error_http` 已解析进 BridgeError::UpstreamStatus
 /// .retry_after，见 bridge/mod.rs 的 parse_retry_after）。无该字段返回 0。
@@ -118,7 +112,50 @@ pub(crate) fn request_only_retry(
     budget: &crate::api::failover::FailoverBudget,
 ) -> bool {
     matches!(error, crate::bridge::BridgeError::ConnectBeforeSend(_))
-        && budget.reserve_connect_retry()
+        && budget.reserve_same_channel_retry()
+}
+
+/// Only replay typed connect failures or an explicit 503 overload with a short
+/// Retry-After. An unknown acceptance, a quota failure, or a stream error is
+/// not evidence that it is safe to re-send an inference request.
+pub(crate) fn in_place_retry_delay(
+    error: &crate::bridge::BridgeError,
+    explicit_single: bool,
+) -> Option<std::time::Duration> {
+    use std::time::Duration;
+    match error {
+        crate::bridge::BridgeError::ConnectBeforeSend(_) => Some(Duration::ZERO),
+        crate::bridge::BridgeError::UpstreamStatus {
+            retry_after: Some(delay),
+            ..
+        } if explicit_single
+            && *delay <= Duration::from_secs(5)
+            && super::resolve::is_transient_overload(error) =>
+        {
+            // Give an overloaded channel a little breathing room even if it
+            // asked for an immediate retry. Never shorten a provider's delay.
+            Some((*delay).max(Duration::from_millis(250)))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) async fn retry_protected_channel(
+    error: &crate::bridge::BridgeError,
+    budget: &crate::api::failover::FailoverBudget,
+    explicit_single: bool,
+) -> bool {
+    if matches!(error, crate::bridge::BridgeError::ConnectBeforeSend(_)) {
+        return request_only_retry(error, budget);
+    }
+    let Some(delay) = in_place_retry_delay(error, explicit_single) else {
+        return false;
+    };
+    if budget.remaining() <= delay || !budget.reserve_same_channel_retry() {
+        return false;
+    }
+    tokio::time::sleep(delay).await;
+    true
 }
 
 /// Avoid replaying work whose acceptance is unknown. Skip to a different
@@ -995,7 +1032,11 @@ pub(crate) async fn handle_chat_completions(
                         if pinned_provider.is_some() && super::provider_prefix::stops_recovery(e) {
                             break res;
                         }
-                        if request_only && request_only_retry(e, &failover_budget) {
+                        if request_only && retry_protected_channel(
+                            e,
+                            &failover_budget,
+                            ch_ref.as_ref().is_some_and(crate::channel::Channel::retries_in_place),
+                        ).await {
                             crate::purge::record_retry();
                             continue;
                         }
@@ -1332,11 +1373,7 @@ pub(crate) async fn handle_chat_completions(
                         used_channel_id = cid;
                         break;
                     }
-                    // P1：冷却时长 = max(60, Retry-After 解析值)——上游显式
-                    // 告知的恢复时间优先于固定 60s 基础值（指数退避在此基础上倍增）；
-                    // failover 前按解析值等待（计入预算）：仅当上游明确要求
-                    // 等待时才等，且上限 RETRY_AFTER_WAIT_CAP_SECS 并受
-                    // failover 总预算剩余时间约束。
+                    // Retry-After still extends the failed channel's cooldown.
                     let retry_after = if key_failure_only {
                         0 // Retry-After was applied to the failed key, not the next channel.
                     } else {
@@ -1362,15 +1399,7 @@ pub(crate) async fn handle_chat_completions(
                                 .mark_cooldown(cid, e.to_string(), retry_after.max(60));
                         }
                     }
-                    let wait = retry_after.min(RETRY_AFTER_WAIT_CAP_SECS);
-                    if wait > 0
-                        && failover_budget.remaining() >= std::time::Duration::from_secs(wait)
-                    {
-                        tracing::info!(
-                            "chat_stream failover: waiting {wait}s for Retry-After before switching channel"
-                        );
-                        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-                    }
+                    // Retry-After belongs to the failed channel, not its backup.
                     tracing::warn!(
                         "chat_stream failover: channel {cid:?} failed: {e}, trying next channel"
                     );
@@ -1967,6 +1996,7 @@ pub(crate) async fn handle_chat_completions(
                         .text(crate::bridge::SSE_KEEPALIVE_TEXT),
                 )
                 .into_response();
+            crate::sse::mark_unbuffered(resp.headers_mut());
             // 预算不够时**只能靠响应头告知**：流一旦开始，正文碎片已经逐帧
             // 发出去了，事后收不回来（与 OpenAI 面非流式那条 `x-aigx-finish-detail`
             // 同一语义，只是这里在首帧之前就能判定，所以用请求期的事实）。
@@ -2309,7 +2339,16 @@ pub(crate) async fn handle_chat_completions(
                         if pinned_provider.is_some() && super::provider_prefix::stops_recovery(e) {
                             break res;
                         }
-                        if request_only && request_only_retry(e, &failover_budget) {
+                        if request_only
+                            && retry_protected_channel(
+                                e,
+                                &failover_budget,
+                                ch_ref
+                                    .as_ref()
+                                    .is_some_and(crate::channel::Channel::retries_in_place),
+                            )
+                            .await
+                        {
                             crate::purge::record_retry();
                             continue;
                         }
@@ -2680,15 +2719,7 @@ pub(crate) async fn handle_chat_completions(
                                 .mark_cooldown(cid, e.to_string(), retry_after.max(60));
                         }
                     }
-                    let wait = retry_after.min(RETRY_AFTER_WAIT_CAP_SECS);
-                    if wait > 0
-                        && failover_budget.remaining() >= std::time::Duration::from_secs(wait)
-                    {
-                        tracing::info!(
-                            "chat failover: waiting {wait}s for Retry-After before switching channel"
-                        );
-                        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-                    }
+                    // Retry-After belongs to the failed channel, not its backup.
                     tracing::warn!(
                         "chat failover: channel {cid:?} failed: {e}, trying next channel"
                     );
@@ -3650,6 +3681,31 @@ mod tests {
         ));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn protected_single_honors_short_overload_delay_once() {
+        use crate::api::failover::FailoverBudget;
+        use crate::bridge::BridgeError;
+        use std::time::Duration;
+
+        let attempt = |status, delay| {
+            BridgeError::upstream_status_with_retry_after(status, "overloaded", delay)
+        };
+        let budget = FailoverBudget::with_limits(5, Duration::from_secs(10));
+        let overload = attempt(503, Some(Duration::from_secs(2)));
+        assert!(!super::retry_protected_channel(&overload, &budget, false).await);
+        for error in [
+            attempt(429, Some(Duration::from_secs(2))),
+            attempt(503, None),
+            attempt(503, Some(Duration::from_secs(6))),
+        ] {
+            assert!(!super::retry_protected_channel(&error, &budget, true).await);
+        }
+        let start = tokio::time::Instant::now();
+        assert!(super::retry_protected_channel(&overload, &budget, true).await);
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+        assert!(!super::retry_protected_channel(&overload, &budget, true).await);
+    }
+
     #[test]
     fn key_quota_code_does_not_authorize_replaying_a_429() {
         use crate::bridge::{BridgeError, UpstreamErrorView, UpstreamWire};
@@ -3702,9 +3758,9 @@ mod tests {
         assert_eq!(budget.attempts(), 2);
     }
 
-    /// P1：Retry-After 提取与等待上限（retry-after 等待项自检）。
+    /// P1：Retry-After 提取，不把该上游等待时间转嫁给备选渠道。
     #[test]
-    fn retry_after_extraction_and_cap() {
+    fn retry_after_extraction() {
         use crate::bridge::BridgeError;
         use std::time::Duration;
         // 上游 429 带 Retry-After: 30 → 提取 30
@@ -3723,8 +3779,6 @@ mod tests {
             cause: "x".into(),
         };
         assert_eq!(super::bridge_error_retry_after_secs(&e), 0);
-        // 等待上限与预算约束在 failover 站点的实现里（wait>0 且
-        // remaining()>=wait 才 sleep），常量定义见 RETRY_AFTER_WAIT_CAP_SECS。
     }
 
     /// 响应缓存键（P1 性能）：确定性、固定 16 字符、任一投影字段变化换键、

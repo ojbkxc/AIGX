@@ -600,12 +600,34 @@ struct ChatTestAttemptError {
     message: String,
     retryable: bool,
     request_only_stops_failover: bool,
+    in_place_delay: Option<std::time::Duration>,
 }
 
 impl ChatTestAttemptError {
+    #[cfg(test)]
     fn from_http_status(status: u16, message: String) -> Self {
-        let probe = crate::bridge::BridgeError::upstream_status(status, message.clone());
+        Self::from_http_rejection(status, message, None)
+    }
+
+    fn from_http_rejection(
+        status: u16,
+        message: String,
+        retry_after: Option<std::time::Duration>,
+    ) -> Self {
+        let probe = crate::bridge::BridgeError::upstream_status_with_retry_after(
+            status,
+            message.clone(),
+            retry_after,
+        );
         Self::classify(Some(status), &probe, message)
+    }
+
+    fn from_send_error(error: &reqwest::Error) -> Self {
+        Self::classify(
+            None,
+            &crate::bridge::transport_error(error),
+            format!("Request failed: {error}"),
+        )
     }
 
     fn from_transport(message: String) -> Self {
@@ -628,6 +650,7 @@ impl ChatTestAttemptError {
             message: truncate_chars(message, CHAT_TEST_ATTEMPT_ERROR_CHARS),
             retryable: crate::api::openai::resolve::is_retryable_bridge_error(error),
             request_only_stops_failover: crate::api::openai::request_only_stops_failover(error),
+            in_place_delay: crate::api::openai::in_place_retry_delay(error, true),
         }
     }
 
@@ -798,8 +821,8 @@ where
 
 /// 逐候选尝试，直到成功 —— failover 的驱动（尝试本体由 `attempt` 注入，便于单测）。
 ///
-/// 每个渠道最多尝试一次。自动路由对受保护渠道沿用数据面的跨渠道重放判据，
-/// 但这个驱动不负责同渠道重试或换 Key。
+/// 普通渠道失败就切换。显式保护的单 Key 渠道最多在原地重试一次，
+/// 只在上游明确拒绝受理时重试；每次派发都经过相同的路由和请求预算。
 ///
 /// 自动请求使用共享预算；显式固定渠道诊断保留原有行为。
 #[allow(clippy::too_many_arguments)]
@@ -822,7 +845,11 @@ where
     let mut chain = trace;
     let mut last_error: Option<String> = None;
     let mut exhausted_reason = None;
-    for (ch, notice) in candidates {
+    let mut pending: std::collections::VecDeque<_> = candidates
+        .into_iter()
+        .map(|(channel, notice)| (channel, notice, false))
+        .collect();
+    while let Some((ch, notice, in_place_retry)) = pending.pop_front() {
         if let Some((budget, _)) = &budget {
             if !budget.can_attempt() {
                 exhausted_reason = Some(budget.exhausted_reason());
@@ -838,6 +865,9 @@ where
                     reason: reason.into(),
                 });
                 last_error.get_or_insert_with(|| "No eligible channel is available".into());
+                if in_place_retry {
+                    break;
+                }
                 continue;
             }
         };
@@ -849,6 +879,9 @@ where
                     reason: reason.into(),
                 });
                 last_error.get_or_insert_with(|| "No eligible channel is available".into());
+                if in_place_retry {
+                    break;
+                }
                 continue;
             }
         };
@@ -912,6 +945,21 @@ where
                 let request_only = budget.is_some() && ch.request_only_failures();
                 let retryable = err.allows_next_channel(request_only);
                 last_error = Some(err.message);
+                let retry_delay = err.in_place_delay.filter(|delay| {
+                    !in_place_retry
+                        && ch.retries_in_place()
+                        && budget.as_ref().is_some_and(|(budget, _)| {
+                            budget.can_attempt() && budget.remaining() > *delay
+                        })
+                });
+                if let Some(delay) = retry_delay {
+                    tokio::time::sleep(delay).await;
+                    // Do not switch providers after an explicitly pinned attempt,
+                    // even if the route disappears during the wait.
+                    pending.clear();
+                    pending.push_front((ch, None, true));
+                    continue;
+                }
                 if !retryable {
                     break;
                 }
@@ -1241,14 +1289,12 @@ async fn chat_test_attempt_once(
                 ctx.dispatch_probe.clone(),
             ))
             .into_response();
-            for (name, value) in [
-                ("Content-Type", "text/event-stream; charset=utf-8"),
-                ("Cache-Control", "no-cache"),
-            ] {
+            for (name, value) in [("Content-Type", "text/event-stream; charset=utf-8")] {
                 if let Ok(v) = axum::http::HeaderValue::from_str(value) {
                     response.headers_mut().insert(name, v);
                 }
             }
+            crate::sse::mark_unbuffered(response.headers_mut());
             return Ok(ChatTestSuccess {
                 response,
                 detail,
@@ -1357,28 +1403,23 @@ async fn chat_test_attempt_once(
         };
         let resp = match sent {
             Ok(resp) => resp,
-            Err(e) => {
-                return Err(ChatTestAttemptError::from_transport(format!(
-                    "Request failed: {e}"
-                )))
-            }
+            Err(e) => return Err(ChatTestAttemptError::from_send_error(&e)),
         };
         let status = resp.status();
         if !status.is_success() {
+            let retry_after = crate::bridge::parse_retry_after(resp.headers());
             let text = resp.text().await.unwrap_or_default();
-            return Err(ChatTestAttemptError::from_http_status(
+            return Err(ChatTestAttemptError::from_http_rejection(
                 status.as_u16(),
                 format!("Upstream HTTP {status}: {text}"),
+                retry_after,
             ));
         }
         if stream {
             // 流式：上游 SSE 字节流原样透传。
             // 不能再包一层 Sse::Event —— 那会产出 data: data: {...}
             // 嵌套帧，前端按 OpenAI SSE 解析时全部丢弃，表现为无回复。
-            let upstream_headers = [
-                ("Content-Type", "text/event-stream; charset=utf-8"),
-                ("Cache-Control", "no-cache"),
-            ];
+            let upstream_headers = [("Content-Type", "text/event-stream; charset=utf-8")];
             // 保活：透传流空闲期注入 ": keepalive" 注释行（与 responses 同法）
             let upstream_stream = resp.bytes_stream().boxed();
             let upstream_stream = if automatic {
@@ -1416,6 +1457,7 @@ async fn chat_test_attempt_once(
                     response.headers_mut().insert(name, value);
                 }
             }
+            crate::sse::mark_unbuffered(response.headers_mut());
             return Ok(ChatTestSuccess {
                 response,
                 detail,
@@ -1504,25 +1546,20 @@ async fn chat_test_attempt_once(
     req = ch.quirks.apply_headers(req);
     let resp = match req.send().await {
         Ok(resp) => resp,
-        Err(e) => {
-            return Err(ChatTestAttemptError::from_transport(format!(
-                "Request failed: {e}"
-            )))
-        }
+        Err(e) => return Err(ChatTestAttemptError::from_send_error(&e)),
     };
     let status = resp.status();
     if !status.is_success() {
+        let retry_after = crate::bridge::parse_retry_after(resp.headers());
         let text = resp.text().await.unwrap_or_default();
-        return Err(ChatTestAttemptError::from_http_status(
+        return Err(ChatTestAttemptError::from_http_rejection(
             status.as_u16(),
             format!("Upstream HTTP {status}: {text}"),
+            retry_after,
         ));
     }
     if stream {
-        let upstream_headers = [
-            ("Content-Type", "text/event-stream; charset=utf-8"),
-            ("Cache-Control", "no-cache"),
-        ];
+        let upstream_headers = [("Content-Type", "text/event-stream; charset=utf-8")];
         // B-06：显式 anthropic 透传路径经归一化器转成 OpenAI chunk（usage/
         // thinking/tool_use 不再丢）。归一化后的流是 OpenAI 形状，正好喂给
         // chat_test_logged_stream 的嗅探与记账。
@@ -1568,6 +1605,7 @@ async fn chat_test_attempt_once(
                 response.headers_mut().insert(name, v);
             }
         }
+        crate::sse::mark_unbuffered(response.headers_mut());
         return Ok(ChatTestSuccess {
             response,
             detail,
@@ -2290,6 +2328,17 @@ pub async fn handle_channel_chat_test(
         latency_ms,
         &failover.trace,
     );
+    if !user.is_admin() && !explicit_channel {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "success": false,
+                "error": "Model temporarily unavailable. Please try again later.",
+                "request_id": failover.trace.request_id,
+            })),
+        )
+            .into_response();
+    }
     // 结构化附带逐渠道明细（前端只读 `error` 字符串；`attempts` 供调试面展示链路）
     let filtered: Vec<Value> = failover
         .trace
@@ -3981,6 +4030,48 @@ mod tests {
         .boxed();
         let error = preflight_chat_sse(empty).await.err().unwrap();
         assert!(error.retryable);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn website_explicit_single_retries_known_overload_without_switching() {
+        use std::time::Duration;
+        let mut tried = Vec::new();
+        let mut selected = failover_channel("preferred", 10);
+        selected.failure_policy = crate::channel::ChannelFailurePolicy::RequestOnly;
+        let start = tokio::time::Instant::now();
+        let result = chat_test_failover(
+            vec![(selected, None), (failover_channel("backup", 5), None)],
+            "model",
+            |_, model| model.into(),
+            ChatTestTrace::default(),
+            Some((
+                FailoverBudget::with_limits(3, Duration::from_secs(8)),
+                Duration::from_secs(4),
+            )),
+            |_| None,
+            Ok,
+            |_| Ok(None),
+            |ch, ctx| {
+                tried.push(ch.id.clone());
+                let first = tried.len() == 1;
+                boxed_attempt(async move {
+                    if first {
+                        Err(ChatTestAttemptError::from_http_rejection(
+                            503,
+                            "upstream overloaded".into(),
+                            Some(Duration::from_secs(1)),
+                        ))
+                    } else {
+                        Ok(failover_success(&ctx, &ch.id))
+                    }
+                })
+            },
+        )
+        .await;
+        assert!(result.success.is_some());
+        assert_eq!(tried, ["preferred", "preferred"]);
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
+        assert_eq!(result.trace.attempt_details.len(), 2);
     }
 
     #[tokio::test]
