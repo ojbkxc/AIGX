@@ -736,8 +736,16 @@ impl OpenaiCompatibleBridge {
         let byte_stream = resp.bytes_stream();
 
         let chunk_stream = futures::stream::unfold(
-            (byte_stream, Vec::<u8>::new(), 0usize, 0usize, id, model),
-            |(mut byte_stream, mut buf, mut start, mut scan, id, model)| async move {
+            (
+                byte_stream,
+                Vec::<u8>::new(),
+                0usize,
+                0usize,
+                id,
+                model,
+                false,
+            ),
+            |(mut byte_stream, mut buf, mut start, mut scan, id, model, mut started)| async move {
                 use futures::StreamExt;
                 loop {
                     // start=已消费起点；scan=已扫描上限。不变量：start>0 时 scan==start。
@@ -765,7 +773,7 @@ impl OpenaiCompatibleBridge {
                         let chunk = if keepalive {
                             None
                         } else {
-                            parse_sse_event(event, &id, &model)
+                            parse_chat_stream_event(event, &id, &model, &mut started)
                         };
                         start = end;
                         scan = end;
@@ -780,7 +788,10 @@ impl OpenaiCompatibleBridge {
                             scan = 0;
                         }
                         if let Some(chunk) = chunk {
-                            return Some((chunk, (byte_stream, buf, start, scan, id, model)));
+                            return Some((
+                                chunk,
+                                (byte_stream, buf, start, scan, id, model, started),
+                            ));
                         }
                         continue;
                     }
@@ -804,14 +815,14 @@ impl OpenaiCompatibleBridge {
                                         "SSE event exceeds {} bytes without terminator",
                                         crate::sse::MAX_EVENT_BYTES
                                     ))),
-                                    (byte_stream, buf, start, scan, id, model),
+                                    (byte_stream, buf, start, scan, id, model, started),
                                 ));
                             }
                         }
                         Some(Err(e)) => {
                             return Some((
                                 Err(BridgeError::Transport(e.to_string())),
-                                (byte_stream, buf, start, scan, id, model),
+                                (byte_stream, buf, start, scan, id, model, started),
                             ));
                         }
                         None => {
@@ -832,7 +843,7 @@ impl OpenaiCompatibleBridge {
                                 {
                                     None
                                 } else {
-                                    parse_sse_event(tail, &id, &model)
+                                    parse_chat_stream_event(tail, &id, &model, &mut started)
                                 };
                                 buf.clear();
                                 start = 0;
@@ -840,7 +851,7 @@ impl OpenaiCompatibleBridge {
                                 if let Some(chunk) = chunk {
                                     return Some((
                                         chunk,
-                                        (byte_stream, buf, start, scan, id, model),
+                                        (byte_stream, buf, start, scan, id, model, started),
                                     ));
                                 }
                             }
@@ -1759,6 +1770,31 @@ where
     Ok(Some(wire))
 }
 
+/// Track upstream output separately from the transport-only [DONE] marker.
+fn parse_chat_stream_event(
+    event: &str,
+    id: &str,
+    model: &str,
+    started: &mut bool,
+) -> Option<Result<ChatChunk, BridgeError>> {
+    // After commitment this is the old parser without an extra frame scan.
+    if *started {
+        return parse_sse_event(event, id, model);
+    }
+    if event
+        .lines()
+        .find_map(|line| line.strip_prefix("data:").map(str::trim))
+        == Some("[DONE]")
+    {
+        return Some(Err(BridgeError::StreamAborted));
+    }
+    let chunk = parse_sse_event(event, id, model)?;
+    if let Ok(frame) = &chunk {
+        *started = frame.starts_response();
+    }
+    Some(chunk)
+}
+
 /// 解析单个 SSE 事件为 ChatChunk（`Ok`）或流内上游错误（`Err`）。
 ///
 /// 流内 `{"error":…}` 帧返回 `Err` 而不是空 chunk —— 上游 200 后中途失败
@@ -2464,6 +2500,30 @@ data: [DONE]\n\n";
             assert!(chunk.usage.is_some(), "usage 字段存在即 Some：{data}");
             assert_eq!(chunk.usage.as_ref().unwrap().total_tokens, 0, "{data}");
         }
+    }
+
+    #[test]
+    fn bare_done_cannot_commit_an_openai_stream() {
+        use crate::bridge::BridgeError;
+        let mut started = false;
+        let metadata = r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#;
+        assert!(super::parse_chat_stream_event(metadata, "id", "m", &mut started).is_some());
+        assert!(!started);
+        assert!(matches!(
+            super::parse_chat_stream_event("data: [DONE]", "id", "m", &mut started),
+            Some(Err(BridgeError::StreamAborted))
+        ));
+        let reasoning = r#"data: {"choices":[{"delta":{"reasoning_content":"working"}}]}"#;
+        assert!(super::parse_chat_stream_event(reasoning, "id", "m", &mut started).is_some());
+        assert!(started);
+        assert!(matches!(
+            super::parse_chat_stream_event("data:[DONE]", "id", "m", &mut started),
+            Some(Ok(_))
+        ));
+        let mut started = false;
+        let explicit_stop = r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
+        assert!(super::parse_chat_stream_event(explicit_stop, "id", "m", &mut started).is_some());
+        assert!(started);
     }
 
     /// 流式 chunk 轻量结构体解析与旧 Value 路径逐字段等价：

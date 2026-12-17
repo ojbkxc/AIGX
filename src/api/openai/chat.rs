@@ -257,18 +257,9 @@ pub(super) async fn guard_chat_prelude(
     const MAX_STARTUP_BYTES: usize = 256 * 1024;
     let mut buffered = Vec::new();
     let mut metadata_bytes = 0usize;
-    let is_partial_content = |text: &Option<String>| text.as_ref().is_some_and(|t| !t.is_empty());
     loop {
         let frame = stream.next().await.ok_or(BridgeError::StreamAborted)??;
-        let ready = is_partial_content(&frame.delta.content)
-            || is_partial_content(&frame.delta.reasoning)
-            || frame
-                .delta
-                .tool_calls
-                .as_ref()
-                .is_some_and(|calls| !calls.is_empty())
-            || frame.finish_reason.is_some();
-        if ready {
+        if frame.starts_response() {
             buffered.push(Ok(frame));
             let tail = crate::bridge::idle_timeout_stream(stream);
             return Ok(Box::pin(futures::stream::iter(buffered).chain(tail)));
@@ -1068,8 +1059,22 @@ pub(crate) async fn handle_chat_completions(
                             crate::purge::record_retry();
                             continue;
                         }
-                        // 瞬态过载 503：先同渠道有界短重试（不换 Key、不换渠道）。
-                        if !request_only && retry_transient_overload_in_place(
+                        // A definitive overload is known before the stream is
+                        // committed. Prefer a currently eligible same-model
+                        // backup over waiting on the overloaded supplier.
+                        let has_backup = !request_only && pinned_provider.is_none()
+                            && super::resolve::is_transient_overload(e)
+                            && remaining_plan.as_slice().iter().any(
+                                |(name, (_, _, candidate, target))| {
+                                    *name == plan_model && candidate.as_ref().is_some_and(|backup| {
+                                        Some(backup.id.as_str()) != cid.as_deref()
+                                            && super::resolve::formal_route_exclusion(
+                                                &state, backup, name, target.as_deref(), false,
+                                            ).is_none()
+                                    })
+                                },
+                            );
+                        if !request_only && !has_backup && retry_transient_overload_in_place(
                             e,
                             &mut overload_retries,
                             &failover_budget,
@@ -2204,7 +2209,8 @@ pub(crate) async fn handle_chat_completions(
             &purge_cfg,
         );
         let mut route_recheck_skipped = 0usize;
-        for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+        let mut remaining_plan = attempt_plan.into_iter();
+        while let Some((plan_model, (bridge, cid, ch_ref, hit_target))) = remaining_plan.next() {
             let route_exclusion = || {
                 ch_ref.as_ref().and_then(|ch| {
                     super::resolve::formal_route_exclusion(
@@ -2386,8 +2392,27 @@ pub(crate) async fn handle_chat_completions(
                             crate::purge::record_retry();
                             continue;
                         }
-                        // 瞬态过载 503：先同渠道有界短重试（口径同流式侧）。
+                        let has_backup = !request_only
+                            && pinned_provider.is_none()
+                            && super::resolve::is_transient_overload(e)
+                            && remaining_plan.as_slice().iter().any(
+                                |(name, (_, _, candidate, target))| {
+                                    *name == plan_model
+                                        && candidate.as_ref().is_some_and(|backup| {
+                                            Some(backup.id.as_str()) != cid.as_deref()
+                                                && super::resolve::formal_route_exclusion(
+                                                    &state,
+                                                    backup,
+                                                    name,
+                                                    target.as_deref(),
+                                                    false,
+                                                )
+                                                .is_none()
+                                        })
+                                },
+                            );
                         if !request_only
+                            && !has_backup
                             && retry_transient_overload_in_place(
                                 e,
                                 &mut overload_retries,

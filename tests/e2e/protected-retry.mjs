@@ -86,3 +86,42 @@ export async function verifyProtectedRetry({ gateway, upstream, admin, newKey, p
     }
   }
 }
+
+export async function verifyBackupTakeover({ gateway, upstream, admin, newKey, password }) {
+  for (const [name, stream] of [['empty', true], ['503-stream', true], ['503-json', false]]) {
+    const model = `e2e-backup-takeover-${name}`;
+    const price = await admin('POST', '/api/pricing', {
+      model_name: model, input_price: 5000, output_price: 10000, price_type: 'token',
+    });
+    assert.ok(price.ok, `${model}: fixture tariff`);
+    const channels = [];
+    for (const [route, priority] of [['primary', 200], ['backup', 100]]) {
+      const result = await admin('POST', '/api/channels', {
+        name: `${model}-${route}`, channel_type: 'openai_compatible', base_url: `${upstream}/v1`,
+        models: [model], status: 'enabled', priority, weight: 100,
+        api_key: `sk-fixture-takeover-${route}`,
+      });
+      assert.ok(result.ok && result.body?.data?.id, `${model}: fixture channel`);
+      channels.push(result.body.data.id);
+    }
+    const key = await newKey(model, [model]);
+    const response = await fetch(`${gateway}/v1/chat/completions`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key.key}` },
+      body: JSON.stringify({ model, stream, max_tokens: 64, messages: [{ role: 'user', content: `backup ${name}` }] }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const text = await response.text();
+    assert.equal(response.status, 200, `${model}: only the backup response is visible`);
+    const marker = '你好，我是 AIGX 测试回复。';
+    assert.equal(text.split(marker).length - 1, stream ? 4 : 1, `${model}: backup reply exactly once`);
+    if (stream) assert.equal(text.split('data: [DONE]').length - 1, 1, `${model}: one terminal frame`);
+    const countsReply = await fetch(`${upstream}/test/request-only-counts`, { signal: AbortSignal.timeout(5000) });
+    assert.ok(countsReply.ok);
+    const counts = await countsReply.json();
+    assert.equal(counts[`${model}:primary`], 1, `${model}: do not retry the unavailable primary`);
+    assert.equal(counts[`${model}:backup`], 1, `${model}: one backup attempt`);
+    for (const id of channels) {
+      assert.ok((await admin('DELETE', `/api/channels/${id}`, { password })).ok, `${model}: remove fixture route`);
+    }
+  }
+}

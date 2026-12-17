@@ -104,6 +104,19 @@ const server = http.createServer((req, res) => {
         } }));
       }
     }
+    if (model.startsWith('e2e-backup-takeover-') && req.url === '/v1/chat/completions') {
+      const primary = req.headers.authorization === 'Bearer sk-fixture-takeover-primary';
+      const name = `${model}:${primary ? 'primary' : 'backup'}`;
+      requestOnlyCalls.set(name, (requestOnlyCalls.get(name) ?? 0) + 1);
+      if (primary && model.endsWith('-empty')) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        return res.end('data: {"choices":[{"delta":{"role":"assistant"}}]}\n\ndata: [DONE]\n\n');
+      }
+      if (primary) {
+        res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '3' });
+        return res.end(JSON.stringify({ error: { message: 'fixture upstream overloaded', type: 'server_error' } }));
+      }
+    }
     if (model.startsWith('e2e-protected-retry-') && req.url === '/v1/chat/completions') {
       const primary = req.headers.authorization === 'Bearer sk-fixture-protected-primary';
       const route = primary ? 'primary' : 'backup';

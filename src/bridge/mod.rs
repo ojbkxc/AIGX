@@ -384,6 +384,19 @@ pub struct ChatChunk {
     pub usage: Option<UsageStats>,
 }
 
+impl ChatChunk {
+    pub(crate) fn starts_response(&self) -> bool {
+        self.delta.content.as_ref().is_some_and(|t| !t.is_empty())
+            || self.delta.reasoning.as_ref().is_some_and(|t| !t.is_empty())
+            || self
+                .delta
+                .tool_calls
+                .as_ref()
+                .is_some_and(|calls| !calls.is_empty())
+            || self.finish_reason.is_some()
+    }
+}
+
 /// 聊天增量
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChatDelta {

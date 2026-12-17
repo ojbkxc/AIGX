@@ -57,12 +57,12 @@ async function fixture(port = 0) {
       let text = '';
       for await (const chunk of req) {
         text += chunk;
-        if (text.length > 4096) return res.writeHead(413).end();
+        if (text.length > 128 * 1024) return res.writeHead(413).end();
       }
       const { model, messages } = JSON.parse(text);
       const name = typeof model === 'string' && model.startsWith(prefix) ? model.slice(prefix.length) : '';
       const id = messages?.map((m) => typeof m.content === 'string' ? m.content : '')
-        .find((line) => /^bench:[0-9a-f-]{36}$/.test(line));
+        .map((line) => /(?:^|\s)(bench:[0-9a-f-]{36})(?:$|\s)/.exec(line)?.[1]).find(Boolean);
       if (!id || !cases.includes(name)) return res.writeHead(400).end();
       if (counts.size >= 100_000 && !counts.has(id)) return res.writeHead(503).end();
       const lane = match[1];
@@ -159,11 +159,14 @@ function percentile(values, p) {
 function summarize(name, rows, events) {
   const valid = rows.filter((row) => row.done && !row.errorFrame && !row.transportError
     && row.content.join('') === payloadTexts.join(''));
+  const validRows = new Set(valid);
   const times = valid.flatMap((row) => row.firstMs == null ? [] : [row.firstMs]);
   const fixtureObserved = rows.filter((row) => events[row.id]).length;
   return {
     requests: rows.length,
     complete: valid.length,
+    silentIncomplete: rows.filter((row) => row.status === 200 && !row.errorFrame
+      && !row.transportError && !validRows.has(row)).length,
     fixtureObserved,
     validContinuations: name === 'midstream'
       ? rows.filter((row) => row.content.join('') === payloadTexts[0] && !row.done
@@ -233,7 +236,17 @@ if (process.argv[2] === '--fixture') {
   for (const [label, endpoint, key] of targets) {
     if (endpoint) reports[label] = await run(localUrl(endpoint), key, origin, samples, concurrency, deadlineMs);
   }
-  assert(reports.AIGX && reports.Agent2API, 'Set both gateway URLs for a valid comparison');
+  if (process.argv[2] === '--single-aigx') {
+    assert(reports.AIGX && !reports.Agent2API && !reports['AIGX → Agent2API'],
+      'A single-gateway result must not be presented as a comparison');
+  } else {
+    assert(reports.AIGX && reports.Agent2API, 'Set both gateway URLs for a valid comparison');
+  }
+  for (const [label, report] of Object.entries(reports)) {
+    for (const [name, result] of Object.entries(report)) {
+      assert.equal(result.fixtureObserved, result.requests, `${label} / ${name}: missing fixture hits; do not compare`);
+    }
+  }
   process.stdout.write(JSON.stringify({ samples, concurrency, deadlineMs, reports }, null, 2) + '\n');
 }
 

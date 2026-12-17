@@ -23,4 +23,5 @@ A2A 既可能是上游又是对照组。把稳定的 A2A 渠道标成「只处�
 1. 用 `node tools/bench/failover-compare.mjs --fixture 4179` 启动回环上游。两个独立网关都只连接同一个回环夹具的 `/primary/v1` 和 `/backup/v1`，主备优先级相同。配置夹具 `GET /primary/v1/models` 返回的六个模型；`bench-failover-protected` 在主渠道上配置单 Key 原地重试。不要填生产网关、上游或凭证。
 2. 为隔离部署的两个网关设 `AIGX_BENCH_URL`、`A2A_BENCH_URL`（到 `/v1`，只支持 127.0.0.1），分别使用独立测试 Key，设置 `FAILOVER_FIXTURE_URL=http://127.0.0.1:4179`，然后执行 `node tools/bench/failover-compare.mjs`。可用 `FAILOVER_SAMPLES`、`FAILOVER_CONCURRENCY`、`FAILOVER_DEADLINE_MS` 固定负载与时限。链式测试再启用 `AIGX_A2A_BENCH_URL`，报告单列。
 3. 分别记录正常、快速失败、慢首字、空流、首内容后断线和保护渠道场景。只在确认每条请求恰好对应夹具计数（`fixtureObserved` 与 `requests` 一致）时对比；实际首内容时间取首次非空内容而不是注释、HTTP 头或空事件。对照报告至少包含 P95/P99、完成率、备用接管、额外派发和重复正文。
-4. 该工具不能用响应内容推断扣费。另用隔离测试账户/密钥查销售和上游账单，校验只结算一次；做多实例并发对照后再灰度。代码和夹具检查通过不能替代真实的双网关实测或线上灰度。
+4. 单独验证 AIGX 时可用 `--single-aigx`，不能拿这个结果与其他产品排名。夹具必须看到每条请求；`silentIncomplete` 单列记录 HTTP 200 却没有完整结果的请求。
+5. 该工具不能用响应内容推断扣费。另用隔离测试账户/密钥查销售和上游账单，校验只结算一次；做多实例并发对照后再灰度。代码和夹具检查通过不能替代真实的双网关实测或线上灰度。
