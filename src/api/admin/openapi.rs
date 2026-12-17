@@ -395,6 +395,10 @@ fn paths_tokens() -> Value {
 }
 
 fn paths_pricing() -> Value {
+    let mut estimate = op_body("定价", "费用试算", "model/input_tokens/output_tokens 等估算字段");
+    estimate["responses"]["200"]["description"] = json!(
+        "data.cost_cny 为人民币预计费用，data.cost_quoted 为预计额度；data.cost_usd 为已弃用的兼容字段，数值仍为人民币，并非美元。"
+    );
     json!({
         "/api/pricing": {
             "get": op("定价", "列出模型定价目录"),
@@ -403,9 +407,7 @@ fn paths_pricing() -> Value {
         "/api/pricing/{id}": {
             "delete": op_params("定价", "删除定价条目", &[path_param("id")])
         },
-        "/api/pricing/estimate": {
-            "post": op_body("定价", "费用试算", "model/input_tokens/output_tokens 等估算字段")
-        },
+        "/api/pricing/estimate": { "post": estimate },
         "/api/pricing/exchange-rates": {
             "get": op("定价", "查询多币种汇率（顶层 configured 区分显式配置与兜底值）"),
             "put": op_body("定价", "更新汇率", "rates: object（币种代码 → 汇率）")
