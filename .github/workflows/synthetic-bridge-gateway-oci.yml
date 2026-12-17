@@ -15,6 +15,10 @@ on:
         description: "Observe fixed 256/512 paced localhost cohorts on a shared two-CPU budget"
         type: boolean
         default: false
+      verify_magpie_bridge:
+        description: "Verify one pinned original Magpie hook through an isolated fixture channel"
+        type: boolean
+        default: false
       verify_worker_bridge:
         description: "Verify the exact built-in worker through an isolated fixture channel"
         type: boolean
@@ -25,6 +29,8 @@ on:
       - .github/workflows/synthetic-bridge-gateway-oci.yml
       - src/app/bootstrap.rs
       - src/app/bridge_gateway_tests.rs
+      - src/app/bridge_gateway_magpie_tests.rs
+      - tests/magpie-discovery/**
       - src/app/bridge_gateway_overload_tests.rs
       - src/app/bridge_gateway_paced_tests.rs
       - src/plugin_package/receipts.rs
@@ -41,6 +47,7 @@ jobs:
     timeout-minutes: 40
     env:
       OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+      AIGX_VERIFY_MAGPIE_BRIDGE: ${{ contains(github.event.head_commit.message, '[gateway-magpie]') || inputs.verify_magpie_bridge == true }}
       AIGX_VERIFY_WORKER_BRIDGE: ${{ contains(github.event.head_commit.message, '[gateway-worker]') || inputs.verify_worker_bridge == true }}
     steps:
       - uses: actions/checkout@v4
@@ -188,6 +195,99 @@ jobs:
             cleanup
             id=""
           done
+      - name: Verify original Magpie hook through the isolated gateway and wallet
+        if: env.AIGX_VERIFY_MAGPIE_BRIDGE == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$GATEWAY_FIXTURE_STAGE"
+          (cd "$stage"; sha256sum --strict --check SHA256SUMS)
+          # Existing fixture step installs only the public CA for AIGX bootstrap.
+          test -f "$stage/public-ca.pem"
+          install -d -m 0777 "$stage/magpie-ipc"
+          bash tests/magpie-discovery/stage-pinned.sh "$stage"
+          gateway=""
+          bun=""
+          driver=""
+          cleanup() {
+            for cid in "$bun" "$gateway"; do
+              if [[ -n "$cid" ]]; then timeout 10s docker rm --force "$cid" >/dev/null || true; fi
+            done
+            if [[ -n "$driver" ]]; then wait "$driver" || true; fi
+          }
+          trap cleanup EXIT
+          target=app::bootstrap::bridge_gateway_tests::isolated_magpie_bridge_subprocess
+          gateway="$(docker create --platform linux/amd64 --pull never \
+            --network none --ipc none --cgroupns private --read-only --user 65534:65534 \
+            --cap-drop ALL --security-opt no-new-privileges=true --no-healthcheck \
+            --pids-limit 64 --cpus 1 --memory 512m --memory-swap 512m \
+            --mount "type=bind,source=$stage/aigx-gateway-test,target=/aigx-gateway-test,readonly" \
+            --mount "type=bind,source=$stage/public-ca.pem,target=/etc/ssl/certs/ca-certificates.crt,readonly" \
+            --mount "type=bind,source=$stage/magpie-ipc,target=/magpie-fixture-ipc" \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777 \
+            --env HOME=/tmp --env TMPDIR=/tmp \
+            --entrypoint /aigx-gateway-test "$OCI_IMAGE" --ignored --exact "$target" --nocapture)"
+          bun="$(docker create --interactive --platform linux/amd64 --pull never \
+            --network none --ipc none --cgroupns private --read-only --user 65534:65534 \
+            --cap-drop ALL --security-opt no-new-privileges=true --no-healthcheck \
+            --pids-limit 64 --cpus 1 --memory 384m --memory-swap 384m \
+            --mount "type=bind,source=$stage/probe,target=/probe,readonly" \
+            --workdir /probe --env HOME=/nonexistent --env BUN_INSTALL_CACHE_DIR=/nonexistent \
+            --env AIGX_PINNED_MAGPIE_OCI=1 \
+            --entrypoint /probe/bun "$OCI_IMAGE" --no-env-file --no-install /probe/gateway-probe.mjs)"
+          docker inspect "$gateway" "$bun" | python3 -c '
+          import json,sys
+          gateway,bun=json.load(sys.stdin)
+          stage,target=sys.argv[1:]
+          for entry,mem in ((gateway,512),(bun,384)):
+              h,c=entry["HostConfig"],entry["Config"]
+              assert c["User"]=="65534:65534" and not c["Tty"]
+              assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
+              assert h["ReadonlyRootfs"] and not h["Privileged"]
+              assert h["CapDrop"]==["ALL"] and not h["CapAdd"]
+              assert set(h["SecurityOpt"])=={"no-new-privileges=true"}
+              assert h["PidsLimit"]==64 and h["NanoCpus"]==10**9
+              assert h["Memory"]==h["MemorySwap"]==mem*1024**2
+              assert not h["PortBindings"]
+          g,b=gateway["Config"],bun["Config"]
+          assert g["Entrypoint"]==["/aigx-gateway-test"] and not g["OpenStdin"]
+          assert g["Cmd"]==["--ignored","--exact",target,"--nocapture"]
+          assert b["Entrypoint"]==["/probe/bun"] and b["OpenStdin"]
+          assert b["Cmd"]==["--no-env-file","--no-install","/probe/gateway-probe.mjs"]
+          assert b["WorkingDir"]=="/probe"
+          def binds(entry):
+              result={}
+              for m in entry["Mounts"]:
+                  if m["Type"]=="tmpfs":
+                      continue
+                  assert m["Type"]=="bind" and m["Destination"] not in result
+                  result[m["Destination"]]=(m["Source"],m["RW"])
+              return result
+          assert gateway["HostConfig"]["Tmpfs"]=={"/tmp":"rw,nosuid,nodev,noexec,size=128m,mode=1777"}
+          assert not bun["HostConfig"]["Tmpfs"]
+          assert binds(gateway)=={
+              "/aigx-gateway-test":(stage+"/aigx-gateway-test",False),
+              "/etc/ssl/certs/ca-certificates.crt":(stage+"/public-ca.pem",False),
+              "/magpie-fixture-ipc":(stage+"/magpie-ipc",True),
+          }
+          assert binds(bun)=={"/probe":(stage+"/probe",False)}
+          ' "$stage" "$target"
+          timeout --kill-after=5s 48s docker start --attach "$gateway" > "$stage/magpie-gateway.log" 2>&1 &
+          driver=$!
+          if ! python3 tests/magpie-discovery/relay-gateway.py "$stage/magpie-ipc" "$bun"; then
+            cat "$stage/magpie-gateway.log"
+            exit 1
+          fi
+          if ! wait "$driver"; then
+            cat "$stage/magpie-gateway.log"
+            exit 1
+          fi
+          driver=""
+          cat "$stage/magpie-gateway.log"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$gateway")" = "exited 0"
+          grep -F "test $target ... ok" "$stage/magpie-gateway.log"
+          grep -F '1 passed; 0 failed' "$stage/magpie-gateway.log"
+          printf '%s\n' 'original-magpie-offline-gateway-sse-wallet-verified'
       - name: Delete test staging
         if: always()
         shell: bash

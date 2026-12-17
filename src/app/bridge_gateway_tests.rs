@@ -13,12 +13,16 @@ use std::{
 };
 use tower::ServiceExt;
 
+#[path = "bridge_gateway_magpie_tests.rs"]
+mod magpie;
+
 #[path = "bridge_gateway_overload_tests.rs"]
 pub(super) mod overload;
 #[path = "bridge_gateway_paced_tests.rs"]
 pub(super) mod paced;
 
 pub(super) static ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(super) static MAGPIE_BRIDGE_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static LOOPBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static OVERLOAD_ACTIVE: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "experimental-plugin-trial")]
@@ -75,6 +79,49 @@ fn isolated_worker_bridge_subprocess() -> anyhow::Result<()> {
         "synthetic-worker-bridge-passed",
         25,
     )
+}
+
+#[test]
+#[ignore = "pinned offline Magpie relay available only in isolated CI"]
+fn isolated_magpie_bridge_subprocess() -> anyhow::Result<()> {
+    launch_fixture_child(
+        "app::bootstrap::bridge_gateway_tests::isolated_magpie_bridge_child",
+        "synthetic-magpie-bridge-passed",
+        35,
+    )
+}
+
+#[tokio::test]
+#[ignore = "child of isolated_magpie_bridge_subprocess"]
+async fn isolated_magpie_bridge_child() -> anyhow::Result<()> {
+    run_child(&MAGPIE_BRIDGE_ACTIVE, "synthetic-magpie-bridge-passed").await
+}
+
+pub(super) async fn exercise_magpie_bridge(
+    state: AppState,
+    config: &crate::config::AppConfig,
+) -> anyhow::Result<()> {
+    require_network_isolation()?;
+    assert!(state.channel_store.list().is_empty());
+    let bridge = Arc::new(OrderedBridge {
+        mounted_magpie: true,
+        ..Default::default()
+    });
+    let (user, auth) = provision_with_bridge(&state, MODEL, bridge.clone())?;
+    verify_provisioned_route(
+        state,
+        config,
+        MODEL,
+        bridge,
+        user,
+        auth,
+        FixtureExpectation {
+            text: "ok",
+            usage: Some((2, 1, 3)),
+            rust_calls: 0,
+        },
+    )
+    .await
 }
 
 #[test]
@@ -185,7 +232,11 @@ pub(super) async fn exercise_worker_bridge(
         bridge,
         user,
         auth,
-        "builtin fixture completed",
+        FixtureExpectation {
+            text: "builtin fixture completed",
+            usage: Some((3, 2, 5)),
+            rust_calls: 1,
+        },
     )
     .await
 }
@@ -283,6 +334,7 @@ struct OrderedBridge {
     hold_admission: Option<Arc<tokio::sync::Semaphore>>,
     #[cfg(feature = "experimental-plugin-trial")]
     mounted_worker: bool,
+    mounted_magpie: bool,
 }
 
 #[async_trait::async_trait]
@@ -328,6 +380,12 @@ impl crate::bridge::Bridge for OrderedBridge {
                 503,
                 "synthetic upstream overloaded",
             ));
+        }
+        if self.mounted_magpie {
+            return magpie::fixture_stream(&req.model).await.map_err(|error| {
+                eprintln!("offline Magpie fixture rejected reply: {error:#}");
+                crate::bridge::BridgeError::StreamAborted
+            });
         }
         #[cfg(feature = "experimental-plugin-trial")]
         if self.mounted_worker {
@@ -430,7 +488,26 @@ async fn verify_route(
     model: &str,
 ) -> anyhow::Result<()> {
     let (bridge, user_id, auth) = provision_route(&state, model)?;
-    verify_provisioned_route(state, config, model, bridge, user_id, auth, "fixture reply").await
+    verify_provisioned_route(
+        state,
+        config,
+        model,
+        bridge,
+        user_id,
+        auth,
+        FixtureExpectation {
+            text: "fixture reply",
+            usage: None,
+            rust_calls: 1,
+        },
+    )
+    .await
+}
+
+struct FixtureExpectation {
+    text: &'static str,
+    usage: Option<(u64, u64, u64)>,
+    rust_calls: usize,
 }
 
 async fn verify_provisioned_route(
@@ -440,7 +517,7 @@ async fn verify_provisioned_route(
     bridge: Arc<OrderedBridge>,
     user_id: String,
     auth: String,
-    expected_text: &str,
+    expected_fixture: FixtureExpectation,
 ) -> anyhow::Result<()> {
     let interrupted = model == INTERRUPTED_MODEL;
     let router = build_router(state.clone(), config);
@@ -463,7 +540,7 @@ async fn verify_provisioned_route(
     );
 
     let mut body = json!({"model":model,"stream":true,"max_tokens":32,"messages":[{"role":"user","content":"Fixture"}]});
-    if expected_text == "builtin fixture completed" {
+    if expected_fixture.usage.is_some() {
         body["stream_options"] = json!({"include_usage": true});
     }
     let response = router
@@ -514,13 +591,23 @@ async fn verify_provisioned_route(
             continue;
         }
         assert_eq!(error_count, 0, "data after interruption: {wire}");
-        content_count += usize::from(chunk["choices"][0]["delta"]["content"] == expected_text);
-        stop_count += usize::from(chunk["choices"][0]["finish_reason"] == "stop");
-        if chunk["usage"]["prompt_tokens"] == 3
-            && chunk["usage"]["completion_tokens"] == 2
-            && chunk["usage"]["total_tokens"] == 5
+        if let Some(text) = chunk["choices"][0]["delta"]["content"]
+            .as_str()
+            .filter(|text| !text.is_empty())
         {
-            expected_usage_count += 1;
+            if expected_fixture.usage.is_some() {
+                assert_eq!(text, expected_fixture.text, "{wire}");
+            }
+            content_count += usize::from(text == expected_fixture.text);
+        }
+        stop_count += usize::from(chunk["choices"][0]["finish_reason"] == "stop");
+        if let Some((prompt, completion, total)) = expected_fixture.usage {
+            if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
+                assert_eq!(usage["prompt_tokens"], prompt, "{wire}");
+                assert_eq!(usage["completion_tokens"], completion, "{wire}");
+                assert_eq!(usage["total_tokens"], total, "{wire}");
+                expected_usage_count += 1;
+            }
         }
     }
     if interrupted {
@@ -541,7 +628,7 @@ async fn verify_provisioned_route(
             "{wire}"
         );
     }
-    if expected_text == "builtin fixture completed" {
+    if expected_fixture.usage.is_some() {
         assert_eq!(
             expected_usage_count, 1,
             "usage must come from one synthetic terminal"
@@ -563,7 +650,7 @@ async fn verify_provisioned_route(
             .collect::<Vec<_>>(),
         expected
     );
-    assert_eq!(bridge.success.calls(), 1);
+    assert_eq!(bridge.success.calls(), expected_fixture.rust_calls);
 
     let dir = crate::config::expand_path(&config.server.data_dir).join("data");
     let reopened = Arc::new(crate::storage::FileStore::open(dir)?);
