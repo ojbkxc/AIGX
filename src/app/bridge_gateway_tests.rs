@@ -120,7 +120,8 @@ pub(super) async fn exercise(
     );
     verify_route(state.clone(), config, MODEL).await?;
     verify_route(state.clone(), config, FAILOVER_MODEL).await?;
-    verify_route(state, config, INTERRUPTED_MODEL).await
+    verify_route(state.clone(), config, INTERRUPTED_MODEL).await?;
+    verify_package_receipts(state, config).await
 }
 
 const FAILOVER_MODEL: &str = "aigx-synthetic-bridge-failover";
@@ -358,4 +359,184 @@ async fn verify_route(
     );
     assert_eq!(page["reserved_quota"], "0", "{page}");
     Ok(())
+}
+
+async fn verify_package_receipts(
+    state: AppState,
+    config: &crate::config::AppConfig,
+) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    const RECEIPTS: &str = "/api/plugins/package/receipts";
+    const INSPECT: &str = "/api/plugins/package/inspect";
+    let router = build_router(state.clone(), config);
+    let sessions = crate::api::auth::SessionStore::new(&config.admin.session_secret, 1);
+    let admin = state.user_store.create(
+        "receipt-admin@example.test",
+        "Fixture-Pass-Long-321",
+        crate::user::Role::Admin,
+        0,
+    )?;
+    let ordinary = state.user_store.create(
+        "receipt-user@example.test",
+        "Fixture-Pass-Long-321",
+        crate::user::Role::User,
+        0,
+    )?;
+    let auth = format!("Bearer {}", sessions.create_session(&admin.email).token);
+    let ordinary = format!("Bearer {}", sessions.create_session(&ordinary.email).token);
+    let unread = Body::from_stream(futures::stream::poll_fn(
+        |_| -> std::task::Poll<Option<Result<axum::body::Bytes, std::io::Error>>> {
+            panic!("unauthorized upload body was polled")
+        },
+    ));
+    let denied = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(RECEIPTS)
+                .header("authorization", ordinary.as_str())
+                .header("content-type", "application/zip")
+                .body(unread)?,
+        )
+        .await?;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    receipt_request(
+        &router,
+        &ordinary,
+        "GET",
+        RECEIPTS,
+        None,
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
+    let bytes = receipt_fixture(b"")?;
+    let hash = hex::encode(Sha256::digest(&bytes));
+    let inspect = receipt_request(
+        &router,
+        &auth,
+        "POST",
+        INSPECT,
+        Some((&bytes, &hash)),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(inspect["data"]["inspection"]["layout"], "recognized");
+    assert_eq!(
+        receipt_request(&router, &auth, "GET", RECEIPTS, None, StatusCode::OK).await?["data"]
+            ["receipts"],
+        json!([])
+    );
+    let first = receipt_request(
+        &router,
+        &auth,
+        "POST",
+        RECEIPTS,
+        Some((&bytes, &hash)),
+        StatusCode::OK,
+    )
+    .await?;
+    let record = &first["data"]["receipt"];
+    assert_eq!(record["state"], "inspected_pending");
+    assert_eq!(record["sha256"], hash);
+    assert_eq!(record["expected_digest_matched"], true);
+    assert_eq!(first["data"]["authorization"], "not_granted");
+    assert_eq!(first["data"]["publisher_signature"], "not_checked");
+    for field in [
+        "private-location.wasm",
+        "raw-fixture-material",
+        "runtime_ready",
+    ] {
+        assert!(!first.to_string().contains(field), "{first}");
+    }
+    assert_eq!(
+        receipt_request(
+            &router,
+            &auth,
+            "POST",
+            RECEIPTS,
+            Some((&bytes, &hash)),
+            StatusCode::OK
+        )
+        .await?,
+        first
+    );
+    receipt_request(
+        &router,
+        &auth,
+        "POST",
+        RECEIPTS,
+        Some((&bytes, &"0".repeat(64))),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await?;
+    let other = receipt_fixture(b"another-artifact")?;
+    let other_hash = hex::encode(Sha256::digest(&other));
+    receipt_request(
+        &router,
+        &auth,
+        "POST",
+        RECEIPTS,
+        Some((&other, &other_hash)),
+        StatusCode::CONFLICT,
+    )
+    .await?;
+    assert_eq!(
+        receipt_request(&router, &auth, "GET", RECEIPTS, None, StatusCode::OK).await?["data"]
+            ["receipts"],
+        json!([record])
+    );
+    let dir = crate::config::expand_path(&config.server.data_dir).join("data");
+    let reopened = crate::storage::FileStore::open(dir)?;
+    assert_eq!(
+        serde_json::to_value(crate::plugin_package::receipts::list(&reopened)?)?,
+        json!([record])
+    );
+    Ok(())
+}
+
+async fn receipt_request(
+    router: &axum::Router,
+    auth: &str,
+    method: &str,
+    path: &str,
+    upload: Option<(&[u8], &str)>,
+    status: StatusCode,
+) -> anyhow::Result<Value> {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", auth);
+    let body = if let Some((bytes, hash)) = upload {
+        req = req
+            .header("content-type", "application/zip")
+            .header("x-plugin-sha256", hash);
+        Body::from(bytes.to_vec())
+    } else {
+        Body::empty()
+    };
+    let response = router.clone().oneshot(req.body(body)?).await?;
+    let actual = response.status();
+    let bytes = to_bytes(response.into_body(), 256 * 1024).await?;
+    assert_eq!(
+        actual,
+        status,
+        "{method} {path}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn receipt_fixture(extra: &[u8]) -> anyhow::Result<Vec<u8>> {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opt = zip::write::SimpleFileOptions::default();
+    zip.start_file("pack.json", opt)?;
+    zip.write_all(br#"{"id":"receipt-fixture","version":"1.0.0","protocol":1,"providers":[{"id":"fixture"}],"entry":{"wasm32-unknown-unknown":"private-location.wasm"}}"#)?;
+    zip.start_file("wasm.json", opt)?;
+    zip.write_all(br#"{"abi":1,"requires":[],"origins":[],"ignored":"raw-fixture-material"}"#)?;
+    zip.start_file("private-location.wasm", opt)?;
+    zip.write_all(b"\0asm\x01\0\0\0")?;
+    zip.write_all(extra)?;
+    Ok(zip.finish()?.into_inner())
 }
