@@ -46,7 +46,7 @@ const PHASE_BUCKETS_US: [u64; 15] = [
     50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
     1_000_000, 5_000_000,
 ];
-const PHASE_LABELS: [&str; 7] = [
+const PHASE_LABELS: [&str; 9] = [
     "admission",
     "prompt_estimate",
     "reserve",
@@ -54,6 +54,8 @@ const PHASE_LABELS: [&str; 7] = [
     "upstream_attempt",
     "settle",
     "stream_finish",
+    "prompt_estimate_queue",
+    "prompt_estimate_compute",
 ];
 
 #[derive(Clone, Copy)]
@@ -66,6 +68,8 @@ pub(crate) enum GatewayPhase {
     UpstreamAttempt,
     Settle,
     StreamFinish,
+    PromptEstimateQueue,
+    PromptEstimateCompute,
 }
 
 #[must_use]
@@ -76,9 +80,19 @@ pub(crate) struct GatewayPhaseSample {
 
 impl Drop for GatewayPhaseSample {
     fn drop(&mut self) {
-        let micros = self.started.elapsed().as_micros().min(u64::MAX as u128) as u64;
-        global().record_gateway_phase(self.phase, micros);
+        global().record_gateway_phase(self.phase, micros(self.started.elapsed()));
     }
+}
+
+fn micros(elapsed: std::time::Duration) -> u64 {
+    elapsed.as_micros().min(u64::MAX as u128) as u64
+}
+
+pub(crate) fn record_prompt_estimate_parts(
+    queue: std::time::Duration,
+    compute: std::time::Duration,
+) {
+    global().record_prompt_estimate_parts(queue, compute);
 }
 
 // Disabled by default. Each phase has its own sample sequence so a regular
@@ -296,6 +310,15 @@ impl Metrics {
         let bucket = PHASE_BUCKETS_US.partition_point(|upper| *upper < micros);
         histogram.counts[bucket].fetch_add(1, Ordering::Relaxed);
         histogram.sum.fetch_add(micros, Ordering::Relaxed);
+    }
+
+    fn record_prompt_estimate_parts(
+        &self,
+        queue: std::time::Duration,
+        compute: std::time::Duration,
+    ) {
+        self.record_gateway_phase(GatewayPhase::PromptEstimateQueue, micros(queue));
+        self.record_gateway_phase(GatewayPhase::PromptEstimateCompute, micros(compute));
     }
 
     /// Count one recovery-pool capacity check on a process with that pool enabled.
@@ -670,6 +693,28 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampled_prompt_estimate_parts_record_distinct_durations() {
+        let m = Metrics::new();
+        m.record_prompt_estimate_parts(
+            std::time::Duration::from_micros(510),
+            std::time::Duration::from_micros(75),
+        );
+        let text = m.render();
+        for (phase, value) in [
+            ("prompt_estimate_queue", 510),
+            ("prompt_estimate_compute", 75),
+        ] {
+            assert!(text.contains(&format!(
+                "aigx_gateway_phase_us_count{{phase=\"{phase}\"}} 1\n"
+            )));
+            assert!(text.contains(&format!(
+                "aigx_gateway_phase_us_sum{{phase=\"{phase}\"}} {value}\n"
+            )));
+        }
+        assert!(text.contains("aigx_gateway_phase_us_count{phase=\"prompt_estimate\"} 0\n"));
+    }
 
     #[test]
     fn sampled_gateway_phase_histogram_has_fixed_labels_and_cumulative_buckets() {

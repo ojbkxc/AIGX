@@ -132,6 +132,28 @@ pub async fn count_chat_prompt_blocking_arc(model: String, req: Arc<ChatFormat>)
         .unwrap_or_default()
 }
 
+/// Same count and join fallback as the normal path; only used for the existing
+/// prompt-estimate sample cohort. Queue includes blocking-worker scheduling.
+pub(crate) async fn count_chat_prompt_blocking_arc_sampled(
+    model: String,
+    req: Arc<ChatFormat>,
+) -> u32 {
+    let queued_at = std::time::Instant::now();
+    match tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let count = count_chat_prompt(&model, &req);
+        (count, started.duration_since(queued_at), started.elapsed())
+    })
+    .await
+    {
+        Ok((count, queue, compute)) => {
+            crate::metrics::record_prompt_estimate_parts(queue, compute);
+            count
+        }
+        Err(_) => 0,
+    }
+}
+
 /// 在阻塞线程池执行纯文本估算（同 [`count_chat_prompt_blocking_arc`]）。
 pub async fn count_text_blocking(model: String, text: String) -> u32 {
     tokio::task::spawn_blocking(move || count_text(&model, &text))
@@ -232,8 +254,11 @@ mod tests {
             extra: None,
         };
         let sync_n = count_chat_prompt("gpt-4", &req);
-        let blocking_arc = count_chat_prompt_blocking_arc("gpt-4".into(), Arc::new(req)).await;
+        let req = Arc::new(req);
+        let blocking_arc = count_chat_prompt_blocking_arc("gpt-4".into(), Arc::clone(&req)).await;
         assert_eq!(sync_n, blocking_arc, "Arc 变体估算必须逐字一致");
+        let sampled = count_chat_prompt_blocking_arc_sampled("gpt-4".into(), req).await;
+        assert_eq!(sync_n, sampled, "分段采样不能改变估算");
 
         // 长文本（跨多个 64KB 切片）也必须一致——切片边界不改变计数
         let long = "hello world 你好 ".repeat(20_000); // ~320KB，跨 5 个切片

@@ -741,10 +741,16 @@ pub(crate) async fn handle_chat_completions(
     // 池执行，避免每请求阻塞 tokio worker 数毫秒到数十毫秒；R4：估算接口
     // 收 `Arc`，不再为估算深拷贝整包请求。
     let estimated_prompt_tokens = {
-        let _phase =
+        let estimate_sample =
             crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::PromptEstimate);
-        crate::token_estimate::count_chat_prompt_blocking_arc(model.clone(), Arc::clone(&chat_req))
-            .await as u64
+        let model = model.clone();
+        let req = Arc::clone(&chat_req);
+        let count = if estimate_sample.is_some() {
+            crate::token_estimate::count_chat_prompt_blocking_arc_sampled(model, req).await
+        } else {
+            crate::token_estimate::count_chat_prompt_blocking_arc(model, req).await
+        };
+        u64::from(count)
     };
     let estimated_completion_tokens = chat_req.max_tokens.unwrap_or(256).clamp(256, 4096) as u64;
     let reservation = match reserve_usage(
