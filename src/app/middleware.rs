@@ -4,6 +4,25 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::config;
 
+// Preserve the existing serializer's exact bytes; avoid rebuilding JSON
+// objects per admission rejection during overload.
+fn gateway_busy_body() -> bytes::Bytes {
+    static BODY: std::sync::OnceLock<bytes::Bytes> = std::sync::OnceLock::new();
+    BODY.get_or_init(|| {
+        bytes::Bytes::from(
+            serde_json::json!({
+                "error": {
+                    "message": "运行容量暂时不足，请稍后重试",
+                    "type": "gateway_busy",
+                    "code": "gateway_busy"
+                }
+            })
+            .to_string(),
+        )
+    })
+    .clone()
+}
+
 /// 包装响应体，把守卫的生命周期绑到 body 上。
 struct InflightBody {
     inner: axum::body::Body,
@@ -50,18 +69,11 @@ pub(crate) async fn track_inflight(
         match crate::runtime_capacity::try_acquire(crate::runtime_capacity::Class::Request, "") {
             Ok(ticket) => Some(ticket),
             Err(()) => {
-                let body = serde_json::json!({
-                    "error": {
-                        "message": "运行容量暂时不足，请稍后重试",
-                        "type": "gateway_busy",
-                        "code": "gateway_busy",
-                    }
-                });
                 return axum::response::Response::builder()
                     .status(axum::http::StatusCode::SERVICE_UNAVAILABLE)
                     .header(axum::http::header::CONTENT_TYPE, "application/json")
                     .header(axum::http::header::RETRY_AFTER, "1")
-                    .body(axum::body::Body::from(body.to_string()))
+                    .body(axum::body::Body::from(gateway_busy_body()))
                     .unwrap_or_else(|_| axum::response::Response::new(axum::body::Body::empty()));
             }
         }
@@ -268,6 +280,23 @@ pub(crate) fn compression_layer() -> CompressionLayer<
 mod tests {
     use super::legacy_key_is_sweepable;
     use chrono::Datelike;
+
+    #[test]
+    fn admission_busy_body_reuses_the_wire_bytes() {
+        let first = super::gateway_busy_body();
+        let second = super::gateway_busy_body();
+        assert_eq!(first.as_ptr(), second.as_ptr());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&first).unwrap(),
+            serde_json::json!({
+                "error": {
+                    "message": "运行容量暂时不足，请稍后重试",
+                    "type": "gateway_busy",
+                    "code": "gateway_busy"
+                }
+            })
+        );
+    }
 
     /// D8（A2A v3.6.6 624c6d35 邻域）：工具数据面 `/mcp/*`、`/skill/*` 必须
     /// 计入运行容量准入；管理面 `/api/mcp`、`/api/purge/skills` 不得误伤。
