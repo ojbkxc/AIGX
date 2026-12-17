@@ -660,6 +660,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::handle_list_package_receipts)
                 .post(api::admin::plugin_catalog::handle_save_package_receipt),
         )
+        .route(
+            "/api/plugins/package/source-match",
+            post(api::admin::plugin_catalog::handle_match_package_source),
+        )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(
             "/api/web-tool-emulation",

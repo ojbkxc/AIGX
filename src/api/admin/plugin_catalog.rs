@@ -2,7 +2,7 @@
 //! never resolved and its entries are never registered or executed.
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State},
     http::{header, HeaderMap, StatusCode},
     Json,
 };
@@ -115,6 +115,148 @@ fn package_permit() -> Result<tokio::sync::SemaphorePermit<'static>, (StatusCode
             StatusCode::TOO_MANY_REQUESTS,
         )
     })
+}
+
+pub(crate) async fn handle_match_package_source(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    use crate::plugin_package::source_match::{verify, Refusal};
+    let max_zip = plugin_package::PackageKind::ProviderWasm.max_bytes();
+    const MAX_ENVELOPE: usize = 16 * 1024;
+    verify_admin(&state, request.headers()).await?;
+    let limit = state
+        .config_manager
+        .max_request_body_bytes()
+        .min(plugin_catalog::MAX_CATALOG_BYTES + max_zip + MAX_ENVELOPE);
+    let catalog_pin = exact_header(request.headers(), "x-plugin-catalog-sha256", 64)?;
+    let catalog_pin = plugin_package::parse_expected_digest(&catalog_pin)
+        .ok_or_else(|| error_response("Invalid catalog digest", StatusCode::BAD_REQUEST))?;
+    let id = exact_header(request.headers(), "x-plugin-id", 64)?;
+    let version = exact_header(request.headers(), "x-plugin-version", 128)?;
+    let permit = package_permit()?;
+    let (catalog, package) = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        read_source_files(request, limit, max_zip),
+    )
+    .await
+    .map_err(|_| error_response("Plugin upload timed out", StatusCode::REQUEST_TIMEOUT))??;
+    let matched = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        verify(&catalog, &package, catalog_pin, &id, &version)
+    })
+    .await
+    .map_err(|_| {
+        error_response(
+            "Plugin source check failed",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    })?
+    .map_err(|reason| {
+        let message = match reason {
+            Refusal::CatalogDigest => "Catalog digest did not match",
+            Refusal::CatalogSelection(crate::plugin_catalog::selection::Error::Bounds) => {
+                "Catalog or selected release is outside inspection limits"
+            }
+            Refusal::CatalogSelection(_) => "Could not select one exact provider version",
+            Refusal::PackageSize => "Package size did not match the catalog",
+            Refusal::PackageDigest => "Package digest did not match the catalog",
+            Refusal::PackageIdentity => "Package layout or identity did not match the catalog",
+        };
+        error_response(message, StatusCode::UNPROCESSABLE_ENTITY)
+    })?;
+    Ok(Json(json!({"success":true, "data":{
+        "mode":"offline_catalog_consistency",
+        "matched":matched, "publisher_signature":"not_checked",
+        "runtime_compatibility":"not_checked", "authorization":"not_granted",
+    }})))
+}
+
+async fn read_source_files(
+    request: Request,
+    limit: usize,
+    max_zip: usize,
+) -> Result<(Vec<u8>, Vec<u8>), (StatusCode, Json<Value>)> {
+    use tower::ServiceExt;
+    // Apply Axum's actual layer before extraction. Its public layer value
+    // isn't the request extension that Multipart reads to limit the stream.
+    let layered = tower::ServiceBuilder::new()
+        .layer(DefaultBodyLimit::max(limit))
+        .service(tower::service_fn(|request: Request| async move {
+            Ok::<_, std::convert::Infallible>(Multipart::from_request(request, &()).await)
+        }));
+    let mut parts = match layered.oneshot(request).await {
+        Ok(result) => result.map_err(|_| source_multipart_error(StatusCode::BAD_REQUEST))?,
+        Err(never) => match never {},
+    };
+    let (mut catalog, mut package) = (None, None);
+    while let Some(mut field) = parts
+        .next_field()
+        .await
+        .map_err(|e| source_multipart_error(e.status()))?
+    {
+        let (slot, max) = match field.name() {
+            Some("catalog") if catalog.is_none() => {
+                (&mut catalog, plugin_catalog::MAX_CATALOG_BYTES)
+            }
+            Some("package") if package.is_none() => (&mut package, max_zip),
+            _ => {
+                return Err(error_response(
+                    "Expected one catalog and one package",
+                    StatusCode::BAD_REQUEST,
+                ))
+            }
+        };
+        let mut chunked = Vec::new();
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|e| source_multipart_error(e.status()))?
+        {
+            if chunk.len() > max.saturating_sub(chunked.len()) {
+                return Err(source_multipart_error(StatusCode::PAYLOAD_TOO_LARGE));
+            }
+            chunked.extend_from_slice(&chunk);
+        }
+        *slot = Some(chunked);
+    }
+    catalog.zip(package).ok_or_else(|| {
+        error_response(
+            "Expected one catalog and one package",
+            StatusCode::BAD_REQUEST,
+        )
+    })
+}
+
+fn exact_header(
+    headers: &HeaderMap,
+    name: &'static str,
+    max: usize,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let all = headers.get_all(name);
+    let mut values = all.iter();
+    let value = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.len() <= max && *value == value.trim());
+    match (value, values.next()) {
+        (Some(value), None) => Ok(value.to_owned()),
+        _ => Err(error_response(
+            "Invalid or repeated plugin selection header",
+            StatusCode::BAD_REQUEST,
+        )),
+    }
+}
+
+fn source_multipart_error(status: StatusCode) -> (StatusCode, Json<Value>) {
+    if status == StatusCode::PAYLOAD_TOO_LARGE {
+        error_response("Plugin input is too large", status)
+    } else {
+        error_response(
+            "Could not read plugin source upload",
+            StatusCode::BAD_REQUEST,
+        )
+    }
 }
 
 async fn inspect_package_upload<T, F>(
@@ -367,6 +509,39 @@ mod tests {
         ]));
         let (status, _) = read_plugin_body(body, 4).await.unwrap_err();
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn source_multipart_enforces_the_configured_total_and_the_field_limit() {
+        const LARGE: usize = 2 * 1024 * 1024 + 1;
+        let request = || {
+            let chunks = [
+                Bytes::from_static(b"--fixture\r\nContent-Disposition: form-data; name=\"catalog\"\r\n\r\n"),
+                Bytes::from(vec![b' '; LARGE]),
+                Bytes::from_static(b"\r\n--fixture\r\nContent-Disposition: form-data; name=\"package\"\r\n\r\nzip\r\n--fixture--\r\n"),
+            ];
+            Request::builder()
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=fixture",
+                )
+                .body(Body::from_stream(futures::stream::iter(
+                    chunks.map(Ok::<_, std::io::Error>),
+                )))
+                .unwrap()
+        };
+        let (catalog, package) = read_source_files(request(), LARGE + 512, 3).await.unwrap();
+        assert_eq!(catalog.len(), LARGE);
+        assert_eq!(package, b"zip");
+        for (total, max_zip) in [(1024 * 1024, 3), (LARGE + 512, 2)] {
+            assert_eq!(
+                read_source_files(request(), total, max_zip)
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::PAYLOAD_TOO_LARGE
+            );
+        }
     }
     #[test]
     fn package_kind_defaults_to_provider_and_requires_one_explicit_task_header() {

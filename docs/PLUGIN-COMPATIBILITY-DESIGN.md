@@ -50,6 +50,17 @@ node、require、bun 优先级；忽略数组。只接受包内相对路径，�
 与 [Magpie 提供商契约](https://github.com/yetone/magpie/blob/2cf5f35ef09add4d86eb5d5bdf613897b12688be/docs/subsystems/provider-plugins.md)
 区分运行期提供商与其他类型扩展；包名和候选文件不用于判定 `auth.provider`。
 
+`POST /api/plugins/package/source-match` 仅接受管理员手工提交的一份目录和一份
+提供商 WASM ZIP（multipart 字段 `catalog`、`package`）。请求还需带明确的
+`X-Plugin-Id`、`X-Plugin-Version` 和另行取得的 `X-Plugin-Catalog-Sha256`。
+服务端先核对原目录摘要，再选唯一的启用版本，比较原 ZIP 的字节数与摘要，并核对包内
+标识、版本、类别和静态布局。拒绝重复 JSON 字段、目标 ID 或版本重复、超出检查上限的
+目录和同时使用顶层与数组两种发布格式的目标条目；不会自动挑最新版或回退到其他条目。
+目录与 ZIP 上限分别为 4 MiB、24 MiB，另受全局请求体上限约束；与离线 ZIP 检查共享
+单进程配额。接口只返回文件一致性结果，不写回执或锁定记录、不读取目录中的网址、
+不验证发布者、不授权安装或运行，也不改变路由。不要把从同一个不可信来源取得的
+目录和摘要当成发布者身份凭据。
+
 ## 1. 不重做网关，新增可选的渠道驱动
 
 AIGX 的鉴权、客户分组、模型身份、路由、预算、用量和结算保持原有权威。

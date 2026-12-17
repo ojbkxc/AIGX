@@ -1346,6 +1346,9 @@ fn paths_settings_ops() -> Value {
             "get": op("插件", "列出本地检查回执（不是安装列表）"),
             "post": plugin_package_receipt_op()
         },
+        "/api/plugins/package/source-match": {
+            "post": op_body("插件", "离线核对固定目录与提供商 ZIP，不安装或验证发布者", "multipart catalog / package; X-Plugin-Catalog-Sha256, X-Plugin-Id, X-Plugin-Version")
+        },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
             "patch": op_body("插件", "更新运行容量设置（热生效）", "capacity 配置字段")
@@ -1776,6 +1779,7 @@ mod tests {
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);
+        add("/api/plugins/package/source-match", &["post"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);

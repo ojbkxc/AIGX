@@ -2,6 +2,7 @@
 //! untrusted and this module never reads files, resolves hosts or fetches assets.
 use serde::Serialize;
 use serde_json::Value;
+pub(crate) mod selection;
 
 pub(crate) const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ENTRIES: usize = 200;

@@ -412,6 +412,7 @@ async fn verify_package_receipts(
     .await?;
     let bytes = receipt_fixture(b"")?;
     let hash = hex::encode(Sha256::digest(&bytes));
+    verify_source_match(&router, &auth, &ordinary, &bytes, &hash).await?;
     let inspect = receipt_request(
         &router,
         &auth,
@@ -492,6 +493,74 @@ async fn verify_package_receipts(
         serde_json::to_value(crate::plugin_package::receipts::list(&reopened)?)?,
         json!([record])
     );
+    Ok(())
+}
+
+async fn verify_source_match(
+    router: &axum::Router,
+    admin: &str,
+    ordinary: &str,
+    archive: &[u8],
+    digest: &str,
+) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    const URL: &str = "/api/plugins/package/source-match";
+    const CONTENT_TYPE: &str = "multipart/form-data; boundary=aigx-source-fixture";
+    let request = |auth: &str, pin: &str| {
+        Request::post(URL)
+            .header("authorization", auth)
+            .header("content-type", CONTENT_TYPE)
+            .header("x-plugin-catalog-sha256", pin)
+            .header("x-plugin-id", "receipt-fixture")
+            .header("x-plugin-version", "1.0.0")
+    };
+    let catalog = serde_json::to_vec(&json!({"schemaVersion":2,"plugins":[{
+        "id":"receipt-fixture","category":"agent","version":"1.0.0",
+        "asset":{"size":archive.len(),"sha256":digest,"target":"wasm32-unknown-unknown",
+                 "url":"https://plugins.example.test/provider.zip"},
+    }]}))?;
+    let pin = hex::encode(Sha256::digest(&catalog));
+    let unread = Body::from_stream(futures::stream::poll_fn(
+        |_| -> std::task::Poll<Option<Result<axum::body::Bytes, std::io::Error>>> {
+            panic!("unauthorized source upload body was polled")
+        },
+    ));
+    let denied = router
+        .clone()
+        .oneshot(request(ordinary, &pin).body(unread)?)
+        .await?;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    let upload = || -> Body {
+        let mut bytes = b"--aigx-source-fixture\r\nContent-Disposition: form-data; name=\"catalog\"; filename=\"catalog.json\"\r\nContent-Type: application/json\r\n\r\n".to_vec();
+        bytes.extend_from_slice(&catalog);
+        bytes.extend_from_slice(b"\r\n--aigx-source-fixture\r\nContent-Disposition: form-data; name=\"package\"; filename=\"provider.zip\"\r\nContent-Type: application/zip\r\n\r\n");
+        bytes.extend_from_slice(archive);
+        bytes.extend_from_slice(b"\r\n--aigx-source-fixture--\r\n");
+        Body::from(bytes)
+    };
+    let wrong_pin = router
+        .clone()
+        .oneshot(request(admin, &"0".repeat(64)).body(upload())?)
+        .await?;
+    assert_eq!(wrong_pin.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let good = router
+        .clone()
+        .oneshot(request(admin, &pin).body(upload())?)
+        .await?;
+    let status = good.status();
+    let raw = to_bytes(good.into_body(), 256 * 1024).await?;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&raw));
+    let response: Value = serde_json::from_slice(&raw)?;
+    let data = &response["data"];
+    assert_eq!(data["mode"], "offline_catalog_consistency");
+    assert_eq!(data["authorization"], "not_granted");
+    assert_eq!(data["publisher_signature"], "not_checked");
+    assert_eq!(data["runtime_compatibility"], "not_checked");
+    assert_eq!(data["matched"]["archive_sha256"], digest);
+    assert_eq!(data["matched"]["catalog_sha256"], pin);
+    assert_eq!(data["matched"]["archive_bytes"], archive.len() as u64);
+    assert!(!data.to_string().contains("example.test"));
     Ok(())
 }
 

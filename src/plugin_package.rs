@@ -12,6 +12,7 @@ mod local_collector;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod receipts;
 mod scheduled_task;
+pub(crate) mod source_match;
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
@@ -398,7 +399,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn valid_version(version: &str) -> bool {
+pub(crate) fn valid_version(version: &str) -> bool {
     !version.is_empty()
         && version.len() <= 128
         && version
