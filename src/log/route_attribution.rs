@@ -122,6 +122,7 @@ impl RequestLog {
     pub(crate) fn response_value(&self, admin: bool) -> Value {
         let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
         if let Some(obj) = value.as_object_mut() {
+            obj.insert("outcome".into(), serde_json::json!(self.outcome()));
             if admin {
                 obj.insert(
                     "route_attribution".into(),
@@ -139,6 +140,26 @@ impl RequestLog {
 mod tests {
     use super::*;
     use crate::log::AttemptDetail;
+
+    #[test]
+    fn response_outcome_is_consistent_for_both_viewers() {
+        for (status_code, error_msg, cache_hit, expected) in [
+            (200, Some("internal error"), false, "error"),
+            (200, Some("cache_hit"), true, "ok"),
+            (200, Some("  "), false, "ok"),
+            (302, None, false, "error"),
+            (500, None, false, "error"),
+            (0, None, false, "unknown"),
+        ] {
+            let mut row = RequestLog::new();
+            row.status_code = status_code;
+            row.error_msg = error_msg.map(str::to_owned);
+            row.cache_hit = cache_hit;
+            for admin in [true, false] {
+                assert_eq!(row.response_value(admin)["outcome"], expected);
+            }
+        }
+    }
 
     fn attempt(index: u32, channel: &str, status: u16, error: Option<&str>) -> AttemptDetail {
         AttemptDetail {

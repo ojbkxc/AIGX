@@ -815,7 +815,31 @@ impl Default for RequestLog {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RequestOutcome {
+    Unknown,
+    Ok,
+    Error,
+}
+
 impl RequestLog {
+    pub(crate) fn outcome(&self) -> RequestOutcome {
+        match self.status_code {
+            0 => RequestOutcome::Unknown,
+            200..=299
+                if self.cache_hit
+                    || self
+                        .error_msg
+                        .as_deref()
+                        .is_none_or(|text| text.trim().is_empty()) =>
+            {
+                RequestOutcome::Ok
+            }
+            _ => RequestOutcome::Error,
+        }
+    }
+
     pub(crate) fn gateway_verification_target(&self, key_id: &str, model: &str) -> bool {
         self.key_id.as_deref() == Some(key_id) && self.visible_model() == model
     }
@@ -1069,23 +1093,10 @@ impl RequestLogExtraFilters {
             return false;
         }
 
-        let error_text = l
-            .error_msg
-            .as_deref()
-            .is_some_and(|text| !text.trim().is_empty());
         let status_match = match self.status.as_deref() {
-            // Keep these predicates aligned with the derived row status
-            // (running/ok/failed): whitespace-only errors are not failures,
-            // cache hits stay successful, and a running placeholder (code 0)
-            // is neither ok nor error.
-            Some("ok") => (200..300).contains(&l.status_code) && !(error_text && !l.cache_hit),
-            // P2-11：缓存命中用 `error_msg="cache_hit"` 做标记（成功 200），
-            // 「仅失败」筛选必须排除它，否则缓存命中会混进失败列表。
-            Some("error") => {
-                l.status_code != 0
-                    && (!(200..300).contains(&l.status_code) || (error_text && !l.cache_hit))
-            }
-            Some("running") => l.status_code == 0,
+            Some("ok") => l.outcome() == RequestOutcome::Ok,
+            Some("error") => l.outcome() == RequestOutcome::Error,
+            Some("running") => l.outcome() == RequestOutcome::Unknown,
             _ => true,
         };
         status_match
@@ -1819,7 +1830,7 @@ impl RequestLogStore {
                 continue;
             };
             summary.total += 1;
-            summary.errors += u64::from(log.status_code >= 400);
+            summary.errors += u64::from(log.outcome() == RequestOutcome::Error);
             latency_ms += u128::from(log.latency_ms);
             if let Some(user) = log.user_id {
                 users.insert(user);

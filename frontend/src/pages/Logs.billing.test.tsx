@@ -94,3 +94,23 @@ describe('administrator channel attribution', () => {
     expect(within(await detail.findByRole('region', { name: '历史请求摘要' })).getByText('最终渠道：未记录')).toBeTruthy();
   });
 });
+
+it('does not confuse an HTTP 200 response with a successful request outcome', async () => {
+  localStorage.setItem(AUTH.ROLE, 'admin');
+  vi.spyOn(api, 'getScheduledTasks').mockResolvedValue({ success: true, data: { tasks: [] } });
+  vi.spyOn(api, 'listRequestLogs').mockResolvedValue({ success: true, total: 3, data: [
+    { id: 'failed-200', model: 'reported-failure', status_code: 200, outcome: 'error' },
+    { id: 'cache-200', model: 'reported-success', status_code: 200, outcome: 'ok', cache_hit: true },
+    { id: 'legacy-200', model: 'legacy-response', status_code: 200 },
+  ] });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter><ToastProvider><Logs /></ToastProvider></MemoryRouter>
+  </QueryClientProvider>);
+  const failed = within((await screen.findByText('reported-failure')).closest('tr')!);
+  expect(failed.getByText('失败')).toBeTruthy();
+  expect(failed.getByText('200').classList.contains('badge-neutral')).toBe(true);
+  expect(within(screen.getByText('reported-success').closest('tr')!).getByText('成功')).toBeTruthy();
+  const legacy = within(screen.getByText('legacy-response').closest('tr')!);
+  expect(legacy.queryByText('成功')).toBeNull();
+  expect(legacy.queryByText('失败')).toBeNull();
+});
