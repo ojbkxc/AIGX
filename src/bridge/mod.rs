@@ -105,6 +105,19 @@ impl ChatMessage {
         self.content.as_deref().unwrap_or("")
     }
 
+    /// user 消息。图片端点把单条 `prompt` 当作用户消息套用提示词治理时用它。
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: Role::User,
+            content: Some(content.into()),
+            content_blocks: None,
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            reasoning: None,
+        }
+    }
+
     /// system 消息。破甲「按模型自动套用」在没有 system 时用它前插一条。
     pub fn system(content: impl Into<String>) -> Self {
         Self {
