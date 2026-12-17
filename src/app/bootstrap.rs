@@ -674,6 +674,12 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     };
 
     #[cfg(all(test, target_os = "linux", feature = "sqlite-kv"))]
+    #[cfg(feature = "experimental-plugin-trial")]
+    if bridge_gateway_tests::WORKER_BRIDGE_ACTIVE.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return bridge_gateway_tests::exercise_worker_bridge(state, &config).await;
+    }
+
+    #[cfg(all(test, target_os = "linux", feature = "sqlite-kv"))]
     if let width @ (256 | 512) =
         bridge_gateway_tests::paced::PLANNED.swap(0, std::sync::atomic::Ordering::AcqRel)
     {

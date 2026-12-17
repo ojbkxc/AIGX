@@ -15,6 +15,10 @@ on:
         description: "Observe fixed 256/512 paced localhost cohorts on a shared two-CPU budget"
         type: boolean
         default: false
+      verify_worker_bridge:
+        description: "Verify the exact built-in worker through an isolated fixture channel"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -25,6 +29,7 @@ on:
       - src/app/bridge_gateway_paced_tests.rs
       - src/plugin_package/receipts.rs
       - src/hub.rs
+      - src/plugin_trial/mod.rs
 
 permissions:
   contents: read
@@ -36,6 +41,7 @@ jobs:
     timeout-minutes: 40
     env:
       OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+      AIGX_VERIFY_WORKER_BRIDGE: ${{ contains(github.event.head_commit.message, '[gateway-worker]') || inputs.verify_worker_bridge == true }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,7 +55,12 @@ jobs:
           stage="$(mktemp -d "$RUNNER_TEMP/aigx-bridge-gateway.XXXXXX")"
           echo "GATEWAY_FIXTURE_STAGE=$stage" >> "$GITHUB_ENV"
           export CARGO_TARGET_DIR="$stage/target"
-          cargo test --locked --bin aigx --no-run --message-format=json-render-diagnostics > "$stage/cargo.jsonl"
+          features=()
+          if [[ "$AIGX_VERIFY_WORKER_BRIDGE" == true ]]; then features+=(--features experimental-plugin-trial); fi
+          cargo test --locked --bin aigx "${features[@]}" --no-run --message-format=json-render-diagnostics > "$stage/cargo.jsonl"
+          if [[ "$AIGX_VERIFY_WORKER_BRIDGE" == true ]]; then
+            cargo build --locked --bin aigx "${features[@]}" --message-format=json-render-diagnostics > "$stage/worker.jsonl"
+          fi
           python3 - "$stage" <<'PY'
           import json, shutil, sys
           from pathlib import Path
@@ -74,6 +85,25 @@ jobs:
           dest.chmod(0o555)
           PY
           (cd "$stage"; sha256sum aigx-gateway-test > SHA256SUMS)
+          if [[ "$AIGX_VERIFY_WORKER_BRIDGE" == true ]]; then
+            python3 - "$stage" <<'PY'
+          import json, shutil, sys
+          from pathlib import Path
+          stage = Path(sys.argv[1]).resolve(strict=True)
+          rows = [json.loads(line) for line in (stage / "worker.jsonl").read_text().splitlines()]
+          [item] = [r for r in rows if r.get("reason") == "compiler-artifact" and r.get("executable")
+                    and r.get("target", {}).get("name") == "aigx" and r["target"]["kind"] == ["bin"]
+                    and Path(r["target"]["src_path"]).resolve() == Path.cwd() / "src/main.rs"
+                    and r["profile"]["test"] is False and "experimental-plugin-trial" in r["features"]]
+          exe = Path(item["executable"]).resolve(strict=True)
+          assert exe.is_relative_to(stage / "target")
+          with exe.open("rb") as handle: assert handle.read(6) == b"\x7fELF\x02\x01"
+          dest = stage / "aigx-fixture-worker"
+          shutil.copyfile(exe, dest)
+          dest.chmod(0o555)
+          PY
+            (cd "$stage"; sha256sum aigx-fixture-worker >> SHA256SUMS)
+          fi
       - name: Verify model, SSE, and wallet journal in network-isolated container
         shell: bash
         env:
@@ -104,8 +134,17 @@ jobs:
           if [[ "$AIGX_VERIFY_PACED" == true ]]; then
             tests+=(app::bootstrap::bridge_gateway_tests::isolated_paced_subprocess)
           fi
+          if [[ "$AIGX_VERIFY_WORKER_BRIDGE" == true ]]; then
+            tests+=(app::bootstrap::bridge_gateway_tests::isolated_worker_bridge_subprocess)
+          fi
           for test_name in "${tests[@]}"; do
           cpus=1
+          worker_mount=()
+          with_worker=false
+          if [[ "$test_name" == *::isolated_worker_bridge_subprocess ]]; then
+            with_worker=true
+            worker_mount+=(--mount "type=bind,source=$stage/aigx-fixture-worker,target=/aigx-fixture-worker,readonly")
+          fi
           if [[ "$test_name" == *::isolated_paced_subprocess ]]; then cpus=2; fi
           id="$(docker create --platform linux/amd64 --pull never \
             --network none --ipc none --cgroupns private --read-only --user 65534:65534 \
@@ -114,7 +153,7 @@ jobs:
             --mount "type=bind,source=$stage/aigx-gateway-test,target=/aigx-gateway-test,readonly" \
             --mount "type=bind,source=$stage/public-ca.pem,target=/etc/ssl/certs/ca-certificates.crt,readonly" \
             --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777 \
-            --env HOME=/tmp --env TMPDIR=/tmp \
+            --env HOME=/tmp --env TMPDIR=/tmp "${worker_mount[@]}" \
             --entrypoint /aigx-gateway-test "$OCI_IMAGE" --ignored --exact "$test_name" --nocapture)"
           docker inspect "$id" | python3 -c '
           import json, sys
@@ -136,12 +175,13 @@ jobs:
               "/aigx-gateway-test": "/aigx-gateway-test",
               "/etc/ssl/certs/ca-certificates.crt": "/public-ca.pem",
           }
+          if sys.argv[4] == "true": targets["/aigx-fixture-worker"] = "/aigx-fixture-worker"
           assert set(mounts) == set(targets)
           for target, file in targets.items():
               mount = mounts[target]
               assert mount["Type"] == "bind" and not mount["RW"]
               assert mount["Source"] == sys.argv[1] + file
-          ' "$stage" "$test_name" "$cpus"
+          ' "$stage" "$test_name" "$cpus" "$with_worker"
             timeout --kill-after=5s 65s docker start --attach "$id" | tee "$stage/result"
             test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
             grep -F '1 passed; 0 failed' "$stage/result"

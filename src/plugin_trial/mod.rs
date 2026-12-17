@@ -176,6 +176,22 @@ fn spawn_worker() -> Result<tokio::process::Child> {
         .context("could not start built-in trial")
 }
 
+#[cfg(test)]
+pub(crate) async fn run_mounted_fixture_child() -> Result<Summary> {
+    use std::process::Stdio;
+    // Only the network-isolated test harness mounts this exact executable.
+    let child = tokio::process::Command::new("/aigx-fixture-worker")
+        .arg(ARG)
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    finish(child).await
+}
+
 async fn finish(mut child: tokio::process::Child) -> Result<Summary> {
     use std::time::Duration;
     let input = child.stdin.take().context("trial input unavailable")?;

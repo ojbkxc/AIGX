@@ -21,6 +21,8 @@ pub(super) mod paced;
 pub(super) static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static LOOPBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static OVERLOAD_ACTIVE: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "experimental-plugin-trial")]
+pub(super) static WORKER_BRIDGE_ACTIVE: AtomicBool = AtomicBool::new(false);
 const CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_gateway_child";
 const LOOPBACK_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_loopback_child";
 const OVERLOAD_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_overload_child";
@@ -62,6 +64,17 @@ fn isolated_loopback_subprocess() -> anyhow::Result<()> {
 #[ignore = "fixed overload invariant in an isolated loopback container"]
 fn isolated_overload_subprocess() -> anyhow::Result<()> {
     launch_fixture_child(OVERLOAD_CHILD, "synthetic-overload-guard-passed", 30)
+}
+
+#[cfg(feature = "experimental-plugin-trial")]
+#[test]
+#[ignore = "actual built-in worker executable mounted only in isolated CI"]
+fn isolated_worker_bridge_subprocess() -> anyhow::Result<()> {
+    launch_fixture_child(
+        "app::bootstrap::bridge_gateway_tests::isolated_worker_bridge_child",
+        "synthetic-worker-bridge-passed",
+        25,
+    )
 }
 
 #[test]
@@ -144,6 +157,37 @@ async fn isolated_loopback_child() -> anyhow::Result<()> {
 #[ignore = "child test: launch isolated_overload_subprocess only"]
 async fn isolated_overload_child() -> anyhow::Result<()> {
     run_child(&OVERLOAD_ACTIVE, "synthetic-overload-guard-passed").await
+}
+
+#[cfg(feature = "experimental-plugin-trial")]
+#[tokio::test]
+#[ignore = "child of isolated_worker_bridge_subprocess"]
+async fn isolated_worker_bridge_child() -> anyhow::Result<()> {
+    run_child(&WORKER_BRIDGE_ACTIVE, "synthetic-worker-bridge-passed").await
+}
+
+#[cfg(feature = "experimental-plugin-trial")]
+pub(super) async fn exercise_worker_bridge(
+    state: AppState,
+    config: &crate::config::AppConfig,
+) -> anyhow::Result<()> {
+    require_network_isolation()?;
+    assert!(state.channel_store.list().is_empty());
+    let bridge = Arc::new(OrderedBridge {
+        mounted_worker: true,
+        ..Default::default()
+    });
+    let (user, auth) = provision_with_bridge(&state, MODEL, bridge.clone())?;
+    verify_provisioned_route(
+        state,
+        config,
+        MODEL,
+        bridge,
+        user,
+        auth,
+        "builtin fixture completed",
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -237,6 +281,8 @@ struct OrderedBridge {
     calls: parking_lot::Mutex<Vec<String>>,
     loopback_markers: parking_lot::Mutex<Vec<String>>,
     hold_admission: Option<Arc<tokio::sync::Semaphore>>,
+    #[cfg(feature = "experimental-plugin-trial")]
+    mounted_worker: bool,
 }
 
 #[async_trait::async_trait]
@@ -282,6 +328,24 @@ impl crate::bridge::Bridge for OrderedBridge {
                 503,
                 "synthetic upstream overloaded",
             ));
+        }
+        #[cfg(feature = "experimental-plugin-trial")]
+        if self.mounted_worker {
+            use futures::StreamExt;
+            let summary = crate::plugin_trial::run_mounted_fixture_child()
+                .await
+                .map_err(|_| crate::bridge::BridgeError::StreamAborted)?;
+            let stream = crate::bridge::Bridge::chat_stream(&self.success, req, ctx).await?;
+            return Ok(stream
+                .map(move |item| {
+                    item.map(|mut chunk| {
+                        if chunk.delta.content.is_some() {
+                            chunk.delta.content = Some(summary.output.into());
+                        }
+                        chunk
+                    })
+                })
+                .boxed());
         }
         let stream = crate::bridge::Bridge::chat_stream(&self.success, req, ctx).await?;
         if req.model == INTERRUPTED_PRIMARY {
@@ -366,6 +430,18 @@ async fn verify_route(
     model: &str,
 ) -> anyhow::Result<()> {
     let (bridge, user_id, auth) = provision_route(&state, model)?;
+    verify_provisioned_route(state, config, model, bridge, user_id, auth, "fixture reply").await
+}
+
+async fn verify_provisioned_route(
+    state: AppState,
+    config: &crate::config::AppConfig,
+    model: &str,
+    bridge: Arc<OrderedBridge>,
+    user_id: String,
+    auth: String,
+    expected_text: &str,
+) -> anyhow::Result<()> {
     let interrupted = model == INTERRUPTED_MODEL;
     let router = build_router(state.clone(), config);
     let models = router
@@ -386,10 +462,20 @@ async fn verify_route(
         "{catalog}"
     );
 
-    let response = router.oneshot(Request::builder().method("POST").uri("/v1/chat/completions")
-        .header("authorization", auth.as_str()).header("content-type", "application/json")
-        .body(Body::from(json!({"model":model,"stream":true,"max_tokens":32,"messages":[{"role":"user","content":"Fixture"}]}).to_string()))?
-    ).await?;
+    let mut body = json!({"model":model,"stream":true,"max_tokens":32,"messages":[{"role":"user","content":"Fixture"}]});
+    if expected_text == "builtin fixture completed" {
+        body["stream_options"] = json!({"include_usage": true});
+    }
+    let response = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("authorization", auth.as_str())
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))?,
+        )
+        .await?;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response
         .headers()
@@ -399,6 +485,7 @@ async fn verify_route(
     let body = to_bytes(response.into_body(), 256 * 1024).await?;
     let wire = std::str::from_utf8(&body)?;
     let (mut content_count, mut stop_count, mut done_count, mut error_count) = (0, 0, 0, 0);
+    let mut expected_usage_count = 0;
     for line in wire
         .lines()
         .filter_map(|line| line.strip_prefix("data:").map(str::trim))
@@ -427,8 +514,14 @@ async fn verify_route(
             continue;
         }
         assert_eq!(error_count, 0, "data after interruption: {wire}");
-        content_count += usize::from(chunk["choices"][0]["delta"]["content"] == "fixture reply");
+        content_count += usize::from(chunk["choices"][0]["delta"]["content"] == expected_text);
         stop_count += usize::from(chunk["choices"][0]["finish_reason"] == "stop");
+        if chunk["usage"]["prompt_tokens"] == 3
+            && chunk["usage"]["completion_tokens"] == 2
+            && chunk["usage"]["total_tokens"] == 5
+        {
+            expected_usage_count += 1;
+        }
     }
     if interrupted {
         assert_eq!(
@@ -446,6 +539,12 @@ async fn verify_route(
             (content_count, stop_count, done_count, error_count),
             (1, 1, 1, 0),
             "{wire}"
+        );
+    }
+    if expected_text == "builtin fixture completed" {
+        assert_eq!(
+            expected_usage_count, 1,
+            "usage must come from one synthetic terminal"
         );
     }
     let expected: &[&str] = if model == FAILOVER_MODEL {
