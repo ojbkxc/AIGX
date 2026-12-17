@@ -1,0 +1,112 @@
+name: Synthetic Bridge gateway OCI acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/synthetic-bridge-gateway-oci.yml
+      - src/app/bridge_gateway_tests.rs
+      - src/hub.rs
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-gateway-linux-amd64:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Prepare test executable for the exact commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-bridge-gateway.XXXXXX")"
+          echo "GATEWAY_FIXTURE_STAGE=$stage" >> "$GITHUB_ENV"
+          export CARGO_TARGET_DIR="$stage/target"
+          cargo test --locked --bin aigx --no-run --message-format=json-render-diagnostics > "$stage/cargo.jsonl"
+          python3 - "$stage" <<'PY'
+          import json, shutil, sys
+          from pathlib import Path
+          stage = Path(sys.argv[1]).resolve(strict=True)
+          matches = []
+          for line in (stage / "cargo.jsonl").read_text().splitlines():
+              item = json.loads(line)
+              target = item.get("target", {})
+              if (item.get("reason") == "compiler-artifact"
+                  and target.get("name") == "aigx"
+                  and target.get("kind") == ["bin"]
+                  and Path(target["src_path"]).resolve() == Path.cwd() / "src/main.rs"
+                  and item.get("profile", {}).get("test") is True
+                  and item.get("executable")):
+                  matches.append(Path(item["executable"]).resolve(strict=True))
+          [source] = matches
+          assert source.is_relative_to(stage / "target")
+          with source.open("rb") as handle:
+              assert handle.read(6) == b"\x7fELF\x02\x01"
+          dest = stage / "aigx-gateway-test"
+          shutil.copyfile(source, dest)
+          dest.chmod(0o555)
+          PY
+          (cd "$stage"; sha256sum aigx-gateway-test > SHA256SUMS)
+      - name: Verify model, SSE, and wallet journal in network-isolated container
+        shell: bash
+        run: |
+          stage="$GATEWAY_FIXTURE_STAGE"
+          (cd "$stage"; sha256sum --strict --check SHA256SUMS)
+          docker pull --platform linux/amd64 "$OCI_IMAGE"
+          id=""
+          cleanup() {
+            if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null; fi
+          }
+          trap cleanup EXIT
+          test_name=app::bootstrap::bridge_gateway_tests::isolated_gateway_subprocess
+          id="$(docker create --platform linux/amd64 --pull never \
+            --network none --ipc none --cgroupns private --read-only --user 65534:65534 \
+            --cap-drop ALL --security-opt no-new-privileges=true --no-healthcheck \
+            --pids-limit 64 --cpus 1 --memory 512m --memory-swap 512m \
+            --mount "type=bind,source=$stage/aigx-gateway-test,target=/aigx-gateway-test,readonly" \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777 \
+            --env HOME=/tmp --env TMPDIR=/tmp \
+            --entrypoint /aigx-gateway-test "$OCI_IMAGE" --ignored --exact "$test_name" --nocapture)"
+          docker inspect "$id" | python3 -c '
+          import json, sys
+          [c] = json.load(sys.stdin)
+          cfg, host = c["Config"], c["HostConfig"]
+          assert cfg["User"] == "65534:65534"
+          assert cfg["Entrypoint"] == ["/aigx-gateway-test"]
+          assert cfg["Cmd"] == ["--ignored", "--exact", sys.argv[2], "--nocapture"]
+          assert host["NetworkMode"] == host["IpcMode"] == "none"
+          assert host["ReadonlyRootfs"] and not host["Privileged"]
+          assert host["CgroupnsMode"] == "private"
+          assert host["CapDrop"] == ["ALL"] and not host["CapAdd"]
+          assert set(host["SecurityOpt"]) == {"no-new-privileges=true"}
+          assert host["PidsLimit"] == 64 and host["NanoCpus"] == 10**9
+          assert host["Memory"] == host["MemorySwap"] == 512 * 1024**2
+          assert host["Tmpfs"] == {"/tmp": "rw,nosuid,nodev,noexec,size=128m,mode=1777"}
+          [Mount] = [m for m in c["Mounts"] if m["Type"] != "tmpfs"]
+          assert Mount["Type"] == "bind" and not Mount["RW"]
+          assert Mount["Source"] == sys.argv[1] + "/aigx-gateway-test"
+          assert Mount["Destination"] == "/aigx-gateway-test"
+          ' "$stage" "$test_name"
+          timeout --kill-after=5s 65s docker start --attach "$id" | tee "$stage/result"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
+          grep -F '1 passed; 0 failed' "$stage/result"
+      - name: Delete test staging
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${GATEWAY_FIXTURE_STAGE:-}" ]]; then
+            case "$GATEWAY_FIXTURE_STAGE" in
+              "$RUNNER_TEMP"/aigx-bridge-gateway.*) rm -rf -- "$GATEWAY_FIXTURE_STAGE" ;;
+              *) exit 1 ;;
+            esac
+          fi

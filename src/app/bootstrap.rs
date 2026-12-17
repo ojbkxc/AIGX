@@ -43,6 +43,10 @@ use super::middleware::legacy_kv_sweep;
 use super::router::build_router;
 use super::session::{ensure_default_admin, ensure_session_secret};
 
+#[cfg(all(test, target_os = "linux", feature = "sqlite-kv"))]
+#[path = "bridge_gateway_tests.rs"]
+mod bridge_gateway_tests;
+
 pub(crate) async fn run() -> anyhow::Result<()> {
     // 记录进程启动时刻（/api/system-info 的 uptime 读数；须在配置加载前登记）
     crate::api::admin::system_info::record_start();
@@ -668,6 +672,11 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         tool_services: std::sync::Arc::new(crate::tool_services::ToolServices::new(store.clone())),
         maintenance: std::sync::Arc::new(crate::maintenance::Maintenance::new(store.clone())),
     };
+
+    #[cfg(all(test, target_os = "linux", feature = "sqlite-kv"))]
+    if bridge_gateway_tests::ACTIVE.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return bridge_gateway_tests::exercise(state, &config).await;
+    }
 
     // 工具服务 / 维护启动期初始化（装载已存配置；未配置时用内置默认）
     crate::tool_services::init(state.alert_store.clone());

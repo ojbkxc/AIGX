@@ -85,7 +85,7 @@ impl Default for Hub {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::bridge::{
         BridgeContext, BridgeError, ChatChunk, ChatChunkStream, ChatDelta, ChatFormat,
@@ -94,7 +94,14 @@ mod tests {
     use futures::{stream, StreamExt};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct Fixture(AtomicUsize);
+    #[derive(Default)]
+    pub(crate) struct Fixture(AtomicUsize);
+
+    impl Fixture {
+        pub(crate) fn calls(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
 
     #[async_trait::async_trait]
     impl Bridge for Fixture {
@@ -145,7 +152,7 @@ mod tests {
     #[tokio::test]
     async fn specialized_hub_dispatches_typed_stream_with_single_stop_and_usage() {
         let hub = Hub::new();
-        let fixture = Arc::new(Fixture(AtomicUsize::new(0)));
+        let fixture = Arc::new(Fixture::default());
         assert!(hub.get_specialized("fixture-provider").is_none());
         hub.register_specialized("fixture-provider", fixture.clone());
 
@@ -196,6 +203,6 @@ mod tests {
             ),
             (3, 2, 5)
         );
-        assert_eq!(fixture.0.load(Ordering::Relaxed), 1);
+        assert_eq!(fixture.calls(), 1);
     }
 }
