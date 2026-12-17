@@ -200,7 +200,10 @@ pub(crate) async fn handle_completions(
                 Ok(result) => (result, false),
                 Err(deadline) => {
                     let gateway_deadline = deadline.request_budget_exhausted;
-                    ((Err(deadline.into_bridge_error()), original_bridge), gateway_deadline)
+                    (
+                        (Err(deadline.into_bridge_error()), original_bridge),
+                        gateway_deadline,
+                    )
                 }
             };
         match attempt_result {
