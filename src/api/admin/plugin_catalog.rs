@@ -95,6 +95,37 @@ pub(crate) async fn handle_inspect_package(
     request: Request,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, request.headers()).await?;
+    let inspection = inspect_package_upload(&state, request, Ok).await?;
+    Ok(Json(json!({
+        "success": true,
+        "data": {
+            "mode": "offline_archive_inspection",
+            "runtime_compatibility": "not_checked",
+            "publisher_signature": "not_checked",
+            "authorization": "not_granted",
+            "inspection": inspection,
+        },
+    })))
+}
+
+fn package_permit() -> Result<tokio::sync::SemaphorePermit<'static>, (StatusCode, Json<Value>)> {
+    PACKAGE_INSPECTION.try_acquire().map_err(|_| {
+        error_response(
+            "Another plugin inspection is in progress",
+            StatusCode::TOO_MANY_REQUESTS,
+        )
+    })
+}
+
+async fn inspect_package_upload<T, F>(
+    state: &AppState,
+    request: Request,
+    finish: F,
+) -> Result<T, (StatusCode, Json<Value>)>
+where
+    T: Send + 'static,
+    F: FnOnce(plugin_package::Inspection) -> Result<T, (StatusCode, Json<Value>)> + Send + 'static,
+{
     let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -132,12 +163,7 @@ pub(crate) async fn handle_inspect_package(
         }
     };
     let kind = package_kind(request.headers())?;
-    let permit = PACKAGE_INSPECTION.try_acquire().map_err(|_| {
-        error_response(
-            "Another plugin inspection is in progress",
-            StatusCode::TOO_MANY_REQUESTS,
-        )
-    })?;
+    let permit = package_permit()?;
     let limit = state
         .config_manager
         .max_request_body_bytes()
@@ -148,9 +174,13 @@ pub(crate) async fn handle_inspect_package(
     )
     .await
     .map_err(|_| error_response("Plugin upload timed out", StatusCode::REQUEST_TIMEOUT))??;
-    let inspection = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        plugin_package::inspect(&bytes, expected, kind)
+        let inspection = plugin_package::inspect(&bytes, expected, kind).ok_or_else(|| {
+            error_response("Plugin input is too large", StatusCode::PAYLOAD_TOO_LARGE)
+        })?;
+        drop(bytes);
+        finish(inspection)
     })
     .await
     .map_err(|_| {
@@ -159,17 +189,90 @@ pub(crate) async fn handle_inspect_package(
             StatusCode::INTERNAL_SERVER_ERROR,
         )
     })?
-    .ok_or_else(|| error_response("Plugin input is too large", StatusCode::PAYLOAD_TOO_LARGE))?;
-    Ok(Json(json!({
-        "success": true,
-        "data": {
-            "mode": "offline_archive_inspection",
-            "runtime_compatibility": "not_checked",
-            "publisher_signature": "not_checked",
-            "authorization": "not_granted",
-            "inspection": inspection,
-        },
-    })))
+}
+
+pub(crate) async fn handle_save_package_receipt(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, request.headers()).await?;
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(error_response(
+            "Inspection receipts require transactional storage",
+            StatusCode::NOT_IMPLEMENTED,
+        ))
+    }
+    #[cfg(feature = "sqlite-kv")]
+    {
+        // AppState shares this FileStore with other admin metadata. Receipts use their own key.
+        let store = state.alert_store.clone();
+        let receipt = inspect_package_upload(&state, request, move |inspection| {
+            plugin_package::receipts::record(&store, &inspection).map_err(receipt_error)
+        })
+        .await?;
+        Ok(Json(json!({"success": true, "data": {
+            "receipt": receipt, "publisher_signature": "not_checked",
+            "runtime_compatibility": "not_checked", "authorization": "not_granted",
+        }})))
+    }
+}
+
+pub(crate) async fn handle_list_package_receipts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(error_response(
+            "Inspection receipts require transactional storage",
+            StatusCode::NOT_IMPLEMENTED,
+        ))
+    }
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let permit = package_permit()?;
+        let store = state.alert_store.clone();
+        let receipts = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            plugin_package::receipts::list(&store).map_err(receipt_error)
+        })
+        .await
+        .map_err(|_| {
+            error_response(
+                "Plugin receipt read failed",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })??;
+        Ok(Json(
+            json!({"success": true, "data": {"receipts": receipts}}),
+        ))
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn receipt_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+    use plugin_package::receipts::Refusal;
+    let (message, status) = match error.downcast_ref::<Refusal>() {
+        Some(Refusal::Invalid) => (
+            "Plugin package cannot be recorded",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        Some(Refusal::Conflict) => (
+            "This plugin version already has a different digest",
+            StatusCode::CONFLICT,
+        ),
+        Some(Refusal::Capacity) => (
+            "Plugin receipt limit reached",
+            StatusCode::INSUFFICIENT_STORAGE,
+        ),
+        _ => (
+            "Could not access plugin receipts",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    };
+    error_response(message, status)
 }
 
 fn package_kind(
@@ -224,6 +327,33 @@ async fn read_plugin_body(body: Body, limit: usize) -> Result<Vec<u8>, (StatusCo
 mod tests {
     use super::*;
     use axum::body::Bytes;
+
+    #[cfg(feature = "sqlite-kv")]
+    #[test]
+    fn receipt_errors_do_not_expose_storage_details() {
+        use plugin_package::receipts::Refusal;
+        for (cause, expected) in [
+            (Refusal::Invalid, StatusCode::UNPROCESSABLE_ENTITY),
+            (Refusal::Conflict, StatusCode::CONFLICT),
+            (Refusal::Capacity, StatusCode::INSUFFICIENT_STORAGE),
+        ] {
+            assert_eq!(receipt_error(cause.into()).0, expected);
+        }
+        let (status, Json(body)) = receipt_error(anyhow::anyhow!("private test storage detail"));
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!body.to_string().contains("private test storage detail"));
+    }
+
+    #[test]
+    fn package_inspection_rejects_concurrent_work() {
+        let held = package_permit().unwrap();
+        assert_eq!(
+            package_permit().unwrap_err().0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        drop(held);
+        assert!(package_permit().is_ok());
+    }
 
     #[tokio::test]
     async fn preview_body_limit_is_inclusive_and_counts_chunks() {

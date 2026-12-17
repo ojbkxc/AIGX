@@ -139,6 +139,20 @@ fn op_body(tag: &str, summary: &str, body: &str) -> Value {
     v
 }
 
+fn plugin_package_receipt_op() -> Value {
+    let mut v = plugin_package_inspection_op();
+    v["summary"] = json!("显式保存检查回执（不安装、不运行）");
+    for (code, desc) in [
+        ("409", "同版本摘要冲突"),
+        ("422", "不接受检查结果"),
+        ("501", "存储不支持事务"),
+        ("507", "回执已满"),
+    ] {
+        v["responses"][code] = json!({"description": desc});
+    }
+    v
+}
+
 fn plugin_package_inspection_op() -> Value {
     let mut v = op(
         "插件",
@@ -1328,6 +1342,10 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/package/inspect": {
             "post": plugin_package_inspection_op()
         },
+        "/api/plugins/package/receipts": {
+            "get": op("插件", "列出本地检查回执（不是安装列表）"),
+            "post": plugin_package_receipt_op()
+        },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
             "patch": op_body("插件", "更新运行容量设置（热生效）", "capacity 配置字段")
@@ -1757,6 +1775,7 @@ mod tests {
         add("/api/plugins/catalog/preview", &["post"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
+        add("/api/plugins/package/receipts", &["get", "post"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);

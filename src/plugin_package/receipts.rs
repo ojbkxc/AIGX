@@ -52,7 +52,7 @@ impl Book {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum Refusal {
+pub(crate) enum Refusal {
     #[error("inspection did not recognize a package or digest did not match")]
     Invalid,
     #[error("inspection receipt conflicts with an existing artifact")]
@@ -90,6 +90,16 @@ fn project(i: &Inspection) -> Result<Receipt, Refusal> {
         expected_digest_matched: matches!(i.expected_digest, ExpectedDigest::Matched),
         state: State::InspectedPending,
     })
+}
+
+pub(crate) fn list(store: &FileStore) -> anyhow::Result<Vec<Receipt>> {
+    let book = store.get::<Book>(KEY)?.unwrap_or_else(Book::empty);
+    anyhow::ensure!(book.schema == 1, Refusal::Schema);
+    anyhow::ensure!(
+        book.entries.len() <= MAX_RECORDS && serde_json::to_vec(&book)?.len() <= MAX_BYTES,
+        Refusal::Capacity
+    );
+    Ok(book.entries)
 }
 
 /// Project local inspection before any write. The seeded existing row lets the
@@ -152,6 +162,7 @@ mod tests {
     fn first_evidence_is_immutable() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileStore::open(dir.path().to_owned()).unwrap();
+        assert!(list(&store).unwrap().is_empty());
         let bytes = fixture("1.0.0", b"");
         let first = record(
             &store,
@@ -177,6 +188,7 @@ mod tests {
         drop(store);
         let store = FileStore::open(dir.path().to_owned()).unwrap();
         let book: Book = store.get(KEY).unwrap().unwrap();
+        assert_eq!(list(&store).unwrap(), vec![first.clone()]);
         assert_eq!(book.entries, [first]);
         let text = serde_json::to_string(&book).unwrap();
         assert!(
