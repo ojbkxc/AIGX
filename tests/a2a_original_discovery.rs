@@ -1,4 +1,4 @@
-//! Optional hosted CI, one publisher artifact and one metadata operation.
+//! Optional hosted CI, one publisher artifact and fixed, read-only operations.
 //! Not a general runtime and not an authorization to execute installed plugins.
 #![cfg(target_os = "linux")]
 
@@ -13,14 +13,15 @@ use wasmtime::{
 const MODULE: &str = "/verified-codearts.wasm";
 const MODULE_SIZE: usize = 606_258;
 const SHA: &str = "fbc3af1c45cabebe910e405ba301262b73aac5bbc7fa0c65775d843190b08760";
-const REQUEST: &[u8] = br#"{"method":"provider.info","params":{"provider":"codearts"}}"#;
+const PROVIDER_INFO: &[u8] = br#"{"method":"provider.info","params":{"provider":"codearts"}}"#;
+const NO_ACCOUNT_CATALOG: &[u8] = br#"{"method":"models.list","params":{"provider":"codearts"}}"#;
 const MAX_REPLY: usize = 32 * 1024;
 
 // Independent exact result gate. Presence of metadata never grants a capability.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reply {
-    result: Metadata,
+struct Reply<T> {
+    result: T,
 }
 
 #[derive(serde::Deserialize)]
@@ -28,6 +29,22 @@ struct Metadata {
     id: String,
     label: String,
     capabilities: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoAccountCatalog {
+    models: Vec<serde_json::Value>,
+    meta: CatalogMeta,
+    catalog_only: bool,
+    permission_complete: bool,
+    source_scope: String,
+}
+
+#[derive(serde::Deserialize)]
+struct CatalogMeta {
+    remote: bool,
+    refreshed_at: u64,
 }
 
 struct State {
@@ -89,33 +106,50 @@ fn deny(mut caller: Caller<'_, State>, _: i32, _: i32) -> Result<i32> {
     Err(anyhow!("host calls are disabled for this discovery check"))
 }
 
-fn check_metadata(bytes: &[u8]) -> Result<()> {
+fn decode_result<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     ensure!(
         bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{'),
         "expected result object"
     );
-    let reply: Reply =
+    let reply: Reply<T> =
         serde_json::from_slice(bytes).map_err(|_| anyhow!("invalid metadata shape"))?;
-    ensure!(reply.result.id == "codearts", "wrong provider identity");
+    Ok(reply.result)
+}
+
+fn check_metadata(bytes: &[u8]) -> Result<()> {
+    let result: Metadata = decode_result(bytes)?;
+    ensure!(result.id == "codearts", "wrong provider identity");
     ensure!(
-        !reply.result.label.trim().is_empty() && reply.result.label.len() <= 256,
+        !result.label.trim().is_empty() && result.label.len() <= 256,
         "bad provider label"
     );
     ensure!(
-        reply.result.capabilities.len() <= 128,
+        result.capabilities.len() <= 128,
         "too many advertised capabilities"
     );
     Ok(())
 }
 
-fn discover(data: &[u8]) -> Result<()> {
-    validate_artifact(data)?;
-    let mut config = Config::new();
-    config.consume_fuel(true);
-    let engine = Engine::new(&config)?;
-    let module =
-        Module::from_binary(&engine, data).map_err(|_| anyhow!("module compilation failed"))?;
-    verify_imports(&module)?;
+fn check_no_account_catalog(bytes: &[u8]) -> Result<()> {
+    let result: NoAccountCatalog = decode_result(bytes)?;
+    ensure!(
+        result.models.is_empty()
+            && !result.meta.remote
+            && result.meta.refreshed_at == 0
+            && result.catalog_only
+            && !result.permission_complete
+            && result.source_scope == "host_aggregated_accounts",
+        "catalog does not describe the offline no-account branch"
+    );
+    Ok(())
+}
+
+fn invoke_discovery(
+    engine: &Engine,
+    module: &Module,
+    request: &[u8],
+    check: fn(&[u8]) -> Result<()>,
+) -> Result<()> {
     let limits = StoreLimitsBuilder::new()
         .memory_size(64 * 1024 * 1024)
         .memories(1)
@@ -124,7 +158,7 @@ fn discover(data: &[u8]) -> Result<()> {
         .instances(1)
         .build();
     let mut store = Store::new(
-        &engine,
+        engine,
         State {
             limits,
             attempted_host_calls: 0,
@@ -132,12 +166,12 @@ fn discover(data: &[u8]) -> Result<()> {
     );
     store.limiter(|host| &mut host.limits);
     store.set_fuel(20_000_000)?;
-    let mut linker = Linker::new(&engine);
+    let mut linker = Linker::new(engine);
     linker.func_wrap("agent2api", "call", deny)?;
     linker.func_wrap("agent2api", "read", deny)?;
     let result = (|| -> Result<()> {
         let instance = linker
-            .instantiate(&mut store, &module)
+            .instantiate(&mut store, module)
             .map_err(|_| anyhow!("module initialization failed"))?;
         let abi = instance.get_typed_func::<(), i32>(&mut store, "a2a_abi_version")?;
         ensure!(abi.call(&mut store, ())? == 1, "wrong ABI version");
@@ -146,9 +180,9 @@ fn discover(data: &[u8]) -> Result<()> {
         let memory = instance
             .get_memory(&mut store, "memory")
             .context("missing memory export")?;
-        let len = REQUEST.len() as i32;
+        let len = request.len() as i32;
         let ptr = alloc.call(&mut store, len)?;
-        memory.write(&mut store, usize::try_from(ptr)?, REQUEST)?;
+        memory.write(&mut store, usize::try_from(ptr)?, request)?;
         let packed = call.call(&mut store, (ptr, len))? as u64;
         let begin = packed as u32 as usize;
         let len = (packed >> 32) as usize;
@@ -161,7 +195,7 @@ fn discover(data: &[u8]) -> Result<()> {
             .data(&store)
             .get(begin..end)
             .context("metadata range outside memory")?;
-        check_metadata(result)
+        check(result)
     })();
     ensure!(
         store.data().attempted_host_calls == 0,
@@ -182,6 +216,8 @@ fn discovery_rejects_other_bytes_and_ambiguous_metadata() {
     assert!(
         check_metadata(br#"{"result":{"id":"codearts","label":"x","capabilities":{}}}"#).is_ok()
     );
+    assert!(check_no_account_catalog(br#"{"result":{"models":[],"meta":{"remote":false,"refreshed_at":0},"catalogOnly":true,"permissionComplete":false,"sourceScope":"host_aggregated_accounts"}}"#).is_ok());
+    assert!(check_no_account_catalog(br#"{"result":{"models":[],"meta":{"remote":true,"refreshed_at":0},"catalogOnly":true,"permissionComplete":false,"sourceScope":"host_aggregated_accounts"}}"#).is_err());
 }
 
 #[test]
@@ -192,7 +228,23 @@ fn original_codearts_provider_info_without_host_calls() -> Result<()> {
     fs::File::open(MODULE)?
         .take((MODULE_SIZE + 1) as u64)
         .read_to_end(&mut bytes)?;
-    discover(&bytes)?;
+    validate_artifact(&bytes)?;
+    let mut config = Config::new();
+    config.consume_fuel(true);
+    let engine = Engine::new(&config)?;
+    let module =
+        Module::from_binary(&engine, &bytes).map_err(|_| anyhow!("module compilation failed"))?;
+    verify_imports(&module)?;
+    invoke_discovery(&engine, &module, PROVIDER_INFO, check_metadata)
+        .context("provider.info did not pass")?;
     println!("pinned-codearts-provider-info-verified-with-zero-host-calls");
+    invoke_discovery(
+        &engine,
+        &module,
+        NO_ACCOUNT_CATALOG,
+        check_no_account_catalog,
+    )
+    .context("accountless models.list did not pass")?;
+    println!("pinned-codearts-accountless-catalog-verified-with-zero-host-calls");
     Ok(())
 }

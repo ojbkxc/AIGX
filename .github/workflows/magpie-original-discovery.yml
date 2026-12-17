@@ -124,3 +124,4 @@ jobs:
           timeout --kill-after=5s 30s docker start --attach "$id" | tee "$stage/result.log"
           test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
           grep -Fx 'pinned-magpie-litellm-offline-config-metadata-verified' "$stage/result.log"
+          grep -Fx 'pinned-magpie-litellm-single-in-memory-chat-hook-verified' "$stage/result.log"
