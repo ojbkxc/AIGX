@@ -11,6 +11,8 @@ use std::time::Duration;
 
 const MAX_ATTEMPTS: u8 = 2;
 const MAX_TURNS: u8 = 3;
+const BUSY_BACKOFF_SECS: i64 = 65;
+const MAX_QUEUE_WAIT_SECS: i64 = 195;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +83,7 @@ struct Work {
     at: i64,
     question: String,
     attempt: u8,
+    lease_until: i64,
 }
 
 impl TicketStore {
@@ -109,6 +112,10 @@ impl TicketStore {
             Some(Review::Unsupported)
         } else if job.turns >= MAX_TURNS {
             Some(Review::TurnLimit)
+        } else if job.reason == Some(Review::Busy)
+            && now >= last.created_at.saturating_add(MAX_QUEUE_WAIT_SECS)
+        {
+            Some(Review::Busy)
         } else if job.attempts >= MAX_ATTEMPTS {
             Some(Review::Unavailable)
         } else {
@@ -133,6 +140,7 @@ impl TicketStore {
                 at: last.created_at,
                 question: last.message.clone(),
                 attempt: job.attempts,
+                lease_until: now + 30,
             })
         };
         drop(messages);
@@ -153,7 +161,10 @@ impl TicketStore {
         };
         let mut next = current.clone();
         let Some(job) = next.automation.as_mut().filter(|j| {
-            j.message_id == work.message_id && j.attempts == work.attempt && j.reason.is_none()
+            j.message_id == work.message_id
+                && j.attempts == work.attempt
+                && j.due_at == Some(work.lease_until)
+                && j.reason.is_none()
         }) else {
             return Ok(false);
         };
@@ -206,10 +217,16 @@ impl TicketStore {
             }
             Err(reason) => {
                 job.stop(Some(reason));
-                if work.attempt < MAX_ATTEMPTS
-                    && matches!(reason, Review::Busy | Review::Unavailable)
-                {
-                    job.due_at = Some(now + if reason == Review::Busy { 65 } else { 15 });
+                if reason == Review::Busy {
+                    // Local capacity was rejected before dispatch. Refund the
+                    // reserved attempt, but keep a bounded queue deadline.
+                    job.attempts -= 1;
+                    let deadline = work.at.saturating_add(MAX_QUEUE_WAIT_SECS);
+                    if now < deadline {
+                        job.due_at = Some(now.saturating_add(BUSY_BACKOFF_SECS).min(deadline));
+                    }
+                } else if reason == Review::Unavailable && work.attempt < MAX_ATTEMPTS {
+                    job.due_at = Some(now + 15);
                 }
                 None
             }
@@ -339,6 +356,17 @@ mod tests {
         store
             .finish_ai(&retry, Err(Review::Busy), now + 16)
             .unwrap();
+        assert_eq!(store.get(id).unwrap().automation.unwrap().attempts, 1);
+        assert_eq!(store.due_ids(now + 81), vec![id.clone()]);
+        let retry_after_queue = store.claim_ai(id, now + 81).unwrap().unwrap();
+        assert!(!store
+            .finish_ai(&retry, Ok(model::GroundedReply::test_wallet()), now + 81)
+            .unwrap());
+        store
+            .finish_ai(&retry_after_queue, Err(Review::Busy), now + 81)
+            .unwrap();
+        assert_eq!(store.get(id).unwrap().automation.unwrap().attempts, 1);
+        assert!(store.claim_ai(id, now + 195).unwrap().is_none());
         assert!(store.due_ids(now + 200).is_empty());
         let active = store.create("u", "咨询", 0, "模型在哪里").unwrap();
         let work = store
