@@ -1,0 +1,132 @@
+name: Pinned original A2A metadata discovery
+
+# A separately pinned compatibility experiment, not a plugin installation or
+# deployment. The runnable guest is never committed or uploaded as an artifact.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/a2a-original-discovery.yml
+      - tests/a2a_original_discovery.rs
+      - Cargo.toml
+
+permissions:
+  contents: read
+
+jobs:
+  codearts-metadata-linux-amd64:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(github.event.head_commit.message, '[a2a-original-discovery]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build only the exact repository integration test
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-codearts-discovery.XXXXXX")"
+          echo "AIGX_CODEARTS_STAGE=$stage" >> "$GITHUB_ENV"
+          export CARGO_TARGET_DIR="$stage/target"
+          cargo test --locked --features experimental-a2a-probe --test a2a_original_discovery \
+            --no-run --message-format=json-render-diagnostics > "$stage/cargo.jsonl"
+          python3 - "$stage" <<'PY'
+          import json, shutil, sys
+          from pathlib import Path
+          stage = Path(sys.argv[1]).resolve()
+          records = [json.loads(line) for line in (stage / "cargo.jsonl").read_text().splitlines()]
+          [match] = [r for r in records if r.get("reason") == "compiler-artifact"
+                     and r.get("target", {}).get("name") == "a2a_original_discovery"
+                     and r.get("executable")]
+          assert match["target"]["kind"] == ["test"] and match["profile"]["test"]
+          assert Path(match["target"]["src_path"]).resolve() == Path("tests/a2a_original_discovery.rs").resolve()
+          exe = Path(match["executable"]).resolve(strict=True)
+          assert exe.is_relative_to(stage / "target")
+          shutil.copyfile(exe, stage / "discovery-test")
+          (stage / "discovery-test").chmod(0o555)
+          PY
+      - name: Verify the publisher ZIP and exact WASM bytes as data
+        run: |
+          set -eu
+          stage="$AIGX_CODEARTS_STAGE"
+          curl --silent --show-error --fail --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
+            --max-filesize 1048576 -o "$stage/original.zip" \
+            'https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-codearts-0.1.0-beta.1-wasm32-unknown-unknown.zip'
+          printf '%s  %s\n' ba0df16bd0a579ef0ea6d71408dd07d4cccb39e2d65357d784d045cd0194f5c1 "$stage/original.zip" |
+            sha256sum --check --strict
+          python3 - "$stage" <<'PY'
+          import hashlib, json, sys, zipfile
+          from pathlib import Path
+          stage = Path(sys.argv[1])
+          with zipfile.ZipFile(stage / "original.zip") as archive:
+              assert len(archive.infolist()) == 8
+              assert len(set(archive.namelist())) == 8
+              manifest = archive.getinfo("pack.json")
+              assert manifest.file_size <= 32768
+              pack = json.loads(archive.read(manifest))
+              assert pack["id"] == "agent2api-wasm-codearts"
+              assert pack["version"] == "0.1.0-beta.1" and pack["protocol"] == 1
+              assert [p["id"] for p in pack["providers"]] == ["codearts"]
+              assert pack["entry"]["wasm32-unknown-unknown"] == "codearts.wasm"
+              info = archive.getinfo("codearts.wasm")
+              assert info.file_size == 606258
+              data = archive.read(info)
+          assert len(data) == 606258
+          assert hashlib.sha256(data).hexdigest() == "fbc3af1c45cabebe910e405ba301262b73aac5bbc7fa0c65775d843190b08760"
+          (stage / "verified-codearts.wasm").write_bytes(data)
+          (stage / "verified-codearts.wasm").chmod(0o444)
+          (stage / "original.zip").unlink()
+          PY
+      - name: Run one fixed metadata call with no guest host calls permitted
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$AIGX_CODEARTS_STAGE"
+          id=""
+          trap 'if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null; fi' EXIT
+          docker pull --platform linux/amd64 "$OCI_IMAGE"
+          id="$(docker create --platform linux/amd64 --pull never --network none --ipc none \
+            --cgroupns private --read-only --user 65534:65534 --cap-drop ALL \
+            --security-opt no-new-privileges=true --pids-limit 64 --cpus 1 \
+            --memory 384m --memory-swap 384m --no-healthcheck \
+            --env HOME=/nonexistent --env AIGX_PINNED_DISCOVERY_OCI=1 \
+            --mount "type=bind,source=$stage/discovery-test,target=/discovery-test,readonly" \
+            --mount "type=bind,source=$stage/verified-codearts.wasm,target=/verified-codearts.wasm,readonly" \
+            --entrypoint /discovery-test "$OCI_IMAGE" --test-threads=1 --include-ignored --nocapture)"
+          docker inspect "$id" | python3 -c '
+          import json,sys
+          [d]=json.load(sys.stdin)
+          h,c=d["HostConfig"],d["Config"]
+          assert c["User"]=="65534:65534" and c["Entrypoint"]==["/discovery-test"]
+          assert c["Cmd"]==["--test-threads=1","--include-ignored","--nocapture"]
+          assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
+          assert h["ReadonlyRootfs"] and not h["Privileged"]
+          assert h["CapDrop"]==["ALL"] and not h["CapAdd"]
+          assert set(h["SecurityOpt"])=={"no-new-privileges=true"}
+          assert h["PidsLimit"]==64 and h["NanoCpus"]==10**9
+          assert h["Memory"]==h["MemorySwap"]==384*1024**2
+          assert len(d["Mounts"])==2 and {m["Destination"] for m in d["Mounts"]}=={"/discovery-test","/verified-codearts.wasm"}
+          assert all(m["Type"]=="bind" and not m["RW"] and m["Source"]==sys.argv[1]+m["Destination"] for m in d["Mounts"])
+          ' "$stage"
+          timeout --kill-after=5s 75s docker start --attach "$id" | tee "$stage/result.log"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
+          grep -Fx 'pinned-codearts-provider-info-verified-with-zero-host-calls' "$stage/result.log"
+      - name: Drop ephemeral inputs and test artifacts
+        if: always()
+        run: |
+          if [ -n "${AIGX_CODEARTS_STAGE:-}" ]; then
+            case "$AIGX_CODEARTS_STAGE" in
+              "$RUNNER_TEMP"/aigx-codearts-discovery.*) rm -rf -- "$AIGX_CODEARTS_STAGE" ;;
+              *) exit 1 ;;
+            esac
+          fi

@@ -25,12 +25,15 @@ export async function verifyPluginPreviews(page, base) {
   const receiptUrl = new URL('/api/plugins/package/receipts', origin).href;
   const inspectUrl = new URL('/api/plugins/package/inspect', origin).href;
   const sourceUrl = new URL('/api/plugins/package/source-match', origin).href;
+  const lockUrl = new URL('/api/plugins/package/source-locks', origin).href;
   const receiptRequests = [];
   const sourceRequests = [];
+  const lockRequests = [];
   let firstReceipt;
   const recordRequest = (request) => {
     if (request.url() === receiptUrl) receiptRequests.push(request.method());
     if (request.url() === sourceUrl) sourceRequests.push(request.method());
+    if (request.url() === lockUrl) lockRequests.push(request.method());
   };
   const waitFor = (url, method) => page.waitForResponse(
     (response) => response.url() === url && response.request().method() === method,
@@ -46,6 +49,7 @@ export async function verifyPluginPreviews(page, base) {
     for (const width of [1368, 390]) {
       const start = receiptRequests.length;
       const sourceStart = sourceRequests.length;
+      const lockStart = lockRequests.length;
       await page.setViewportSize({ width, height: 900 });
       await page.goto(new URL('/settings?tab=about&section=settings-sec-maintenance', origin).href);
       const panel = page.getByRole('region', { name: '插件文件检查' });
@@ -126,7 +130,10 @@ export async function verifyPluginPreviews(page, base) {
 
       await panel.getByText('目录与安装包一致性检查', { exact: true }).click();
       const match = panel.getByRole('button', { name: '核对目录与安装包', exact: true });
+      const saveLock = panel.getByRole('button', { name: '保存固定记录', exact: true });
+      const lockRows = panel.getByRole('list', { name: '离线来源固定记录', exact: true });
       assert(await match.isDisabled());
+      assert(await saveLock.isDisabled());
       await panel.getByLabel('目录 JSON 文件', { exact: true }).setInputFiles({
         name: 'source.json', mimeType: 'application/json', buffer: catalogFixture,
       });
@@ -152,12 +159,34 @@ export async function verifyPluginPreviews(page, base) {
       const sourceNotice = panel.getByText('文件与指定版本一致。未批准安装或运行。', { exact: true });
       await sourceNotice.waitFor();
       assert.deepEqual(sourceRequests.slice(sourceStart), ['POST']);
+      assert.deepEqual(lockRequests.slice(lockStart), []);
+      assert.equal(await lockRows.count(), 0);
+      const [savedLock] = await Promise.all([waitFor(lockUrl, 'POST'), saveLock.click()]);
+      assert.equal(savedLock.status(), 200);
+      const savedData = (await savedLock.json()).data;
+      assert.equal(savedData.mode, 'offline_source_evidence');
+      assert.equal(savedData.authorization, 'not_granted');
+      assert.deepEqual(savedData.lock, verified.matched);
+      await panel.getByText('已保存离线固定记录。', { exact: true }).waitFor();
+      assert.deepEqual(lockRequests.slice(lockStart), ['POST']);
+      assert.equal(await lockRows.count(), 0);
+      const [listedLocks] = await Promise.all([
+        waitFor(lockUrl, 'GET'),
+        panel.getByRole('button', { name: '查看固定记录', exact: true }).click(),
+      ]);
+      assert.equal(listedLocks.status(), 200);
+      assert.deepEqual((await listedLocks.json()).data.locks, [verified.matched]);
+      await lockRows.getByText('browser-receipt-fixture', { exact: true }).waitFor();
+      assert.equal(await lockRows.getByRole('listitem').count(), 1);
       await pin.fill('0'.repeat(64));
       assert.equal(await sourceNotice.count(), 0);
+      assert(await saveLock.isDisabled());
+      assert.equal(await lockRows.count(), 0);
       const [badPin] = await Promise.all([waitFor(sourceUrl, 'POST'), match.click()]);
       assert.equal(badPin.status(), 422);
       await panel.getByText('未通过核对，请确认目录摘要、插件版本和 ZIP 文件。', { exact: true }).waitFor();
       assert.deepEqual(sourceRequests.slice(sourceStart), ['POST', 'POST']);
+      assert.deepEqual(lockRequests.slice(lockStart), ['POST', 'GET']);
       assert.deepEqual(receiptRequests.slice(start), ['POST', 'GET']);
       assert.equal(await rows.getByRole('listitem').count(), 1);
     }

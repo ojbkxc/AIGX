@@ -197,3 +197,9 @@ path = "tests/e2e/499_disconnect_billing.rs"
 lto = "thin"
 strip = true
 codegen-units = 1
+
+# Explicit hosted acceptance, not part of ordinary plugin execution.
+[[test]]
+name = "a2a_original_discovery"
+path = "tests/a2a_original_discovery.rs"
+required-features = ["experimental-a2a-probe"]
