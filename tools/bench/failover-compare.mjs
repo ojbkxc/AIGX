@@ -100,7 +100,8 @@ async function fixture(port = 0) {
 async function request(endpoint, key, name, deadlineMs) {
   const start = performance.now();
   const id = `bench:${randomUUID()}`;
-  const result = { id, status: null, firstMs: null, done: false, errorFrame: false,
+  const result = { id, status: null, headersMs: null, firstMs: null, terminalMs: null,
+    done: false, terminals: 0, contentAfterTerminal: false, errorFrame: false,
     duplicate: false, content: [], transportError: false };
   try {
     const res = await fetch(`${endpoint}/chat/completions`, {
@@ -111,6 +112,7 @@ async function request(endpoint, key, name, deadlineMs) {
       body: JSON.stringify({ model: prefix + name, messages: [{ role: 'user', content: id }],
         stream: true, max_tokens: 32 }),
     });
+    result.headersMs = performance.now() - start;
     result.status = res.status;
     if (!res.ok || !res.headers.get('content-type')?.includes('text/event-stream')) {
       await res.body?.cancel();
@@ -131,6 +133,8 @@ async function request(endpoint, key, name, deadlineMs) {
         if (!data) continue;
         if (data === '[DONE]') {
           result.done = true;
+          result.terminals += 1;
+          result.terminalMs ??= performance.now() - start;
           continue;
         }
         const chunk = JSON.parse(data);
@@ -139,6 +143,7 @@ async function request(endpoint, key, name, deadlineMs) {
           const piece = item.delta?.content;
           if (typeof piece === 'string' && piece.length > 0) {
             result.firstMs ??= performance.now() - start;
+            result.contentAfterTerminal ||= result.done;
             result.content.push(piece);
           }
         }
@@ -159,10 +164,20 @@ function percentile(values, p) {
 }
 
 function summarize(name, rows, events) {
-  const valid = rows.filter((row) => row.done && !row.errorFrame && !row.transportError
-    && row.content.join('') === payloadTexts.join(''));
+  const valid = rows.filter((row) => row.status === 200 && row.terminals === 1 && !row.contentAfterTerminal
+    && !row.errorFrame && !row.transportError && row.content.join('') === payloadTexts.join(''));
   const validRows = new Set(valid);
-  const times = valid.flatMap((row) => row.firstMs == null ? [] : [row.firstMs]);
+  const sample = (select) => valid.flatMap((row) => {
+    const ms = select(row);
+    return ms == null ? [] : [ms];
+  });
+  const times = sample((row) => row.firstMs);
+  const headers = sample((row) => row.headersMs);
+  const headerToContent = sample((row) => row.firstMs == null || row.headersMs == null
+    ? null : row.firstMs - row.headersMs);
+  const firstToTerminal = sample((row) => row.terminalMs == null || row.firstMs == null
+    ? null : row.terminalMs - row.firstMs);
+  const terminal = sample((row) => row.terminalMs);
   const fixtureObserved = rows.filter((row) => events[row.id]).length;
   return {
     requests: rows.length,
@@ -183,6 +198,11 @@ function summarize(name, rows, events) {
     p50FirstContentMs: percentile(times, 0.5),
     p95FirstContentMs: percentile(times, 0.95),
     p99FirstContentMs: percentile(times, 0.99),
+    p95HeadersMs: percentile(headers, 0.95),
+    p95HeadersToFirstContentMs: percentile(headerToContent, 0.95),
+    p95FirstContentToTerminalMs: percentile(firstToTerminal, 0.95),
+    p95TerminalMs: percentile(terminal, 0.95),
+    p99TerminalMs: percentile(terminal, 0.99),
   };
 }
 
@@ -260,7 +280,16 @@ if (process.argv[2] === '--fixture') {
     assert(disrupted.content.join('') === payloadTexts[0] && !disrupted.done && disrupted.transportError);
     const events = await (await fetch(`${origin}/events`)).json();
     assert.equal(summarize('midstream', [disrupted], events).validContinuations, 1);
-    assert.equal(summarize('healthy', [healthy], events).fixtureObserved, 1);
+    const healthySummary = summarize('healthy', [healthy], events);
+    assert.equal(healthySummary.fixtureObserved, 1);
+    assert(healthy.headersMs <= healthy.firstMs && healthy.firstMs <= healthy.terminalMs);
+    assert(healthySummary.p95TerminalMs >= healthySummary.p95FirstContentMs);
+    for (const invalid of [{ ...healthy, terminals: 2 }, { ...healthy, contentAfterTerminal: true }]) {
+      const summary = summarize('healthy', [invalid], events);
+      assert.equal(summary.complete, 0);
+      assert.equal(summary.silentIncomplete, 1);
+      assert.equal(summary.p95TerminalMs, null);
+    }
     assert(confirmLoopbackOnly());
     const paired = await pairedHealthy([
       ['AIGX', `${origin}/primary/v1`, ''], ['Agent2API', `${origin}/backup/v1`, ''],
