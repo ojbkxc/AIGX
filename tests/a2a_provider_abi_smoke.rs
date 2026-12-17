@@ -5,7 +5,7 @@ use std::ops::Range;
 use wasmtime::{Config, Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 const INPUT: &[u8] = br#"{"method":"ping","params":{}}"#;
-const REPLY: &[u8] = br#"{"ok":true,"result":{"pong":true}}"#;
+const REPLY: &[u8] = br#"{"result":true}"#;
 const MEMORY_BYTES: usize = 65_536;
 const MAX_MESSAGE: usize = 1024;
 const MAX_MODULE: usize = 4096;
@@ -168,6 +168,10 @@ impl Default for Fixture {
 }
 
 fn fixture(f: Fixture) -> Vec<u8> {
+    fixture_with_reply(f, REPLY)
+}
+
+fn fixture_with_reply(f: Fixture, reply: &[u8]) -> Vec<u8> {
     let mut bytes = b"\0asm\x01\0\0\0".to_vec();
     // Three types: () -> i32, (i32) -> i32, (i32,i32) -> i64.
     section(
@@ -223,7 +227,7 @@ fn fixture(f: Fixture) -> Vec<u8> {
     let mut data = vec![1, 0]; // one active data segment for memory index 0
     constant(0x41, i64::from(OUTPUT_PTR), &mut data);
     data.push(0x0b);
-    blob(REPLY, &mut data);
+    blob(reply, &mut data);
     section(11, &data, &mut bytes);
     bytes
 }
@@ -472,14 +476,51 @@ mod separated_process {
     fn experimental_probe_accepts_only_pinned_synthetic_ping() {
         let module = fixture(Fixture::default());
         let digest = hex::encode(Sha256::digest(&module));
-        for (request, expected_status, expected_outcome, expected_nonce) in [
-            (frame(1, &module), true, "pong", Some(hex::encode(NONCE))),
+        let spaced_reply = b" \n{ \"result\" : true }\t";
+        let spaced_module = fixture_with_reply(
+            Fixture {
+                result_len: spaced_reply.len() as u32,
+                ..Default::default()
+            },
+            spaced_reply,
+        );
+        let wrong_reply = br#"{"result":false}"#;
+        let wrong_module = fixture_with_reply(
+            Fixture {
+                result_len: wrong_reply.len() as u32,
+                ..Default::default()
+            },
+            wrong_reply,
+        );
+        for (request, pin, expected_status, expected_outcome, expected_nonce) in [
+            (
+                frame(1, &module),
+                digest.clone(),
+                true,
+                "pong",
+                Some(hex::encode(NONCE)),
+            ),
+            (
+                frame(1, &spaced_module),
+                hex::encode(Sha256::digest(&spaced_module)),
+                true,
+                "pong",
+                Some(hex::encode(NONCE)),
+            ),
+            (
+                frame(1, &wrong_module),
+                hex::encode(Sha256::digest(&wrong_module)),
+                false,
+                "unexpected_reply",
+                Some(hex::encode(NONCE)),
+            ),
             (
                 {
                     let mut bad = frame(1, &module);
                     *bad.last_mut().unwrap() ^= 1;
                     bad
                 },
+                digest.clone(),
                 false,
                 "digest_mismatch",
                 None,
@@ -490,6 +531,7 @@ mod separated_process {
                     bad.push(0);
                     bad
                 },
+                digest,
                 false,
                 "frame_trailing_data",
                 None,
@@ -499,7 +541,7 @@ mod separated_process {
             let started = Instant::now();
             let mut child = ReapOnDrop(
                 Command::new("/experimental-a2a-probe")
-                    .args(["--policy-v1", &digest])
+                    .args(["--policy-v1", &pin])
                     .env_clear()
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())

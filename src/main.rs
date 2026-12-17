@@ -116,8 +116,31 @@ mod db;
 use app::logging::JsonLogFormat;
 use tracing_subscriber::prelude::*;
 
+fn parse_tokio_global_queue_interval(raw: Option<&str>) -> Option<u32> {
+    raw?.parse::<u32>()
+        .ok()
+        .filter(|interval| (1..=256).contains(interval))
+}
+
+fn main() -> anyhow::Result<()> {
+    let raw = std::env::var("AIGX_TOKIO_GLOBAL_QUEUE_INTERVAL").ok();
+    let Some(interval) = parse_tokio_global_queue_interval(raw.as_deref()) else {
+        return main_default_runtime();
+    };
+    tokio::runtime::Builder::new_multi_thread()
+        .global_queue_interval(interval)
+        .enable_all()
+        .build()
+        .expect("Failed building the Runtime")
+        .block_on(run_gateway())
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main_default_runtime() -> anyhow::Result<()> {
+    run_gateway().await
+}
+
+async fn run_gateway() -> anyhow::Result<()> {
     // reqwest 0.13 选了 `rustls-no-provider`（不捆绑 crypto provider），
     // 构建任何 reqwest::Client 前必须安装一次全局默认 provider；
     // 缺失会在 Client 构建时 panic。此处放 main 入口最早期，只调用一次。
@@ -149,4 +172,20 @@ async fn main() -> anyhow::Result<()> {
             .init();
     }
     app::bootstrap::run().await
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::parse_tokio_global_queue_interval;
+
+    #[test]
+    fn parses_only_bounded_scheduler_ticks() {
+        assert_eq!(parse_tokio_global_queue_interval(None), None);
+        for input in ["", "bad", "-1", "0", "257", "4294967296", " 31"] {
+            assert_eq!(parse_tokio_global_queue_interval(Some(input)), None);
+        }
+        for (input, ticks) in [("1", 1), ("31", 31), ("256", 256)] {
+            assert_eq!(parse_tokio_global_queue_interval(Some(input)), Some(ticks));
+        }
+    }
 }

@@ -17,7 +17,6 @@ mod probe {
     const MAX_MEMORY: usize = 1024 * 1024;
     const FUEL: u64 = 100_000;
     const PING_REQUEST: &[u8] = br#"{"method":"ping","params":{}}"#;
-    const PING_REPLY: &[u8] = br#"{"ok":true,"result":{"pong":true}}"#;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
     #[serde(rename_all = "snake_case")]
@@ -134,6 +133,28 @@ mod probe {
         }
     }
 
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PingEnvelope {
+        result: bool,
+    }
+
+    fn check_ping_reply(bytes: &[u8]) -> Result<(), Outcome> {
+        // Serde structs can also deserialize from sequences. ABI replies
+        // must be an object, with exactly one key (duplicate keys reject).
+        let first = bytes
+            .iter()
+            .copied()
+            .find(|byte| !byte.is_ascii_whitespace());
+        if first != Some(b'{') {
+            return Err(Outcome::UnexpectedReply);
+        }
+        match serde_json::from_slice::<PingEnvelope>(bytes) {
+            Ok(PingEnvelope { result: true }) => Ok(()),
+            _ => Err(Outcome::UnexpectedReply),
+        }
+    }
+
     fn ping(module: &[u8]) -> Result<(), Outcome> {
         let mut config = Config::new();
         config.consume_fuel(true);
@@ -192,10 +213,7 @@ mod probe {
             memory.data_size(&store),
         )
         .ok_or(Outcome::ResultRange)?;
-        if &memory.data(&store)[src] != PING_REPLY {
-            return Err(Outcome::UnexpectedReply);
-        }
-        Ok(())
+        check_ping_reply(&memory.data(&store)[src])
     }
 
     pub(super) fn run() -> std::process::ExitCode {
@@ -226,6 +244,28 @@ mod probe {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn ping_reply_must_be_the_sdk_object_with_boolean_true() {
+            assert_eq!(check_ping_reply(br#"{"result":true}"#), Ok(()));
+            assert_eq!(check_ping_reply(b" \t{ \"result\" : true }\n"), Ok(()));
+            for invalid in [
+                br#"{"result":false}"#.as_slice(),
+                br#"{"result":"true"}"#,
+                br#"{"result":{"pong":true}}"#,
+                br#"{"ok":true,"result":true}"#,
+                br#"{"error":null,"result":true}"#,
+                br#"{"result":true,"result":true}"#,
+                br#"{"result":true,"res\u0075lt":true}"#,
+                br#"{"result":true"#,
+                br#"{"result":true} false"#,
+                b"[true]",
+                b"true",
+                b"{}",
+            ] {
+                assert_eq!(check_ping_reply(invalid), Err(Outcome::UnexpectedReply));
+            }
+        }
 
         #[test]
         fn malformed_frames_fail_before_loading_a_module() {

@@ -5,7 +5,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/a2a-synthetic-oci.yml]
+    paths:
+      - .github/workflows/a2a-synthetic-oci.yml
+      - tools/a2a-wasm-probe/main.rs
+      - tests/a2a_provider_abi_smoke.rs
 
 permissions:
   contents: read

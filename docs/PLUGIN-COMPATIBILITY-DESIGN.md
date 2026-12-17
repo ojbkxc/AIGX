@@ -115,7 +115,7 @@ WASM 与兼容脚本分进程、权限和配额；原包用版本兼容的宿主
 
 ### 合成 ABI 隔离验收（手动 CI）
 
-在 GitHub Actions 的 **A2A synthetic ABI OCI acceptance** 工作流中，从 `main` 手动运行。 仅变更该工作流本身且提交含 `[a2a-oci]` 时也会运行，不随普通发布触发。
+在 GitHub Actions 的 **A2A synthetic ABI OCI acceptance** 工作流中，从 `main` 手动运行。 仅变更该工作流、探测程序或对应 ABI 测试且提交含 `[a2a-oci]` 时也会运行，不随普通发布触发。
 它只编译同一提交的 `a2a_provider_abi_smoke` 仓库测试（Cargo 锁文件、明确测试目标），从
 Cargo 结构化产物清单按源码路径和目标名选取验收产物并记录提交与 SHA-256；不接受输入文件或任意命令。
 容器固定 Ubuntu 24.04 官方 Linux AMD64 清单摘要（Docker Hub `library/ubuntu`），仅挂载
@@ -132,3 +132,10 @@ Cargo 结构化产物清单按源码路径和目标名选取验收产物并记�
 相关 nonce，不透出客体内容或错误。摘要比对不是签名，必须由可信运维独立供应；
 进程自身不是沙箱，编译和墙钟时间不受 guest fuel 限制，必须运行在另加资源限额、
 超时终止和清理的独立 OCI 边界内。此步骤仍不是生产运行器或原包兼容证明。
+
+
+Ping 成功的客体回复按固定版本的 [Agent2Providers SDK ABI](https://github.com/ProvidersPlugin/Agent2Providers/blob/370c6cac83da1df6f7da3888a2568e2efd900f31/wasm/sdk/src/abi.rs#L52)
+和 [Agent2API provider 示例](https://github.com/aimod-cc/Agent2API/blob/d11b649bac0042cc5afbe8e0b36de5fedfd6f8db/docs/provider-plugins.md#L201)
+对齐为 `{"result":true}`：接受 JSON 空白等价形式，但只允许单个 `result` 字段、布尔值
+必须为 true；拒绝额外或重复字段、其他值和非法 JSON。这只是回复数据形状的对齐；
+没有导入 SDK，不证明真实 SDK 模块的宿主导入、权限或原包兼容。
