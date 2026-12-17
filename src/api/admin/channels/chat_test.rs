@@ -113,6 +113,183 @@ fn apply_anthropic_system(mut payload: Value, system: Option<&str>) -> Value {
     payload
 }
 
+/// 网页聊天 / 心动梦境命中的破甲治理面。
+///
+/// 标题总结、反推角色卡、`ChatDebugger` 也走 `/api/channels/chat_test`，但
+/// 它们要么不是聊天面（无 `chat_surface`），要么是裸调试面，不能被破甲控制台
+/// 改写，否则会把标题/角色卡生成和渠道调试结果一起带偏。
+fn chat_test_policy_surface(surface: Option<&crate::log::ChatLogSurface>) -> bool {
+    matches!(
+        surface,
+        Some(crate::log::ChatLogSurface::WebChat | crate::log::ChatLogSurface::Dreamland)
+    )
+}
+
+/// 破甲控制台权限：管理员默认拥有；普通用户按所属分组的 `purge_enabled`。
+fn purge_permitted(is_admin: bool, group_purge_enabled: bool) -> bool {
+    is_admin || group_purge_enabled
+}
+
+/// 网关/破甲治理后的 `ChatMessage` 再序列化成 OpenAI wire。
+///
+/// 保留多模态 `content_blocks` 与 `tool_calls` / `tool_call_id` / `name`，
+/// 避免治理后把图片、视频块和工具消息历史丢掉。
+fn chat_messages_to_values(messages: &[crate::bridge::ChatMessage]) -> Vec<Value> {
+    use crate::bridge::Role;
+    messages
+        .iter()
+        .map(|m| {
+            let role = match m.role {
+                Role::System => "system",
+                Role::User => "user",
+                Role::Assistant => "assistant",
+                Role::Tool => "tool",
+            };
+            let mut obj = serde_json::Map::new();
+            obj.insert("role".to_string(), Value::String(role.to_string()));
+            obj.insert(
+                "content".to_string(),
+                match (&m.content_blocks, &m.content) {
+                    (Some(blocks), _) => Value::Array(blocks.clone()),
+                    (None, Some(text)) => Value::String(text.clone()),
+                    (None, None) => Value::Null,
+                },
+            );
+            if let Some(name) = &m.name {
+                obj.insert("name".to_string(), Value::String(name.clone()));
+            }
+            if let Some(tool_call_id) = &m.tool_call_id {
+                obj.insert(
+                    "tool_call_id".to_string(),
+                    Value::String(tool_call_id.clone()),
+                );
+            }
+            if let Some(tool_calls) = &m.tool_calls {
+                obj.insert(
+                    "tool_calls".to_string(),
+                    Value::Array(
+                        tool_calls
+                            .iter()
+                            .map(|call| {
+                                serde_json::json!({
+                                    "id": call.id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": call.function_name,
+                                        "arguments": call.arguments,
+                                    }
+                                })
+                            })
+                            .collect(),
+                    ),
+                );
+            }
+            if let Some(reasoning) = &m.reasoning {
+                obj.insert(
+                    "reasoning_content".to_string(),
+                    Value::String(reasoning.clone()),
+                );
+            }
+            Value::Object(obj)
+        })
+        .collect()
+}
+
+/// chat_test 的提示词治理结果（消息、Anthropic system 字段、命中明细）。
+struct ChatTestPolicy {
+    messages: Vec<Value>,
+    system_prompt: Option<String>,
+    applied: crate::purge::Applied,
+}
+
+/// 从 wire content 抽纯文本（Anthropic 顶层 system 只接受文本）。
+fn wire_content_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| {
+                if block.get("type").and_then(Value::as_str) == Some("text") {
+                    block.get("text").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// 对 chat_test 的消息套用与数据面 `/v1/chat/completions` 相同的提示词链路：
+/// `prompt::apply_prompt_for` → `purge::apply_request`。
+///
+/// Anthropic 协议的 system 必须留在顶层 `system` 字段（消息数组里不能有
+/// role=system），治理后把 system 消息抽回 `system_prompt` 并从消息里剥掉；
+/// 其余协议保留 system 消息并把 `system_prompt` 置空，避免 attempt 内重复注入。
+fn apply_chat_test_policy(
+    history: &[Value],
+    message: &Value,
+    system_prompt: Option<&str>,
+    model: &str,
+    is_anthropic: bool,
+    gateway: &crate::prompt::GatewayPrompt,
+    purge_cfg: &crate::purge::PurgeSettings,
+) -> ChatTestPolicy {
+    let mut wire: Vec<Value> = Vec::with_capacity(history.len() + 2);
+    if let Some(prompt) = system_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        wire.push(serde_json::json!({ "role": "system", "content": prompt }));
+    }
+    wire.extend_from_slice(history);
+    wire.push(serde_json::json!({ "role": "user", "content": message.clone() }));
+
+    let mut parsed = crate::api::openai::parse_messages_with_dev(
+        Some(&Value::Array(wire)),
+        gateway.developer_role_compat,
+    )
+    .unwrap_or_default();
+
+    if let Some(injected) = crate::prompt::apply_prompt_for(model, &parsed, gateway) {
+        parsed = injected;
+    }
+    let applied = crate::purge::apply_request(&mut parsed, purge_cfg, model);
+
+    let values = chat_messages_to_values(&parsed);
+    if is_anthropic {
+        let mut system_parts = Vec::new();
+        let mut rest = Vec::with_capacity(values.len());
+        for value in values {
+            if value.get("role").and_then(Value::as_str) == Some("system") {
+                let text = value
+                    .get("content")
+                    .map(wire_content_text)
+                    .unwrap_or_default();
+                if !text.trim().is_empty() {
+                    system_parts.push(text);
+                }
+            } else {
+                rest.push(value);
+            }
+        }
+        let next_system = if system_parts.is_empty() {
+            None
+        } else {
+            Some(system_parts.join("\n\n"))
+        };
+        ChatTestPolicy {
+            messages: rest,
+            system_prompt: next_system,
+            applied,
+        }
+    } else {
+        ChatTestPolicy {
+            messages: values,
+            system_prompt: None,
+            applied,
+        }
+    }
+}
+
 /// B-09：原生 bridge 的入参消息形状（role/content 归一化）。
 ///
 /// 抽出来供单测断言「system 消息经 parse_messages 后首条是 Role::System」，
@@ -470,11 +647,17 @@ impl ChatTestAttemptError {
 }
 
 /// chat_test 的调度留痕（与数据面 `RequestLog` 同字段，AI 运维调试面据此看链路）。
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct ChatTestTrace {
     request_id: Option<String>,
     quota: Option<std::sync::Arc<ChatQuota>>,
     chat_surface: Option<crate::log::ChatLogSurface>,
+    /// 破甲控制台是否参与本次请求、是否命中（日志与数据面同字段）。
+    purge_applied: bool,
+    purge_evaluated: Option<bool>,
+    purge_preset_id: Option<String>,
+    purge_match_kind: Option<String>,
+    purge_structured_appended: Option<bool>,
     /// 候选渠道 id（按尝试顺序）
     candidate_channels: Vec<String>,
     /// 被跳过的渠道及原因（冷却/断路器/限速）
@@ -483,6 +666,25 @@ struct ChatTestTrace {
     attempt_details: Vec<crate::log::AttemptDetail>,
     /// 实际服务的那一个渠道
     selected_channel: Option<String>,
+}
+
+impl Default for ChatTestTrace {
+    fn default() -> Self {
+        Self {
+            request_id: None,
+            quota: None,
+            chat_surface: None,
+            purge_applied: false,
+            purge_evaluated: Some(false),
+            purge_preset_id: None,
+            purge_match_kind: None,
+            purge_structured_appended: None,
+            candidate_channels: Vec::new(),
+            filtered_channels: Vec::new(),
+            attempt_details: Vec::new(),
+            selected_channel: None,
+        }
+    }
 }
 
 impl ChatTestTrace {
@@ -1551,7 +1753,7 @@ fn chat_attempt_key(ch: &Channel, explicit_admin_channel: bool) -> Option<String
 pub async fn handle_channel_chat_test(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<ChannelChatTestRequest>,
+    Json(mut body): Json<ChannelChatTestRequest>,
 ) -> Response {
     // 权限对齐 new-api：Playground 是用户/管理员共用的调试沙盒。
     // 登录用户即可对话，但普通用户不得指定 channel_id（防止探测他人渠道），
@@ -1561,6 +1763,11 @@ pub async fn handle_channel_chat_test(
         Err(e) => return e.into_response(),
     };
     let request_start = std::time::Instant::now();
+    let chat_surface = body
+        .chat_surface
+        .as_ref()
+        .and_then(crate::log::ChatLogSurface::from_client_hint);
+    let policy_surface = chat_test_policy_surface(chat_surface.as_ref());
     if !user.is_admin() && !body.channel_id.trim().is_empty() {
         return error_response(
             "Only administrators can target a specific channel",
@@ -1819,16 +2026,14 @@ pub async fn handle_channel_chat_test(
 
     // 调度留痕在候选定型（含上面的模型收窄）后再建，`candidate_channels` 才是
     // 真正会按顺序尝试的那份名单。
-    let trace = ChatTestTrace {
+    let mut trace = ChatTestTrace {
         quota,
         request_id: Some(request_id),
-        chat_surface: body
-            .chat_surface
-            .as_ref()
-            .and_then(crate::log::ChatLogSurface::from_client_hint),
+        chat_surface,
         candidate_channels: candidates.iter().map(|c| c.id.clone()).collect(),
         filtered_channels: filtered,
-        ..Default::default()
+        // 破甲控制台是否参与治理：网页聊天/心动梦境与数据面同口径，权限按用户。
+        ..ChatTestTrace::default()
     };
 
     // B-10：非流式请求也要登记在途（流式在两条 stream 包装里各自登记）。
@@ -1852,9 +2057,58 @@ pub async fn handle_channel_chat_test(
         None
     };
 
-    // 构建消息列表：history + 当前消息（多模态时 content 为块数组）
+    // 构建消息列表：history + 当前消息（多模态时 content 为块数组）。
+    // 网页聊天 / 心动梦境与数据面同口径先过网关提示词 + 破甲控制台；
+    // 权限按用户：管理员默认拥有，普通用户看所属分组。
     let mut messages: Vec<Value> = body.history.clone();
     messages.push(serde_json::json!({ "role": "user", "content": body.message.clone() }));
+    if policy_surface {
+        let purge_cfg = state.purge.snapshot_for_group(purge_permitted(
+            user.is_admin(),
+            state.user_group_store.purge_enabled(&user.group),
+        ));
+        let gateway_prompt = state.gateway_prompt.snapshot();
+        let protocol = body.protocol.to_lowercase();
+        let is_anthropic = protocol == "anthropic";
+        let policy = apply_chat_test_policy(
+            &body.history,
+            &body.message,
+            body.system_prompt.as_deref(),
+            &model,
+            is_anthropic,
+            &gateway_prompt,
+            &purge_cfg,
+        );
+        if policy.messages.is_empty() {
+            return error_response(
+                "No valid messages after purge normalization",
+                StatusCode::BAD_REQUEST,
+            )
+            .into_response();
+        }
+        messages = policy.messages;
+        body.system_prompt = policy.system_prompt;
+        body.reasoning_effort =
+            crate::purge::clamp_reasoning(body.reasoning_effort.clone(), &purge_cfg);
+        crate::purge::record_response();
+        if policy.applied.skill_hit {
+            crate::purge::record_skill_hit();
+        }
+        trace.purge_evaluated = Some(true);
+        trace.purge_applied =
+            purge_cfg.enabled && (policy.applied.changed || policy.applied.skill_hit);
+        if policy.applied.detail.auto_preset_applied {
+            if !policy.applied.detail.auto_preset_id.is_empty() {
+                trace.purge_preset_id = Some(policy.applied.detail.auto_preset_id.clone());
+            }
+            if !policy.applied.detail.auto_preset_match.is_empty() {
+                trace.purge_match_kind = Some(policy.applied.detail.auto_preset_match.clone());
+            }
+        }
+        if policy.applied.detail.structured_appended {
+            trace.purge_structured_appended = Some(true);
+        }
+    }
 
     let (client, budget) = if explicit_channel {
         let client = match reqwest::Client::builder()
@@ -2513,11 +2767,11 @@ fn record_chat_test_usage(
         Some(upstream_url.to_string()),
     );
     let log = crate::log::RequestLog {
-        purge_applied: false,
-        purge_evaluated: Some(false),
-        purge_preset_id: None,
-        purge_match_kind: None,
-        purge_structured_appended: None,
+        purge_applied: trace.purge_applied,
+        purge_evaluated: trace.purge_evaluated,
+        purge_preset_id: trace.purge_preset_id.clone(),
+        purge_match_kind: trace.purge_match_kind.clone(),
+        purge_structured_appended: trace.purge_structured_appended,
         chat_surface: trace.chat_surface,
         special_route: None,
         upstream_request_id: None,
@@ -2585,11 +2839,11 @@ fn record_chat_test_failure(
     trace: &ChatTestTrace,
 ) {
     let log = crate::log::RequestLog {
-        purge_applied: false,
-        purge_evaluated: Some(false),
-        purge_preset_id: None,
-        purge_match_kind: None,
-        purge_structured_appended: None,
+        purge_applied: trace.purge_applied,
+        purge_evaluated: trace.purge_evaluated,
+        purge_preset_id: trace.purge_preset_id.clone(),
+        purge_match_kind: trace.purge_match_kind.clone(),
+        purge_structured_appended: trace.purge_structured_appended,
         chat_surface: trace.chat_surface,
         special_route: None,
         upstream_request_id: None,
@@ -3108,6 +3362,111 @@ mod tests {
 
     /// P0：`with_system_message` —— system_prompt 有值时插到 messages 头，
     /// 且排在 history 之前；None / 空白不注入（不产生空 system 消息）。
+    #[test]
+    fn chat_test_policy_surface_only_web_chat_and_dreamland() {
+        use crate::log::ChatLogSurface;
+        assert!(!chat_test_policy_surface(None));
+        assert!(chat_test_policy_surface(Some(&ChatLogSurface::WebChat)));
+        assert!(chat_test_policy_surface(Some(&ChatLogSurface::Dreamland)));
+        assert!(!chat_test_policy_surface(Some(&ChatLogSurface::ChatDebug)));
+    }
+
+    #[test]
+    fn purge_permission_admin_always_else_group() {
+        assert!(purge_permitted(true, false));
+        assert!(purge_permitted(true, true));
+        assert!(!purge_permitted(false, false));
+        assert!(purge_permitted(false, true));
+    }
+
+    fn policy_purge_cfg() -> crate::purge::PurgeSettings {
+        crate::purge::PurgeSettings {
+            enabled: true,
+            system_normalize: false,
+            dead_zone_rewrite: true,
+            synonym_enabled: false,
+            structured_prompt: false,
+            skill_inject: false,
+            auto_preset: false,
+            rewrite_rules: vec![crate::purge::RewriteRule {
+                from: "坏词".to_string(),
+                to: "好词".to_string(),
+                enabled: true,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn chat_test_policy_rewrites_web_chat_messages_and_keeps_system() {
+        let gateway = crate::prompt::GatewayPrompt::default();
+        let cfg = policy_purge_cfg();
+        let history = vec![serde_json::json!({ "role": "assistant", "content": "上一轮" })];
+        let policy = apply_chat_test_policy(
+            &history,
+            &serde_json::json!("坏词测试"),
+            Some("你是助手"),
+            "m1",
+            false,
+            &gateway,
+            &cfg,
+        );
+        assert!(policy.applied.changed);
+        assert!(policy.system_prompt.is_none());
+        assert_eq!(policy.messages.len(), 3);
+        assert_eq!(policy.messages[0]["role"], "system");
+        assert_eq!(policy.messages[0]["content"], "你是助手");
+        assert_eq!(policy.messages[1]["content"], "上一轮");
+        assert_eq!(policy.messages[2]["content"], "好词测试");
+    }
+
+    #[test]
+    fn chat_test_policy_extracts_anthropic_system_from_messages() {
+        let gateway = crate::prompt::GatewayPrompt::default();
+        let cfg = policy_purge_cfg();
+        let history = vec![serde_json::json!({ "role": "user", "content": "坏词历史" })];
+        let policy = apply_chat_test_policy(
+            &history,
+            &serde_json::json!("坏词本轮"),
+            Some("你是助手"),
+            "m1",
+            true,
+            &gateway,
+            &cfg,
+        );
+        assert_eq!(policy.system_prompt.as_deref(), Some("你是助手"));
+        assert_eq!(policy.messages.len(), 2);
+        assert!(policy.messages.iter().all(|m| m["role"] != "system"));
+        assert_eq!(policy.messages[0]["content"], "好词历史");
+        assert_eq!(policy.messages[1]["content"], "好词本轮");
+    }
+
+    #[test]
+    fn chat_test_policy_applies_gateway_custom_prompt() {
+        let gateway = crate::prompt::GatewayPrompt {
+            mode: crate::prompt::PromptMode::Custom,
+            text: "网关提示".to_string(),
+            ..Default::default()
+        };
+        let cfg = crate::purge::PurgeSettings {
+            enabled: false,
+            ..Default::default()
+        };
+        let policy = apply_chat_test_policy(
+            &[],
+            &serde_json::json!("hi"),
+            Some("你是助手"),
+            "m1",
+            false,
+            &gateway,
+            &cfg,
+        );
+        assert_eq!(policy.messages.len(), 2);
+        assert_eq!(policy.messages[0]["role"], "system");
+        assert_eq!(policy.messages[0]["content"], "网关提示");
+        assert_eq!(policy.messages[1]["content"], "hi");
+    }
+
     #[test]
     fn with_system_message_prepends_only_non_empty() {
         let history = vec![
