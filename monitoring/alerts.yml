@@ -4,7 +4,7 @@
 # （aigx_requests_total / aigx_tokens_total / aigx_latency_ms_sum+count /
 #  aigx_request_latency_bucket+sum+count / aigx_health_level /
 #  aigx_requests_inflight / aigx_channels_enabled+disabled /
-#  aigx_cost_usd_total / aigx_cost_cny_total）。
+#  aigx_assessed_sales_cny_total）。
 #
 # 规则约束：
 #   - expr 只允许引用上述已导出指标，不得引用 /metrics 中不存在的指标
