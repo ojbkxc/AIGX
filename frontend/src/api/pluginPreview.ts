@@ -189,7 +189,44 @@ export function canMatchPluginSource(input: PluginSourceSelection): boolean {
     PLUGIN_DIGEST.test(input.pin.trim());
 }
 
-export async function matchPluginSource(input: PluginSourceSelection, signal: AbortSignal): Promise<PluginSourceMatch> {
+const SOURCE_MATCH_PATH = '/api/plugins/package/source-match';
+const SOURCE_LOCK_PATH = '/api/plugins/package/source-locks';
+
+function isSourceEvidence(value: unknown): value is PluginSourceMatch {
+  const row = objectOf(value);
+  return !!row && typeof row.id === 'string' && PLUGIN_SOURCE_ID.test(row.id) &&
+    typeof row.version === 'string' && PLUGIN_SOURCE_VERSION.test(row.version) &&
+    row.target === SOURCE_TARGET && typeof row.catalog_sha256 === 'string' &&
+    /^[0-9a-f]{64}$/.test(row.catalog_sha256) && typeof row.archive_sha256 === 'string' &&
+    /^[0-9a-f]{64}$/.test(row.archive_sha256) && typeof row.archive_bytes === 'number' &&
+    Number.isSafeInteger(row.archive_bytes) && row.archive_bytes > 0 &&
+    row.archive_bytes <= PREVIEW_FILE_LIMITS.package * 1024 * 1024;
+}
+
+function sameEvidence(left: PluginSourceMatch, right: PluginSourceMatch): boolean {
+  return left.id === right.id && left.version === right.version && left.target === right.target &&
+    left.catalog_sha256 === right.catalog_sha256 && left.archive_sha256 === right.archive_sha256 &&
+    left.archive_bytes === right.archive_bytes;
+}
+
+function copyEvidence(row: PluginSourceMatch): PluginSourceMatch {
+  return { id: row.id, version: row.version, target: row.target, catalog_sha256: row.catalog_sha256,
+    archive_sha256: row.archive_sha256, archive_bytes: row.archive_bytes };
+}
+
+async function sourceResponse(response: Response): Promise<Record<string, unknown>> {
+  if (response.status === 401) handleUnauthorized();
+  if (!response.ok) throw Object.assign(new Error('Plugin source match request failed'), { status: response.status });
+  const payload = objectOf(await response.json());
+  const data = objectOf(payload?.data);
+  if (payload?.success !== true || !data) throw new Error('Invalid plugin source match response');
+  return data;
+}
+
+async function uploadSource(
+  path: typeof SOURCE_MATCH_PATH | typeof SOURCE_LOCK_PATH,
+  input: PluginSourceSelection, signal: AbortSignal,
+): Promise<PluginSourceMatch> {
   const { catalog, archive } = input;
   const id = input.id.trim();
   const version = input.version.trim();
@@ -198,22 +235,44 @@ export async function matchPluginSource(input: PluginSourceSelection, signal: Ab
   const body = new FormData();
   body.append('catalog', catalog, 'catalog.json');
   body.append('package', archive, 'package.zip');
-  const response = await fetch('/api/plugins/package/source-match', {
+  const response = await fetch(path, {
     method: 'POST', body, signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
     headers: { ...authHeaders(), 'X-Plugin-Id': id, 'X-Plugin-Version': version, 'X-Plugin-Catalog-Sha256': pin },
   });
-  if (response.status === 401) handleUnauthorized();
-  if (!response.ok) throw Object.assign(new Error('Plugin source match request failed'), { status: response.status });
-  const payload = objectOf(await response.json());
-  const data = objectOf(payload?.data);
-  const matched = objectOf(data?.matched);
-  if (payload?.success !== true || data?.mode !== 'offline_catalog_consistency' ||
+  const data = await sourceResponse(response);
+  const isLock = path === SOURCE_LOCK_PATH;
+  const row = isLock ? data.lock : data.matched;
+  if (data.mode !== (isLock ? 'offline_source_evidence' : 'offline_catalog_consistency') ||
       data.publisher_signature !== 'not_checked' || data.runtime_compatibility !== 'not_checked' ||
-      data.authorization !== 'not_granted' || !matched || matched.id !== id || matched.version !== version ||
-      matched.target !== SOURCE_TARGET || matched.catalog_sha256 !== pin || matched.archive_bytes !== archive.size ||
-      typeof matched.archive_sha256 !== 'string' || !PLUGIN_DIGEST.test(matched.archive_sha256)) {
+      data.authorization !== 'not_granted' || !isSourceEvidence(row) || row.id !== id ||
+      row.version !== version || row.catalog_sha256 !== pin || row.archive_bytes !== archive.size) {
     throw new Error('Invalid plugin source match response');
   }
-  return { id, version, target: SOURCE_TARGET, catalog_sha256: pin,
-    archive_sha256: matched.archive_sha256, archive_bytes: archive.size };
+  return copyEvidence(row);
+}
+
+export function matchPluginSource(input: PluginSourceSelection, signal: AbortSignal): Promise<PluginSourceMatch> {
+  return uploadSource(SOURCE_MATCH_PATH, input, signal);
+}
+
+export async function savePluginSourceLock(
+  input: PluginSourceSelection, checked: PluginSourceMatch, signal: AbortSignal,
+): Promise<PluginSourceMatch> {
+  if (!isSourceEvidence(checked) || checked.id !== input.id.trim() ||
+      checked.version !== input.version.trim() || checked.catalog_sha256 !== input.pin.trim().toLowerCase() ||
+      checked.archive_bytes !== input.archive?.size) throw new Error('Source evidence must be checked before saving');
+  const saved = await uploadSource(SOURCE_LOCK_PATH, input, signal);
+  if (!sameEvidence(saved, checked)) throw new Error('Saved evidence differs from checked evidence');
+  return saved;
+}
+
+export async function listPluginSourceLocks(signal: AbortSignal): Promise<PluginSourceMatch[]> {
+  const data = await sourceResponse(await fetch(SOURCE_LOCK_PATH, {
+    method: 'GET', signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: authHeaders(),
+  }));
+  if (data.mode !== 'offline_source_evidence' || !Array.isArray(data.locks) ||
+      data.locks.length > 128 || !data.locks.every(isSourceEvidence)) {
+    throw new Error('Invalid plugin source evidence list');
+  }
+  return data.locks.map(copyEvidence);
 }

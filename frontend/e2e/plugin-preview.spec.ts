@@ -6,10 +6,18 @@ test('source match needs both files, an exact release and an explicit submit', a
   await loginAsAdmin(page);
   const requests: string[] = [];
   const pin = 'a'.repeat(64);
+  const checked = { id: 'fixture', version: '1.2.3-RC', target: 'wasm32-unknown-unknown',
+    catalog_sha256: pin, archive_sha256: 'b'.repeat(64), archive_bytes: 7 };
+  const refusal = { publisher_signature: 'not_checked', runtime_compatibility: 'not_checked', authorization: 'not_granted' };
   await page.route('**/api/plugins/**', async route => {
     const path = new URL(route.request().url()).pathname;
-    requests.push(`${route.request().method()} ${path}`);
-    if (path !== '/api/plugins/package/source-match') return route.abort();
+    const method = route.request().method();
+    requests.push(`${method} ${path}`);
+    if (path === '/api/plugins/package/source-locks' && method === 'GET') {
+      return route.fulfill({ json: { success: true, data: { mode: 'offline_source_evidence', locks: [checked] } } });
+    }
+    const saving = path === '/api/plugins/package/source-locks' && method === 'POST';
+    if (!saving && path !== '/api/plugins/package/source-match') return route.abort();
     const headers = route.request().headers();
     expect(headers['x-plugin-id']).toBe('fixture');
     expect(headers['x-plugin-version']).toBe('1.2.3-RC');
@@ -19,17 +27,18 @@ test('source match needs both files, an exact release and an explicit submit', a
     expect(body).toContain('name="catalog"; filename="catalog.json"');
     expect(body).toContain('name="package"; filename="package.zip"');
     await route.fulfill({ json: { success: true, data: {
-      mode: 'offline_catalog_consistency', publisher_signature: 'not_checked',
-      runtime_compatibility: 'not_checked', authorization: 'not_granted',
-      matched: { id: 'fixture', version: '1.2.3-RC', target: 'wasm32-unknown-unknown',
-        catalog_sha256: pin, archive_sha256: 'b'.repeat(64), archive_bytes: 7 },
+      ...refusal, ...(saving ? { mode: 'offline_source_evidence', lock: checked }
+        : { mode: 'offline_catalog_consistency', matched: checked }),
     } } });
   });
   await page.goto(maintenance);
   const panel = page.getByRole('region', { name: '插件文件检查' });
   await panel.getByText('目录与安装包一致性检查', { exact: true }).click();
   const submit = panel.getByRole('button', { name: '核对目录与安装包' });
+  const save = panel.getByRole('button', { name: '保存固定记录' });
+  const list = panel.getByRole('list', { name: '离线来源固定记录' });
   await expect(submit).toBeDisabled();
+  await expect(save).toBeDisabled();
   await panel.getByLabel('目录 JSON 文件').setInputFiles({
     name: 'private-catalog.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
   });
@@ -45,9 +54,20 @@ test('source match needs both files, an exact release and an explicit submit', a
   const matched = panel.getByText('文件与指定版本一致。未批准安装或运行。', { exact: true });
   await expect(matched).toBeVisible();
   expect(requests).toEqual(['POST /api/plugins/package/source-match']);
+  await expect(list).toHaveCount(0);
+  await save.click();
+  await expect(panel.getByText('已保存离线固定记录。')).toBeVisible();
+  expect(requests).toEqual(['POST /api/plugins/package/source-match', 'POST /api/plugins/package/source-locks']);
+  await expect(list).toHaveCount(0);
+  await panel.getByRole('button', { name: '查看固定记录' }).click();
+  await expect(list.getByText('fixture', { exact: true })).toBeVisible();
+  expect(requests).toEqual(['POST /api/plugins/package/source-match', 'POST /api/plugins/package/source-locks',
+    'GET /api/plugins/package/source-locks']);
   await panel.getByLabel('插件版本', { exact: true }).fill('2.0.0');
   await expect(matched).toHaveCount(0);
-  expect(requests).toHaveLength(1);
+  await expect(save).toBeDisabled();
+  await expect(list).toHaveCount(0);
+  expect(requests).toHaveLength(3);
 });
 
 test('English catalog preview waits for submit and displays untrusted text without links', async ({ page }) => {

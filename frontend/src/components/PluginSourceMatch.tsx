@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  canMatchPluginSource, matchPluginSource, type PluginSourceMatch, type PluginSourceSelection,
+  canMatchPluginSource, listPluginSourceLocks, matchPluginSource, savePluginSourceLock,
+  type PluginSourceMatch, type PluginSourceSelection,
 } from '../api/pluginPreview';
 import { adminHttpStatus } from '../lib/admin-api-message';
 import { Button } from './ui';
@@ -15,6 +16,11 @@ export default function PluginSourceMatch(): JSX.Element {
   const [result, setResult] = useState<PluginSourceMatch | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const checked = useRef<{ input: PluginSourceSelection; result: PluginSourceMatch } | null>(null);
+  const [lockBusy, setLockBusy] = useState<'save' | 'list' | null>(null);
+  const [lockError, setLockError] = useState('');
+  const [lockSaved, setLockSaved] = useState(false);
+  const [locks, setLocks] = useState<PluginSourceMatch[] | null>(null);
   const request = useRef<AbortController | null>(null);
 
   useEffect(() => () => request.current?.abort(), []);
@@ -22,10 +28,15 @@ export default function PluginSourceMatch(): JSX.Element {
   function update<K extends keyof PluginSourceSelection>(key: K, value: PluginSourceSelection[K]): void {
     request.current?.abort();
     request.current = null;
+    checked.current = null;
     setInput(previous => ({ ...previous, [key]: value }));
     setBusy(false);
     setError('');
     setResult(null);
+    setLockBusy(null);
+    setLockError('');
+    setLockSaved(false);
+    setLocks(null);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -36,9 +47,15 @@ export default function PluginSourceMatch(): JSX.Element {
     setBusy(true);
     setError('');
     setResult(null);
+    checked.current = null;
+    setLockSaved(false);
+    setLockError('');
     try {
       const next = await matchPluginSource(input, current.signal);
-      if (request.current === current && !current.signal.aborted) setResult(next);
+      if (request.current === current && !current.signal.aborted) {
+        checked.current = { input, result: next };
+        setResult(next);
+      }
     } catch (failure) {
       if (request.current !== current || current.signal.aborted) return;
       switch (adminHttpStatus(failure)) {
@@ -52,6 +69,46 @@ export default function PluginSourceMatch(): JSX.Element {
       if (request.current === current) {
         request.current = null;
         setBusy(false);
+      }
+    }
+  }
+
+  async function lockAction(action: 'save' | 'list'): Promise<void> {
+    const snapshot = checked.current;
+    if (request.current || (action === 'save' && !snapshot)) return;
+    const current = new AbortController();
+    request.current = current;
+    setLockBusy(action);
+    setLockError('');
+    if (action === 'save') setLockSaved(false);
+    else setLocks(null);
+    try {
+      if (action === 'save' && snapshot) {
+        await savePluginSourceLock(snapshot.input, snapshot.result, current.signal);
+        if (request.current === current && !current.signal.aborted) {
+          setLockSaved(true);
+          setLocks(null);
+        }
+      } else {
+        const next = await listPluginSourceLocks(current.signal);
+        if (request.current === current && !current.signal.aborted) setLocks(next);
+      }
+    } catch (failure) {
+      if (request.current !== current || current.signal.aborted) return;
+      switch (adminHttpStatus(failure)) {
+        case 408: setLockError(t('上传超时，请重试。')); break;
+        case 409: setLockError(t('该插件版本已有不同的固定记录。')); break;
+        case 413: setLockError(t('文件超过服务器允许的上传大小。')); break;
+        case 422: setLockError(t('未通过核对，请确认目录摘要、插件版本和 ZIP 文件。')); break;
+        case 429: setLockError(t('已有 ZIP 检查正在进行，请稍后重试。')); break;
+        case 501: setLockError(t('当前服务器不支持保存固定记录。')); break;
+        case 507: setLockError(t('固定记录已达存储上限。')); break;
+        default: setLockError(t('无法完成固定记录操作。'));
+      }
+    } finally {
+      if (request.current === current) {
+        request.current = null;
+        setLockBusy(null);
       }
     }
   }
@@ -91,7 +148,7 @@ export default function PluginSourceMatch(): JSX.Element {
             {t('请从独立可信渠道取得目录 SHA-256，不要用所选目录计算的值替代。')}
           </p>
         </div>
-        <Button type="submit" size="sm" loading={busy} disabled={busy || !canMatchPluginSource(input)}>
+        <Button type="submit" size="sm" loading={busy} disabled={busy || !!lockBusy || !canMatchPluginSource(input)}>
           {t('核对目录与安装包')}
         </Button>
       </form>
@@ -104,6 +161,26 @@ export default function PluginSourceMatch(): JSX.Element {
           <p>{t('ZIP SHA-256')} <code>{result.archive_sha256}</code></p>
           <p>{t('ZIP 大小：{{bytes}} 字节', { bytes: result.archive_bytes })}</p>
         </>}
+      </div>
+      <div className="plugin-preview-result">
+        <h4>{t('离线来源固定记录')}</h4>
+        <p className="form-hint">{t('固定记录不验证发布者，不授予安装或运行权限。若保存中断，可查看记录确认是否写入。')}</p>
+        <div className="plugin-preview-badges">
+          <Button type="button" size="sm" loading={lockBusy === 'save'} disabled={!result || busy || !!lockBusy}
+            onClick={() => void lockAction('save')}>{t('保存固定记录')}</Button>
+          <Button type="button" size="sm" loading={lockBusy === 'list'} disabled={busy || !!lockBusy}
+            onClick={() => void lockAction('list')}>{t('查看固定记录')}</Button>
+        </div>
+        {lockError && <p className="plugin-preview-alert" role="alert">{lockError}</p>}
+        {lockSaved && <p className="form-hint" role="status">{t('已保存离线固定记录。')}</p>}
+        {locks && (locks.length === 0 ? <p>{t('暂无固定记录。')}</p> :
+          <ul className="plugin-preview-list plugin-preview-entries" aria-label={t('离线来源固定记录')}>
+            {locks.map(lock => <li key={`${lock.id}:${lock.version}:${lock.target}`}>
+              <strong>{lock.id}</strong> <code>{lock.version}</code> · <code>{lock.target}</code>
+              <br />{t('目录 SHA-256')} <code>{lock.catalog_sha256}</code>
+              <br />{t('ZIP SHA-256')} <code>{lock.archive_sha256}</code>
+            </li>)}
+          </ul>)}
       </div>
     </details>
   );

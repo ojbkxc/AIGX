@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { matchPluginSource, previewPluginFile } from './pluginPreview';
+import { listPluginSourceLocks, matchPluginSource, previewPluginFile, savePluginSourceLock } from './pluginPreview';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -38,6 +38,29 @@ it('matches only explicit local artifacts against one pinned catalog and exact r
     [key, typeof value === 'string' ? value : value.name])).toEqual([['catalog', 'catalog.json'], ['package', 'package.zip']]);
   await expect(matchPluginSource(input, signal)).rejects.toThrow('Invalid plugin source match response');
   await expect(matchPluginSource(input, signal)).rejects.toMatchObject({ status: 422, message: 'Plugin source match request failed' });
+});
+
+it('keeps saving and listing source evidence explicit and validates server authority fields', async () => {
+  const signal = new AbortController().signal;
+  const input = { catalog: new File(['{}'], 'catalog.json'), archive: new File(['zip'], 'package.zip'),
+    id: 'fixture', version: '1.0.0', pin: 'a'.repeat(64) };
+  const lock = { id: input.id, version: input.version, target: 'wasm32-unknown-unknown',
+    catalog_sha256: input.pin, archive_sha256: 'c'.repeat(64), archive_bytes: 3 };
+  const evidence = (data: Record<string, unknown>) =>
+    Response.json({ success: true, data: { mode: 'offline_source_evidence', ...data } });
+  const authorities = { publisher_signature: 'not_checked', runtime_compatibility: 'not_checked', authorization: 'not_granted' };
+  const fetch = vi.fn().mockResolvedValueOnce(evidence({ ...authorities, lock }))
+    .mockResolvedValueOnce(evidence({ locks: [lock] }))
+    .mockResolvedValueOnce(evidence({ ...authorities, authorization: 'granted', lock }));
+  vi.stubGlobal('fetch', fetch);
+  await expect(savePluginSourceLock({ ...input, id: 'other' }, lock, signal)).rejects.toThrow('checked before saving');
+  expect(fetch).toHaveBeenCalledTimes(0);
+  await expect(savePluginSourceLock(input, lock, signal)).resolves.toEqual(lock);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenNthCalledWith(1, '/api/plugins/package/source-locks', expect.objectContaining({ method: 'POST' }));
+  await expect(listPluginSourceLocks(signal)).resolves.toEqual([lock]);
+  expect(fetch).toHaveBeenNthCalledWith(2, '/api/plugins/package/source-locks', expect.objectContaining({ method: 'GET' }));
+  await expect(savePluginSourceLock(input, lock, signal)).rejects.toThrow('Invalid plugin source match response');
 });
 
 it('sends raw ZIP bytes and optional checksum only to the fixed first-party endpoint', async () => {
