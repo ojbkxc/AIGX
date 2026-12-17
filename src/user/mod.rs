@@ -84,6 +84,12 @@ pub(crate) fn accrue_usage(
     over
 }
 
+/// Confirmed wallet ledger increment, distinguishing its unfunded portion.
+pub(crate) struct WalletUsageReceipt {
+    pub applied: i64,
+    pub overdraft: i64,
+}
+
 /// 用户记录
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
@@ -1509,6 +1515,16 @@ impl UserStore {
         token: u64,
         actual: i64,
     ) -> Option<i64> {
+        self.settle_quota_with_breakdown(id, token, actual)
+            .map(|receipt| receipt.applied)
+    }
+
+    pub(crate) fn settle_quota_with_breakdown(
+        &self,
+        id: &str,
+        token: u64,
+        actual: i64,
+    ) -> Option<WalletUsageReceipt> {
         if token == 0 {
             return None;
         }
@@ -1538,11 +1554,18 @@ impl UserStore {
         next.bump_version();
         if actual > 0 {
             let applied = next.used_quota.saturating_sub(user.used_quota);
-            self.finish_wallet_usage(user, next).then_some(applied)
+            self.finish_wallet_usage(user, next)
+                .then_some(WalletUsageReceipt {
+                    applied,
+                    overdraft: over,
+                })
         } else {
             *user = next;
             self.persist_async(user);
-            Some(0)
+            Some(WalletUsageReceipt {
+                applied: 0,
+                overdraft: 0,
+            })
         }
     }
 
