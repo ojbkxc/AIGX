@@ -25,6 +25,8 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends git curl ca-certificates build-essential pkg-config zstd
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -34,7 +36,7 @@ jobs:
           cargo build --locked --release --features "sqlite-kv,postgres"
           mkdir -p benchmark-linux-amd64
           install -m 0755 target/release/aigx benchmark-linux-amd64/aigx
-          git rev-parse HEAD > benchmark-linux-amd64/COMMIT
+          printf '%s\n' "$GITHUB_SHA" > benchmark-linux-amd64/COMMIT
           cd benchmark-linux-amd64
           sha256sum aigx > SHA256SUMS
       - uses: actions/upload-artifact@v4
