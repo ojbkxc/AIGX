@@ -73,12 +73,15 @@ function paste(files: File[]): void {
 }
 
 beforeEach(() => {
+  // Drop unconsumed once-only responses as well as calls from the previous test.
+  vi.resetAllMocks();
   localStorage.clear();
   apiMock.listModels.mockResolvedValue({ data: [{ id: 'gpt-4o-mini' }] });
   apiMock.listChatSessions.mockResolvedValue({ data: [] });
   apiMock.createChatSession.mockResolvedValue({ data: { id: 'sess-1', title: '', model: '' } });
   apiMock.getChatSession.mockResolvedValue({ data: { session: { id: 'sess-1', title: '', model: '' }, messages: [] } });
-  apiMock.replaceChatMessages.mockResolvedValue({ data: { count: 0 } });
+  apiMock.replaceChatMessages.mockImplementation(async (_id, messages) => ({ success: true, data: { count: messages.length } }));
+  apiMock.testChannelChatStream.mockResolvedValue(undefined);
   apiMock.getAgentConfig.mockResolvedValue({ data: { tools: [] } });
   apiMock.getChatSettings.mockResolvedValue({ data: {} });
   apiMock.listChannels.mockResolvedValue({ data: [] });
@@ -186,6 +189,7 @@ describe('/chat 附件接线', () => {
     render(<Chat />);
     await screen.findByText('视频 4');
     paste([new File([new Uint8Array(4 * 1024 * 1024)], 'fifth.mp4', { type: 'video/mp4' })]);
+    await waitFor(() => expect(document.querySelector('video.asst-att-img')).not.toBeNull());
     const input = screen.getByRole('textbox', { name: '聊天输入框' }) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: '第五条视频草稿' } });
     const send = screen.getByRole<HTMLButtonElement>('button', { name: '发送' });

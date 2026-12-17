@@ -60,6 +60,8 @@ import Chat from './Chat';
 import { dreamlandOwnerKey } from '../lib/storage-keys';
 
 beforeEach(() => {
+  // Drop unconsumed once-only responses as well as calls from the previous test.
+  vi.resetAllMocks();
   localStorage.clear();
   apiMock.listModelMeta.mockResolvedValue({ data: {} });
   localStorage.setItem('token', 'fixture-token');
@@ -69,7 +71,8 @@ beforeEach(() => {
   apiMock.listChatSessions.mockResolvedValue({ data: [] });
   apiMock.createChatSession.mockResolvedValue({ data: { id: 'sess-1', title: '', model: '' } });
   apiMock.getChatSession.mockImplementation(async (id: string) => ({ data: { session: { id, title: '', model: '' }, messages: [] } }));
-  apiMock.replaceChatMessages.mockResolvedValue({ data: { count: 0 } });
+  apiMock.replaceChatMessages.mockImplementation(async (_id, messages) => ({ success: true, data: { count: messages.length } }));
+  apiMock.testChannelChatStream.mockResolvedValue(undefined);
   apiMock.getAgentConfig.mockResolvedValue({ data: { tools: [] } });
   apiMock.getChatSettings.mockResolvedValue({ data: {} });
   apiMock.listChannels.mockResolvedValue({ data: [] });
@@ -512,9 +515,9 @@ describe('/chat 输入与会话层修复（P1-1 / P1-2 / S-01）', () => {
     const persistedRejectedInput = (): boolean => apiMock.replaceChatMessages.mock.calls.some((call) =>
       /这一轮未发出的草稿|review\.txt/.test(JSON.stringify(call[1])),
     );
-    expect(persistedRejectedInput()).toBe(false);
-
+    const persistedBeforeRejection = persistedRejectedInput();
     await act(async () => { reject(new ContentPolicyBlockedError()); });
+    expect(persistedBeforeRejection).toBe(false);
     expect((await screen.findByRole('alert')).textContent).toContain('未发给模型，也未扣费');
     expect(textbox.value).toBe('这一轮未发出的草稿');
     expect(screen.getByText('review.txt')).toBeTruthy();

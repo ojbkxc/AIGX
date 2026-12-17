@@ -306,7 +306,7 @@ test.describe('聊天 · 历史会话抽屉', () => {
           releaseSave();
         }
         if (outcome === 'twice rejected') {
-          await expect(page.getByText('保存失败，草稿已保留', { exact: true })).toBeVisible();
+          await expect(page.getByRole('region', { name: '通知' }).locator('.toast-error')).toContainText('保存失败，草稿已保留');
           await expect(page.locator('.asst-main > .asst-top .asst-title')).toHaveText(sourceTitle);
           await expect(page.locator('.asst-flow')).toContainText('请记住这条用来切换会话的消息');
           await openSideList(page);
