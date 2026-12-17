@@ -6,6 +6,7 @@ import {
 } from '../api/pluginPreview';
 import { adminHttpStatus } from '../lib/admin-api-message';
 import { Badge, Button } from './ui';
+import PluginSourceMatch from './PluginSourceMatch';
 import './PluginPreviewPanel.css';
 
 function CodeList({ values }: { values: string[] }): JSX.Element {
@@ -317,6 +318,7 @@ export default function PluginPreviewPanel(): JSX.Element {
               </li>)}
             </ul>)}
         </div>
+        <PluginSourceMatch />
       </div>
     </section>
   );

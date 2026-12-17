@@ -160,3 +160,60 @@ export async function listPluginReceipts(signal: AbortSignal): Promise<PluginRec
   }
   return data.receipts;
 }
+
+export const PLUGIN_SOURCE_ID = /^[a-z0-9-]{1,64}$/;
+export const PLUGIN_SOURCE_VERSION = /^[A-Za-z0-9.+-]{1,128}$/;
+const SOURCE_TARGET = 'wasm32-unknown-unknown';
+
+export type PluginSourceSelection = {
+  catalog: File | null;
+  archive: File | null;
+  id: string;
+  version: string;
+  pin: string;
+};
+
+export type PluginSourceMatch = {
+  id: string;
+  version: string;
+  target: string;
+  catalog_sha256: string;
+  archive_sha256: string;
+  archive_bytes: number;
+};
+
+export function canMatchPluginSource(input: PluginSourceSelection): boolean {
+  const within = (file: File | null, mib: number) => !!file && file.size > 0 && file.size <= mib * 1024 * 1024;
+  return within(input.catalog, PREVIEW_FILE_LIMITS.catalog) && within(input.archive, PREVIEW_FILE_LIMITS.package) &&
+    PLUGIN_SOURCE_ID.test(input.id.trim()) && PLUGIN_SOURCE_VERSION.test(input.version.trim()) &&
+    PLUGIN_DIGEST.test(input.pin.trim());
+}
+
+export async function matchPluginSource(input: PluginSourceSelection, signal: AbortSignal): Promise<PluginSourceMatch> {
+  const { catalog, archive } = input;
+  const id = input.id.trim();
+  const version = input.version.trim();
+  const pin = input.pin.trim().toLowerCase();
+  if (!catalog || !archive || !canMatchPluginSource(input)) throw new Error('Invalid source match input');
+  const body = new FormData();
+  body.append('catalog', catalog, 'catalog.json');
+  body.append('package', archive, 'package.zip');
+  const response = await fetch('/api/plugins/package/source-match', {
+    method: 'POST', body, signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: { ...authHeaders(), 'X-Plugin-Id': id, 'X-Plugin-Version': version, 'X-Plugin-Catalog-Sha256': pin },
+  });
+  if (response.status === 401) handleUnauthorized();
+  if (!response.ok) throw Object.assign(new Error('Plugin source match request failed'), { status: response.status });
+  const payload = objectOf(await response.json());
+  const data = objectOf(payload?.data);
+  const matched = objectOf(data?.matched);
+  if (payload?.success !== true || data?.mode !== 'offline_catalog_consistency' ||
+      data.publisher_signature !== 'not_checked' || data.runtime_compatibility !== 'not_checked' ||
+      data.authorization !== 'not_granted' || !matched || matched.id !== id || matched.version !== version ||
+      matched.target !== SOURCE_TARGET || matched.catalog_sha256 !== pin || matched.archive_bytes !== archive.size ||
+      typeof matched.archive_sha256 !== 'string' || !PLUGIN_DIGEST.test(matched.archive_sha256)) {
+    throw new Error('Invalid plugin source match response');
+  }
+  return { id, version, target: SOURCE_TARGET, catalog_sha256: pin,
+    archive_sha256: matched.archive_sha256, archive_bytes: archive.size };
+}

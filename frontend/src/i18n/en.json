@@ -9350,5 +9350,22 @@
   "检查回执仅待审核，不表示插件已安装、运行或通过来源验证。": "Receipts are pending review. They do not install, run, or verify the source of a plugin.",
   "保存检查回执": "Save inspection receipt",
   "查看检查回执": "View inspection receipts",
-  "暂无检查回执。": "No inspection receipts yet."
+  "暂无检查回执。": "No inspection receipts yet.",
+  "目录与安装包一致性检查": "Catalog and package consistency check",
+  "只核对文件与指定版本是否一致。不验证发布者或运行兼容性，不批准或保存任何内容。": "Checks only whether the files match the selected release. It does not verify the publisher or runtime compatibility, approve anything, or save anything.",
+  "目录 JSON 文件": "Catalog JSON file",
+  "提供商 WASM ZIP 文件": "Provider WASM ZIP file",
+  "目录上限 4 MiB，ZIP 上限 24 MiB，且受服务器请求大小限制。": "Catalog: up to 4 MiB. ZIP: up to 24 MiB. Server request limits still apply.",
+  "插件标识": "Plugin ID",
+  "插件版本": "Plugin version",
+  "预期目录 SHA-256": "Expected catalog SHA-256",
+  "请从独立可信渠道取得目录 SHA-256，不要用所选目录计算的值替代。": "Get the catalog SHA-256 from a separate trusted source. Do not calculate it from the catalog you selected.",
+  "核对目录与安装包": "Check catalog and package",
+  "文件与指定版本一致。未批准安装或运行。": "Files match the selected release. Installation and execution are not approved.",
+  "目录 SHA-256": "Catalog SHA-256",
+  "ZIP SHA-256": "ZIP SHA-256",
+  "ZIP 大小：{{bytes}} 字节": "ZIP size: {{bytes}} bytes",
+  "文件超过服务器允许的上传大小。": "The files exceed the server’s upload limit.",
+  "未通过核对，请确认目录摘要、插件版本和 ZIP 文件。": "The check failed. Verify the catalog digest, plugin version, and ZIP file.",
+  "无法核对插件来源文件。": "Could not check the plugin source files."
 }

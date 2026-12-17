@@ -1,9 +1,43 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { previewPluginFile } from './pluginPreview';
+import { matchPluginSource, previewPluginFile } from './pluginPreview';
 
 afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.removeItem('token');
+});
+
+it('matches only explicit local artifacts against one pinned catalog and exact release', async () => {
+  localStorage.setItem('token', 'fixture-token');
+  const catalog = new File(['catalog'], 'private-catalog.json');
+  const archive = new File(['archive'], 'private-package.zip');
+  const pin = 'a'.repeat(64);
+  const matched = {
+    id: 'fixture', version: '1.2.3-RC', target: 'wasm32-unknown-unknown', catalog_sha256: pin,
+    archive_sha256: 'b'.repeat(64), archive_bytes: archive.size,
+  };
+  const reply = (value: unknown) => Response.json({ success: true, data: {
+    mode: 'offline_catalog_consistency', publisher_signature: 'not_checked',
+    runtime_compatibility: 'not_checked', authorization: 'not_granted', matched: value,
+  } });
+  const fetch = vi.fn().mockResolvedValueOnce(reply(matched))
+    .mockResolvedValueOnce(reply({ ...matched, archive_bytes: 1 }))
+    .mockResolvedValueOnce(new Response('untrusted server detail', { status: 422 }));
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+  const input = { catalog, archive, id: ' fixture ', version: ' 1.2.3-RC ', pin: pin.toUpperCase() };
+  await expect(matchPluginSource({ ...input, pin: '' }, signal)).rejects.toThrow('Invalid source match input');
+  expect(fetch).not.toHaveBeenCalled();
+  await expect(matchPluginSource(input, signal)).resolves.toEqual(matched);
+  const [path, init] = fetch.mock.calls[0] as [string, RequestInit];
+  expect(path).toBe('/api/plugins/package/source-match');
+  expect(init).toMatchObject({ method: 'POST', signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: { Authorization: 'Bearer fixture-token', 'X-Plugin-Id': 'fixture',
+      'X-Plugin-Version': '1.2.3-RC', 'X-Plugin-Catalog-Sha256': pin } });
+  expect(new Headers(init.headers).has('content-type')).toBe(false);
+  expect(Array.from((init.body as FormData).entries()).map(([key, value]) =>
+    [key, typeof value === 'string' ? value : value.name])).toEqual([['catalog', 'catalog.json'], ['package', 'package.zip']]);
+  await expect(matchPluginSource(input, signal)).rejects.toThrow('Invalid plugin source match response');
+  await expect(matchPluginSource(input, signal)).rejects.toMatchObject({ status: 422, message: 'Plugin source match request failed' });
 });
 
 it('sends raw ZIP bytes and optional checksum only to the fixed first-party endpoint', async () => {
