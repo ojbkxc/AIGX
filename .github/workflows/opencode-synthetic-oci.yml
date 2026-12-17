@@ -35,6 +35,7 @@ jobs:
           id=""
           cleanup() {
             if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null || true; fi
+            if [[ -d "$stage/probe" ]]; then chmod u+w "$stage/probe"; fi
             rm -rf -- "$stage"
           }
           trap cleanup EXIT
