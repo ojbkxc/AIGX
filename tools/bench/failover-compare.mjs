@@ -1,5 +1,6 @@
 // Local, deterministic gateway failover benchmark. No production traffic.
 import assert from 'node:assert/strict';
+import { poolWave } from './explicit-http1-pools.mjs';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -66,6 +67,7 @@ function sse(res, id, model, values, done, reportedUsage = false) {
 async function fixture(port = 0, reportedUsage = false) {
   const counts = new Map();
   const server = createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/pool-health') return res.writeHead(200).end();
     if (req.method === 'GET' && req.url === '/events') {
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify(Object.fromEntries(counts)));
@@ -126,21 +128,24 @@ async function fixture(port = 0, reportedUsage = false) {
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
 
-async function request(endpoint, key, name, deadlineMs, injectOverload = false) {
+async function request(endpoint, key, name, deadlineMs, injectOverload = false, transport = null) {
   const start = performance.now();
   const id = `bench:${randomUUID()}`;
   const result = { id, status: null, headersMs: null, firstMs: null, lastContentMs: null, terminalMs: null,
     done: false, terminals: 0, contentAfterTerminal: false, errorFrame: false,
     duplicate: false, content: [], transportError: false, transportFailure: null };
   try {
-    const res = await fetch(`${endpoint}/chat/completions`, {
+    if (transport) result.sentAt = Number(process.hrtime.bigint()) / 1e6;
+    const url = `${endpoint}/chat/completions`;
+    const options = {
       method: 'POST',
       redirect: 'error',
       headers: { 'content-type': 'application/json', ...(key && { authorization: `Bearer ${key}` }) },
       signal: AbortSignal.timeout(deadlineMs),
       body: JSON.stringify({ model: prefix + name, messages: [{ role: 'user', content: injectOverload ? id + ':overload' : id }],
         stream: true, max_tokens: 32 }),
-    });
+    };
+    const res = await (transport ? transport(url, options, result) : fetch(url, options));
     result.headersMs = performance.now() - start;
     result.status = res.status;
     if (!res.ok || !res.headers.get('content-type')?.includes('text/event-stream')) {
@@ -453,7 +458,51 @@ async function pairedHealthy(targets, origin, {
   };
 }
 
-if (process.argv[2] === '--fixture') {
+if (process.argv[2] === '--explicit-pools') {
+  const endpoint = localUrl(process.env.AIGX_BENCH_URL);
+  const origin = localUrl(process.env.FAILOVER_FIXTURE_URL);
+  assert.notEqual(new URL(endpoint).origin, new URL(origin).origin, 'Use a separate gateway and fixture');
+  const health = new URL('/livez', endpoint).href;
+  const key = benchmarkKeys(process.env.AIGX_BENCH_KEYS, process.env.AIGX_BENCH_KEY);
+  const width = bounded(process.env.FAILOVER_BURST_WIDTH, 512, 1024);
+  const rounds = bounded(process.env.FAILOVER_ROUNDS, 6, 24);
+  const deadlineMs = bounded(process.env.FAILOVER_DEADLINE_MS, 8000, 120000);
+  assert(rounds >= 4 && rounds % 2 === 0, 'Use even paired rounds');
+  const pairs = [];
+  for (let i = 0; i < rounds; i++) {
+    const order = i % 2 ? ['pre-established', 'fresh'] : ['fresh', 'pre-established'];
+    const reports = {};
+    for (const arm of order) {
+      try {
+        reports[arm] = await poolWave({ endpoint, key, origin, width, arm, health, deadlineMs,
+          request, summarize, keyFor, percentile });
+      } catch {
+        reports[arm] = { valid: false, failure: 'pool-wave-setup-or-fixture' };
+      }
+    }
+    pairs.push({ order, reports, qualified: Object.values(reports).every(r => r.valid) });
+  }
+  process.stdout.write(JSON.stringify({ mode: 'explicit-http1-pools', rounds: pairs,
+    qualifiedPairs: pairs.filter(pair => pair.qualified).length }, null, 2) + '\n');
+  if (pairs.some(pair => !pair.qualified)) process.exitCode = 1;
+} else if (process.argv[2] === '--self-test-pools') {
+  const { origin, server } = await fixture();
+  try {
+    const url = origin + '/primary/v1';
+    const health = origin + '/pool-health';
+    for (const arm of ['fresh', 'pre-established']) {
+      const run = await poolWave({ endpoint: url, key: '', origin, width: 8, arm, health, deadlineMs: 2000,
+        request, summarize, keyFor, percentile });
+      assert(run.valid, JSON.stringify(run));
+      assert.equal(run.matchedPrewarm, arm === 'fresh' ? 0 : 8);
+      assert.equal(run.newHandshakes, arm === 'fresh' ? 8 : 0);
+    }
+    console.log('PASS: explicit eight distinct fresh and eight exact reused HTTP/1 sockets');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+} else if (process.argv[2] === '--fixture') {
   const port = process.argv[3] == null ? 0 : bounded(process.argv[3], 0, 65535);
   const usage = process.env.FAILOVER_FIXTURE_USAGE ?? 'omitted';
   assert(['omitted', 'reported'].includes(usage), 'Fixture usage must be omitted or reported');

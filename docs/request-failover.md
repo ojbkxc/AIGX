@@ -133,3 +133,7 @@ Chat Completions 已采中的 `prompt_estimate` 再拆为 `prompt_estimate_queue
 `AIGX_SKILL_SNAPSHOT_FAST_PATH=1` 只影响已启用技能注入的数据面请求，默认关闭。热请求复用内存中的技能目录快照；超过 1 秒后由请求触发一次后台复核，最多复用满 2 秒的快照。冷启动、目录切换或过期兜底仍可同步读取，避免第一次请求漏掉技能。控制台显式重扫完成后立即更新内存快照。这个开关不改变关键词匹配、注入顺序、截断或计费。
 
 对照时固定技能目录（例如 0、32、256 份文档）、请求、上游和 CPU 配额，分开记录冷/热请求的首字 P99、完成 P99、成功数和改写外发正文；新增、修改和删除需分别验证后台复核及控制台立即重扫。没有可重复的突发流量收益前不改默认值。
+
+### 显式 HTTP/1 连接池对照（仅本机夹具）
+
+运行 `node tools/bench/failover-compare.mjs --self-test-pools` 验证 8 条全新和 8 条预建连接的身份。已有本机夹具（`--fixture`）和网关后，用 `--explicit-pools`，设置 `FAILOVER_FIXTURE_URL`、`AIGX_BENCH_URL`、隔离测试 Key 与 `FAILOVER_BURST_WIDTH`（最多 1024）。只允许 127.0.0.1 HTTP，不发生产请求。两臂给每个并发槽分配独立单连接 Agent；预建臂只先完整读取同源 `/livez`，测量时验证逐槽复用同一 socket，对照臂验证全部新建。成对交替顺序，只纳入全宽、SSE 和夹具 ID 校验均通过的轮次。socket 分配、连接事件和写入结束是客户端观测，不是精确网络时间；不能用不同边际 P99 的差来归因。

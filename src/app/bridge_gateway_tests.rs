@@ -114,22 +114,85 @@ pub(super) async fn exercise(
     state: AppState,
     config: &crate::config::AppConfig,
 ) -> anyhow::Result<()> {
-    let bridge = Arc::new(crate::hub::tests::Fixture::default());
-    state.hub.register_specialized("cloudflare", bridge.clone());
-    let channel: crate::channel::Channel = serde_json::from_value(json!({
-        "id":"synthetic-gateway-channel","name":"Synthetic gateway fixture",
-        "channel_type":"cloudflare","models":[MODEL]
-    }))?;
     assert!(
         state.channel_store.list().is_empty(),
-        "fixture must start without production channels"
+        "fixture must start with no channels"
     );
-    state.channel_store.add(channel)?;
+    verify_route(state.clone(), config, MODEL, false).await?;
+    verify_route(state, config, FAILOVER_MODEL, true).await
+}
+
+const FAILOVER_MODEL: &str = "aigx-synthetic-bridge-failover";
+const PRIMARY: &str = "synthetic-primary-upstream";
+const BACKUP: &str = "synthetic-backup-upstream";
+
+#[derive(Default)]
+struct OrderedBridge {
+    success: crate::hub::tests::Fixture,
+    calls: parking_lot::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl crate::bridge::Bridge for OrderedBridge {
+    fn name(&self) -> &'static str {
+        "synthetic-ordered-bridge"
+    }
+
+    async fn chat(
+        &self,
+        _req: &crate::bridge::ChatFormat,
+        _ctx: &crate::bridge::BridgeContext,
+    ) -> Result<crate::bridge::ChatResponse, crate::bridge::BridgeError> {
+        Err(crate::bridge::BridgeError::Unsupported(
+            "stream-only fixture".into(),
+        ))
+    }
+
+    async fn chat_stream(
+        &self,
+        req: &crate::bridge::ChatFormat,
+        ctx: &crate::bridge::BridgeContext,
+    ) -> Result<crate::bridge::ChatChunkStream, crate::bridge::BridgeError> {
+        self.calls.lock().push(req.model.clone());
+        if req.model == PRIMARY {
+            return Err(crate::bridge::BridgeError::upstream_status(
+                503,
+                "synthetic upstream overloaded",
+            ));
+        }
+        crate::bridge::Bridge::chat_stream(&self.success, req, ctx).await
+    }
+}
+
+async fn verify_route(
+    state: AppState,
+    config: &crate::config::AppConfig,
+    model: &str,
+    failover: bool,
+) -> anyhow::Result<()> {
+    let bridge = Arc::new(OrderedBridge::default());
+    state.hub.register_specialized("cloudflare", bridge.clone());
+    let candidates: &[(&str, &str, i64)] = if failover {
+        &[
+            ("synthetic-primary", PRIMARY, 200),
+            ("synthetic-backup", BACKUP, 100),
+        ]
+    } else {
+        &[("synthetic-gateway-channel", MODEL, 100)]
+    };
+    for (id, upstream, priority) in candidates {
+        let channel: crate::channel::Channel = serde_json::from_value(json!({
+            "id":id,"name":id,"channel_type":"cloudflare","models":[model],
+            "model_mapping":{(model):upstream},"priority":priority,"failure_policy":"inherit"
+        }))?;
+        state.channel_store.add(channel)?;
+    }
     state
         .pricing_store
-        .upsert_price(crate::pricing::ModelPrice::new(MODEL, 5000.0, 10000.0))?;
+        .upsert_price(crate::pricing::ModelPrice::new(model, 5000.0, 10000.0))?;
+    let email = format!("{model}@example.test");
     let user = state.user_store.create(
-        "synthetic-fixture@example.test",
+        &email,
         "Fixture-Pass-Long-123",
         crate::user::Role::User,
         STARTING_QUOTA,
@@ -140,7 +203,7 @@ pub(super) async fn exercise(
             name: "synthetic-fixture".into(),
             user_id: Some(user.id.clone()),
             group: "default".into(),
-            allowed_models: Some(vec![MODEL.into()]),
+            allowed_models: Some(vec![model.into()]),
             allowed_providers: None,
             expires_at: None,
             quota_limit: None,
@@ -164,13 +227,13 @@ pub(super) async fn exercise(
     assert!(
         catalog["data"]
             .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row["id"] == MODEL)),
+            .is_some_and(|rows| rows.iter().any(|row| row["id"] == model)),
         "{catalog}"
     );
 
     let response = router.oneshot(Request::builder().method("POST").uri("/v1/chat/completions")
         .header("authorization", auth.as_str()).header("content-type", "application/json")
-        .body(Body::from(json!({"model":MODEL,"stream":true,"max_tokens":32,"messages":[{"role":"user","content":"Fixture"}]}).to_string()))?
+        .body(Body::from(json!({"model":model,"stream":true,"max_tokens":32,"messages":[{"role":"user","content":"Fixture"}]}).to_string()))?
     ).await?;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response
@@ -196,7 +259,21 @@ pub(super) async fn exercise(
         stop_count += usize::from(chunk["choices"][0]["finish_reason"] == "stop");
     }
     assert_eq!((content_count, stop_count, done_count), (1, 1, 1), "{wire}");
-    assert_eq!(bridge.calls(), 1);
+    let expected: &[&str] = if failover {
+        &[PRIMARY, BACKUP]
+    } else {
+        &[MODEL]
+    };
+    assert_eq!(
+        bridge
+            .calls
+            .lock()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(bridge.success.calls(), 1);
 
     let dir = crate::config::expand_path(&config.server.data_dir).join("data");
     let reopened = Arc::new(crate::storage::FileStore::open(dir)?);
