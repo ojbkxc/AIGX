@@ -622,11 +622,7 @@ impl ChatTestAttemptError {
         Self::classify(Some(error.http_status()), error, message)
     }
 
-    fn classify(
-        status: Option<u16>,
-        error: &crate::bridge::BridgeError,
-        message: String,
-    ) -> Self {
+    fn classify(status: Option<u16>, error: &crate::bridge::BridgeError, message: String) -> Self {
         Self {
             status,
             message: truncate_chars(message, CHAT_TEST_ATTEMPT_ERROR_CHARS),
@@ -913,7 +909,8 @@ where
                     Some(finished_at),
                 );
                 chain.attempt_details.push(detail);
-                let retryable = err.allows_next_channel(budget.is_some() && ch.request_only_failures());
+                let request_only = budget.is_some() && ch.request_only_failures();
+                let retryable = err.allows_next_channel(request_only);
                 last_error = Some(err.message);
                 if !retryable {
                     break;
@@ -4124,7 +4121,8 @@ mod tests {
                 tried.push(ch.id.clone());
                 boxed_attempt(async move {
                     if ch.id == "ch-a" {
-                        Err(ChatTestAttemptError::from_http_status(429, "shared 429".into()))
+                        let err = ChatTestAttemptError::from_http_status(429, "shared 429".into());
+                        Err(err)
                     } else {
                         Ok(failover_success(&ctx, &ch.id))
                     }
