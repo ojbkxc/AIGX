@@ -1891,25 +1891,15 @@ pub(crate) async fn handle_chat_completions(
             // debug_traffic 在上游响应到达时写入，与日志同源）
             let ttft_arc = ctx.first_response_ms.clone();
             let stream_output_seen_fin = stream_output_seen.clone();
+            let admission_prompt = (billing_fin.model == model
+                && estimated_prompt_tokens > 0
+                && Arc::ptr_eq(&billing_fin.chat_req, &chat_req))
+            .then_some(estimated_prompt_tokens);
             let final_event = async move {
-                // P1 性能：完成侧估算（prompt + completion）在阻塞线程池
-                // 预估算一次，两分支共用——async 上下文内同步 BPE 编码
-                // （每 64KB 切片一次正则编码）会阻塞 tokio worker。
-                // 估算输入在此时刻读取（acc 已不再变更），与同步路径
-                // 逐字一致（见 token_estimate::count_*_blocking 的一致性测试）。
-                let (est_prompt, est_completion) = {
-                    let output_text = billing_fin.acc.lock().clone();
-                    let model = billing_fin.model.clone();
-                    let chat_req = billing_fin.chat_req.clone();
-                    let (pt, ct) = tokio::join!(
-                        crate::token_estimate::count_chat_prompt_blocking_arc(
-                            model.clone(),
-                            chat_req,
-                        ),
-                        crate::token_estimate::count_text_blocking(model, output_text),
-                    );
-                    (pt as u64, ct as u64)
-                };
+                let usage = *stream_usage.lock();
+                let (est_prompt, est_completion) = billing_fin
+                    .estimate_missing_tokens(usage.as_ref(), admission_prompt)
+                    .await;
                 // P1-1：EOF 守卫——本流从未产出任何有效信号时，按「上游静默
                 // 空流」处理：计费记 error、不发 [DONE] 并给客户端发标准
                 // error 事件（旧实现会发 [DONE]、记 200 并扣费）。
@@ -1954,8 +1944,14 @@ pub(crate) async fn handle_chat_completions(
                     rate_bundle.commit_tokens(pt + ct).await;
                     (pt, ct)
                 } else {
-                    // 守卫已兜底计费：这里只取估算值供指标上报，不再重复扣费
-                    (est_prompt, est_completion)
+                    // 守卫已兜底计费：保留本地估算口径，仅用于指标。
+                    if usage.is_none() {
+                        (est_prompt, est_completion)
+                    } else {
+                        billing_fin
+                            .estimate_missing_tokens(None, admission_prompt)
+                            .await
+                    }
                 };
 
                 // Prometheus 指标（流中途出错/空流记 error，不再恒 ok）

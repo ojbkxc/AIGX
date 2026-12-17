@@ -2041,23 +2041,15 @@ pub async fn handle_messages(
             let stop_emitted_fin = stop_emitted.clone();
             // P1 指标：TTFT 的共享句柄（与日志 first_response_ms 同源）
             let ttft_arc = ctx.first_response_ms.clone();
+            let admission_prompt = (billing_fin.model == model
+                && estimated_prompt_tokens > 0
+                && std::sync::Arc::ptr_eq(&billing_fin.chat_req, &chat_req))
+            .then_some(estimated_prompt_tokens);
             let suffix = futures::stream::once(async move {
-                // P1 性能：完成侧估算（prompt + completion）在阻塞线程池
-                // 预估算一次（message_delta 回显与计费两分支共用），避免
-                // async 上下文内同步 BPE 编码阻塞 tokio worker。
-                let (est_prompt, est_completion) = {
-                    let output_text = billing_fin.acc.lock().clone();
-                    let model = billing_fin.model.clone();
-                    let chat_req = billing_fin.chat_req.clone();
-                    let (pt, ct) = tokio::join!(
-                        crate::token_estimate::count_chat_prompt_blocking_arc(
-                            model.clone(),
-                            chat_req,
-                        ),
-                        crate::token_estimate::count_text_blocking(model, output_text),
-                    );
-                    (pt as u64, ct as u64)
-                };
+                let usage = *stream_usage.lock();
+                let (est_prompt, est_completion) = billing_fin
+                    .estimate_missing_tokens(usage.as_ref(), admission_prompt)
+                    .await;
 
                 let errored = stream_errored.load(std::sync::atomic::Ordering::SeqCst);
                 // 原子抢占计费权：断连场景守卫可能已兜底计费，双保险防重复
@@ -2075,9 +2067,14 @@ pub async fn handle_messages(
                     rate_bundle.commit_tokens(pt + ct).await;
                     (pt, ct)
                 } else {
-                    // 守卫已兜底计费：此处仅取估算值供 message_delta 回显
-                    // 与 Prometheus 指标上报，不再重复扣费
-                    (est_prompt, est_completion)
+                    // 守卫已兜底计费：保留本地估算口径，仅用于回显与指标。
+                    if usage.is_none() {
+                        (est_prompt, est_completion)
+                    } else {
+                        billing_fin
+                            .estimate_missing_tokens(None, admission_prompt)
+                            .await
+                    }
                 };
 
                 // Prometheus 指标（流中途出错记 error——此前 anthropic 面

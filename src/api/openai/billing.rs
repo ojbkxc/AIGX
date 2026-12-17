@@ -668,6 +668,13 @@ pub(crate) fn stream_billing_tokens(
     }
 }
 
+fn missing_stream_token_estimates(usage: Option<&crate::bridge::UsageStats>) -> (bool, bool) {
+    (
+        usage.is_none_or(|usage| usage.billing_tokens().0 == 0),
+        usage.is_none_or(|usage| usage.completion_tokens == 0),
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SubscriptionAllocation {
     subscription_id: String,
@@ -1282,6 +1289,37 @@ pub(crate) struct StreamBillingState {
     pub(crate) debug_request_body: Option<String>,
 }
 impl StreamBillingState {
+    /// Do no tokenizer work for a side already reported by the upstream.
+    /// The admission estimate can only be reused for the same model and prompt.
+    pub(crate) async fn estimate_missing_tokens(
+        &self,
+        usage: Option<&crate::bridge::UsageStats>,
+        admission_prompt: Option<u64>,
+    ) -> (u64, u64) {
+        let (missing_prompt, missing_completion) = missing_stream_token_estimates(usage);
+        let prompt = async {
+            if !missing_prompt {
+                0
+            } else if let Some(tokens) = admission_prompt {
+                tokens
+            } else {
+                crate::token_estimate::count_chat_prompt_blocking_arc(
+                    self.model.clone(),
+                    self.chat_req.clone(),
+                )
+                .await as u64
+            }
+        };
+        let completion = async {
+            if !missing_completion {
+                return 0;
+            }
+            let output = self.acc.lock().clone();
+            crate::token_estimate::count_text_blocking(self.model.clone(), output).await as u64
+        };
+        tokio::join!(prompt, completion)
+    }
+
     /// 估算 token 并执行计费三件套：usage 累计 + charge_usage + 请求日志。
     ///
     /// 正常结束与断连兜底两路径共用的收尾逻辑；
@@ -2958,6 +2996,41 @@ mod price_snapshot_tests {
             compute_cost_from_snapshot_pure(&snap, prompt, completion, cached),
             2
         );
+    }
+
+    #[test]
+    fn stream_estimation_skips_only_sides_with_authoritative_usage() {
+        use crate::bridge::UsageStats;
+
+        let supplied = [
+            None,
+            Some(UsageStats::default()),
+            Some(UsageStats {
+                prompt_tokens: 5,
+                completion_tokens: 8,
+                cached_prompt_tokens: 2,
+                ..Default::default()
+            }),
+            Some(UsageStats {
+                completion_tokens: 8,
+                ..Default::default()
+            }),
+            Some(UsageStats {
+                cache_creation_tokens: 5,
+                ..Default::default()
+            }),
+        ];
+        for usage in supplied {
+            let usage = usage.as_ref();
+            let (prompt, completion) = missing_stream_token_estimates(usage);
+            let fallback = stream_billing_tokens(usage, 17, 31);
+            let skipped = stream_billing_tokens(
+                usage,
+                if prompt { 17 } else { 0 },
+                if completion { 31 } else { 0 },
+            );
+            assert_eq!(skipped, fallback, "same pricing inputs for {usage:?}");
+        }
     }
 
     /// Anthropic 线路：`cache_read` / `cache_creation` 在 `input_tokens` **之外**，

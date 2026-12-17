@@ -23,7 +23,7 @@ function bounded(value, fallback, max) {
   return n;
 }
 
-function sse(res, id, model, values, done) {
+function sse(res, id, model, values, done, reportedUsage = false) {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   for (const content of values) {
     const frame = { id, model, object: 'chat.completion.chunk', created: 1,
@@ -31,6 +31,11 @@ function sse(res, id, model, values, done) {
     res.write(`data: ${JSON.stringify(frame)}\n\n`);
   }
   if (done) {
+    if (reportedUsage && values.length > 0) {
+      const usage = { id, model, object: 'chat.completion.chunk', created: 1, choices: [],
+        usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } };
+      res.write(`data: ${JSON.stringify(usage)}\n\n`);
+    }
     res.end('data: [DONE]\n\n');
   } else {
     // Flush a real output frame, then end the transport without a terminal event.
@@ -38,7 +43,7 @@ function sse(res, id, model, values, done) {
   }
 }
 
-async function fixture(port = 0) {
+async function fixture(port = 0, reportedUsage = false) {
   const counts = new Map();
   const server = createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/events') {
@@ -87,7 +92,7 @@ async function fixture(port = 0) {
         if (name === 'empty') return sse(res, id, model, [], true);
         if (name === 'midstream') return sse(res, id, model, payloadTexts.slice(0, 1), false);
       }
-      return sse(res, id, model, payloadTexts, true);
+      return sse(res, id, model, payloadTexts, true, reportedUsage);
     } catch {
       if (!res.headersSent) res.writeHead(400);
       res.end();
@@ -240,6 +245,9 @@ async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs,
   const maxLate = Math.max(1.25, 0.75 * interval);
   let lastDispatch = -Infinity;
   let peakInFlight = 0;
+  let firstBurstDispatch = null;
+  let lastBurstDispatch = null;
+  let lastBurstCompletion = null;
   const lead = burstWidth ? Math.floor((samples - burstWidth) / 2) : samples;
   const slots = Array.from({ length: lead }, () => ({ phase: 'baseline', count: 1 }));
   if (burstWidth) {
@@ -249,7 +257,10 @@ async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs,
   }
   const phases = {};
   for (const [index, { phase, count }] of slots.entries()) {
-    const summary = (phases[phase] ??= { scheduled: 0, generatorMisses: 0, capacityMisses: 0 });
+    const summary = (phases[phase] ??= {
+      scheduled: 0, generatorMisses: 0, capacityMisses: 0,
+      inFlightAtStart: inFlight.size, peakInFlight: inFlight.size,
+    });
     summary.scheduled += count;
     const slot = started + index * interval;
     let now = performance.now();
@@ -267,12 +278,20 @@ async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs,
         summary.capacityMisses += count - j;
         break;
       }
-      lateness.push(performance.now() - slot);
+      const dispatchAt = performance.now();
+      lateness.push(dispatchAt - slot);
       lastDispatch = now;
-      const pending = request(endpoint, key, 'healthy', deadlineMs)
-        .then((row) => rows.push({ ...row, phase }));
+      if (phase === 'burst') {
+        firstBurstDispatch ??= dispatchAt;
+        lastBurstDispatch = dispatchAt;
+      }
+      const pending = request(endpoint, key, 'healthy', deadlineMs).then((row) => {
+        rows.push({ ...row, phase });
+        if (phase === 'burst') lastBurstCompletion = performance.now();
+      });
       inFlight.add(pending);
       peakInFlight = Math.max(peakInFlight, inFlight.size);
+      summary.peakInFlight = Math.max(summary.peakInFlight, inFlight.size);
       void pending.finally(() => inFlight.delete(pending));
     }
   }
@@ -282,15 +301,20 @@ async function runPaced(endpoint, key, origin, samples, concurrency, deadlineMs,
   assert(data.ok, 'Fixture event log unavailable');
   const events = await data.json();
   const outcomes = summarize('healthy', rows, events);
-  const byPhase = Object.entries(phases).map(([phase, summary]) => [phase, {
+  const byPhase = Object.fromEntries(Object.entries(phases).map(([phase, summary]) => [phase, {
     ...summarize('healthy', rows.filter((row) => row.phase === phase), events), ...summary,
-  }]);
+  }]));
+  if (burstWidth && firstBurstDispatch != null) {
+    byPhase.burst.dispatchSpreadMs = Math.round(lastBurstDispatch - firstBurstDispatch);
+    byPhase.burst.drainMs = byPhase.burst.requests === burstWidth
+      ? Math.round(lastBurstCompletion - firstBurstDispatch) : null;
+  }
   const total = (field) => Object.values(phases).reduce((sum, phase) => sum + phase[field], 0);
   return {
     ...outcomes, scheduled: samples, offeredRps: rps, burstWidth, elapsedMs: Math.round(elapsed),
     generatorMisses: total('generatorMisses'), capacityMisses: total('capacityMisses'),
     peakInFlight, p99DispatchLagMs: percentile(lateness, 0.99),
-    ...(burstWidth ? { phases: Object.fromEntries(byPhase) } : {}),
+    ...(burstWidth ? { phases: byPhase } : {}),
     completionsPerSecond: Math.round(outcomes.complete * 1000 / elapsed),
   };
 }
@@ -330,15 +354,34 @@ async function pairedHealthy(targets, origin, {
   }
   const better = (field, direction) => perRound.filter(({ reports }) =>
     (reports[candidate[0]][field] - reports[baseline[0]][field]) * direction > 0).length;
-  const allHealthy = perRound.every(({ reports }) => Object.values(reports).every((item) =>
-    item.complete === samples && item.fixtureObserved === samples &&
-    !item.generatorMisses && !item.capacityMisses && item.extraDispatches === 0 &&
-    !item.duplicateOutput && !item.userVisibleErrors && !item.silentIncomplete));
+  const qualified = (item, count) => !!item
+    && item.complete === count && item.fixtureObserved === count && item.requests === count
+    && !item.generatorMisses && !item.capacityMisses && item.extraDispatches === 0
+    && !item.duplicateOutput && !item.userVisibleErrors && !item.silentIncomplete;
+  const allHealthy = perRound.every(({ reports }) =>
+    Object.values(reports).every((item) => qualified(item, samples)));
+  const phaseComparisons = {};
+  if (burstWidth) {
+    for (const phase of ['baseline', 'burst', 'recovery']) {
+      const valid = perRound.map(({ reports }) => [
+        reports[candidate[0]].phases[phase], reports[baseline[0]].phases[phase],
+      ]).filter((items) => items.every((item) => item && qualified(item, item.scheduled)));
+      const wins = (key) => valid.filter(([left, right]) => left[key] < right[key]).length;
+      phaseComparisons[phase] = {
+        qualifiedPairs: valid.length,
+        wins: valid.length ? {
+          p99First: wins('p99FirstContentMs'), p99Done: wins('p99TerminalMs'),
+          ...(phase === 'burst' ? { drain: wins('drainMs') } : {}),
+        } : null,
+      };
+    }
+  }
   return {
     mode: socket ? 'paired-same-build-socket' : 'paired-warm-healthy',
     arrivalMode: burstWidth ? 'fixed-rate-with-burst' : offeredRps ? 'fixed-rate' : 'fixed-concurrency',
     offeredRps, burstWidth, samplesPerGateway: samples * rounds, concurrency, warmupPerRound: warmup,
     rounds: perRound, healthGatePassed: allHealthy,
+    ...(burstWidth ? { phaseComparisons } : {}),
     [socket ? 'nodelayWins' : 'aigxWins']: allHealthy ? {
       p95: better('p95FirstContentMs', -1),
       p99: better('p99FirstContentMs', -1),
@@ -350,7 +393,10 @@ async function pairedHealthy(targets, origin, {
 }
 
 if (process.argv[2] === '--fixture') {
-  const { origin } = await fixture(process.argv[3] == null ? 0 : bounded(process.argv[3], 0, 65535));
+  const port = process.argv[3] == null ? 0 : bounded(process.argv[3], 0, 65535);
+  const usage = process.env.FAILOVER_FIXTURE_USAGE ?? 'omitted';
+  assert(['omitted', 'reported'].includes(usage), 'Fixture usage must be omitted or reported');
+  const { origin } = await fixture(port, usage === 'reported');
   process.stdout.write(JSON.stringify({ fixture: origin, primary: `${origin}/primary/v1`, backup: `${origin}/backup/v1` }) + '\n');
 } else if (process.argv[2] === '--self-test') {
   const { server, origin } = await fixture();
@@ -407,6 +453,10 @@ if (process.argv[2] === '--fixture') {
     const burst = await runPaced(`${origin}/primary/v1`, '', origin, 28, 16, 2000, 100, 8);
     assert.equal(burst.phases.burst.scheduled, 8);
     assert.equal(burst.phases.recovery.scheduled, 10);
+    if (burst.phases.burst.complete === 8) {
+      assert(burst.phases.burst.drainMs >= burst.phases.burst.dispatchSpreadMs);
+    }
+
     assert.equal(burst.requests + burst.capacityMisses + burst.generatorMisses, 28);
     const limited = await runPaced(`${origin}/primary/v1`, '', origin, 40, 1, 2000, 1000);
     assert.equal(limited.requests + limited.capacityMisses + limited.generatorMisses, limited.scheduled);
