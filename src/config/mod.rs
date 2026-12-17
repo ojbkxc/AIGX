@@ -558,7 +558,9 @@ impl ConfigManager {
     }
 
     pub(crate) fn max_request_body_bytes(&self) -> usize {
-        self.max_request_body_mb().max(1).saturating_mul(1024 * 1024)
+        self.max_request_body_mb()
+            .max(1)
+            .saturating_mul(1024 * 1024)
     }
 
     /// 获取配置路径
