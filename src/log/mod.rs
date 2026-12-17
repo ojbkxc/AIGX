@@ -2491,7 +2491,7 @@ impl AuditLogStore {
     /// 「仅管理员可操作」由 API 层 `verify_admin` 保证
     /// （`handle_delete_audit_logs` / `handle_clear_audit_logs`），存储层
     /// 无操作者上下文、不重复鉴权。
-    pub fn delete_by_id(&self, id: &str) -> anyhow::Result<()> {
+    pub fn delete_by_id(&self, id: &str) -> anyhow::Result<bool> {
         let keys = self.store.list("auditlog:")?;
         let target = keys.into_iter().find(|k| k.ends_with(&format!(":{id}")));
         if let Some(k) = target {
@@ -2503,14 +2503,17 @@ impl AuditLogStore {
                 .flatten()
                 .filter(|p| p.action == "audit_log.delete" || p.action == "audit_log.clear")
                 .map(|p| p.target);
-            self.store.delete(&k)?;
+            if !self.store.delete_existing(&k)? {
+                return Ok(false);
+            }
             self.record_deletion(
                 "audit_log.delete",
                 &chained.unwrap_or_else(|| format!("id:{id}")),
                 serde_json::json!({ "deleted_id": id }),
             );
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// 删除动作留痕：追加一条自审计。
@@ -2540,21 +2543,25 @@ impl AuditLogStore {
                     .unwrap_or(false)
             })
             .collect();
-        let n = doomed.len();
+        let mut removed = 0;
         for k in doomed {
-            if let Err(e) = self.store.delete(&k) {
-                tracing::warn!("audit retention delete failed for {k}: {e}");
+            match self.store.delete_existing(&k) {
+                Ok(true) => removed += 1,
+                Ok(false) => {}
+                Err(e) => tracing::warn!("audit retention delete failed for {k}: {e}"),
             }
         }
-        Ok(n)
+        Ok(removed)
     }
 
     /// 批量删除审计日志（每条删除各自留一条自审计，见 [`Self::delete_by_id`]）
     pub fn delete_many(&self, ids: &[String]) -> usize {
         let mut removed = 0;
         for id in ids {
-            if self.delete_by_id(id).is_ok() {
-                removed += 1;
+            match self.delete_by_id(id) {
+                Ok(true) => removed += 1,
+                Ok(false) => {}
+                Err(e) => tracing::warn!("batch audit log delete failed: {e}"),
             }
         }
         removed
@@ -2567,10 +2574,12 @@ impl AuditLogStore {
     /// 随清空一并消失——哈希链未实现的已知取舍）。
     pub fn clear_all(&self) -> anyhow::Result<usize> {
         let keys = self.store.list("auditlog:")?;
-        let n = keys.len();
+        let mut n = 0;
         for k in &keys {
-            if let Err(e) = self.store.delete(k) {
-                tracing::warn!("clear audit log failed for {k}: {e}");
+            match self.store.delete_existing(k) {
+                Ok(true) => n += 1,
+                Ok(false) => {}
+                Err(e) => tracing::warn!("clear audit log failed for {k}: {e}"),
             }
         }
         self.record_deletion(
@@ -4633,7 +4642,11 @@ mod tests {
             .audits
             .add(AuditLog::new("admin-x", "seed", "doom-1"))
             .unwrap();
-        s.audits.delete_by_id(&doom.id).unwrap();
+        assert_eq!(
+            s.audits
+                .delete_many(&[doom.id.clone(), doom.id.clone(), "missing".into()]),
+            1
+        );
 
         let all = s.audits.list();
         let ids: Vec<&str> = all.iter().map(|a| a.id.as_str()).collect();
@@ -4661,7 +4674,7 @@ mod tests {
         s.audits
             .add(AuditLog::new("admin-x", "seed", "keep-1"))
             .unwrap();
-        s.audits.delete_by_id("nope").unwrap();
+        assert!(!s.audits.delete_by_id("nope").unwrap());
         let all = s.audits.list();
         assert_eq!(all.len(), 1, "空删除不留痕");
         assert!(all.iter().all(|a| a.action != "audit_log.delete"));
