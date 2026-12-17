@@ -592,57 +592,47 @@ fn truncate_chars(text: String, max: usize) -> String {
 
 /// 一次 chat_test 尝试的失败。
 ///
-/// `retryable` 是**唯一**的「换不换下一个渠道」判据，构造时一律经
-/// [`crate::api::openai::resolve::is_retryable_bridge_error`] 得出 —— 4xx 客户端
-/// 错误（上下文超限、参数错误、模型不存在）不换渠道，5xx/401/403/429/超时/传输
-/// 错误才切下一个。
+/// 普通渠道与只处理本次失败的渠道共用数据面错误判定。
 struct ChatTestAttemptError {
     /// 上游 HTTP 状态（`None` = 传输层失败/无状态码）
     status: Option<u16>,
     /// 回给前端与日志的错误摘要
     message: String,
-    /// 是否值得换下一个渠道（判据见上）
     retryable: bool,
+    request_only_stops_failover: bool,
 }
 
 impl ChatTestAttemptError {
-    /// 裸 HTTP 非 2xx：先映射成 `BridgeError::UpstreamStatus` 再问数据面同一判据。
     fn from_http_status(status: u16, message: String) -> Self {
         let probe = crate::bridge::BridgeError::upstream_status(status, message.clone());
-        Self {
-            status: Some(status),
-            message: truncate_chars(message, CHAT_TEST_ATTEMPT_ERROR_CHARS),
-            retryable: crate::api::openai::resolve::is_retryable_bridge_error(&probe),
-        }
+        Self::classify(Some(status), &probe, message)
     }
 
-    /// 传输层失败（连接/超时/发送失败）：对应 `BridgeError::Transport`，可切下一个。
     fn from_transport(message: String) -> Self {
         let probe = crate::bridge::BridgeError::Transport(message.clone());
-        Self {
-            status: None,
-            message: truncate_chars(message, CHAT_TEST_ATTEMPT_ERROR_CHARS),
-            retryable: crate::api::openai::resolve::is_retryable_bridge_error(&probe),
-        }
+        Self::classify(None, &probe, message)
     }
 
-    /// 上游 2xx 但正文不可解析：对应 `BridgeError::UpstreamDecode`。
     fn from_decode(message: String) -> Self {
         let probe = crate::bridge::BridgeError::UpstreamDecode(message.clone());
+        Self::classify(None, &probe, message)
+    }
+
+    fn from_bridge(error: &crate::bridge::BridgeError, message: String) -> Self {
+        Self::classify(Some(error.http_status()), error, message)
+    }
+
+    fn classify(status: Option<u16>, error: &crate::bridge::BridgeError, message: String) -> Self {
         Self {
-            status: None,
+            status,
             message: truncate_chars(message, CHAT_TEST_ATTEMPT_ERROR_CHARS),
-            retryable: crate::api::openai::resolve::is_retryable_bridge_error(&probe),
+            retryable: crate::api::openai::resolve::is_retryable_bridge_error(error),
+            request_only_stops_failover: crate::api::openai::request_only_stops_failover(error),
         }
     }
 
-    /// 原生协议链路 `BridgeError`（401/403/429/5xx/超时分类已是数据面口径）。
-    fn from_bridge(error: &crate::bridge::BridgeError, message: String) -> Self {
-        Self {
-            status: Some(error.http_status()),
-            message: truncate_chars(message, CHAT_TEST_ATTEMPT_ERROR_CHARS),
-            retryable: crate::api::openai::resolve::is_retryable_bridge_error(error),
-        }
+    fn allows_next_channel(&self, request_only: bool) -> bool {
+        self.retryable && !(request_only && self.request_only_stops_failover)
     }
 }
 
@@ -808,9 +798,8 @@ where
 
 /// 逐候选尝试，直到成功 —— failover 的驱动（尝试本体由 `attempt` 注入，便于单测）。
 ///
-/// 语义与数据面 `/v1/chat/completions` 的 failover 循环一致：不论候选有几个，
-/// 每个渠道**最多打一次**；某轮失败且 `retryable` 才切下一个，不可重试立即收手
-/// （换一家大概率同样失败）。
+/// 每个渠道最多尝试一次。自动路由对受保护渠道沿用数据面的跨渠道重放判据，
+/// 但这个驱动不负责同渠道重试或换 Key。
 ///
 /// 自动请求使用共享预算；显式固定渠道诊断保留原有行为。
 #[allow(clippy::too_many_arguments)]
@@ -920,7 +909,8 @@ where
                     Some(finished_at),
                 );
                 chain.attempt_details.push(detail);
-                let retryable = err.retryable;
+                let request_only = budget.is_some() && ch.request_only_failures();
+                let retryable = err.allows_next_channel(request_only);
                 last_error = Some(err.message);
                 if !retryable {
                     break;
@@ -4111,6 +4101,38 @@ mod tests {
             "日志/回显渠道必须是实际成功的那个，不是第一个尝试的"
         );
         assert_eq!(failover.trace.attempts(), 2);
+    }
+
+    #[tokio::test]
+    async fn automatic_request_only_does_not_replay_shared_429_on_another_channel() {
+        let mut first = failover_channel("ch-a", 30);
+        first.failure_policy = crate::channel::ChannelFailurePolicy::RequestOnly;
+        let mut tried = Vec::new();
+        let failover = chat_test_failover(
+            vec![(first, None), (failover_channel("ch-b", 10), None)],
+            "deepseek-chat",
+            |_, model| model.to_owned(),
+            ChatTestTrace::default(),
+            Some(FailoverBudget::for_nonstream()),
+            |_| None,
+            Ok,
+            |_| Ok(None),
+            |ch, ctx| {
+                tried.push(ch.id.clone());
+                boxed_attempt(async move {
+                    if ch.id == "ch-a" {
+                        let err = ChatTestAttemptError::from_http_status(429, "shared 429".into());
+                        Err(err)
+                    } else {
+                        Ok(failover_success(&ctx, &ch.id))
+                    }
+                })
+            },
+        )
+        .await;
+        assert_eq!(tried, ["ch-a"]);
+        assert!(failover.success.is_none());
+        assert_eq!(failover.trace.attempt_details[0].status, Some(429));
     }
 
     /// 4xx 客户端错误**不换渠道**（判据与数据面同一把刀）：
