@@ -11,8 +11,6 @@ on:
   # 打 tag 时必跑，且仍是硬门禁。
   push:
     tags: [ 'v*.*.*' ]
-  release:
-    types: [ created ]
   # 允许手动触发
   workflow_dispatch:
     inputs:
@@ -27,6 +25,10 @@ on:
           - windows
           - macos
           - docker
+
+concurrency:
+  group: release-build-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   RUST_TOOLCHAIN: stable
@@ -289,11 +291,8 @@ jobs:
     name: Create Release from Artifacts
     needs: [build-linux-amd64, build-linux-arm64, build-windows-amd64, build-macos-intel, build-macos-arm64]
     runs-on: ubuntu-latest
-    # 兼容 tag 推送与网页手动创建 Release 两种触发；单平台构建失败不阻塞
-    # 发版（下面只打包存在的产物，服务器 .upd 不被 macOS 偶发失败拖死）
-    if: >-
-      !cancelled() &&
-      (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release')
+    # 只有完整矩阵才能形成同一轮构建的草稿；任何构建失败均禁止发布。
+    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
 
@@ -307,7 +306,9 @@ jobs:
         # —— 否则线上「当前版本」显示与前端、更新判定、构建产物全部错位。
         # 校验逻辑收敛到 .github/workflows/verify-version.py，与 release.yml
         # 发布闸门共用同一实现（避免两份校验漂移）。
-        run: python3 .github/workflows/verify-version.py
+        run: |
+          python3 .github/workflows/verify-version.py
+          test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -349,7 +350,6 @@ jobs:
           ls -la release-package/
 
       - name: Generate Release Notes
-        id: release_notes
         run: |
           VER="${AIGX_VERSION}"
           cat > release-notes.md << ENDOFNOTES
@@ -367,7 +367,7 @@ jobs:
           ### 容器镜像
 
           \`\`\`bash
-          docker pull docker.io/ojbkxc/aigx:${VER}
+          docker pull docker.io/ojbkxc/aigx:v${VER}
           \`\`\`
 
           > 容器部署请以拉新镜像的方式更新（镜像内原地更新/重启不可靠）。
@@ -410,10 +410,6 @@ jobs:
           - macOS latest
 
           ENDOFNOTES
-
-          echo "notes<<EOF" >> $GITHUB_OUTPUT
-          cat release-notes.md >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
 
       - name: Package release archives
         run: |
@@ -495,12 +491,23 @@ jobs:
           done
           ls -la
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v1
-        with:
-          files: release-package/*
-          body: ${{ steps.release_notes.outputs.notes }}
-          draft: false
-          prerelease: false
+      - name: Verify complete release package before upload
+        run: |
+          python3 -B .github/workflows/test-release-assets.py
+          python3 .github/workflows/verify-release-assets.py release-package "$AIGX_VERSION"
+
+      - name: Upload GitHub Release draft
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          if gh release view "$TAG" --json isDraft >/dev/null; then
+            test "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" = true
+            gh release upload "$TAG" release-package/* --clobber
+          else
+            gh release create "$TAG" release-package/* --draft --verify-tag --notes-file release-notes.md
+          fi
+
+  publish:
+    needs: create-release
+    uses: ./.github/workflows/release.yml
