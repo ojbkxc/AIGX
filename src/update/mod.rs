@@ -2129,7 +2129,10 @@ mod tests {
         let paths = linux_rollback_paths(&exe, "1.0.0").unwrap();
         restore_linux_pair(&paths, |from, to| std::fs::rename(from, to)).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"old binary");
-        assert_eq!(static_version_at(&paths.static_dir).as_deref(), Some("1.0.0"));
+        assert_eq!(
+            static_version_at(&paths.static_dir).as_deref(),
+            Some("1.0.0")
+        );
         assert!(!paths.preserved_static.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
