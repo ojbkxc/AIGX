@@ -297,6 +297,8 @@ pub(crate) async fn handle_chat_completions(
     Json(mut body): Json<Value>,
 ) -> Response {
     let request_start = std::time::Instant::now();
+    let auth_phase =
+        crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::ChatAuthPreflight);
     let request_id = format!("req-{}", uuid::Uuid::new_v4());
     // 真实来源 IP：信任头优先（开关开时），否则回落 TCP 对端。
     // 只读头会让直连部署（无反代）的所有请求 IP 为空——线上请求日志
@@ -358,6 +360,10 @@ pub(crate) async fn handle_chat_completions(
         return *resp;
     }
 
+    drop(auth_phase);
+    let rate_phase =
+        crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::ChatRateLimit);
+
     // 限流检查（功能 3）：鉴权后、推理前
     let rate_bundle = match state
         .rate_limiter
@@ -380,6 +386,10 @@ pub(crate) async fn handle_chat_completions(
             .into_response();
         }
     };
+
+    drop(rate_phase);
+    let route_phase =
+        crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::ChatRoutePreflight);
 
     // 校验用户分组模型权限并解析计费分组（问题 5）
     let billing_group = match check_group_model_permission(&state, &api_key, &model) {
@@ -487,6 +497,10 @@ pub(crate) async fn handle_chat_completions(
         state.log_store.record_request(log);
         return no_bridge_error().into_response();
     }
+
+    drop(route_phase);
+    let normalize_phase =
+        crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::ChatNormalizePreflight);
 
     let is_stream = body
         .get("stream")
@@ -740,6 +754,7 @@ pub(crate) async fn handle_chat_completions(
     // P1 性能：BPE 估算（纯 CPU，每 64KB 切片一次正则编码）移到阻塞线程
     // 池执行，避免每请求阻塞 tokio worker 数毫秒到数十毫秒；R4：估算接口
     // 收 `Arc`，不再为估算深拷贝整包请求。
+    drop(normalize_phase);
     let estimated_prompt_tokens = {
         let estimate_sample =
             crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::PromptEstimate);

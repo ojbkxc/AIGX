@@ -106,6 +106,8 @@ AIGX 优化构建 `a8e7956`、Agent2API v3.7.2。网关进程各限定两个相�
 
 隔离环境可设置 `AIGX_PHASE_SAMPLE_EVERY=1`，或用 8、16 等值抽样，并通过 `aigx_gateway_phase_us` 直方图查看各阶段。默认不采样，标签只有固定阶段名，不含用户、模型或渠道。准入、预扣与结算统计当前数据面通用入口；Chat Completions 另外报告 prompt 估算、候选组装、单次上游尝试和流收尾。阶段可能互相嵌套，不能把各阶段的 P99 相加当作完整请求 P99。每轮还要把 HTTP 状态、是否命中模拟上游和日志覆盖率对齐。
 
+Chat Completions 进入处理函数后，预估 token 之前依次记录四个不重叠阶段：`chat_auth_preflight`（请求标识、模型检查、鉴权、网络闸门），`chat_rate_limit`（限流调用及异步恢复），`chat_route_preflight`（分组、定价、路由模型和渠道候选），`chat_normalize_preflight`（缓存键、消息转换、治理、护栏、可选图片准备、共享请求及在途登记）。这些阶段不含 axum 的 `Json<Value>` 提取、请求体读取或解码，也不覆盖 Hyper 收包前、客户端派发、代理等待、token 预估、预扣或上游尝试。早退只记录已到达阶段的用时，独立抽样和阶段人群不同，不能把各段 P99 相加或从首字 P99 中减去它们。
+
 Chat Completions 已采中的 `prompt_estimate` 再拆为 `prompt_estimate_queue`（提交到阻塞工作线程开始）和 `prompt_estimate_compute`（BPE 计算墙钟时间，包含操作系统抢占，并非 CPU 时间）。另记录 `prompt_estimate_resume`（计数结束到异步请求恢复执行，包含结果交接和调度），直接测量，不用不同分位数相减。三项沿用同一抽样，仅在阻塞任务成功返回时记录；提前取消时外层样本数可能不同。关闭采样时沿用原估算路径，计数和计费算法不变。
 
 余额路径额外报告 `wallet_reserve_lock_wait/held`、`wallet_settle_lock_wait/held`、`wallet_release_lock_wait/held`。每次操作只作一次采样决定，解锁后才写成对指标；无须拿锁的空操作不计，已拿锁但提前返回的操作仍计。持锁时间可包括结算同步 SQLite 事务，不包括预留或释放后在锁外提交的异步落盘；不改变事务和计费规则。

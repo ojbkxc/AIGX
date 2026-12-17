@@ -46,7 +46,7 @@ const PHASE_BUCKETS_US: [u64; 15] = [
     50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
     1_000_000, 5_000_000,
 ];
-const PHASE_LABELS: [&str; 17] = [
+const PHASE_LABELS: [&str; 21] = [
     "admission",
     "prompt_estimate",
     "reserve",
@@ -64,6 +64,10 @@ const PHASE_LABELS: [&str; 17] = [
     "wallet_release_lock_wait",
     "wallet_release_lock_held",
     "prompt_estimate_inline",
+    "chat_auth_preflight",
+    "chat_rate_limit",
+    "chat_route_preflight",
+    "chat_normalize_preflight",
 ];
 
 #[derive(Clone, Copy)]
@@ -86,6 +90,10 @@ pub(crate) enum GatewayPhase {
     WalletReleaseLockWait,
     WalletReleaseLockHeld,
     PromptEstimateInline,
+    ChatAuthPreflight,
+    ChatRateLimit,
+    ChatRoutePreflight,
+    ChatNormalizePreflight,
 }
 
 #[must_use]
@@ -788,6 +796,33 @@ mod tests {
                 )));
             }
         }
+    }
+
+    #[test]
+    fn chat_preflight_histograms_have_distinct_fixed_labels() {
+        let m = Metrics::new();
+        for (phase, n) in [
+            (GatewayPhase::ChatAuthPreflight, 1),
+            (GatewayPhase::ChatRateLimit, 2),
+            (GatewayPhase::ChatRoutePreflight, 3),
+            (GatewayPhase::ChatNormalizePreflight, 4),
+        ] {
+            for _ in 0..n {
+                m.record_gateway_phase(phase, 50);
+            }
+        }
+        let text = m.render();
+        for (label, n) in [
+            ("chat_auth_preflight", 1),
+            ("chat_rate_limit", 2),
+            ("chat_route_preflight", 3),
+            ("chat_normalize_preflight", 4),
+        ] {
+            assert!(text.contains(&format!(
+                "aigx_gateway_phase_us_count{{phase=\"{label}\"}} {n}\n"
+            )));
+        }
+        assert!(text.contains("aigx_gateway_phase_us_count{phase=\"prompt_estimate\"} 0\n"));
     }
 
     #[test]
