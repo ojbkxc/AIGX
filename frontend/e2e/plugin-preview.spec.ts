@@ -80,3 +80,39 @@ test('file size guard and server-specific cap produce distinct safe errors', asy
   await expect(panel.getByText('private proxy message')).toHaveCount(0);
   expect(uploads).toBe(1);
 });
+
+test('explicit task and collector choices show their caps and render only declared metadata', async ({ page }) => {
+  await loginAsAdmin(page, { language: 'en' });
+  const kinds: string[] = [];
+  await page.route('**/api/plugins/package/inspect', async route => {
+    const kind = route.request().headers()['x-plugin-package-kind'];
+    kinds.push(kind);
+    const typed = kind === 'scheduled_task' ? {
+      scheduledTask: { id: 'task-fixture', version: '1.0.0', fieldCount: 2, actionCount: 0, statusFieldCount: 1,
+        permissions: { domains: [], notify: false, captcha: false } },
+    } : {
+      localCollector: { id: 'collector-fixture', collectorId: 'scanner-fixture', version: '1.0.0',
+        protocol: 1, abi: 1, rootCategoryCounts: { home: 2, private_fixture_path: 7 }, declaredCapabilities: [] },
+    };
+    await route.fulfill({ json: { success: true, data: { mode: 'offline_archive_inspection', inspection: {
+      sha256: 'b'.repeat(64), expectedDigest: 'not_supplied', layout: 'recognized', findings: [], ...typed,
+    } } } });
+  });
+  await page.goto(maintenance);
+  const panel = page.getByRole('region', { name: 'Plugin file inspection' });
+  const selector = panel.getByLabel('Inspection type');
+  for (const [kind, cap, text] of [
+    ['scheduled_task', '2 MiB', 'task-fixture'],
+    ['local_collector', '16 MiB', 'scanner-fixture'],
+  ]) {
+    await selector.selectOption(kind);
+    await expect(panel.getByText(`Up to ${cap}.`, { exact: false })).toBeVisible();
+    await panel.getByLabel('Plugin file', { exact: true }).setInputFiles({ name: 'fixture.zip', mimeType: 'application/zip', buffer: Buffer.from('inert') });
+    await panel.getByRole('button', { name: 'Inspect file' }).click();
+    await expect(panel.getByText(text)).toBeVisible();
+  }
+  await panel.getByText('scanner-fixture').click();
+  await expect(panel.getByText('Root categories and counts (no paths)')).toBeVisible();
+  await expect(panel.getByText('private_fixture_path')).toHaveCount(0);
+  expect(kinds).toEqual(['scheduled_task', 'local_collector']);
+});

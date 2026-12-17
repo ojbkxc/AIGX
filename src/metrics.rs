@@ -46,7 +46,7 @@ const PHASE_BUCKETS_US: [u64; 15] = [
     50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
     1_000_000, 5_000_000,
 ];
-const PHASE_LABELS: [&str; 16] = [
+const PHASE_LABELS: [&str; 17] = [
     "admission",
     "prompt_estimate",
     "reserve",
@@ -63,6 +63,7 @@ const PHASE_LABELS: [&str; 16] = [
     "wallet_settle_lock_held",
     "wallet_release_lock_wait",
     "wallet_release_lock_held",
+    "prompt_estimate_inline",
 ];
 
 #[derive(Clone, Copy)]
@@ -84,6 +85,7 @@ pub(crate) enum GatewayPhase {
     WalletSettleLockHeld,
     WalletReleaseLockWait,
     WalletReleaseLockHeld,
+    PromptEstimateInline,
 }
 
 #[must_use]

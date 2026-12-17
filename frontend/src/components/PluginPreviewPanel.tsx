@@ -81,6 +81,39 @@ function PreviewResult({ result }: { result: PluginPreview }): JSX.Element {
           <CodeList values={[...permissions.requires, ...permissions.origins, ...permissions.helpers, ...permissions.additional_fields]} />
         </details>
       )}
+      {inspection.scheduledTask && (() => {
+        const task = inspection.scheduledTask;
+        return <details>
+          <summary>{t('定时任务声明')} · <code>{task.id}</code></summary>
+          <p><code>{task.version}</code> · {t('字段 {{fields}}、动作 {{actions}}、状态 {{states}}', {
+            fields: task.fieldCount, actions: task.actionCount, states: task.statusFieldCount,
+          })}</p>
+          {task.defaultCron && <p>{t('默认计划')} <code>{task.defaultCron}</code> {task.defaultTimezone && <code>{task.defaultTimezone}</code>}</p>}
+          <p>{t('声明的通知和人机验证权限')}</p>
+          <ul className="plugin-preview-list">
+            <li>{task.permissions.notify ? t('声明通知') : t('未声明通知')}</li>
+            <li>{task.permissions.captcha ? t('声明人机验证') : t('未声明人机验证')}</li>
+          </ul>
+          {task.permissions.domains.length > 0 && <CodeList values={task.permissions.domains} />}
+        </details>;
+      })()}
+      {inspection.localCollector && (() => {
+        const collector = inspection.localCollector;
+        const categories = ['home', 'app_config', 'app_data', 'local_app_data', 'env_or_home'] as const;
+        return <details>
+          <summary>{t('本机采集器声明')} · <code>{collector.collectorId}</code></summary>
+          <p><code>{collector.version}</code> · {t('协议 {{version}}', { version: collector.protocol })} · ABI {collector.abi}</p>
+          {collector.declaredCapabilities.length > 0 && <CodeList values={collector.declaredCapabilities} />}
+          <p>{t('根目录类别计数（无路径）')}</p>
+          <ul className="plugin-preview-list">
+            {categories.map(category => {
+              const count = collector.rootCategoryCounts[category];
+              return typeof count === 'number' && Number.isSafeInteger(count) && count > 0
+                ? <li key={category}><code>{category}</code>: {count}</li> : null;
+            })}
+          </ul>
+        </details>;
+      })()}
       {inspection.findings.length > 0 && <><p>{t('诊断代码')}</p><CodeList values={inspection.findings} /></>}
       <p className="form-hint">{t('未验证发布者签名或运行兼容性，未授予权限。')}</p>
     </div>
@@ -110,7 +143,7 @@ export default function PluginPreviewPanel(): JSX.Element {
       return;
     }
     const expected = digest.trim();
-    if (kind === 'package' && expected && !PLUGIN_DIGEST.test(expected)) {
+    if (kind !== 'catalog' && expected && !PLUGIN_DIGEST.test(expected)) {
       setError(t('SHA-256 必须是 64 位十六进制字符。'));
       return;
     }
@@ -151,11 +184,14 @@ export default function PluginPreviewPanel(): JSX.Element {
             <label htmlFor={`${id}-kind`}>{t('检查类型')}</label>
             <select id={`${id}-kind`} value={kind} disabled={busy}
               onChange={event => {
-                setKind(event.currentTarget.value === 'package' ? 'package' : 'catalog');
+                const value = event.currentTarget.value;
+                setKind(value === 'package' || value === 'scheduled_task' || value === 'local_collector' ? value : 'catalog');
                 setFile(null); setDigest(''); setError(''); setResult(null);
               }}>
               <option value="catalog">{t('目录 JSON')}</option>
               <option value="package">{t('提供商 WASM ZIP')}</option>
+              <option value="scheduled_task">{t('定时任务 ZIP')}</option>
+              <option value="local_collector">{t('本机采集器 ZIP')}</option>
             </select>
           </div>
           <div className="form-group">
@@ -168,7 +204,7 @@ export default function PluginPreviewPanel(): JSX.Element {
               }} />
             <p className="form-hint" id={`${id}-limit`}>{t('最大 {{limit}} MiB，服务器可能设置更低的限制。', { limit: PREVIEW_FILE_LIMITS[kind] })}</p>
           </div>
-          {kind === 'package' && (
+          {kind !== 'catalog' && (
             <div className="form-group">
               <label htmlFor={`${id}-digest`}>{t('预期 SHA-256（可选）')}</label>
               <input id={`${id}-digest`} type="text" value={digest} disabled={busy}

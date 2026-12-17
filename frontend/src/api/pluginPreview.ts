@@ -1,8 +1,8 @@
 import { authHeaders, handleUnauthorized } from './auth-session';
 
-export type PreviewKind = 'catalog' | 'package';
+export type PreviewKind = 'catalog' | 'package' | 'scheduled_task' | 'local_collector';
 
-export const PREVIEW_FILE_LIMITS = { catalog: 4, package: 24 } as const;
+export const PREVIEW_FILE_LIMITS = { catalog: 4, package: 24, scheduled_task: 2, local_collector: 16 } as const;
 export const PLUGIN_DIGEST = /^[0-9a-f]{64}$/i;
 
 type CatalogEntry = {
@@ -27,6 +27,15 @@ export type PackagePreview = {
   layout: 'recognized' | 'rejected' | 'not_checked';
   findings: string[];
   pack: { id: string; version: string; protocol: number } | null;
+  scheduledTask?: {
+    id: string; version: string; defaultCron?: string; defaultTimezone?: string; defaultTimeout?: number;
+    permissions: { domains: string[]; notify: boolean; captcha: boolean };
+    fieldCount: number; actionCount: number; statusFieldCount: number;
+  };
+  localCollector?: {
+    id: string; collectorId: string; version: string; protocol: number; abi: number;
+    declaredCapabilities: string[]; rootCategoryCounts: Record<string, number>;
+  };
   permissions: { abi: number; requires: string[]; origins: string[]; helpers: string[]; additional_fields: string[] } | null;
 };
 
@@ -49,7 +58,8 @@ export async function previewPluginFile(
   const headers = {
     ...authHeaders(),
     'Content-Type': kind === 'catalog' ? 'application/json' : 'application/zip',
-    ...(kind === 'package' && digest ? { 'X-Plugin-Sha256': digest } : {}),
+    ...((kind === 'scheduled_task' || kind === 'local_collector') ? { 'X-Plugin-Package-Kind': kind } : {}),
+    ...(kind !== 'catalog' && digest ? { 'X-Plugin-Sha256': digest } : {}),
   };
   const route = kind === 'catalog' ? 'catalog/preview' : 'package/inspect';
   const response = await fetch(`/api/plugins/${route}`, {
@@ -66,12 +76,12 @@ export async function previewPluginFile(
       return { kind, catalog: catalog as CatalogPreview };
     }
   }
-  if (payload?.success === true && kind === 'package' && data?.mode === 'offline_archive_inspection') {
+  if (payload?.success === true && kind !== 'catalog' && data?.mode === 'offline_archive_inspection') {
     const inspection = objectOf(data.inspection);
     if (inspection && typeof inspection.sha256 === 'string' && PLUGIN_DIGEST.test(inspection.sha256) &&
         ['matched', 'mismatch', 'not_supplied'].some(value => value === inspection.expectedDigest) &&
         ['recognized', 'rejected', 'not_checked'].some(value => value === inspection.layout) && Array.isArray(inspection.findings)) {
-      return { kind, inspection: inspection as PackagePreview };
+      return { kind: 'package', inspection: inspection as PackagePreview };
     }
   }
   throw new Error('Invalid plugin preview response');

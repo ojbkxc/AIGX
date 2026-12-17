@@ -743,12 +743,18 @@ pub(crate) async fn handle_chat_completions(
     let estimated_prompt_tokens = {
         let estimate_sample =
             crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::PromptEstimate);
-        let model = model.clone();
-        let req = Arc::clone(&chat_req);
-        let count = if estimate_sample.is_some() {
-            crate::token_estimate::count_chat_prompt_blocking_arc_sampled(model, req).await
+        let count = if let Some(inline) =
+            crate::token_estimate::try_inline_short_chat_prompt(&model, &chat_req)
+        {
+            inline
         } else {
-            crate::token_estimate::count_chat_prompt_blocking_arc(model, req).await
+            let model = model.clone();
+            let req = Arc::clone(&chat_req);
+            if estimate_sample.is_some() {
+                crate::token_estimate::count_chat_prompt_blocking_arc_sampled(model, req).await
+            } else {
+                crate::token_estimate::count_chat_prompt_blocking_arc(model, req).await
+            }
         };
         u64::from(count)
     };

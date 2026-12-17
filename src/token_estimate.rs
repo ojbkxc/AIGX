@@ -9,7 +9,7 @@
 //! - `gpt-4`/`gpt-3.5` → `cl100k_base`
 //! - 未知/非 OpenAI 模型回退到 `cl100k_base`
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tiktoken_rs::tokenizer::{get_tokenizer, Tokenizer};
 use tiktoken_rs::CoreBPE;
@@ -54,6 +54,8 @@ fn clamp(n: usize) -> u32 {
     n.min(u32::MAX as usize) as u32
 }
 
+static CL100K_READY: OnceLock<&'static CoreBPE> = OnceLock::new();
+
 /// 选择模型的 BPE 编码器
 fn bpe_for(model: &str) -> &'static CoreBPE {
     match get_tokenizer(model) {
@@ -62,7 +64,9 @@ fn bpe_for(model: &str) -> &'static CoreBPE {
         Some(Tokenizer::P50kBase) => tiktoken_rs::p50k_base_singleton(),
         Some(Tokenizer::P50kEdit) => tiktoken_rs::p50k_edit_singleton(),
         Some(Tokenizer::R50kBase | Tokenizer::Gpt2) => tiktoken_rs::r50k_base_singleton(),
-        Some(Tokenizer::Cl100kBase) | None => tiktoken_rs::cl100k_base_singleton(),
+        Some(Tokenizer::Cl100kBase) | None => {
+            CL100K_READY.get_or_init(tiktoken_rs::cl100k_base_singleton)
+        }
     }
 }
 
@@ -100,7 +104,10 @@ pub fn count_text(model: &str, text: &str) -> u32 {
 
 /// 估算聊天请求的 prompt token 数
 pub fn count_chat_prompt(model: &str, req: &ChatFormat) -> u32 {
-    let bpe = bpe_for(model);
+    count_chat_prompt_with_bpe(bpe_for(model), req)
+}
+
+fn count_chat_prompt_with_bpe(bpe: &CoreBPE, req: &ChatFormat) -> u32 {
     let mut n: u32 = 0;
     for m in &req.messages {
         let role = match m.role {
@@ -116,6 +123,53 @@ pub fn count_chat_prompt(model: &str, req: &ChatFormat) -> u32 {
         }
     }
     n.saturating_add(REPLY_PRIMING)
+}
+
+// Deliberately only short, plain printable ASCII messages for this experiment.
+fn eligible_for_inline(req: &ChatFormat) -> bool {
+    if req.messages.is_empty() || req.messages.len() > 4 || req.tools.is_some() {
+        return false;
+    }
+    let mut remaining = 256;
+    for message in &req.messages {
+        let Some(text) = message.content.as_deref() else {
+            return false;
+        };
+        if text.len() > remaining
+            || !text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+            || message.role == crate::bridge::Role::Tool
+            || message.content_blocks.is_some()
+            || message.name.is_some()
+            || message.tool_call_id.is_some()
+            || message.tool_calls.is_some()
+            || message.reasoning.is_some()
+        {
+            return false;
+        }
+        remaining -= text.len();
+    }
+    true
+}
+
+pub(crate) fn try_inline_short_chat_prompt(model: &str, req: &ChatFormat) -> Option<u32> {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED
+        .get_or_init(|| std::env::var("AIGX_INLINE_SHORT_PROMPT_ESTIMATE").as_deref() == Ok("1"))
+    {
+        return None;
+    }
+    // Never initialize or wait for the tokenizer on the request worker.
+    // This slot is published only after the existing cl100k singleton loaded.
+    let bpe = *CL100K_READY.get()?;
+    if model.len() > 128
+        || !eligible_for_inline(req)
+        || !matches!(get_tokenizer(model), Some(Tokenizer::Cl100kBase) | None)
+    {
+        return None;
+    }
+    let _inline =
+        crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::PromptEstimateInline);
+    Some(count_chat_prompt_with_bpe(bpe, req))
 }
 
 /// 在阻塞线程池执行聊天 prompt 估算，避免 BPE 编码占用 tokio worker。
@@ -259,6 +313,24 @@ mod tests {
             extra: None,
         };
         let sync_n = count_chat_prompt("gpt-4", &req);
+        assert!(eligible_for_inline(&req));
+        assert_eq!(
+            count_chat_prompt_with_bpe(tiktoken_rs::cl100k_base_singleton(), &req),
+            sync_n
+        );
+        let mut input = req.clone();
+        input.messages = vec![ChatMessage::user("a".repeat(64)); 4];
+        assert!(eligible_for_inline(&input));
+        input.messages[3].content = Some("a".repeat(65));
+        assert!(!eligible_for_inline(&input));
+        input.messages[3].content = Some("a".repeat(64));
+        input.messages.push(ChatMessage::user(""));
+        assert!(!eligible_for_inline(&input));
+        input.messages = vec![ChatMessage::user("你好")];
+        assert!(!eligible_for_inline(&input));
+        input.messages[0].content = Some("plain".into());
+        input.messages[0].content_blocks = Some(vec![serde_json::json!({"type":"image_url"})]);
+        assert!(!eligible_for_inline(&input));
         let req = Arc::new(req);
         let blocking_arc = count_chat_prompt_blocking_arc("gpt-4".into(), Arc::clone(&req)).await;
         assert_eq!(sync_n, blocking_arc, "Arc 变体估算必须逐字一致");

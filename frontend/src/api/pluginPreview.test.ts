@@ -49,3 +49,21 @@ it('preserves a server cap status without displaying a raw proxy response', asyn
   await expect(previewPluginFile('catalog', file, '', new AbortController().signal))
     .rejects.toMatchObject({ status: 413, message: 'Plugin preview request failed' });
 });
+
+it('sends explicit scheduled task and collector kinds and preserves checksum semantics', async () => {
+  const fetch = vi.fn().mockImplementation(() => Response.json({
+    success: true, data: { mode: 'offline_archive_inspection', inspection: {
+      sha256: 'b'.repeat(64), expectedDigest: 'not_supplied', layout: 'rejected',
+      pack: null, permissions: null, findings: ['invalid_archive'],
+    } },
+  }));
+  vi.stubGlobal('fetch', fetch);
+  for (const kind of ['scheduled_task', 'local_collector'] as const) {
+    const digest = 'c'.repeat(64);
+    await expect(previewPluginFile(kind, new File(['inert'], 'fixture.zip'), digest, new AbortController().signal))
+      .resolves.toMatchObject({ kind: 'package' });
+    expect(fetch).toHaveBeenLastCalledWith('/api/plugins/package/inspect', expect.objectContaining({
+      headers: { 'Content-Type': 'application/zip', 'X-Plugin-Package-Kind': kind, 'X-Plugin-Sha256': digest },
+    }));
+  }
+});
