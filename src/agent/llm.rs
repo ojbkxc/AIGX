@@ -689,7 +689,7 @@ async fn try_candidates(
         // provider 重套，再跑破甲治理。
         // ticket_ai / chat_title 与上游有严格的消息契约（如工单客服要求
         // 首条 system + 单条 user），不能被网关提示词或自动预设改写。
-        let mut effective_messages = if matches!(key_id, "ticket_ai" | "chat_title") {
+        let effective_messages = if matches!(key_id, "ticket_ai" | "chat_title") {
             messages.to_vec()
         } else {
             let provider = crate::api::openai::sanitize_provider_id(state, cand.channel.as_ref());
