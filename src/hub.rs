@@ -83,3 +83,119 @@ impl Default for Hub {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::{
+        BridgeContext, BridgeError, ChatChunk, ChatChunkStream, ChatDelta, ChatFormat,
+        ChatResponse, FinishReason, UsageStats,
+    };
+    use futures::{stream, StreamExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Fixture(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl Bridge for Fixture {
+        fn name(&self) -> &'static str {
+            "synthetic-hub-test"
+        }
+
+        async fn chat(
+            &self,
+            _req: &ChatFormat,
+            _ctx: &BridgeContext,
+        ) -> Result<ChatResponse, BridgeError> {
+            Err(BridgeError::Unsupported(
+                "fixture only implements streaming".into(),
+            ))
+        }
+
+        async fn chat_stream(
+            &self,
+            req: &ChatFormat,
+            ctx: &BridgeContext,
+        ) -> Result<ChatChunkStream, BridgeError> {
+            assert!(req.stream);
+            assert!(ctx.api_token.is_none() && ctx.account_id.is_none());
+            self.0.fetch_add(1, Ordering::Relaxed);
+            let content = ChatChunk {
+                id: ctx.request_id.clone(),
+                model: req.model.clone(),
+                delta: ChatDelta {
+                    content: Some("fixture reply".into()),
+                    ..Default::default()
+                },
+                finish_reason: None,
+                usage: None,
+            };
+            let terminal = ChatChunk {
+                id: content.id.clone(),
+                model: content.model.clone(),
+                delta: ChatDelta::default(),
+                finish_reason: Some(FinishReason::Stop),
+                usage: Some(UsageStats::new(3, 2)),
+            };
+            Ok(stream::iter([Ok(content), Ok(terminal)]).boxed())
+        }
+    }
+
+    // Typed stream contract only. This does not exercise routing, SSE encoding, or billing.
+    #[tokio::test]
+    async fn specialized_hub_dispatches_typed_stream_with_single_stop_and_usage() {
+        let hub = Hub::new();
+        let fixture = Arc::new(Fixture(AtomicUsize::new(0)));
+        assert!(hub.get_specialized("fixture-provider").is_none());
+        hub.register_specialized("fixture-provider", fixture.clone());
+
+        let ctx = BridgeContext::new("fixture-request", "fixture-model");
+        let request = ChatFormat {
+            model: "fixture-model".into(),
+            messages: Vec::new(),
+            tools: None,
+            max_tokens: None,
+            temperature: None,
+            top_p: None,
+            stream: true,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: None,
+        };
+
+        let result: Vec<_> = hub
+            .get_specialized("fixture-provider")
+            .expect("fixture registered")
+            .chat_stream_with_model(&request, "fixture-upstream-model", &ctx)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert_eq!(request.model, "fixture-model");
+        assert_eq!(result.len(), 2);
+        let content = result[0].as_ref().unwrap();
+        assert_eq!(content.id, "fixture-request");
+        assert_eq!(content.model, "fixture-upstream-model");
+        assert_eq!(content.delta.content.as_deref(), Some("fixture reply"));
+        assert!(content.finish_reason.is_none() && content.usage.is_none());
+
+        let terminal = result[1].as_ref().unwrap();
+        assert_eq!(terminal.id, content.id);
+        assert_eq!(terminal.model, content.model);
+        assert!(matches!(terminal.finish_reason, Some(FinishReason::Stop)));
+        assert_eq!(terminal.delta, ChatDelta::default());
+        let usage = terminal.usage.as_ref().unwrap();
+        assert_eq!(
+            (
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                usage.total_tokens
+            ),
+            (3, 2, 5)
+        );
+        assert_eq!(fixture.0.load(Ordering::Relaxed), 1);
+    }
+}
