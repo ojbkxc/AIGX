@@ -272,14 +272,18 @@ impl JsonFileStore {
     /// 删除键
     #[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
     pub fn delete(&self, key: &str) -> anyhow::Result<()> {
+        self.delete_existing(key).map(|_| ())
+    }
+
+    pub(crate) fn delete_existing(&self, key: &str) -> anyhow::Result<bool> {
         let _guard = self.write.lock();
-        match std::fs::remove_file(self.path_of(key)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        let removed = match std::fs::remove_file(self.path_of(key)) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(error.into()),
-        }
+        };
         self.cache.write().remove(key);
-        Ok(())
+        Ok(removed)
     }
 
     /// 列出所有键（支持前缀匹配）
@@ -570,6 +574,10 @@ impl FileStore {
 
     /// 删除键
     pub fn delete(&self, key: &str) -> anyhow::Result<()> {
+        self.delete_existing(key).map(|_| ())
+    }
+
+    pub(crate) fn delete_existing(&self, key: &str) -> anyhow::Result<bool> {
         match &self.inner {
             FileStoreInner::Sqlite(s) => s.delete(key),
             #[cfg(feature = "postgres")]
