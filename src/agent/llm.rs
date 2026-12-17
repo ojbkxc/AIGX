@@ -660,6 +660,11 @@ async fn try_candidates(
     // 只要有一个候选的失败是「暂时性」的，整轮就值得重试；
     // 全是确定性失败（模型不存在等）才不重试。
     let mut any_recoverable = false;
+    // 运维自环与数据面同口径走系统提示词策略 + 破甲治理（管理员在网关
+    // 里配的提示词替换/追加/前置/清空、行为块清理与破甲词表同样作用于
+    // Agent 的每一轮推理，而不是只作用于对外 /v1 请求）。
+    let gateway_prompt = state.gateway_prompt.snapshot();
+    let purge_cfg = state.purge.snapshot();
     for cand in candidates {
         // 每次发送独立编号，避免同秒切换渠道覆盖 reqlog 主键及索引。
         let request_id = format!("{key_id}-{}", uuid::Uuid::new_v4());
@@ -680,9 +685,20 @@ async fn try_candidates(
             .as_ref()
             .filter(|t| !t.is_empty())
             .map(|_| serde_json::json!("auto"));
+        // 系统提示词策略（模型 > 提供商 > 全局）：命中则按当前渠道的
+        // provider 重套，再跑破甲治理；默认配置下两者都是 no-op。
+        let provider = crate::api::openai::sanitize_provider_id(state, cand.channel.as_ref());
+        let mut effective_messages =
+            match crate::prompt::apply_prompt_selected(model, &provider, messages, &gateway_prompt)
+            {
+                Some(rewritten) => rewritten,
+                None => messages.to_vec(),
+            };
+        crate::purge::apply_request_without_stats(&mut effective_messages, &purge_cfg, model);
+
         let mut req = ChatFormat {
             model: upstream.clone(),
-            messages: messages.to_vec(),
+            messages: effective_messages,
             tools: tools.clone(),
             max_tokens: (key_id == "ticket_ai").then_some(256),
             temperature: None,

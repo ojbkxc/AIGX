@@ -1,9 +1,12 @@
 //! 系统提示词注入 — 对照 Agent2API「设置 → 网关 → 系统提示词」（core/prompt.rs）。
 //!
-//! 三种模式（`passthrough` / `custom` / `append`）：
+//! 五种模式（`passthrough` / `custom` / `append` / `prepend` / `strip`）：
 //! - `passthrough`：透传客户端 system（默认，行为与引入本模块前逐字相同）
 //! - `custom`：删除 messages 里所有 system 消息，头部插入网关提示词
 //! - `append`：在开头连续的 system 块之后追加一条网关提示词，既有消息不动
+//! - `prepend`：把网关提示词放在开头连续 system 块之前（本仓原无，移植自
+//!   Magpie prompt-override 0.9.2）
+//! - `strip`：删掉全部 system 消息，不注入任何文本（不需要 `text`）
 //!
 //! AIGX 数据面在 `ChatFormat`（归一化 ChatMessage 列表）构造后调用
 //! [`apply_prompt`]；管理面经 `/api/gateway/prompt` 读写（FileStore 键
@@ -366,6 +369,10 @@ pub enum PromptMode {
     Custom,
     /// 在开头连续 system 块之后追加网关提示词
     Append,
+    /// 把网关提示词放在开头连续 system 块之前（Magpie `prepend`）
+    Prepend,
+    /// 删除全部 system 消息，不注入（Magpie `strip`，不需要文本）
+    Strip,
 }
 
 impl PromptMode {
@@ -374,6 +381,8 @@ impl PromptMode {
             Self::Passthrough => "passthrough",
             Self::Custom => "custom",
             Self::Append => "append",
+            Self::Prepend => "prepend",
+            Self::Strip => "strip",
         }
     }
 
@@ -383,6 +392,8 @@ impl PromptMode {
             "" | "passthrough" => Some(Self::Passthrough),
             "custom" => Some(Self::Custom),
             "append" => Some(Self::Append),
+            "prepend" => Some(Self::Prepend),
+            "strip" => Some(Self::Strip),
             _ => None,
         }
     }
@@ -448,6 +459,14 @@ pub struct GatewayPrompt {
     /// 空表 = 不参与判定（默认，零行为变化）。
     #[serde(default)]
     pub rules: Vec<PromptRule>,
+    /// 清理客户端自带的行为规则（移植自 Magpie prompt-override 0.9.2
+    /// `replace_reminders`）：custom 模式下，把 user 消息里的
+    /// `<product_identity>` / `<tone_and_style>` 行为区块删掉；保留
+    /// `<system-reminder data-role="user-context|additional-data|craft_mode">`
+    /// 与环境类区块（`<project_context>` / `<connector-status>`）。
+    /// 默认 false（不改变接入前行为）。
+    #[serde(default)]
+    pub replace_reminders: bool,
 }
 
 /// 网关自带提示词的三段正文（A2A `{identity, stable, dynamic}`）。
@@ -476,6 +495,7 @@ impl Default for GatewayPrompt {
             gateway: std::collections::BTreeMap::new(),
             gateway_text: std::collections::BTreeMap::new(),
             rules: Vec::new(),
+            replace_reminders: false,
         }
     }
 }
@@ -565,7 +585,7 @@ pub fn apply_prompt_for(
     cfg: &GatewayPrompt,
 ) -> Option<Vec<ChatMessage>> {
     let (mode, text) = resolve_layers(model, None, cfg);
-    apply_with(mode, text, messages)
+    apply_with(mode, text, cfg.replace_reminders, messages)
 }
 
 /// 按模型名 + 提供商应用提示词策略：模型覆盖 > 提供商覆盖 > 全局。
@@ -586,7 +606,7 @@ pub fn apply_prompt_selected(
     cfg: &GatewayPrompt,
 ) -> Option<Vec<ChatMessage>> {
     let (mode, text) = resolve_layers(model, Some(provider), cfg);
-    apply_with(mode, text, messages)
+    apply_with(mode, text, cfg.replace_reminders, messages)
 }
 
 /// 带客户端维度的应用（规则层的 `client` 条件仅在此入口生效）。
@@ -599,7 +619,7 @@ pub fn apply_prompt_full(
     cfg: &GatewayPrompt,
 ) -> Option<Vec<ChatMessage>> {
     let (mode, text) = resolve_layers_full(model, Some(provider), client, cfg);
-    apply_with(mode, text, messages)
+    apply_with(mode, text, cfg.replace_reminders, messages)
 }
 
 /// 提供商层重套判据（failover 循环专用）：提供商层的解析结果与入口层
@@ -632,7 +652,10 @@ pub fn provider_prompt_rebuild(
         return None;
     }
     // 文本为空 = 该提供商不注入（撤销入口层的注入），快照原样返回
-    Some(apply_with(selected.0, selected.1, pre_purge).unwrap_or_else(|| pre_purge.to_vec()))
+    Some(
+        apply_with(selected.0, selected.1, cfg.replace_reminders, pre_purge)
+            .unwrap_or_else(|| pre_purge.to_vec()),
+    )
 }
 
 /// 三层解析：模型覆盖 > 提供商覆盖 > 全局（返回借用视图，不克隆文本）。
@@ -673,19 +696,30 @@ fn resolve_layers_full<'a>(
 }
 
 /// 提示词策略本体：给定了模式与文本时如何改写消息列表。
-fn apply_with(mode: PromptMode, text: &str, messages: &[ChatMessage]) -> Option<Vec<ChatMessage>> {
+fn apply_with(
+    mode: PromptMode,
+    text: &str,
+    replace_reminders: bool,
+    messages: &[ChatMessage],
+) -> Option<Vec<ChatMessage>> {
+    if mode == PromptMode::Strip {
+        // strip 不需要提示词文本；无 system 消息 = 无改动（返回 None）。
+        let has_system = messages.iter().any(|m| m.role == Role::System);
+        if !has_system {
+            return None;
+        }
+        return Some(
+            messages
+                .iter()
+                .filter(|m| m.role != Role::System)
+                .cloned()
+                .collect(),
+        );
+    }
     if text.trim().is_empty() {
         return None;
     }
-    let gateway = || ChatMessage {
-        role: Role::System,
-        content: Some(text.to_string()),
-        content_blocks: None,
-        name: None,
-        tool_call_id: None,
-        tool_calls: None,
-        reasoning: None,
-    };
+    let gateway = || ChatMessage::system(text);
     match mode {
         PromptMode::Passthrough => None,
         PromptMode::Custom => {
@@ -693,6 +727,14 @@ fn apply_with(mode: PromptMode, text: &str, messages: &[ChatMessage]) -> Option<
             let mut next = Vec::with_capacity(messages.len() + 1);
             next.push(gateway());
             next.extend(messages.iter().filter(|m| m.role != Role::System).cloned());
+            let cleaned = if replace_reminders {
+                strip_reminders_from_messages(next.clone())
+            } else {
+                None
+            };
+            if let Some(cleaned) = cleaned {
+                next = cleaned;
+            }
             Some(next)
         }
         PromptMode::Append => {
@@ -707,7 +749,327 @@ fn apply_with(mode: PromptMode, text: &str, messages: &[ChatMessage]) -> Option<
             next.extend_from_slice(&messages[insert_at..]);
             Some(next)
         }
+        PromptMode::Prepend => {
+            // 前置：在所有 system 消息之前先放网关提示词（等价 Magpie
+            // `prepend`：网关文本前插到客户端 system 之前）。
+            let mut next = Vec::with_capacity(messages.len() + 1);
+            next.push(gateway());
+            next.extend_from_slice(messages);
+            Some(next)
+        }
+        PromptMode::Strip => unreachable!("strip 在文本判空之前已处理"),
     }
+}
+
+// ── 客户端提醒块清理（移植自 Magpie prompt-override 0.9.2）───────────────
+//
+// 只对 Role::User 生效：有些客户端（WorkBuddy 等）把身份与语气规则塞进
+// user 消息的 `<system-reminder>` 块或裸标签里；只换 system 不够，那套旧
+// 规则仍会进模型。这里只删行为区块本身，不整块删提醒（块内可能同时带着
+// 用户资料、工作目录、附件引用等事实上下文）。
+//
+// 保留的 data-role（永远不整块删）：user-context / additional-data / craft_mode
+
+const BEHAVIOR_SECTIONS: &[&str] = &["product_identity", "tone_and_style"];
+const ENV_SECTIONS: &[&str] = &["project_context", "connector-status"];
+const KEEP_ROLES: &[&str] = &["user-context", "additional-data", "craft_mode"];
+
+/// 删掉文本里的行为区块（成对、自闭合、未闭合三种形态）。无改动返回 None。
+fn strip_text_sections(text: &str) -> Option<String> {
+    if !text.contains('<') {
+        return None;
+    }
+
+    let mut changed = false;
+    let mut next = strip_paired_behavior(text);
+    if next != text {
+        changed = true;
+    }
+    // 自闭合写法：<tone_and_style/>（没有内容，拆掉标签即可）。
+    // 行为类 + 环境类一并清（Magpie SELF_CLOSING_RE 的四类）。
+    let names = BEHAVIOR_SECTIONS
+        .iter()
+        .chain(ENV_SECTIONS.iter())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("|");
+    let self_closing = format!(r"(?i)<({names})\b[^>]*/>");
+    if let Ok(re) = RegexBuilder::new(&self_closing).size_limit(1 << 20).build() {
+        let replaced = re.replace_all(&next, "");
+        if replaced != next {
+            next = replaced.into_owned();
+            changed = true;
+        }
+    }
+
+    // 未闭合写法：客户端写错（只有开标签没有闭标签）。只清到下一个空行，
+    // 避免把后面用户真正的正文删掉。
+    if let Some(trimmed) = strip_unclosed_section(&next) {
+        next = trimmed;
+        changed = true;
+    }
+
+    if changed {
+        Some(next)
+    } else {
+        None
+    }
+}
+
+/// 成对行为标签：`<product_identity>…</product_identity>`（允许属性与换行）。
+/// 受保护的提醒块只用这一档（Magpie `stripBehaviorOnly`）。
+fn strip_paired_behavior(text: &str) -> String {
+    let mut next = text.to_string();
+    for name in BEHAVIOR_SECTIONS {
+        let pattern = format!(r"(?is)<{name}\b[^>]*>.*?</{name}\b[^>]*>");
+        if let Ok(re) = RegexBuilder::new(&pattern).size_limit(1 << 20).build() {
+            let replaced = re.replace_all(&next, "");
+            next = replaced.into_owned();
+        }
+    }
+    next
+}
+
+/// 未闭合的行为标签：从 `<name ...>` 清到下一个空行（无空行则清到末尾）。
+/// 后面还有配对的闭标签就不算未闭合。
+fn strip_unclosed_section(text: &str) -> Option<String> {
+    for name in BEHAVIOR_SECTIONS {
+        let open = format!(r"(?i)<{name}\b[^>]*>");
+        let Ok(re) = RegexBuilder::new(&open).size_limit(1 << 20).build() else {
+            continue;
+        };
+        let Some(m) = re.find(text) else { continue };
+        let rest = &text[m.end()..];
+        if rest.to_ascii_lowercase().contains(&format!("</{name}")) {
+            continue;
+        }
+        // 找下一个空行（\r?\n[ \t]*\r?\n）
+        let tail = &text[m.start()..];
+        let break_at = Regex::new(r"\r?\n[ \t]*\r?\n")
+            .ok()
+            .and_then(|re| re.find(tail).map(|found| found.start()));
+        let result = match break_at {
+            Some(pos) => format!("{}{}", &text[..m.start()], &tail[pos..]),
+            None => text[..m.start()].to_string(),
+        };
+        return Some(result);
+    }
+    None
+}
+
+/// 去掉所有标签后是否还剩实质内容。
+fn has_substantive_content(text: &str) -> bool {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    !out.trim().is_empty()
+}
+
+/// 从一段提醒块取 data-role（支持双引号/单引号/无引号）。
+fn reminder_role(attrs: &str) -> &str {
+    let lower = attrs.to_ascii_lowercase();
+    let Some(pos) = lower.find("data-role") else {
+        return "";
+    };
+    let rest = attrs[pos + "data-role".len()..].trim_start();
+    let Some(rest) = rest.strip_prefix('=') else {
+        return "";
+    };
+    let rest = rest.trim_start();
+    if let Some(stripped) = rest.strip_prefix('"') {
+        return stripped.split('"').next().unwrap_or("");
+    }
+    if let Some(stripped) = rest.strip_prefix('\'') {
+        return stripped.split('\'').next().unwrap_or("");
+    }
+    rest.split(|c: char| c.is_whitespace() || c == '>' || c == '"' || c == '\'')
+        .next()
+        .unwrap_or("")
+}
+
+/// 处理一个 user 消息的文本：提醒块内与块外都清理行为区块。
+/// 返回 None 表示没改动。
+fn rewrite_user_text(text: &str) -> Option<String> {
+    if !text.contains('<') {
+        return None;
+    }
+    let mut result = String::new();
+    let mut cursor = 0usize;
+    let mut changed = false;
+    for block in split_reminders(text) {
+        result.push_str(&text[cursor..block.start]);
+        cursor = block.end;
+
+        let protected = KEEP_ROLES
+            .iter()
+            .any(|role| *role == reminder_role(&block.attrs));
+        let inner = if protected {
+            // 受保护块（用户资料 / 附件 / 工作目录）：只清成对行为标签，
+            // 环境类与未闭合写法都保留（Magpie `stripBehaviorOnly`）。
+            let stripped = strip_paired_behavior(&block.inner);
+            (stripped != block.inner).then_some(stripped)
+        } else {
+            strip_text_sections(&block.inner)
+        };
+        let inner_changed = inner.is_some();
+        let body = inner.unwrap_or(block.inner.clone());
+        if !protected && !has_substantive_content(&body) {
+            // 块里只剩行为标签 → 整块删掉
+            changed = true;
+            continue;
+        }
+        if inner_changed {
+            changed = true;
+        }
+        result.push_str(&block.open);
+        result.push_str(&body);
+        result.push_str(&block.close);
+    }
+    result.push_str(&text[cursor..]);
+    // 块之外裸露的行为标签也要清
+    if let Some(trimmed) = strip_text_sections(&result) {
+        result = trimmed;
+        changed = true;
+    }
+    if changed {
+        Some(result)
+    } else {
+        None
+    }
+}
+
+struct ReminderBlock {
+    start: usize,
+    end: usize,
+    attrs: String,
+    inner: String,
+    open: String,
+    close: String,
+}
+
+/// 按嵌套深度配对切出所有 `<system-reminder>` 块。没配平的尾部不处理。
+fn split_reminders(text: &str) -> Vec<ReminderBlock> {
+    let Ok(re) = RegexBuilder::new(r"(?i)</?system-reminder\b[^>]*>")
+        .size_limit(1 << 20)
+        .build()
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut outer_start: Option<(usize, usize, String)> = None; // (start, open_end, attrs)
+    for m in re.find_iter(text) {
+        let is_close = m.as_str().starts_with("</");
+        if is_close {
+            if depth == 1 {
+                if let Some((start, open_end, attrs)) = outer_start.take() {
+                    out.push(ReminderBlock {
+                        start,
+                        end: m.end(),
+                        attrs,
+                        inner: text[open_end..m.start()].to_string(),
+                        open: text[start..open_end].to_string(),
+                        close: m.as_str().to_string(),
+                    });
+                }
+            }
+            depth = depth.saturating_sub(1);
+        } else {
+            if depth == 0 {
+                let tag = m.as_str();
+                let attrs = tag
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .strip_prefix("system-reminder")
+                    .unwrap_or("")
+                    .to_string();
+                outer_start = Some((m.start(), m.end(), attrs));
+            }
+            depth += 1;
+        }
+    }
+    out
+}
+
+/// 清理消息列表里所有 user 消息的行为区块（返回新列表；整段对话清空后
+/// 没有 user/assistant 消息时返回 None，调用方保留原文免得上游 400）。
+fn strip_reminders_from_messages(messages: Vec<ChatMessage>) -> Option<Vec<ChatMessage>> {
+    let mut cleaned: Vec<ChatMessage> = Vec::with_capacity(messages.len());
+    let mut emptied = 0usize;
+    for mut message in messages {
+        let mut changed = false;
+        if message.role == Role::User {
+            if let Some(content) = message.content.as_mut() {
+                if let Some(trimmed) = rewrite_user_text(content) {
+                    *content = trimmed;
+                    changed = true;
+                }
+            }
+            if let Some(blocks) = message.content_blocks.as_mut() {
+                for block in blocks.iter_mut() {
+                    let kind = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if kind != "text" {
+                        continue;
+                    }
+                    let Some(text) = block.get("text").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    if let Some(trimmed) = rewrite_user_text(text) {
+                        block["text"] = serde_json::Value::String(trimmed);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed && is_empty_content(&message) {
+            emptied += 1;
+            continue;
+        }
+        cleaned.push(message);
+    }
+    if emptied > 0
+        && !cleaned
+            .iter()
+            .any(|m| matches!(m.role, Role::User | Role::Assistant))
+    {
+        return None;
+    }
+    Some(cleaned)
+}
+
+fn is_empty_content(message: &ChatMessage) -> bool {
+    let content_empty = message
+        .content
+        .as_deref()
+        .map(str::trim)
+        .map(str::is_empty)
+        .unwrap_or(true);
+    let blocks_empty = message
+        .content_blocks
+        .as_ref()
+        .map(|blocks| {
+            blocks.iter().all(|block| {
+                let kind = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if kind != "text" {
+                    return false;
+                }
+                block
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .map(str::is_empty)
+                    .unwrap_or(true)
+            })
+        })
+        .unwrap_or(true);
+    content_empty && blocks_empty
 }
 
 #[cfg(test)]
@@ -1011,7 +1373,95 @@ mod tests {
         assert_eq!(PromptMode::parse(""), Some(PromptMode::Passthrough));
         assert_eq!(PromptMode::parse(" Custom "), Some(PromptMode::Custom));
         assert_eq!(PromptMode::parse("APPEND"), Some(PromptMode::Append));
+        assert_eq!(PromptMode::parse("prepend"), Some(PromptMode::Prepend));
+        assert_eq!(PromptMode::parse("STRIP"), Some(PromptMode::Strip));
         assert_eq!(PromptMode::parse("bogus"), None);
+    }
+
+    #[test]
+    fn prepend_puts_gateway_before_client_system() {
+        let msgs = vec![sys("a"), user("q")];
+        let cfg = GatewayPrompt {
+            mode: PromptMode::Prepend,
+            text: "GATEWAY".to_string(),
+            ..GatewayPrompt::default()
+        };
+        let out = apply_prompt(&msgs, &cfg).unwrap();
+        assert_eq!(out[0].content.as_deref(), Some("GATEWAY"));
+        assert_eq!(out[1].content.as_deref(), Some("a"));
+        assert_eq!(out[2].content.as_deref(), Some("q"));
+    }
+
+    #[test]
+    fn strip_removes_all_system_without_text() {
+        let msgs = vec![sys("a"), user("q"), sys("b")];
+        let cfg = GatewayPrompt {
+            mode: PromptMode::Strip,
+            ..GatewayPrompt::default()
+        };
+        let out = apply_prompt(&msgs, &cfg).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].role, Role::User);
+        // 没有 system 消息时无改动（返回 None）
+        assert!(apply_prompt(&[user("q")], &cfg).is_none());
+    }
+
+    #[test]
+    fn replace_reminders_strips_behavior_blocks_but_keeps_context() {
+        let text = concat!(
+            "<system-reminder data-role=\"user-context\">",
+            "<product_identity>你是旧助手</product_identity>",
+            "用户资料：张三",
+            "</system-reminder>",
+            "<project_context>cwd=/work</project_context>",
+            "\n\n真正的问题"
+        );
+        let msgs = vec![sys("a"), user(text)];
+        let cfg = GatewayPrompt {
+            mode: PromptMode::Custom,
+            text: "GATEWAY".to_string(),
+            replace_reminders: true,
+            ..GatewayPrompt::default()
+        };
+        let out = apply_prompt(&msgs, &cfg).unwrap();
+        let content = out[1].content.as_deref().expect("user content");
+        assert!(!content.contains("product_identity"), "{content}");
+        assert!(!content.contains("旧助手"), "{content}");
+        assert!(content.contains("用户资料：张三"), "{content}");
+        assert!(
+            content.contains("project_context"),
+            "环境类区块应保留：{content}"
+        );
+        assert!(content.contains("真正的问题"), "{content}");
+        // 默认关：user 内容原样
+        let cfg_off = GatewayPrompt {
+            replace_reminders: false,
+            ..cfg
+        };
+        let out_off = apply_prompt(&msgs, &cfg_off).unwrap();
+        assert!(out_off[1]
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("product_identity"));
+    }
+
+    #[test]
+    fn replace_reminders_drops_emptied_behavior_only_message() {
+        let msgs = vec![
+            sys("a"),
+            user("<tone_and_style>旧语气</tone_and_style>"),
+            user("真正的问题"),
+        ];
+        let cfg = GatewayPrompt {
+            mode: PromptMode::Custom,
+            text: "GATEWAY".to_string(),
+            replace_reminders: true,
+            ..GatewayPrompt::default()
+        };
+        let out = apply_prompt(&msgs, &cfg).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1].content.as_deref(), Some("真正的问题"));
     }
 
     #[test]

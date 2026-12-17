@@ -36,6 +36,16 @@ const MODES: Array<{ value: PromptMode; label: string; tip: string }> = [
     label: '追加',
     tip: '保留客户端 system 消息，在开头连续 system 块之后追加一条网关提示词。想叠加安全规则又不破坏用户人设时选它。',
   },
+  {
+    value: 'prepend',
+    label: '前置',
+    tip: '在客户端 system 消息之前先放网关提示词。命中后客户端 prompt 缓存会失效。',
+  },
+  {
+    value: 'strip',
+    label: '清空',
+    tip: '删除客户端全部 system 消息，不注入任何文本（不需要提示词正文）。',
+  },
 ];
 
 /** 单条「按模型覆盖」草稿（键=模型名）。 */
@@ -106,6 +116,7 @@ export default function PromptPanel(): JSX.Element {
   const [mode, setMode] = useState<PromptMode>('passthrough');
   const [text, setText] = useState('');
   const [devCompat, setDevCompat] = useState(true);
+  const [replaceReminders, setReplaceReminders] = useState(false);
   const [rows, setRows] = useState<ModelOverrideRow[]>([]);
   const [providerRows, setProviderRows] = useState<ProviderOverrideRow[]>([]);
   const [gatewayRows, setGatewayRows] = useState<GatewayRow[]>([]);
@@ -119,6 +130,7 @@ export default function PromptPanel(): JSX.Element {
           setMode(d.mode ?? 'passthrough');
           setText(d.text ?? '');
           setDevCompat(d.developer_role_compat !== false);
+          setReplaceReminders(d.replace_reminders === true);
           setRows(
             Object.entries(d.models ?? {}).map(([model, over]) => ({
               model,
@@ -165,6 +177,7 @@ export default function PromptPanel(): JSX.Element {
         mode,
         text,
         developer_role_compat: devCompat,
+        replace_reminders: replaceReminders,
         models,
         providers,
         gateway,
@@ -175,6 +188,7 @@ export default function PromptPanel(): JSX.Element {
         setMode(d.mode ?? mode);
         setText(d.text ?? text);
         setDevCompat(d.developer_role_compat !== false);
+        setReplaceReminders(d.replace_reminders === true);
         setRows(
           Object.entries(d.models ?? {}).map(([model, over]) => ({
             model,
@@ -245,7 +259,7 @@ export default function PromptPanel(): JSX.Element {
             <div className="form-hint">{t(modeTip)}</div>
           </div>
 
-          {mode !== 'passthrough' && (
+          {mode !== 'passthrough' && mode !== 'strip' && (
             <div className="form-group">
               <label>{t('网关提示词')}</label>
               <textarea
@@ -272,6 +286,20 @@ export default function PromptPanel(): JSX.Element {
             </label>
             <div className="form-hint">
               {t('OpenAI 新 SDK（o 系模型）用 developer 角色替代 system；开启时网关自动归一，关闭时按未知角色丢弃（老行为）。')}
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={replaceReminders}
+                onChange={(e) => setReplaceReminders(e.target.checked)}
+              />
+              <span>{t('替换模式下清理客户端自带的人格规则')}</span>
+            </label>
+            <div className="form-hint">
+              {t('移除 user 消息里 <product_identity> / <tone_and_style> 等行为区块，保留 user-context / additional-data / craft_mode 与环境类块。仅在「替换」模式生效。')}
             </div>
           </div>
 

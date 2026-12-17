@@ -125,6 +125,131 @@ pub(crate) fn request_to_chat(body: &Value) -> Result<ChatFromResponses, String>
     Ok(ChatFromResponses { chat, stream })
 }
 
+/// 对 Responses 请求体应用提示词策略（`prompt::apply_prompt_for`），并把结果
+/// 写回 `instructions` / `input`。这是 chat/anthropic 两个入口的 Responses 对应
+/// 物：原生透传路径此前只走 `apply_purge_to_body`，没有提示词改写（见
+/// `responses.rs` 的 handle_responses），这里补齐。
+///
+/// 写回口径与 [`apply_purge_to_body`] 一致：system 文本合并写回 `instructions`，
+/// input 里的 system/developer message 项移除；非 system 消息只写可安全回填的
+/// 文本槽。返回是否真的改动了 body。
+pub(crate) fn apply_prompt_to_body(
+    body: &mut Value,
+    cfg: &crate::prompt::GatewayPrompt,
+    model: &str,
+) -> bool {
+    let mut messages: Vec<ChatMessage> = Vec::new();
+    if let Some(instructions) = body
+        .get("instructions")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+    {
+        messages.push(text_message(Role::System, instructions));
+    }
+    let mut assign: Vec<(usize, usize)> = Vec::new();
+    let mut input_is_string = false;
+    let mut non_system_ordinal = 0usize;
+    match body.get("input") {
+        Some(Value::String(text)) => {
+            input_is_string = true;
+            messages.push(text_message(Role::User, text));
+        }
+        Some(Value::Array(items)) => {
+            for (index, item) in items.iter().enumerate() {
+                let before = messages.len();
+                push_input_item(&mut messages, item);
+                if messages.len() == before {
+                    continue;
+                }
+                if messages[before].role != Role::System {
+                    let ordinal = non_system_ordinal;
+                    non_system_ordinal += 1;
+                    if writable_text_slot(item).is_some() {
+                        assign.push((index, ordinal));
+                    }
+                }
+            }
+        }
+        _ => return false,
+    }
+    let Some(out) = crate::prompt::apply_prompt_for(model, &messages, cfg) else {
+        return false;
+    };
+    let post_non_system: Vec<&ChatMessage> =
+        out.iter().filter(|m| m.role != Role::System).collect();
+    // prompt 策略（如 replace_reminders）可能删掉被清空的消息 → 非 system
+    // 序号与写回前的输入项对不上，此时只写 system/instructions，不回填非
+    // system 槽位（避免把 A 项的文本写进 B 项）。
+    let ordinal_aligned = post_non_system.len() == non_system_ordinal;
+    let mut wrote = false;
+    let system_text = out
+        .iter()
+        .filter(|m| m.role == Role::System)
+        .filter_map(|m| m.content.as_deref())
+        .filter(|t| !t.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let current_instructions = body.get("instructions").and_then(Value::as_str);
+    if system_text.trim().is_empty() {
+        let removed = body
+            .as_object_mut()
+            .is_some_and(|obj| obj.remove("instructions").is_some());
+        wrote |= removed;
+    } else if current_instructions != Some(system_text.as_str()) {
+        body["instructions"] = Value::String(system_text);
+        wrote = true;
+    }
+    if input_is_string {
+        if ordinal_aligned {
+            if let Some(text) = post_non_system.first().and_then(|m| m.content.as_deref()) {
+                if body.get("input").and_then(Value::as_str) != Some(text) {
+                    body["input"] = Value::String(text.to_string());
+                    wrote = true;
+                }
+            }
+        }
+    } else if let Some(Value::Array(items)) = body.get("input").cloned() {
+        let mut new_items = items;
+        if ordinal_aligned {
+            for (index, ordinal) in &assign {
+                let Some(message) = post_non_system.get(*ordinal) else {
+                    continue;
+                };
+                let Some(text) = message.content.as_deref() else {
+                    continue;
+                };
+                let Some(item) = new_items.get_mut(*index) else {
+                    continue;
+                };
+                let Some(slot) = writable_text_slot(item) else {
+                    continue;
+                };
+                if slot.current_text(item).as_deref() == Some(text) {
+                    continue;
+                }
+                match slot {
+                    TextSlot::Whole => *item = Value::String(text.to_string()),
+                    TextSlot::Content => item["content"] = Value::String(text.to_string()),
+                    TextSlot::ContentBlocks => {
+                        item["content"] = json!([{ "type": "input_text", "text": text }]);
+                    }
+                    TextSlot::Text => item["text"] = Value::String(text.to_string()),
+                }
+                wrote = true;
+            }
+        }
+        let before_retain = new_items.len();
+        new_items.retain(|item| !is_system_input_item(item));
+        if new_items.len() != before_retain {
+            wrote = true;
+        }
+        if wrote && ordinal_aligned {
+            body["input"] = Value::Array(new_items);
+        }
+    }
+    wrote
+}
+
 /// 对 Responses 请求体应用破甲治理，并把结果写回 `instructions` / `input`。
 ///
 /// 与 chat 面共用 [`crate::purge::apply_request`]、同一命中键（客户请求的
@@ -1680,5 +1805,48 @@ mod tests {
         assert_eq!(body, before, "混合图片数组保持原样");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Responses 原生透传路径的提示词改写：custom 把网关提示词写回
+    /// instructions 并移除 input 里的 system 消息项。
+    #[test]
+    fn prompt_custom_writes_instructions_and_drops_system_items() {
+        let mut cfg = crate::prompt::GatewayPrompt::default();
+        cfg.mode = crate::prompt::PromptMode::Custom;
+        cfg.text = "GATEWAY".to_string();
+        let mut body = json!({
+            "model": "m1",
+            "instructions": "client system",
+            "input": [
+                { "type": "message", "role": "system", "content": "old system" },
+                { "type": "message", "role": "user", "content": "hi" },
+            ],
+        });
+        assert!(apply_prompt_to_body(&mut body, &cfg, "m1"));
+        assert_eq!(body["instructions"], "GATEWAY");
+        let items = body["input"].as_array().expect("input 数组");
+        assert_eq!(items.len(), 1, "system 项应从 input 移除：{items:?}");
+        assert_eq!(items[0]["content"], "hi");
+
+        // strip：删除 instructions，不注入
+        let mut strip = crate::prompt::GatewayPrompt::default();
+        strip.mode = crate::prompt::PromptMode::Strip;
+        let mut body2 = json!({ "model": "m1", "instructions": "client system", "input": "hi" });
+        assert!(apply_prompt_to_body(&mut body2, &strip, "m1"));
+        assert!(
+            body2.get("instructions").is_none(),
+            "strip 后不应再有 instructions"
+        );
+        assert_eq!(body2["input"], "hi");
+        // strip 且无 system 可删 → 无改动
+        let mut body2b = json!({ "model": "m1", "input": "hi" });
+        assert!(!apply_prompt_to_body(&mut body2b, &strip, "m1"));
+
+        // passthrough：零改动
+        let passthrough = crate::prompt::GatewayPrompt::default();
+        let mut body3 = json!({ "model": "m1", "instructions": "client system", "input": "hi" });
+        let before = body3.clone();
+        assert!(!apply_prompt_to_body(&mut body3, &passthrough, "m1"));
+        assert_eq!(body3, before);
     }
 }

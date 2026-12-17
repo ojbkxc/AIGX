@@ -15,7 +15,7 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { Badge, Button, Card, Input, Select } from '../components/ui';
 
-type PromptMode = 'passthrough' | 'custom' | 'append';
+type PromptMode = 'passthrough' | 'custom' | 'append' | 'prepend' | 'strip';
 type PromptField = 'provider' | 'client' | 'model';
 type PromptOperator = 'is' | 'is_not' | 'contains' | 'not_contains' | 'glob' | 'regex';
 type PromptLogic = 'all' | 'any';
@@ -78,6 +78,8 @@ const MODE_LABEL: Record<PromptMode, string> = {
   passthrough: '透传',
   custom: '替换',
   append: '追加',
+  prepend: '前置',
+  strip: '清空',
 };
 
 const FIELD_LABEL: Record<PromptField, string> = {
@@ -327,12 +329,12 @@ export default function PromptRulesPanel(): JSX.Element {
               disabled={busy}
               onChange={(e) => patch({ ...draft, fallback: { ...draft.fallback, mode: e.target.value as PromptMode } })}
             >
-              {(['custom', 'append', 'passthrough'] as const).map((m) => (
+              {(['custom', 'append', 'prepend', 'strip', 'passthrough'] as const).map((m) => (
                 <option key={m} value={m}>{t(MODE_LABEL[m])}</option>
               ))}
             </Select>
           </div>
-          {draft.fallback.mode !== 'passthrough' ? (
+          {(draft.fallback.mode !== 'passthrough' && draft.fallback.mode !== 'strip') ? (
             <textarea
               className="form-input"
               rows={4}
@@ -458,7 +460,7 @@ function RuleEditor({
           disabled={busy}
           onChange={(e) => patch({ mode: e.target.value as PromptMode })}
         >
-          {(['custom', 'append', 'passthrough'] as const).map((m) => (
+          {(['custom', 'append', 'prepend', 'strip', 'passthrough'] as const).map((m) => (
             <option key={m} value={m}>{t(MODE_LABEL[m])}</option>
           ))}
         </Select>
@@ -538,7 +540,7 @@ function RuleEditor({
         </Button>
       </div>
 
-      {rule.mode !== 'passthrough' ? (
+      {(rule.mode !== 'passthrough' && rule.mode !== 'strip') ? (
         <textarea
           className="form-input"
           rows={3}

@@ -1102,7 +1102,7 @@ fn paths_settings_ops() -> Value {
         },
         "/api/gateway/prompt": {
             "get": op("网关", "查询系统提示词注入配置（模式/文本）"),
-            "put": op_body("网关", "更新系统提示词注入（热生效）", "mode(passthrough/custom/append)/text")
+            "put": op_body("网关", "更新系统提示词注入（热生效）", "mode(passthrough/custom/append/prepend/strip)/text/replace_reminders")
         },
         "/api/sanitize": {
             "get": op("网关", "查询额外脱敏请求头名单（指纹脱敏）"),

@@ -1093,6 +1093,7 @@ pub async fn handle_get_gateway_prompt(
             "developer_role_compat": cfg.developer_role_compat,
             "gateway": cfg.gateway,
             "gateway_text": cfg.gateway_text,
+            "replace_reminders": cfg.replace_reminders,
         }
     })))
 }
@@ -1150,7 +1151,7 @@ pub async fn handle_update_gateway_prompt(
             Some(v) => cfg.mode = v,
             None => {
                 return Err(error_response(
-                    &format!("无效的提示词模式：{mode}（可选 passthrough / custom / append）"),
+                    &format!("无效的提示词模式：{mode}（可选 passthrough / custom / append / prepend / strip）"),
                     StatusCode::BAD_REQUEST,
                 ))
             }
@@ -1167,6 +1168,9 @@ pub async fn handle_update_gateway_prompt(
     }
     if let Some(v) = body.get("developer_role_compat").and_then(|v| v.as_bool()) {
         cfg.developer_role_compat = v;
+    }
+    if let Some(v) = body.get("replace_reminders").and_then(|v| v.as_bool()) {
+        cfg.replace_reminders = v;
     }
     // 按模型覆盖：整块替换（前端提交完整表；键 = 模型名，null/空文本 = 删除该项）
     if let Some(models) = body.get("models") {
@@ -1268,6 +1272,7 @@ pub async fn handle_update_gateway_prompt(
             "providers": cfg.providers,
             "gateway": cfg.gateway,
             "gateway_text": cfg.gateway_text,
+            "replace_reminders": cfg.replace_reminders,
         }
     })))
 }

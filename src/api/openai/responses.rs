@@ -423,6 +423,12 @@ pub(crate) async fn handle_responses(
         tracing::debug!("image_compat: responses request image processing applied");
     }
 
+    // 系统提示词注入（与 chat/anthropic 入口同口径；Responses 此前缺这条路径）：
+    // 在破甲治理之前应用到 body（instructions / input 写回），各 attempt 从改写后
+    // 的 body 克隆。解析失败（input 非法）时零改动放行。
+    let gateway_prompt = state.gateway_prompt.snapshot();
+    let _ = responses_convert::apply_prompt_to_body(&mut body, &gateway_prompt, &model);
+
     // 破甲控制台：请求治理（system 归一化 / 死区词改写 / 结构化提示 / 技能注入）。
     // 与 chat 面同一套 `purge::apply_request`、同一命中键（请求侧模型名）；
     // 在 failover 循环之前只应用一次，各 attempt 从治理后的 body 克隆，

@@ -1549,7 +1549,7 @@ export interface RoutingQueueItem {
 }
 
 /** 系统提示词注入（GET/PUT /api/gateway/prompt；对照 Agent2API 网关设置） */
-export type PromptMode = 'passthrough' | 'custom' | 'append';
+export type PromptMode = 'passthrough' | 'custom' | 'append' | 'prepend' | 'strip';
 
 export interface GatewayPromptItem {
   mode: PromptMode;
@@ -1559,6 +1559,8 @@ export interface GatewayPromptItem {
   /** 按提供商覆盖（键 = 账号 provider 名或渠道类型名；优先级：模型 > 提供商 > 全局） */
   providers?: Record<string, { mode: PromptMode; text: string }>;
   developer_role_compat?: boolean;
+  /** custom 模式下清理 user 消息里的行为区块（Magpie replace_reminders） */
+  replace_reminders?: boolean;
   /** 网关自带提示词逐家开关（键 = provider id；缺省 = 装） */
   gateway?: Record<string, boolean>;
   /** 网关自带提示词三段正文覆盖（缺段 = 官方原文） */
