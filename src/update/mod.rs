@@ -106,7 +106,11 @@ pub fn containerized() -> bool {
 
 /// `static/version.json`（CI 构建时写入，随 .upd 打包）里的版本号。
 fn static_version(exe: &Path) -> Option<String> {
-    let path = static_dir_path(exe).join("version.json");
+    static_version_at(&static_dir_path(exe))
+}
+
+fn static_version_at(dir: &Path) -> Option<String> {
+    let path = dir.join("version.json");
     let text = std::fs::read_to_string(path).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     value
@@ -415,7 +419,13 @@ impl UpdateManager {
             "download": download,
             "supported": supported(),
             "writable": self.writable,
-            "backupAvailable": backup_path(&self.exe).is_file(),
+            "backupAvailable": if cfg!(target_os = "linux") {
+                !guard.pending_restart && guard.applied.as_ref().is_some_and(|marker| {
+                    linux_rollback_paths(&self.exe, &marker.previous_version).is_ok()
+                })
+            } else {
+                backup_path(&self.exe).is_file()
+            },
             "downloadDir": self.data_dir.join("updates").to_string_lossy(),
             // #18-①：更新产物磁盘占用（.upd/.sha256/staging 合计字节）——
             // 面板显示回收效果；冷路径只在本端点算一次
@@ -437,8 +447,15 @@ impl UpdateManager {
             "startedAt": process_started_at(),
             "restartEpoch": guard.restart_epoch,
             "restartError": guard.restart_error,
-            "staticVersion": static_ver,
             "versionMismatch": version_mismatch,
+            "staticVersionStatus": if version_mismatch {
+                "mismatch"
+            } else if static_ver.is_some() {
+                "matched"
+            } else {
+                "unknown"
+            },
+            "staticVersion": static_ver,
             "containerized": containerized(),
             // 手动检查不再有「刚查过」的最短间隔：与 A2A 一致，手动入口只受
             // 在途占位约束（撞上正在跑的请求会等它的结果复用）。两个字段保留
@@ -1079,53 +1096,23 @@ impl UpdateManager {
             }));
         }
         {
-            let guard = self.lock();
-            if guard.applying {
-                return Err("更新正在执行，暂时无法回滚".to_string());
-            }
-        }
-        let exe_bak = backup_path(&self.exe);
-        if !exe_bak.is_file() {
-            return Err("没有可回滚的程序备份（aigx.bak）".to_string());
-        }
-        let failed_exe = self.exe.with_file_name(format!(
-            "{}.failed",
-            file_name_of(&self.exe).unwrap_or("aigx")
-        ));
-        let _ = std::fs::remove_file(&failed_exe);
-        std::fs::rename(&self.exe, &failed_exe).map_err(|e| format!("移走当前程序失败: {e}"))?;
-        std::fs::rename(&exe_bak, &self.exe).map_err(|e| {
-            // 回滚失败：尽量把当前程序换回去
-            let _ = std::fs::rename(&failed_exe, &self.exe);
-            format!("恢复备份程序失败: {e}")
-        })?;
-        let _ = std::fs::remove_file(&failed_exe);
-        // static 目录回滚（有备份才动）
-        let static_dir = static_dir_path(&self.exe);
-        let static_bak = backup_path(&static_dir);
-        if static_bak.exists() {
-            let failed_static = static_dir.with_file_name(format!(
-                "{}.failed",
-                file_name_of(&static_dir).unwrap_or("static")
-            ));
-            remove_dir(&failed_static);
-            if static_dir.exists() {
-                let _ = std::fs::rename(&static_dir, &failed_static);
-            }
-            if let Err(e) = std::fs::rename(&static_bak, &static_dir) {
-                tracing::error!("restore static dir failed: {e}");
-                return Err(format!(
-                    "程序已回滚，但 static 目录恢复失败: {e}，请手动检查"
-                ));
-            }
-            remove_dir(&failed_static);
-        }
-        {
+            // Hold the updater lock across swaps; start_apply checks the same lock.
             let mut guard = self.lock();
+            if guard.applying || guard.pending_restart {
+                return Err("更新正在执行或等待重启，暂时无法回滚".to_string());
+            }
+            let marker = guard
+                .applied
+                .as_ref()
+                .ok_or_else(|| "无法确认程序备份版本，拒绝回滚".to_string())?;
+            let paths = linux_rollback_paths(&self.exe, &marker.previous_version)?;
+            restore_linux_pair(&paths, |from, to| std::fs::rename(from, to))?;
             guard.pending_restart = true;
             guard.last_error = None;
-            // 回滚后「已应用版本」不再成立：清掉标记，避免状态页显示误导信息
             guard.applied = None;
+        }
+        if let Err(e) = self.store.put(PENDING_RESTART_KEY, &true) {
+            tracing::warn!("persist rollback pending_restart failed: {e}");
         }
         if let Err(e) = self.store.delete(APPLIED_KEY) {
             tracing::warn!("clear applied marker failed: {e}");
@@ -1421,6 +1408,78 @@ fn consume_rollback_pending(exe: &Path) -> Result<(), String> {
         remove_dir(&failed_static);
     }
     Ok(())
+}
+
+struct LinuxRollbackPaths {
+    exe: PathBuf,
+    exe_bak: PathBuf,
+    static_dir: PathBuf,
+    static_bak: PathBuf,
+    preserved_static: PathBuf,
+}
+
+fn linux_rollback_paths(exe: &Path, previous_version: &str) -> Result<LinuxRollbackPaths, String> {
+    // Only the sibling dir is safe for rollback: missing static must never select
+    // an unrelated working-directory/web fallback.
+    let static_dir = exe.with_file_name("static");
+    let exe_bak = backup_path(exe);
+    let static_bak = backup_path(&static_dir);
+    let preserved_static = static_dir.with_file_name("static.rollback-original");
+    if !exe_bak.is_file() {
+        return Err("没有可回滚的程序备份（aigx.bak）".to_string());
+    }
+    if !static_dir.join("index.html").is_file()
+        || !static_bak.join("index.html").is_file()
+        || static_version_at(&static_bak).as_deref() != Some(previous_version)
+    {
+        return Err("静态目录或匹配上一版本的 static.bak 不完整，未执行回滚".to_string());
+    }
+    for path in [&preserved_static, &staged_static_dir(&static_dir)] {
+        match std::fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(format!("发现未处理的目录 {}，未执行回滚", path.display())),
+        }
+    }
+    Ok(LinuxRollbackPaths {
+        exe: exe.to_owned(),
+        exe_bak,
+        static_dir,
+        static_bak,
+        preserved_static,
+    })
+}
+
+fn restore_linux_pair(
+    paths: &LinuxRollbackPaths,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    rename(&paths.static_dir, &paths.preserved_static)
+        .map_err(|e| format!("保留当前 static 失败: {e}"))?;
+    if let Err(error) = rename(&paths.static_bak, &paths.static_dir) {
+        let undo = rename(&paths.preserved_static, &paths.static_dir);
+        return Err(rollback_swap_error("恢复 static 备份", error, undo));
+    }
+    // Replace the executable last. A failed same-filesystem rename leaves the
+    // currently installed executable untouched (no transient missing binary).
+    if let Err(error) = rename(&paths.exe_bak, &paths.exe) {
+        let undo = rename(&paths.static_dir, &paths.static_bak)
+            .and_then(|_| rename(&paths.preserved_static, &paths.static_dir));
+        return Err(rollback_swap_error("恢复程序备份", error, undo));
+    }
+    if let Err(e) = std::fs::remove_dir_all(&paths.preserved_static) {
+        tracing::warn!("unable to clean {}: {e}", paths.preserved_static.display());
+    }
+    Ok(())
+}
+
+fn rollback_swap_error(action: &str, error: std::io::Error, undo: std::io::Result<()>) -> String {
+    match undo {
+        Ok(()) => format!("{action}失败，已保留当前版本: {error}"),
+        Err(undo_error) => format!(
+            "{action}失败: {error}；恢复当前静态目录也失败: {undo_error}；\
+             已保留目录供人工恢复，重启前请检查 static、static.bak 和 static.rollback-original"
+        ),
+    }
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -1990,6 +2049,89 @@ mod tests {
         // 无暂存目录时是幂等空操作
         consume_staged_static(&live).expect("无暂存时应直接返回 Ok");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rollback_fixture() -> (PathBuf, PathBuf) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "aigx-rollback-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let exe = root.join("aigx");
+        std::fs::write(&exe, b"new binary").unwrap();
+        std::fs::write(backup_path(&exe), b"old binary").unwrap();
+        for (name, html, version) in [
+            ("static", "new static", "2.0.0"),
+            ("static.bak", "old static", "1.0.0"),
+        ] {
+            let dir = root.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), html).unwrap();
+            std::fs::write(
+                dir.join("version.json"),
+                json!({ "version": version }).to_string(),
+            )
+            .unwrap();
+        }
+        (root, exe)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rollback_requires_matching_static_backup() {
+        let (root, exe) = rollback_fixture();
+        assert!(linux_rollback_paths(&exe, "0.9.0").is_err());
+        std::fs::remove_dir_all(root.join("static.bak")).unwrap();
+        assert!(linux_rollback_paths(&exe, "1.0.0").is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new binary");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rollback_rename_failures_preserve_both_versions() {
+        for fail_at in 1..=3 {
+            let (root, exe) = rollback_fixture();
+            let paths = linux_rollback_paths(&exe, "1.0.0").unwrap();
+            let mut step = 0;
+            let result = restore_linux_pair(&paths, |from, to| {
+                step += 1;
+                if step == fail_at {
+                    return Err(std::io::Error::other("injected rename failure"));
+                }
+                std::fs::rename(from, to)
+            });
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(&exe).unwrap(), b"new binary");
+            assert_eq!(std::fs::read(&paths.exe_bak).unwrap(), b"old binary");
+            assert_eq!(
+                static_version_at(&paths.static_dir).as_deref(),
+                Some("2.0.0")
+            );
+            assert_eq!(
+                static_version_at(&paths.static_bak).as_deref(),
+                Some("1.0.0")
+            );
+            assert!(!paths.preserved_static.exists());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rollback_success_restores_the_pair() {
+        let (root, exe) = rollback_fixture();
+        let paths = linux_rollback_paths(&exe, "1.0.0").unwrap();
+        restore_linux_pair(&paths, |from, to| std::fs::rename(from, to)).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old binary");
+        assert_eq!(static_version_at(&paths.static_dir).as_deref(), Some("1.0.0"));
+        assert!(!paths.preserved_static.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
