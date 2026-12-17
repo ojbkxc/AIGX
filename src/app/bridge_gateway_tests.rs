@@ -118,13 +118,17 @@ pub(super) async fn exercise(
         state.channel_store.list().is_empty(),
         "fixture must start with no channels"
     );
-    verify_route(state.clone(), config, MODEL, false).await?;
-    verify_route(state, config, FAILOVER_MODEL, true).await
+    verify_route(state.clone(), config, MODEL).await?;
+    verify_route(state.clone(), config, FAILOVER_MODEL).await?;
+    verify_route(state, config, INTERRUPTED_MODEL).await
 }
 
 const FAILOVER_MODEL: &str = "aigx-synthetic-bridge-failover";
 const PRIMARY: &str = "synthetic-primary-upstream";
 const BACKUP: &str = "synthetic-backup-upstream";
+const INTERRUPTED_MODEL: &str = "aigx-synthetic-bridge-interrupted";
+const INTERRUPTED_PRIMARY: &str = "synthetic-interrupted-upstream";
+const INTERRUPTED_BACKUP: &str = "synthetic-unreplayed-upstream";
 
 #[derive(Default)]
 struct OrderedBridge {
@@ -160,7 +164,17 @@ impl crate::bridge::Bridge for OrderedBridge {
                 "synthetic upstream overloaded",
             ));
         }
-        crate::bridge::Bridge::chat_stream(&self.success, req, ctx).await
+        let stream = crate::bridge::Bridge::chat_stream(&self.success, req, ctx).await?;
+        if req.model == INTERRUPTED_PRIMARY {
+            use futures::{stream as streams, StreamExt};
+            return Ok(stream
+                .take(1)
+                .chain(streams::iter([Err(
+                    crate::bridge::BridgeError::StreamAborted,
+                )]))
+                .boxed());
+        }
+        Ok(stream)
     }
 }
 
@@ -168,14 +182,19 @@ async fn verify_route(
     state: AppState,
     config: &crate::config::AppConfig,
     model: &str,
-    failover: bool,
 ) -> anyhow::Result<()> {
     let bridge = Arc::new(OrderedBridge::default());
     state.hub.register_specialized("cloudflare", bridge.clone());
-    let candidates: &[(&str, &str, i64)] = if failover {
+    let interrupted = model == INTERRUPTED_MODEL;
+    let candidates: &[(&str, &str, i64)] = if model == FAILOVER_MODEL {
         &[
             ("synthetic-primary", PRIMARY, 200),
             ("synthetic-backup", BACKUP, 100),
+        ]
+    } else if interrupted {
+        &[
+            ("synthetic-interrupt-primary", INTERRUPTED_PRIMARY, 200),
+            ("synthetic-interrupt-backup", INTERRUPTED_BACKUP, 100),
         ]
     } else {
         &[("synthetic-gateway-channel", MODEL, 100)]
@@ -243,7 +262,7 @@ async fn verify_route(
         .is_some_and(|v| v.starts_with("text/event-stream")));
     let body = to_bytes(response.into_body(), 256 * 1024).await?;
     let wire = std::str::from_utf8(&body)?;
-    let (mut content_count, mut stop_count, mut done_count) = (0, 0, 0);
+    let (mut content_count, mut stop_count, mut done_count, mut error_count) = (0, 0, 0, 0);
     for line in wire
         .lines()
         .filter_map(|line| line.strip_prefix("data:").map(str::trim))
@@ -254,13 +273,43 @@ async fn verify_route(
         }
         assert_eq!(done_count, 0, "data after [DONE]: {wire}");
         let chunk: Value = serde_json::from_str(line)?;
-        assert!(chunk.get("error").is_none(), "{chunk}");
+        if let Some(error) = chunk.get("error") {
+            assert!(interrupted, "{chunk}");
+            assert_eq!(
+                content_count, 1,
+                "error must follow one content chunk: {wire}"
+            );
+            assert_eq!(error["type"], "stream_aborted");
+            assert_eq!(error["code"], "stream_aborted");
+            error_count += 1;
+            continue;
+        }
+        assert_eq!(error_count, 0, "data after interruption: {wire}");
         content_count += usize::from(chunk["choices"][0]["delta"]["content"] == "fixture reply");
         stop_count += usize::from(chunk["choices"][0]["finish_reason"] == "stop");
     }
-    assert_eq!((content_count, stop_count, done_count), (1, 1, 1), "{wire}");
-    let expected: &[&str] = if failover {
+    if interrupted {
+        assert_eq!(
+            (content_count, stop_count, done_count, error_count),
+            (1, 0, 0, 1),
+            "{wire}"
+        );
+        assert_eq!(
+            wire.lines().filter(|line| *line == "event: error").count(),
+            1,
+            "{wire}"
+        );
+    } else {
+        assert_eq!(
+            (content_count, stop_count, done_count, error_count),
+            (1, 1, 1, 0),
+            "{wire}"
+        );
+    }
+    let expected: &[&str] = if model == FAILOVER_MODEL {
         &[PRIMARY, BACKUP]
+    } else if interrupted {
+        &[INTERRUPTED_PRIMARY]
     } else {
         &[MODEL]
     };
