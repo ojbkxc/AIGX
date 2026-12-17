@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 mod local_collector;
+#[cfg(feature = "sqlite-kv")]
+pub(crate) mod receipts;
 mod scheduled_task;
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;

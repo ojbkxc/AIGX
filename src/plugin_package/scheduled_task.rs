@@ -17,9 +17,9 @@ const HEADER_MARKER: &[u8] = b"@agent2api-task-plugin";
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TaskPreview {
-    id: String,
+    pub(super) id: String,
     name: String,
-    version: String,
+    pub(super) version: String,
     default_cron: Option<String>,
     default_timezone: Option<String>,
     default_timeout: Option<i64>,

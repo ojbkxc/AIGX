@@ -55,9 +55,9 @@ struct Permissions {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CollectorPreview {
-    id: String,
+    pub(super) id: String,
     collector_id: String,
-    version: String,
+    pub(super) version: String,
     protocol: u32,
     abi: u32,
     module_target: &'static str,

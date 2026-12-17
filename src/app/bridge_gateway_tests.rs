@@ -267,6 +267,12 @@ async fn verify_route(
         .lines()
         .filter_map(|line| line.strip_prefix("data:").map(str::trim))
     {
+        // On error, the existing completion hook yields an empty SSE data
+        // frame after settlement, rather than a normal [DONE] frame.
+        if line.is_empty() {
+            assert!(interrupted && error_count == 1 && done_count == 0, "{wire}");
+            continue;
+        }
         if line == "[DONE]" {
             done_count += 1;
             continue;
