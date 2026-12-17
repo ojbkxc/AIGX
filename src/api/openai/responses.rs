@@ -1006,8 +1006,8 @@ pub(crate) async fn handle_responses(
                     .map(|c| c.name.clone()),
                 client: client.clone(),
                 debug_request_body,
-                // 透传路径没有解析层可判错：恒 false（不改变既有口径）。
                 errored: Arc::new(AtomicBool::new(false)),
+                native_stream_error: parking_lot::Mutex::new(None),
             });
 
             // 旁路解析：每个 chunk 原样转发（yield 不变），同时喂给
@@ -1015,16 +1015,32 @@ pub(crate) async fn handle_responses(
             let billing_for_map = billing.clone();
             let mut sse_decoder = crate::sse::SseDecoder::new();
             let passthrough_stream = byte_stream.map(move |chunk| {
-                if let Ok(bytes) = &chunk {
-                    for ev in sse_decoder.feed(bytes.as_ref()) {
-                        // 只取 Data 做计费观察；Done / Error 在旁路里无需处理：
-                        // 这是透传转发（chunk 原样给客户端），上游超限由
-                        // 客户端侧看到断流，不在这里伪造一个上游错误事件。
-                        if let crate::sse::SseEvent::Data(json_str) = ev {
-                            if let Ok(json) = serde_json::from_str::<Value>(&json_str) {
-                                observe_responses_sse_event(&json, &billing_for_map);
+                match &chunk {
+                    Ok(bytes) => {
+                        for ev in sse_decoder.feed(bytes.as_ref()) {
+                            if let crate::sse::SseEvent::Data(json_str) = ev {
+                                if let Ok(json) = serde_json::from_str::<Value>(&json_str) {
+                                    if let Some(error) = responses_native_event_error(&json) {
+                                        billing_for_map
+                                            .native_stream_error
+                                            .lock()
+                                            .get_or_insert(error);
+                                    }
+                                    observe_responses_sse_event(&json, &billing_for_map);
+                                }
                             }
                         }
+                    }
+                    Err(error) => {
+                        let code = if error.http_status() == 504 {
+                            "responses_upstream_timeout"
+                        } else {
+                            "responses_upstream_read_error"
+                        };
+                        billing_for_map
+                            .native_stream_error
+                            .lock()
+                            .get_or_insert(code);
                     }
                 }
                 chunk
@@ -1250,6 +1266,7 @@ pub(crate) async fn handle_responses(
                 client: client.clone(),
                 debug_request_body,
                 errored: errored.clone(),
+                native_stream_error: parking_lot::Mutex::new(None),
             });
 
             let billing_for_map = billing.clone();
@@ -1392,7 +1409,7 @@ pub(crate) async fn handle_responses(
                     // 流 EOF 时从未产出正文/推理/工具调用/finish/usage =
                     // 上游 200 后静默收尾（或错误帧被吞）。不得发 [DONE] 把零
                     // 输出当成功完成；给客户端发标准 error 事件，并置 errored
-                    // 让计费守卫把日志 status 记为 error（不再 200）。
+                    // 让守卫单独记录流错误，而不改写已发送的 HTTP 状态。
                     errored_for_terminal.store(true, Ordering::SeqCst);
                     let e = BridgeError::UpstreamDecode(
                         "upstream closed the stream before producing any content or \
@@ -1530,6 +1547,15 @@ pub(crate) fn responses_output_text(resp: &Value) -> String {
     }
     parts.join("\n")
 }
+// Classify the protocol outcome without logging upstream response text.
+fn responses_native_event_error(json: &Value) -> Option<&'static str> {
+    match json.get("type").and_then(Value::as_str) {
+        Some("response.failed") => Some("responses_upstream_failed"),
+        Some("error") => Some("responses_upstream_error_event"),
+        _ => None,
+    }
+}
+
 /// 从一个 Responses SSE 事件中旁路提取计费信息（不影响原样转发）。
 ///
 /// - `response.completed` / `response.incomplete` / `response.failed`
@@ -1616,6 +1642,22 @@ mod tests {
     use bytes::Bytes;
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn native_responses_stream_distinguishes_failure_and_incomplete() {
+        for (kind, expected) in [
+            ("response.failed", Some("responses_upstream_failed")),
+            ("error", Some("responses_upstream_error_event")),
+            ("response.incomplete", None),
+            ("response.completed", None),
+            ("response.in_progress", None),
+        ] {
+            assert_eq!(
+                responses_native_event_error(&json!({"type": kind, "message":"private fixture"})),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn responses_metadata_is_not_a_billable_stream_signal() {

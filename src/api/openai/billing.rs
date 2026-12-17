@@ -1511,12 +1511,28 @@ pub(crate) struct ResponsesBillingState {
     pub(crate) client: crate::api::client_id::ClientIdentity,
     /// 日志快照：客户端请求体（log_body 开关开启时填充，None 时零开销）
     pub(crate) debug_request_body: Option<String>,
-    /// 流中途出错 / 零信号空流标志（Responses→Chat 降级流与端点共享；
-    /// 透传路径没有解析层，恒 false）。finalize 据此把日志 status 记为 500，
-    /// 与 chat 的 `StreamBillingState` 口径一致。
+    /// 转换流出错（包括零信号空流）。
     pub(crate) errored: Arc<std::sync::atomic::AtomicBool>,
+    /// 原生流在 HTTP 200 后观察到的协议或传输错误（不记录上游原文）。
+    pub(crate) native_stream_error: parking_lot::Mutex<Option<&'static str>>,
 }
 impl ResponsesBillingState {
+    fn stream_log_error(&self) -> Option<&'static str> {
+        (*self.native_stream_error.lock()).or_else(|| {
+            self.errored
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .then_some("responses_converted_stream_error")
+        })
+    }
+
+    fn stream_metric_outcome(&self) -> &'static str {
+        if self.stream_log_error().is_some() {
+            "error"
+        } else {
+            "ok"
+        }
+    }
+
     /// 上游 usage 缺失侧的本地估算（纯 CPU BPE）。
     ///
     /// 拆成独立方法，让 [`ResponsesStreamGuard`] 的 Drop 先把估算丢到阻塞
@@ -1549,24 +1565,20 @@ impl ResponsesBillingState {
     ///
     /// 上游 usage（权威值）优先；缺失的侧逐项回退 token 估算
     /// （能估就估，拿不到就 0）。返回 (prompt_tokens, completion_tokens)
-    /// 供限流记账。`errored` = 流中途出错时日志 status_code 记 500。
-    pub(crate) fn finalize(&self, errored: bool) -> (u64, u64) {
+    /// 供限流记账。HTTP 状态与流中途错误分别落日志。
+    fn finalize(&self) -> (u64, u64) {
         let (prompt_tokens, completion_tokens, cached_tokens) = self.compute_tokens();
-        self.finalize_with_tokens(errored, prompt_tokens, completion_tokens, cached_tokens)
+        self.finalize_with_tokens(prompt_tokens, completion_tokens, cached_tokens)
     }
 
     /// 计数注入版 finalize：token 估算已在外层（阻塞线程池）算好，
     /// 此处只做同步计费/日志，不再跑 BPE。
     fn finalize_with_tokens(
         &self,
-        errored: bool,
         prompt_tokens: u64,
         completion_tokens: u64,
         cached_tokens: u64,
     ) -> (u64, u64) {
-        // 流中途错误 / 零信号空流（端点侧的共享标志）与调用方传入的
-        // errored 取或：任意一处判错，日志都记 error（与 chat 口径一致）。
-        let errored = errored || self.errored.load(std::sync::atomic::Ordering::SeqCst);
         // 累计用量
         self.state
             .usage_tracker
@@ -1617,7 +1629,8 @@ impl ResponsesBillingState {
         log.output_tokens = completion_tokens;
         log.cost = cost;
         log.latency_ms = self.request_start.elapsed().as_millis() as u64;
-        log.status_code = if errored { 500 } else { 200 };
+        log.status_code = 200;
+        log.error = self.stream_log_error().map(str::to_owned);
         log.ip = self.client_ip.clone();
         log.request_id = Some(self.request_id.clone());
         // 破甲实际应用状态由请求入口传入（流式日志在本结构体统一落库，
@@ -1661,11 +1674,12 @@ fn record_billing_completion_metrics(
     started: std::time::Instant,
     prompt_tokens: u64,
     completion_tokens: u64,
+    outcome: &str,
 ) {
     crate::metrics::global().record_request(
         model,
         channel_id.unwrap_or("unknown"),
-        "ok",
+        outcome,
         started.elapsed().as_millis() as u64,
     );
     crate::metrics::global().record_tokens(model, "prompt", prompt_tokens);
@@ -1703,6 +1717,7 @@ fn finalize_stream_billing(
         billing.request_start,
         prompt_tokens,
         completion_tokens,
+        "ok",
     );
     spawn_rate_bundle_commit(
         billing.rate_bundle.clone(),
@@ -1744,6 +1759,7 @@ impl Drop for StreamUsageGuard {
                     billing.request_start,
                     prompt_tokens,
                     completion_tokens,
+                    "ok",
                 );
                 spawn_rate_bundle_commit(
                     billing.rate_bundle.clone(),
@@ -1786,13 +1802,14 @@ fn finalize_responses_billing(
     completion_tokens: u64,
     cached_tokens: u64,
 ) {
-    billing.finalize_with_tokens(false, prompt_tokens, completion_tokens, cached_tokens);
+    billing.finalize_with_tokens(prompt_tokens, completion_tokens, cached_tokens);
     record_billing_completion_metrics(
         &billing.model,
         billing.channel_id.as_deref(),
         billing.request_start,
         prompt_tokens,
         completion_tokens,
+        billing.stream_metric_outcome(),
     );
     spawn_rate_bundle_commit(
         billing.rate_bundle.clone(),
@@ -1825,13 +1842,14 @@ impl Drop for ResponsesStreamGuard {
             }
             Err(_) => {
                 // 边缘：无运行时上下文 → 同步兜底（与旧实现逐字一致）
-                let (prompt_tokens, completion_tokens) = billing.finalize(false);
+                let (prompt_tokens, completion_tokens) = billing.finalize();
                 record_billing_completion_metrics(
                     &billing.model,
                     billing.channel_id.as_deref(),
                     billing.request_start,
                     prompt_tokens,
                     completion_tokens,
+                    billing.stream_metric_outcome(),
                 );
                 spawn_rate_bundle_commit(
                     billing.rate_bundle.clone(),
