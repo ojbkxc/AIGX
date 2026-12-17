@@ -14,7 +14,9 @@ use std::{
 use tower::ServiceExt;
 
 pub(super) static ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(super) static LOOPBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
 const CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_gateway_child";
+const LOOPBACK_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_loopback_child";
 const MODEL: &str = "aigx-synthetic-bridge-route";
 const HOME_PREFIX: &str = "aigx-gateway-fixture-";
 const MARKER: &str = ".aigx-test-disposable";
@@ -36,6 +38,16 @@ fn require_network_isolation() -> anyhow::Result<()> {
 #[test]
 #[ignore = "run only in a no-network container"]
 fn isolated_gateway_subprocess() -> anyhow::Result<()> {
+    launch_fixture_child(CHILD, "synthetic-gateway-fixture-passed", 30)
+}
+
+#[test]
+#[ignore = "bounded HTTP transport smoke in a no-network container"]
+fn isolated_loopback_subprocess() -> anyhow::Result<()> {
+    launch_fixture_child(LOOPBACK_CHILD, "synthetic-loopback-256-passed", 50)
+}
+
+fn launch_fixture_child(name: &str, expected: &str, timeout_secs: u64) -> anyhow::Result<()> {
     require_network_isolation()?;
     let temporary = tempfile::Builder::new().prefix(HOME_PREFIX).tempdir()?;
     let home = temporary.path();
@@ -48,7 +60,7 @@ fn isolated_gateway_subprocess() -> anyhow::Result<()> {
     let output_path = home.join("fixture-output");
     let output = fs::File::create(&output_path)?;
     let mut child = Command::new(std::env::current_exe()?)
-        .args(["--ignored", "--exact", CHILD, "--nocapture"])
+        .args(["--ignored", "--exact", name, "--nocapture"])
         .env_clear()
         .env("HOME", home)
         .env("TMPDIR", home)
@@ -58,7 +70,7 @@ fn isolated_gateway_subprocess() -> anyhow::Result<()> {
         .stdout(output.try_clone()?)
         .stderr(output)
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -79,7 +91,7 @@ fn isolated_gateway_subprocess() -> anyhow::Result<()> {
         .read_to_end(&mut captured)?;
     let captured = String::from_utf8_lossy(&captured);
     anyhow::ensure!(
-        status.success() && captured.contains("synthetic-gateway-fixture-passed"),
+        status.success() && captured.contains(expected),
         "fixture child failed: {captured}"
     );
     Ok(())
@@ -88,6 +100,16 @@ fn isolated_gateway_subprocess() -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "child test: launch isolated_gateway_subprocess only"]
 async fn isolated_gateway_child() -> anyhow::Result<()> {
+    run_child(&ACTIVE, "synthetic-gateway-fixture-passed").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "child test: launch isolated_loopback_subprocess only"]
+async fn isolated_loopback_child() -> anyhow::Result<()> {
+    run_child(&LOOPBACK_ACTIVE, "synthetic-loopback-256-passed").await
+}
+
+async fn run_child(active: &AtomicBool, success: &str) -> anyhow::Result<()> {
     require_network_isolation()?;
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("missing fixture HOME"))?;
     anyhow::ensure!(
@@ -100,13 +122,13 @@ async fn isolated_gateway_child() -> anyhow::Result<()> {
         "not running in disposable fixture HOME"
     );
     crate::install_rustls_provider_for_tests();
-    ACTIVE.store(true, Ordering::Release);
+    active.store(true, Ordering::Release);
     run().await?;
     anyhow::ensure!(
-        !ACTIVE.load(Ordering::Acquire),
+        !active.load(Ordering::Acquire),
         "fixture hook was not reached"
     );
-    println!("synthetic-gateway-fixture-passed");
+    println!("{success}");
     Ok(())
 }
 
@@ -135,6 +157,7 @@ const INTERRUPTED_BACKUP: &str = "synthetic-unreplayed-upstream";
 struct OrderedBridge {
     success: crate::hub::tests::Fixture,
     calls: parking_lot::Mutex<Vec<String>>,
+    loopback_markers: parking_lot::Mutex<Vec<String>>,
 }
 
 #[async_trait::async_trait]
@@ -159,6 +182,14 @@ impl crate::bridge::Bridge for OrderedBridge {
         ctx: &crate::bridge::BridgeContext,
     ) -> Result<crate::bridge::ChatChunkStream, crate::bridge::BridgeError> {
         self.calls.lock().push(req.model.clone());
+        if let Some(marker) = req
+            .messages
+            .iter()
+            .map(|m| m.content_str())
+            .find(|content| content.starts_with("fixture-slot-"))
+        {
+            self.loopback_markers.lock().push(marker.to_owned());
+        }
         if req.model == PRIMARY {
             return Err(crate::bridge::BridgeError::upstream_status(
                 503,
@@ -179,11 +210,10 @@ impl crate::bridge::Bridge for OrderedBridge {
     }
 }
 
-async fn verify_route(
-    state: AppState,
-    config: &crate::config::AppConfig,
+fn provision_route(
+    state: &AppState,
     model: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<(Arc<OrderedBridge>, String, String)> {
     let bridge = Arc::new(OrderedBridge::default());
     state.hub.register_specialized("cloudflare", bridge.clone());
     let interrupted = model == INTERRUPTED_MODEL;
@@ -231,8 +261,17 @@ async fn verify_route(
             max_concurrent: None,
             custom_key: None,
         })?;
+    Ok((bridge, user.id, format!("Bearer {}", key.key)))
+}
+
+async fn verify_route(
+    state: AppState,
+    config: &crate::config::AppConfig,
+    model: &str,
+) -> anyhow::Result<()> {
+    let (bridge, user_id, auth) = provision_route(&state, model)?;
+    let interrupted = model == INTERRUPTED_MODEL;
     let router = build_router(state.clone(), config);
-    let auth = format!("Bearer {}", key.key);
     let models = router
         .clone()
         .oneshot(
@@ -337,7 +376,7 @@ async fn verify_route(
     persisted.load()?;
     let page = serde_json::to_value(
         persisted
-            .wallet_ledger_page(&user.id, 100, None)?
+            .wallet_ledger_page(&user_id, 100, None)?
             .expect("fixture ledger"),
     )?;
     let usage: Vec<_> = page["entries"]
@@ -358,6 +397,158 @@ async fn verify_route(
         "{page}"
     );
     assert_eq!(page["reserved_quota"], "0", "{page}");
+    Ok(())
+}
+
+pub(super) async fn exercise_loopback(
+    state: AppState,
+    config: &crate::config::AppConfig,
+) -> anyhow::Result<()> {
+    use std::net::{Ipv4Addr, SocketAddr};
+    use tokio::net::{TcpListener, TcpStream};
+    const COUNT: usize = 256;
+    assert!(state.channel_store.list().is_empty());
+    let (bridge, user_id, auth) = provision_route(&state, MODEL)?;
+    let router = build_router(state, config);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let (stop, graceful) = tokio::sync::oneshot::channel::<()>();
+    let mut server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = graceful.await;
+        })
+        .await
+    });
+    let outcome = async {
+        let io = hyper_util::rt::TokioIo::new(TcpStream::connect(addr).await?);
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await?;
+        // JoinSet aborts the connection if this request loop is cancelled.
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(connection);
+        for i in 0..COUNT {
+            let message = format!("fixture-slot-{i:03}");
+            let request = Request::post("/v1/chat/completions")
+                .header("host", addr.to_string())
+                .header("authorization", auth.as_str())
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model":MODEL, "stream":true, "max_tokens":32,
+                        "messages":[{"role":"user","content":message}],
+                    })
+                    .to_string(),
+                ))?;
+            sender.ready().await?;
+            let response = sender.send_request(request).await?;
+            assert_eq!(response.version(), axum::http::Version::HTTP_11);
+            assert_eq!(response.status(), StatusCode::OK, "fixture slot {i} failed");
+            assert!(response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("text/event-stream")));
+            let body = to_bytes(Body::new(response.into_body()), 256 * 1024).await?;
+            let wire = std::str::from_utf8(&body)?;
+            let (mut content, mut stop, mut done) = (0, 0, 0);
+            assert!(!wire.lines().any(|line| line == "event: error"));
+            for data in wire
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:").map(str::trim))
+            {
+                assert_ne!(data, "", "unexpected empty SSE frame");
+                assert_eq!(done, 0, "data after [DONE]");
+                if data == "[DONE]" {
+                    done += 1;
+                    continue;
+                }
+                let chunk: Value = serde_json::from_str(data)?;
+                assert!(chunk.get("error").is_none());
+                let choice = &chunk["choices"][0];
+                if let Some(value) = choice["delta"]["content"].as_str() {
+                    if !value.is_empty() {
+                        assert_eq!(value, "fixture reply");
+                        content += 1;
+                    }
+                }
+                stop += usize::from(choice["finish_reason"] == "stop");
+            }
+            assert_eq!((content, stop, done), (1, 1, 1), "fixture slot {i}");
+        }
+        drop(sender);
+        tasks.shutdown().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let outcome = tokio::time::timeout(Duration::from_secs(35), outcome).await;
+    let _ = stop.send(());
+    let shutdown = tokio::time::timeout(Duration::from_secs(2), &mut server).await;
+    if shutdown.is_err() {
+        server.abort();
+        let _ = server.await;
+    }
+    outcome??;
+    shutdown???;
+
+    assert_eq!(bridge.success.calls(), COUNT);
+    assert_eq!(
+        bridge.calls.lock().as_slice(),
+        vec![MODEL.to_owned(); COUNT]
+    );
+    assert_eq!(
+        bridge.loopback_markers.lock().as_slice(),
+        (0..COUNT)
+            .map(|i| format!("fixture-slot-{i:03}"))
+            .collect::<Vec<_>>(),
+    );
+    let dir = crate::config::expand_path(&config.server.data_dir).join("data");
+    let persisted = crate::user::UserStore::new(Arc::new(crate::storage::FileStore::open(dir)?));
+    persisted.load()?;
+    let mut cursor = None;
+    let mut total: i128 = 0;
+    let mut ids = std::collections::HashSet::new();
+    let mut finished = false;
+    for _ in 0..8 {
+        let snapshot = serde_json::to_value(
+            persisted
+                .wallet_ledger_page(&user_id, 100, cursor)?
+                .expect("fixture ledger"),
+        )?;
+        for row in snapshot["entries"].as_array().expect("typed ledger") {
+            if row["kind"] != "wallet_usage" {
+                continue;
+            }
+            assert!(ids.insert(row["id"].as_str().expect("usage row ID").to_owned()));
+            let delta = row["delta_quota"]
+                .as_str()
+                .expect("usage quota delta")
+                .parse::<i128>()?;
+            assert!(delta < 0);
+            total = total.checked_add(delta).expect("wallet delta overflow");
+        }
+        assert_eq!(snapshot["reserved_quota"], "0");
+        assert_eq!(snapshot["reconciliation"], "matched");
+        assert_eq!(snapshot["truncated"], false);
+        if let Some(next) = snapshot["next_cursor"].as_str() {
+            let next: u64 = next
+                .strip_prefix("v1-")
+                .expect("ledger cursor version")
+                .parse()?;
+            assert!(cursor.is_none_or(|before| next < before));
+            cursor = Some(next);
+        } else {
+            assert_eq!(
+                snapshot["book_balance_quota"],
+                (i128::from(STARTING_QUOTA) + total).to_string()
+            );
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished, "ledger pagination did not complete");
+    assert_eq!(ids.len(), COUNT);
     Ok(())
 }
 

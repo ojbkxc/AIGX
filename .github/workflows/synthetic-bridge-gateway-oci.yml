@@ -2,10 +2,16 @@ name: Synthetic Bridge gateway OCI acceptance
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_loopback:
+        description: 'Also run the 256-request sequential localhost smoke'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
       - .github/workflows/synthetic-bridge-gateway-oci.yml
+      - src/app/bootstrap.rs
       - src/app/bridge_gateway_tests.rs
       - src/plugin_package/receipts.rs
       - src/hub.rs
@@ -60,6 +66,8 @@ jobs:
           (cd "$stage"; sha256sum aigx-gateway-test > SHA256SUMS)
       - name: Verify model, SSE, and wallet journal in network-isolated container
         shell: bash
+        env:
+          AIGX_VERIFY_LOOPBACK: ${{ contains(github.event.head_commit.message, '[gateway-loopback]') || inputs.verify_loopback == true }}
         run: |
           stage="$GATEWAY_FIXTURE_STAGE"
           (cd "$stage"; sha256sum --strict --check SHA256SUMS)
@@ -74,7 +82,11 @@ jobs:
             if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null; fi
           }
           trap cleanup EXIT
-          test_name=app::bootstrap::bridge_gateway_tests::isolated_gateway_subprocess
+          tests=(app::bootstrap::bridge_gateway_tests::isolated_gateway_subprocess)
+          if [[ "$AIGX_VERIFY_LOOPBACK" == true ]]; then
+            tests+=(app::bootstrap::bridge_gateway_tests::isolated_loopback_subprocess)
+          fi
+          for test_name in "${tests[@]}"; do
           id="$(docker create --platform linux/amd64 --pull never \
             --network none --ipc none --cgroupns private --read-only --user 65534:65534 \
             --cap-drop ALL --security-opt no-new-privileges=true --no-healthcheck \
@@ -110,9 +122,12 @@ jobs:
               assert mount["Type"] == "bind" and not mount["RW"]
               assert mount["Source"] == sys.argv[1] + file
           ' "$stage" "$test_name"
-          timeout --kill-after=5s 65s docker start --attach "$id" | tee "$stage/result"
-          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
-          grep -F '1 passed; 0 failed' "$stage/result"
+            timeout --kill-after=5s 65s docker start --attach "$id" | tee "$stage/result"
+            test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
+            grep -F '1 passed; 0 failed' "$stage/result"
+            cleanup
+            id=""
+          done
       - name: Delete test staging
         if: always()
         shell: bash
