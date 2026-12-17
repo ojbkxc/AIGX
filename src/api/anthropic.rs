@@ -1146,7 +1146,11 @@ pub async fn handle_messages(
             // Apply one startup window to response headers, backup entry
             // connection attempts and the first usable SSE event. Never attach
             // this timer to the committed stream.
-            let provider_window = crate::bridge::first_event_deadline_for(bridge.name());
+            let provider_window = crate::api::failover::managed_gateway_window(
+                ch_ref.as_ref(),
+                true,
+                crate::bridge::first_event_deadline_for(bridge.name()),
+            );
             let fast =
                 failover_budget.fast_window(cid.as_deref(), plan_model, provider_window, || {
                     !request_only
@@ -2387,10 +2391,12 @@ pub async fn handle_messages(
             let attempt_start = std::time::Instant::now();
             // E1：备用入口接线——主入口 DNS/连接失败时按序改试
             // `backup_base_urls`（其余错误原样交给既有 failover）。
+            let provider_window =
+                crate::api::failover::managed_gateway_window(ch_ref.as_ref(), false, body_window);
             let bounded_attempt =
                 failover_budget
                     .run_candidate(
-                        Some(body_window),
+                        Some(provider_window),
                         super::openai::resolve::call_with_key_recovery_if_guarded(
                             &state,
                             ch_ref.as_ref(),

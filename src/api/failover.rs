@@ -77,6 +77,56 @@ fn first_event_windows() -> &'static StartupWindows {
     })
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedGatewayWindow {
+    stream: Option<u64>,
+    nonstream: Option<u64>,
+}
+
+type ManagedGatewayWindows = std::collections::HashMap<String, ManagedGatewayWindow>;
+
+/// Cap pre-commit work on a deliberately configured gateway. This does not
+/// promise cancellation of a remote gateway's internal work.
+pub(crate) fn managed_gateway_window(
+    channel: Option<&crate::channel::Channel>,
+    stream: bool,
+    nominal: Duration,
+) -> Duration {
+    let Some(channel) = channel.filter(|channel| {
+        channel.failure_policy == crate::channel::ChannelFailurePolicy::UpstreamManaged
+    }) else {
+        return nominal;
+    };
+    static WINDOWS: OnceLock<ManagedGatewayWindows> = OnceLock::new();
+    let windows = WINDOWS.get_or_init(|| {
+        std::env::var("AIGX_MANAGED_GATEWAY_WINDOW_MS")
+            .ok()
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default()
+    });
+    limit_managed_gateway_window(windows, &channel.id, stream, nominal)
+}
+
+fn limit_managed_gateway_window(
+    windows: &ManagedGatewayWindows,
+    channel_id: &str,
+    stream: bool,
+    nominal: Duration,
+) -> Duration {
+    let Some(window) = windows.get(channel_id) else {
+        return nominal;
+    };
+    let configured = if stream {
+        window.stream
+    } else {
+        window.nonstream
+    };
+    configured
+        .filter(|ms| (500..=300_000).contains(ms))
+        .map_or(nominal, |ms| nominal.min(Duration::from_millis(ms)))
+}
+
 fn recovery_pool() -> Option<&'static Semaphore> {
     static POOL: OnceLock<Option<Semaphore>> = OnceLock::new();
     POOL.get_or_init(|| {
@@ -365,6 +415,81 @@ mod tests {
         assert!(!second.claim_recovery_capacity(Some(&POOL)));
         drop(first);
         assert!(second.claim_recovery_capacity(Some(&POOL)));
+    }
+
+    #[test]
+    fn managed_gateway_windows_are_exact_optional_and_only_shorten() {
+        let windows: ManagedGatewayWindows = serde_json::from_str(
+            r#"{"route":{"stream":1000,"nonstream":8000},"invalid":{"stream":499,"nonstream":300001},"only-stream":{"stream":600}}"#,
+        )
+        .unwrap();
+        let nominal = Duration::from_secs(10);
+        assert_eq!(
+            limit_managed_gateway_window(&windows, "route", true, nominal),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            limit_managed_gateway_window(&windows, "route", false, nominal),
+            Duration::from_secs(8)
+        );
+        let short = Duration::from_millis(750);
+        assert_eq!(
+            limit_managed_gateway_window(&windows, "route", true, short),
+            short
+        );
+        for (channel, stream) in [
+            ("other", true),
+            ("invalid", true),
+            ("invalid", false),
+            ("only-stream", false),
+        ] {
+            assert_eq!(
+                limit_managed_gateway_window(&windows, channel, stream, nominal),
+                nominal
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn managed_gateway_window_drops_uncommitted_attempt_but_not_committed_body() {
+        use futures::StreamExt;
+
+        struct NotifyOnDrop(std::sync::Arc<AtomicBool>);
+        impl Drop for NotifyOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let windows: ManagedGatewayWindows =
+            serde_json::from_str(r#"{"gateway":{"stream":600}}"#).unwrap();
+        let window =
+            limit_managed_gateway_window(&windows, "gateway", true, Duration::from_secs(30));
+        let budget = FailoverBudget::with_limits(5, Duration::from_secs(10));
+        let dropped = std::sync::Arc::new(AtomicBool::new(false));
+        let guard = NotifyOnDrop(dropped.clone());
+        let miss = budget
+            .run_stream_candidate(window, None, async move {
+                let _guard = guard;
+                std::future::pending::<()>().await;
+            })
+            .await
+            .unwrap_err();
+        assert!(!miss.early_cutover);
+        assert_eq!(miss.wait, window);
+        assert!(dropped.load(Ordering::Relaxed));
+
+        let body = budget
+            .run_stream_candidate(window, None, async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                futures::stream::once(async {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    "delivered"
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(body.collect::<Vec<_>>().await, ["delivered"]);
     }
 
     #[test]

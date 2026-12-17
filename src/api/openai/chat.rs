@@ -990,7 +990,11 @@ pub(crate) async fn handle_chat_completions(
             let mut overload_retries: u32 = 0;
             // One provider window covers backup endpoints, response headers, and
             // useful startup output. Returning the stream releases this timer.
-            let provider_window = crate::bridge::first_event_deadline_for(attempt_bridge.name());
+            let provider_window = crate::api::failover::managed_gateway_window(
+                ch_ref.as_ref(),
+                true,
+                crate::bridge::first_event_deadline_for(attempt_bridge.name()),
+            );
             let fast =
                 failover_budget.fast_window(cid.as_deref(), plan_model, provider_window, || {
                     !request_only
@@ -2351,8 +2355,10 @@ pub(crate) async fn handle_chat_completions(
                 attempt_bridge = next_bridge;
             }
             let mut overload_retries: u32 = 0;
+            let provider_window =
+                crate::api::failover::managed_gateway_window(ch_ref.as_ref(), false, body_window);
             let budget_result = failover_budget
-                .run_candidate(Some(body_window), async {
+                .run_candidate(Some(provider_window), async {
                     loop {
                         if planned_key_pool.is_some() && current_key.is_none() {
                             break Err(crate::bridge::BridgeError::Unsupported(

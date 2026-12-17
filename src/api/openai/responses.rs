@@ -620,8 +620,11 @@ pub(crate) async fn handle_responses(
         // 交给既有 failover；透传与降级转换两条路径都吃同一重试器的保护）。
         // Count response headers, backup entry handling and the first usable event
         // against the same window. Do not attach this timeout to the returned stream.
-        let provider_window =
-            body_window.unwrap_or_else(|| crate::bridge::first_event_deadline_for(bridge.name()));
+        let provider_window = crate::api::failover::managed_gateway_window(
+            ch_ref.as_ref(),
+            is_stream,
+            body_window.unwrap_or_else(|| crate::bridge::first_event_deadline_for(bridge.name())),
+        );
         let fast = failover_budget.fast_window(cid.as_deref(), &model, provider_window, || {
             is_stream
                 && !request_only
