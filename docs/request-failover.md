@@ -29,6 +29,8 @@ python3 tools/bench/a2a-cancel-probe.py /path/to/verified/agent2api-server
 
 探针只启动临时回环服务，使用新账号、测试密钥和模拟供应商，不读取生产配置。分别测试 JSON 和 SSE 两种下游请求：第一种在约 550 毫秒主动断开，检查上游连接在模拟 503 前被关闭，观察窗口内没有向备用派发；对照组不断开，必须实际经历首选返回 503 后备用成功。Agent2API v3.7.2 的回环验证中两组断开都通过、两组对照都完成了接管。这个结果不能证明线上反向代理一定传播断线、真实模型立即停止计算，或 AIGX 和 A2A 已协商共享截止时间。
 
+完整串联验收使用同一个探针加 `--aigx-bin /path/to/aigx`。它另外启动一个隔离的 AIGX，通过管理 API 配好真实渠道 ID，再启用 650 毫秒窗口。验收：JSON/SSE 各一条在首字或返回前超时且不扣费、A2A 下游连接被关闭且不再派发；各一条未缩短窗口的 503 请求通过备用恢复；另有一条在窗口内已经发首字、1.3 秒后才结束的 SSE 必须完整结束。托管的 e2e-browser 工作流可手动选择 managed_gateway_probe；只有显式带 `[gateway-probe]` 的主分支提交会自动跑此附加探针。调试构建只用于通过/失败验收，不能与 A2A 发布构建做公平延迟排名。
+
 ## 公平对照
 
 1. 用 `node tools/bench/failover-compare.mjs --fixture 4179` 启动回环上游。两个独立网关都只连接同一个回环夹具的 `/primary/v1` 和 `/backup/v1`，主备优先级相同。配置夹具 `GET /primary/v1/models` 返回的六个模型；`bench-failover-protected` 在主渠道上配置单 Key 原地重试。不要填生产网关、上游或凭证。
