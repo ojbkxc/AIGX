@@ -87,22 +87,6 @@
 }
 
 /* ── OAuth 按钮 ── */
-.login-providers {
-  display: grid;
-}
-
-.login-oauth-icon {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-}
-
-.login-oauth-icon-sm {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-}
-
 /* 忘记密码弹窗 */
 .login-modal-hint {
   font-size: 13px;
@@ -218,21 +202,23 @@
 }
 
 .login-page--minimal .login-providers {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
 }
 
 .login-page--minimal .btn.login-oauth-btn {
-  min-height: 40px;
-  justify-content: center;
-  gap: 8px;
-  padding: 7px 12px;
-  font-size: 13px;
-  font-weight: 550;
-  line-height: 1.35;
-  white-space: normal;
+  --oauth-size: 40px;
+  width: var(--oauth-size);
+  height: var(--oauth-size);
+  min-height: var(--oauth-size);
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
   border: 1px solid var(--access-stroke);
-  border-radius: 11px;
+  border-radius: 50%;
   color: var(--access-ink);
   background: var(--access-bg);
 }
@@ -242,10 +228,10 @@
 }
 
 .login-page--minimal .login-oauth-icon,
-.login-page--minimal .login-oauth-icon-sm { width: 16px; height: 16px; }
+.login-page--minimal .login-oauth-icon-sm { width: 20px; height: 20px; }
 
 @media (max-width: 767px), (pointer: coarse) {
-  .login-page--minimal .btn.login-oauth-btn { min-height: 44px; }
+  .login-page--minimal .btn.login-oauth-btn { --oauth-size: 44px; }
 }
 
 .login-last-account {
@@ -345,11 +331,6 @@
   .login-page--compact .login-form .btn.login-submit { margin-top: 2px; }
   .login-page--compact .login-forgot-btn { min-height: 32px; }
   .login-page--compact .login-divider { margin-block: 10px 6px; }
-  .login-page--compact .login-providers {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
-    gap: 6px;
-  }
-  .login-page--compact .btn.login-oauth-btn { padding-inline: 6px; }
   .login-page--compact .login-register-row { margin-top: 4px; }
   .login-page--compact .login-register-link,
   .login-page--compact .access-footer a,

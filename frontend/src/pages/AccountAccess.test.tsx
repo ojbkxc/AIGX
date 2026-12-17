@@ -8,6 +8,7 @@ import Login from './Login';
 import Register from './Register';
 
 const auth = vi.hoisted(() => ({
+  oauthAvailability: vi.fn(),
   login: vi.fn(), loginWithCode: vi.fn(), loginTotp: vi.fn(), register: vi.fn(), getRegisterOptions: vi.fn(), getPublicBranding: vi.fn(), forgotPassword: vi.fn(),
 }));
 vi.mock('../api', () => ({ api: auth }));
@@ -15,7 +16,7 @@ vi.mock('../hooks/useAltcha', () => ({
   useAltcha: () => ({ state: 'disabled', reset: vi.fn() }),
 }));
 vi.mock('../api/endpoints/oauth', () => ({
-  fetchOauthAvailabilitySafe: async () => null,
+  fetchOauthAvailabilitySafe: auth.oauthAvailability,
   oauthErrorI18nKey: () => '第三方登录失败，请重试',
 }));
 
@@ -28,6 +29,7 @@ beforeEach(async () => {
   await i18nReady;
   await setLanguage('en');
   vi.resetAllMocks();
+  auth.oauthAvailability.mockResolvedValue(null);
   vi.stubGlobal('fetch', async () => new Response(JSON.stringify({
     success: true,
     data: { terms_enabled: true, privacy_enabled: true, terms_text: '', privacy_text: '' },
@@ -38,6 +40,21 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it('shows only enabled sign-in icons and keeps their accessible names localized', async () => {
+  auth.oauthAvailability.mockResolvedValue({ google: true, github: false, linuxdo: true });
+  open(<Login />);
+  for (const key of ['使用 Google 账号继续', '使用 LinuxDO 账号继续'] as const) {
+    const button = await screen.findByRole('button', { name: i18n.t(key) });
+    expect(button).toHaveTextContent(/^$/);
+    expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(button).toHaveAttribute('type', 'button');
+    expect(button.tabIndex).toBe(0);
+  }
+  expect(screen.queryByRole('button', { name: /GitHub/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /English\. Switch language/ }));
+  expect(await screen.findByRole('button', { name: '使用 Google 账号继续' })).toBeVisible();
 });
 
 it('shows the current language, switches the visible UI, and keeps the sign-in field', async () => {
