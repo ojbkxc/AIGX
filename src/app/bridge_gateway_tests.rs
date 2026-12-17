@@ -15,6 +15,8 @@ use tower::ServiceExt;
 
 #[path = "bridge_gateway_overload_tests.rs"]
 pub(super) mod overload;
+#[path = "bridge_gateway_paced_tests.rs"]
+pub(super) mod paced;
 
 pub(super) static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static LOOPBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -22,6 +24,8 @@ pub(super) static OVERLOAD_ACTIVE: AtomicBool = AtomicBool::new(false);
 const CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_gateway_child";
 const LOOPBACK_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_loopback_child";
 const OVERLOAD_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_overload_child";
+const PACED_SMALL_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_paced_256_child";
+const PACED_LARGE_CHILD: &str = "app::bootstrap::bridge_gateway_tests::isolated_paced_512_child";
 const MODEL: &str = "aigx-synthetic-bridge-route";
 const HOME_PREFIX: &str = "aigx-gateway-fixture-";
 const MARKER: &str = ".aigx-test-disposable";
@@ -58,6 +62,12 @@ fn isolated_overload_subprocess() -> anyhow::Result<()> {
     launch_fixture_child(OVERLOAD_CHILD, "synthetic-overload-guard-passed", 30)
 }
 
+#[test]
+#[ignore = "fixed paced cases in a network-isolated container"]
+fn isolated_paced_subprocess() -> anyhow::Result<()> {
+    launch_fixture_child(PACED_SMALL_CHILD, "synthetic-paced-256-passed", 25)?;
+    launch_fixture_child(PACED_LARGE_CHILD, "synthetic-paced-512-passed", 25)
+}
 fn launch_fixture_child(name: &str, expected: &str, timeout_secs: u64) -> anyhow::Result<()> {
     require_network_isolation()?;
     let temporary = tempfile::Builder::new().prefix(HOME_PREFIX).tempdir()?;
@@ -105,6 +115,12 @@ fn launch_fixture_child(name: &str, expected: &str, timeout_secs: u64) -> anyhow
         status.success() && captured.contains(expected),
         "fixture child failed: {captured}"
     );
+    for line in captured
+        .lines()
+        .filter(|line| line.starts_with("synthetic-paced-report "))
+    {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -126,7 +142,29 @@ async fn isolated_overload_child() -> anyhow::Result<()> {
     run_child(&OVERLOAD_ACTIVE, "synthetic-overload-guard-passed").await
 }
 
-async fn run_child(active: &AtomicBool, success: &str) -> anyhow::Result<()> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "child test: launch isolated_paced_subprocess only"]
+async fn isolated_paced_256_child() -> anyhow::Result<()> {
+    run_paced_child(256).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "child test: launch isolated_paced_subprocess only"]
+async fn isolated_paced_512_child() -> anyhow::Result<()> {
+    run_paced_child(512).await
+}
+async fn run_paced_child(width: usize) -> anyhow::Result<()> {
+    require_disposable_fixture()?;
+    crate::install_rustls_provider_for_tests();
+    paced::PLANNED.store(width, Ordering::Release);
+    run().await?;
+    anyhow::ensure!(
+        paced::PLANNED.load(Ordering::Acquire) == 0,
+        "paced fixture hook was not reached"
+    );
+    println!("synthetic-paced-{width}-passed");
+    Ok(())
+}
+fn require_disposable_fixture() -> anyhow::Result<()> {
     require_network_isolation()?;
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("missing fixture HOME"))?;
     anyhow::ensure!(
@@ -138,6 +176,11 @@ async fn run_child(active: &AtomicBool, success: &str) -> anyhow::Result<()> {
             && home.join(".aigx/config.toml").is_file(),
         "not running in disposable fixture HOME"
     );
+    Ok(())
+}
+
+async fn run_child(active: &AtomicBool, success: &str) -> anyhow::Result<()> {
+    require_disposable_fixture()?;
     crate::install_rustls_provider_for_tests();
     active.store(true, Ordering::Release);
     run().await?;

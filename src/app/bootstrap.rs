@@ -674,6 +674,13 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     };
 
     #[cfg(all(test, target_os = "linux", feature = "sqlite-kv"))]
+    if let width @ (256 | 512) =
+        bridge_gateway_tests::paced::PLANNED.swap(0, std::sync::atomic::Ordering::AcqRel)
+    {
+        return bridge_gateway_tests::paced::exercise(state, &config, width).await;
+    }
+
+    #[cfg(all(test, target_os = "linux", feature = "sqlite-kv"))]
     if bridge_gateway_tests::OVERLOAD_ACTIVE.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return bridge_gateway_tests::overload::exercise(state, &config).await;
     }

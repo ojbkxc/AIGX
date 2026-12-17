@@ -10,7 +10,7 @@ const HELD: usize = 4;
 const REJECTED: usize = 8;
 const RECOVERY: &str = "fixture-slot-recovery";
 
-async fn one(
+pub(super) async fn one(
     addr: SocketAddr,
     auth: &str,
     marker: &str,
@@ -39,7 +39,9 @@ async fn one(
     Ok((parts.status, parts.headers, body))
 }
 
-fn terminal(stream: (StatusCode, axum::http::HeaderMap, bytes::Bytes)) -> anyhow::Result<()> {
+pub(super) fn terminal(
+    stream: (StatusCode, axum::http::HeaderMap, bytes::Bytes),
+) -> anyhow::Result<()> {
     let (status, headers, body) = stream;
     assert_eq!(status, StatusCode::OK);
     assert!(headers

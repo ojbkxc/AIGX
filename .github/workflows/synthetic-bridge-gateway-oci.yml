@@ -11,6 +11,10 @@ on:
         description: 'Also verify fixed localhost overload rejection and wallet invariants'
         type: boolean
         default: false
+      verify_paced:
+        description: "Observe fixed 256/512 paced localhost cohorts on a shared two-CPU budget"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -18,6 +22,7 @@ on:
       - src/app/bootstrap.rs
       - src/app/bridge_gateway_tests.rs
       - src/app/bridge_gateway_overload_tests.rs
+      - src/app/bridge_gateway_paced_tests.rs
       - src/plugin_package/receipts.rs
       - src/hub.rs
 
@@ -74,6 +79,7 @@ jobs:
         env:
           AIGX_VERIFY_LOOPBACK: ${{ contains(github.event.head_commit.message, '[gateway-loopback]') || inputs.verify_loopback == true }}
           AIGX_VERIFY_OVERLOAD: ${{ contains(github.event.head_commit.message, '[gateway-overload]') || inputs.verify_overload == true }}
+          AIGX_VERIFY_PACED: ${{ contains(github.event.head_commit.message, '[gateway-paced]') || inputs.verify_paced == true }}
         run: |
           stage="$GATEWAY_FIXTURE_STAGE"
           (cd "$stage"; sha256sum --strict --check SHA256SUMS)
@@ -95,11 +101,16 @@ jobs:
           if [[ "$AIGX_VERIFY_OVERLOAD" == true ]]; then
             tests+=(app::bootstrap::bridge_gateway_tests::isolated_overload_subprocess)
           fi
+          if [[ "$AIGX_VERIFY_PACED" == true ]]; then
+            tests+=(app::bootstrap::bridge_gateway_tests::isolated_paced_subprocess)
+          fi
           for test_name in "${tests[@]}"; do
+          cpus=1
+          if [[ "$test_name" == *::isolated_paced_subprocess ]]; then cpus=2; fi
           id="$(docker create --platform linux/amd64 --pull never \
             --network none --ipc none --cgroupns private --read-only --user 65534:65534 \
             --cap-drop ALL --security-opt no-new-privileges=true --no-healthcheck \
-            --pids-limit 64 --cpus 1 --memory 512m --memory-swap 512m \
+            --pids-limit 64 --cpus "$cpus" --memory 512m --memory-swap 512m \
             --mount "type=bind,source=$stage/aigx-gateway-test,target=/aigx-gateway-test,readonly" \
             --mount "type=bind,source=$stage/public-ca.pem,target=/etc/ssl/certs/ca-certificates.crt,readonly" \
             --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777 \
@@ -117,7 +128,7 @@ jobs:
           assert host["CgroupnsMode"] == "private"
           assert host["CapDrop"] == ["ALL"] and not host["CapAdd"]
           assert set(host["SecurityOpt"]) == {"no-new-privileges=true"}
-          assert host["PidsLimit"] == 64 and host["NanoCpus"] == 10**9
+          assert host["PidsLimit"] == 64 and host["NanoCpus"] == int(sys.argv[3]) * 10**9
           assert host["Memory"] == host["MemorySwap"] == 512 * 1024**2
           assert host["Tmpfs"] == {"/tmp": "rw,nosuid,nodev,noexec,size=128m,mode=1777"}
           mounts = {m["Destination"]: m for m in c["Mounts"] if m["Type"] != "tmpfs"}
@@ -130,7 +141,7 @@ jobs:
               mount = mounts[target]
               assert mount["Type"] == "bind" and not mount["RW"]
               assert mount["Source"] == sys.argv[1] + file
-          ' "$stage" "$test_name"
+          ' "$stage" "$test_name" "$cpus"
             timeout --kill-after=5s 65s docker start --attach "$id" | tee "$stage/result"
             test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
             grep -F '1 passed; 0 failed' "$stage/result"
