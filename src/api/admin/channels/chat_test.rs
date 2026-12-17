@@ -1289,11 +1289,10 @@ async fn chat_test_attempt_once(
                 ctx.dispatch_probe.clone(),
             ))
             .into_response();
-            for (name, value) in [("Content-Type", "text/event-stream; charset=utf-8")] {
-                if let Ok(v) = axum::http::HeaderValue::from_str(value) {
-                    response.headers_mut().insert(name, v);
-                }
-            }
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/event-stream; charset=utf-8"),
+            );
             crate::sse::mark_unbuffered(response.headers_mut());
             return Ok(ChatTestSuccess {
                 response,
@@ -1419,7 +1418,6 @@ async fn chat_test_attempt_once(
             // 流式：上游 SSE 字节流原样透传。
             // 不能再包一层 Sse::Event —— 那会产出 data: data: {...}
             // 嵌套帧，前端按 OpenAI SSE 解析时全部丢弃，表现为无回复。
-            let upstream_headers = [("Content-Type", "text/event-stream; charset=utf-8")];
             // 保活：透传流空闲期注入 ": keepalive" 注释行（与 responses 同法）
             let upstream_stream = resp.bytes_stream().boxed();
             let upstream_stream = if automatic {
@@ -1452,11 +1450,10 @@ async fn chat_test_attempt_once(
                 ctx.dispatch_probe.clone(),
             ))
             .into_response();
-            for (name, value) in upstream_headers {
-                if let Ok(value) = axum::http::HeaderValue::from_str(value) {
-                    response.headers_mut().insert(name, value);
-                }
-            }
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/event-stream; charset=utf-8"),
+            );
             crate::sse::mark_unbuffered(response.headers_mut());
             return Ok(ChatTestSuccess {
                 response,
@@ -1559,7 +1556,6 @@ async fn chat_test_attempt_once(
         ));
     }
     if stream {
-        let upstream_headers = [("Content-Type", "text/event-stream; charset=utf-8")];
         // B-06：显式 anthropic 透传路径经归一化器转成 OpenAI chunk（usage/
         // thinking/tool_use 不再丢）。归一化后的流是 OpenAI 形状，正好喂给
         // chat_test_logged_stream 的嗅探与记账。
@@ -1600,11 +1596,10 @@ async fn chat_test_attempt_once(
             ctx.dispatch_probe.clone(),
         ))
         .into_response();
-        for (name, value) in upstream_headers {
-            if let Ok(v) = axum::http::HeaderValue::from_str(value) {
-                response.headers_mut().insert(name, v);
-            }
-        }
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
         crate::sse::mark_unbuffered(response.headers_mut());
         return Ok(ChatTestSuccess {
             response,
