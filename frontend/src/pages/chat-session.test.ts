@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { fromPersistedMessage, toPersistedMessage } from './chat-session';
+import { describe, expect, it, vi } from 'vitest';
+import { fromPersistedMessage, importLegacySessions, SESSIONS_KEY, toPersistedMessage } from './chat-session';
+import { api } from '../api';
+import * as authSession from '../api/auth-session';
 import type { DebugMessage } from '../components/chat/types';
 
 /**
@@ -83,5 +85,43 @@ describe('chat-session extra.files 往返（P2-3）', () => {
       extra: { files: [{ name: 'ok.txt', size: 1, text: 'hi' }, { name: 123 }] },
     });
     expect(back.files).toEqual([{ name: 'ok.txt', size: 1, text: 'hi' }]);
+  });
+});
+
+describe('旧会话迁移', () => {
+  it('21 条逐项确认，第 7 条失败只保留这一条，再次迁移不重传成功项', async () => {
+    const session = (i: number) => ({
+      id: `pg-${i}`,
+      title: `会话 ${i}`,
+      model: 'test-model',
+      messages: [{ role: 'user', content: `消息 ${i}` }],
+      updated_at: 1700000000000,
+    });
+    localStorage.setItem(SESSIONS_KEY, JSON.stringify(Array.from({ length: 21 }, (_, i) => session(i + 1))));
+    const auth = vi.spyOn(authSession, 'getToken').mockReturnValue('owner-token');
+    let rejected = false;
+    const create = vi.spyOn(api, 'createChatSession').mockImplementation(async (request) => {
+      const source = request?.legacy_import?.source_id;
+      if (source === 'pg-7' && !rejected) {
+        rejected = true;
+        throw new Error('fixture');
+      }
+      return {
+        success: true,
+        legacy_import_applied: true,
+        data: { id: `cloud-${source}`, user_id: 'owner-a', title: request?.title ?? '', model: 'test-model', updated_at: 1700000000 },
+      };
+    });
+    try {
+      expect(await importLegacySessions('owner-a', 'owner-token')).toHaveLength(20);
+      expect(JSON.parse(localStorage.getItem(SESSIONS_KEY)!)).toEqual([session(7)]);
+      expect(await importLegacySessions('owner-a', 'owner-token')).toHaveLength(1);
+      expect(JSON.parse(localStorage.getItem(SESSIONS_KEY)!)).toEqual([]);
+      expect(create.mock.calls).toHaveLength(22);
+    } finally {
+      auth.mockRestore();
+      create.mockRestore();
+      localStorage.removeItem(SESSIONS_KEY);
+    }
   });
 });

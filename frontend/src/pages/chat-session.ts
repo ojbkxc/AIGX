@@ -11,6 +11,7 @@
  * 旧版把消息整表存 localStorage，首启时一次性迁移进后端（迁移后清旧键）。
  */
 import { api } from '../api';
+import { getToken } from '../api/auth-session';
 import { extractAssistantConfig } from '../api/endpoints/assistant';
 import type { AssistantConfigWire } from '../api/endpoints/assistant';
 import { assistantFiles } from '../components/chat/asst-attach';
@@ -207,49 +208,52 @@ export function readLegacySessions(): LegacySession[] {
         title: typeof s.title === 'string' ? s.title : '',
         model: typeof s.model === 'string' ? s.model : '',
         messages: Array.isArray(s.messages) ? s.messages.filter(isDebugMessage) : [],
-        updated_at: typeof s.updated_at === 'number' ? s.updated_at : Date.now(),
+        updated_at: typeof s.updated_at === 'number' ? s.updated_at : 0,
       }));
   } catch {
     return [];
   }
 }
 
-/** 一次性迁移旧 localStorage 会话到后端（成功后清旧键）。
- *  单条失败跳过，不阻塞其余 —— 迁移是尽力而为的兼容动作。 */
-export async function importLegacySessions(): Promise<PlaygroundSession[]> {
+/** Migrate only after explicit account confirmation, preserving unacknowledged rows. */
+export async function importLegacySessions(ownerId: string, token: string): Promise<PlaygroundSession[]> {
+  const read = () => JSON.parse(localStorage.getItem(SESSIONS_KEY) ?? '[]') as unknown;
+  let raw: unknown;
+  try { raw = read(); } catch { return []; }
+  if (!Array.isArray(raw)) return [];
   const legacyList = readLegacySessions();
-  if (!legacyList.length) return [];
+  const acknowledged = new Set<string>();
   const imported: PlaygroundSession[] = [];
-  for (const s of legacyList.slice(0, 20)) {
+  const rawEntries = raw.filter((entry) => entry && typeof entry === 'object' && typeof entry.id === 'string');
+  for (const [index, s] of legacyList.entries()) {
+    if (getToken() !== token) break;
+    const rawEntry = rawEntries[index];
+    if (rawEntry.messages != null && (!Array.isArray(rawEntry.messages) || rawEntry.messages.length !== s.messages.length)) continue;
+    const updatedSec = Math.floor(s.updated_at / 1000);
     try {
-      // 保留原时间（seed 是 ms，后端存秒）→ 排序与旧版一致
-      const updatedSec = Math.floor(s.updated_at / 1000);
-      const created = await api.createChatSession({
+      const result = await api.createChatSession({
         title: s.title || '新会话',
         model: s.model,
         updated_at: updatedSec > 0 ? updatedSec : undefined,
+        legacy_import: { owner_id: ownerId, source_id: s.id, messages: s.messages.map(toPersistedMessage) },
       });
-      const id = created.data?.id;
-      if (!id) continue;
-      if (s.messages.length) {
-        await api.replaceChatMessages(id, s.messages.map(toPersistedMessage), false);
-      }
-      imported.push({
-        id,
-        title: s.title || '新会话',
-        model: s.model,
-        updated_at: updatedSec > 0 ? updatedSec : Math.floor(Date.now() / 1000),
-      });
+      if (getToken() !== token) break;
+      if (result.success !== true || result.legacy_import_applied !== true || result.data?.user_id !== ownerId || !result.data?.id) continue;
+      acknowledged.add(JSON.stringify(rawEntry));
+      imported.push(toSessionItem(result.data));
     } catch {
-      /* 单条失败跳过，不阻塞其余 */
+      /* Keep the exact original cache for the next confirmed attempt. */
     }
   }
-  try {
-    localStorage.removeItem(SESSIONS_KEY);
-    localStorage.removeItem(ACTIVE_KEY);
-    localStorage.removeItem(LEGACY_KEY);
-  } catch {
-    /* noop */
+  if (getToken() === token && acknowledged.size) {
+    try {
+      const latest = read();
+      if (Array.isArray(latest)) {
+        localStorage.setItem(SESSIONS_KEY, JSON.stringify(latest.filter((row) => !acknowledged.has(JSON.stringify(row)))));
+      }
+    } catch {
+      /* Failure advances no local state; the server receipt makes replay safe. */
+    }
   }
   return imported;
 }

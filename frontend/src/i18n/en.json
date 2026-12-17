@@ -1,4 +1,7 @@
 {
+  "已导入 {{n}} 个会话": "Imported {{n}} conversations",
+  "这些旧会话来自当前浏览器，无法识别归属。仅在确认是你自己的会话时，才导入当前账号。": "These old conversations are stored in this browser and their owner is unknown. Only import them to this account if you know they are yours.",
+  "导入本机会话": "Import local conversations",
   "扣费待确认": "Charge unconfirmed",
   "输入基础价": "Base input price",
   "输出基础价": "Base output price",

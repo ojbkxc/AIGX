@@ -37,6 +37,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::api::admin::common::{error_response, verify_user};
 use crate::api::openai::AppState;
@@ -111,6 +112,8 @@ pub struct ChatSessionStore {
     store: Arc<FileStore>,
     /// LLM 标题任务在飞标记（进程内去重：同一会话并发多条消息只 spawn 一次）。
     title_inflight: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    #[cfg(not(feature = "sqlite-kv"))]
+    legacy_import_gate: Arc<std::sync::Mutex<()>>,
 }
 
 impl ChatSessionStore {
@@ -118,6 +121,8 @@ impl ChatSessionStore {
         Self {
             store,
             title_inflight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            #[cfg(not(feature = "sqlite-kv"))]
+            legacy_import_gate: Arc::new(std::sync::Mutex::new(())),
         }
     }
 
@@ -155,6 +160,91 @@ impl ChatSessionStore {
         };
         self.store.put(&Self::session_key(user_id, id), &s)?;
         Ok(s)
+    }
+
+    /// Stage history before publishing its session. A replay of an already
+    /// acknowledged import does not overwrite a subsequently edited conversation.
+    fn import_legacy(
+        &self,
+        user_id: &str,
+        title: &str,
+        model: &str,
+        updated_at: Option<i64>,
+        legacy: LegacyChatImport,
+    ) -> anyhow::Result<ChatSession> {
+        let digest = Sha256::digest(serde_json::to_vec(&(&legacy, title, model, updated_at))?);
+        let id = format!("legacy-{digest:x}");
+        let receipt_key = format!("chat_legacy_import:{user_id}:{id}");
+        let session_key = Self::session_key(user_id, &id);
+        let ts = updated_at.filter(|value| *value > 0).unwrap_or_else(now_ts);
+        let session = ChatSession {
+            id: id.clone(),
+            user_id: user_id.to_string(),
+            title: title.to_string(),
+            model: model.to_string(),
+            created_at: ts,
+            updated_at: ts,
+            parent_session_id: None,
+            forked_from_seq: None,
+            title_source: None,
+            dreamland_character_ids: Vec::new(),
+        };
+        let mut entries = Vec::with_capacity(legacy.messages.len() + 1);
+        for (seq, message) in legacy.messages.into_iter().enumerate() {
+            let msg = ChatMessage {
+                role: message.role,
+                content: message.content,
+                extra: message.extra,
+                created_at: ts,
+            };
+            entries.push((
+                Self::msg_key(user_id, &id, seq as u64),
+                serde_json::to_value(msg)?,
+            ));
+        }
+        entries.push((session_key, serde_json::to_value(&session)?));
+
+        #[cfg(feature = "sqlite-kv")]
+        {
+            // PostgreSQL's journaling helper locks an existing primary row.
+            // A null prerequisite is harmless after an interruption and keeps
+            // creation/acknowledgment serialized on the same account-scoped key.
+            self.store
+                .put_if_absent(&receipt_key, &Option::<ChatSession>::None)?;
+            let record = move |previous: Option<Option<ChatSession>>| {
+                Ok(match previous.flatten() {
+                    Some(old) => (Some(old), Vec::new()),
+                    None => (Some(session), entries),
+                })
+            };
+            self.store
+                .mutate_with_writes(&receipt_key, record)?
+                .ok_or_else(|| anyhow::anyhow!("legacy import receipt missing"))
+        }
+        #[cfg(not(feature = "sqlite-kv"))]
+        {
+            let _guard = self
+                .legacy_import_gate
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(receipt) = self.store.get(&receipt_key)? {
+                return Ok(receipt);
+            }
+            // JSON backend batches can partially commit. Keep the session
+            // invisible until all messages are written; if a restart occurred
+            // after publication, restore just the receipt, never the history.
+            if let Some(existing) = self.get(user_id, &id)? {
+                self.store.put(&receipt_key, &existing)?;
+                return Ok(existing);
+            }
+            let batch: Vec<_> = entries
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.clone()))
+                .collect();
+            self.store.write_batch(&batch)?;
+            self.store.put(&receipt_key, &session)?;
+            Ok(session)
+        }
     }
 
     /// 读会话（带归属语义：只在该用户的键空间里找）。
@@ -413,6 +503,23 @@ impl ChatSessionStore {
 
     /// 删除会话及其消息（不级联子会话，见模块头「删除语义」）。
     pub fn delete(&self, user_id: &str, id: &str) -> anyhow::Result<()> {
+        // JSON can restart after publishing the complete session but before
+        // the receipt. Seal the receipt before deleting so replay never
+        // resurrects a conversation the user already deleted.
+        #[cfg(not(feature = "sqlite-kv"))]
+        let _legacy_guard = if id.starts_with("legacy-") {
+            let guard = self
+                .legacy_import_gate
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(session) = self.get(user_id, id)? {
+                self.store
+                    .put_if_absent(&format!("chat_legacy_import:{user_id}:{id}"), &session)?;
+            }
+            Some(guard)
+        } else {
+            None
+        };
         for k in self.store.list(&format!("{MSG_PREFIX}{user_id}:{id}:"))? {
             self.store.delete(&k)?;
         }
@@ -447,6 +554,7 @@ pub async fn handle_list_chat_sessions(
         "success": true,
         "data": sessions,
         "max_request_body_bytes": state.config_manager.max_request_body_bytes(),
+        "legacy_import_supported": true,
     })))
 }
 
@@ -462,6 +570,15 @@ pub struct CreateChatSessionBody {
     pub updated_at: Option<i64>,
     #[serde(default)]
     pub dreamland_character_ids: Vec<String>,
+    #[serde(default)]
+    pub legacy_import: Option<LegacyChatImport>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct LegacyChatImport {
+    pub owner_id: String,
+    pub source_id: String,
+    pub messages: Vec<AppendChatMessageBody>,
 }
 
 pub async fn handle_create_chat_session(
@@ -474,6 +591,38 @@ pub async fn handle_create_chat_session(
         .title
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| "新会话".to_string());
+    if let Some(legacy) = body.legacy_import {
+        if legacy.owner_id != user.id {
+            return Err(error_response(
+                "Legacy import account mismatch",
+                StatusCode::FORBIDDEN,
+            ));
+        }
+        if legacy.source_id.trim().is_empty()
+            || legacy.source_id.len() > 256
+            || !body.dreamland_character_ids.is_empty()
+        {
+            return Err(error_response(
+                "Invalid legacy import",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let session = state
+            .chat_sessions
+            .import_legacy(
+                &user.id,
+                &title,
+                body.model.as_deref().unwrap_or(""),
+                body.updated_at,
+                legacy,
+            )
+            .map_err(|e| error_response(&e.to_string(), StatusCode::INTERNAL_SERVER_ERROR))?;
+        return Ok(Json(json!({
+            "success": true,
+            "legacy_import_applied": true,
+            "data": session,
+        })));
+    }
     let cast = body.dreamland_character_ids;
     if cast.len() > 32
         || cast
@@ -602,7 +751,7 @@ pub async fn handle_fork_chat_session(
 }
 
 /// POST /api/chat/sessions/:id/messages —— 追加消息（前端流式结束后落盘）。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct AppendChatMessageBody {
     pub role: String,
     #[serde(default)]
@@ -753,6 +902,37 @@ mod tests {
             extra: None,
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn legacy_import_is_idempotent_and_does_not_overwrite_later_edits() {
+        let temp = TempDir::new().unwrap();
+        let st = ChatSessionStore::new(Arc::new(FileStore::new(temp.path().to_path_buf())));
+        let input = |owner: &str| LegacyChatImport {
+            owner_id: owner.to_string(),
+            source_id: "old-browser-key".to_string(),
+            messages: vec![AppendChatMessageBody {
+                role: "user".to_string(),
+                content: "original".to_string(),
+                extra: None,
+            }],
+        };
+        let imported = st
+            .import_legacy("u1", "Title", "model", Some(100), input("u1"))
+            .unwrap();
+        assert_eq!(imported.created_at, 100);
+        assert!(st.get("u2", &imported.id).unwrap().is_none());
+        st.replace_messages("u1", &imported.id, &[msg("user", "later edit")], false)
+            .unwrap();
+        let replay = st
+            .import_legacy("u1", "Title", "model", Some(100), input("u1"))
+            .unwrap();
+        assert_eq!(replay.id, imported.id);
+        assert_eq!(st.messages("u1", &replay.id).unwrap()[0].content, "later edit");
+        st.delete("u1", &replay.id).unwrap();
+        st.import_legacy("u1", "Title", "model", Some(100), input("u1"))
+            .unwrap();
+        assert!(st.get("u1", &imported.id).unwrap().is_none());
     }
 
     #[test]
