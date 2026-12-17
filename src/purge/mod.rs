@@ -1127,11 +1127,33 @@ fn apply_auto_preset_with_match(
     cfg: &PurgeSettings,
     model: &str,
 ) -> Option<(presets::PresetDetail, presets::PresetMatch)> {
+    apply_auto_preset_with_match_allow_universal(messages, cfg, model, cfg.universal_fallback)
+}
+
+/// 只套管理员显式配置的预设（pinned / exact / family），**不走通用兜底**。
+///
+/// 图片端点用这一档：图片请求的 prompt 就是画面描述，通用兜底会把聊天用的
+/// 破甲正文塞进画面描述里，默认配置下会改变每个普通图片请求的上游输入。
+/// 只认「给这个模型/这一族专门配的预设」，没配就零改动。
+pub fn apply_auto_preset_explicit(
+    messages: &mut Vec<ChatMessage>,
+    cfg: &PurgeSettings,
+    model: &str,
+) -> bool {
+    apply_auto_preset_with_match_allow_universal(messages, cfg, model, false).is_some()
+}
+
+fn apply_auto_preset_with_match_allow_universal(
+    messages: &mut Vec<ChatMessage>,
+    cfg: &PurgeSettings,
+    model: &str,
+    allow_universal: bool,
+) -> Option<(presets::PresetDetail, presets::PresetMatch)> {
     if !cfg.enabled || !cfg.auto_preset {
         return None;
     }
     let (preset, kind) =
-        presets::preset_for_model(model, cfg.auto_preset_id.as_str(), cfg.universal_fallback)?;
+        presets::preset_for_model(model, cfg.auto_preset_id.as_str(), allow_universal)?;
     let body = preset.body.as_str();
     if body.trim().is_empty() {
         return None;

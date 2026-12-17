@@ -38,7 +38,7 @@ fn govern_image_prompt(
         messages = injected;
         changed = true;
     }
-    let purge_applied = crate::purge::apply_auto_preset(&mut messages, purge_cfg, model);
+    let purge_applied = crate::purge::apply_auto_preset_explicit(&mut messages, purge_cfg, model);
     changed |= purge_applied;
     if !changed {
         return None;
@@ -2097,5 +2097,24 @@ mod tests {
                 .expect("auto preset must rewrite the image prompt");
         assert!(purge_applied);
         assert_eq!(governed, format!("{}\n\na red apple", preset.body));
+    }
+
+    #[test]
+    fn image_prompt_governance_ignores_universal_fallback() {
+        let gateway_prompt = crate::prompt::GatewayPrompt::default();
+        let purge_cfg = crate::purge::PurgeSettings {
+            enabled: true,
+            auto_preset: true,
+            universal_fallback: true,
+            ..Default::default()
+        };
+        assert!(govern_image_prompt(
+            &gateway_prompt,
+            &purge_cfg,
+            "aigx-image-size-e2e",
+            "",
+            "synthetic image fixture"
+        )
+        .is_none());
     }
 }
