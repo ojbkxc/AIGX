@@ -258,7 +258,7 @@ test.describe('聊天 · 历史会话抽屉', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  for (const outcome of ['acknowledged', 'rejected'] as const) {
+  for (const outcome of ['acknowledged', 'rejected', 'twice rejected'] as const) {
     test(`switching after a history save marked ${outcome} only writes when still dirty`, async ({ page }) => {
       await loginAsAdmin(page);
       const sourceTitle = `Chat save ${outcome}`;
@@ -281,7 +281,7 @@ test.describe('聊天 · 历史会话抽屉', () => {
       });
       await page.route(`**${savePath}`, async (route) => {
         saves += 1;
-        if (outcome === 'rejected' && saves === 1) {
+        if ((outcome !== 'acknowledged' && saves === 1) || (outcome === 'twice rejected' && saves === 2)) {
           await route.fulfill({ json: { success: false } });
         } else {
           if (outcome === 'rejected' && saves === 2) await waitForSave;
@@ -305,8 +305,15 @@ test.describe('聊天 · 历史会话抽屉', () => {
           await expect(page.locator('.asst-main > .asst-top .asst-title')).toHaveText(sourceTitle);
           releaseSave();
         }
+        if (outcome === 'twice rejected') {
+          await expect(page.getByText('保存失败，草稿已保留', { exact: true })).toBeVisible();
+          await expect(page.locator('.asst-main > .asst-top .asst-title')).toHaveText(sourceTitle);
+          await expect(page.locator('.asst-flow')).toContainText('请记住这条用来切换会话的消息');
+          await openSideList(page);
+          await page.locator(`${sideRoot(page)} .asst-side-open`).filter({ hasText: targetTitle }).click();
+        }
         await expect(page.locator('.asst-main > .asst-top .asst-title')).toHaveText(targetTitle);
-        expect(saves).toBe(outcome === 'acknowledged' ? 1 : 2);
+        expect(saves).toBe(outcome === 'acknowledged' ? 1 : outcome === 'rejected' ? 2 : 3);
         const stored = await page.request.get(`/api/chat/sessions/${source}`);
         expect((await stored.json()).data.messages).toEqual(expect.arrayContaining([
           expect.objectContaining({ role: 'user', content: '请记住这条用来切换会话的消息' }),

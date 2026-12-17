@@ -267,7 +267,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   // Exact immutable snapshot from a successful read, creation, or isolated save.
   // Viewing a server-owned history must not send it back as a whole-list write.
   const loadedMessagesRef = useRef<DebugMessage[] | null>(null);
-  const historySaveRef = useRef({ revision: 0, pending: 0 });
+  const historySaveRef = useRef<Promise<boolean>>(Promise.resolve(true));
   const acceptLoadedMessages = useCallback((snapshot: DebugMessage[]) => {
     loadedMessagesRef.current = snapshot;
     messagesRef.current = snapshot;
@@ -309,7 +309,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
   const creatingSessionRef = useRef(false);
   const switchRef = useRef<{ id: string; controller: AbortController } | null>(null);
   const [switchingSessionId, setSwitchingSessionId] = useState('');
-  const switchingSaveRef = useRef<{ id: string; token: string | null; snapshot: DebugMessage[]; promise: Promise<void> } | null>(null);
+  const switchingSaveRef = useRef<{ id: string; token: string | null; snapshot: DebugMessage[]; promise: Promise<boolean> } | null>(null);
   const cancelSessionSwitch = useCallback(() => {
     const pending = switchRef.current;
     if (!pending) return;
@@ -484,33 +484,29 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在切会话/首次加载完成时贴底
   }, [activeId, loading]);
 
-  const saveActiveNow = useCallback(async (): Promise<void> => {
+  const saveActiveNow = useCallback((): Promise<boolean> => {
     const id = activeRef.current;
     const snapshot = messagesRef.current;
-    if (!id || !loadedRef.current || pendingAdmissionRef.current || snapshot === loadedMessagesRef.current) return;
-    // Once a mutation is sent, a rollback to the original snapshot could itself
-    // require a write. Do not assume it still matches the server.
-    loadedMessagesRef.current = null;
     const token = getToken();
-    const save = historySaveRef.current;
-    const revision = ++save.revision;
-    const isolated = save.pending === 0;
-    save.pending += 1;
-    try {
-      const response = await api.replaceChatMessages(id, snapshot.map(toPersistedMessage));
-      // A confirmed, non-overlapping write is the new server snapshot. If
-      // anything changed or writes raced, keep the history dirty for retry.
-      if (response.success === true && response.data?.count === snapshot.length
-          && isolated && save.revision === revision
-          && token === getToken() && activeRef.current === id
-          && messagesRef.current === snapshot && loadedRef.current) {
+    const stillCurrent = () => token === getToken() && activeRef.current === id
+      && messagesRef.current === snapshot;
+    const save = historySaveRef.current.then(async () => {
+      if (!stillCurrent() || pendingAdmissionRef.current) return false;
+      if (!id || !loadedRef.current || snapshot === loadedMessagesRef.current) return true;
+      // Serialize whole-history writes; an older response must never win a race.
+      loadedMessagesRef.current = null;
+      try {
+        const response = await api.replaceChatMessages(id, snapshot.map(toPersistedMessage));
+        if (response.success !== true || response.data?.count !== snapshot.length
+          || !stillCurrent() || !loadedRef.current) return false;
         loadedMessagesRef.current = snapshot;
+        return true;
+      } catch {
+        return false;
       }
-    } catch {
-      /* 离线/过期时静默；下次保存会覆盖 */
-    } finally {
-      save.pending -= 1;
-    }
+    });
+    historySaveRef.current = save;
+    return save;
   }, []);
 
   /* debounce 持久化（活动会话整表替换到后端） */
@@ -1111,8 +1107,12 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         });
         saving = key;
       }
-      const [, detail] = await Promise.all([saving.promise, fetchSessionDetail(id, false, intent.controller.signal)]);
+      const [saved, detail] = await Promise.all([saving.promise, fetchSessionDetail(id, false, intent.controller.signal)]);
       if (seq !== openSeqRef.current || token !== getToken() || guardBusy()) return;
+      if (!saved) {
+        addToast(t('保存失败，草稿已保留'), 'error');
+        return;
+      }
       activeRef.current = id;
       setActiveId(id);
       if (detail.ok) {
@@ -1147,7 +1147,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         setSwitchingSessionId('');
       }
     }
-  }, [acceptCast, acceptLoadedMessages, cancelSessionSwitch, guardBusy, persistConfig, resetAttachments, saveActiveNow]);
+  }, [acceptCast, acceptLoadedMessages, addToast, cancelSessionSwitch, guardBusy, persistConfig, resetAttachments, saveActiveNow, t]);
 
   /** 会话读取失败后的「重试」：重新拉取当前活动会话详情（P0-1 错误态入口）。 */
   const retryLoadSession = useCallback(async (): Promise<void> => {
@@ -1188,8 +1188,12 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     let freshId: string;
     let model: string;
     try {
-      await saveActiveNow();
+      const saved = await saveActiveNow();
       if (!isCurrent() || guardBusy()) return;
+      if (!saved) {
+        addToast(t('保存失败，草稿已保留'), 'error');
+        return;
+      }
       model = configRef.current.model ?? '';
       const created = await api.createChatSession({ model });
       if (!isCurrent() || guardBusy()) return;
@@ -1342,6 +1346,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
       let seq = -1;
       if (id === activeRef.current) {
         seq = messagesRef.current.length - 1;
+        if (!await saveActiveNow() || id !== activeRef.current || guardBusy()) throw new Error();
       } else {
         const detail = await api.getChatSession(id);
         seq = (detail.data?.messages?.length ?? 0) - 1;
@@ -1362,7 +1367,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
     } catch {
       addToast(t('分叉失败'), 'error');
     }
-  }, [addToast, guardBusy, persistSessions, t]);
+  }, [addToast, guardBusy, persistSessions, saveActiveNow, t]);
 
   /* ── 消息级操作 ── */
   const copyMessage = useCallback((index: number): void => {
@@ -1463,7 +1468,7 @@ export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatP
         window.clearTimeout(saveTimer.current);
         saveTimer.current = null;
       }
-      await saveActiveNow();
+      if (!await saveActiveNow() || source !== activeRef.current || guardBusy()) throw new Error();
       const res = await api.forkChatSession(source, index);
       const session = res.data?.session;
       if (!session?.id) throw new Error(t('分叉失败'));
