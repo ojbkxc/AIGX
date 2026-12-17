@@ -60,7 +60,9 @@ async function fixture(port = 0) {
         if (text.length > 128 * 1024) return res.writeHead(413).end();
       }
       const { model, messages } = JSON.parse(text);
-      const name = typeof model === 'string' && model.startsWith(prefix) ? model.slice(prefix.length) : '';
+      // Some gateways expose a route-group alias while the fixture sees its backing model.
+      const fixtureModel = typeof model === 'string' ? model.replace(/^upstream-/, '') : '';
+      const name = fixtureModel.startsWith(prefix) ? fixtureModel.slice(prefix.length) : '';
       const id = messages?.map((m) => typeof m.content === 'string' ? m.content : '')
         .map((line) => /(?:^|\s)(bench:[0-9a-f-]{36})(?:$|\s)/.exec(line)?.[1]).find(Boolean);
       if (!id || !cases.includes(name)) return res.writeHead(400).end();
@@ -184,19 +186,62 @@ function summarize(name, rows, events) {
   };
 }
 
-async function run(endpoint, key, origin, samples, concurrency, deadlineMs) {
+async function run(endpoint, key, origin, samples, concurrency, deadlineMs, scenarios = cases) {
   const result = {};
-  for (const name of cases) {
+  for (const name of scenarios) {
     const rows = [];
     let i = 0;
+    const started = performance.now();
     await Promise.all(Array.from({ length: concurrency }, async () => {
       while (i++ < samples) rows.push(await request(endpoint, key, name, deadlineMs));
     }));
+    const elapsed = Math.max(performance.now() - started, 0.01);
     const data = await fetch(`${origin}/events`, { redirect: 'error', signal: AbortSignal.timeout(2_000) });
     assert(data.ok, 'Fixture event log unavailable');
-    result[name] = summarize(name, rows, await data.json());
+    const outcomes = summarize(name, rows, await data.json());
+    result[name] = { ...outcomes, elapsedMs: Math.round(elapsed), completionsPerSecond: Math.round(outcomes.complete * 1000 / elapsed) };
   }
   return result;
+}
+
+// Alternate which measured run goes first, and never score a faster failure
+// as a win. Cold-start and fault behavior belong to a different report.
+async function pairedHealthy(targets, origin, { rounds, warmup, samples, concurrency, deadlineMs }) {
+  const [aigx, a2a] = targets;
+  assert(aigx[1] && a2a[1] && !targets[2]?.[1],
+    'Paired healthy mode compares only AIGX and Agent2API fixtures');
+  assert.notEqual(localUrl(aigx[1]), localUrl(a2a[1]), 'Use separate gateway endpoints');
+  assert(rounds >= 4 && rounds % 2 === 0, 'Paired runs need at least four rounds and an even round count');
+  assert(samples >= 100 && samples >= concurrency && warmup >= concurrency,
+    'Use at least 100 measured requests per round and a warmup batch at least as large as concurrency');
+  assert(2 * rounds * (warmup + samples) <= 50_000, 'Use fewer measured or warmup runs per fixture');
+  const perRound = [];
+  for (let i = 0; i < rounds; i++) {
+    const order = i % 2 === 0 ? [aigx, a2a] : [a2a, aigx];
+    const reports = {};
+    for (const [label, endpoint, key] of order) {
+      const warm = (await run(localUrl(endpoint), key, origin, warmup, concurrency, deadlineMs, ['healthy'])).healthy;
+      assert.equal(warm.fixtureObserved, warm.requests, `${label}: invalid warmup fixture coverage`);
+      assert.equal(warm.complete, warm.requests, `${label}: warmup not healthy`);
+      reports[label] = (await run(localUrl(endpoint), key, origin, samples, concurrency, deadlineMs, ['healthy'])).healthy;
+      assert.equal(reports[label].fixtureObserved, samples, `${label}: incomplete fixture coverage`);
+    }
+    perRound.push({ order: order.map(([label]) => label), reports });
+  }
+  const better = (field, direction) => perRound.filter(({ reports }) =>
+    (reports.AIGX[field] - reports.Agent2API[field]) * direction > 0).length;
+  const allHealthy = perRound.every(({ reports }) => Object.values(reports).every((item) =>
+    item.complete === samples && item.extraDispatches === 0 && !item.duplicateOutput &&
+    !item.userVisibleErrors && !item.silentIncomplete));
+  return {
+    mode: 'paired-warm-healthy', samplesPerGateway: samples * rounds, concurrency, warmupPerRound: warmup,
+    rounds: perRound, healthGatePassed: allHealthy,
+    aigxWins: allHealthy ? {
+      p95: better('p95FirstContentMs', -1),
+      p99: better('p99FirstContentMs', -1),
+      throughput: better('completionsPerSecond', 1),
+    } : null,
+  };
 }
 
 if (process.argv[2] === '--fixture') {
@@ -217,6 +262,15 @@ if (process.argv[2] === '--fixture') {
     assert.equal(summarize('midstream', [disrupted], events).validContinuations, 1);
     assert.equal(summarize('healthy', [healthy], events).fixtureObserved, 1);
     assert(confirmLoopbackOnly());
+    const paired = await pairedHealthy([
+      ['AIGX', `${origin}/primary/v1`, ''], ['Agent2API', `${origin}/backup/v1`, ''],
+    ], origin, { rounds: 4, warmup: 2, samples: 100, concurrency: 2, deadlineMs: 2000 });
+    assert.equal(paired.healthGatePassed, true);
+    assert.equal(paired.samplesPerGateway, 400);
+    assert.deepEqual(paired.rounds.map(({ order }) => order[0]), ['AIGX', 'Agent2API', 'AIGX', 'Agent2API']);
+    await assert.rejects(pairedHealthy([
+      ['AIGX', `${origin}/primary/v1`, ''], ['Agent2API', `${origin}/primary/v1`, ''],
+    ], origin, { rounds: 4, warmup: 2, samples: 100, concurrency: 2, deadlineMs: 2000 }), /separate gateway/);
     process.stdout.write('PASS: deterministic fixture, SSE timing, incomplete response and loopback restriction\n');
   } finally {
     server.closeAllConnections();
@@ -224,7 +278,8 @@ if (process.argv[2] === '--fixture') {
   }
 } else {
   const origin = localUrl(process.env.FAILOVER_FIXTURE_URL);
-  const samples = bounded(process.env.FAILOVER_SAMPLES, 30, 10_000);
+  const paired = process.argv[2] === '--paired-healthy';
+  const samples = bounded(process.env.FAILOVER_SAMPLES, paired ? 200 : 30, 10_000);
   const concurrency = bounded(process.env.FAILOVER_CONCURRENCY, 4, 64);
   const deadlineMs = bounded(process.env.FAILOVER_DEADLINE_MS, 10_000, 120_000);
   const targets = [
@@ -232,22 +287,32 @@ if (process.argv[2] === '--fixture') {
     ['Agent2API', process.env.A2A_BENCH_URL, process.env.A2A_BENCH_KEY],
     ['AIGX → Agent2API', process.env.AIGX_A2A_BENCH_URL, process.env.AIGX_A2A_BENCH_KEY],
   ];
-  const reports = {};
-  for (const [label, endpoint, key] of targets) {
-    if (endpoint) reports[label] = await run(localUrl(endpoint), key, origin, samples, concurrency, deadlineMs);
-  }
-  if (process.argv[2] === '--single-aigx') {
-    assert(reports.AIGX && !reports.Agent2API && !reports['AIGX → Agent2API'],
-      'A single-gateway result must not be presented as a comparison');
+  if (paired) {
+    const report = await pairedHealthy(targets, origin, {
+      samples, concurrency, deadlineMs,
+      rounds: bounded(process.env.FAILOVER_ROUNDS, 6, 40),
+      warmup: bounded(process.env.FAILOVER_WARMUP, 30, 1000),
+    });
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    if (!report.healthGatePassed) process.exitCode = 1;
   } else {
-    assert(reports.AIGX && reports.Agent2API, 'Set both gateway URLs for a valid comparison');
-  }
-  for (const [label, report] of Object.entries(reports)) {
-    for (const [name, result] of Object.entries(report)) {
-      assert.equal(result.fixtureObserved, result.requests, `${label} / ${name}: missing fixture hits; do not compare`);
+    const reports = {};
+    for (const [label, endpoint, key] of targets) {
+      if (endpoint) reports[label] = await run(localUrl(endpoint), key, origin, samples, concurrency, deadlineMs);
     }
+    if (process.argv[2] === '--single-aigx') {
+      assert(reports.AIGX && !reports.Agent2API && !reports['AIGX → Agent2API'],
+        'A single-gateway result must not be presented as a comparison');
+    } else {
+      assert(reports.AIGX && reports.Agent2API, 'Set both gateway URLs for a valid comparison');
+    }
+    for (const [label, report] of Object.entries(reports)) {
+      for (const [name, result] of Object.entries(report)) {
+        assert.equal(result.fixtureObserved, result.requests, `${label} / ${name}: missing fixture hits; do not compare`);
+      }
+    }
+    process.stdout.write(JSON.stringify({ samples, concurrency, deadlineMs, reports }, null, 2) + '\n');
   }
-  process.stdout.write(JSON.stringify({ samples, concurrency, deadlineMs, reports }, null, 2) + '\n');
 }
 
 function confirmLoopbackOnly() {
