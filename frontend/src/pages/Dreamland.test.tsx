@@ -14,7 +14,7 @@ import { MemoryRouter } from 'react-router-dom';
 const apiMock = vi.hoisted(() => ({
   getMe: vi.fn(async () => ({ success: true, data: { id: 'test-owner' } })),
   // 仅提供 upsert：listDreamlandCharacters 缺省 → loadCharactersFromServer 走 available:false，保留本地缓存
-  upsertDreamlandCharacter: vi.fn(async (_card: { id: string; name: string; favorite: boolean }) => ({})),
+  upsertDreamlandCharacter: vi.fn(async (_card: { id: string; name: string; favorite: boolean }) => ({ success: true })),
   deleteDreamlandCharacter: vi.fn(async (_id: string) => ({})),
   setDefaultDreamlandCharacter: vi.fn(async (_id: string) => ({})),
   // 默认模拟「端点未就绪」（reject → available:false）；需要服务端行为的用例在用例内覆写
@@ -259,6 +259,23 @@ describe('心动梦境 · 导入落服务端（P2）', () => {
     expect(apiMock.upsertDreamlandCharacter).not.toHaveBeenCalled();
     expect(localStorage.getItem(DREAMLAND_KEY)).not.toContain('只属于账号 A 的导入');
     expect(screen.queryByText('只属于账号 A 的导入')).toBeNull();
+  });
+
+  it('导入失败只保留待重试项，确认后按原 ID 写入缓存', async () => {
+    seedOneCard();
+    apiMock.upsertDreamlandCharacter.mockResolvedValueOnce({ success: false });
+    const { container } = await renderVerified(<Dreamland />);
+    const json = JSON.stringify({ spec: 'chara_card_v2', spec_version: '2.0', data: { name: '待重试的角色', description: 'fixture' } });
+    const file = new File([json], 'retry.json', { type: 'application/json' });
+    Object.defineProperty(file, 'text', { value: async () => json });
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+
+    const retry = await screen.findByRole('button', { name: /部分失败.*重试/ });
+    expect(localStorage.getItem(DREAMLAND_KEY)).not.toContain('待重试的角色');
+    fireEvent.click(retry);
+    await waitFor(() => expect(localStorage.getItem(DREAMLAND_KEY)).toContain('待重试的角色'));
+    expect(apiMock.upsertDreamlandCharacter.mock.calls).toHaveLength(2);
+    expect(apiMock.upsertDreamlandCharacter.mock.calls[1][0].id).toBe(apiMock.upsertDreamlandCharacter.mock.calls[0][0].id);
   });
 
   it('导入 JSON 卡后调用 upsert，且只推本次导入的卡', async () => {

@@ -327,6 +327,21 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
   const [editing, setEditing] = useState<DreamCharacter | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [modalOpen, setModalOpen] = useState(false);
+  const [mutatingCard, setMutatingCard] = useState(false);
+  const mutationLock = useRef(false);
+  const draftCardId = useRef<string>();
+  const [failedImports, setFailedImports] = useState<DreamCharacter[]>([]);
+
+  const beginCardMutation = (): boolean => {
+    if (mutationLock.current) return false;
+    mutationLock.current = true;
+    setMutatingCard(true);
+    return true;
+  };
+  const endCardMutation = (): void => {
+    mutationLock.current = false;
+    setMutatingCard(false);
+  };
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [startingId, setStartingId] = useState('');
   // State is for rendering; the ref closes the gap between two rapid clicks.
@@ -552,7 +567,7 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
 
   /* ── 卡片管理（A6）：收藏 / 复制 / 设为默认 ── */
   const onToggleFavorite = (c: DreamCharacter): void => {
-    if (!ownerIsCurrent()) return;
+    if (!ownerIsCurrent() || mutationLock.current) return;
     const next = toggleFavorite(characters, c.id);
     persist(next);
     // 落服务端：否则下次挂载 loadCharactersFromServer 覆盖本地，收藏丢失。
@@ -561,7 +576,7 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
   };
 
   const duplicate = (c: DreamCharacter): void => {
-    if (!ownerIsCurrent()) return;
+    if (!ownerIsCurrent() || mutationLock.current) return;
     const copy = duplicateCharacter(c);
     persist([copy, ...characters]);
     void pushCharacterToServer(api, copy);
@@ -569,7 +584,7 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
   };
 
   const setDefault = (c: DreamCharacter): void => {
-    if (!ownerIsCurrent()) return;
+    if (!ownerIsCurrent() || mutationLock.current) return;
     setDefaultId(c.id);
     void setDefaultOnServer(api, c.id);
     addToast(t('已设为默认角色'));
@@ -577,6 +592,7 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
 
   /* ── 新建 / 编辑 ── */
   const openCreate = (): void => {
+    draftCardId.current = undefined;
     setEditing(null);
     setForm({ ...EMPTY_FORM });
     setModalOpen(true);
@@ -641,28 +657,38 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
     setLoreEntries(loreEntries.filter((_, i) => i !== index));
   };
 
-  const submit = (): void => {
-    if (!ownerIsCurrent()) return;
+  const submit = async (): Promise<void> => {
+    if (!ownerIsCurrent() || !serverChecked) return;
     const name = form.name.trim();
     if (!name) {
       addToast(t('先给角色起个名字'), 'warning');
       return;
     }
+    if (!beginCardMutation()) return;
     const now = Date.now();
     const payload = normalizeCharacter({
       ...form,
       name,
-      id: editing?.id ?? newId(),
+      id: editing?.id ?? (draftCardId.current ??= newId()),
       createdAt: editing?.createdAt ?? now,
       updatedAt: now,
     });
     const next = editing
       ? characters.map((c) => (c.id === editing.id ? payload : c))
       : [payload, ...characters];
-    persist(next);
-    void pushCharacterToServer(api, payload);
-    setModalOpen(false);
-    addToast(editing ? t('角色已保存') : t('角色已创建'));
+    try {
+      const confirmed = await pushCharacterToServer(api, payload);
+      if (!ownerIsCurrent()) return;
+      if (!confirmed) {
+        addToast(t('保存失败，草稿已保留'), 'error');
+        return;
+      }
+      persist(next);
+      setModalOpen(false);
+      addToast(editing ? t('角色已保存') : t('角色已创建'));
+    } finally {
+      endCardMutation();
+    }
   };
 
   const remove = (c: DreamCharacter): void => {
@@ -671,12 +697,18 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
       message: t('确定删除「{{name}}」吗？已开过的对话不会一起删。', { name: c.name }),
       confirmText: t('删除'),
       danger: true,
-      onConfirm: () => {
-        if (!ownerIsCurrent()) return;
-        persist(characters.filter((item) => item.id !== c.id));
-        void deleteCharacterOnServer(api, c.id);
-        setConfirmState(null);
-        addToast(t('角色已删除'));
+      onConfirm: async () => {
+        if (!ownerIsCurrent() || !serverChecked || !beginCardMutation()) return;
+        try {
+          const confirmed = await deleteCharacterOnServer(api, c.id);
+          if (!ownerIsCurrent()) return;
+          if (!confirmed) throw new Error(t('删除失败'));
+          persist(characters.filter((item) => item.id !== c.id));
+          setConfirmState(null);
+          addToast(t('角色已删除'));
+        } finally {
+          endCardMutation();
+        }
       },
     });
   };
@@ -898,7 +930,6 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
     let imported = 0;
     let sawJsonError = false;
     let sawFormatError = false;
-    const byId = new Map(characters.map((c) => [c.id, c]));
     /** 本次导入的卡（仅新增/覆盖的，不推整个列表）。 */
     const importedCards: DreamCharacter[] = [];
     for (const file of files) {
@@ -907,7 +938,6 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
         if (error === 'json') sawJsonError = true;
         else if (error === 'format') sawFormatError = true;
         for (const card of cards) {
-          byId.set(card.id, card);
           importedCards.push(card);
           imported += 1;
         }
@@ -918,15 +948,49 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
     // Parsing a user file is asynchronous. Never submit old-account cards
     // with the current request client's new login credentials.
     if (!ownerIsCurrent()) return;
-    if (imported) {
-      persist([...byId.values()]);
-      // 落服务端：只推本次导入的卡，否则下次挂载被服务端覆盖而丢失。
-      for (const card of importedCards) void pushCharacterToServer(api, card);
-      addToast(t('已导入 {{n}} 个角色', { n: imported }));
-    }
+    if (imported) await writeImportedCards(importedCards);
     if (!imported && sawJsonError) addToast(t('文件不是合法的 JSON'), 'error');
     else if (!imported && sawFormatError) {
       addToast(t('没认出角色卡格式（支持 character card v2/v3 的 JSON、PNG 或 CHARX）'), 'error');
+    }
+  };
+
+  const writeImportedCards = async (cards: DreamCharacter[]): Promise<void> => {
+    if (!ownerIsCurrent()) return;
+    if (!serverChecked || !beginCardMutation()) {
+      setFailedImports((current) => [...new Map([...current, ...cards].map((c) => [c.id, c])).values()]);
+      return;
+    }
+    try {
+      const confirmed = new Map(characters.map((c) => [c.id, c]));
+      const results = new Map<string, DreamCharacter | null>();
+      let count = 0;
+      for (const c of new Map(cards.map((card) => [card.id, card])).values()) {
+        if (!ownerIsCurrent()) return;
+        if (await pushCharacterToServer(api, c)) {
+          confirmed.set(c.id, c);
+          results.set(c.id, null);
+          count += 1;
+        } else {
+          results.set(c.id, c);
+        }
+      }
+      if (!ownerIsCurrent()) return;
+      if (count > 0) {
+        persist([...confirmed.values()]);
+        addToast(t('已导入 {{n}} 个角色', { n: count }));
+      }
+      setFailedImports((current) => {
+        const pending = new Map(current.map((c) => [c.id, c]));
+        for (const [id, card] of results) {
+          if (card) pending.set(id, card);
+          else pending.delete(id);
+        }
+        return [...pending.values()];
+      });
+      if (count < results.size) addToast(t('部分失败'), 'error');
+    } finally {
+      endCardMutation();
     }
   };
 
@@ -947,7 +1011,7 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
 
   const missingSamples = useMemo(() => missingSampleCharacters(characters), [characters]);
   const addMissingSamples = (): void => {
-    if (!ownerIsCurrent()) return;
+    if (!ownerIsCurrent() || mutationLock.current) return;
     if (missingSamples.length === 0) return;
     const now = Date.now();
     const added = missingSamples.map((card) => ({ ...card, createdAt: now, updatedAt: now }));
@@ -1114,6 +1178,11 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
         </div>
       )}
 
+      {failedImports.length > 0 && (
+        <Button variant="outline" disabled={mutatingCard || !serverChecked} onClick={() => void writeImportedCards(failedImports)}>
+          {t('部分失败')} · {t('重试')} ({failedImports.length})
+        </Button>
+      )}
       {!serverChecked && characters.length === 0 ? (
         <div className="dreamland-grid" style={gridStyle} role="status" aria-busy="true" aria-label={t('加载角色中…')}>
           {Array.from({ length: 6 }, (_, i) => (
@@ -1323,16 +1392,16 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
 
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => { if (!mutationLock.current) setModalOpen(false); }}
         closeOnOverlayClick={false}
         title={editing ? t('编辑角色') : t('新建角色')}
         size="lg"
         footer={
           <>
-            <Button variant="outline" onClick={() => setModalOpen(false)}>
+            <Button variant="outline" disabled={mutatingCard} onClick={() => setModalOpen(false)}>
               {t('取消')}
             </Button>
-            <Button onClick={submit}>{t('保存')}</Button>
+            <Button disabled={mutatingCard || !serverChecked} onClick={() => void submit()}>{t('保存')}</Button>
           </>
         }
       >
