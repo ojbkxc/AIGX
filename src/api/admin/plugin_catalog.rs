@@ -3,7 +3,7 @@
 use axum::{
     body::Body,
     extract::{Request, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     Json,
 };
 use futures::StreamExt;
@@ -94,6 +94,7 @@ pub(crate) async fn handle_inspect_package(
             ))
         }
     };
+    let kind = package_kind(request.headers())?;
     let permit = PACKAGE_INSPECTION.try_acquire().map_err(|_| {
         error_response(
             "Another plugin inspection is in progress",
@@ -103,7 +104,7 @@ pub(crate) async fn handle_inspect_package(
     let limit = state
         .config_manager
         .max_request_body_bytes()
-        .min(plugin_package::MAX_PACKAGE_BYTES);
+        .min(kind.max_bytes());
     let bytes = tokio::time::timeout(
         std::time::Duration::from_secs(15),
         read_plugin_body(request.into_body(), limit),
@@ -112,7 +113,7 @@ pub(crate) async fn handle_inspect_package(
     .map_err(|_| error_response("Plugin upload timed out", StatusCode::REQUEST_TIMEOUT))??;
     let inspection = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        plugin_package::inspect(&bytes, expected)
+        plugin_package::inspect(&bytes, expected, kind)
     })
     .await
     .map_err(|_| {
@@ -132,6 +133,33 @@ pub(crate) async fn handle_inspect_package(
             "inspection": inspection,
         },
     })))
+}
+
+fn package_kind(
+    headers: &HeaderMap,
+) -> Result<plugin_package::PackageKind, (StatusCode, Json<Value>)> {
+    let kind_headers = headers.get_all("x-plugin-package-kind");
+    let mut kinds = kind_headers.iter();
+    let kind = match (kinds.next(), kinds.next()) {
+        (None, _) => plugin_package::PackageKind::ProviderWasm,
+        (Some(value), None) => match value.to_str().ok() {
+            Some("provider_wasm") => plugin_package::PackageKind::ProviderWasm,
+            Some("scheduled_task") => plugin_package::PackageKind::ScheduledTask,
+            _ => {
+                return Err(error_response(
+                    "Invalid X-Plugin-Package-Kind",
+                    StatusCode::BAD_REQUEST,
+                ))
+            }
+        },
+        _ => {
+            return Err(error_response(
+                "Repeated X-Plugin-Package-Kind",
+                StatusCode::BAD_REQUEST,
+            ))
+        }
+    };
+    Ok(kind)
 }
 
 async fn read_plugin_body(body: Body, limit: usize) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
@@ -171,5 +199,29 @@ mod tests {
         ]));
         let (status, _) = read_plugin_body(body, 4).await.unwrap_err();
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    #[test]
+    fn package_kind_defaults_to_provider_and_requires_one_explicit_task_header() {
+        use plugin_package::PackageKind;
+        let mut headers = HeaderMap::new();
+        assert!(matches!(
+            package_kind(&headers),
+            Ok(PackageKind::ProviderWasm)
+        ));
+        headers.insert("x-plugin-package-kind", "scheduled_task".parse().unwrap());
+        assert!(matches!(
+            package_kind(&headers),
+            Ok(PackageKind::ScheduledTask)
+        ));
+        headers.append("x-plugin-package-kind", "provider_wasm".parse().unwrap());
+        assert!(matches!(
+            package_kind(&headers),
+            Err((StatusCode::BAD_REQUEST, _))
+        ));
+        headers.insert("x-plugin-package-kind", "automatic".parse().unwrap());
+        assert!(matches!(
+            package_kind(&headers),
+            Err((StatusCode::BAD_REQUEST, _))
+        ));
     }
 }

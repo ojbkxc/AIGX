@@ -140,12 +140,20 @@ fn op_body(tag: &str, summary: &str, body: &str) -> Value {
 }
 
 fn plugin_package_inspection_op() -> Value {
-    let mut v = op("插件", "离线检查提供商 WASM ZIP（不安装、不执行）");
+    let mut v = op(
+        "插件",
+        "离线检查提供商 WASM 或定时任务 ZIP（不安装、不执行）",
+    );
     v["parameters"] = json!([{
         "name": "X-Plugin-Sha256",
         "in": "header",
         "schema": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
         "description": "可选：要与上传 ZIP 原始字节核对的 SHA-256"
+    }, {
+        "name": "X-Plugin-Package-Kind",
+        "in": "header",
+        "schema": { "type": "string", "enum": ["provider_wasm", "scheduled_task"], "default": "provider_wasm" },
+        "description": "可选：显式选择 ZIP 检查格式，默认提供商 WASM；不自动识别或运行脚本"
     }]);
     v["requestBody"] = json!({
         "required": true,

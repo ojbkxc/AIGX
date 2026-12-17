@@ -1,4 +1,4 @@
-//! Offline metadata inspection of a bounded Agent2API provider WASM ZIP.
+//! Offline metadata inspection of bounded Agent2API archives.
 use std::{
     collections::{BTreeMap, HashSet},
     io::{Cursor, Read},
@@ -8,10 +8,34 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-pub(crate) const MAX_PACKAGE_BYTES: usize = 24 * 1024 * 1024;
+mod scheduled_task;
+
+type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum PackageKind {
+    ProviderWasm,
+    ScheduledTask,
+}
+
+impl PackageKind {
+    pub(crate) fn max_bytes(self) -> usize {
+        match self {
+            Self::ProviderWasm => 24 * 1024 * 1024,
+            Self::ScheduledTask => 2 * 1024 * 1024,
+        }
+    }
+
+    fn max_declared_bytes(self) -> u64 {
+        match self {
+            Self::ProviderWasm => 32 * 1024 * 1024,
+            Self::ScheduledTask => 8 * 1024 * 1024,
+        }
+    }
+}
+
 const MAX_MANIFEST_BYTES: usize = 32 * 1024;
 const MAX_WASM_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_DECLARED_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 128;
 const TARGET: &str = "wasm32-unknown-unknown";
 const WASM_V1_HEADER: [u8; 8] = *b"\0asm\x01\0\0\0";
@@ -40,6 +64,13 @@ pub(crate) enum Finding {
     MissingWasmEntry,
     InvalidWasmHeader,
     WasmTooLarge,
+    MissingTaskScript,
+    AmbiguousTaskLayout,
+    TaskScriptTooLarge,
+    InvalidTaskHeader,
+    InvalidTaskPack,
+    ConflictingTaskManifest,
+    TaskIdentityMismatch,
 }
 
 #[derive(Debug, Serialize)]
@@ -66,6 +97,8 @@ pub(crate) struct Inspection {
     layout: Layout,
     pack: Option<Pack>,
     permissions: Option<Permissions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scheduled_task: Option<scheduled_task::TaskPreview>,
     findings: Vec<Finding>,
 }
 
@@ -117,8 +150,12 @@ pub(crate) fn parse_expected_digest(value: &str) -> Option<[u8; 32]> {
     Some(digest)
 }
 
-pub(crate) fn inspect(bytes: &[u8], expected: Option<[u8; 32]>) -> Option<Inspection> {
-    if bytes.len() > MAX_PACKAGE_BYTES {
+pub(crate) fn inspect(
+    bytes: &[u8],
+    expected: Option<[u8; 32]>,
+    kind: PackageKind,
+) -> Option<Inspection> {
+    if bytes.len() > kind.max_bytes() {
         return None;
     }
     let hash: [u8; 32] = Sha256::digest(bytes).into();
@@ -132,10 +169,20 @@ pub(crate) fn inspect(bytes: &[u8], expected: Option<[u8; 32]>) -> Option<Inspec
         layout: Layout::NotChecked,
         pack: None,
         permissions: None,
+        scheduled_task: None,
         findings: Vec::new(),
     };
     if !matches!(result.expected_digest, ExpectedDigest::Mismatch) {
-        match inspect_layout(bytes, &mut result) {
+        let inspected = open_checked_archive(bytes, kind.max_declared_bytes()).and_then(
+            |mut archive| match kind {
+                PackageKind::ProviderWasm => inspect_provider(&mut archive, &mut result),
+                PackageKind::ScheduledTask => {
+                    result.scheduled_task = Some(scheduled_task::inspect(&mut archive)?);
+                    Ok(())
+                }
+            },
+        );
+        match inspected {
             Ok(()) => result.layout = Layout::Recognized,
             Err(finding) => {
                 result.layout = Layout::Rejected;
@@ -187,7 +234,7 @@ fn classic_entry_count(bytes: &[u8]) -> Result<usize, Finding> {
     Err(Finding::InvalidArchive)
 }
 
-fn inspect_layout(bytes: &[u8], result: &mut Inspection) -> Result<(), Finding> {
+fn open_checked_archive(bytes: &[u8], max_declared_bytes: u64) -> Result<Archive<'_>, Finding> {
     let declared = classic_entry_count(bytes)?;
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| Finding::InvalidArchive)?;
     if archive.len() != declared {
@@ -219,29 +266,26 @@ fn inspect_layout(bytes: &[u8], result: &mut Inspection) -> Result<(), Finding> 
         }
         total = total
             .checked_add(entry.size())
-            .filter(|&size| size <= MAX_DECLARED_BYTES)
+            .filter(|&size| size <= max_declared_bytes)
             .ok_or(Finding::ArchiveDeclaresTooMuchData)?;
     }
+    Ok(archive)
+}
+
+fn inspect_provider(archive: &mut Archive<'_>, result: &mut Inspection) -> Result<(), Finding> {
     let pack: Pack = read_manifest(
-        &mut archive,
+        archive,
         "pack.json",
         Finding::MissingPack,
         Finding::InvalidPack,
     )?;
     let mut permissions: Permissions = read_manifest(
-        &mut archive,
+        archive,
         "wasm.json",
         Finding::MissingPermissions,
         Finding::InvalidPermissions,
     )?;
-    if !valid_id(&pack.id)
-        || pack.version.is_empty()
-        || pack.version.len() > 128
-        || !pack
-            .version
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
-    {
+    if !valid_id(&pack.id) || !valid_version(&pack.version) {
         return Err(Finding::InvalidPack);
     }
     if pack.providers.len() != 1 || !valid_id(&pack.providers[0].id) {
@@ -335,8 +379,16 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+fn valid_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 128
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+}
+
 fn read_manifest<T: serde::de::DeserializeOwned>(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut Archive<'_>,
     name: &str,
     missing: Finding,
     invalid: Finding,
@@ -365,6 +417,10 @@ fn read_manifest<T: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    fn inspect(bytes: &[u8], expected: Option<[u8; 32]>) -> Option<Inspection> {
+        super::inspect(bytes, expected, PackageKind::ProviderWasm)
+    }
 
     const PACK: &[u8] = br#"{"id":"fixture","version":"1.2.3","protocol":1,"providers":[{"id":"fixture"}],"entry":{"wasm32-unknown-unknown":"fixture.wasm"}}"#;
     const PERMISSIONS: &[u8] = br#"{"abi":1,"requires":["clock.v1"],"origins":[],"verified":true}"#;
@@ -439,5 +495,78 @@ mod tests {
         assert!(archive_path("nested/fixture.wasm").is_some());
         assert!(archive_path("nested//fixture.wasm").is_none());
         assert!(parse_expected_digest("not a digest").is_none());
+    }
+    const TASK_SCRIPT: &[u8] = br#"/* @agent2api-task-plugin
+{"id":"fixture-task","name":"Fixture","version":"1.2.3","defaultCron":"0 12 * * *",
+"defaultTimezone":"UTC","defaultTimeout":30,"permissions":{"domains":["example.test"],"notify":false,"captcha":true,"extra":"ignored"},
+"fields":[{"key":"fixture","defaultValue":"private fixture value"}],"actions":[],"statusFields":[],"newField":{"value":"never returned"}}
+*/
+// A fixture only. Source text is never evaluated or returned.
+"#;
+
+    #[test]
+    fn scheduled_task_preview_reports_declarations_only_with_exact_digest() {
+        let bytes = archive(&[("script.js", TASK_SCRIPT), ("pack.json", br#"{
+            "id":"fixture-task","version":"1.2.3","category":"scheduled_task","target":"task-script",
+            "entry":"script.js","signature":{"value":"untrusted signature"}
+        }"#)]);
+        let digest = Sha256::digest(&bytes).into();
+        let result = super::inspect(&bytes, Some(digest), PackageKind::ScheduledTask).unwrap();
+        assert!(matches!(result.expected_digest, ExpectedDigest::Matched));
+        assert!(matches!(result.layout, Layout::Recognized));
+        let json = serde_json::to_value(result).unwrap();
+        let task = &json["scheduledTask"];
+        assert_eq!(task["permissions"]["captcha"], true);
+        assert_eq!(task["fieldCount"], 1);
+        assert_eq!(task["signatureDeclared"], true);
+        assert_eq!(task["additionalFields"][0], "newField");
+        let serialized = json.to_string();
+        for raw in [
+            "private fixture value",
+            "never returned",
+            "untrusted signature",
+        ] {
+            assert!(!serialized.contains(raw));
+        }
+        let mismatch = super::inspect(&bytes, Some([0; 32]), PackageKind::ScheduledTask).unwrap();
+        assert!(matches!(mismatch.layout, Layout::NotChecked));
+        assert!(mismatch.scheduled_task.is_none());
+        assert!(matches!(
+            inspect(&bytes, None).unwrap().layout,
+            Layout::Rejected
+        ));
+        let no_pack = archive(&[("plugin.js", TASK_SCRIPT)]);
+        assert!(matches!(
+            super::inspect(&no_pack, None, PackageKind::ScheduledTask)
+                .unwrap()
+                .layout,
+            Layout::Recognized
+        ));
+    }
+
+    #[test]
+    fn scheduled_task_rejects_ambiguous_layout_conflicting_id_and_limits() {
+        let check = |bytes: &[u8]| super::inspect(bytes, None, PackageKind::ScheduledTask).unwrap();
+        let ambiguous = archive(&[("script.js", TASK_SCRIPT), ("plugin.js", TASK_SCRIPT)]);
+        assert_eq!(check(&ambiguous).findings, [Finding::AmbiguousTaskLayout]);
+        let mixed = archive(&[("script.js", TASK_SCRIPT), ("wasm.json", b"{}")]);
+        assert_eq!(check(&mixed).findings, [Finding::AmbiguousTaskLayout]);
+        let different = archive(&[
+            ("script.js", TASK_SCRIPT),
+            (
+                "pack.json",
+                br#"{
+            "id":"another","version":"1.2.3","category":"scheduled_task","target":"task-script"
+        }"#,
+            ),
+        ]);
+        assert_eq!(check(&different).findings, [Finding::TaskIdentityMismatch]);
+        let long = vec![b' '; 256 * 1024 + 1];
+        assert_eq!(
+            check(&archive(&[("script.js", &long)])).findings,
+            [Finding::TaskScriptTooLarge]
+        );
+        let bytes = vec![0; PackageKind::ScheduledTask.max_bytes() + 1];
+        assert!(super::inspect(&bytes, None, PackageKind::ScheduledTask).is_none());
     }
 }

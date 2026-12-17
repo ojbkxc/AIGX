@@ -1,0 +1,251 @@
+//! Read only the declared metadata from an Agent2API QuickJS task archive.
+//! The JS body, icons, field defaults and signing material are never returned
+//! or interpreted, and no task is registered.
+use std::{collections::BTreeMap, io::Read};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{valid_id, valid_version, Archive, Finding};
+
+const MAX_SCRIPT_BYTES: u64 = 256 * 1024;
+const MAX_HEADER_BYTES: usize = 32 * 1024;
+const MAX_TASK_MANIFEST_BYTES: u64 = 32 * 1024;
+const SCRIPT_NAMES: [&str; 2] = ["script.js", "plugin.js"];
+const HEADER_MARKER: &[u8] = b"@agent2api-task-plugin";
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TaskPreview {
+    id: String,
+    name: String,
+    version: String,
+    default_cron: Option<String>,
+    default_timezone: Option<String>,
+    default_timeout: Option<i64>,
+    permissions: PermissionDeclarations,
+    field_count: usize,
+    action_count: usize,
+    status_field_count: usize,
+    additional_fields: Vec<String>,
+    manifest_supplied: bool,
+    signature_declared: bool,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct PermissionDeclarations {
+    #[serde(default)]
+    domains: Vec<String>,
+    #[serde(default)]
+    notify: bool,
+    #[serde(default)]
+    captcha: bool,
+    #[serde(skip_deserializing)]
+    additional_fields: Vec<String>,
+    #[serde(flatten, skip_serializing)]
+    unknown: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Header {
+    id: String,
+    name: String,
+    version: String,
+    default_cron: Option<String>,
+    default_timezone: Option<String>,
+    default_timeout: Option<i64>,
+    #[serde(default)]
+    permissions: PermissionDeclarations,
+    #[serde(default)]
+    fields: Vec<Value>,
+    #[serde(default)]
+    actions: Vec<Value>,
+    #[serde(default)]
+    status_fields: Vec<Value>,
+    #[serde(flatten)]
+    additional: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize)]
+struct Pack {
+    id: String,
+    version: String,
+    category: Option<String>,
+    target: Option<String>,
+    entry: Option<String>,
+    signature: Option<Value>,
+}
+
+fn read_small_entry(archive: &mut Archive<'_>, name: &str, cap: u64) -> Result<Vec<u8>, Finding> {
+    let mut entry = archive
+        .by_name(name)
+        .map_err(|_| Finding::InvalidTaskPack)?;
+    if entry.is_dir() || entry.size() > cap {
+        return Err(Finding::InvalidTaskPack);
+    }
+    let mut bytes = Vec::new();
+    let declared = entry.size();
+    entry
+        .by_ref()
+        .take(cap + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Finding::InvalidTaskPack)?;
+    if bytes.len() as u64 != declared || bytes.len() as u64 > cap {
+        return Err(Finding::InvalidTaskPack);
+    }
+    Ok(bytes)
+}
+
+pub(super) fn inspect(archive: &mut Archive<'_>) -> Result<TaskPreview, Finding> {
+    let mut script = None;
+    let mut manifest = false;
+    for name in archive.file_names() {
+        let normalized = name.trim_end_matches('/');
+        let short = normalized.rsplit('/').next().unwrap_or_default();
+        if short.eq_ignore_ascii_case("wasm.json") || short.to_ascii_lowercase().ends_with(".wasm")
+        {
+            return Err(Finding::AmbiguousTaskLayout);
+        }
+        if short.eq_ignore_ascii_case("pack.json") {
+            if name != "pack.json" || manifest {
+                return Err(Finding::AmbiguousTaskLayout);
+            }
+            manifest = true;
+        }
+        if SCRIPT_NAMES
+            .iter()
+            .any(|candidate| short.eq_ignore_ascii_case(candidate))
+        {
+            if !SCRIPT_NAMES.contains(&name) || script.is_some() {
+                return Err(Finding::AmbiguousTaskLayout);
+            }
+            script = SCRIPT_NAMES
+                .iter()
+                .copied()
+                .find(|candidate| *candidate == name);
+        }
+    }
+    let script = script.ok_or(Finding::MissingTaskScript)?;
+    let mut header = read_header(archive, script)?;
+    if !valid_id(&header.id)
+        || !header.id.as_bytes()[0].is_ascii_lowercase()
+        || !valid_version(&header.version)
+        || !bounded_label(&header.name, 256)
+        || header
+            .default_cron
+            .as_deref()
+            .is_some_and(|s| !bounded_label(s, 128))
+        || header
+            .default_timezone
+            .as_deref()
+            .is_some_and(|s| !bounded_label(s, 128))
+        || header.default_timeout.is_some_and(|seconds| seconds <= 0)
+        || header.permissions.domains.len() > 32
+        || header
+            .permissions
+            .domains
+            .iter()
+            .any(|domain| !bounded_label(domain, 253))
+        || !objects(&header.fields, 64)
+        || !objects(&header.actions, 16)
+        || !objects(&header.status_fields, 16)
+    {
+        return Err(Finding::InvalidTaskHeader);
+    }
+    let manifest_pack = if manifest {
+        let bytes = read_small_entry(archive, "pack.json", MAX_TASK_MANIFEST_BYTES)?;
+        let pack: Pack = serde_json::from_slice(&bytes).map_err(|_| Finding::InvalidTaskPack)?;
+        if pack
+            .category
+            .as_deref()
+            .is_some_and(|category| category != "scheduled_task")
+            || pack
+                .target
+                .as_deref()
+                .is_some_and(|target| target != "task-script")
+            || pack.entry.as_deref().is_some_and(|entry| entry != script)
+        {
+            return Err(Finding::ConflictingTaskManifest);
+        }
+        if pack.id != header.id || pack.version != header.version {
+            return Err(Finding::TaskIdentityMismatch);
+        }
+        Some(pack)
+    } else {
+        None
+    };
+    header.permissions.additional_fields = unhandled_keys(&header.permissions.unknown)?;
+    header.permissions.unknown.clear();
+    Ok(TaskPreview {
+        additional_fields: unhandled_keys(&header.additional)?,
+        id: header.id,
+        name: header.name,
+        version: header.version,
+        default_cron: header.default_cron,
+        default_timezone: header.default_timezone,
+        default_timeout: header.default_timeout,
+        permissions: header.permissions,
+        field_count: header.fields.len(),
+        action_count: header.actions.len(),
+        status_field_count: header.status_fields.len(),
+        manifest_supplied: manifest_pack.is_some(),
+        signature_declared: manifest_pack.is_some_and(|pack| pack.signature.is_some()),
+    })
+}
+
+fn bounded_label(s: &str, bytes: usize) -> bool {
+    !s.trim().is_empty() && s.len() <= bytes && !s.chars().any(char::is_control)
+}
+
+fn objects(values: &[Value], max: usize) -> bool {
+    values.len() <= max && values.iter().all(Value::is_object)
+}
+
+fn unhandled_keys(values: &BTreeMap<String, Value>) -> Result<Vec<String>, Finding> {
+    if values.len() > 32 || values.keys().any(|key| !bounded_label(key, 96)) {
+        return Err(Finding::InvalidTaskHeader);
+    }
+    Ok(values.keys().cloned().collect())
+}
+
+fn trim_ascii_start(mut bytes: &[u8]) -> &[u8] {
+    while bytes.first().is_some_and(u8::is_ascii_whitespace) {
+        bytes = &bytes[1..];
+    }
+    bytes
+}
+
+fn read_header(archive: &mut Archive<'_>, script: &str) -> Result<Header, Finding> {
+    let entry = archive
+        .by_name(script)
+        .map_err(|_| Finding::MissingTaskScript)?;
+    if entry.is_dir() || entry.size() > MAX_SCRIPT_BYTES {
+        return Err(Finding::TaskScriptTooLarge);
+    }
+    // Only decode the leading declaration. Bytes in the script body may be
+    // truncated mid-codepoint and are deliberately not parsed or interpreted.
+    let mut bytes = Vec::new();
+    entry
+        .take(MAX_HEADER_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Finding::InvalidTaskHeader)?;
+    let start = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let block = trim_ascii_start(start)
+        .strip_prefix(b"/*")
+        .ok_or(Finding::InvalidTaskHeader)?;
+    let rest = trim_ascii_start(block)
+        .strip_prefix(HEADER_MARKER)
+        .ok_or(Finding::InvalidTaskHeader)?;
+    if !rest.first().is_some_and(u8::is_ascii_whitespace) {
+        return Err(Finding::InvalidTaskHeader);
+    }
+    let end = rest
+        .windows(2)
+        .position(|bytes| bytes == b"*/")
+        .ok_or(Finding::InvalidTaskHeader)?;
+    if end + 2 == rest.len() && bytes.len() > MAX_HEADER_BYTES {
+        return Err(Finding::InvalidTaskHeader);
+    }
+    serde_json::from_slice(&rest[..end]).map_err(|_| Finding::InvalidTaskHeader)
+}
