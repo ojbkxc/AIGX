@@ -2,6 +2,9 @@
 //! There is no file input, production host, plugin activation or host import.
 use std::ops::Range;
 
+#[path = "a2a_provider_abi_smoke/host_calls.rs"]
+mod host_calls;
+
 use wasmtime::{Config, Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 const INPUT: &[u8] = br#"{"method":"ping","params":{}}"#;
