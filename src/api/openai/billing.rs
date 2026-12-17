@@ -5,19 +5,13 @@ use crate::bridge::ChatFormat;
 use serde_json::Value;
 use std::sync::{atomic::AtomicBool, Arc};
 
-/// 配额（额度）→ 微美元。
-///
-/// P2-10：兑换倍率是**可配置**的（「1 元 = ? 额度」，默认 200），不能写死
-/// 5000。旧实现按 1 额度 = 0.005 美元折算（隐含 quota_per_yuan=200），运营
-/// 把倍率改成 100/400 后 `aigx_cost_usd_total` 会按比例失真。这里统一走
-/// `pricing::quota_per_yuan()`（进程内热更的全局口径），换算口径：
-/// `micro_usd = quota / quota_per_yuan * 1_000_000`。
-fn quota_to_micro_usd(quota: i64) -> u64 {
-    quota_to_micro_usd_with_rate(quota, crate::pricing::quota_per_yuan())
+/// Translate assessed sales quota using its CNY quote rate, not a USD FX rate.
+fn record_assessed_sales(quota: i64, quota_per_yuan: f64) {
+    let micro_cny = quota_to_micro_cny(quota, quota_per_yuan);
+    crate::metrics::global().record_assessed_sales_cny(micro_cny);
 }
 
-/// [`quota_to_micro_usd`] 的显式倍率版本（纯函数，便于单测钉住换算）。
-fn quota_to_micro_usd_with_rate(quota: i64, quota_per_yuan: f64) -> u64 {
+fn quota_to_micro_cny(quota: i64, quota_per_yuan: f64) -> u64 {
     if quota <= 0 || !quota_per_yuan.is_finite() || quota_per_yuan <= 0.0 {
         return 0;
     }
@@ -47,6 +41,7 @@ pub(crate) fn charge_usage(
 ) -> i64 {
     let cost =
         compute_cost_from_snapshot_pure(quote, prompt_tokens, completion_tokens, cached_tokens);
+    record_assessed_sales(cost, quote.quota_rate);
     collect_unreserved_usage(state, api_key, cost)
 }
 /// 订阅按次计费：用户任一活跃订阅为 `billing_mode=count` 模式即整体按次。
@@ -221,6 +216,7 @@ pub(crate) fn charge_usage_with_tools(
     tool_calls: Option<&crate::pricing::ToolCallCounts>,
 ) -> i64 {
     // 计费额度裁决：按次订阅固定扣额度 / 按 token 量计费
+    let rate = crate::pricing::quota_per_yuan();
     let cost = resolve_billing_quota(
         state,
         api_key,
@@ -232,6 +228,7 @@ pub(crate) fn charge_usage_with_tools(
         cached_tokens,
         tool_calls,
     );
+    record_assessed_sales(cost, rate);
     collect_unreserved_usage(state, api_key, cost)
 }
 
@@ -240,12 +237,9 @@ fn collect_unreserved_usage(
     api_key: &crate::api::auth::ApiKey,
     cost: i64,
 ) -> i64 {
-    // Prometheus 成本指标：pricing 以 USD 计价，cost 是向上取整后的配额（额度），
-    // 统一折算为微美元累加，供 /metrics 展示 aigx_cost_usd_total。
     // P1-5：返回「实际扣除额」而非名义 cost，未扣到的一律不计收入。
     let mut collected = 0i64;
     if cost > 0 {
-        crate::metrics::global().record_cost("usd", quota_to_micro_usd(cost));
         if let Some(uid) = &api_key.user_id {
             // P2 订阅化：直接扣路径同样优先扣活跃订阅池（最早到期的先用），
             // 池不足部分回退钱包。订阅禁 overflow 且池不足时整体拒绝。
@@ -371,7 +365,7 @@ fn capture_price_snapshot(
                 price: None,
                 model_ratio: 1.0,
                 group_ratio: 1.0,
-                quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
+                quota_rate: crate::pricing::quota_per_yuan(),
                 tool_prices: None,
             };
         }
@@ -395,7 +389,7 @@ fn capture_price_snapshot(
             price: None,
             model_ratio: 1.0,
             group_ratio: 1.0,
-            quota_rate: crate::pricing::DEFAULT_QUOTA_PER_YUAN,
+            quota_rate: crate::pricing::quota_per_yuan(),
             tool_prices: None,
         };
     }
@@ -1050,8 +1044,9 @@ pub(crate) fn settle_usage(
     // P1-8：优先用预留时冻结的价格快照结算，而非实时查价——避免预留期间
     // 改价导致实扣额与预留冻结价漂移（实扣额 ≠ 预留额）。快照为空（Reservation
     // 未携带快照的异常路径）时回退实时查价，保持与旧行为一致、避免误记 0 扣费。
-    let actual_cost = if !reservation.price_snapshot.has_price_terms() {
-        resolve_billing_quota(
+    let (actual_cost, rate) = if !reservation.price_snapshot.has_price_terms() {
+        let rate = crate::pricing::quota_per_yuan();
+        let cost = resolve_billing_quota(
             state,
             api_key,
             requested_model,
@@ -1061,21 +1056,21 @@ pub(crate) fn settle_usage(
             actual_completion_tokens,
             cached_tokens,
             tool_calls,
-        )
+        );
+        (cost, rate)
     } else {
-        compute_cost_from_snapshot(
+        let cost = compute_cost_from_snapshot(
             &reservation.price_snapshot,
             requested_model,
             actual_prompt_tokens,
             actual_completion_tokens,
             cached_tokens,
             tool_calls,
-        )
+        );
+        (cost, reservation.price_snapshot.quota_rate)
     };
 
-    if actual_cost > 0 {
-        crate::metrics::global().record_cost("usd", quota_to_micro_usd(actual_cost));
-    }
+    record_assessed_sales(actual_cost, rate);
 
     distribute_settlement(state, api_key, reservation, actual_cost)
 }
@@ -1096,9 +1091,7 @@ pub(crate) fn settle_cache_hit(
     let Some(cache_cost) = reservation.finalize_cache_hit(prompt_tokens) else {
         return 0;
     };
-    if cache_cost > 0 {
-        crate::metrics::global().record_cost("usd", quota_to_micro_usd(cache_cost));
-    }
+    record_assessed_sales(cache_cost, reservation.price_snapshot.quota_rate);
     distribute_settlement(state, api_key, reservation, cache_cost)
 }
 /// 释放预留（P1：两段式计费的取消路径）。
@@ -2568,18 +2561,18 @@ mod price_snapshot_tests {
     /// P2-10：Prometheus 成本换算跟随可配置的 quota_per_yuan，而不是写死
     /// 5000（旧实现隐含 1 元=200 额度）。反向对照：倍率合法时默认口径不变。
     #[test]
-    fn quota_to_micro_usd_follows_configurable_rate() {
+    fn assessed_sales_conversion_is_cny_at_the_supplied_rate() {
         // 默认 1 元 = 200 额度：1 额度 = 0.005 元 = 5000 微元（与旧值一致）
-        assert_eq!(quota_to_micro_usd_with_rate(1, 200.0), 5_000);
-        assert_eq!(quota_to_micro_usd_with_rate(200, 200.0), 1_000_000);
+        assert_eq!(quota_to_micro_cny(1, 200.0), 5_000);
+        assert_eq!(quota_to_micro_cny(200, 200.0), 1_000_000);
         // 倍率改成 100/400 后按比例变化（旧实现恒 5000/额度 → 2 倍失真）
-        assert_eq!(quota_to_micro_usd_with_rate(1, 100.0), 10_000);
-        assert_eq!(quota_to_micro_usd_with_rate(1, 400.0), 2_500);
+        assert_eq!(quota_to_micro_cny(1, 100.0), 10_000);
+        assert_eq!(quota_to_micro_cny(1, 400.0), 2_500);
         // 边界：非正/非有限倍率与负额度 → 0（不上报 NaN/负数）
-        assert_eq!(quota_to_micro_usd_with_rate(0, 200.0), 0);
-        assert_eq!(quota_to_micro_usd_with_rate(-5, 200.0), 0);
-        assert_eq!(quota_to_micro_usd_with_rate(10, 0.0), 0);
-        assert_eq!(quota_to_micro_usd_with_rate(10, f64::NAN), 0);
+        assert_eq!(quota_to_micro_cny(0, 200.0), 0);
+        assert_eq!(quota_to_micro_cny(-5, 200.0), 0);
+        assert_eq!(quota_to_micro_cny(10, 0.0), 0);
+        assert_eq!(quota_to_micro_cny(10, f64::NAN), 0);
     }
 
     // 5. cache_price 未配 → 回退正价（不白送）
