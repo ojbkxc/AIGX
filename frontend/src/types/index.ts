@@ -326,7 +326,7 @@ export interface ChannelItem {
   api_keys?: ChannelKeyItem[];
   /** 多 Key 数量（= api_keys 长度；legacy 单 Key 渠道为 0） */
   key_count?: number;
-  failure_policy?: 'inherit' | 'request_only';
+  failure_policy?: 'inherit' | 'request_only' | 'upstream_managed';
   model_mapping?: Record<string, string>;
   cost_pricing?: Record<string, { input_price?: number; output_price?: number; price_type?: string }>;
   /// Cloudflare account_id（仅 channel_type=cloudflare 时有值）

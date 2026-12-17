@@ -3243,20 +3243,26 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                     <select
                       id="channel-failure-policy"
                       className="form-input"
-                      value={configuredMultiKey ? 'request_only' : form.failure_policy}
-                      disabled={saving || configuredMultiKey}
-                      onChange={(event) => setForm((previous) => ({
-                        ...previous,
-                        failure_policy: event.target.value === 'request_only' ? 'request_only' : 'inherit',
-                      }))}
+                      value={configuredMultiKey && form.failure_policy === 'inherit'
+                        ? 'request_only' : form.failure_policy}
+                      disabled={saving}
+                      onChange={(event) => {
+                        const policy = event.target.value;
+                        if (policy === 'inherit' || policy === 'request_only' || policy === 'upstream_managed') {
+                          setForm((previous) => ({ ...previous, failure_policy: policy }));
+                        }
+                      }}
                     >
-                      <option value="inherit">{t('沿用现有策略')}</option>
+                      <option value="inherit" disabled={configuredMultiKey}>{t('沿用现有策略')}</option>
                       <option value="request_only">{t('只处理本次失败')}</option>
+                      <option value="upstream_managed">{t('上游网关负责过载重试')}</option>
                     </select>
                     <div className="form-hint">
-                      {configuredMultiKey
-                        ? t('多 Key 渠道固定不整条熔断或冷却。')
-                        : t('只处理本次失败时，渠道不会因失败被自动熔断或冷却。')}
+                      {form.failure_policy === 'upstream_managed'
+                        ? t('用于已自行重试或换号的上游网关。明确过载时，AIGX 不再重复请求该网关或另换渠道。')
+                        : configuredMultiKey
+                          ? t('多 Key 渠道固定不整条熔断或冷却。')
+                          : t('只处理本次失败时，渠道不会因失败被自动熔断或冷却。')}
                     </div>
                   </div>
               <div className="form-group">

@@ -323,6 +323,8 @@ pub enum ChannelFailurePolicy {
     #[default]
     Inherit,
     RequestOnly,
+    /// The channel is itself a gateway. Do not replay its explicit overload response.
+    UpstreamManaged,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -576,7 +578,7 @@ pub fn normalize_backup_base_urls(
 
 impl Channel {
     pub fn request_only_failures(&self) -> bool {
-        self.api_keys.len() > 1 || self.failure_policy == ChannelFailurePolicy::RequestOnly
+        self.api_keys.len() > 1 || self.failure_policy != ChannelFailurePolicy::Inherit
     }
 
     /// Extra in-place overload recovery is opt-in for single-credential channels.

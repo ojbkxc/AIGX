@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export async function verifyProtectedRetry({ gateway, upstream, admin, newKey, password }) {
-  for (const [caseName, stream, exhausted] of [
+  for (const [caseName, stream, exhausted, managed = false] of [
     ['json', false, false], ['stream', true, false], ['exhausted', false, true],
+    ['managed-json-exhausted', false, true, true],
+    ['managed-stream-exhausted', true, true, true],
   ]) {
     const model = `e2e-protected-retry-${caseName}`;
     const price = await admin('POST', '/api/pricing', {
@@ -18,9 +20,12 @@ export async function verifyProtectedRetry({ gateway, upstream, admin, newKey, p
         base_url: `${upstream}/v1`, models: [model], status: 'enabled',
         priority: isPrimary ? 200 : 100, weight: 100,
         api_key: `sk-fixture-protected-${route}`,
-        ...(isPrimary ? { failure_policy: 'request_only' } : {}),
+        ...(isPrimary ? { failure_policy: managed ? 'upstream_managed' : 'request_only' } : {}),
       });
       assert.ok(result.ok && result.body?.data?.id, `${model}: configure ${route}`);
+      if (isPrimary && managed) {
+        assert.equal(result.body.data.failure_policy, 'upstream_managed', `${model}: policy round-trip`);
+      }
       return result.body.data.id;
     };
     const primary = await createRoute('primary');
@@ -42,8 +47,10 @@ export async function verifyProtectedRetry({ gateway, upstream, admin, newKey, p
     assert.ok(attemptResponse.ok);
     const attempts = await attemptResponse.json();
     const primaryTimes = attempts[`${model}:primary`] ?? [];
-    assert.equal(primaryTimes.length, 2, `${model}: initial call and only one retry (HTTP ${response.status})`);
-    assert.ok(primaryTimes[1] - primaryTimes[0] >= 950, `${model}: respect the upstream's one-second Retry-After`);
+    assert.equal(primaryTimes.length, managed ? 1 : 2, `${model}: expected attempts (HTTP ${response.status})`);
+    if (!managed) {
+      assert.ok(primaryTimes[1] - primaryTimes[0] >= 950, `${model}: respect the upstream's one-second Retry-After`);
+    }
     assert.equal((attempts[`${model}:backup`] ?? []).length, 0, `${model}: never use the eligible backup`);
 
     if (exhausted) {

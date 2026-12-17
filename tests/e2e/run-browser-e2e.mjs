@@ -987,6 +987,7 @@ try {
     newKey, password: E2E_PASS,
   });
   log('PASS — 保护单 Key 遇短 503 仅原地重试，JSON/SSE 不重复出字，成功仅结算一次');
+  log('PASS — 上游网关负责重试时，JSON/SSE 过载不重跑同一网关、不切外层备用、不扣费');
 
   await verifyBackupTakeover({
     gateway: base, upstream: `http://127.0.0.1:${mockInfo.port}`,
