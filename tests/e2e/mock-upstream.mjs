@@ -17,6 +17,7 @@ let aliasRevokedTargetCalls = 0;
 let releaseAliasThrottle = null;
 const requestOnlyCalls = new Map();
 const rejectedFixtures = new Map();
+const protectedRetryCalls = new Map();
 const server = http.createServer((req, res) => {
   if (req.url === '/test/ai-support-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -34,6 +35,10 @@ const server = http.createServer((req, res) => {
   if (req.url === '/test/alias-revoked-target-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ count: aliasRevokedTargetCalls }));
+  }
+  if (req.url === '/test/protected-retry-counts') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify(Object.fromEntries(protectedRetryCalls)));
   }
   if (req.url === '/test/request-only-counts') {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -97,6 +102,18 @@ const server = http.createServer((req, res) => {
           message: 'Shared upstream throttle for this attempt.',
           code: 'routing_cooldown',
         } }));
+      }
+    }
+    if (model.startsWith('e2e-protected-retry-') && req.url === '/v1/chat/completions') {
+      const primary = req.headers.authorization === 'Bearer sk-fixture-protected-primary';
+      const route = primary ? 'primary' : 'backup';
+      const name = `${model}:${route}`;
+      const attempts = protectedRetryCalls.get(name) ?? [];
+      attempts.push(Date.now());
+      protectedRetryCalls.set(name, attempts);
+      if (primary && (attempts.length === 1 || model.endsWith('-exhausted'))) {
+        res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '1' });
+        return res.end(JSON.stringify({ error: { code: 'overloaded', message: 'internal-fixture-overload' } }));
       }
     }
     if (model.startsWith('e2e-recovery-')) {

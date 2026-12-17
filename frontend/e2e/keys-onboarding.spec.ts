@@ -113,3 +113,50 @@ test('key deep links filter already-authorized metadata by exact opaque ID witho
   await expect(rows).toHaveCount(2);
   expect(requests).toEqual(['/api/tokens']);
 });
+
+test('new users can go from saving a key to the first request without exposing or invoking it', async ({ page }) => {
+  await loginAsUser(page);
+  const fakeKey = 'sk-test-fixture-first-request-only';
+  const writes: string[] = [];
+  const called: string[] = [];
+  await page.exposeFunction('recordOnboardingClipboard', (text: string) => writes.push(text));
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: (text: string) => (
+        window as Window & { recordOnboardingClipboard: (value: string) => Promise<void> }
+      ).recordOnboardingClipboard(text) },
+    });
+  });
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path.startsWith('/v1/') || /\/api\/tokens\/[^/]+\/key$/.test(path)) called.push(path);
+  });
+  await page.route('**/api/tokens', (route) => route.fulfill({
+    json: route.request().method() === 'POST'
+      ? { success: true, data: { id: 'c0f5b81a-4824-479a-a4ad-6aa80a170b5d', plain_key: fakeKey } }
+      : { success: true, data: [] },
+  }));
+  await page.goto('/keys');
+  await page.getByRole('button', { name: '创建令牌' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByPlaceholder('例如：开发环境令牌').fill('First request');
+  await dialog.getByRole('button', { name: '创建', exact: true }).click();
+  await expect(dialog.getByText(fakeKey)).toBeVisible();
+  const exampleLink = dialog.getByRole('button', { name: '查看 curl 示例' });
+  await expect(exampleLink).toHaveCount(0);
+  await dialog.getByRole('button', { name: '复制到剪贴板' }).click();
+  await exampleLink.click();
+  await expect(dialog).toHaveCount(0);
+  const quick = page.getByRole('region', { name: '快速接入' });
+  await expect(quick.getByText('发送第一条真实消息', { exact: true })).toBeFocused();
+  await expect(quick.locator('pre').filter({ hasText: '/models' })).toBeVisible();
+  const chat = quick.locator('pre').filter({ hasText: '/chat/completions' });
+  await expect(chat).toBeVisible();
+  await expect(chat).toContainText('$AIGX_API_KEY');
+  await expect(chat).toContainText('YOUR_MODEL_ID');
+  await expect(quick).not.toContainText(fakeKey);
+  expect(page.url()).not.toContain(fakeKey);
+  expect(writes).toEqual([fakeKey]);
+  expect(called).toEqual([]);
+});

@@ -322,7 +322,8 @@ export function RotatedKeyDialog({
 export function KeysPanel({
   focusedKeyId = '',
   onClearKeyFocus,
-}: { focusedKeyId?: string; onClearKeyFocus?: () => void } = {}): JSX.Element {
+  onShowFirstRequest,
+}: { focusedKeyId?: string; onClearKeyFocus?: () => void; onShowFirstRequest?: () => void } = {}): JSX.Element {
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   /** 模型白名单候选（对话/运维页同源：/api/models/available） */
@@ -1602,9 +1603,15 @@ export function KeysPanel({
               <Button variant="danger" onClick={closeModal}>{t('仍要关闭')}</Button>
             </>
           ) : (
-            <Button onClick={() => { if (!generatedCopied) setGeneratedClosing(true); else closeModal(); }}>
-              {t('完成')}
-            </Button>
+            <>
+              <Button variant={generatedCopied && onShowFirstRequest ? 'outline' : undefined}
+                onClick={() => { if (!generatedCopied) setGeneratedClosing(true); else closeModal(); }}>
+                {t('完成')}
+              </Button>
+              {generatedCopied && onShowFirstRequest && (
+                <Button onClick={() => { closeModal(); onShowFirstRequest(); }}>{t('查看 curl 示例')}</Button>
+              )}
+            </>
           )
         ) : (
           <>
@@ -1763,11 +1770,22 @@ export function KeysPanel({
  * 网关 Base URL 一键复制 + 折叠的 curl 示例 + 文档/价格入口。
  * 文档与完整文档仍是本页 Tab（?tab=docs / ?tab=api），模型价格在 /pricing。
  */
-function KeysQuickAccess({ model }: { model: string }): JSX.Element {
+function KeysQuickAccess({ model, firstRequestJump }: { model: string; firstRequestJump: number }): JSX.Element {
   const { t } = useTranslation();
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const base = `${origin}/v1`;
   const [copyStatus, setCopyStatus] = useState<{ kind: 'base' | 'curl' | 'reply'; ok: boolean } | null>(null);
+  const discovery = useRef<HTMLDetailsElement>(null);
+  const firstMessage = useRef<HTMLDetailsElement>(null);
+  const firstMessageSummary = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!firstRequestJump) return;
+    if (discovery.current) discovery.current.open = true;
+    if (firstMessage.current) firstMessage.current.open = true;
+    // Wait for the creation dialog's focus restoration to finish first.
+    const frame = window.requestAnimationFrame(() => firstMessageSummary.current?.focus({ preventScroll: false }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [firstRequestJump]);
   const copyRequest = useRef(0);
   const clearCopyStatus = useRef<number | undefined>(undefined);
   useEffect(() => () => {
@@ -1803,7 +1821,7 @@ function KeysQuickAccess({ model }: { model: string }): JSX.Element {
         <Link className="kqa-link" to="/keys?tab=api">{t('API 参考')}</Link>
         <Link className="kqa-link" to="/pricing">{t('模型价格')}</Link>
       </div>
-      <details className="kqa-curl">
+      <details className="kqa-curl" ref={discovery}>
         <summary>{t('查看 curl 示例')}</summary>
         <p>{t('API Key')}: <code>AIGX_API_KEY</code> · {t('可用模型')}: <code>GET /v1/models</code></p>
         <div className="kqa-curl-body">
@@ -1813,8 +1831,8 @@ function KeysQuickAccess({ model }: { model: string }): JSX.Element {
           </Button>
         </div>
       </details>
-      <details className="kqa-curl" open={Boolean(model) || undefined}>
-        <summary>{t('发送第一条真实消息')}</summary>
+      <details className="kqa-curl" ref={firstMessage} open={Boolean(model) || undefined}>
+        <summary ref={firstMessageSummary}>{t('发送第一条真实消息')}</summary>
         <p>{t('先用模型列表确认此密钥允许的模型，再用该模型发送消息。仅获取模型列表不算验证。')}</p>
         <p>{t('示例使用 Bash、Zsh 或 Git Bash。请在本地设置 AIGX_API_KEY，不要把密钥粘贴到聊天或截图。')}</p>
         {!model && <p>{t('先把 YOUR_MODEL_ID 替换为模型列表中的 ID。')}</p>}
@@ -1838,6 +1856,7 @@ function KeysQuickAccess({ model }: { model: string }): JSX.Element {
 export default function Keys(): JSX.Element {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
+  const [firstRequestJump, setFirstRequestJump] = useState(0);
   const requestedId = params.get('key_id') ?? '';
   const focusedKeyId = TOKEN_ID_PATTERN.test(requestedId) ? requestedId.toLowerCase() : '';
   const clearKeyFocus = () => {
@@ -1867,8 +1886,9 @@ export default function Keys(): JSX.Element {
         panels={{
           keys: (
             <>
-              <KeysQuickAccess model={(params.get('model') ?? '').slice(0, 256)} />
-              <KeysPanel focusedKeyId={focusedKeyId} onClearKeyFocus={clearKeyFocus} />
+              <KeysQuickAccess model={(params.get('model') ?? '').slice(0, 256)} firstRequestJump={firstRequestJump} />
+              <KeysPanel focusedKeyId={focusedKeyId} onClearKeyFocus={clearKeyFocus}
+                onShowFirstRequest={() => setFirstRequestJump((n) => n + 1)} />
             </>
           ),
           docs: <KeysDocsPanel />,
