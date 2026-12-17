@@ -8,6 +8,12 @@ const receiptFixture = Buffer.from(
   'base64',
 );
 const receiptSha = createHash('sha256').update(receiptFixture).digest('hex');
+const catalogFixture = Buffer.from(JSON.stringify({ schemaVersion: 2, plugins: [{
+  id: 'browser-receipt-fixture', category: 'agent', version: '1.0.0',
+  asset: { url: 'https://plugins.example.test/provider.zip',
+    size: receiptFixture.length, sha256: receiptSha, target: 'wasm32-unknown-unknown' },
+}] }));
+const catalogSha = createHash('sha256').update(catalogFixture).digest('hex');
 
 export async function verifyPluginPreviews(page, base) {
   const origin = new URL(base);
@@ -18,10 +24,13 @@ export async function verifyPluginPreviews(page, base) {
   const external = [];
   const receiptUrl = new URL('/api/plugins/package/receipts', origin).href;
   const inspectUrl = new URL('/api/plugins/package/inspect', origin).href;
+  const sourceUrl = new URL('/api/plugins/package/source-match', origin).href;
   const receiptRequests = [];
+  const sourceRequests = [];
   let firstReceipt;
   const recordRequest = (request) => {
     if (request.url() === receiptUrl) receiptRequests.push(request.method());
+    if (request.url() === sourceUrl) sourceRequests.push(request.method());
   };
   const waitFor = (url, method) => page.waitForResponse(
     (response) => response.url() === url && response.request().method() === method,
@@ -36,6 +45,7 @@ export async function verifyPluginPreviews(page, base) {
   try {
     for (const width of [1368, 390]) {
       const start = receiptRequests.length;
+      const sourceStart = sourceRequests.length;
       await page.setViewportSize({ width, height: 900 });
       await page.goto(new URL('/settings?tab=about&section=settings-sec-maintenance', origin).href);
       const panel = page.getByRole('region', { name: '插件文件检查' });
@@ -113,6 +123,43 @@ export async function verifyPluginPreviews(page, base) {
       assert.deepEqual(receiptRequests.slice(start), ['POST', 'GET']);
       assert.equal(await panel.getByRole('link').count(), 0);
       assert.equal(await panel.getByRole('button', { name: /安装|启用|运行/ }).count(), 0);
+
+      await panel.getByText('目录与安装包一致性检查', { exact: true }).click();
+      const match = panel.getByRole('button', { name: '核对目录与安装包', exact: true });
+      assert(await match.isDisabled());
+      await panel.getByLabel('目录 JSON 文件', { exact: true }).setInputFiles({
+        name: 'source.json', mimeType: 'application/json', buffer: catalogFixture,
+      });
+      await panel.getByLabel('提供商 WASM ZIP 文件', { exact: true }).setInputFiles({
+        name: 'fixture.zip', mimeType: 'application/zip', buffer: receiptFixture,
+      });
+      await panel.getByLabel('插件标识', { exact: true }).fill('browser-receipt-fixture');
+      await panel.getByLabel('插件版本', { exact: true }).fill('1.0.0');
+      assert(await match.isDisabled());
+      const pin = panel.getByLabel('预期目录 SHA-256', { exact: true });
+      await pin.fill(catalogSha);
+      assert.deepEqual(sourceRequests.slice(sourceStart), []);
+      const [source] = await Promise.all([waitFor(sourceUrl, 'POST'), match.click()]);
+      assert.equal(source.status(), 200);
+      assert.equal(await source.request().headerValue('x-plugin-catalog-sha256'), catalogSha);
+      const verified = (await source.json()).data;
+      assert.equal(verified.mode, 'offline_catalog_consistency');
+      assert.equal(verified.publisher_signature, 'not_checked');
+      assert.equal(verified.runtime_compatibility, 'not_checked');
+      assert.equal(verified.authorization, 'not_granted');
+      assert.equal(verified.matched.archive_sha256, receiptSha);
+      assert.equal(verified.matched.archive_bytes, receiptFixture.length);
+      const sourceNotice = panel.getByText('文件与指定版本一致。未批准安装或运行。', { exact: true });
+      await sourceNotice.waitFor();
+      assert.deepEqual(sourceRequests.slice(sourceStart), ['POST']);
+      await pin.fill('0'.repeat(64));
+      assert.equal(await sourceNotice.count(), 0);
+      const [badPin] = await Promise.all([waitFor(sourceUrl, 'POST'), match.click()]);
+      assert.equal(badPin.status(), 422);
+      await panel.getByText('未通过核对，请确认目录摘要、插件版本和 ZIP 文件。', { exact: true }).waitFor();
+      assert.deepEqual(sourceRequests.slice(sourceStart), ['POST', 'POST']);
+      assert.deepEqual(receiptRequests.slice(start), ['POST', 'GET']);
+      assert.equal(await rows.getByRole('listitem').count(), 1);
     }
     assert(!external.some((url) => new URL(url).hostname === 'plugins.example.test'),
       'Preview must never contact the synthetic source');

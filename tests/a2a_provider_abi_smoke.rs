@@ -36,6 +36,14 @@ fn memory_range(ptr: u32, len: usize, memory: usize) -> Option<Range<usize>> {
 }
 
 fn invoke(bytes: &[u8], input: &[u8]) -> Result<Vec<u8>, Rejected> {
+    let reply = invoke_raw(bytes, input)?;
+    if reply != REPLY {
+        return Err(Rejected::UnexpectedReply);
+    }
+    Ok(reply)
+}
+
+fn invoke_raw(bytes: &[u8], input: &[u8]) -> Result<Vec<u8>, Rejected> {
     if bytes.len() > MAX_MODULE {
         return Err(Rejected::Module);
     }
@@ -88,11 +96,7 @@ fn invoke(bytes: &[u8], input: &[u8]) -> Result<Vec<u8>, Rejected> {
     let result_len = (packed >> 32) as usize;
     let result = memory_range(result_ptr, result_len, memory.data_size(&store))
         .ok_or(Rejected::ResultRange)?;
-    let reply = &memory.data(&store)[result];
-    if reply != REPLY {
-        return Err(Rejected::UnexpectedReply);
-    }
-    Ok(reply.to_vec())
+    Ok(memory.data(&store)[result].to_vec())
 }
 
 // Minimal encoder only for the fixed smoke artifacts below. Sections contain
@@ -172,6 +176,17 @@ fn fixture(f: Fixture) -> Vec<u8> {
 }
 
 fn fixture_with_reply(f: Fixture, reply: &[u8]) -> Vec<u8> {
+    fixture_with_calls(
+        f,
+        &[(INPUT, f.result_ptr, f.result_len)],
+        &[(OUTPUT_PTR, reply)],
+    )
+}
+
+type FixedCall<'a> = (&'a [u8], u32, u32);
+type ActiveData<'a> = (u32, &'a [u8]);
+
+fn fixture_with_calls(f: Fixture, calls: &[FixedCall<'_>], segments: &[ActiveData<'_>]) -> Vec<u8> {
     let mut bytes = b"\0asm\x01\0\0\0".to_vec();
     // Three types: () -> i32, (i32) -> i32, (i32,i32) -> i64.
     section(
@@ -201,21 +216,23 @@ fn fixture_with_reply(f: Fixture, reply: &[u8]) -> Vec<u8> {
         insn.push(0x0b);
         blob(&insn, &mut code);
     }
-    // Function checks the exact payload byte-for-byte: any mismatch leaves
-    // the block and returns zero length. Only fixed ping returns the fixture.
-    let mut call = vec![0, 0x02, 0x40, 0x20, 1]; // locals=0; block; local.get 1
-    constant(0x41, INPUT.len() as i64, &mut call);
-    call.extend([0x47, 0x0d, 0]); // i32.ne; br_if 0
-    for (offset, byte) in INPUT.iter().copied().enumerate() {
-        call.extend([0x20, 0, 0x2d, 0]); // local.get 0; i32.load8_u align=0
-        leb(offset as u64, &mut call);
-        constant(0x41, i64::from(byte), &mut call);
-        call.extend([0x47, 0x0d, 0]);
+    // Exact byte matches only; each mismatch falls through to the next case.
+    let mut call = vec![0]; // no locals
+    for &(input, ptr, len) in calls {
+        call.extend([0x02, 0x40, 0x20, 1]); // block; local.get len
+        constant(0x41, input.len() as i64, &mut call);
+        call.extend([0x47, 0x0d, 0]); // i32.ne; br_if 0
+        for (offset, byte) in input.iter().copied().enumerate() {
+            call.extend([0x20, 0, 0x2d, 0]); // local.get ptr; i32.load8_u align=0
+            leb(offset as u64, &mut call);
+            constant(0x41, i64::from(byte), &mut call);
+            call.extend([0x47, 0x0d, 0]);
+        }
+        let packed = (u64::from(len) << 32) | u64::from(ptr);
+        constant(0x42, packed as i64, &mut call);
+        call.extend([0x0f, 0x0b]); // return; end block
     }
-    let packed = (u64::from(f.result_len) << 32) | u64::from(f.result_ptr);
-    constant(0x42, packed as i64, &mut call);
-    call.extend([0x0f, 0x0b]); // return; end block
-    constant(0x42, 0, &mut call);
+    constant(0x42, 0, &mut call); // no known request: caller rejects zero-length result
     call.push(0x0b);
     if f.spin {
         // A synthetic nonterminating loop has no I/O. Fuel traps before
@@ -224,12 +241,79 @@ fn fixture_with_reply(f: Fixture, reply: &[u8]) -> Vec<u8> {
     }
     blob(&call, &mut code);
     section(10, &code, &mut bytes);
-    let mut data = vec![1, 0]; // one active data segment for memory index 0
-    constant(0x41, i64::from(OUTPUT_PTR), &mut data);
-    data.push(0x0b);
-    blob(reply, &mut data);
+    let mut data = Vec::new();
+    leb(segments.len() as u64, &mut data);
+    for &(ptr, reply) in segments {
+        data.push(0); // active segment for memory 0
+        constant(0x41, i64::from(ptr), &mut data);
+        data.push(0x0b);
+        blob(reply, &mut data);
+    }
     section(11, &data, &mut bytes);
     bytes
+}
+
+// Synthetic, deliberately restricted envelopes. The pinned upstream method names
+// are exercised, not their full payload contract or a real provider package.
+const DISCOVERY: [(&[u8], &[u8]); 4] = [
+    (
+        br#"{"method":"init","params":{"abi":1}}"#,
+        br#"{"result":[{"id":"aigx-fixture","default_models":[{"id":"fixture-model"}]}]}"#,
+    ),
+    (
+        br#"{"method":"provider.info","params":{"provider":"aigx-fixture"}}"#,
+        br#"{"result":{"id":"aigx-fixture","default_models":[{"id":"fixture-model"}]}}"#,
+    ),
+    (
+        br#"{"method":"account.identity","params":{"provider":"aigx-fixture"}}"#,
+        br#"{"result":{"id":"fixture-account"}}"#,
+    ),
+    (
+        br#"{"method":"models.list","params":{"provider":"aigx-fixture"}}"#,
+        br#"{"result":[{"id":"fixture-model"}]}"#,
+    ),
+];
+
+fn discovery_fixture() -> Vec<u8> {
+    let segments: [ActiveData<'static>; 4] = std::array::from_fn(|i| {
+        let reply = DISCOVERY[i].1;
+        assert!(reply.len() <= MAX_MESSAGE);
+        (OUTPUT_PTR + i as u32 * MAX_MESSAGE as u32, reply)
+    });
+    let calls: [FixedCall<'static>; 4] = std::array::from_fn(|i| {
+        let (ptr, reply) = segments[i];
+        (DISCOVERY[i].0, ptr, reply.len() as u32)
+    });
+    let module = fixture_with_calls(Fixture::default(), &calls, &segments);
+    assert!(module.len() <= MAX_MODULE);
+    module
+}
+
+#[test]
+fn provider_abi_roundtrips_fixed_discovery_with_fresh_stores() {
+    let module = discovery_fixture();
+    for (request, expected) in DISCOVERY {
+        assert_eq!(invoke_raw(&module, request).unwrap(), expected);
+    }
+}
+
+#[test]
+fn provider_abi_fixed_discovery_rejects_wrong_provider_or_input() {
+    let module = discovery_fixture();
+    for bad in [
+        br#"{"method":"provider.info","params":{"provider":"aigx-fixturx"}}"#.as_slice(),
+        br#"{"method":"account.identity","params":{}}"#.as_slice(),
+        br#"{"method":"models.list","params":{"provider":"aigx-fixture","account":"other"}}"#
+            .as_slice(),
+        br#"{"method":"account.view","params":{"provider":"aigx-fixture"}}"#.as_slice(),
+        br#"{"method":"init","params":{"abi":2}}"#.as_slice(),
+        br#"{"params":{"abi":1},"method":"init"}"#.as_slice(),
+    ] {
+        assert!(matches!(
+            invoke_raw(&module, bad),
+            Err(Rejected::ResultRange)
+        ));
+    }
 }
 
 #[test]
