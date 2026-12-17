@@ -1811,9 +1811,11 @@ mod tests {
     /// instructions 并移除 input 里的 system 消息项。
     #[test]
     fn prompt_custom_writes_instructions_and_drops_system_items() {
-        let mut cfg = crate::prompt::GatewayPrompt::default();
-        cfg.mode = crate::prompt::PromptMode::Custom;
-        cfg.text = "GATEWAY".to_string();
+        let cfg = crate::prompt::GatewayPrompt {
+            mode: crate::prompt::PromptMode::Custom,
+            text: "GATEWAY".to_string(),
+            ..Default::default()
+        };
         let mut body = json!({
             "model": "m1",
             "instructions": "client system",
@@ -1829,8 +1831,10 @@ mod tests {
         assert_eq!(items[0]["content"], "hi");
 
         // strip：删除 instructions，不注入
-        let mut strip = crate::prompt::GatewayPrompt::default();
-        strip.mode = crate::prompt::PromptMode::Strip;
+        let strip = crate::prompt::GatewayPrompt {
+            mode: crate::prompt::PromptMode::Strip,
+            ..Default::default()
+        };
         let mut body2 = json!({ "model": "m1", "instructions": "client system", "input": "hi" });
         assert!(apply_prompt_to_body(&mut body2, &strip, "m1"));
         assert!(
