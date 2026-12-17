@@ -663,6 +663,7 @@ impl ChatTestAttemptError {
 #[derive(Clone)]
 struct ChatTestTrace {
     request_id: Option<String>,
+    fast_startup_allowed: bool,
     quota: Option<std::sync::Arc<ChatQuota>>,
     chat_surface: Option<crate::log::ChatLogSurface>,
     /// 破甲控制台是否参与本次请求、是否命中（日志与数据面同字段）。
@@ -685,6 +686,7 @@ impl Default for ChatTestTrace {
     fn default() -> Self {
         Self {
             request_id: None,
+            fast_startup_allowed: false,
             quota: None,
             chat_surface: None,
             purge_applied: false,
@@ -902,13 +904,18 @@ where
         // 失败轮明细复用同一上下文（尝试内部只负责状态位）
         let detail_ctx = ctx.clone();
         let result = if let Some((budget, window)) = &mut budget {
-            if !budget.can_attempt() {
-                exhausted_reason = Some(budget.exhausted_reason());
+            if !budget.try_start_candidate() {
+                exhausted_reason =
+                    Some("gateway retry capacity or request budget exhausted".into());
                 break;
             }
-            budget.record_attempt();
+            let fast = budget.fast_window(Some(&ch.id), model, *window, || {
+                chain.fast_startup_allowed
+                    && !ch.request_only_failures()
+                    && pending.iter().any(|(backup, _, _)| backup.id != ch.id)
+            });
             match budget
-                .run_candidate(Some(*window), attempt(ch.clone(), ctx))
+                .run_stream_candidate(*window, fast, attempt(ch.clone(), ctx))
                 .await
             {
                 Ok(result) => result,
@@ -2052,6 +2059,7 @@ pub async fn handle_channel_chat_test(
     let mut trace = ChatTestTrace {
         quota,
         request_id: Some(request_id),
+        fast_startup_allowed: body.stream,
         chat_surface,
         candidate_channels: candidates.iter().map(|c| c.id.clone()).collect(),
         filtered_channels: filtered,

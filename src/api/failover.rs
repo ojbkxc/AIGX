@@ -10,10 +10,16 @@
 
 use std::{
     future::Future,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        OnceLock,
+    },
     time::Duration,
 };
-use tokio::time::Instant;
+use tokio::{
+    sync::{Semaphore, SemaphorePermit},
+    time::Instant,
+};
 
 /// 单次请求的 failover 最多尝试几个候选渠道（含第一个）。
 ///
@@ -59,11 +65,36 @@ fn nonstream_total_budget(body_window: Duration, startup_window: Duration) -> Du
     total_budget_for(startup_window).max(body_window.saturating_add(backup_headroom))
 }
 
+type StartupWindows = std::collections::HashMap<String, std::collections::HashMap<String, u64>>;
+
+fn first_event_windows() -> &'static StartupWindows {
+    static WINDOWS: OnceLock<StartupWindows> = OnceLock::new();
+    WINDOWS.get_or_init(|| {
+        std::env::var("AIGX_FAILOVER_FIRST_EVENT_MS")
+            .ok()
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default()
+    })
+}
+
+fn recovery_pool() -> Option<&'static Semaphore> {
+    static POOL: OnceLock<Option<Semaphore>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        std::env::var("AIGX_FAILOVER_RECOVERY_CONCURRENCY")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|limit| (1..=4096).contains(limit))
+            .map(Semaphore::new)
+    })
+    .as_ref()
+}
+
 /// A gateway deadline is not necessarily evidence that an upstream is unhealthy:
 /// the last candidate may have inherited only a sliver of the request budget.
 #[derive(Debug)]
 pub(crate) struct CandidateDeadline {
     pub(crate) request_budget_exhausted: bool,
+    pub(crate) early_cutover: bool,
     wait: Duration,
 }
 
@@ -73,6 +104,8 @@ impl CandidateDeadline {
             elapsed_ms: self.wait.as_millis() as u64,
             cause: if self.request_budget_exhausted {
                 "gateway failover deadline reached before the response"
+            } else if self.early_cutover {
+                "gateway moved to an eligible backup after the configured first-event window"
             } else {
                 "upstream did not produce a response within its initial window"
             }
@@ -89,6 +122,7 @@ pub struct FailoverBudget {
     // run_candidate borrows the deadline while its future reserves retries.
     recoveries: AtomicUsize,
     retried_same_channel: AtomicBool,
+    recovery_lease: parking_lot::Mutex<Option<SemaphorePermit<'static>>>,
     max_attempts: usize,
     total_budget: Duration,
 }
@@ -118,6 +152,7 @@ impl FailoverBudget {
             attempts: 0,
             recoveries: AtomicUsize::new(0),
             retried_same_channel: AtomicBool::new(false),
+            recovery_lease: parking_lot::Mutex::new(None),
             max_attempts: max_attempts.max(1),
             total_budget,
         }
@@ -137,9 +172,77 @@ impl FailoverBudget {
         self.can_attempt()
     }
 
+    fn claim_recovery_capacity(&self, pool: Option<&'static Semaphore>) -> bool {
+        let Some(pool) = pool else { return true };
+        let mut lease = self.recovery_lease.lock();
+        if lease.is_some() {
+            return true;
+        }
+        match pool.try_acquire() {
+            Ok(permit) => {
+                *lease = Some(permit);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// First dispatches remain independent of the optional recovery pool.
+    /// A denied recovery does not queue, consume a provider quota, or alter
+    /// the classification of the error already received.
+    pub(crate) fn try_start_candidate(&mut self) -> bool {
+        if !self.can_attempt() {
+            return false;
+        }
+        if self.attempts() > 0 && !self.claim_recovery_capacity(recovery_pool()) {
+            tracing::debug!("retry concurrency limit prevented another attempt");
+            return false;
+        }
+        self.record_attempt();
+        true
+    }
+
+    /// Exact channel/model opt-in. Only shorten once per request and only if
+    /// a distinct eligible backup exists and recovery capacity is reserved.
+    pub(crate) fn fast_window(
+        &self,
+        channel: Option<&str>,
+        model: &str,
+        nominal: Duration,
+        eligible: impl FnOnce() -> bool,
+    ) -> Option<Duration> {
+        self.fast_window_for_route(first_event_windows(), channel, model, nominal, eligible)
+    }
+
+    fn fast_window_for_route(
+        &self,
+        windows: &StartupWindows,
+        channel: Option<&str>,
+        model: &str,
+        nominal: Duration,
+        eligible: impl FnOnce() -> bool,
+    ) -> Option<Duration> {
+        if self.attempts() != 1 || !self.can_attempt() {
+            return None;
+        }
+        let ms = *windows.get(channel?)?.get(model)?;
+        if !(500..=30_000).contains(&ms) {
+            return None;
+        }
+        let window = Duration::from_millis(ms);
+        (window < nominal
+            && self.remaining() > window + Duration::from_millis(500)
+            && eligible()
+            && self.claim_recovery_capacity(recovery_pool()))
+        .then_some(window)
+    }
+
     /// Protected channels share the outer attempt cap and deadline. Never
     /// start a fresh timeout for a new credential or a pre-send retry.
     pub(crate) fn reserve_recovery(&self) -> bool {
+        if !self.can_attempt() || !self.claim_recovery_capacity(recovery_pool()) {
+            return false;
+        }
         self.recoveries
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (self.attempts + n < self.max_attempts
@@ -162,6 +265,24 @@ impl FailoverBudget {
         self.total_budget.saturating_sub(self.started.elapsed())
     }
 
+    pub(crate) async fn run_stream_candidate<F, T>(
+        &self,
+        nominal: Duration,
+        fast_window: Option<Duration>,
+        attempt: F,
+    ) -> Result<T, CandidateDeadline>
+    where
+        F: Future<Output = T>,
+    {
+        self.run_candidate(Some(fast_window.unwrap_or(nominal)), attempt)
+            .await
+            .map_err(|mut deadline| {
+                deadline.early_cutover =
+                    fast_window.is_some() && !deadline.request_budget_exhausted;
+                deadline
+            })
+    }
+
     /// Apply both deadlines to pre-response work only; a returned stream is
     /// no longer managed by this timer. None keeps the bridge's own limit,
     /// while still enforcing the remaining overall request budget.
@@ -180,6 +301,7 @@ impl FailoverBudget {
         let end = provider_end.map_or(request_end, |end| request_end.min(end));
         let missed = || CandidateDeadline {
             request_budget_exhausted,
+            early_cutover: false,
             wait: if request_budget_exhausted {
                 self.total_budget
             } else {
@@ -229,6 +351,79 @@ mod tests {
         let expired = FailoverBudget::with_limits(5, Duration::ZERO);
         assert!(!expired.reserve_recovery());
         assert!(!expired.reserve_same_channel_retry());
+    }
+
+    #[test]
+    fn concurrent_recoveries_are_bounded_without_charging_initial_dispatch() {
+        static POOL: Semaphore = Semaphore::const_new(1);
+        let mut first = FailoverBudget::with_limits(5, Duration::from_secs(10));
+        let mut second = FailoverBudget::with_limits(5, Duration::from_secs(10));
+        assert!(first.try_start_candidate());
+        assert!(first.claim_recovery_capacity(Some(&POOL)));
+        assert!(first.claim_recovery_capacity(Some(&POOL)));
+        assert!(second.try_start_candidate());
+        assert!(!second.claim_recovery_capacity(Some(&POOL)));
+        drop(first);
+        assert!(second.claim_recovery_capacity(Some(&POOL)));
+    }
+
+    #[test]
+    fn fast_window_is_exact_and_only_with_an_eligible_backup() {
+        let windows: StartupWindows =
+            serde_json::from_str(r#"{"route-1":{"text":900,"too-short":100,"slower":20000}}"#)
+                .unwrap();
+        let mut budget = FailoverBudget::with_limits(5, Duration::from_secs(20));
+        let nominal = Duration::from_secs(10);
+        assert_eq!(
+            budget.fast_window_for_route(&windows, Some("route-1"), "text", nominal, || true),
+            None
+        );
+        assert!(budget.try_start_candidate());
+        assert_eq!(
+            budget.fast_window_for_route(&windows, Some("route-1"), "text", nominal, || true),
+            Some(Duration::from_millis(900))
+        );
+        assert_eq!(
+            budget.fast_window_for_route(&windows, Some("route-1"), "text", nominal, || false),
+            None
+        );
+        for (route, model) in [
+            (Some("different-route"), "text"),
+            (None, "text"),
+            (Some("route-1"), "other"),
+            (Some("route-1"), "too-short"),
+            (Some("route-1"), "slower"),
+        ] {
+            assert_eq!(
+                budget.fast_window_for_route(&windows, route, model, nominal, || true),
+                None
+            );
+        }
+        assert!(budget.try_start_candidate());
+        assert_eq!(
+            budget.fast_window_for_route(&windows, Some("route-1"), "text", nominal, || true),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn soft_first_event_deadline_is_separate_from_total_exhaustion() {
+        let budget = FailoverBudget::with_limits(5, Duration::from_secs(10));
+        let fast = Some(Duration::from_secs(1));
+        let idle = std::future::pending::<()>();
+        let miss = budget
+            .run_stream_candidate(Duration::from_secs(8), fast, idle)
+            .await
+            .unwrap_err();
+        assert!(miss.early_cutover);
+        assert!(!miss.request_budget_exhausted);
+        let idle = std::future::pending::<()>();
+        let miss = budget
+            .run_stream_candidate(Duration::from_secs(10), None, idle)
+            .await
+            .unwrap_err();
+        assert!(miss.request_budget_exhausted);
+        assert!(!miss.early_cutover);
     }
 
     #[test]

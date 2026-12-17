@@ -1017,7 +1017,8 @@ pub async fn handle_messages(
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
-        for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+        let mut remaining_plan = attempt_plan.into_iter();
+        while let Some((plan_model, (bridge, cid, ch_ref, hit_target))) = remaining_plan.next() {
             // An earlier attempt may have awaited while the operator changed this route.
             // The API key's provider allowlist is not a provider-qualified model request.
             let route_exclusion = || {
@@ -1120,7 +1121,9 @@ pub async fn handle_messages(
             };
             attempt_counter += 1;
             // 连接稳定性：与 attempt_counter 同步记账一次候选尝试（上限/总时长收敛）
-            failover_budget.record_attempt();
+            if !failover_budget.try_start_candidate() {
+                break;
+            }
 
             // #47：更新最后尝试的渠道/模型归因（Drop 时 499 落在此渠道头上）
             attempt_guard.channel_id = cid.clone().unwrap_or_default();
@@ -1144,9 +1147,36 @@ pub async fn handle_messages(
             // connection attempts and the first usable SSE event. Never attach
             // this timer to the committed stream.
             let provider_window = crate::bridge::first_event_deadline_for(bridge.name());
+            let fast =
+                failover_budget.fast_window(cid.as_deref(), plan_model, provider_window, || {
+                    !request_only
+                        && plan_model == model.as_str()
+                        && !body_needs.tools
+                        && remaining_plan
+                            .as_slice()
+                            .iter()
+                            .all(|(name, _)| *name == plan_model)
+                        && remaining_plan.as_slice().iter().any(
+                            |(name, (_, _, candidate, target))| {
+                                *name == plan_model
+                                    && candidate.as_ref().is_some_and(|backup| {
+                                        Some(backup.id.as_str()) != cid.as_deref()
+                                            && super::openai::resolve::formal_route_exclusion(
+                                                &state,
+                                                backup,
+                                                name,
+                                                target.as_deref(),
+                                                false,
+                                            )
+                                            .is_none()
+                                    })
+                            },
+                        )
+                });
             let bounded_attempt = failover_budget
-                .run_candidate(
-                    Some(provider_window),
+                .run_stream_candidate(
+                    provider_window,
+                    fast,
                     super::openai::resolve::call_with_precommit_key_recovery_guarded(
                         &state,
                         ch_ref.as_ref(),
@@ -1167,11 +1197,14 @@ pub async fn handle_messages(
                     ),
                 )
                 .await;
-            let (attempt, bridge, request_budget_exhausted) = match bounded_attempt {
-                Ok((result, used_bridge)) => (result, used_bridge, false),
+            let (attempt, bridge, request_budget_exhausted, early_cutover) = match bounded_attempt {
+                Ok((result, used_bridge)) => (result, used_bridge, false, false),
                 Err(deadline) => {
                     let exhausted = deadline.request_budget_exhausted;
-                    (Err(deadline.into_bridge_error()), bridge, exhausted)
+                    {
+                        let early = deadline.early_cutover;
+                        (Err(deadline.into_bridge_error()), bridge, exhausted, early)
+                    }
                 }
             };
             match attempt {
@@ -1353,6 +1386,7 @@ pub async fn handle_messages(
                             };
                     if let Some(c) = cid.as_ref().filter(|_| {
                         !request_budget_exhausted
+                            && !early_cutover
                             && !key_failure_only
                             && !e.is_applicability_error()
                     }) {
@@ -1432,7 +1466,8 @@ pub async fn handle_messages(
                     // （桥不支持该端点）同样不冷却。
                     let cooldown_type = crate::channel::ChannelStore::classify_bridge_error(&e);
                     if let Some(cid) = cid.as_deref().filter(|_| {
-                        !key_failure_only
+                        !early_cutover
+                            && !key_failure_only
                             && !e.is_applicability_error()
                             && !matches!(
                                 cooldown_type,
@@ -2328,7 +2363,9 @@ pub async fn handle_messages(
             };
             attempt_counter += 1;
             // 连接稳定性：与 attempt_counter 同步记账一次候选尝试（上限/总时长收敛）
-            failover_budget.record_attempt();
+            if !failover_budget.try_start_candidate() {
+                break;
+            }
 
             // #47：更新最后尝试的渠道/模型归因（Drop 时 499 落在此渠道头上）
             attempt_guard.channel_id = cid.clone().unwrap_or_default();

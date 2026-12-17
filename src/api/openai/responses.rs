@@ -541,7 +541,8 @@ pub(crate) async fn handle_responses(
     let mut failure_trace = AttemptTrace::new();
     // P2-3：最后一次实际尝试的 provider（Hub 成功行自报 hub:cloudflare用）
     let mut last_attempt_provider: Option<String> = None;
-    for (bridge, cid, ch_ref, hit_target) in candidates {
+    let mut remaining_candidates = candidates.into_iter();
+    while let Some((bridge, cid, ch_ref, hit_target)) = remaining_candidates.next() {
         // An earlier attempt may have awaited while the operator changed this route.
         // The API key's provider allowlist is not a provider-qualified model request.
         let route_exclusion = || {
@@ -581,7 +582,9 @@ pub(crate) async fn handle_responses(
             last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
             continue;
         }
-        failover_budget.record_attempt();
+        if !failover_budget.try_start_candidate() {
+            break;
+        }
         if let Some(c) = &cid {
             state.channel_store.mark_used(c);
         }
@@ -619,10 +622,32 @@ pub(crate) async fn handle_responses(
         // against the same window. Do not attach this timeout to the returned stream.
         let provider_window =
             body_window.unwrap_or_else(|| crate::bridge::first_event_deadline_for(bridge.name()));
+        let fast = failover_budget.fast_window(cid.as_deref(), &model, provider_window, || {
+            is_stream
+                && !request_only
+                && !body_needs.tools
+                && remaining_candidates
+                    .as_slice()
+                    .iter()
+                    .any(|(_, _, candidate, target)| {
+                        candidate.as_ref().is_some_and(|backup| {
+                            Some(backup.id.as_str()) != cid.as_deref()
+                                && super::resolve::formal_route_exclusion(
+                                    &state,
+                                    backup,
+                                    &model,
+                                    target.as_deref(),
+                                    false,
+                                )
+                                .is_none()
+                        })
+                    })
+        });
         let dispatch_guard: DispatchRouteGuard<'_> = Some(&route_exclusion);
         let budget_result = failover_budget
-            .run_candidate(
-                Some(provider_window),
+            .run_stream_candidate(
+                provider_window,
+                fast,
                 call_with_precommit_key_recovery_guarded(
                     &state,
                     ch_ref.as_ref(),
@@ -648,13 +673,17 @@ pub(crate) async fn handle_responses(
                 ),
             )
             .await;
-        let (attempt_result, used_bridge, request_budget_exhausted) = match budget_result {
-            Ok((result, used_bridge)) => (result, used_bridge, false),
-            Err(deadline) => {
-                let exhausted = deadline.request_budget_exhausted;
-                (Err(deadline.into_bridge_error()), bridge, exhausted)
-            }
-        };
+        let (attempt_result, used_bridge, request_budget_exhausted, early_cutover) =
+            match budget_result {
+                Ok((result, used_bridge)) => (result, used_bridge, false, false),
+                Err(deadline) => {
+                    let exhausted = deadline.request_budget_exhausted;
+                    {
+                        let early = deadline.early_cutover;
+                        (Err(deadline.into_bridge_error()), bridge, exhausted, early)
+                    }
+                }
+            };
         let attempt: Result<ResponsesAttempt, BridgeError> = match attempt_result {
             Ok((att, cont)) => {
                 // 降级转换成功：登记续写轮复用的桥与请求（可能来自备用入口的那一个）
@@ -703,6 +732,11 @@ pub(crate) async fn handle_responses(
                     last_error = Some(e);
                     used_channel_id = cid;
                     break;
+                }
+                if early_cutover {
+                    // A customer latency window is not evidence of a channel outage.
+                    prefer_non_hub_error(&mut last_error, cid.is_none(), e);
+                    continue;
                 }
                 // 阶段2：失败分类记入断路器/健康追踪/亲和清除
                 let key_failure_only = ch_ref.as_ref().is_some_and(|ch| !ch.api_keys.is_empty())

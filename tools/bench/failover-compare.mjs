@@ -1,0 +1,244 @@
+// Local, deterministic gateway failover benchmark. No production traffic.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+
+const cases = ['healthy', 'reject', 'slow', 'empty', 'midstream', 'protected'];
+const prefix = 'bench-failover-';
+const payloadTexts = ['fixture-first', 'fixture-last'];
+
+function localUrl(value) {
+  const url = new URL(value);
+  assert(url.protocol === 'http:' && url.hostname === '127.0.0.1' && !url.username
+    && !url.password && !url.search && !url.hash, 'Only plain 127.0.0.1 benchmark URLs are allowed');
+  return url.href.replace(/\/$/, '');
+}
+
+function bounded(value, fallback, max) {
+  if (value == null || value === '') return fallback;
+  const n = Number(value);
+  assert(Number.isInteger(n) && n >= 1 && n <= max, `Expected an integer between 1 and ${max}`);
+  return n;
+}
+
+function sse(res, id, model, values, done) {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  for (const content of values) {
+    const frame = { id, model, object: 'chat.completion.chunk', created: 1,
+      choices: [{ index: 0, delta: { content }, finish_reason: null }] };
+    res.write(`data: ${JSON.stringify(frame)}\n\n`);
+  }
+  if (done) {
+    res.end('data: [DONE]\n\n');
+  } else {
+    // Flush a real output frame, then end the transport without a terminal event.
+    setTimeout(() => res.destroy(), 75).unref();
+  }
+}
+
+async function fixture(port = 0) {
+  const counts = new Map();
+  const server = createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/events') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(Object.fromEntries(counts)));
+    }
+    const match = req.url?.match(/^\/(primary|backup)\/v1\/(chat\/completions|models)$/);
+    if (!match) return res.writeHead(404).end();
+    if (req.method === 'GET' && match[2] === 'models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ object: 'list', data: cases.map((name) => ({
+        id: prefix + name, object: 'model', owned_by: 'fixture',
+      })) }));
+    }
+    if (req.method !== 'POST' || match[2] !== 'chat/completions') return res.writeHead(405).end();
+    try {
+      let text = '';
+      for await (const chunk of req) {
+        text += chunk;
+        if (text.length > 4096) return res.writeHead(413).end();
+      }
+      const { model, messages } = JSON.parse(text);
+      const name = typeof model === 'string' && model.startsWith(prefix) ? model.slice(prefix.length) : '';
+      const id = messages?.map((m) => typeof m.content === 'string' ? m.content : '')
+        .find((line) => /^bench:[0-9a-f-]{36}$/.test(line));
+      if (!id || !cases.includes(name)) return res.writeHead(400).end();
+      if (counts.size >= 100_000 && !counts.has(id)) return res.writeHead(503).end();
+      const lane = match[1];
+      const item = counts.get(id) ?? { primary: 0, backup: 0 };
+      item[lane] += 1;
+      counts.set(id, item);
+      if (lane === 'primary') {
+        if (name === 'reject' || (name === 'protected' && item.primary === 1)) {
+          res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '1' });
+          return res.end(JSON.stringify({ error: { message: 'fixture upstream overloaded', type: 'server_error' } }));
+        }
+        if (name === 'slow') {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write(': startup heartbeat\n\n');
+          const timer = setTimeout(() => res.end(), 60_000);
+          res.on('close', () => clearTimeout(timer));
+          return;
+        }
+        if (name === 'empty') return sse(res, id, model, [], true);
+        if (name === 'midstream') return sse(res, id, model, payloadTexts.slice(0, 1), false);
+      }
+      return sse(res, id, model, payloadTexts, true);
+    } catch {
+      if (!res.headersSent) res.writeHead(400);
+      res.end();
+    }
+  });
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, origin: `http://127.0.0.1:${server.address().port}` };
+}
+
+async function request(endpoint, key, name, deadlineMs) {
+  const start = performance.now();
+  const id = `bench:${randomUUID()}`;
+  const result = { id, status: null, firstMs: null, done: false, errorFrame: false,
+    duplicate: false, content: [], transportError: false };
+  try {
+    const res = await fetch(`${endpoint}/chat/completions`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'content-type': 'application/json', ...(key && { authorization: `Bearer ${key}` }) },
+      signal: AbortSignal.timeout(deadlineMs),
+      body: JSON.stringify({ model: prefix + name, messages: [{ role: 'user', content: id }],
+        stream: true, max_tokens: 32 }),
+    });
+    result.status = res.status;
+    if (!res.ok || !res.headers.get('content-type')?.includes('text/event-stream')) {
+      await res.body?.cancel();
+      return result;
+    }
+    const decoder = new TextDecoder();
+    let state = '';
+    for await (const bytes of res.body) {
+      state += decoder.decode(bytes, { stream: true });
+      if (state.length > 128 * 1024) throw new Error('Oversized SSE fixture response');
+      let line;
+      while ((line = state.indexOf('\n')) !== -1) {
+        const frame = state.slice(0, line).trimEnd();
+        state = state.slice(line + 1);
+        if (frame === 'event: error') result.errorFrame = true;
+        if (!frame.startsWith('data:')) continue;
+        const data = frame.slice(5).trim();
+        if (!data) continue;
+        if (data === '[DONE]') {
+          result.done = true;
+          continue;
+        }
+        const chunk = JSON.parse(data);
+        if (chunk.error) result.errorFrame = true;
+        for (const item of chunk.choices ?? []) {
+          const piece = item.delta?.content;
+          if (typeof piece === 'string' && piece.length > 0) {
+            result.firstMs ??= performance.now() - start;
+            result.content.push(piece);
+          }
+        }
+      }
+    }
+  } catch {
+    result.transportError = true;
+  } finally {
+    const text = result.content.join('');
+    result.duplicate = payloadTexts.some((needle) => text.split(needle).length > 2);
+  }
+  return result;
+}
+
+function percentile(values, p) {
+  const sorted = values.slice().sort((a, b) => a - b);
+  return sorted.length ? Math.round(sorted[Math.ceil(sorted.length * p) - 1]) : null;
+}
+
+function summarize(name, rows, events) {
+  const valid = rows.filter((row) => row.done && !row.errorFrame && !row.transportError
+    && row.content.join('') === payloadTexts.join(''));
+  const times = valid.flatMap((row) => row.firstMs == null ? [] : [row.firstMs]);
+  const fixtureObserved = rows.filter((row) => events[row.id]).length;
+  return {
+    requests: rows.length,
+    complete: valid.length,
+    fixtureObserved,
+    validContinuations: name === 'midstream'
+      ? rows.filter((row) => row.content.join('') === payloadTexts[0] && !row.done
+        && (row.errorFrame || row.transportError) && !events[row.id]?.backup).length
+      : null,
+    failedOver: valid.filter((row) => events[row.id]?.primary && events[row.id]?.backup).length,
+    extraDispatches: rows.reduce((sum, { id }) => sum + Math.max(0,
+      (events[id]?.primary ?? 0) + (events[id]?.backup ?? 0) - 1), 0),
+    protectedWithBackup: name === 'protected' ? rows.filter(({ id }) => events[id]?.backup).length : null,
+    duplicateOutput: rows.filter((row) => row.duplicate).length,
+    userVisibleErrors: rows.filter((row) => row.errorFrame || row.transportError || row.status !== 200).length,
+    p50FirstContentMs: percentile(times, 0.5),
+    p95FirstContentMs: percentile(times, 0.95),
+    p99FirstContentMs: percentile(times, 0.99),
+  };
+}
+
+async function run(endpoint, key, origin, samples, concurrency, deadlineMs) {
+  const result = {};
+  for (const name of cases) {
+    const rows = [];
+    let i = 0;
+    await Promise.all(Array.from({ length: concurrency }, async () => {
+      while (i++ < samples) rows.push(await request(endpoint, key, name, deadlineMs));
+    }));
+    const data = await fetch(`${origin}/events`, { redirect: 'error', signal: AbortSignal.timeout(2_000) });
+    assert(data.ok, 'Fixture event log unavailable');
+    result[name] = summarize(name, rows, await data.json());
+  }
+  return result;
+}
+
+if (process.argv[2] === '--fixture') {
+  const { origin } = await fixture(process.argv[3] == null ? 0 : bounded(process.argv[3], 0, 65535));
+  process.stdout.write(JSON.stringify({ fixture: origin, primary: `${origin}/primary/v1`, backup: `${origin}/backup/v1` }) + '\n');
+} else if (process.argv[2] === '--self-test') {
+  const { server, origin } = await fixture();
+  try {
+    const healthy = await request(`${origin}/primary/v1`, '', 'healthy', 2000);
+    assert(healthy.done && healthy.content.join('') === payloadTexts.join(''));
+    const bad = await request(`${origin}/primary/v1`, '', 'reject', 2000);
+    assert(bad.status === 503 && !bad.done);
+    const slow = await request(`${origin}/primary/v1`, '', 'slow', 200);
+    assert(slow.firstMs === null && slow.transportError);
+    const disrupted = await request(`${origin}/primary/v1`, '', 'midstream', 2000);
+    assert(disrupted.content.join('') === payloadTexts[0] && !disrupted.done && disrupted.transportError);
+    const events = await (await fetch(`${origin}/events`)).json();
+    assert.equal(summarize('midstream', [disrupted], events).validContinuations, 1);
+    assert.equal(summarize('healthy', [healthy], events).fixtureObserved, 1);
+    assert(confirmLoopbackOnly());
+    process.stdout.write('PASS: deterministic fixture, SSE timing, incomplete response and loopback restriction\n');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+} else {
+  const origin = localUrl(process.env.FAILOVER_FIXTURE_URL);
+  const samples = bounded(process.env.FAILOVER_SAMPLES, 30, 10_000);
+  const concurrency = bounded(process.env.FAILOVER_CONCURRENCY, 4, 64);
+  const deadlineMs = bounded(process.env.FAILOVER_DEADLINE_MS, 10_000, 120_000);
+  const targets = [
+    ['AIGX', process.env.AIGX_BENCH_URL, process.env.AIGX_BENCH_KEY],
+    ['Agent2API', process.env.A2A_BENCH_URL, process.env.A2A_BENCH_KEY],
+    ['AIGX → Agent2API', process.env.AIGX_A2A_BENCH_URL, process.env.AIGX_A2A_BENCH_KEY],
+  ];
+  const reports = {};
+  for (const [label, endpoint, key] of targets) {
+    if (endpoint) reports[label] = await run(localUrl(endpoint), key, origin, samples, concurrency, deadlineMs);
+  }
+  assert(reports.AIGX && reports.Agent2API, 'Set both gateway URLs for a valid comparison');
+  process.stdout.write(JSON.stringify({ samples, concurrency, deadlineMs, reports }, null, 2) + '\n');
+}
+
+function confirmLoopbackOnly() {
+  return ['https://127.0.0.1', 'http://example.org', 'http://key@127.0.0.1'].every((url) => {
+    try { localUrl(url); return false; } catch { return true; }
+  });
+}

@@ -837,7 +837,8 @@ pub(crate) async fn handle_chat_completions(
             &purge_cfg,
         );
         let mut route_recheck_skipped = 0usize;
-        for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
+        let mut remaining_plan = attempt_plan.into_iter();
+        while let Some((plan_model, (bridge, cid, ch_ref, hit_target))) = remaining_plan.next() {
             let route_exclusion = || {
                 ch_ref.as_ref().and_then(|ch| {
                     super::resolve::formal_route_exclusion(
@@ -888,7 +889,9 @@ pub(crate) async fn handle_chat_completions(
                 last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
                 continue;
             }
-            failover_budget.record_attempt();
+            if !failover_budget.try_start_candidate() {
+                break;
+            }
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
             }
@@ -996,11 +999,36 @@ pub(crate) async fn handle_chat_completions(
             let mut overload_retries: u32 = 0;
             // One provider window covers backup endpoints, response headers, and
             // useful startup output. Returning the stream releases this timer.
-            let provider_window = Some(crate::bridge::first_event_deadline_for(
-                attempt_bridge.name(),
-            ));
+            let provider_window = crate::bridge::first_event_deadline_for(attempt_bridge.name());
+            let fast =
+                failover_budget.fast_window(cid.as_deref(), plan_model, provider_window, || {
+                    !request_only
+                        && plan_model == model.as_str()
+                        && !body_needs.tools
+                        && pinned_provider.is_none()
+                        && remaining_plan
+                            .as_slice()
+                            .iter()
+                            .all(|(name, _)| *name == plan_model)
+                        && remaining_plan.as_slice().iter().any(
+                            |(name, (_, _, candidate, target))| {
+                                *name == plan_model
+                                    && candidate.as_ref().is_some_and(|backup| {
+                                        Some(backup.id.as_str()) != cid.as_deref()
+                                            && super::resolve::formal_route_exclusion(
+                                                &state,
+                                                backup,
+                                                name,
+                                                target.as_deref(),
+                                                false,
+                                            )
+                                            .is_none()
+                                    })
+                            },
+                        )
+                });
             let budget_result = failover_budget
-                .run_candidate(provider_window, async {
+                .run_stream_candidate(provider_window, fast, async {
                     loop {
                         if planned_key_pool.is_some() && current_key.is_none() {
                             break Err(crate::bridge::BridgeError::Unsupported(
@@ -1081,11 +1109,14 @@ pub(crate) async fn handle_chat_completions(
                     }
                 })
                 .await;
-            let (attempt, request_budget_exhausted) = match budget_result {
-                Ok(result) => (result, false),
+            let (attempt, request_budget_exhausted, early_cutover) = match budget_result {
+                Ok(result) => (result, false, false),
                 Err(deadline) => {
                     let exhausted = deadline.request_budget_exhausted;
-                    (Err(deadline.into_bridge_error()), exhausted)
+                    {
+                        let early = deadline.early_cutover;
+                        (Err(deadline.into_bridge_error()), exhausted, early)
+                    }
                 }
             };
             let bridge = attempt_bridge;
@@ -1299,6 +1330,7 @@ pub(crate) async fn handle_chat_completions(
                     if let Some(c) = cid.as_ref().filter(|_| {
                         !pinned_hard_stop
                             && !request_budget_exhausted
+                            && !early_cutover
                             && !key_failure_only
                             && !e.is_applicability_error()
                     }) {
@@ -1384,7 +1416,7 @@ pub(crate) async fn handle_chat_completions(
                     // note_deterministic_isolation 设置；候选不适用（桥不支持
                     // 该端点）同样不冷却。
                     // P0-1（F3）：瞬态过载已记模型级短冷却——不再冷却整条渠道。
-                    if !transient_overload && !key_failure_only {
+                    if !early_cutover && !transient_overload && !key_failure_only {
                         let cooldown_type = ChannelStore::classify_bridge_error(&e);
                         if let Some(cid) = cid.as_deref().filter(|_| {
                             !e.is_applicability_error()
@@ -2223,7 +2255,9 @@ pub(crate) async fn handle_chat_completions(
                 last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
                 continue;
             }
-            failover_budget.record_attempt();
+            if !failover_budget.try_start_candidate() {
+                break;
+            }
             if let Some(c) = &cid {
                 state.channel_store.mark_used(c);
             }
