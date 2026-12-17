@@ -165,7 +165,7 @@ try {
   check('提示词库页面渲染', promptsHeading > 0 || promptsNewBtn, 'heading/新按钮可见');
 
   await verifyPluginPreviews(page, BASE);
-  check('插件清单与目录预览（桌面与移动端，不访问外部源）', true);
+  check('插件预览与待审核回执（桌面与移动端，不访问外部源）', true);
 
   // 9. 会话撤销：登出后旧 token 立即失效（P1 收尾验收项）
   await page.evaluate(async () => {
