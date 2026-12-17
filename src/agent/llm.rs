@@ -686,15 +686,25 @@ async fn try_candidates(
             .filter(|t| !t.is_empty())
             .map(|_| serde_json::json!("auto"));
         // 系统提示词策略（模型 > 提供商 > 全局）：命中则按当前渠道的
-        // provider 重套，再跑破甲治理；默认配置下两者都是 no-op。
-        let provider = crate::api::openai::sanitize_provider_id(state, cand.channel.as_ref());
-        let mut effective_messages =
-            match crate::prompt::apply_prompt_selected(model, &provider, messages, &gateway_prompt)
-            {
+        // provider 重套，再跑破甲治理。
+        // ticket_ai / chat_title 与上游有严格的消息契约（如工单客服要求
+        // 首条 system + 单条 user），不能被网关提示词或自动预设改写。
+        let mut effective_messages = if matches!(key_id, "ticket_ai" | "chat_title") {
+            messages.to_vec()
+        } else {
+            let provider = crate::api::openai::sanitize_provider_id(state, cand.channel.as_ref());
+            let mut rewritten = match crate::prompt::apply_prompt_selected(
+                model,
+                &provider,
+                messages,
+                &gateway_prompt,
+            ) {
                 Some(rewritten) => rewritten,
                 None => messages.to_vec(),
             };
-        crate::purge::apply_request_without_stats(&mut effective_messages, &purge_cfg, model);
+            crate::purge::apply_request_without_stats(&mut rewritten, &purge_cfg, model);
+            rewritten
+        };
 
         let mut req = ChatFormat {
             model: upstream.clone(),
