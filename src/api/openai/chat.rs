@@ -294,9 +294,13 @@ pub(crate) async fn handle_chat_completions(
     State(state): State<AppState>,
     headers: HeaderMap,
     connect: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    ingress_start: Option<axum::Extension<crate::server_planes::ChatIngressStart>>,
     Json(mut body): Json<Value>,
 ) -> Response {
     let request_start = std::time::Instant::now();
+    if let Some(axum::Extension(crate::server_planes::ChatIngressStart(started))) = ingress_start {
+        crate::metrics::record_chat_ingress(request_start.duration_since(started));
+    }
     let auth_phase =
         crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::ChatAuthPreflight);
     let request_id = format!("req-{}", uuid::Uuid::new_v4());

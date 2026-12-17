@@ -166,6 +166,37 @@ impl AcceptRecovery {
     }
 }
 
+/// In-process request extension; no headers or user-controlled values.
+#[derive(Clone, Copy)]
+pub(crate) struct ChatIngressStart(pub(crate) Instant);
+
+fn parse_chat_ingress_sample_every(raw: Option<&str>) -> Option<u64> {
+    raw?.parse::<u64>()
+        .ok()
+        .filter(|every| (32..=1024).contains(every))
+}
+
+fn stamp_chat_ingress<B>(
+    request: &mut axum::http::Request<B>,
+    every: Option<u64>,
+    sequence: &std::sync::atomic::AtomicU64,
+) {
+    let Some(every) = every else { return };
+    if request.method() == axum::http::Method::POST
+        && matches!(
+            request.uri().path(),
+            "/v1/chat/completions" | "/chat/completions"
+        )
+        && sequence
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .is_multiple_of(every)
+    {
+        request
+            .extensions_mut()
+            .insert(ChatIngressStart(Instant::now()));
+    }
+}
+
 /// 带 accept 恢复的 serve：与 `axum::serve(listener, app)
 /// .with_graceful_shutdown(shutdown)` 的可观察行为一致（ConnectInfo 注入、
 /// HTTP/1+2、升级、优雅关停），差别只在 accept 失败的分类处置（见模块内注释）。
@@ -195,6 +226,13 @@ pub(crate) async fn serve_recovering(
         std::env::var("AIGX_INBOUND_TCP_NODELAY").as_deref(),
         Ok("0")
     );
+    let chat_ingress_every = parse_chat_ingress_sample_every(
+        std::env::var("AIGX_CHAT_INGRESS_SAMPLE_EVERY")
+            .ok()
+            .as_deref(),
+    );
+    static CHAT_INGRESS_SEQUENCE: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
     let mut recovery = AcceptRecovery::default();
     loop {
         let (stream, remote_addr) = tokio::select! {
@@ -246,7 +284,8 @@ pub(crate) async fn serve_recovering(
         let service = app
             .clone()
             .layer(axum::Extension(axum::extract::ConnectInfo(remote_addr)))
-            .map_request(|req: axum::http::Request<hyper::body::Incoming>| {
+            .map_request(move |mut req: axum::http::Request<hyper::body::Incoming>| {
+                stamp_chat_ingress(&mut req, chat_ingress_every, &CHAT_INGRESS_SEQUENCE);
                 req.map(axum::body::Body::new)
             });
         let hyper_service = hyper_util::service::TowerToHyperService::new(service);
@@ -578,6 +617,43 @@ pub async fn serve_split(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chat_ingress_stamp_is_opt_in_and_route_limited() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        assert_eq!(super::parse_chat_ingress_sample_every(None), None);
+        for raw in ["", "0", "1", "31", "1025", "invalid"] {
+            assert_eq!(super::parse_chat_ingress_sample_every(Some(raw)), None);
+        }
+        let seq = AtomicU64::new(0);
+        let request = |method: &str, uri: &str| {
+            axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(())
+                .unwrap()
+        };
+        let mut chat = request("POST", "/v1/chat/completions");
+        super::stamp_chat_ingress(&mut chat, None, &seq);
+        assert!(chat.extensions().get::<super::ChatIngressStart>().is_none());
+        let mut other = request("POST", "/v1/responses");
+        super::stamp_chat_ingress(&mut other, Some(32), &seq);
+        assert!(other
+            .extensions()
+            .get::<super::ChatIngressStart>()
+            .is_none());
+        assert_eq!(seq.load(Ordering::Relaxed), 0);
+        let every = super::parse_chat_ingress_sample_every(Some("32"));
+        super::stamp_chat_ingress(&mut chat, every, &seq);
+        assert!(chat.extensions().get::<super::ChatIngressStart>().is_some());
+        let mut second = request("POST", "/chat/completions");
+        super::stamp_chat_ingress(&mut second, every, &seq);
+        assert!(second
+            .extensions()
+            .get::<super::ChatIngressStart>()
+            .is_none());
+    }
+
     use super::*;
 
     #[test]

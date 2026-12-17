@@ -46,7 +46,7 @@ const PHASE_BUCKETS_US: [u64; 15] = [
     50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
     1_000_000, 5_000_000,
 ];
-const PHASE_LABELS: [&str; 21] = [
+const PHASE_LABELS: [&str; 22] = [
     "admission",
     "prompt_estimate",
     "reserve",
@@ -68,6 +68,7 @@ const PHASE_LABELS: [&str; 21] = [
     "chat_rate_limit",
     "chat_route_preflight",
     "chat_normalize_preflight",
+    "chat_service_to_handler",
 ];
 
 #[derive(Clone, Copy)]
@@ -94,6 +95,7 @@ pub(crate) enum GatewayPhase {
     ChatRateLimit,
     ChatRoutePreflight,
     ChatNormalizePreflight,
+    ChatServiceToHandler,
 }
 
 #[must_use]
@@ -110,6 +112,10 @@ impl Drop for GatewayPhaseSample {
 
 fn micros(elapsed: std::time::Duration) -> u64 {
     elapsed.as_micros().min(u64::MAX as u128) as u64
+}
+
+pub(crate) fn record_chat_ingress(elapsed: std::time::Duration) {
+    global().record_gateway_phase(GatewayPhase::ChatServiceToHandler, micros(elapsed));
 }
 
 pub(crate) fn record_prompt_estimate_parts(
