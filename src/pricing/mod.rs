@@ -41,7 +41,7 @@ pub const DEFAULT_QUOTA_PER_YUAN: f64 = 200.0;
 /// ①充值到账（`amount × rate`）；②模型人民币定价折算（`cost_cny × rate`）；
 /// ③前端「额度↔元」展示。运维在「系统设置 → 计费 → 易支付配置」改
 /// `price` 后，`ConfigManager::save` 会同步这里，热生效、无需重启。
-static QUOTA_PER_YUAN_BITS: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000); // 200.0
+static QUOTA_PER_YUAN_BITS: AtomicU64 = AtomicU64::new(DEFAULT_QUOTA_PER_YUAN.to_bits());
 
 /// 当前生效的兑换倍率（1 元 = ? 额度）。
 pub fn quota_per_yuan() -> f64 {
