@@ -67,3 +67,18 @@ it('sends explicit scheduled task and collector kinds and preserves checksum sem
     }));
   }
 });
+
+it('uses raw first-party JSON and no digest for a script manifest', async () => {
+  const preview = { name: '@fixture/package', version: '1.0.0', candidates: [{ source: 'main', path: 'dist/main.js' }] };
+  const fetch = vi.fn().mockResolvedValue(Response.json({ success: true, data: {
+    mode: 'script_manifest_metadata_only', entry_existence: 'not_checked', runtime_compatibility: 'not_checked', preview,
+  } }));
+  vi.stubGlobal('fetch', fetch);
+  const file = new File(['{}'], 'package.json');
+  const signal = new AbortController().signal;
+  await expect(previewPluginFile('script_manifest', file, 'a'.repeat(64), signal)).resolves.toEqual({ kind: 'script_manifest', preview });
+  expect(fetch).toHaveBeenCalledWith('/api/plugins/script/manifest/preview', {
+    method: 'POST', body: file, headers: { 'Content-Type': 'application/json' },
+    signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+  });
+});

@@ -1,4 +1,11 @@
 {
+  "脚本清单预览": "Script manifest preview",
+  "未检查文件是否存在、提供商身份或运行兼容性。": "File existence, provider identity and runtime compatibility were not checked.",
+  "推定惯用文件名": "Inferred conventional filename",
+  "清单声明的候选": "Candidate declared in manifest",
+  "Magpie / OpenCode 清单 JSON": "Magpie / OpenCode manifest JSON",
+  "请选择非空文件，且大小不超过 {{limit}} KiB。": "Choose a nonempty file no larger than {{limit}} KiB.",
+  "最大 {{limit}} KiB，服务器可能设置更低的限制。": "Up to {{limit}} KiB. The server may enforce a lower limit.",
   "定时任务 ZIP": "Scheduled task ZIP",
   "本机采集器 ZIP": "Local collector ZIP",
   "定时任务声明": "Scheduled task declarations",

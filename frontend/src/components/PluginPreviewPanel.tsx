@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  PLUGIN_DIGEST, PREVIEW_FILE_LIMITS, previewPluginFile, type PluginPreview, type PreviewKind,
+  PLUGIN_DIGEST, PREVIEW_FILE_LIMITS, SCRIPT_MANIFEST_LIMIT_KIB, isZipPreview, previewPluginFile, type PluginPreview, type PreviewKind,
 } from '../api/pluginPreview';
 import { adminHttpStatus } from '../lib/admin-api-message';
 import { Badge, Button } from './ui';
@@ -17,6 +17,21 @@ function CodeList({ values }: { values: string[] }): JSX.Element {
 
 function PreviewResult({ result }: { result: PluginPreview }): JSX.Element {
   const { t } = useTranslation();
+  if (result.kind === 'script_manifest') {
+    const { preview } = result;
+    return <div className="plugin-preview-result" role="region" aria-label={t('检查结果')}>
+      <h4>{t('脚本清单预览')}</h4>
+      <p><strong>{preview.name}</strong> <code>{preview.version}</code></p>
+      <p>{t('未检查文件是否存在、提供商身份或运行兼容性。')}</p>
+      <ol className="plugin-preview-entries">
+        {preview.candidates.map((entry, index) => (
+          <li key={index}>
+            <code>{entry.path}</code> · {entry.source === 'conventional_name' ? t('推定惯用文件名') : t('清单声明的候选')}
+          </li>
+        ))}
+      </ol>
+    </div>;
+  }
   if (result.kind === 'catalog') {
     const { catalog } = result;
     return (
@@ -138,12 +153,15 @@ export default function PluginPreviewPanel(): JSX.Element {
     event.preventDefault();
     if (!file || inFlight.current) return;
     setResult(null);
-    if (file.size === 0 || file.size > PREVIEW_FILE_LIMITS[kind] * 1024 * 1024) {
-      setError(t('请选择非空文件，且大小不超过 {{limit}} MiB。', { limit: PREVIEW_FILE_LIMITS[kind] }));
+    const maxBytes = kind === 'script_manifest' ? SCRIPT_MANIFEST_LIMIT_KIB * 1024 : PREVIEW_FILE_LIMITS[kind] * 1024 * 1024;
+    if (file.size === 0 || file.size > maxBytes) {
+      setError(kind === 'script_manifest'
+        ? t('请选择非空文件，且大小不超过 {{limit}} KiB。', { limit: SCRIPT_MANIFEST_LIMIT_KIB })
+        : t('请选择非空文件，且大小不超过 {{limit}} MiB。', { limit: PREVIEW_FILE_LIMITS[kind] }));
       return;
     }
     const expected = digest.trim();
-    if (kind !== 'catalog' && expected && !PLUGIN_DIGEST.test(expected)) {
+    if (isZipPreview(kind) && expected && !PLUGIN_DIGEST.test(expected)) {
       setError(t('SHA-256 必须是 64 位十六进制字符。'));
       return;
     }
@@ -185,10 +203,11 @@ export default function PluginPreviewPanel(): JSX.Element {
             <select id={`${id}-kind`} value={kind} disabled={busy}
               onChange={event => {
                 const value = event.currentTarget.value;
-                setKind(value === 'package' || value === 'scheduled_task' || value === 'local_collector' ? value : 'catalog');
+                setKind(value === 'script_manifest' || value === 'package' || value === 'scheduled_task' || value === 'local_collector' ? value : 'catalog');
                 setFile(null); setDigest(''); setError(''); setResult(null);
               }}>
               <option value="catalog">{t('目录 JSON')}</option>
+              <option value="script_manifest">{t('Magpie / OpenCode 清单 JSON')}</option>
               <option value="package">{t('提供商 WASM ZIP')}</option>
               <option value="scheduled_task">{t('定时任务 ZIP')}</option>
               <option value="local_collector">{t('本机采集器 ZIP')}</option>
@@ -197,14 +216,16 @@ export default function PluginPreviewPanel(): JSX.Element {
           <div className="form-group">
             <label htmlFor={`${id}-file`}>{t('插件文件')}</label>
             <input id={`${id}-file`} key={kind} type="file" disabled={busy}
-              accept={kind === 'catalog' ? '.json,application/json' : '.zip,application/zip'}
+              accept={isZipPreview(kind) ? '.zip,application/zip' : '.json,application/json'}
               aria-describedby={`${id}-limit`}
               onChange={event => {
                 setFile(event.currentTarget.files?.[0] ?? null); setError(''); setResult(null);
               }} />
-            <p className="form-hint" id={`${id}-limit`}>{t('最大 {{limit}} MiB，服务器可能设置更低的限制。', { limit: PREVIEW_FILE_LIMITS[kind] })}</p>
+            <p className="form-hint" id={`${id}-limit`}>{kind === 'script_manifest'
+              ? t('最大 {{limit}} KiB，服务器可能设置更低的限制。', { limit: SCRIPT_MANIFEST_LIMIT_KIB })
+              : t('最大 {{limit}} MiB，服务器可能设置更低的限制。', { limit: PREVIEW_FILE_LIMITS[kind] })}</p>
           </div>
-          {kind !== 'catalog' && (
+          {isZipPreview(kind) && (
             <div className="form-group">
               <label htmlFor={`${id}-digest`}>{t('预期 SHA-256（可选）')}</label>
               <input id={`${id}-digest`} type="text" value={digest} disabled={busy}

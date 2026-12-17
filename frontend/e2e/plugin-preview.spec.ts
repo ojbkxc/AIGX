@@ -116,3 +116,38 @@ test('explicit task and collector choices show their caps and render only declar
   await expect(panel.getByText('private_fixture_path')).toHaveCount(0);
   expect(kinds).toEqual(['scheduled_task', 'local_collector']);
 });
+
+test('Magpie manifest is an explicit capped JSON upload and candidate labels are inert', async ({ page }) => {
+  await loginAsAdmin(page, { language: 'en' });
+  let calls = 0;
+  await page.route('**/api/plugins/script/manifest/preview', async route => {
+    calls++;
+    expect(route.request().headers()['content-type']).toBe('application/json');
+    expect(route.request().headers()['x-plugin-sha256']).toBeUndefined();
+    expect(route.request().postData()).toBe('{}');
+    await route.fulfill({ json: { success: true, data: {
+      mode: 'script_manifest_metadata_only', entry_existence: 'not_checked', runtime_compatibility: 'not_checked',
+      preview: { name: 'fixture', version: '1.0.0', candidates: [
+        { source: 'main', path: 'dist/server.js' },
+        { source: 'conventional_name', path: 'index.js' },
+      ] },
+    } } });
+  });
+  await page.goto(maintenance);
+  const panel = page.getByRole('region', { name: 'Plugin file inspection' });
+  await panel.getByLabel('Inspection type').selectOption('script_manifest');
+  const input = panel.getByLabel('Plugin file', { exact: true });
+  await input.setInputFiles({ name: 'package.json', mimeType: 'application/json', buffer: Buffer.alloc(64 * 1024 + 1) });
+  await panel.getByRole('button', { name: 'Inspect file' }).click();
+  await expect(panel.getByRole('alert')).toContainText('64 KiB');
+  expect(calls).toBe(0);
+  await input.setInputFiles({ name: 'package.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await expect(panel.getByLabel('Expected SHA-256 (optional)')).toHaveCount(0);
+  expect(calls).toBe(0);
+  await panel.getByRole('button', { name: 'Inspect file' }).click();
+  await expect(panel.getByText('Candidate declared in manifest', { exact: false })).toBeVisible();
+  await expect(panel.getByText('Inferred conventional filename', { exact: false })).toBeVisible();
+  await expect(panel.getByText('File existence, provider identity and runtime compatibility were not checked.')).toBeVisible();
+  await expect(panel.getByRole('link')).toHaveCount(0);
+  expect(calls).toBe(1);
+});

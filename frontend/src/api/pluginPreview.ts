@@ -1,8 +1,11 @@
 import { authHeaders, handleUnauthorized } from './auth-session';
 
-export type PreviewKind = 'catalog' | 'package' | 'scheduled_task' | 'local_collector';
+export type PreviewKind = 'catalog' | 'script_manifest' | 'package' | 'scheduled_task' | 'local_collector';
 
 export const PREVIEW_FILE_LIMITS = { catalog: 4, package: 24, scheduled_task: 2, local_collector: 16 } as const;
+export const SCRIPT_MANIFEST_LIMIT_KIB = 64;
+export const isZipPreview = (kind: PreviewKind): kind is Exclude<PreviewKind, 'catalog' | 'script_manifest'> =>
+  kind !== 'catalog' && kind !== 'script_manifest';
 export const PLUGIN_DIGEST = /^[0-9a-f]{64}$/i;
 
 type CatalogEntry = {
@@ -39,7 +42,14 @@ export type PackagePreview = {
   permissions: { abi: number; requires: string[]; origins: string[]; helpers: string[]; additional_fields: string[] } | null;
 };
 
+type ScriptManifestPreview = {
+  name: string;
+  version: string;
+  candidates: { source: 'exports_server' | 'main' | 'exports_root' | 'exports' | 'conventional_name'; path: string }[];
+};
+
 export type PluginPreview =
+  | { kind: 'script_manifest'; preview: ScriptManifestPreview }
   | { kind: 'catalog'; catalog: CatalogPreview }
   | { kind: 'package'; inspection: PackagePreview };
 
@@ -57,11 +67,11 @@ export async function previewPluginFile(
 ): Promise<PluginPreview> {
   const headers = {
     ...authHeaders(),
-    'Content-Type': kind === 'catalog' ? 'application/json' : 'application/zip',
+    'Content-Type': isZipPreview(kind) ? 'application/zip' : 'application/json',
     ...((kind === 'scheduled_task' || kind === 'local_collector') ? { 'X-Plugin-Package-Kind': kind } : {}),
-    ...(kind !== 'catalog' && digest ? { 'X-Plugin-Sha256': digest } : {}),
+    ...(isZipPreview(kind) && digest ? { 'X-Plugin-Sha256': digest } : {}),
   };
-  const route = kind === 'catalog' ? 'catalog/preview' : 'package/inspect';
+  const route = kind === 'catalog' ? 'catalog/preview' : kind === 'script_manifest' ? 'script/manifest/preview' : 'package/inspect';
   const response = await fetch(`/api/plugins/${route}`, {
     method: 'POST', body: file, headers, signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
   });
@@ -76,12 +86,24 @@ export async function previewPluginFile(
       return { kind, catalog: catalog as CatalogPreview };
     }
   }
-  if (payload?.success === true && kind !== 'catalog' && data?.mode === 'offline_archive_inspection') {
+  if (payload?.success === true && isZipPreview(kind) && data?.mode === 'offline_archive_inspection') {
     const inspection = objectOf(data.inspection);
     if (inspection && typeof inspection.sha256 === 'string' && PLUGIN_DIGEST.test(inspection.sha256) &&
         ['matched', 'mismatch', 'not_supplied'].some(value => value === inspection.expectedDigest) &&
         ['recognized', 'rejected', 'not_checked'].some(value => value === inspection.layout) && Array.isArray(inspection.findings)) {
       return { kind: 'package', inspection: inspection as PackagePreview };
+    }
+  }
+  if (payload?.success === true && kind === 'script_manifest' && data?.mode === 'script_manifest_metadata_only' &&
+      data.entry_existence === 'not_checked' && data.runtime_compatibility === 'not_checked') {
+    const preview = objectOf(data.preview);
+    if (preview && typeof preview.name === 'string' && typeof preview.version === 'string' &&
+        Array.isArray(preview.candidates) && preview.candidates.length <= 14 && preview.candidates.every(value => {
+          const candidate = objectOf(value);
+          return candidate && typeof candidate.path === 'string' && candidate.path.length <= 240 &&
+            ['exports_server', 'main', 'exports_root', 'exports', 'conventional_name'].some(source => source === candidate.source);
+        })) {
+      return { kind, preview: preview as ScriptManifestPreview };
     }
   }
   throw new Error('Invalid plugin preview response');
