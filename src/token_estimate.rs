@@ -142,12 +142,17 @@ pub(crate) async fn count_chat_prompt_blocking_arc_sampled(
     match tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         let count = count_chat_prompt(&model, &req);
-        (count, started.duration_since(queued_at), started.elapsed())
+        (count, started, std::time::Instant::now())
     })
     .await
     {
-        Ok((count, queue, compute)) => {
-            crate::metrics::record_prompt_estimate_parts(queue, compute);
+        Ok((count, started, finished)) => {
+            let resumed = std::time::Instant::now();
+            crate::metrics::record_prompt_estimate_parts(
+                started.duration_since(queued_at),
+                finished.duration_since(started),
+                resumed.duration_since(finished),
+            );
             count
         }
         Err(_) => 0,
