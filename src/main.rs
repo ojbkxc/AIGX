@@ -84,6 +84,8 @@ mod payment;
 mod plan;
 mod plugin_catalog;
 mod plugin_package;
+#[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
+mod plugin_trial;
 mod pricing;
 mod prompt;
 mod proxy;
@@ -123,6 +125,10 @@ fn parse_tokio_global_queue_interval(raw: Option<&str>) -> Option<u32> {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
+    if plugin_trial::worker_mode() {
+        return plugin_trial::run_worker();
+    }
     let raw = std::env::var("AIGX_TOKIO_GLOBAL_QUEUE_INTERVAL").ok();
     let Some(interval) = parse_tokio_global_queue_interval(raw.as_deref()) else {
         return main_default_runtime();

@@ -452,6 +452,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "固定首份离线目录与原包证据，须由管理员显式保存，不开放给 AI 运维",
         ),
         (
+            "/api/plugins/trials/builtin",
+            "管理员手动试跑内置 worker，不接客户流量，不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/capacity",
             "运行容量并发/内存预算：直接改变数据面准入与 503 行为，须人工在环",
         ),

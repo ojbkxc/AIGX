@@ -19,19 +19,28 @@ on:
         description: 'Verify AIGX → Agent2API cancellation on loopback'
         type: boolean
         default: false
+      builtin_plugin_trial:
+        description: 'Verify the explicitly enabled built-in admin worker trial'
+        type: boolean
+        default: false
 
 jobs:
   e2e-browser:
     name: e2e (browser, real backend + mock upstream)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      AIGX_E2E_BUILTIN_TRIAL: ${{ contains(github.event.head_commit.message, '[plugin-admin-trial]') || inputs.builtin_plugin_trial == true }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: cargo build (debug, 供 runner spawn)
-        run: cargo build --locked
+        run: |
+          args=()
+          if [[ "$AIGX_E2E_BUILTIN_TRIAL" == true ]]; then args+=(--features experimental-plugin-trial); fi
+          cargo build --locked "${args[@]}"
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

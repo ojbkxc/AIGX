@@ -119,6 +119,59 @@ fn package_permit() -> Result<tokio::sync::SemaphorePermit<'static>, (StatusCode
 
 type SourceResponseError = (StatusCode, Json<Value>);
 
+pub(crate) async fn handle_builtin_plugin_trial(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Json<Value>, SourceResponseError> {
+    verify_admin(&state, request.headers()).await?;
+    #[cfg(not(all(target_os = "linux", feature = "experimental-plugin-trial")))]
+    {
+        Err(error_response(
+            "Built-in plugin trial not available",
+            StatusCode::NOT_IMPLEMENTED,
+        ))
+    }
+    #[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
+    {
+        use crate::plugin_trial;
+        if !plugin_trial::enabled() {
+            return Err(error_response(
+                "Built-in plugin trial is disabled",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ));
+        }
+        let _permit = plugin_trial::try_permit().ok_or_else(|| {
+            error_response(
+                "Another built-in trial is in progress",
+                StatusCode::TOO_MANY_REQUESTS,
+            )
+        })?;
+        let empty = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            axum::body::to_bytes(request.into_body(), 1),
+        )
+        .await
+        .is_ok_and(|body| body.is_ok_and(|bytes| bytes.is_empty()));
+        if !empty {
+            return Err(error_response(
+                "Built-in trial requires an empty body",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let trial = plugin_trial::run().await.map_err(|_| {
+            error_response(
+                "Built-in plugin trial did not complete",
+                StatusCode::BAD_GATEWAY,
+            )
+        })?;
+        Ok(Json(json!({"success":true, "data":{
+            "mode":"builtin_admin_trial", "trial":trial,
+            "customer_routing":"disabled", "billing":"not_applicable",
+            "third_party_execution":"not_granted",
+        }})))
+    }
+}
+
 pub(crate) async fn handle_match_package_source(
     State(state): State<AppState>,
     request: Request,

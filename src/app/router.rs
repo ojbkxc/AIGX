@@ -669,6 +669,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::handle_list_source_locks)
                 .post(api::admin::plugin_catalog::handle_record_source_lock),
         )
+        .route(
+            "/api/plugins/trials/builtin",
+            post(api::admin::plugin_catalog::handle_builtin_plugin_trial),
+        )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(
             "/api/web-tool-emulation",

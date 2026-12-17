@@ -176,6 +176,8 @@ try {
   const logStream = fs.openSync(serverLog, 'a');
   // 中间盒/代理 env 一律清掉（网关出站直连 loopback mock；499 同款防御）
   const aigxEnv = { ...process.env };
+  delete aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL;
+  if (process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL = '1';
   for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
     delete aigxEnv[k];
   }

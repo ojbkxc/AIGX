@@ -1353,6 +1353,9 @@ fn paths_settings_ops() -> Value {
             "get": op("插件", "列出离线目录与原包固定记录，不是安装列表"),
             "post": op_body("插件", "重新核对并显式保存首份固定记录，不授予安装或运行权限", "multipart catalog / package; X-Plugin-Catalog-Sha256, X-Plugin-Id, X-Plugin-Version")
         },
+        "/api/plugins/trials/builtin": {
+            "post": op("插件", "管理员内置 worker 试跑，空请求；默认禁用，不接客户请求或计费")
+        },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
             "patch": op_body("插件", "更新运行容量设置（热生效）", "capacity 配置字段")
@@ -1785,6 +1788,7 @@ mod tests {
         add("/api/plugins/package/receipts", &["get", "post"]);
         add("/api/plugins/package/source-match", &["post"]);
         add("/api/plugins/package/source-locks", &["get", "post"]);
+        add("/api/plugins/trials/builtin", &["post"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);

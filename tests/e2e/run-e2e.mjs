@@ -167,6 +167,27 @@ try {
   await verifyPluginPreviews(page, BASE);
   check('插件预览、回执、原包核对与固定记录（桌面和移动端，不访问外部源）', true);
 
+  const trial = await page.evaluate(async () => {
+    const path = '/api/plugins/trials/builtin';
+    const headers = { Authorization: 'Bearer ' + localStorage.getItem('token') };
+    const deny = await fetch(path, { method: 'POST', credentials: 'omit' });
+    const ok = await fetch(path, { method: 'POST', headers });
+    if (ok.status !== 200) return { denied: deny.status, status: ok.status };
+    const badBody = await fetch(path, { method: 'POST', headers, body: 'not accepted' });
+    const { data } = await ok.json();
+    return { denied: deny.status, status: ok.status, badBody: badBody.status, data };
+  });
+  if (process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') {
+    check('内置 worker 显式试跑（空请求、仅管理员、不接客户流量或计费）',
+      trial.denied === 401 && trial.status === 200 && trial.badBody === 400 &&
+      trial.data?.mode === 'builtin_admin_trial' && trial.data?.trial?.fixture === 'builtin-fixture-v1' &&
+      trial.data?.trial?.heartbeats === 1 && trial.data?.trial?.terminated === true &&
+      trial.data?.customer_routing === 'disabled' && trial.data?.billing === 'not_applicable' &&
+      trial.data?.third_party_execution === 'not_granted');
+  } else {
+    check('内置 worker 默认不可用且未经登录无法访问', trial.denied === 401 && trial.status === 501);
+  }
+
   // 9. 会话撤销：登出后旧 token 立即失效（P1 收尾验收项）
   await page.evaluate(async () => {
     await fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.getItem('token') } });
