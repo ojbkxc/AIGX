@@ -397,6 +397,7 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
   const [personaEditing, setPersonaEditing] = useState<Persona | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const secondaryActions = useRef<HTMLDetailsElement>(null);
+  const [openCardActions, setOpenCardActions] = useState<string | null>(null);
   const runSecondaryAction = (action: () => void) => {
     if (secondaryActions.current) {
       secondaryActions.current.open = false;
@@ -1282,73 +1283,58 @@ function OwnerDreamland({ ownerId, ownerToken }: { ownerId: string; ownerToken: 
                     <MessageCircle size={16} /> {startingId === c.id ? t('正在进入…') : t('开始对话')}
                   </Button>
 
-                  <div className="dreamland-card-actions-more">
+                  <div className="dreamland-card-actions-more"
+                    onBlur={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget)) {
+                        setOpenCardActions((current) => current === c.id ? null : current);
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Escape' || openCardActions !== c.id) return;
+                      event.stopPropagation();
+                      event.currentTarget.querySelector('button')?.focus();
+                      setOpenCardActions(null);
+                    }}>
                     <button
                       type="button"
                       className="dreamland-icon-btn"
-                      onClick={() => beginChat(c, true)}
-                      title={t('重开一条线：新会话 + 选一条开场白')}
-                      aria-label={t('重开一条线：新会话 + 选一条开场白')}
-                      disabled={Boolean(startingId)}
+                      aria-label={t('更多操作')}
+                      aria-expanded={openCardActions === c.id}
+                      onClick={() => setOpenCardActions((current) => current === c.id ? null : c.id)}
                     >
-                      <RotateCcw size={16} />
+                      <MoreHorizontal size={18} aria-hidden="true" />
                     </button>
-                    <button
-                      type="button"
-                      className="dreamland-icon-btn"
-                      onClick={() => openEdit(c)}
-                      title={t('编辑')}
-                      aria-label={t('编辑')}
-                    >
-                      <Pencil size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      className="dreamland-icon-btn"
-                      onClick={() => void exportCard(c, 'json')}
-                      title={t('导出 JSON 角色卡')}
-                      aria-label={t('导出 JSON 角色卡')}
-                    >
-                      <Download size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      className="dreamland-icon-btn"
-                      onClick={() => void exportCard(c, 'png')}
-                      title={t('导出 PNG 角色卡')}
-                      aria-label={t('导出 PNG 角色卡')}
-                    >
-                      <FileImage size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      className="dreamland-icon-btn"
-                      onClick={() => duplicate(c)}
-                      title={t('复制角色')}
-                      aria-label={t('复制角色')}
-                    >
-                      <Copy size={16} />
-                    </button>
-                    {c.id !== defaultId && (
-                      <button
-                        type="button"
-                        className="dreamland-icon-btn"
-                        onClick={() => setDefault(c)}
-                        title={t('设为默认角色')}
-                        aria-label={t('设为默认角色')}
-                      >
-                        <Pin size={16} />
-                      </button>
+                    {openCardActions === c.id && (
+                      <div className="dreamland-card-menu" onClick={(event) => {
+                        if (!(event.target instanceof Element) || !event.target.closest('button:not(:disabled)')) return;
+                        event.currentTarget.parentElement?.querySelector('button')?.focus();
+                        setOpenCardActions(null);
+                      }}>
+                        <Button variant="ghost" onClick={() => beginChat(c, true)} disabled={Boolean(startingId)}>
+                          <RotateCcw size={16} aria-hidden="true" />{t('重开一条线：新会话 + 选一条开场白')}
+                        </Button>
+                        <Button variant="ghost" onClick={() => openEdit(c)}>
+                          <Pencil size={16} aria-hidden="true" />{t('编辑')}
+                        </Button>
+                        <Button variant="ghost" onClick={() => void exportCard(c, 'json')}>
+                          <Download size={16} aria-hidden="true" />{t('导出 JSON 角色卡')}
+                        </Button>
+                        <Button variant="ghost" onClick={() => void exportCard(c, 'png')}>
+                          <FileImage size={16} aria-hidden="true" />{t('导出 PNG 角色卡')}
+                        </Button>
+                        <Button variant="ghost" onClick={() => duplicate(c)}>
+                          <Copy size={16} aria-hidden="true" />{t('复制角色')}
+                        </Button>
+                        {c.id !== defaultId && (
+                          <Button variant="ghost" onClick={() => setDefault(c)}>
+                            <Pin size={16} aria-hidden="true" />{t('设为默认角色')}
+                          </Button>
+                        )}
+                        <Button variant="ghost" className="is-danger" onClick={() => remove(c)}>
+                          <Trash2 size={16} aria-hidden="true" />{t('删除')}
+                        </Button>
+                      </div>
                     )}
-                    <button
-                      type="button"
-                      className="dreamland-icon-btn is-danger"
-                      onClick={() => remove(c)}
-                      title={t('删除')}
-                      aria-label={t('删除')}
-                    >
-                      <Trash2 size={16} />
-                    </button>
                   </div>
                 </footer>
               </article>

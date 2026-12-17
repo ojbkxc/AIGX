@@ -354,61 +354,69 @@
   border: 1px solid color-mix(in srgb, var(--accent-color) 20%, transparent);
 }
 
-/* ── 动作区：主按钮 + ghost 图标行 ─────────────── */
+/* ── 动作区：保留一个主操作，角色管理收进菜单 ── */
 
 .dreamland-card-actions {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin-top: auto;
   padding-top: 4px;
 }
 
 .dreamland-card-actions > button:first-child {
-  flex: 1 1 auto; /* 「开始对话」占满首行剩余宽度 */
-  min-width: 120px;
+  flex: 1;
+  min-width: 0;
 }
 
-.dreamland-card-actions-more {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-  width: 100%; /* 图标行单独换到下一行 */
-}
+.dreamland-card-actions-more { flex: none; }
 
 .dreamland-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
   padding: 0;
-  border: 1px solid transparent;
+  border: 1px solid var(--border-color);
   border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  transition: color 150ms ease, background 150ms ease, border-color 150ms ease;
 }
 
-.dreamland-icon-btn:hover:not(:disabled) {
+.dreamland-icon-btn:is(:hover, [aria-expanded="true"]) {
   color: var(--text-main);
   background: var(--hover-bg);
-  border-color: var(--border-color);
 }
 
-.dreamland-icon-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.dreamland-card:has(.dreamland-card-menu) { z-index: 2; }
+
+.dreamland-card-menu {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% + 4px);
+  display: grid;
+  gap: 2px;
+  max-height: min(320px, 48dvh);
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-lg);
+  background: var(--card-bg);
+  box-shadow: var(--shadow);
+  z-index: 2;
 }
 
-.dreamland-icon-btn.is-danger:hover:not(:disabled) {
-  color: var(--danger-color);
-  border-color: color-mix(in srgb, var(--danger-color) 40%, transparent);
-  background: var(--danger-soft);
+.dreamland-card-menu .btn {
+  min-height: 44px;
+  justify-content: flex-start;
+  text-align: start;
+  white-space: normal;
 }
+
+.dreamland-card-menu .btn.is-danger { color: var(--danger-color); }
+.dreamland-card-menu .btn.is-danger:hover { background: var(--danger-soft); }
 
 /* A plain list makes returning to a conversation as direct as opening a card. */
 .dreamland-history-list {
@@ -1006,12 +1014,7 @@
 
 
   .dreamland-card-actions > button:first-child {
-    flex: 1 1 100%;
     min-height: 44px;
-  }
-
-  .dreamland-card-actions-more {
-    justify-content: center;
   }
 
   .dreamland-icon-btn {

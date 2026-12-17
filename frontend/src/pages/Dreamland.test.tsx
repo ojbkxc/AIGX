@@ -575,7 +575,8 @@ it('从提示词库仅追加到场景草稿，未点保存不会写角色或系�
   seedOneCard();
   localStorage.setItem('aigx_prompts', JSON.stringify([{ name: '森林模板', content: '你们来到森林。', enabled: true }]));
   await renderVerified(<Dreamland />);
-  fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+  fireEvent.click(await screen.findByRole('button', { name: '更多操作' }));
+  fireEvent.click(screen.getByRole('button', { name: '编辑' }));
   const scene = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '场景' });
   fireEvent.change(scene, { target: { value: '之前在山上。' } });
   fireEvent.click(screen.getByText('从提示词库选场景模板'));
@@ -587,23 +588,18 @@ it('从提示词库仅追加到场景草稿，未点保存不会写角色或系�
   expect(localStorage.getItem(DREAMLAND_KEY)).not.toContain('你们来到森林。');
 });
 
-describe('心动梦境 · 动作区收纳（主按钮 + 图标行）', () => {
-  it('图标行 7 个 ghost 按钮全带 aria-label，删除挂 is-danger，主按钮唯一实心', async () => {
+describe('心动梦境 · 动作区收纳', () => {
+  it('默认只露出主操作，展开能访问原有动作，Esc 恢复焦点', async () => {
     seedOneCard();
     const { container } = await renderVerified(<Dreamland />);
-    await screen.findByRole('button', { name: '收藏' });
+    const more = await screen.findByRole('button', { name: '更多操作' });
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: '编辑' })).toBeNull();
+    expect(screen.getByRole('button', { name: '开始对话' }).className).toContain('btn-primary');
+    expect(screen.getByRole('button', { name: '群聊角色：温言' })).toBeTruthy();
 
-    const more = container.querySelector('.dreamland-card-actions-more');
-    expect(more).toBeTruthy();
-    const iconBtns = more?.querySelectorAll('.dreamland-icon-btn') ?? [];
-    expect(iconBtns.length).toBe(7); // 重开/编辑/导出JSON/导出PNG/复制/设为默认/删除
-    for (const btn of Array.from(iconBtns)) {
-      expect(btn.getAttribute('aria-label')).toBeTruthy();
-    }
-    // 删除按钮是唯一的 danger 图标
-    expect(more?.querySelectorAll('.dreamland-icon-btn.is-danger').length).toBe(1);
-
-    // 可访问性回归：原有 aria-label 语义全保留
+    fireEvent.click(more);
+    expect(more.getAttribute('aria-expanded')).toBe('true');
     for (const label of [
       '重开一条线：新会话 + 选一条开场白',
       '编辑',
@@ -612,14 +608,15 @@ describe('心动梦境 · 动作区收纳（主按钮 + 图标行）', () => {
       '复制角色',
       '设为默认角色',
       '删除',
-      '群聊角色：温言',
     ]) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy();
     }
-
-    // 主按钮仍是唯一实心开始对话
-    const start = screen.getByRole('button', { name: '开始对话' });
-    expect(start.className).toContain('btn-primary');
+    expect(container.querySelector('.dreamland-card-menu .is-danger')?.textContent).toContain('删除');
+    const edit = screen.getByRole('button', { name: '编辑' });
+    edit.focus();
+    fireEvent.keyDown(edit, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: '编辑' })).toBeNull();
+    expect(document.activeElement).toBe(more);
   });
 });
 
@@ -670,7 +667,8 @@ describe('心动梦境 · 标签折叠与收藏角标', () => {
 
     await screen.findByText('服务端角色');
     expect(container.querySelector('.dreamland-default-badge')?.textContent).toBe('默认');
-    // 已是默认角色 → 「设为默认」图标按钮不再渲染
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    expect(screen.getByRole('button', { name: '编辑' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '设为默认角色' })).toBeNull();
   });
 });

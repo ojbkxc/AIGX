@@ -33,39 +33,36 @@ export default function ModelPicker({
   compact = false,
 }: ModelPickerProps): JSX.Element {
   const { t } = useTranslation();
-  const [models, setModels] = useState<string[]>(channelModels);
+  const [remoteModels, setRemoteModels] = useState<string[]>([]);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [attempt, setAttempt] = useState(0);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [idx, setIdx] = useState(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  const channelModelsKey = channelModels.join(',');
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  // A locked channel with no declared models must not query the global list.
+  const useChannelList = lockToChannel || channelModels.length > 0;
+  const models = useChannelList ? channelModels : remoteModels;
+  const loading = !useChannelList && loadState === 'loading';
+  const failed = !useChannelList && loadState === 'failed';
 
   useEffect(() => {
-    if (channelModels.length) {
-      setModels(channelModels.slice());
-      return;
-    }
-    // 锁定渠道：空模型列表也只显示空，不回退网关聚合列表
-    if (lockToChannel) {
-      setModels([]);
-      return;
-    }
+    if (useChannelList) return;
     let mounted = true;
+    setLoadState('loading');
+    setRemoteModels([]);
     api.listModels()
-      .then((res) => {
+      .then(({ data }) => {
         if (!mounted) return;
-        const raw = Array.isArray(res) ? res : res?.data;
-        const list: string[] = Array.isArray(raw)
-          ? (raw as Array<string | { id?: string }>)
-            .map((m) => (typeof m === 'string' ? m : m.id))
-            .filter((v): v is string => Boolean(v))
-          : [];
-        setModels(list);
+        setRemoteModels((data ?? []).flatMap((item) =>
+          typeof item?.id === 'string' && item.id.trim() ? [item.id] : []));
+        setLoadState('ready');
       })
-      .catch(() => { /* 模型列表失败静默降级 */ });
+      .catch(() => { if (mounted) setLoadState('failed'); });
     return () => { mounted = false; };
-  }, [channelModelsKey, lockToChannel]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [attempt, useChannelList]);
 
   useEffect(() => {
     const onDoc = (e: MouseEvent): void => {
@@ -105,6 +102,8 @@ export default function ModelPicker({
             <Search size={13} />
             <input
               autoFocus
+              ref={searchRef}
+              aria-label={t('搜索模型…')}
               placeholder={t('搜索模型…')}
               value={query}
               onChange={(e) => { setQuery(e.target.value); setIdx(0); }}
@@ -134,9 +133,21 @@ export default function ModelPicker({
             )}
           </div>
           <div className="model-picker-list">
-            {visible.length === 0 && (
-              <div className="model-picker-empty">{t('无匹配模型')}</div>
-            )}
+            {loading ? (
+              <div className="model-picker-empty" role="status">{t('加载中…')}</div>
+            ) : failed ? (
+              <div className="model-picker-empty model-picker-feedback">
+                <span role="alert">{t('模型列表加载失败，重试不会清除你输入的内容。')}</span>
+                <button type="button" className="btn btn-outline btn-sm"
+                  onClick={() => { searchRef.current?.focus(); setAttempt((n) => n + 1); }}>
+                  {t('重试')}
+                </button>
+              </div>
+            ) : visible.length === 0 ? (
+              <div className="model-picker-empty" role="status">
+                {t(models.length === 0 ? '暂无可用模型' : '无匹配模型')}
+              </div>
+            ) : null}
             {visible.map((m, i) => (
               <button
                 type="button"

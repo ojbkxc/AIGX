@@ -264,3 +264,23 @@ test('换设备缺少角色时保留草稿，只有用户同意才不带角色�
   await expect.poll(() => sent?.message).toBe('待发送测试草稿');
   expect(sent?.system_prompt).toBeUndefined();
 });
+
+test('角色卡只露出主要操作，键盘可展开和退出管理菜单', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/dreamland');
+  const card = page.locator('.dreamland-card').first();
+  const start = card.getByRole('button', { name: '开始对话', exact: true });
+  const more = card.getByRole('button', { name: '更多操作', exact: true });
+  const edit = card.getByRole('button', { name: '编辑', exact: true });
+  await expect(start).toBeVisible();
+  await expect(edit).toHaveCount(0);
+  await more.press('Enter');
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await expect(edit).toBeVisible();
+  await edit.press('Escape');
+  await expect(edit).toHaveCount(0);
+  await expect(more).toBeFocused();
+  if ((page.viewportSize()?.width ?? 0) <= 640) {
+    expect((await more.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  }
+});
