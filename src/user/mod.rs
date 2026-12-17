@@ -90,6 +90,12 @@ pub(crate) struct WalletUsageReceipt {
     pub overdraft: i64,
 }
 
+pub(crate) enum WalletUsageOutcome {
+    Confirmed(WalletUsageReceipt),
+    Rejected,
+    Unconfirmed,
+}
+
 /// 用户记录
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
@@ -1436,14 +1442,30 @@ impl UserStore {
     /// 本入口后至少如实记账，且 `remaining()` 归零后入口预检会拦住后续请求。
     ///
     /// 返回 false 仅表示用户不存在（不存在就无处记账）。
+    #[cfg(test)]
     pub fn charge_or_overdraft(&self, id: &str, amount: i64) -> bool {
+        !matches!(
+            self.charge_or_overdraft_with_receipt(id, amount),
+            WalletUsageOutcome::Rejected
+        )
+    }
+
+    /// Preserve the debit/debt semantics while reporting durable evidence.
+    pub(crate) fn charge_or_overdraft_with_receipt(
+        &self,
+        id: &str,
+        amount: i64,
+    ) -> WalletUsageOutcome {
+        use WalletUsageOutcome::{Confirmed, Rejected, Unconfirmed};
         if amount <= 0 {
-            return true;
+            return Confirmed(WalletUsageReceipt {
+                applied: 0,
+                overdraft: 0,
+            });
         }
         let mut by_id = self.by_id.write();
-        let user = match by_id.get_mut(id) {
-            Some(u) => u,
-            None => return false,
+        let Some(user) = by_id.get_mut(id) else {
+            return Rejected;
         };
         let mut next = user.clone();
         let over = accrue_usage(
@@ -1462,8 +1484,15 @@ impl UserStore {
             );
         }
         next.bump_version();
-        self.finish_wallet_usage(user, next);
-        true
+        let applied = next.used_quota.saturating_sub(user.used_quota);
+        if self.finish_wallet_usage(user, next) {
+            Confirmed(WalletUsageReceipt {
+                applied,
+                overdraft: over,
+            })
+        } else {
+            Unconfirmed
+        }
     }
 
     /// 预留配额（P0-2：逐笔预留，返回 token）。
@@ -2368,6 +2397,30 @@ mod tests {
 
         // 未知用户：无处记账 → false（不 panic）
         assert!(!s.charge_or_overdraft("missing-user", 10));
+    }
+
+    #[test]
+    fn direct_usage_receipt_separates_confirmed_funds_and_debt() {
+        use WalletUsageOutcome::{Confirmed, Rejected, Unconfirmed};
+        let store = store();
+        let user = store
+            .create("direct-debt@test.com", "pw", Role::User, 10)
+            .unwrap();
+        let Confirmed(receipt) = store.charge_or_overdraft_with_receipt(&user.id, 15) else {
+            panic!("wallet write must produce a receipt");
+        };
+        assert_eq!(receipt.applied, 15);
+        assert_eq!(receipt.overdraft, 5);
+        assert!(matches!(
+            store.charge_or_overdraft_with_receipt("missing-user", 1),
+            Rejected
+        ));
+        store.store.delete(&format!("user:{}", user.id)).unwrap();
+        assert!(matches!(
+            store.charge_or_overdraft_with_receipt(&user.id, 2),
+            Unconfirmed
+        ));
+        assert_eq!(store.get_by_id(&user.id).unwrap().used_quota, 17);
     }
 
     /// G2：未超时的预留不受影响。

@@ -542,6 +542,7 @@ impl SubscriptionStore {
     }
 
     /// Debit completed usage directly (legacy non-reservation path).
+    #[cfg(test)]
     pub fn try_charge(&self, id: &str, amount: i64) -> bool {
         self.try_charge_with_receipt(id, amount) != super::DirectChargeOutcome::Rejected
     }

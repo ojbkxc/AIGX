@@ -242,86 +242,81 @@ fn collect_unreserved_usage(
 ) -> i64 {
     // Prometheus 成本指标：pricing 以 USD 计价，cost 是向上取整后的配额（额度），
     // 统一折算为微美元累加，供 /metrics 展示 aigx_cost_usd_total。
-    // P1-5：返回「实际扣除额」而非名义 cost，未扣到的一律不计收入。
-    let mut collected = 0i64;
-    if cost > 0 {
-        crate::metrics::global().record_cost("usd", quota_to_micro_usd(cost));
-        if let Some(uid) = &api_key.user_id {
-            // P2 订阅化：直接扣路径同样优先扣活跃订阅池（最早到期的先用），
-            // 池不足部分回退钱包。订阅禁 overflow 且池不足时整体拒绝。
-            let now = chrono::Utc::now().timestamp();
-            let mut remaining = cost;
-            for sub in state.subscription_store.find_active(uid, now) {
-                if remaining <= 0 {
-                    break;
-                }
-                let pool = if sub.amount_total > 0 {
-                    sub.amount_total - sub.amount_used
-                } else {
-                    remaining
-                };
-                let take = pool.min(remaining);
-                if take > 0 && state.subscription_store.try_charge(&sub.id, take) {
-                    remaining -= take;
-                }
-            }
-            // 订阅池已实收的部分
-            collected = cost - remaining;
-            let charged_wallet = if remaining > 0 {
-                if !state.subscription_store.wallet_overflow_allowed(uid, now) {
-                    // 订阅禁兜底：钱包部分不扣，收入只记订阅池实收（不再记名义 cost）
-                    if let Some(u) = state.user_store.get_by_id(uid) {
-                        state
-                            .notify_service
-                            .notify_spawn(crate::notify::NotifyEvent::QuotaLow {
-                                user_email: u.email.clone(),
-                                remaining: 0,
-                            });
-                    }
-                    state
-                        .api_key_store
-                        .settle_unreserved_usage(&api_key.id, collected);
-                    return collected;
-                }
-                // P0-1：单发计费没有预留兜底，余额不足时 try_charge 会吞单
-                // （不扣钱包、不记 key、cost=0，可无限白嫖）。改走「扣费或
-                // 记欠账」原子入口：全额计入 used_quota，超额部分记
-                // overdraft_quota（与两段式 settle_quota 同口径），
-                // remaining() 归零后入口预检会拦住后续请求。
-                let ok = state.user_store.charge_or_overdraft(uid, remaining);
-                if ok {
-                    collected += remaining;
-                }
-                ok
-            } else {
-                true // 订阅池全额承接
-            };
-            // 额度不足或剩余过低通知（与非流式分支一致）
-            if let Some(u) = state.user_store.get_by_id(uid) {
-                let user_remaining = u.remaining();
-                // 阈值：固定 1000 或 quota 的 10%，取较小者；扣费失败必通知
-                let threshold = (u.quota / 10).clamp(1000, 10000);
-                if !charged_wallet || user_remaining < threshold {
-                    state
-                        .notify_service
-                        .notify_spawn(crate::notify::NotifyEvent::QuotaLow {
-                            user_email: u.email.clone(),
-                            remaining: user_remaining,
-                        });
-                }
-            }
-        } else {
-            collected = cost;
-        }
-
-        // Record usage already collected from the wallet or subscription.
-        // An unbound key itself is the ledger. Do not reapply admission here:
-        // another concurrent request can exhaust the key after this one starts.
+    if cost <= 0 {
+        return 0;
+    }
+    crate::metrics::global().record_cost("usd", quota_to_micro_usd(cost));
+    let Some(uid) = &api_key.user_id else {
+        // An unbound key itself is the quota ledger.
         state
             .api_key_store
-            .settle_unreserved_usage(&api_key.id, collected);
+            .settle_unreserved_usage(&api_key.id, cost);
+        return cost;
+    };
+
+    let mut evidence = SettlementEvidence::default();
+    let mut remaining = cost;
+    let now = chrono::Utc::now().timestamp();
+    for sub in state.subscription_store.find_active(uid, now) {
+        if remaining <= 0 {
+            break;
+        }
+        let pool = if sub.amount_total > 0 {
+            sub.amount_total.saturating_sub(sub.amount_used)
+        } else {
+            remaining
+        };
+        let take = pool.min(remaining);
+        if take > 0 {
+            let outcome = state
+                .subscription_store
+                .try_charge_with_receipt(&sub.id, take);
+            evidence.apply_direct_subscription(&mut remaining, take, outcome);
+        }
     }
-    collected
+
+    let mut wallet_fully_confirmed = remaining == 0;
+    let wallet_blocked =
+        remaining > 0 && !state.subscription_store.wallet_overflow_allowed(uid, now);
+    if remaining > 0 && !wallet_blocked {
+        use crate::user::WalletUsageOutcome::{Confirmed, Rejected, Unconfirmed};
+        match state
+            .user_store
+            .charge_or_overdraft_with_receipt(uid, remaining)
+        {
+            Confirmed(receipt) => {
+                wallet_fully_confirmed = receipt.applied == remaining && receipt.overdraft == 0;
+                evidence.record(remaining, Some(receipt.applied), receipt.overdraft);
+                remaining = 0;
+            }
+            Unconfirmed => {
+                evidence.record(remaining, None, 0);
+                remaining = 0;
+            }
+            Rejected => evidence.record(remaining, Some(0), 0),
+        }
+    }
+    if let Some(u) = state.user_store.get_by_id(uid) {
+        let user_remaining = u.remaining();
+        let threshold = (u.quota / 10).clamp(1000, 10000);
+        if !wallet_fully_confirmed || user_remaining < threshold {
+            state
+                .notify_service
+                .notify_spawn(crate::notify::NotifyEvent::QuotaLow {
+                    user_email: u.email.clone(),
+                    remaining: if wallet_blocked { 0 } else { user_remaining },
+                });
+        }
+    }
+
+    // Keep legacy key consumption for allocated/debited quota, including debt.
+    // Refused wallet overflow is not counted.
+    let metered_cost = cost - remaining;
+    state
+        .api_key_store
+        .settle_unreserved_usage(&api_key.id, metered_cost);
+    evidence.warn_if_incomplete(None, cost, metered_cost);
+    evidence.confirmed
 }
 
 /// 价格快照（P1-8：改价不影响在途预留结算）。
@@ -981,6 +976,35 @@ impl SettlementEvidence {
             0,
         );
     }
+
+    fn apply_direct_subscription(
+        &mut self,
+        remaining: &mut i64,
+        allocated: i64,
+        outcome: crate::plan::DirectChargeOutcome,
+    ) {
+        if outcome != crate::plan::DirectChargeOutcome::Rejected {
+            // Unconfirmed may be applied in memory. Exclude it from every
+            // subsequent pool and wallet debit; it is not confirmed revenue.
+            *remaining -= allocated;
+            self.record_direct_wallet(allocated, outcome);
+        }
+    }
+
+    fn warn_if_incomplete(&self, request_id: Option<&str>, assessed: i64, metered: i64) {
+        if self.unpaid > 0 || self.unconfirmed > 0 || self.overdraft > 0 {
+            tracing::warn!(
+                request_id = request_id.unwrap_or(""),
+                assessed_quota = assessed,
+                metered_quota = metered,
+                confirmed_quota = self.confirmed,
+                unpaid_quota = self.unpaid,
+                unconfirmed_quota = self.unconfirmed,
+                overdraft_quota = self.overdraft,
+                "Usage settlement not fully funded and confirmed; do not automatically retry"
+            );
+        }
+    }
 }
 
 /// 把一笔实际消费按「订阅池 → 用户钱包 → API key」分配结算，并摘除预留。
@@ -1058,18 +1082,7 @@ fn distribute_settlement(
     state
         .api_key_store
         .settle_quota(&api_key.id, reservation.key_token, metered_cost);
-    if evidence.unpaid > 0 || evidence.unconfirmed > 0 || evidence.overdraft > 0 {
-        tracing::warn!(
-            request_id = reservation.request_id.as_deref().unwrap_or(""),
-            assessed_quota = actual_cost,
-            metered_quota = metered_cost,
-            confirmed_quota = evidence.confirmed,
-            unpaid_quota = evidence.unpaid,
-            unconfirmed_quota = evidence.unconfirmed,
-            overdraft_quota = evidence.overdraft,
-            "Usage settlement not fully funded and confirmed; do not automatically retry"
-        );
-    }
+    evidence.warn_if_incomplete(reservation.request_id.as_deref(), actual_cost, metered_cost);
     evidence.confirmed
 }
 
@@ -2170,6 +2183,24 @@ mod price_snapshot_tests {
             assert_eq!(evidence.unpaid, unpaid);
             assert_eq!(evidence.unconfirmed, unconfirmed);
         }
+    }
+
+    #[test]
+    fn direct_subscription_never_passes_unconfirmed_quota_to_wallet() {
+        use crate::plan::DirectChargeOutcome::{Confirmed, Rejected, Unconfirmed};
+        let mut evidence = SettlementEvidence::default();
+        let mut remaining = 150;
+        evidence.apply_direct_subscription(&mut remaining, 100, Unconfirmed);
+        assert_eq!(remaining, 50);
+        evidence.apply_direct_subscription(&mut remaining, 50, Rejected);
+        assert_eq!(remaining, 50);
+        evidence.apply_direct_subscription(&mut remaining, 20, Confirmed);
+        assert_eq!(
+            remaining, 30,
+            "only genuinely unallocated usage can overflow"
+        );
+        assert_eq!(evidence.confirmed, 20);
+        assert_eq!(evidence.unconfirmed, 100);
     }
 
     #[test]
