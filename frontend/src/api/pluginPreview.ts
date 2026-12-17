@@ -276,3 +276,21 @@ export async function listPluginSourceLocks(signal: AbortSignal): Promise<Plugin
   }
   return data.locks.map(copyEvidence);
 }
+
+export async function runBuiltinPluginTrial(signal: AbortSignal): Promise<void> {
+  const res = await fetch('/api/plugins/trials/builtin', {
+    method: 'POST', signal, headers: authHeaders(), credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+  });
+  if (res.status === 401) handleUnauthorized();
+  if (!res.ok) throw Object.assign(new Error('Built-in trial request failed'), { status: res.status });
+  const payload = objectOf(await res.json());
+  const data = objectOf(payload?.data);
+  const trial = objectOf(data?.trial);
+  if (payload?.success !== true || data?.mode !== 'builtin_admin_trial' ||
+      data.customer_routing !== 'disabled' || data.billing !== 'not_applicable' ||
+      data.third_party_execution !== 'not_granted' || trial?.fixture !== 'builtin-fixture-v1' ||
+      trial.protocol !== 1 || trial.heartbeats !== 1 || trial.terminated !== true ||
+      trial.output !== 'builtin fixture completed') {
+    throw new Error('Invalid built-in trial response');
+  }
+}

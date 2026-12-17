@@ -9377,5 +9377,13 @@
   "该插件版本已有不同的固定记录。": "Different source evidence is already pinned for this plugin version.",
   "当前服务器不支持保存固定记录。": "This server does not support saving source evidence.",
   "固定记录已达存储上限。": "Pinned records have reached the storage limit.",
-  "无法完成固定记录操作。": "Could not complete the source evidence operation."
+  "无法完成固定记录操作。": "Could not complete the source evidence operation.",
+  "内置 worker 试跑": "Built-in worker trial",
+  "仅测试内置 worker 的启动、心跳和终止。不运行第三方插件，不接客户请求，也不计费。": "Checks startup, heartbeat, and shutdown of the built-in worker only. No third-party plugins, customer requests, or billing.",
+  "开始内置试跑": "Run built-in trial",
+  "此构建不提供内置试跑。": "The built-in trial is not available in this build.",
+  "内置试跑未启用。": "The built-in trial is disabled.",
+  "已有内置试跑正在进行。": "Another built-in trial is already running.",
+  "内置试跑未通过。": "The built-in trial failed.",
+  "内置试跑通过：心跳和终止均已确认。": "Built-in trial passed: heartbeat and termination verified."
 }
