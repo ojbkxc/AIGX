@@ -1,0 +1,1403 @@
+//! Admin-managed upstream provider accounts bound to plugin supply channels.
+//!
+//! Metadata, session state and encrypted credential references live only in the
+//! server-side store. Browser responses never include credential material or
+//! login context. The plugin authorization runner is not part of this slice:
+//! lifecycle transitions are fenced by account revision and credential generation
+//! so a late login or renewal result can never overwrite a revoked or disabled
+//! account.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::source_match::source_locks::{self, Lock};
+use crate::storage::FileStore;
+
+#[cfg(test)]
+mod tests;
+
+const KEY: &str = "plugin_provider_accounts:v1";
+const AUDIT: &str = "plugin_provider_account_audit:v1";
+const CREDENTIAL_PREFIX: &str = "plugin_provider_account_credential:v1";
+const DEFAULT_TENANT: &str = "default";
+const MAX_ACCOUNTS: usize = 128;
+const MAX_SESSIONS: usize = 512;
+const MAX_FIELDS: usize = 16;
+const MAX_INSTRUCTIONS_CHARS: usize = 1024;
+const MAX_CONTEXT_BYTES: usize = 32 * 1024;
+const MAX_CREDENTIAL_BYTES: usize = 32 * 1024;
+const MAX_SESSION_TTL_MS: u64 = 30 * 60 * 1000;
+const MAX_POLL_AFTER_MS: u32 = 60_000;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Refusal {
+    #[error("local plugin provider account storage unavailable")]
+    Storage,
+    #[error("invalid plugin provider account input")]
+    Input,
+    #[error("no exact recorded source-lock evidence")]
+    EvidenceMissing,
+    #[error("plugin provider account not found")]
+    NotFound,
+    #[error("account changed, or its state does not permit the operation")]
+    Conflict,
+    #[error("plugin provider account capacity reached")]
+    Capacity,
+    #[error("plugin provider account integrity error")]
+    Corrupt,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Status {
+    PendingLogin,
+    Active,
+    Disabled,
+    Revoked,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CredentialRef {
+    generation: u64,
+    version: u64,
+    updated_at_ms: u64,
+    expires_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StoredCredential {
+    schema: u8,
+    envelope: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Account {
+    id: String,
+    tenant_id: String,
+    channel_id: String,
+    provider: String,
+    source_lock: Lock,
+    revision: u64,
+    generation: u64,
+    status: Status,
+    credential: Option<CredentialRef>,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SessionKind {
+    Login,
+    Renewal,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SessionPhase {
+    Pending,
+    Completed,
+    Cancelled,
+    Revoked,
+    Expired,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ChallengeKind {
+    AwaitingAuthorization,
+    Form,
+    AwaitingCallback,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LoginField {
+    name: String,
+    label: String,
+    #[serde(default)]
+    secret: bool,
+    #[serde(default)]
+    required: bool,
+}
+
+/// Structured, text-only login prompt returned by a server-side runner.
+/// Frontends render the strings as text and never execute plugin markup.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginChallenge {
+    kind: ChallengeKind,
+    instructions: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fields: Vec<LoginField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    poll_after_ms: Option<u32>,
+}
+
+impl LoginChallenge {
+    fn valid(&self) -> bool {
+        let instructions_ok = (1..=MAX_INSTRUCTIONS_CHARS)
+            .contains(&self.instructions.chars().count())
+            && !self
+                .instructions
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t');
+        let fields_ok = self.fields.len() <= MAX_FIELDS
+            && self.fields.iter().all(|field| {
+                (1..=32).contains(&field.name.len())
+                    && field
+                        .name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    && (1..=128).contains(&field.label.chars().count())
+                    && !field.label.chars().any(char::is_control)
+            });
+        let mut names = HashSet::new();
+        let unique_names = self
+            .fields
+            .iter()
+            .all(|field| names.insert(field.name.as_str()));
+        let kind_ok = match self.kind {
+            ChallengeKind::Form => !self.fields.is_empty() && self.poll_after_ms.is_none(),
+            ChallengeKind::AwaitingAuthorization | ChallengeKind::AwaitingCallback => {
+                self.fields.is_empty()
+                    && self.poll_after_ms.is_none_or(|ms| ms <= MAX_POLL_AFTER_MS)
+            }
+        };
+        instructions_ok && fields_ok && unique_names && kind_ok
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Session {
+    id: String,
+    tenant_id: String,
+    account_id: String,
+    kind: SessionKind,
+    phase: SessionPhase,
+    expected_revision: u64,
+    expected_generation: u64,
+    created_at_ms: u64,
+    expires_at_ms: u64,
+    // Sealed server-side login context. Cleared on every terminal transition.
+    context_envelope: String,
+    challenge: LoginChallenge,
+    failure_code: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Book {
+    schema: u8,
+    accounts: Vec<Account>,
+    #[serde(default)]
+    sessions: BTreeMap<String, Session>,
+}
+
+fn valid_slug(value: &str, max: usize, extra: &[u8]) -> bool {
+    (1..=max).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || extra.contains(&b))
+}
+
+fn valid_tenant(value: &str) -> bool {
+    valid_slug(value, 64, &[])
+}
+
+fn valid_channel(value: &str) -> bool {
+    valid_slug(value, 128, &[])
+}
+
+fn valid_provider(value: &str) -> bool {
+    valid_slug(value, 128, &[b'.', b':'])
+}
+
+fn actor_valid(actor: &str) -> bool {
+    !actor.is_empty() && actor.len() <= 128 && !actor.chars().any(char::is_control)
+}
+
+fn canonical_uuid(value: &str) -> bool {
+    Uuid::parse_str(value)
+        .is_ok_and(|uuid| uuid.get_version_num() == 4 && uuid.to_string() == value)
+}
+
+fn failure_code_valid(code: &str) -> bool {
+    (1..=64).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn credential_key(tenant_id: &str, account_id: &str, generation: u64) -> String {
+    format!("{CREDENTIAL_PREFIX}:{tenant_id}:{account_id}:{generation}")
+}
+
+fn tombstone() -> Value {
+    json!({"schema": 1, "tombstone": true})
+}
+
+fn audit_event(account: &Account, actor: &str, action: &str, extra: Value) -> (String, Value) {
+    let nonce = Uuid::new_v4().simple().to_string();
+    let key = format!(
+        "{AUDIT}:{}:{}:{}:{nonce}",
+        account.tenant_id, account.id, account.revision
+    );
+    let mut event = json!({
+        "actor_id": actor,
+        "action": action,
+        "tenant_id": account.tenant_id,
+        "account_id": account.id,
+        "channel_id": account.channel_id,
+        "provider": account.provider,
+        "revision": account.revision,
+        "generation": account.generation,
+        "status": account.status,
+        "timestamp_utc_ms": chrono::Utc::now().timestamp_millis(),
+    });
+    if let (Some(target), Some(values)) = (event.as_object_mut(), extra.as_object()) {
+        for (name, value) in values {
+            target.insert(name.clone(), value.clone());
+        }
+    }
+    (key, event)
+}
+
+fn account_eligibility(account: &Account, now_ms: u64) -> DispatchEligibility {
+    let (eligible, reason) = match account.status {
+        Status::PendingLogin => (false, "login_pending"),
+        Status::Disabled => (false, "account_disabled"),
+        Status::Revoked => (false, "account_revoked"),
+        Status::Active => match &account.credential {
+            None => (false, "credential_missing"),
+            Some(credential)
+                if credential
+                    .expires_at_ms
+                    .is_some_and(|expires| now_ms >= expires) =>
+            {
+                (false, "credential_expired")
+            }
+            Some(_) => (true, "eligible"),
+        },
+    };
+    DispatchEligibility {
+        eligible,
+        reason,
+        tenant_id: account.tenant_id.clone(),
+        account_id: account.id.clone(),
+        channel_id: account.channel_id.clone(),
+        provider: account.provider.clone(),
+        generation: account.generation,
+    }
+}
+
+fn effective_session_phase(session: &Session, now_ms: u64) -> SessionPhase {
+    if session.phase == SessionPhase::Pending && now_ms >= session.expires_at_ms {
+        SessionPhase::Expired
+    } else {
+        session.phase
+    }
+}
+
+fn pending_session<'a>(book: &'a Book, account_id: &str, now_ms: u64) -> Option<&'a Session> {
+    book.sessions
+        .values()
+        .filter(|session| {
+            session.account_id == account_id
+                && session.phase == SessionPhase::Pending
+                && now_ms < session.expires_at_ms
+        })
+        .max_by_key(|session| session.created_at_ms)
+}
+
+impl Book {
+    fn new() -> Self {
+        Self {
+            schema: 1,
+            accounts: Vec::new(),
+            sessions: BTreeMap::new(),
+        }
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.schema == 1
+                && self.accounts.len() <= MAX_ACCOUNTS
+                && self.sessions.len() <= MAX_SESSIONS,
+            Refusal::Corrupt
+        );
+        let mut ids = HashSet::new();
+        for account in &self.accounts {
+            anyhow::ensure!(
+                canonical_uuid(&account.id)
+                    && ids.insert(account.id.as_str())
+                    && valid_tenant(&account.tenant_id)
+                    && valid_channel(&account.channel_id)
+                    && valid_provider(&account.provider)
+                    && account.revision >= 1
+                    && account.generation >= 1,
+                Refusal::Corrupt
+            );
+            match (&account.status, &account.credential) {
+                (Status::PendingLogin | Status::Revoked, None) => {}
+                (Status::Active | Status::Disabled, Some(credential)) => {
+                    anyhow::ensure!(
+                        credential.generation == account.generation
+                            && credential.version == account.generation
+                            && credential.expires_at_ms.is_none_or(|expires| expires > 0),
+                        Refusal::Corrupt
+                    );
+                }
+                _ => return Err(Refusal::Corrupt.into()),
+            }
+        }
+        for session in self.sessions.values() {
+            anyhow::ensure!(
+                canonical_uuid(&session.id)
+                    && self
+                        .sessions
+                        .get(&session.id)
+                        .is_some_and(|row| row.id == session.id)
+                    && valid_tenant(&session.tenant_id)
+                    && canonical_uuid(&session.account_id)
+                    && session.expected_revision >= 1
+                    && session.expected_generation >= 1
+                    && session.expires_at_ms > session.created_at_ms
+                    && session.challenge.valid()
+                    && session
+                        .failure_code
+                        .as_deref()
+                        .is_none_or(failure_code_valid),
+                Refusal::Corrupt
+            );
+            let account = self
+                .accounts
+                .iter()
+                .find(|account| account.id == session.account_id)
+                .ok_or(Refusal::Corrupt)?;
+            anyhow::ensure!(account.tenant_id == session.tenant_id, Refusal::Corrupt);
+            match session.phase {
+                SessionPhase::Pending => {
+                    anyhow::ensure!(
+                        account.status != Status::Revoked
+                            && session.expected_revision == account.revision
+                            && session.expected_generation == account.generation
+                            && session.failure_code.is_none()
+                            && session.context_envelope.starts_with("enc1:"),
+                        Refusal::Corrupt
+                    );
+                }
+                SessionPhase::Failed => {
+                    anyhow::ensure!(session.failure_code.is_some(), Refusal::Corrupt);
+                }
+                SessionPhase::Completed
+                | SessionPhase::Cancelled
+                | SessionPhase::Revoked
+                | SessionPhase::Expired => {
+                    anyhow::ensure!(session.failure_code.is_none(), Refusal::Corrupt);
+                    anyhow::ensure!(
+                        session.context_envelope.is_empty()
+                            || session.context_envelope.starts_with("enc1:"),
+                        Refusal::Corrupt
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn find_account(&self, account_id: &str) -> anyhow::Result<&Account> {
+        self.accounts
+            .iter()
+            .find(|account| account.id == account_id)
+            .ok_or_else(|| Refusal::NotFound.into())
+    }
+
+    fn find_tenant_account(&self, tenant_id: &str, account_id: &str) -> anyhow::Result<&Account> {
+        let account = self.find_account(account_id)?;
+        anyhow::ensure!(account.tenant_id == tenant_id, Refusal::NotFound);
+        Ok(account)
+    }
+
+    fn expire_pending(&mut self, now_ms: u64) {
+        for session in self.sessions.values_mut() {
+            if session.phase == SessionPhase::Pending && now_ms >= session.expires_at_ms {
+                session.phase = SessionPhase::Expired;
+                session.context_envelope.clear();
+            }
+        }
+    }
+
+    fn prune_sessions(&mut self) {
+        if self.sessions.len() <= MAX_SESSIONS {
+            return;
+        }
+        let mut terminal: Vec<(u64, String)> = self
+            .sessions
+            .values()
+            .filter(|session| session.phase != SessionPhase::Pending)
+            .map(|session| (session.created_at_ms, session.id.clone()))
+            .collect();
+        terminal.sort();
+        for (_, id) in terminal {
+            if self.sessions.len() <= MAX_SESSIONS {
+                break;
+            }
+            self.sessions.remove(&id);
+        }
+    }
+
+    fn cancel_pending_sessions(&mut self, account_id: &str, phase: SessionPhase) {
+        for session in self.sessions.values_mut() {
+            if session.account_id == account_id && session.phase == SessionPhase::Pending {
+                session.phase = phase;
+                session.context_envelope.clear();
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct CredentialStatus {
+    present: bool,
+    version: Option<u64>,
+    updated_at_ms: Option<u64>,
+    expires_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct DispatchEligibility {
+    pub(crate) eligible: bool,
+    pub(crate) reason: &'static str,
+    pub(crate) tenant_id: String,
+    pub(crate) account_id: String,
+    pub(crate) channel_id: String,
+    pub(crate) provider: String,
+    pub(crate) generation: u64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SessionView {
+    id: String,
+    kind: SessionKind,
+    phase: SessionPhase,
+    expected_revision: u64,
+    expected_generation: u64,
+    created_at_ms: u64,
+    expires_at_ms: u64,
+    challenge: LoginChallenge,
+    failure_code: Option<String>,
+}
+
+impl SessionView {
+    fn from_session(session: &Session, now_ms: u64) -> Self {
+        Self {
+            id: session.id.clone(),
+            kind: session.kind,
+            phase: effective_session_phase(session, now_ms),
+            expected_revision: session.expected_revision,
+            expected_generation: session.expected_generation,
+            created_at_ms: session.created_at_ms,
+            expires_at_ms: session.expires_at_ms,
+            challenge: session.challenge.clone(),
+            failure_code: session.failure_code.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct AccountView {
+    id: String,
+    tenant_id: String,
+    channel_id: String,
+    provider: String,
+    source_lock: Lock,
+    revision: u64,
+    generation: u64,
+    status: Status,
+    credential: CredentialStatus,
+    dispatch: DispatchEligibility,
+    login_session: Option<SessionView>,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+}
+
+impl AccountView {
+    fn from_book(book: &Book, account: &Account, now_ms: u64) -> Self {
+        let credential = match &account.credential {
+            Some(credential) => CredentialStatus {
+                present: true,
+                version: Some(credential.version),
+                updated_at_ms: Some(credential.updated_at_ms),
+                expires_at_ms: credential.expires_at_ms,
+            },
+            None => CredentialStatus {
+                present: false,
+                version: None,
+                updated_at_ms: None,
+                expires_at_ms: None,
+            },
+        };
+        Self {
+            id: account.id.clone(),
+            tenant_id: account.tenant_id.clone(),
+            channel_id: account.channel_id.clone(),
+            provider: account.provider.clone(),
+            source_lock: account.source_lock.clone(),
+            revision: account.revision,
+            generation: account.generation,
+            status: account.status,
+            credential,
+            dispatch: account_eligibility(account, now_ms),
+            login_session: pending_session(book, &account.id, now_ms)
+                .map(|session| SessionView::from_session(session, now_ms)),
+            created_at_ms: account.created_at_ms,
+            updated_at_ms: account.updated_at_ms,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateRequest {
+    #[serde(default)]
+    pub(crate) tenant_id: Option<String>,
+    pub(crate) channel_id: String,
+    pub(crate) source_lock: Lock,
+}
+
+pub(crate) struct CreateInput {
+    pub(crate) tenant_id: Option<String>,
+    pub(crate) channel_id: String,
+    pub(crate) provider: String,
+    pub(crate) source_lock: Lock,
+}
+
+pub(crate) struct ActionInput {
+    pub(crate) expected_revision: u64,
+    pub(crate) actor: String,
+}
+
+pub(crate) struct BeginInput {
+    pub(crate) expected_revision: u64,
+    pub(crate) actor: String,
+    pub(crate) challenge: LoginChallenge,
+    pub(crate) context: String,
+    pub(crate) ttl_ms: u64,
+}
+
+/// Server-side credential material produced by the plugin runner.
+/// Deliberately not `Clone`, `Debug`, `Serialize` or accepted from HTTP JSON.
+pub(crate) struct CredentialMaterial(String);
+
+impl CredentialMaterial {
+    #[cfg(test)]
+    pub(crate) fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn valid(&self) -> bool {
+        !self.0.is_empty() && self.0.len() <= MAX_CREDENTIAL_BYTES && !self.0.contains('\0')
+    }
+}
+
+pub(crate) struct CompleteInput {
+    pub(crate) credential: CredentialMaterial,
+    pub(crate) expires_at_ms: Option<u64>,
+}
+
+pub(crate) struct ProviderAccounts<'a> {
+    store: &'a FileStore,
+    data_dir: PathBuf,
+}
+
+impl<'a> ProviderAccounts<'a> {
+    pub(crate) fn new(store: &'a FileStore, data_dir: PathBuf) -> anyhow::Result<Self> {
+        anyhow::ensure!(store.is_local_sqlite(), Refusal::Storage);
+        Ok(Self { store, data_dir })
+    }
+
+    fn seal(&self, plaintext: &str) -> anyhow::Result<String> {
+        crate::crypto::secret::seal_secret(plaintext, &self.data_dir)
+            .map_err(|_| anyhow::Error::from(Refusal::Storage))
+    }
+
+    fn read_book(&self) -> anyhow::Result<Book> {
+        let book = self.store.get::<Book>(KEY)?.unwrap_or_else(Book::new);
+        book.validate()?;
+        Ok(book)
+    }
+
+    pub(crate) fn list(&self, now_ms: u64) -> anyhow::Result<Vec<AccountView>> {
+        let book = self.read_book()?;
+        Ok(book
+            .accounts
+            .iter()
+            .map(|account| AccountView::from_book(&book, account, now_ms))
+            .collect())
+    }
+
+    pub(crate) fn get(&self, account_id: &str, now_ms: u64) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(canonical_uuid(account_id), Refusal::Input);
+        let book = self.read_book()?;
+        let account = book.find_account(account_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    pub(crate) fn tenant_of(&self, account_id: &str) -> anyhow::Result<String> {
+        anyhow::ensure!(canonical_uuid(account_id), Refusal::Input);
+        let book = self.read_book()?;
+        Ok(book.find_account(account_id)?.tenant_id.clone())
+    }
+
+    pub(crate) fn create(
+        &self,
+        input: CreateInput,
+        actor: String,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        let tenant_id = input.tenant_id.unwrap_or_else(|| DEFAULT_TENANT.to_owned());
+        anyhow::ensure!(
+            valid_tenant(&tenant_id)
+                && valid_channel(&input.channel_id)
+                && valid_provider(&input.provider)
+                && actor_valid(&actor),
+            Refusal::Input
+        );
+        anyhow::ensure!(
+            source_locks::list(self.store)?.contains(&input.source_lock),
+            Refusal::EvidenceMissing
+        );
+        let id = Uuid::new_v4().to_string();
+        let account = Account {
+            id,
+            tenant_id,
+            channel_id: input.channel_id,
+            provider: input.provider,
+            source_lock: input.source_lock,
+            revision: 1,
+            generation: 1,
+            status: Status::PendingLogin,
+            credential: None,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+        };
+        let event = audit_event(&account, &actor, "created", json!({}));
+        let created_id = account.id.clone();
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.unwrap_or_else(Book::new);
+                book.validate()?;
+                anyhow::ensure!(
+                    book.accounts.len() < MAX_ACCOUNTS
+                        && book.accounts.iter().all(|row| row.id != account.id),
+                    Refusal::Capacity
+                );
+                book.accounts.push(account);
+                Ok((book, vec![event]))
+            })?;
+        let account = book.find_account(&created_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    pub(crate) fn login_preconditions(
+        &self,
+        account_id: &str,
+        expected_revision: u64,
+        now_ms: u64,
+    ) -> anyhow::Result<()> {
+        let book = self.read_book()?;
+        let account = book.find_account(account_id)?;
+        anyhow::ensure!(
+            expected_revision != 0
+                && account.revision == expected_revision
+                && account.status != Status::Revoked,
+            Refusal::Conflict
+        );
+        anyhow::ensure!(
+            pending_session(&book, account_id, now_ms).is_none(),
+            Refusal::Conflict
+        );
+        Ok(())
+    }
+
+    pub(crate) fn renewal_preconditions(
+        &self,
+        account_id: &str,
+        expected_revision: u64,
+        now_ms: u64,
+    ) -> anyhow::Result<()> {
+        let book = self.read_book()?;
+        let account = book.find_account(account_id)?;
+        anyhow::ensure!(
+            expected_revision != 0
+                && account.revision == expected_revision
+                && account.status == Status::Active
+                && account.credential.is_some(),
+            Refusal::Conflict
+        );
+        anyhow::ensure!(
+            pending_session(&book, account_id, now_ms).is_none(),
+            Refusal::Conflict
+        );
+        Ok(())
+    }
+
+    /// Creates a server-side login session. Called by the trusted runner
+    /// integration after the plugin produces its first structured challenge.
+    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
+    pub(crate) fn begin_login(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: BeginInput,
+        now_ms: u64,
+    ) -> anyhow::Result<SessionView> {
+        self.begin_session(SessionKind::Login, tenant_id, account_id, input, now_ms)
+    }
+
+    /// Creates a server-side renewal session fenced to the current credential
+    /// generation. Only active accounts with a stored credential qualify.
+    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
+    pub(crate) fn begin_renewal(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: BeginInput,
+        now_ms: u64,
+    ) -> anyhow::Result<SessionView> {
+        self.begin_session(SessionKind::Renewal, tenant_id, account_id, input, now_ms)
+    }
+
+    fn begin_session(
+        &self,
+        kind: SessionKind,
+        tenant_id: &str,
+        account_id: &str,
+        input: BeginInput,
+        now_ms: u64,
+    ) -> anyhow::Result<SessionView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor)
+                && input.challenge.valid()
+                && !input.context.is_empty()
+                && input.context.len() <= MAX_CONTEXT_BYTES
+                && (1..=MAX_SESSION_TTL_MS).contains(&input.ttl_ms),
+            Refusal::Input
+        );
+        let expires_at_ms = now_ms.checked_add(input.ttl_ms).ok_or(Refusal::Input)?;
+        let context_envelope = self.seal(&input.context)?;
+        let session_id = Uuid::new_v4().to_string();
+        let tenant = tenant_id.to_owned();
+        let account = account_id.to_owned();
+        let actor = input.actor;
+        let expected_revision = input.expected_revision;
+        let challenge = input.challenge;
+        let created_id = session_id.clone();
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account = book.find_tenant_account(&tenant, &account)?;
+                anyhow::ensure!(
+                    account.revision == expected_revision
+                        && (match kind {
+                            SessionKind::Login => account.status != Status::Revoked,
+                            SessionKind::Renewal =>
+                                account.status == Status::Active && account.credential.is_some(),
+                        }),
+                    Refusal::Conflict
+                );
+                anyhow::ensure!(
+                    pending_session(&book, &account.id, now_ms).is_none(),
+                    Refusal::Conflict
+                );
+                anyhow::ensure!(
+                    book.sessions.len() < MAX_SESSIONS
+                        || book
+                            .sessions
+                            .values()
+                            .any(|s| s.phase != SessionPhase::Pending),
+                    Refusal::Capacity
+                );
+                let session = Session {
+                    id: session_id,
+                    tenant_id: account.tenant_id.clone(),
+                    account_id: account.id.clone(),
+                    kind,
+                    phase: SessionPhase::Pending,
+                    expected_revision: account.revision,
+                    expected_generation: account.generation,
+                    created_at_ms: now_ms,
+                    expires_at_ms,
+                    context_envelope,
+                    challenge,
+                    failure_code: None,
+                };
+                let action = match kind {
+                    SessionKind::Login => "login_started",
+                    SessionKind::Renewal => "renewal_started",
+                };
+                let (key, mut event) = audit_event(account, &actor, action, json!({}));
+                event["session_id"] = json!(session.id);
+                event["session_kind"] = json!(session.kind);
+                book.sessions.insert(session.id.clone(), session);
+                book.prune_sessions();
+                Ok((book, vec![(key, event)]))
+            })?;
+        let session = book
+            .sessions
+            .get(&created_id)
+            .ok_or_else(|| Refusal::Corrupt)?;
+        Ok(SessionView::from_session(session, now_ms))
+    }
+
+    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
+    pub(crate) fn session_context(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        session_id: &str,
+        now_ms: u64,
+    ) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && canonical_uuid(account_id) && canonical_uuid(session_id),
+            Refusal::Input
+        );
+        let book = self.read_book()?;
+        let session = book.sessions.get(session_id).ok_or(Refusal::NotFound)?;
+        anyhow::ensure!(
+            session.tenant_id == tenant_id
+                && session.account_id == account_id
+                && effective_session_phase(session, now_ms) == SessionPhase::Pending,
+            Refusal::Conflict
+        );
+        crate::crypto::secret::unseal_secret(&session.context_envelope, &self.data_dir)
+            .map_err(|_| anyhow::Error::from(Refusal::Storage))
+    }
+
+    pub(crate) fn cancel_session(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        session_id: &str,
+        input: ActionInput,
+        now_ms: u64,
+    ) -> anyhow::Result<SessionView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && canonical_uuid(session_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        );
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let session_id_owned = session_id.to_owned();
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    book.accounts[account_index].tenant_id == tenant,
+                    Refusal::NotFound
+                );
+                anyhow::ensure!(
+                    book.accounts[account_index].revision == input.expected_revision,
+                    Refusal::Conflict
+                );
+                let (session_id_value, session_kind) = {
+                    let session = book
+                        .sessions
+                        .get_mut(&session_id_owned)
+                        .ok_or(Refusal::NotFound)?;
+                    anyhow::ensure!(
+                        session.account_id == account_id_owned && session.tenant_id == tenant,
+                        Refusal::NotFound
+                    );
+                    anyhow::ensure!(session.phase == SessionPhase::Pending, Refusal::Conflict);
+                    session.phase = SessionPhase::Cancelled;
+                    session.context_envelope.clear();
+                    (session.id.clone(), session.kind)
+                };
+                let action = match session_kind {
+                    SessionKind::Login => "login_cancelled",
+                    SessionKind::Renewal => "renewal_cancelled",
+                };
+                let (key, mut event) = audit_event(
+                    &book.accounts[account_index],
+                    &input.actor,
+                    action,
+                    json!({}),
+                );
+                event["session_id"] = json!(session_id_value);
+                event["session_kind"] = json!(session_kind);
+                Ok((book, vec![(key, event)]))
+            })?;
+        Ok(SessionView::from_session(
+            book.sessions
+                .get(session_id)
+                .ok_or_else(|| anyhow::Error::from(Refusal::Corrupt))?,
+            now_ms,
+        ))
+    }
+
+    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
+    pub(crate) fn fail_session(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        session_id: &str,
+        failure_code: &str,
+        now_ms: u64,
+    ) -> anyhow::Result<SessionView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && canonical_uuid(session_id)
+                && failure_code_valid(failure_code),
+            Refusal::Input
+        );
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let session_id_owned = session_id.to_owned();
+        let code = failure_code.to_owned();
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    book.accounts[account_index].tenant_id == tenant,
+                    Refusal::NotFound
+                );
+                let (session_id_value, session_kind, failure_code) = {
+                    let session = book
+                        .sessions
+                        .get_mut(&session_id_owned)
+                        .ok_or(Refusal::NotFound)?;
+                    anyhow::ensure!(
+                        session.account_id == account_id_owned && session.tenant_id == tenant,
+                        Refusal::NotFound
+                    );
+                    anyhow::ensure!(session.phase == SessionPhase::Pending, Refusal::Conflict);
+                    session.phase = SessionPhase::Failed;
+                    session.failure_code = Some(code);
+                    session.context_envelope.clear();
+                    (
+                        session.id.clone(),
+                        session.kind,
+                        session.failure_code.clone(),
+                    )
+                };
+                let (key, mut event) = audit_event(
+                    &book.accounts[account_index],
+                    "system:runner",
+                    "session_failed",
+                    json!({}),
+                );
+                event["session_id"] = json!(session_id_value);
+                event["session_kind"] = json!(session_kind);
+                event["failure_code"] = json!(failure_code);
+                Ok((book, vec![(key, event)]))
+            })?;
+        Ok(SessionView::from_session(
+            book.sessions
+                .get(session_id)
+                .ok_or_else(|| anyhow::Error::from(Refusal::Corrupt))?,
+            now_ms,
+        ))
+    }
+
+    /// Applies a server-side login or renewal outcome only if the account is
+    /// still on the exact revision and generation captured when the session
+    /// started. A revoked/disabled or renewed account rejects late results and
+    /// writes nothing.
+    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
+    pub(crate) fn complete_session(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        session_id: &str,
+        input: CompleteInput,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && canonical_uuid(session_id)
+                && input.credential.valid()
+                && input.expires_at_ms.is_none_or(|expires| expires > 0),
+            Refusal::Input
+        );
+        let envelope = self.seal(input.credential.as_str())?;
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let session_id_owned = session_id.to_owned();
+        let expires_at_ms = input.expires_at_ms;
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                let account = &mut book.accounts[account_index];
+                anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
+                let session = book
+                    .sessions
+                    .get_mut(&session_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    session.account_id == account_id_owned && session.tenant_id == tenant,
+                    Refusal::NotFound
+                );
+                anyhow::ensure!(
+                    session.phase == SessionPhase::Pending
+                        && now_ms < session.expires_at_ms
+                        && session.expected_revision == account.revision
+                        && session.expected_generation == account.generation,
+                    Refusal::Conflict
+                );
+                match session.kind {
+                    SessionKind::Login => {
+                        anyhow::ensure!(account.status != Status::Revoked, Refusal::Conflict);
+                    }
+                    SessionKind::Renewal => {
+                        anyhow::ensure!(
+                            account.status == Status::Active && account.credential.is_some(),
+                            Refusal::Conflict
+                        );
+                    }
+                }
+                let previous_key = account
+                    .credential
+                    .as_ref()
+                    .map(|_| credential_key(&account.tenant_id, &account.id, account.generation));
+                let new_generation = account.generation.checked_add(1).ok_or(Refusal::Capacity)?;
+                let new_revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                if session.kind == SessionKind::Login && account.status == Status::PendingLogin {
+                    account.status = Status::Active;
+                }
+                account.generation = new_generation;
+                account.revision = new_revision;
+                account.credential = Some(CredentialRef {
+                    generation: new_generation,
+                    version: new_generation,
+                    updated_at_ms: now_ms,
+                    expires_at_ms,
+                });
+                account.updated_at_ms = now_ms;
+                let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
+                let stored = serde_json::to_value(StoredCredential {
+                    schema: 1,
+                    envelope,
+                })?;
+                let action = match session.kind {
+                    SessionKind::Login => "login_completed",
+                    SessionKind::Renewal => "renewal_completed",
+                };
+                let (audit_key, mut event) =
+                    audit_event(account, "system:runner", action, json!({}));
+                event["session_id"] = json!(session.id);
+                event["session_kind"] = json!(session.kind);
+                event["credential_version"] = json!(new_generation);
+                session.phase = SessionPhase::Completed;
+                session.context_envelope.clear();
+                let mut writes = vec![(new_key, stored), (audit_key, event)];
+                if let Some(old_key) = previous_key {
+                    writes.push((old_key, tombstone()));
+                }
+                Ok((book, writes))
+            })?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    pub(crate) fn revoke(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: ActionInput,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        );
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                let account = &mut book.accounts[account_index];
+                anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
+                anyhow::ensure!(
+                    account.revision == input.expected_revision
+                        && account.status != Status::Revoked,
+                    Refusal::Conflict
+                );
+                let previous_key =
+                    credential_key(&account.tenant_id, &account.id, account.generation);
+                account.status = Status::Revoked;
+                account.credential = None;
+                account.generation = account.generation.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.updated_at_ms = now_ms;
+                let (audit_key, event) = audit_event(account, &input.actor, "revoked", json!({}));
+                book.cancel_pending_sessions(&account_id_owned, SessionPhase::Revoked);
+                Ok((book, vec![(previous_key, tombstone()), (audit_key, event)]))
+            })?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    pub(crate) fn disable(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: ActionInput,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        );
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                let account = &mut book.accounts[account_index];
+                anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
+                anyhow::ensure!(
+                    account.revision == input.expected_revision
+                        && account.status == Status::Active
+                        && account.credential.is_some(),
+                    Refusal::Conflict
+                );
+                account.status = Status::Disabled;
+                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.updated_at_ms = now_ms;
+                let (audit_key, event) = audit_event(account, &input.actor, "disabled", json!({}));
+                book.cancel_pending_sessions(&account_id_owned, SessionPhase::Cancelled);
+                Ok((book, vec![(audit_key, event)]))
+            })?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    pub(crate) fn enable(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: ActionInput,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        );
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                let account = &mut book.accounts[account_index];
+                anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
+                anyhow::ensure!(
+                    account.revision == input.expected_revision
+                        && account.status == Status::Disabled
+                        && account.credential.is_some(),
+                    Refusal::Conflict
+                );
+                account.status = Status::Active;
+                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.updated_at_ms = now_ms;
+                let (audit_key, event) = audit_event(account, &input.actor, "enabled", json!({}));
+                Ok((book, vec![(audit_key, event)]))
+            })?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    /// Read-only dispatch eligibility for every account bound to one plugin
+    /// channel/provider. Computed from the current book on every call so
+    /// revocation/disable takes effect immediately for new dispatches.
+    #[allow(dead_code)] // Consumed by the routing integration; exercised by unit tests.
+    pub(crate) fn channel_dispatch_accounts(
+        &self,
+        tenant_id: &str,
+        channel_id: &str,
+        provider: &str,
+        now_ms: u64,
+    ) -> anyhow::Result<Vec<DispatchEligibility>> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && valid_channel(channel_id) && valid_provider(provider),
+            Refusal::Input
+        );
+        let book = self.read_book()?;
+        Ok(book
+            .accounts
+            .iter()
+            .filter(|account| {
+                account.tenant_id == tenant_id
+                    && account.channel_id == channel_id
+                    && account.provider == provider
+            })
+            .map(|account| account_eligibility(account, now_ms))
+            .collect())
+    }
+
+    /// Checks a route binding pinned to an account generation. A stale
+    /// generation or a revoked/disabled account is denied immediately.
+    #[allow(dead_code)] // Consumed by the routing integration; exercised by unit tests.
+    pub(crate) fn bound_dispatch(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        generation: u64,
+        now_ms: u64,
+    ) -> anyhow::Result<DispatchEligibility> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && canonical_uuid(account_id),
+            Refusal::Input
+        );
+        let book = self.read_book()?;
+        let Some(account) = book
+            .accounts
+            .iter()
+            .find(|account| account.id == account_id && account.tenant_id == tenant_id)
+        else {
+            return Ok(DispatchEligibility {
+                eligible: false,
+                reason: "account_not_found",
+                tenant_id: tenant_id.to_owned(),
+                account_id: account_id.to_owned(),
+                channel_id: String::new(),
+                provider: String::new(),
+                generation,
+            });
+        };
+        if generation != account.generation {
+            return Ok(DispatchEligibility {
+                eligible: false,
+                reason: "generation_stale",
+                tenant_id: account.tenant_id.clone(),
+                account_id: account.id.clone(),
+                channel_id: account.channel_id.clone(),
+                provider: account.provider.clone(),
+                generation,
+            });
+        }
+        Ok(account_eligibility(account, now_ms))
+    }
+
+    /// Decrypts the credential for the trusted server-side runner only. Fails
+    /// closed for revoked, disabled, pending or generation-stale accounts.
+    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
+    pub(crate) fn reveal_credential(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        expected_generation: u64,
+    ) -> anyhow::Result<CredentialMaterial> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && canonical_uuid(account_id) && expected_generation >= 1,
+            Refusal::Input
+        );
+        let book = self.read_book()?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        anyhow::ensure!(
+            account.status == Status::Active
+                && account.generation == expected_generation
+                && account
+                    .credential
+                    .as_ref()
+                    .is_some_and(|credential| credential.generation == expected_generation),
+            Refusal::Conflict
+        );
+        let stored: Option<StoredCredential> = self
+            .store
+            .get(&credential_key(tenant_id, account_id, expected_generation))?
+            .ok_or(Refusal::Conflict)?;
+        anyhow::ensure!(stored.schema == 1, Refusal::Corrupt);
+        let plaintext = crate::crypto::secret::unseal_secret(&stored.envelope, &self.data_dir)
+            .map_err(|_| Refusal::Storage)?;
+        anyhow::ensure!(
+            !plaintext.is_empty() && plaintext.len() <= MAX_CREDENTIAL_BYTES,
+            Refusal::Corrupt
+        );
+        Ok(CredentialMaterial(plaintext))
+    }
+}

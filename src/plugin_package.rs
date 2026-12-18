@@ -18,6 +18,8 @@ mod login_attempt_fixture;
 #[cfg(all(test, feature = "sqlite-kv"))]
 mod model_draft_fixture;
 #[cfg(feature = "sqlite-kv")]
+pub(crate) mod provider_accounts;
+#[cfg(feature = "sqlite-kv")]
 pub(crate) mod receipts;
 mod scheduled_task;
 pub(crate) mod source_match;

@@ -1,0 +1,1094 @@
+use super::*;
+use serde_json::{json, Value};
+use std::sync::Barrier;
+use std::thread;
+
+const ACTOR: &str = "fixture-admin";
+const TTL: u64 = 60_000;
+
+fn lock() -> Lock {
+    serde_json::from_value(json!({
+        "id": "agent2api-wasm-atomcode",
+        "version": "0.1.0-beta.2",
+        "target": "wasm32-unknown-unknown",
+        "catalog_sha256": "a".repeat(64),
+        "archive_sha256": "b".repeat(64),
+        "archive_bytes": 1234,
+    }))
+    .unwrap()
+}
+
+fn open(dir: &std::path::Path) -> FileStore {
+    let store = FileStore::open(dir.to_path_buf()).unwrap();
+    store
+        .put(
+            "plugin_source_locks:v1",
+            &json!({"schema": 1, "entries": [lock()]}),
+        )
+        .unwrap();
+    store
+}
+
+fn accounts(store: &FileStore, dir: &std::path::Path) -> ProviderAccounts<'_> {
+    ProviderAccounts::new(store, dir.to_path_buf()).unwrap()
+}
+
+fn create(
+    accounts: &ProviderAccounts<'_>,
+    tenant: Option<&str>,
+    channel: &str,
+    provider: &str,
+    now_ms: u64,
+) -> AccountView {
+    accounts
+        .create(
+            CreateInput {
+                tenant_id: tenant.map(str::to_owned),
+                channel_id: channel.to_owned(),
+                provider: provider.to_owned(),
+                source_lock: lock(),
+            },
+            ACTOR.into(),
+            now_ms,
+        )
+        .unwrap()
+}
+
+fn challenge(text: &str) -> LoginChallenge {
+    serde_json::from_value(json!({
+        "kind": "awaiting_authorization",
+        "instructions": text,
+    }))
+    .unwrap()
+}
+
+fn begin(
+    accounts: &ProviderAccounts<'_>,
+    tenant: &str,
+    id: &str,
+    revision: u64,
+    now_ms: u64,
+) -> SessionView {
+    accounts
+        .begin_login(
+            tenant,
+            id,
+            BeginInput {
+                expected_revision: revision,
+                actor: ACTOR.into(),
+                challenge: challenge("Open the upstream page and approve this device."),
+                context: format!("server-login-context-{tenant}"),
+                ttl_ms: TTL,
+            },
+            now_ms,
+        )
+        .unwrap()
+}
+
+fn complete(
+    accounts: &ProviderAccounts<'_>,
+    tenant: &str,
+    id: &str,
+    session_id: &str,
+    credential: &str,
+    expires_at_ms: Option<u64>,
+    now_ms: u64,
+) -> anyhow::Result<AccountView> {
+    accounts.complete_session(
+        tenant,
+        id,
+        session_id,
+        CompleteInput {
+            credential: CredentialMaterial::new(credential),
+            expires_at_ms,
+        },
+        now_ms,
+    )
+}
+
+fn action(expected_revision: u64) -> ActionInput {
+    ActionInput {
+        expected_revision,
+        actor: ACTOR.into(),
+    }
+}
+
+fn refusal<T>(result: anyhow::Result<T>, expected: fn(&Refusal) -> bool) {
+    let error = match result {
+        Ok(_) => panic!("expected refusal"),
+        Err(error) => error,
+    };
+    assert!(
+        error.downcast_ref::<Refusal>().is_some_and(expected),
+        "unexpected error: {error}"
+    );
+}
+
+fn is_conflict(refusal: &Refusal) -> bool {
+    matches!(refusal, Refusal::Conflict)
+}
+
+fn is_not_found(refusal: &Refusal) -> bool {
+    matches!(refusal, Refusal::NotFound)
+}
+
+fn is_input(refusal: &Refusal) -> bool {
+    matches!(refusal, Refusal::Input)
+}
+
+fn is_evidence(refusal: &Refusal) -> bool {
+    matches!(refusal, Refusal::EvidenceMissing)
+}
+
+#[test]
+fn two_isolated_accounts_keep_credentials_server_side() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let b = create(
+        &registry,
+        Some("tenant-b"),
+        "channel-b",
+        "provider-b",
+        1_010,
+    );
+    assert_eq!(a.status, Status::PendingLogin);
+    assert_eq!(b.status, Status::PendingLogin);
+    assert_eq!(a.revision, 1);
+    assert_eq!(a.generation, 1);
+
+    let marker_a = "credential-marker-A-9f2c7b";
+    let marker_b = "credential-marker-B-4d8e1a";
+    let session_a = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    assert_eq!(session_a.phase, SessionPhase::Pending);
+    assert_eq!(
+        registry
+            .session_context("tenant-a", &a.id, &session_a.id, 1_101)
+            .unwrap(),
+        "server-login-context-tenant-a"
+    );
+    // Another tenant, account, or session cannot touch this login.
+    refusal(
+        registry.begin_login(
+            "tenant-b",
+            &a.id,
+            BeginInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                challenge: challenge("cross tenant"),
+                context: "server-login-context-tenant-a".into(),
+                ttl_ms: TTL,
+            },
+            1_102,
+        ),
+        is_not_found,
+    );
+    refusal(
+        complete(
+            &registry,
+            "tenant-b",
+            &a.id,
+            &session_a.id,
+            marker_a,
+            None,
+            1_110,
+        ),
+        is_not_found,
+    );
+    refusal(
+        complete(
+            &registry,
+            "tenant-a",
+            &b.id,
+            &session_a.id,
+            marker_a,
+            None,
+            1_110,
+        ),
+        is_not_found,
+    );
+    let a_active = complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &session_a.id,
+        marker_a,
+        Some(50_000),
+        1_200,
+    )
+    .unwrap();
+    assert_eq!(a_active.status, Status::Active);
+    assert_eq!(a_active.revision, 2);
+    assert_eq!(a_active.generation, 2);
+    assert!(a_active.credential.present);
+    assert_eq!(a_active.credential.version, Some(2));
+    assert_eq!(a_active.credential.expires_at_ms, Some(50_000));
+    assert_eq!(a_active.dispatch.reason, "eligible");
+    assert!(a_active.dispatch.eligible);
+
+    let session_b = begin(&registry, "tenant-b", &b.id, 1, 1_210);
+    let b_active = complete(
+        &registry,
+        "tenant-b",
+        &b.id,
+        &session_b.id,
+        marker_b,
+        None,
+        1_220,
+    )
+    .unwrap();
+    assert_eq!(b_active.status, Status::Active);
+
+    // Credentials are isolated per tenant + account + generation.
+    assert_eq!(
+        registry
+            .reveal_credential("tenant-a", &a.id, 2)
+            .unwrap()
+            .as_str(),
+        marker_a
+    );
+    assert_eq!(
+        registry
+            .reveal_credential("tenant-b", &b.id, 2)
+            .unwrap()
+            .as_str(),
+        marker_b
+    );
+    refusal(
+        registry.reveal_credential("tenant-b", &a.id, 2),
+        is_not_found,
+    );
+    refusal(
+        registry.reveal_credential("tenant-a", &b.id, 2),
+        is_not_found,
+    );
+    refusal(
+        registry.reveal_credential("tenant-a", &a.id, 1),
+        is_conflict,
+    );
+    refusal(
+        registry.session_context("tenant-a", &a.id, &session_a.id, 1_300),
+        is_conflict,
+    );
+
+    // Nothing browser-facing, stored metadata, or audited leaks material.
+    let view_a = serde_json::to_value(registry.get(&a.id, 1_300).unwrap()).unwrap();
+    let view_b = serde_json::to_value(registry.get(&b.id, 1_300).unwrap()).unwrap();
+    let list = serde_json::to_value(registry.list(1_300).unwrap()).unwrap();
+    let book = store.get::<Value>(KEY).unwrap().unwrap();
+    for text in [
+        marker_a,
+        marker_b,
+        "server-login-context-tenant-a",
+        "server-login-context-tenant-b",
+        "enc1:",
+        "envelope",
+    ] {
+        let view_a_text = view_a.to_string();
+        let view_b_text = view_b.to_string();
+        let list_text = list.to_string();
+        assert!(!view_a_text.contains(text), "view leaked {text}");
+        assert!(!view_b_text.contains(text), "view leaked {text}");
+        assert!(!list_text.contains(text), "list leaked {text}");
+    }
+    let book_text = book.to_string();
+    for text in [
+        marker_a,
+        marker_b,
+        "server-login-context-tenant-a",
+        "server-login-context-tenant-b",
+        "enc1:",
+    ] {
+        assert!(!book_text.contains(text), "stored book leaked {text}");
+    }
+    assert!(store
+        .get::<Value>(&credential_key("tenant-a", &a.id, 2))
+        .unwrap()
+        .unwrap()
+        .to_string()
+        .contains("enc1:"));
+    let mut audit_keys = store.list(AUDIT).unwrap();
+    audit_keys.sort();
+    assert!(!audit_keys.is_empty());
+    for key in audit_keys {
+        let text = store.get::<Value>(&key).unwrap().unwrap().to_string();
+        for marker in [
+            marker_a,
+            marker_b,
+            "server-login-context-tenant-a",
+            "server-login-context-tenant-b",
+            "enc1:",
+            "envelope",
+        ] {
+            assert!(!text.contains(marker), "audit {key} leaked {marker}");
+        }
+    }
+    // Dispatch eligibility is scoped by tenant, channel and provider.
+    let list_a = registry
+        .channel_dispatch_accounts("tenant-a", "channel-a", "provider-a", 1_300)
+        .unwrap();
+    assert_eq!(list_a.len(), 1);
+    assert_eq!(list_a[0].account_id, a.id);
+    assert!(list_a[0].eligible);
+    let snapshot = serde_json::to_value(
+        registry
+            .bound_dispatch("tenant-a", &a.id, 2, 1_300)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!snapshot.to_string().contains(marker_a));
+    assert!(!snapshot.to_string().contains("enc1:"));
+    assert!(!snapshot.to_string().contains("envelope"));
+    assert!(registry
+        .channel_dispatch_accounts("tenant-b", "channel-a", "provider-a", 1_300)
+        .unwrap()
+        .is_empty());
+    assert!(
+        registry
+            .bound_dispatch("tenant-a", &a.id, 2, 1_300)
+            .unwrap()
+            .eligible
+    );
+    assert_eq!(
+        registry
+            .bound_dispatch("tenant-b", &a.id, 2, 1_300)
+            .unwrap()
+            .reason,
+        "account_not_found"
+    );
+    // An active account's second login is isolated and its session context is sealed.
+    let relogin = begin(&registry, "tenant-a", &a.id, 2, 1_400);
+    let stored = store.get::<Value>(KEY).unwrap().unwrap().to_string();
+    assert!(!stored.contains("server-login-context-tenant-a"));
+    assert!(serde_json::to_value(&relogin)
+        .unwrap()
+        .to_string()
+        .contains("awaiting_authorization"));
+}
+
+#[test]
+fn cancelled_failed_and_revoked_logins_cannot_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+
+    let session = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    let cancelled = registry
+        .cancel_session("tenant-a", &a.id, &session.id, action(1), 1_110)
+        .unwrap();
+    assert_eq!(cancelled.phase, SessionPhase::Cancelled);
+    refusal(
+        registry.cancel_session("tenant-a", &a.id, &session.id, action(1), 1_120),
+        is_conflict,
+    );
+    refusal(
+        complete(
+            &registry,
+            "tenant-a",
+            &a.id,
+            &session.id,
+            "late-marker",
+            None,
+            1_130,
+        ),
+        is_conflict,
+    );
+    let unchanged = registry.get(&a.id, 1_130).unwrap();
+    assert_eq!(unchanged.status, Status::PendingLogin);
+    assert_eq!(unchanged.revision, 1);
+    assert!(!unchanged.credential.present);
+
+    let failed_session = begin(&registry, "tenant-a", &a.id, 1, 1_140);
+    let failed = registry
+        .fail_session(
+            "tenant-a",
+            &a.id,
+            &failed_session.id,
+            "upstream_denied",
+            1_150,
+        )
+        .unwrap();
+    assert_eq!(failed.phase, SessionPhase::Failed);
+    assert_eq!(failed.failure_code.as_deref(), Some("upstream_denied"));
+    refusal(
+        complete(
+            &registry,
+            "tenant-a",
+            &a.id,
+            &failed_session.id,
+            "late-marker-2",
+            None,
+            1_160,
+        ),
+        is_conflict,
+    );
+
+    let stale = begin(&registry, "tenant-a", &a.id, 1, 1_170);
+    let revoked = registry
+        .revoke("tenant-a", &a.id, action(1), 1_180)
+        .unwrap();
+    assert_eq!(revoked.status, Status::Revoked);
+    assert_eq!(revoked.revision, 2);
+    assert_eq!(revoked.generation, 2);
+    assert!(!revoked.credential.present);
+    assert_eq!(revoked.dispatch.reason, "account_revoked");
+    refusal(
+        complete(
+            &registry,
+            "tenant-a",
+            &a.id,
+            &stale.id,
+            "late-marker-3",
+            None,
+            1_190,
+        ),
+        is_conflict,
+    );
+    refusal(
+        registry.reveal_credential("tenant-a", &a.id, 1),
+        is_conflict,
+    );
+    refusal(registry.login_preconditions(&a.id, 2, 1_200), is_conflict);
+    refusal(
+        registry.begin_renewal(
+            "tenant-a",
+            &a.id,
+            BeginInput {
+                expected_revision: 2,
+                actor: ACTOR.into(),
+                challenge: challenge("renew revoked"),
+                context: "server-login-context-tenant-a".into(),
+                ttl_ms: TTL,
+            },
+            1_200,
+        ),
+        is_conflict,
+    );
+    let stored = store.get::<Value>(KEY).unwrap().unwrap().to_string();
+    for marker in ["late-marker", "late-marker-2", "late-marker-3"] {
+        assert!(!stored.contains(marker));
+    }
+    let final_view = serde_json::to_value(registry.get(&a.id, 1_300).unwrap()).unwrap();
+    assert_eq!(final_view["status"], "revoked");
+    assert_eq!(final_view["credential"]["present"], false);
+    assert_eq!(final_view["dispatch"]["eligible"], false);
+    assert_eq!(final_view["dispatch"]["reason"], "account_revoked");
+}
+
+#[test]
+fn renewal_is_generation_fenced_and_clears_previous_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let login = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &login.id,
+        "renew-marker-v1",
+        None,
+        1_200,
+    )
+    .unwrap();
+
+    let renewal = registry
+        .begin_renewal(
+            "tenant-a",
+            &a.id,
+            BeginInput {
+                expected_revision: 2,
+                actor: ACTOR.into(),
+                challenge: challenge("Renew upstream authorization."),
+                context: "server-renewal-context".into(),
+                ttl_ms: TTL,
+            },
+            1_300,
+        )
+        .unwrap();
+    assert_eq!(renewal.kind, SessionKind::Renewal);
+    assert_eq!(renewal.expected_revision, 2);
+    assert_eq!(renewal.expected_generation, 2);
+
+    // Revocation wins; the late renewal result must not write a credential or revive.
+    let revoked = registry
+        .revoke("tenant-a", &a.id, action(2), 1_310)
+        .unwrap();
+    assert_eq!(revoked.status, Status::Revoked);
+    assert_eq!(revoked.generation, 3);
+    refusal(
+        complete(
+            &registry,
+            "tenant-a",
+            &a.id,
+            &renewal.id,
+            "renew-marker-stale",
+            None,
+            1_320,
+        ),
+        is_conflict,
+    );
+    let after = registry.get(&a.id, 1_330).unwrap();
+    assert_eq!(after.status, Status::Revoked);
+    assert!(!after.credential.present);
+    assert_eq!(
+        registry
+            .bound_dispatch("tenant-a", &a.id, 2, 1_330)
+            .unwrap()
+            .reason,
+        "generation_stale"
+    );
+    assert_eq!(
+        registry
+            .bound_dispatch("tenant-a", &a.id, 3, 1_330)
+            .unwrap()
+            .reason,
+        "account_revoked"
+    );
+
+    // A second account renews normally and the previous generation is invalidated.
+    let b = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_400,
+    );
+    let b_login = begin(&registry, "tenant-a", &b.id, 1, 1_410);
+    complete(
+        &registry,
+        "tenant-a",
+        &b.id,
+        &b_login.id,
+        "renew-marker-b-v1",
+        None,
+        1_420,
+    )
+    .unwrap();
+    let b_renewal = registry
+        .begin_renewal(
+            "tenant-a",
+            &b.id,
+            BeginInput {
+                expected_revision: 2,
+                actor: ACTOR.into(),
+                challenge: challenge("Renew upstream authorization."),
+                context: "server-renewal-context-b".into(),
+                ttl_ms: TTL,
+            },
+            1_430,
+        )
+        .unwrap();
+    let renewed = complete(
+        &registry,
+        "tenant-a",
+        &b.id,
+        &b_renewal.id,
+        "renew-marker-b-v2",
+        Some(99_000),
+        1_440,
+    )
+    .unwrap();
+    assert_eq!(renewed.status, Status::Active);
+    assert_eq!(renewed.revision, 3);
+    assert_eq!(renewed.generation, 3);
+    assert_eq!(renewed.credential.version, Some(3));
+    assert_eq!(
+        registry
+            .reveal_credential("tenant-a", &b.id, 3)
+            .unwrap()
+            .as_str(),
+        "renew-marker-b-v2"
+    );
+    refusal(
+        registry.reveal_credential("tenant-a", &b.id, 2),
+        is_conflict,
+    );
+    assert_eq!(
+        registry
+            .bound_dispatch("tenant-a", &b.id, 2, 1_450)
+            .unwrap()
+            .reason,
+        "generation_stale"
+    );
+    assert!(
+        registry
+            .bound_dispatch("tenant-a", &b.id, 3, 1_450)
+            .unwrap()
+            .eligible
+    );
+    let old = store
+        .get::<Value>(&credential_key("tenant-a", &b.id, 2))
+        .unwrap()
+        .unwrap()
+        .to_string();
+    assert!(!old.contains("enc1:") && !old.contains("renew-marker-b-v1"));
+    let current = store
+        .get::<Value>(&credential_key("tenant-a", &b.id, 3))
+        .unwrap()
+        .unwrap()
+        .to_string();
+    assert!(current.contains("enc1:") && !current.contains("renew-marker-b-v2"));
+    // The revoked account still has no credential even after other accounts renew.
+    assert_eq!(registry.get(&a.id, 1_450).unwrap().status, Status::Revoked);
+}
+
+#[test]
+fn disable_and_enable_immediately_gate_dispatch_and_cancel_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let login = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    let active = complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &login.id,
+        "disable-marker",
+        Some(5_000),
+        1_200,
+    )
+    .unwrap();
+    assert!(active.dispatch.eligible);
+    assert!(registry.list(4_999).unwrap()[0].dispatch.eligible);
+    assert_eq!(
+        registry.list(5_000).unwrap()[0].dispatch.reason,
+        "credential_expired"
+    );
+    refusal(
+        complete(
+            &registry,
+            "tenant-a",
+            &a.id,
+            &login.id,
+            "replay-marker",
+            None,
+            1_250,
+        ),
+        is_conflict,
+    );
+
+    let renewal = registry
+        .begin_renewal(
+            "tenant-a",
+            &a.id,
+            BeginInput {
+                expected_revision: 2,
+                actor: ACTOR.into(),
+                challenge: challenge("Renew upstream authorization."),
+                context: "server-renewal-context-disable".into(),
+                ttl_ms: TTL,
+            },
+            1_260,
+        )
+        .unwrap();
+    let disabled = registry
+        .disable("tenant-a", &a.id, action(2), 1_270)
+        .unwrap();
+    assert_eq!(disabled.status, Status::Disabled);
+    assert_eq!(disabled.revision, 3);
+    assert_eq!(disabled.generation, 2);
+    assert!(disabled.credential.present);
+    assert_eq!(disabled.dispatch.reason, "account_disabled");
+    assert!(!disabled.dispatch.eligible);
+    refusal(
+        complete(
+            &registry,
+            "tenant-a",
+            &a.id,
+            &renewal.id,
+            "disable-renewal-marker",
+            None,
+            1_280,
+        ),
+        is_conflict,
+    );
+    refusal(
+        registry.reveal_credential("tenant-a", &a.id, 2),
+        is_conflict,
+    );
+    refusal(registry.renewal_preconditions(&a.id, 3, 1_290), is_conflict);
+    refusal(
+        registry.disable("tenant-a", &a.id, action(3), 1_290),
+        is_conflict,
+    );
+
+    let enabled = registry
+        .enable("tenant-a", &a.id, action(3), 1_300)
+        .unwrap();
+    assert_eq!(enabled.status, Status::Active);
+    assert_eq!(enabled.revision, 4);
+    assert_eq!(enabled.generation, 2);
+    assert_eq!(enabled.dispatch.reason, "eligible");
+    assert!(
+        registry
+            .bound_dispatch("tenant-a", &a.id, 2, 1_300)
+            .unwrap()
+            .eligible
+    );
+    // A session started before disable cannot apply after enable.
+    refusal(
+        complete(
+            &registry,
+            "tenant-a",
+            &a.id,
+            &renewal.id,
+            "disable-renewal-marker",
+            None,
+            1_310,
+        ),
+        is_conflict,
+    );
+    let revoked = registry
+        .revoke("tenant-a", &a.id, action(4), 1_320)
+        .unwrap();
+    assert_eq!(revoked.status, Status::Revoked);
+    assert_eq!(revoked.generation, 3);
+    assert_eq!(revoked.dispatch.reason, "account_revoked");
+    refusal(
+        registry.enable("tenant-a", &a.id, action(5), 1_330),
+        is_conflict,
+    );
+}
+
+#[test]
+fn concurrent_revoke_and_completion_never_resurrect_revoked_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let first_store = open(dir.path());
+    let second_store = FileStore::open(dir.path().to_path_buf()).unwrap();
+    let first = accounts(&first_store, dir.path());
+    let second = accounts(&second_store, dir.path());
+    // Warm the server-side encryption key before racing writers.
+    crate::crypto::secret::seal_secret("warm", dir.path()).unwrap();
+
+    for round in 0..4u64 {
+        let base = 10_000 + round * 1_000;
+        let a = create(&first, Some("tenant-a"), "channel-a", "provider-a", base);
+        let session = begin(&first, "tenant-a", &a.id, 1, base + 10);
+        let marker = format!("race-marker-{round}");
+        let ready = Barrier::new(2);
+        let (completed, revoked) = thread::scope(|scope| {
+            let completed = scope.spawn(|| {
+                ready.wait();
+                complete(
+                    &first,
+                    "tenant-a",
+                    &a.id,
+                    &session.id,
+                    &marker,
+                    None,
+                    base + 30,
+                )
+            });
+            let revoked = {
+                ready.wait();
+                second.revoke("tenant-a", &a.id, action(1), base + 20)
+            };
+            (completed.join().unwrap(), revoked)
+        });
+        let current = first.get(&a.id, base + 100).unwrap();
+        match (&completed, &revoked) {
+            (Ok(_), Err(error)) => {
+                assert!(error.downcast_ref::<Refusal>().is_some_and(is_conflict));
+                assert_eq!(current.status, Status::Active);
+                // Revocation with the fresh revision then wins and destroys the credential.
+                let revoked = first
+                    .revoke("tenant-a", &a.id, action(2), base + 200)
+                    .unwrap();
+                assert_eq!(revoked.status, Status::Revoked);
+                refusal(
+                    complete(
+                        &first,
+                        "tenant-a",
+                        &a.id,
+                        &session.id,
+                        &marker,
+                        None,
+                        base + 210,
+                    ),
+                    is_conflict,
+                );
+            }
+            (Err(error), Ok(_)) => {
+                assert!(error.downcast_ref::<Refusal>().is_some_and(is_conflict));
+                assert_eq!(current.status, Status::Revoked);
+            }
+            _ => panic!("exactly one of completion and revocation must commit"),
+        }
+        let final_view = first.get(&a.id, base + 300).unwrap();
+        assert_eq!(final_view.status, Status::Revoked);
+        assert!(!final_view.credential.present);
+        assert!(!final_view.dispatch.eligible);
+        refusal(
+            first.reveal_credential("tenant-a", &a.id, final_view.generation),
+            is_conflict,
+        );
+        let stored = first_store.get::<Value>(KEY).unwrap().unwrap().to_string();
+        assert!(!stored.contains(marker.as_str()));
+        let view_text = serde_json::to_value(&final_view).unwrap().to_string();
+        assert!(!view_text.contains(marker.as_str()));
+        for key in first_store.list(&format!("{CREDENTIAL_PREFIX}:")).unwrap() {
+            let value = first_store.get::<Value>(&key).unwrap().unwrap().to_string();
+            assert!(
+                !value.contains(marker.as_str()),
+                "stored credential leaked marker"
+            );
+        }
+    }
+
+    // Two concurrent completions for the same login session: one winner only.
+    let a = create(&first, Some("tenant-a"), "channel-a", "provider-a", 20_000);
+    let session = begin(&first, "tenant-a", &a.id, 1, 20_010);
+    let ready = Barrier::new(2);
+    let (left, right) = thread::scope(|scope| {
+        let left = scope.spawn(|| {
+            ready.wait();
+            complete(
+                &first,
+                "tenant-a",
+                &a.id,
+                &session.id,
+                "completion-left",
+                None,
+                20_030,
+            )
+        });
+        ready.wait();
+        let right = complete(
+            &second,
+            "tenant-a",
+            &a.id,
+            &session.id,
+            "completion-right",
+            None,
+            20_030,
+        );
+        (left.join().unwrap(), right)
+    });
+    let winner = match (left, right) {
+        (Ok(winner), Err(error)) | (Err(error), Ok(winner)) => {
+            assert!(error.downcast_ref::<Refusal>().is_some_and(is_conflict));
+            winner
+        }
+        _ => panic!("exactly one completion must commit"),
+    };
+    assert_eq!(winner.status, Status::Active);
+    assert_eq!(winner.revision, 2);
+    assert_eq!(winner.generation, 2);
+    let revealed = first.reveal_credential("tenant-a", &a.id, 2).unwrap();
+    assert!(matches!(
+        revealed.as_str(),
+        "completion-left" | "completion-right"
+    ));
+}
+
+#[test]
+fn inputs_reject_credentials_and_invalid_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let source_lock = serde_json::to_value(lock()).unwrap();
+
+    for extra in [
+        json!({"credential": "should-be-rejected"}),
+        json!({"api_key": "sk-customer-key"}),
+        json!({"customer_api_key": "sk-customer-key"}),
+        json!({"secret": "hidden"}),
+    ] {
+        let mut body = json!({
+            "channel_id": "channel-a",
+            "source_lock": source_lock,
+        });
+        for (name, value) in extra.as_object().unwrap() {
+            body[name.as_str()] = value.clone();
+        }
+        assert!(serde_json::from_value::<CreateRequest>(body).is_err());
+    }
+    assert!(serde_json::from_value::<CreateRequest>(json!({
+        "channel_id": "channel-a",
+        "source_lock": source_lock,
+        "tenant_id": "tenant-a",
+    }))
+    .is_ok());
+
+    for input in [
+        CreateInput {
+            tenant_id: Some("bad tenant".into()),
+            channel_id: "channel-a".into(),
+            provider: "provider-a".into(),
+            source_lock: lock(),
+        },
+        CreateInput {
+            tenant_id: Some("tenant-a".into()),
+            channel_id: "bad/channel".into(),
+            provider: "provider-a".into(),
+            source_lock: lock(),
+        },
+        CreateInput {
+            tenant_id: Some("tenant-a".into()),
+            channel_id: "channel-a".into(),
+            provider: "bad provider".into(),
+            source_lock: lock(),
+        },
+    ] {
+        refusal(registry.create(input, ACTOR.into(), 1_000), is_input);
+    }
+
+    let missing_evidence = serde_json::from_value::<Lock>(json!({
+        "id": "unrecorded", "version": "1.0.0", "target": "wasm32-unknown-unknown",
+        "catalog_sha256": "c".repeat(64), "archive_sha256": "d".repeat(64), "archive_bytes": 9,
+    }))
+    .unwrap();
+    refusal(
+        registry.create(
+            CreateInput {
+                tenant_id: None,
+                channel_id: "channel-a".into(),
+                provider: "provider-a".into(),
+                source_lock: missing_evidence,
+            },
+            ACTOR.into(),
+            1_000,
+        ),
+        is_evidence,
+    );
+
+    let a = create(&registry, None, "channel-a", "provider-a", 1_000);
+    assert_eq!(a.tenant_id, DEFAULT_TENANT);
+    for (challenge, context, ttl) in [
+        (challenge(""), "ctx", TTL),
+        (challenge("instruction"), "", TTL),
+        (challenge("instruction"), "ctx", 0),
+        (challenge("instruction"), "ctx", MAX_SESSION_TTL_MS + 1),
+    ] {
+        refusal(
+            registry.begin_login(
+                DEFAULT_TENANT,
+                &a.id,
+                BeginInput {
+                    expected_revision: 1,
+                    actor: ACTOR.into(),
+                    challenge,
+                    context: context.into(),
+                    ttl_ms: ttl,
+                },
+                1_100,
+            ),
+            is_input,
+        );
+    }
+    let session = begin(&registry, DEFAULT_TENANT, &a.id, 1, 1_200);
+    refusal(
+        complete(
+            &registry,
+            DEFAULT_TENANT,
+            &a.id,
+            &session.id,
+            "",
+            None,
+            1_210,
+        ),
+        is_input,
+    );
+    registry
+        .cancel_session(DEFAULT_TENANT, &a.id, &session.id, action(1), 1_215)
+        .unwrap();
+    let malformed = serde_json::from_value::<CreateRequest>(json!({
+        "channel_id": "channel-a",
+        "source_lock": source_lock,
+        "credential": "should-be-rejected",
+    }));
+    let text = format!("{:?}", malformed.err());
+    assert!(!text.contains("should-be-rejected"));
+    // Exact expiry boundary rejects late completion.
+    let session2 = registry
+        .begin_login(
+            DEFAULT_TENANT,
+            &a.id,
+            BeginInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                challenge: challenge("complete before deadline"),
+                context: "ctx-short".into(),
+                ttl_ms: 100,
+            },
+            1_230,
+        )
+        .unwrap();
+    let expired_error = registry
+        .session_context(DEFAULT_TENANT, &a.id, &session2.id, 1_330)
+        .unwrap_err();
+    assert!(expired_error
+        .downcast_ref::<Refusal>()
+        .is_some_and(is_conflict));
+    assert_eq!(
+        registry
+            .session_context(DEFAULT_TENANT, &a.id, &session2.id, 1_329)
+            .unwrap(),
+        "ctx-short"
+    );
+    refusal(
+        complete(
+            &registry,
+            DEFAULT_TENANT,
+            &a.id,
+            &session2.id,
+            "too-late",
+            None,
+            1_330,
+        ),
+        is_conflict,
+    );
+    // A new login is allowed at/after expiry because the expired session no longer blocks.
+    refusal(
+        registry.cancel_session(DEFAULT_TENANT, &a.id, &session2.id, action(1), 1_340),
+        is_conflict,
+    );
+    let after_expiry = registry
+        .begin_login(
+            DEFAULT_TENANT,
+            &a.id,
+            BeginInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                challenge: challenge("fresh after expiry"),
+                context: "ctx-fresh".into(),
+                ttl_ms: TTL,
+            },
+            1_350,
+        )
+        .unwrap();
+    assert_eq!(after_expiry.phase, SessionPhase::Pending);
+    // Prior session (cancelled) and failed session remain bounded and never leak context.
+    let view = serde_json::to_value(registry.get(&a.id, 1_360).unwrap()).unwrap();
+    assert!(!view.to_string().contains("ctx-"));
+}
