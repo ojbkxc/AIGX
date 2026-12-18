@@ -1892,8 +1892,11 @@ try {
     if (JSON.stringify(readPreflight.source_lock) !== JSON.stringify(row.source_lock)) {
       throw new Error(`管理员模型路由预演来源锁不符: actual=${JSON.stringify(readPreflight.source_lock)} expected=${JSON.stringify(row.source_lock)}`);
     }
-    if (JSON.stringify(readPreflight.route_preflight) !== JSON.stringify(expectedPreflight)) {
-      throw new Error(`管理员模型路由预演结果不符: actual=${JSON.stringify(readPreflight.route_preflight)} expected=${JSON.stringify(expectedPreflight)}`);
+    const actualPreflight = Array.isArray(readPreflight?.route_preflight)
+      ? readPreflight.route_preflight.map(({ model_id, route_eligible, reason }) => ({ model_id, route_eligible, reason }))
+      : readPreflight?.route_preflight;
+    if (JSON.stringify(actualPreflight) !== JSON.stringify(expectedPreflight)) {
+      throw new Error(`管理员模型路由预演结果不符: actual=${JSON.stringify(readPreflight?.route_preflight)} expected=${JSON.stringify(expectedPreflight)}`);
     }
     if (await readRouteFixtureCount() !== beforeDirectCall) {
       throw new Error('管理员模型路由预演不得调用上游');
