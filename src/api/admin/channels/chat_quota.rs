@@ -11,7 +11,10 @@ use std::{
 
 use parking_lot::Mutex;
 
-use crate::{plan::subscription::SubscriptionStore, user::UserStore};
+use crate::{
+    plan::{subscription::SubscriptionStore, usage_pack},
+    user::UserStore,
+};
 
 pub(super) const CHAT_TEST_QUOTA_PER_REQUEST: i64 = 2;
 
@@ -108,47 +111,94 @@ impl ChatQuota {
         };
         let mut remaining = CHAT_TEST_QUOTA_PER_REQUEST;
         let now = chrono::Utc::now().timestamp();
-        for sub in holds.subscriptions.find_active(user_id, now) {
-            if remaining == 0 {
-                break;
-            }
-            let available = |total: i64, used: i64| {
-                if total > 0 {
-                    total.saturating_sub(used.max(0)).clamp(0, remaining)
-                } else {
-                    remaining
+        let active = holds.subscriptions.find_active(user_id, now);
+        let count_billing = holds.subscriptions.has_active_count_billing(user_id, now);
+        if !count_billing {
+            for sub in &active {
+                // Web chat charges a fixed 2-quota admission fee, not a model
+                // token price, so pack multipliers do not rescale it. Pick the
+                // earliest pack that covers the full fee; never split packs.
+                if usage_pack::ratio(sub).is_none() {
+                    continue;
                 }
-            };
-            let mut quota = available(sub.amount_total, sub.amount_used);
-            if quota == 0 {
-                continue;
-            }
-            let mut id = holds
-                .subscriptions
-                .try_reserve_traced(&sub.id, quota, request_id)
-                .map_err(ChatQuotaError::Storage)?;
-            if id.is_none() {
-                // A concurrent API-key request may have taken some, but not all,
-                // of this pool. Preserve subscription priority instead of
-                // skipping the affordable remainder on a stale read.
-                if let Some(fresh) = holds.subscriptions.get(&sub.id) {
-                    let partial = available(fresh.amount_total, fresh.amount_used);
-                    if partial > 0 && partial < quota {
-                        quota = partial;
-                        id = holds
-                            .subscriptions
-                            .try_reserve_traced(&sub.id, quota, request_id)
-                            .map_err(ChatQuotaError::Storage)?;
+                let quota = remaining;
+                if quota <= 0 {
+                    continue;
+                }
+                let covers =
+                    |total: i64, used: i64| total > 0 && total.saturating_sub(used.max(0)) >= quota;
+                let mut id = if covers(sub.amount_total, sub.amount_used) {
+                    holds
+                        .subscriptions
+                        .try_reserve_traced(&sub.id, quota, request_id)
+                        .map_err(ChatQuotaError::Storage)?
+                } else {
+                    None
+                };
+                if id.is_none() {
+                    if let Some(fresh) = holds.subscriptions.get(&sub.id) {
+                        if covers(fresh.amount_total, fresh.amount_used) {
+                            id = holds
+                                .subscriptions
+                                .try_reserve_traced(&sub.id, quota, request_id)
+                                .map_err(ChatQuotaError::Storage)?;
+                        }
                     }
                 }
+                if let Some(hold_id) = id {
+                    holds.subscriptions_held.push(SubscriptionHold {
+                        subscription_id: sub.id.clone(),
+                        hold_id,
+                        quota,
+                    });
+                    remaining -= quota;
+                    break;
+                }
             }
-            if let Some(hold_id) = id {
-                holds.subscriptions_held.push(SubscriptionHold {
-                    subscription_id: sub.id,
-                    hold_id,
-                    quota,
-                });
-                remaining -= quota;
+        }
+        if remaining > 0 {
+            for sub in active.iter().filter(|sub| usage_pack::ratio(sub).is_none()) {
+                if remaining == 0 {
+                    break;
+                }
+                let available = |total: i64, used: i64| {
+                    if total > 0 {
+                        total.saturating_sub(used.max(0)).clamp(0, remaining)
+                    } else {
+                        remaining
+                    }
+                };
+                let mut quota = available(sub.amount_total, sub.amount_used);
+                if quota == 0 {
+                    continue;
+                }
+                let mut id = holds
+                    .subscriptions
+                    .try_reserve_traced(&sub.id, quota, request_id)
+                    .map_err(ChatQuotaError::Storage)?;
+                if id.is_none() {
+                    // A concurrent API-key request may have taken some, but not all,
+                    // of this pool. Preserve subscription priority instead of
+                    // skipping the affordable remainder on a stale read.
+                    if let Some(fresh) = holds.subscriptions.get(&sub.id) {
+                        let partial = available(fresh.amount_total, fresh.amount_used);
+                        if partial > 0 && partial < quota {
+                            quota = partial;
+                            id = holds
+                                .subscriptions
+                                .try_reserve_traced(&sub.id, quota, request_id)
+                                .map_err(ChatQuotaError::Storage)?;
+                        }
+                    }
+                }
+                if let Some(hold_id) = id {
+                    holds.subscriptions_held.push(SubscriptionHold {
+                        subscription_id: sub.id.clone(),
+                        hold_id,
+                        quota,
+                    });
+                    remaining -= quota;
+                }
             }
         }
         if remaining > 0 {
@@ -210,6 +260,169 @@ mod tests {
         }))
         .unwrap();
         subs.create(sub).unwrap();
+    }
+
+    fn timed_subscription(
+        subs: &SubscriptionStore,
+        user_id: &str,
+        id: &str,
+        plan_id: &str,
+        capacity: i64,
+        now: i64,
+        end_offset: i64,
+        billing_mode: &str,
+    ) {
+        let sub: UserSubscription = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "user_id": user_id,
+            "plan_id": plan_id,
+            "amount_total": capacity,
+            "start_time": now - 5,
+            "end_time": now + end_offset,
+            "created_at": now - 5,
+            "billing_mode": billing_mode
+        }))
+        .unwrap();
+        subs.create(sub).unwrap();
+    }
+
+    #[test]
+    fn website_chat_deducts_two_quota_from_one_pack_without_multiplier_or_wallet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (users, subscriptions) = stores(&tmp);
+        let user = users
+            .create("pack-chat@example.com", "password", Role::User, 2)
+            .unwrap();
+        let now = chrono::Utc::now().timestamp();
+        // The earliest pack cannot cover the fixed two-quota fee; skip it whole.
+        timed_subscription(
+            &subscriptions,
+            &user.id,
+            "pro-early-short",
+            "test-pro-usage",
+            1,
+            now,
+            100,
+            "",
+        );
+        timed_subscription(
+            &subscriptions,
+            &user.id,
+            "plus-later",
+            "test-plus-usage",
+            2,
+            now,
+            200,
+            "",
+        );
+        let quota = ChatQuota::reserve(users.clone(), subscriptions.clone(), &user.id, false, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(quota.finish(true), Some(CHAT_TEST_QUOTA_PER_REQUEST));
+        assert_eq!(subscriptions.get("pro-early-short").unwrap().amount_used, 0);
+        assert_eq!(subscriptions.get("plus-later").unwrap().amount_used, 2);
+        assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 2);
+
+        let pro_user = users
+            .create("pro-pack-chat@example.com", "password", Role::User, 0)
+            .unwrap();
+        timed_subscription(
+            &subscriptions,
+            &pro_user.id,
+            "pro-pack",
+            "test-pro-usage",
+            2,
+            now,
+            100,
+            "",
+        );
+        let quota = ChatQuota::reserve(
+            users.clone(),
+            subscriptions.clone(),
+            &pro_user.id,
+            false,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(quota.finish(true), Some(2));
+        assert_eq!(subscriptions.get("pro-pack").unwrap().amount_used, 2);
+    }
+
+    #[test]
+    fn website_chat_never_splits_insufficient_packs_and_falls_back_to_wallet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (users, subscriptions) = stores(&tmp);
+        let user = users
+            .create("split-pack-chat@example.com", "password", Role::User, 2)
+            .unwrap();
+        let now = chrono::Utc::now().timestamp();
+        timed_subscription(
+            &subscriptions,
+            &user.id,
+            "pro-one",
+            "test-pro-usage",
+            1,
+            now,
+            100,
+            "",
+        );
+        timed_subscription(
+            &subscriptions,
+            &user.id,
+            "plus-one",
+            "test-plus-usage",
+            1,
+            now,
+            200,
+            "",
+        );
+        let quota = ChatQuota::reserve(users.clone(), subscriptions.clone(), &user.id, false, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(quota.finish(true), Some(2));
+        assert_eq!(subscriptions.get("pro-one").unwrap().amount_used, 0);
+        assert_eq!(subscriptions.get("plus-one").unwrap().amount_used, 0);
+        assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 0);
+    }
+
+    #[test]
+    fn active_old_count_card_keeps_user_level_count_priority_over_packs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (users, subscriptions) = stores(&tmp);
+        let user = users
+            .create("count-priority@example.com", "password", Role::User, 1)
+            .unwrap();
+        let now = chrono::Utc::now().timestamp();
+        // The pack expires earlier, but an active count-mode subscription makes
+        // the fixed fee use the legacy count path and leave the pack untouched.
+        timed_subscription(
+            &subscriptions,
+            &user.id,
+            "plus-early",
+            "test-plus-usage",
+            5,
+            now,
+            100,
+            "",
+        );
+        timed_subscription(
+            &subscriptions,
+            &user.id,
+            "legacy-count",
+            "legacy-monthly",
+            1,
+            now,
+            200,
+            "count",
+        );
+        let quota = ChatQuota::reserve(users.clone(), subscriptions.clone(), &user.id, false, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(quota.finish(true), Some(2));
+        assert_eq!(subscriptions.get("plus-early").unwrap().amount_used, 0);
+        assert_eq!(subscriptions.get("legacy-count").unwrap().amount_used, 1);
+        assert_eq!(users.get_by_id(&user.id).unwrap().remaining(), 0);
     }
 
     /// All callers must finish admission before the winner can release or spend:

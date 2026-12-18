@@ -233,7 +233,7 @@ pub(crate) fn charge_usage_with_tools(
 
 // Reprice before rounding. The store checks the full amount again under the
 // ledger lock. A competing debit can only make us try the next whole pack.
-fn pack_candidates<'a>(
+pub(crate) fn pack_candidates<'a>(
     subs: &'a [UserSubscription],
     snapshot: &'a PriceSnapshot,
     cost: impl Fn(&PriceSnapshot) -> i64 + 'a,
@@ -376,7 +376,7 @@ pub(crate) struct PriceSnapshot {
     pub group_ratio: f64,
     /// 计价时冻结的兑换倍率（1 元 = ? 额度），冻结以消除改倍率导致的结算漂移。
     pub quota_rate: f64,
-    tool_prices: Option<crate::pricing::ToolPriceSnapshot>,
+    pub(crate) tool_prices: Option<crate::pricing::ToolPriceSnapshot>,
 }
 
 impl PriceSnapshot {
@@ -416,7 +416,7 @@ fn capture_price_snapshot(
 }
 
 // Keep the authenticated customer preview on the same price terms as real requests.
-fn snapshot_for_billing_mode(
+pub(crate) fn snapshot_for_billing_mode(
     state: &AppState,
     count_billing: bool,
     row: &crate::pricing::ModelPrice,
@@ -650,7 +650,7 @@ fn quote_fixed_image_terms(
 }
 
 /// 纯计算部分（无 AppState 依赖）：从价格快照重算实扣额，不含工具附加费。拆分以便单测覆盖冻结结算等价性、改价不变、count 冻结、空快照回退。
-fn compute_cost_from_snapshot_pure(
+pub(crate) fn compute_cost_from_snapshot_pure(
     snapshot: &PriceSnapshot,
     prompt_tokens: u64,
     completion_tokens: u64,
@@ -933,6 +933,23 @@ fn reserve_key_or_rollback(
     result
 }
 
+/// Reserve the first whole usage pack that can still cover the estimate.
+/// A competing hold can exhaust one pack; continue to the next candidate.
+fn try_reserve_first_pack<'a>(
+    subscriptions: &crate::plan::subscription::SubscriptionStore,
+    subs: &'a [UserSubscription],
+    snapshot: &'a PriceSnapshot,
+    request_id: Option<&str>,
+    cost: impl Fn(&PriceSnapshot) -> i64 + 'a,
+) -> anyhow::Result<Option<(String, String, i64, PriceSnapshot)>> {
+    for (sub, terms, amount) in pack_candidates(subs, snapshot, cost) {
+        if let Some(hold_id) = subscriptions.try_reserve_traced(&sub.id, amount, request_id)? {
+            return Ok(Some((sub.id.clone(), hold_id, amount, terms)));
+        }
+    }
+    Ok(None)
+}
+
 /// 预留配额（P1：两段式计费第一步）。
 ///
 /// 在请求发起前调用，估算 token 并预留相应配额。返回预留记录供后续结算使用。
@@ -976,27 +993,37 @@ pub(crate) fn reserve_usage(
     let mut sub_allocs = Vec::new();
     let mut reserved_sub = 0;
     let mut chosen = None;
-    for (sub, terms, amount) in pack_candidates(&subs, &price_snapshot, estimate) {
-        let hold = state
-            .subscription_store
-            .try_reserve_traced(&sub.id, amount, Some(request_id))
-            .map_err(|_| {
-                openai_error_response(
-                    "server_error",
-                    "Unable to reserve usage pack",
-                    StatusCode::SERVICE_UNAVAILABLE,
-                )
-            })?;
-        if let Some(hold_id) = hold {
-            sub_allocs.push(SubscriptionAllocation {
-                subscription_id: sub.id.clone(),
-                hold_id,
-                amount,
-            });
-            reserved_sub = amount;
-            chosen = Some(terms);
-            break;
-        }
+    let pack_reservation = try_reserve_first_pack(
+        &state.subscription_store,
+        &subs,
+        &price_snapshot,
+        Some(request_id),
+        |terms| {
+            compute_cost_from_snapshot(
+                terms,
+                model,
+                estimated_prompt_tokens,
+                estimated_completion_tokens,
+                0,
+                None,
+            )
+        },
+    )
+    .map_err(|_| {
+        openai_error_response(
+            "server_error",
+            "Unable to reserve usage pack",
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+    })?;
+    if let Some((subscription_id, hold_id, amount, terms)) = pack_reservation {
+        sub_allocs.push(SubscriptionAllocation {
+            subscription_id,
+            hold_id,
+            amount,
+        });
+        reserved_sub = amount;
+        chosen = Some(terms);
     }
     let locked_pack = chosen.is_some();
     if let Some(terms) = chosen {
@@ -1154,6 +1181,20 @@ fn plan_sub_settlement(
     (takes, remaining)
 }
 
+// A locked usage pack absorbs the whole actual charge on its original hold,
+// never overflowing into a wallet or another pack even after expiry.
+fn settlement_allocation(
+    locked_pack: bool,
+    amounts: impl IntoIterator<Item = i64>,
+    actual_cost: i64,
+) -> (Vec<i64>, i64) {
+    if locked_pack {
+        (vec![actual_cost], 0)
+    } else {
+        plan_sub_settlement(amounts, actual_cost)
+    }
+}
+
 fn apply_wallet_policy(actual_cost: i64, overflow: i64, allowed: bool) -> (i64, i64) {
     if allowed {
         (overflow, actual_cost.max(0))
@@ -1251,13 +1292,11 @@ fn distribute_settlement(
 ) -> i64 {
     // Settle every hold, including unused holds. Never substitute a wallet
     // debit for a failed/ambiguous subscription write.
-    let (sub_takes, overflow) = if reservation.locked_pack {
-        // The original hold absorbs actual usage up to its own ledger cap,
-        // even after expiry. A shortfall is reported, never charged elsewhere.
-        (vec![actual_cost], 0)
-    } else {
-        plan_sub_settlement(reservation.sub_allocs.iter().map(|a| a.amount), actual_cost)
-    };
+    let (sub_takes, overflow) = settlement_allocation(
+        reservation.locked_pack,
+        reservation.sub_allocs.iter().map(|a| a.amount),
+        actual_cost,
+    );
     // Admission and the current policy must both permit wallet overflow.
     let wallet_allowed = reservation.wallet_overflow_allowed
         && (overflow == 0
@@ -2440,6 +2479,10 @@ mod price_snapshot_tests {
         }
     }
 
+    fn token_cost_1m(p: &PriceSnapshot) -> i64 {
+        compute_cost_from_snapshot_pure(p, 1_000_000, 0, 0)
+    }
+
     #[test]
     fn pack_rates_replace_the_group_before_rounding_and_never_combine_balances() {
         let make = |id: &str, total: i64| -> UserSubscription {
@@ -2468,6 +2511,229 @@ mod price_snapshot_tests {
         subs[0].billing_mode.clear();
         original.count_flat = Some(2);
         assert_eq!(first(&subs, &original), None);
+    }
+
+    #[test]
+    fn pack_selection_skips_insufficient_packs_and_count_mode_priority() {
+        let make = |id: &str, plan_id: &str, total: i64, billing_mode: &str| -> UserSubscription {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": "buyer", "plan_id": plan_id, "amount_total": total,
+                "start_time": 1, "end_time": 100, "created_at": 1,
+                "billing_mode": billing_mode
+            }))
+            .unwrap()
+        };
+        // 1M input tokens at 10 CNY/M = 2000 quota before any multiplier.
+        let price = token_snapshot(10.0, 0.0, None, 1.0, 1.0);
+        let subs = [
+            make("pro-early", "test-pro-usage", 1444, ""),
+            make("plus-next", "test-plus-usage", 1700, ""),
+            make("legacy-count", "legacy-monthly", 1000, "count"),
+        ];
+        let chosen: Vec<_> = pack_candidates(&subs, &price, token_cost_1m)
+            .map(|(sub, _, amount)| (sub.id.as_str(), amount))
+            .collect();
+        assert_eq!(chosen, vec![("plus-next", 1700)]);
+
+        let two_small = [
+            make("pro-small", "test-pro-usage", 1444, ""),
+            make("plus-small", "test-plus-usage", 1699, ""),
+        ];
+        assert_eq!(
+            pack_candidates(&two_small, &price, token_cost_1m).count(),
+            0,
+            "two packs whose combined balances cover the charge are never split"
+        );
+
+        let mut count_snapshot = price.clone();
+        count_snapshot.count_flat = Some(2);
+        assert_eq!(
+            pack_candidates(&subs, &count_snapshot, token_cost_1m).count(),
+            0
+        );
+        let mut priced_count = price.clone();
+        priced_count.count_price = Some(0.1);
+        assert_eq!(
+            pack_candidates(&subs, &priced_count, token_cost_1m).count(),
+            0
+        );
+        let fallback: Vec<_> = subs
+            .iter()
+            .filter(|sub| usage_pack::ratio(sub).is_none())
+            .map(|sub| sub.id.as_str())
+            .collect();
+        assert_eq!(fallback, vec!["legacy-count"]);
+    }
+
+    #[test]
+    fn pack_multiplier_applies_to_frozen_tool_surcharge() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let storage = Arc::new(crate::storage::FileStore::new(dir.path().to_path_buf()));
+        let pricing = crate::pricing::PricingStore::new(storage);
+        pricing
+            .set_tool_prices([("lookup".into(), 50.0)].into())
+            .unwrap();
+        let mut snapshot = token_snapshot(1.0, 1.0, None, 1.0, 1.0);
+        snapshot.tool_prices = Some(pricing.tool_price_snapshot());
+        let tools = [("lookup".into(), 10)].into();
+        let make = |id: &str, total: i64| -> UserSubscription {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": "buyer", "plan_id": id, "amount_total": total,
+                "start_time": 1, "end_time": 100, "created_at": 1
+            }))
+            .unwrap()
+        };
+        let subs = [make("test-pro-usage", 72), make("test-plus-usage", 85)];
+        let chosen: Vec<_> = pack_candidates(&subs, &snapshot, |terms| {
+            compute_cost_from_snapshot(terms, "m", 0, 0, 0, Some(&tools))
+        })
+        .map(|(sub, terms, amount)| (sub.id.clone(), terms.group_ratio, amount))
+        .collect();
+        assert_eq!(
+            chosen,
+            vec![("test-plus-usage".to_string(), 0.85, 85)],
+            "frozen tool table is repriced with the covering pack's multiplier"
+        );
+    }
+
+    #[test]
+    fn locked_pack_cache_hit_uses_frozen_terms_and_original_hold_only() {
+        let pack_terms = token_snapshot(30.0, 60.0, Some(5.0), 1.0, 0.7225);
+        let reservation = Reservation {
+            finalized: Arc::new(AtomicBool::new(false)),
+            user_token: 0,
+            key_token: 0,
+            reserved_sub: 100,
+            sub_allocs: vec![SubscriptionAllocation {
+                subscription_id: "pro-pack".into(),
+                hold_id: "hold-1".into(),
+                amount: 100,
+            }],
+            locked_pack: true,
+            wallet_overflow_allowed: true,
+            request_id: Some("req-locked-pack".into()),
+            price_snapshot: pack_terms.clone(),
+        };
+        let cache_cost = reservation.finalize_cache_hit(1_000).unwrap();
+        assert_eq!(cache_cost, 1);
+        let mut live = pack_terms;
+        live.group_ratio = 1.5;
+        assert_eq!(
+            Reservation::without_precharge(live, true).finalize_cache_hit(1_000),
+            Some(2),
+            "live group terms must not reprice a frozen pack cache hit"
+        );
+        let (takes, overflow) = settlement_allocation(
+            reservation.locked_pack,
+            reservation.sub_allocs.iter().map(|a| a.amount),
+            cache_cost,
+        );
+        assert_eq!(takes, vec![1]);
+        assert_eq!(overflow, 0);
+
+        let (takes, overflow) = settlement_allocation(true, [100], 150);
+        assert_eq!(
+            takes,
+            vec![150],
+            "actual above the hold stays on the original pack"
+        );
+        assert_eq!(overflow, 0);
+        assert_eq!(apply_wallet_policy(150, overflow, true), (0, 150));
+        let (takes, overflow) = settlement_allocation(true, [100], 60);
+        assert_eq!(takes, vec![60]);
+        assert_eq!(overflow, 0);
+        let (takes, overflow) = settlement_allocation(false, [100, 20], 150);
+        assert_eq!(takes, vec![100, 20]);
+        assert_eq!(overflow, 30);
+    }
+
+    #[test]
+    fn concurrent_pack_holds_skip_an_exhausted_pack_to_the_next_whole_pack() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let subscriptions = Arc::new(crate::plan::subscription::SubscriptionStore::new(Arc::new(
+            crate::storage::FileStore::new(dir.path().to_path_buf()),
+        )));
+        let now = chrono::Utc::now().timestamp();
+        let make = |id: &str, plan_id: &str, total: i64, end: i64| -> UserSubscription {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": "buyer", "plan_id": plan_id, "amount_total": total,
+                "start_time": now, "end_time": end, "created_at": now
+            }))
+            .unwrap()
+        };
+        subscriptions
+            .create(make("pro-early", "test-pro-usage", 1445, now + 100))
+            .unwrap();
+        subscriptions
+            .create(make("plus-later", "test-plus-usage", 1700, now + 200))
+            .unwrap();
+        let snapshot = Arc::new(token_snapshot(10.0, 0.0, None, 1.0, 1.0));
+
+        // A stale active list still offers the earliest pack, but a competing
+        // hold exhausts it before this reservation: skip to the next whole pack.
+        let stale = subscriptions.find_active("buyer", now);
+        let prehold = subscriptions
+            .try_reserve_traced("pro-early", 1445, Some("other-request"))
+            .unwrap()
+            .unwrap();
+        let (id, hold, amount, terms) = try_reserve_first_pack(
+            subscriptions.as_ref(),
+            &stale,
+            snapshot.as_ref(),
+            Some("stale-request"),
+            token_cost_1m,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (id.as_str(), amount, terms.group_ratio),
+            ("plus-later", 1700, 0.85)
+        );
+        subscriptions.release("pro-early", &prehold);
+        subscriptions.release("plus-later", &hold);
+        assert_eq!(subscriptions.get("pro-early").unwrap().amount_used, 0);
+        assert_eq!(subscriptions.get("plus-later").unwrap().amount_used, 0);
+
+        // Two requests racing for the same earliest pack: one takes it whole,
+        // the other skips to the next whole pack instead of splitting a pack.
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let workers: Vec<_> = (0..2)
+            .map(|index| {
+                let subscriptions = subscriptions.clone();
+                let barrier = barrier.clone();
+                let snapshot = snapshot.clone();
+                let thread_now = now;
+                std::thread::spawn(move || {
+                    let active = subscriptions.find_active("buyer", thread_now);
+                    let request = if index == 0 { "req-a" } else { "req-b" };
+                    barrier.wait();
+                    let (id, _hold, amount, terms) = try_reserve_first_pack(
+                        subscriptions.as_ref(),
+                        &active,
+                        snapshot.as_ref(),
+                        Some(request),
+                        token_cost_1m,
+                    )
+                    .unwrap()
+                    .unwrap();
+                    (id, amount, terms.group_ratio)
+                })
+            })
+            .collect();
+        let mut selected: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        selected.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            selected,
+            vec![
+                ("plus-later".to_string(), 1700, 0.85),
+                ("pro-early".to_string(), 1445, 0.7225),
+            ]
+        );
+        assert_eq!(subscriptions.get("pro-early").unwrap().amount_used, 1445);
+        assert_eq!(subscriptions.get("plus-later").unwrap().amount_used, 1700);
     }
 
     #[test]

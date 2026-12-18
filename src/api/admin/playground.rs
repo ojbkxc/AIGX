@@ -14,14 +14,19 @@ use serde_json::{json, Value};
 
 use super::super::openai::AppState;
 use super::common::{error_response, verify_user};
+use crate::api::openai::{
+    compute_cost_from_snapshot_pure, pack_candidates, snapshot_for_billing_mode, PriceSnapshot,
+};
 use crate::channel::Channel;
 use crate::model::{manage::ModelRules, ModelMapper};
-use crate::plan::DirectChargeOutcome;
+use crate::plan::subscription::{SubscriptionStore, UserSubscription};
+use crate::plan::{usage_pack, DirectChargeOutcome};
 
 /// The exact sale quote chosen before dispatch; test admins are never charged.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct AudioSaleQuote {
     quota: i64,
+    snapshot: Option<PriceSnapshot>,
     wallet_overflow_allowed: bool,
 }
 
@@ -59,6 +64,8 @@ fn audio_route(
     Ok((ch, model, upstream))
 }
 
+/// Freeze the base sale terms before dispatch; a usage-pack charge re-prices
+/// these frozen terms with that pack's own multiplier at completion.
 fn quote_playground_audio(
     state: &AppState,
     user: &crate::user::User,
@@ -68,6 +75,7 @@ fn quote_playground_audio(
     if user.is_admin() {
         return Ok(AudioSaleQuote {
             quota: 0,
+            snapshot: None,
             wallet_overflow_allowed: false,
         });
     }
@@ -79,16 +87,36 @@ fn quote_playground_audio(
         ));
     }
     crate::api::openai::ensure_model_priced(state, model)?;
-    let quota = state
+    let row = state
         .pricing_store
-        .calculate_cost_quoted(model, prompt_tokens, 0, &user.group)
-        .map_err(|_| error_response("模型未设置销售价格", StatusCode::FORBIDDEN))?;
+        .get_price(model)
+        .ok_or_else(|| error_response("模型未设置销售价格", StatusCode::FORBIDDEN))?;
+    let snapshot = snapshot_for_billing_mode(state, false, &row, &user.group);
+    let quota = compute_cost_from_snapshot_pure(&snapshot, prompt_tokens, 0, 0);
     Ok(AudioSaleQuote {
         quota,
+        snapshot: Some(snapshot),
         wallet_overflow_allowed: state
             .subscription_store
             .wallet_overflow_allowed(&user.id, chrono::Utc::now().timestamp()),
     })
+}
+
+/// Charge one whole covering usage pack at its own multiplier. An insufficient
+/// pack is skipped whole; a pack debit never falls back to another pack or wallet.
+fn charge_covering_pack<'a>(
+    subscriptions: &SubscriptionStore,
+    subs: &'a [UserSubscription],
+    snapshot: &'a PriceSnapshot,
+    cost: impl Fn(&PriceSnapshot) -> i64 + 'a,
+) -> Option<(i64, DirectChargeOutcome)> {
+    for (sub, _, amount) in pack_candidates(subs, snapshot, cost) {
+        let outcome = subscriptions.try_charge_with_receipt(&sub.id, amount);
+        if outcome != DirectChargeOutcome::Rejected {
+            return Some((amount, outcome));
+        }
+    }
+    None
 }
 
 fn collect_wallet_remainder(
@@ -171,23 +199,47 @@ fn record_playground_usage_with_quote(
         state.log_store.record_request(log);
         return;
     };
-    let cost = audio_quote.map_or_else(
-        || {
-            state
-                .pricing_store
-                .calculate_cost_quoted(model, prompt_tokens, completion_tokens, &u.group)
-                .unwrap_or(0)
+    let (cost, pack_snapshot) = match &audio_quote {
+        Some(quote) => (quote.quota, quote.snapshot.clone()),
+        None => match state.pricing_store.get_price(model) {
+            Some(row) => {
+                let snapshot = snapshot_for_billing_mode(state, false, &row, &u.group);
+                let cost =
+                    compute_cost_from_snapshot_pure(&snapshot, prompt_tokens, completion_tokens, 0);
+                (cost, Some(snapshot))
+            }
+            None => (0, None),
         },
-        |quote| quote.quota,
-    );
+    };
     let mut collected = 0;
     let mut unconfirmed = false;
-    if cost > 0 && !is_admin {
+    if !is_admin {
         use DirectChargeOutcome::{Confirmed, Rejected, Unconfirmed};
         // 订阅池优先 + 钱包兜底（与数据面 charge_usage 相同顺序）
         let now = chrono::Utc::now().timestamp();
+        let subs = state.subscription_store.find_active(user_id, now);
         let mut remaining = cost;
-        for sub in state.subscription_store.find_active(user_id, now) {
+        let count_billing = state
+            .subscription_store
+            .has_active_count_billing(user_id, now);
+        let pack_charge = if count_billing {
+            None
+        } else {
+            pack_snapshot.as_ref().and_then(|snapshot| {
+                charge_covering_pack(&state.subscription_store, &subs, snapshot, move |terms| {
+                    compute_cost_from_snapshot_pure(terms, prompt_tokens, completion_tokens, 0)
+                })
+            })
+        };
+        if let Some((amount, outcome)) = pack_charge {
+            remaining = 0;
+            match outcome {
+                Confirmed => collected += amount,
+                Unconfirmed => unconfirmed = true,
+                Rejected => {}
+            }
+        }
+        for sub in subs.iter().filter(|sub| usage_pack::ratio(sub).is_none()) {
             if remaining <= 0 {
                 break;
             }
@@ -216,7 +268,9 @@ fn record_playground_usage_with_quote(
                 }
             }
         }
-        let at_admission = audio_quote.is_none_or(|quote| quote.wallet_overflow_allowed);
+        let at_admission = audio_quote
+            .as_ref()
+            .is_none_or(|quote| quote.wallet_overflow_allowed);
         let at_completion = audio_quote.is_none()
             || state
                 .subscription_store
@@ -378,7 +432,11 @@ pub(crate) fn playground_guard(
     if user.is_admin() {
         return None;
     }
-    if user.remaining() <= 0 {
+    if user.remaining() <= 0
+        && !state
+            .subscription_store
+            .has_active_available_pool(&user.id, chrono::Utc::now().timestamp())
+    {
         return Some(
             error_response("余额不足，请先充值", StatusCode::PAYMENT_REQUIRED).into_response(),
         );
@@ -778,6 +836,71 @@ mod tests {
             assert_eq!(log.selected_channel.is_some(), status == 200);
             assert!(!log.channel_cost_known);
         }
+    }
+
+    #[test]
+    fn usage_pack_charge_uses_one_covering_pack_at_its_own_multiplier() {
+        use super::charge_covering_pack;
+        use crate::api::openai::{compute_cost_from_snapshot_pure, PriceSnapshot};
+        use crate::plan::subscription::{SubscriptionStore, UserSubscription};
+        use crate::pricing::ModelPrice;
+        use std::sync::Arc;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let subscriptions = SubscriptionStore::new(Arc::new(crate::storage::FileStore::new(
+            dir.path().to_path_buf(),
+        )));
+        let now = chrono::Utc::now().timestamp();
+        let make = |id: &str, plan_id: &str, user_id: &str, total: i64, end: i64| {
+            let sub: UserSubscription = serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": user_id, "plan_id": plan_id, "amount_total": total,
+                "start_time": now, "end_time": end, "created_at": now
+            }))
+            .unwrap();
+            subscriptions.create(sub).unwrap();
+        };
+        // Pack multipliers replace the 1.5 group ratio: Pro=1445, Plus=1700.
+        let snapshot = PriceSnapshot {
+            count_flat: None,
+            count_price: None,
+            price: Some(ModelPrice::new("m", 10.0, 0.0)),
+            model_ratio: 1.0,
+            group_ratio: 1.5,
+            quota_rate: 200.0,
+            tool_prices: None,
+        };
+        let cost = |terms: &PriceSnapshot| compute_cost_from_snapshot_pure(terms, 1_000_000, 0, 0);
+
+        make("pro-short", "test-pro-usage", "u1", 1444, now + 100);
+        make("plus-full", "test-plus-usage", "u1", 1700, now + 200);
+        let active = subscriptions.find_active("u1", now);
+        assert_eq!(
+            charge_covering_pack(&subscriptions, &active, &snapshot, cost),
+            Some((1700, Confirmed))
+        );
+        assert_eq!(subscriptions.get("pro-short").unwrap().amount_used, 0);
+        assert_eq!(subscriptions.get("plus-full").unwrap().amount_used, 1700);
+
+        make("pro-small", "test-pro-usage", "u2", 700, now + 100);
+        make("plus-small", "test-plus-usage", "u2", 1000, now + 200);
+        let active = subscriptions.find_active("u2", now);
+        assert_eq!(
+            charge_covering_pack(&subscriptions, &active, &snapshot, cost),
+            None,
+            "two packs whose combined balances cover the charge are never split"
+        );
+        assert_eq!(subscriptions.get("pro-small").unwrap().amount_used, 0);
+        assert_eq!(subscriptions.get("plus-small").unwrap().amount_used, 0);
+
+        make("a-tie-pro", "test-pro-usage", "u3", 2000, now + 100);
+        make("z-tie-plus", "test-plus-usage", "u3", 2000, now + 100);
+        let active = subscriptions.find_active("u3", now);
+        assert_eq!(
+            charge_covering_pack(&subscriptions, &active, &snapshot, cost),
+            Some((1445, Confirmed))
+        );
+        assert_eq!(subscriptions.get("a-tie-pro").unwrap().amount_used, 1445);
+        assert_eq!(subscriptions.get("z-tie-plus").unwrap().amount_used, 0);
     }
 
     #[test]
