@@ -5,6 +5,10 @@ name: Pinned original A2A metadata discovery
 on:
   workflow_dispatch:
     inputs:
+      verify_relay:
+        description: "Also verify an offline relay checks actual worker exit before returning data"
+        type: boolean
+        default: false
       verify_fixed_worker:
         description: "Also run the fixed CodeArts metadata worker with a framed offline request"
         type: boolean
@@ -21,6 +25,7 @@ on:
       - src/plugin_package/source_match.rs
       - Cargo.toml
       - tools/a2a-codearts-preview-worker/**
+      - tools/a2a-codearts-preview-relay/**
       - tools/a2a-wasm-probe/codearts.rs
 
 permissions:
@@ -35,7 +40,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      AIGX_VERIFY_CODEARTS_WORKER: ${{ contains(github.event.head_commit.message, '[codearts-fixed-worker]') || inputs.verify_fixed_worker == true }}
+      AIGX_VERIFY_CODEARTS_WORKER: ${{ contains(github.event.head_commit.message, '[codearts-fixed-worker]') || inputs.verify_fixed_worker == true || contains(github.event.head_commit.message, '[codearts-relay]') || inputs.verify_relay == true }}
+      AIGX_VERIFY_CODEARTS_RELAY: ${{ contains(github.event.head_commit.message, '[codearts-relay]') || inputs.verify_relay == true }}
       AIGX_VERIFY_CODEARTS_SOURCE_MATCH: ${{ contains(github.event.head_commit.message, '[codearts-source-match]') || inputs.verify_source_match == true }}
       OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
     steps:
@@ -102,6 +108,25 @@ jobs:
           assert exe.is_relative_to(stage / "target")
           shutil.copyfile(exe, stage / "codearts-worker")
           (stage / "codearts-worker").chmod(0o555)
+          PY
+          fi
+          if [[ "$AIGX_VERIFY_CODEARTS_RELAY" == true ]]; then
+            cargo build --locked --features experimental-a2a-probe --bin aigx-codearts-preview-relay --message-format=json-render-diagnostics > "$stage/relay-cargo.jsonl"
+            python3 - "$stage" <<'PY'
+          import json, shutil, sys
+          from pathlib import Path
+          stage = Path(sys.argv[1]).resolve()
+          records = [json.loads(line) for line in (stage / "relay-cargo.jsonl").read_text().splitlines()]
+          [match] = [r for r in records if r.get("reason") == "compiler-artifact"
+                     and r.get("target", {}).get("name") == "aigx-codearts-preview-relay"
+                     and r.get("target", {}).get("kind") == ["bin"] and r.get("executable")
+                     and not r.get("profile", {}).get("test")]
+          assert Path(match["target"]["src_path"]).resolve() == Path("tools/a2a-codearts-preview-relay/main.rs").resolve()
+          assert "experimental-a2a-probe" in match["features"]
+          exe = Path(match["executable"]).resolve(strict=True)
+          assert exe.is_relative_to(stage / "target")
+          shutil.copyfile(exe, stage / "codearts-relay")
+          (stage / "codearts-relay").chmod(0o555)
           PY
           fi
       - name: Verify the publisher ZIP and exact WASM bytes as data
@@ -186,6 +211,13 @@ jobs:
           stage="$AIGX_CODEARTS_STAGE"
           (cd "$stage"; sha256sum codearts-worker verified-codearts.wasm > codearts-worker.sha256)
           bash tools/a2a-codearts-preview-worker/check-oci.sh "$stage" "$OCI_IMAGE"
+      - name: Verify isolated relay gates successful output on child exit
+        if: env.AIGX_VERIFY_CODEARTS_RELAY == 'true'
+        shell: bash
+        run: |
+          stage="$AIGX_CODEARTS_STAGE"
+          (cd "$stage"; sha256sum codearts-relay codearts-worker verified-codearts.wasm valid.out worker-request.bin > codearts-relay.sha256)
+          bash tools/a2a-codearts-preview-relay/check-oci.sh "$stage" "$OCI_IMAGE"
       - name: Inspect exact publisher ZIP through the app source matcher without executing it
         if: env.AIGX_VERIFY_CODEARTS_SOURCE_MATCH == 'true'
         shell: bash

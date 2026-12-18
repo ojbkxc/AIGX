@@ -7,6 +7,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub(crate) mod grant;
 
+#[cfg(test)]
+mod codearts_relay;
+
 #[cfg(all(test, feature = "sqlite-kv"))]
 mod codearts_grant;
 
