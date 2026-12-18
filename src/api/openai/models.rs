@@ -51,7 +51,8 @@ pub(crate) async fn collect_available_models(
     state: &AppState,
 ) -> Vec<(String, Option<&'static str>)> {
     let channels = state.channel_store.list();
-    let (mut model_list, mut seen) = collect_saved_channel_models(state, &channels);
+    let (mut model_list, mut seen) =
+        collect_saved_channel_models(&state.channel_store, &state.model_rules, &channels);
 
     // 聚合为空时对"留空=全部"的启用且非冷却渠道做一次懒加载，
     // 调上游 /models 发现并写回 discovered_models。
@@ -60,6 +61,7 @@ pub(crate) async fn collect_available_models(
             .iter()
             .filter(|c| {
                 c.is_enabled()
+                    && c.channel_type.has_runtime_dispatch()
                     && c.models.is_empty()
                     && c.discovered_models.is_empty()
                     && !state.channel_store.is_in_cooldown(&c.id)
@@ -71,12 +73,6 @@ pub(crate) async fn collect_available_models(
             .cloned()
             .collect();
         for ch in &empty_channels {
-            // 存量账号型/插件型渠道没有渠道级凭证可直拉 `/models`（二者都已下线）。
-            if ch.channel_type == crate::channel::ChannelType::Account
-                || ch.channel_type == crate::channel::ChannelType::Plugin
-            {
-                continue;
-            }
             let key = crate::api::openai::first_usable_key(ch);
             if ch.base_url.trim().is_empty()
                 && ch.channel_type != crate::channel::ChannelType::Cloudflare
@@ -205,40 +201,19 @@ fn scoped_alias_has_saved_candidate(
 }
 
 fn collect_saved_channel_models(
-    state: &AppState,
+    store: &crate::channel::ChannelStore,
+    rules: &crate::model::manage::ModelRules,
     channels: &[crate::channel::Channel],
 ) -> (Vec<AvailableModel>, std::collections::HashSet<String>) {
     let mut seen = std::collections::HashSet::new();
     let mut model_list = Vec::new();
     for ch in channels {
-        if !ch.is_enabled() {
+        if !ch.is_enabled() || !ch.channel_type.has_runtime_dispatch() {
             continue;
         }
         // 与调度口径一致：冷却/断路器打开的故障渠道不参与模型列表聚合，
         // 避免上游故障把模型从列表里吞掉导致客户端误判模型下线
-        if state.channel_store.is_in_cooldown(&ch.id)
-            || !state
-                .channel_store
-                .circuit_breaker()
-                .allows_read_only(&ch.id)
-        {
-            continue;
-        }
-        // 老的账号型渠道（仅老库兼容保留的枚举值）不再产生模型：账号功能
-        // 已随主体瘦身移除，渠道声明也不再广告（不凭空造模型）。
-        if ch.channel_type == crate::channel::ChannelType::Account {
-            continue;
-        }
-        // 插件渠道：provider 维度 = `plugin_provider`（不是字面量 "plugin"）。
-        // 模型优先渠道声明，留空回落目录（`model::catalog` 的 provider
-        // 并集）。目录未命中时不贡献模型：插件没给过的模型不出现（不猜、不编造）。
-        if ch.channel_type == crate::channel::ChannelType::Plugin {
-            for m in plugin_channel_contributions(ch, &state.model_rules) {
-                if !seen.insert(m.to_ascii_lowercase()) {
-                    continue;
-                }
-                model_list.push((m.to_ascii_lowercase(), None));
-            }
+        if store.is_in_cooldown(&ch.id) || !store.circuit_breaker().allows_read_only(&ch.id) {
             continue;
         }
         let channel_owned_by =
@@ -250,7 +225,7 @@ fn collect_saved_channel_models(
             }
             // 统一模型管理里按 (provider, model) 关掉的模型不对外暴露。
             // 判断放在 seen 之前：另一家渠道若仍开着，仍能正常进列表。
-            if state.model_rules.is_disabled(ch.channel_type.as_str(), m) {
+            if rules.is_disabled(ch.channel_type.as_str(), m) {
                 continue;
             }
             if !seen.insert(m.to_ascii_lowercase()) {
@@ -266,7 +241,8 @@ fn collect_saved_channel_models(
 /// This never discovers models and is not a Key or group permission check.
 pub(crate) fn saved_published_direct_request_ids(state: &AppState) -> Vec<String> {
     let channels = state.channel_store.list();
-    let (models, _) = collect_saved_channel_models(state, &channels);
+    let (models, _) =
+        collect_saved_channel_models(&state.channel_store, &state.model_rules, &channels);
     let mut ids: Vec<String> = models
         .into_iter()
         .filter(|(model, _)| {
@@ -326,27 +302,6 @@ pub(crate) fn retain_customer_models(
     models
         .into_iter()
         .filter(|(name, _)| customer_visible(state, group, name))
-        .collect()
-}
-
-/// 插件渠道对模型清单的贡献（去空、按 `model_rules` 关闭项过滤）。
-///
-/// 三态与其它渠道同口径：统一模型管理里按 `(provider, model)` 关掉的模型
-/// 不对外暴露；provider 取 `plugin_provider`（空则回落渠道类型串，仅作
-/// 规则键，不会广告任何模型 —— `plugin_channel_source` 已返回空列表）。
-fn plugin_channel_contributions(
-    channel: &crate::channel::Channel,
-    rules: &crate::model::manage::ModelRules,
-) -> Vec<String> {
-    let (provider, models, _) = crate::model::catalog::plugin_channel_source(channel);
-    let rule_provider = if provider.is_empty() {
-        channel.channel_type.as_str()
-    } else {
-        provider.as_str()
-    };
-    models
-        .into_iter()
-        .filter(|model| !model.trim().is_empty() && !rules.is_disabled(rule_provider, model))
         .collect()
 }
 
@@ -531,24 +486,27 @@ fn anthropic_models_view(body: &Value) -> Value {
 pub(crate) fn model_owner_index(
     state: &AppState,
 ) -> std::collections::HashMap<String, (String, i64)> {
+    let mut index = channel_model_owners(&state.channel_store.list());
+    for entry in state.model_mapper.custom_models() {
+        if entry.id.is_empty() {
+            continue;
+        }
+        index
+            .entry(entry.id.to_ascii_lowercase())
+            .or_insert_with(|| (entry.provider.clone(), 0));
+    }
+    index
+}
+
+fn channel_model_owners(
+    channels: &[crate::channel::Channel],
+) -> std::collections::HashMap<String, (String, i64)> {
     let mut index: std::collections::HashMap<String, (String, i64)> =
         std::collections::HashMap::new();
-    for ch in state.channel_store.list().iter().filter(|c| c.is_enabled()) {
-        // 老的账号型渠道（仅老库兼容保留的枚举值）不再贡献模型归属。
-        if ch.channel_type == crate::channel::ChannelType::Account {
-            continue;
-        }
-        // 插件渠道：provider 维度 = `plugin_provider`；时刻取目录刷新时刻
-        // （与 `collect_available_models` 同源，见 `plugin_channel_source`）。
-        if ch.channel_type == crate::channel::ChannelType::Plugin {
-            let (provider, _, refreshed_at) = crate::model::catalog::plugin_channel_source(ch);
-            for model in plugin_channel_contributions(ch, &state.model_rules) {
-                index
-                    .entry(model.to_ascii_lowercase())
-                    .or_insert_with(|| (provider.clone(), refreshed_at));
-            }
-            continue;
-        }
+    for ch in channels
+        .iter()
+        .filter(|c| c.is_enabled() && c.channel_type.has_runtime_dispatch())
+    {
         let provider = ch.channel_type.as_str().to_string();
         let refreshed_at = if ch.discovered_models.is_empty() {
             0
@@ -563,14 +521,6 @@ pub(crate) fn model_owner_index(
                 .entry(model.to_ascii_lowercase())
                 .or_insert_with(|| (provider.clone(), refreshed_at));
         }
-    }
-    for entry in state.model_mapper.custom_models() {
-        if entry.id.is_empty() {
-            continue;
-        }
-        index
-            .entry(entry.id.to_ascii_lowercase())
-            .or_insert_with(|| (entry.provider.clone(), 0));
     }
     index
 }
@@ -762,7 +712,8 @@ pub(crate) async fn handle_get_model(
     let key = verify_api_key_full(&state, &headers, &model)?;
 
     let channels = state.channel_store.snapshot();
-    let (_, direct) = collect_saved_channel_models(&state, &channels);
+    let (_, direct) =
+        collect_saved_channel_models(&state.channel_store, &state.model_rules, &channels);
     let in_channels = direct.contains(&model.to_ascii_lowercase());
     // Keep the global compatibility path separate: provider-scoped entries
     // need saved route evidence and must not activate the Hub fallback.
@@ -1295,9 +1246,7 @@ mod shapes_tests {
 
 #[cfg(test)]
 mod plugin_catalog_tests {
-    //! 插件渠道的模型可见性（「真实落点」测试：目录发布后进列表，未发布
-    //! 时消失）。不构造 `AppState`：贡献函数就是
-    //! `collect_available_models` / `model_owner_index` 共用的那一段。
+    //! Public catalog must not advertise channels with no dispatch runtime.
     use super::*;
     use serde_json::json;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1334,58 +1283,49 @@ mod plugin_catalog_tests {
         format!("unit-vis-{tag}-{}", SEQ.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// 无 catalog 时 Plugin 渠道不出现在模型列表（不编造）。
     #[test]
-    fn plugin_channel_without_catalog_contributes_nothing() {
-        let provider = unique("absent");
-        let rules = rules("absent");
-        let ch = channel(&provider, Vec::new());
-        assert!(plugin_channel_contributions(&ch, &rules).is_empty());
-    }
-
-    /// 有 catalog 时出现在列表里（id 列表原样，去空）。
-    #[test]
-    fn plugin_channel_with_catalog_is_listed() {
-        let provider = unique("listed");
+    fn legacy_channels_cannot_advertise_or_own_saved_models() {
+        use crate::channel::{Channel, ChannelStore, ChannelType};
+        use crate::storage::FileStore;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChannelStore::new(Arc::new(FileStore::new(dir.path().join("channels"))));
+        let rules = rules("legacy-hidden");
+        let provider = unique("legacy-hidden");
         crate::model::catalog::set_remote(
             &provider,
-            vec![json!({ "id": "cat-m1" }), json!({ "id": " " })],
-            7,
+            vec![json!({"id": "catalog-only"}), json!({"id": "shared"})],
+            88,
         );
-        let rules = rules("listed");
-        let ch = channel(&provider, Vec::new());
+        let mut declared = channel(&provider, vec!["declared-only", "SHARED"]);
+        declared.id = "legacy-declared".into();
+        let mut cached = channel(&provider, vec![]);
+        cached.id = "legacy-catalog".into();
+        let mut account = channel("", vec!["account-only"]);
+        account.id = "legacy-account".into();
+        account.channel_type = ChannelType::Account;
+        let mut rows = vec![declared, cached, account];
+        let (listed, direct) = collect_saved_channel_models(&store, &rules, &rows);
+        assert!(listed.is_empty() && direct.is_empty());
+        assert!(channel_model_owners(&rows).is_empty());
+        let native: Channel = serde_json::from_value(json!({
+            "id": "native", "name": "native", "channel_type": "anthropic",
+            "base_url": "https://native.example.test", "status": "enabled", "models": ["Shared"]
+        }))
+        .unwrap();
+        rows.push(native);
+        let (listed, direct) = collect_saved_channel_models(&store, &rules, &rows);
+        assert_eq!(listed, vec![("shared".to_owned(), Some("anthropic"))]);
         assert_eq!(
-            plugin_channel_contributions(&ch, &rules),
-            vec!["cat-m1".to_string()]
+            direct,
+            std::collections::HashSet::from(["shared".to_owned()])
         );
-        // 渠道声明非空时优先声明（目录不再覆盖）
-        let declared = channel(&provider, vec!["declared-m"]);
         assert_eq!(
-            plugin_channel_contributions(&declared, &rules),
-            vec!["declared-m".to_string()]
+            channel_model_owners(&rows),
+            std::collections::HashMap::from([("shared".to_owned(), ("anthropic".to_owned(), 0)),])
         );
     }
 
-    /// 统一模型管理关掉的 `(provider, model)` 不对外（provider = plugin_provider）。
-    #[test]
-    fn plugin_channel_respects_model_rules_by_plugin_provider() {
-        let provider = unique("rules");
-        crate::model::catalog::set_remote(
-            &provider,
-            vec![json!({ "id": "cat-m1" }), json!({ "id": "cat-m2" })],
-            7,
-        );
-        let rules = rules("rules");
-        let ch = channel(&provider, Vec::new());
-        rules.set_enabled(&provider, "cat-m1", false).unwrap();
-        assert_eq!(
-            plugin_channel_contributions(&ch, &rules),
-            vec!["cat-m2".to_string()]
-        );
-    }
-
-    /// 归属：`plugin_channel_source` 的 provider 与时刻（`model_owner_index`
-    /// 用它填 owner/created），空 provider 不贡献。
+    /// The legacy catalog remains inspectable by the administrative view.
     #[test]
     fn plugin_owner_is_plugin_provider() {
         let provider = unique("owner");

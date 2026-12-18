@@ -120,7 +120,15 @@ pub async fn handle_manage_view(
         // 这里整行不可见（含其价格对象）；保留下来的客户可见行仍带价格字段
         // —— 与公开定价页同口径，价格本就是对客户展示的。管理员要全集请走
         // admin 分支。
-        let mut view = current_view(&state);
+        let mut channels = state.channel_store.list();
+        channels.retain(|channel| channel.channel_type.has_runtime_dispatch());
+        let mut view = build_view(
+            &channels,
+            &state.model_rules,
+            &state.model_metadata,
+            &state.pricing_store,
+            &state.model_mapper,
+        );
         view.models.retain(|m| {
             m.enabled && super::super::openai::customer_visible(&state, &user.group, &m.id)
         });

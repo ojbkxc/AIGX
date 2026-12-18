@@ -12,6 +12,7 @@ on:
     paths:
       - .github/workflows/atomcode-original-evidence.yml
       - tests/a2a_original_discovery.rs
+      - tests/fixtures/atomcode_login_cancel.rs
       - tools/a2a-wasm-probe/codearts.rs
 
 permissions:
@@ -151,7 +152,7 @@ jobs:
           (stage / "discovery-test").chmod(0o555)
           PY
           (cd "$stage"; sha256sum discovery-test verified-atomcode.wasm > offline.sha256)
-      - name: Run only the fixed synthetic account test with all host calls denied
+      - name: Run only the fixed synthetic account and cancellation fixtures
         if: env.AIGX_ATOMCODE_RUN_ACCOUNT == 'true'
         shell: bash
         run: |
@@ -168,13 +169,13 @@ jobs:
             --env HOME=/nonexistent --env AIGX_PINNED_DISCOVERY_OCI=1 \
             --mount "type=bind,source=$stage/discovery-test,target=/discovery-test,readonly" \
             --mount "type=bind,source=$stage/verified-atomcode.wasm,target=/verified-atomcode.wasm,readonly" \
-            --entrypoint /discovery-test "$OCI_IMAGE" --test-threads=1 --ignored --nocapture --exact atomcode::offline_manual_account)"
+            --entrypoint /discovery-test "$OCI_IMAGE" --test-threads=1 --ignored --nocapture --exact atomcode::offline_manual_account atomcode::cancel_fixture::original_atomcode_login_cancel)"
           docker inspect "$id" | python3 -c '
           import json,sys
           [d]=json.load(sys.stdin)
           h,c=d["HostConfig"],d["Config"]
           assert c["User"]=="65534:65534" and c["Entrypoint"]==["/discovery-test"]
-          assert c["Cmd"]==["--test-threads=1","--ignored","--nocapture","--exact","atomcode::offline_manual_account"]
+          assert c["Cmd"]==["--test-threads=1","--ignored","--nocapture","--exact","atomcode::offline_manual_account","atomcode::cancel_fixture::original_atomcode_login_cancel"]
           assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
           assert h["ReadonlyRootfs"] and not h["Privileged"]
           assert h["CapDrop"]==["ALL"] and not h["CapAdd"]
@@ -187,7 +188,8 @@ jobs:
           timeout --kill-after=5s 75s docker start --attach "$id" | tee "$stage/result.log"
           test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
           grep -Fx 'test atomcode::offline_manual_account ... pinned-atomcode-offline-account-verified accounts=2 rejects=2 disabled_host_refusal=1' "$stage/result.log"
-          grep -F 'test result: ok. 1 passed; 0 failed;' "$stage/result.log"
+          grep -Fx 'test atomcode::cancel_fixture::original_atomcode_login_cancel ... pinned-atomcode-offline-login-cancel-verified cases=4 flows=2' "$stage/result.log"
+          grep -F 'test result: ok. 2 passed; 0 failed;' "$stage/result.log"
       - name: Remove fixture and original package bytes
         if: always() && env.AIGX_ATOMCODE_STAGE != ''
         shell: bash

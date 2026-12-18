@@ -95,11 +95,15 @@ pub(crate) async fn handle_inspect_package(
     request: Request,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, request.headers()).await?;
-    let inspection = inspect_package_upload(&state, request, Ok).await?;
+    let kind = package_kind(request.headers(), true)?;
+    let inspection = inspect_package_upload(&state, request, kind, Ok).await?;
     Ok(Json(json!({
         "success": true,
         "data": {
-            "mode": "offline_archive_inspection",
+            "mode": match kind {
+                PackageUploadKind::Archive(_) => "offline_archive_inspection",
+                PackageUploadKind::ScheduledTaskScript => "offline_script_inspection",
+            },
             "runtime_compatibility": "not_checked",
             "publisher_signature": "not_checked",
             "authorization": "not_granted",
@@ -457,6 +461,7 @@ fn source_refusal(reason: &plugin_package::source_match::Refusal) -> SourceRespo
 async fn source_upload<T, F>(
     state: &AppState,
     request: Request,
+    kind: PackageUploadKind,
     finish: F,
 ) -> Result<T, SourceResponseError>
 where
@@ -583,6 +588,32 @@ fn source_multipart_error(status: StatusCode) -> (StatusCode, Json<Value>) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PackageUploadKind {
+    Archive(plugin_package::PackageKind),
+    ScheduledTaskScript,
+}
+
+impl PackageUploadKind {
+    fn max_bytes(self) -> usize {
+        match self {
+            Self::Archive(kind) => kind.max_bytes(),
+            Self::ScheduledTaskScript => plugin_package::TASK_SCRIPT_MAX_BYTES,
+        }
+    }
+
+    fn accepts_media_type(self, media_type: &str) -> bool {
+        media_type.eq_ignore_ascii_case("application/octet-stream")
+            || match self {
+                Self::Archive(_) => media_type.eq_ignore_ascii_case("application/zip"),
+                Self::ScheduledTaskScript => {
+                    media_type.eq_ignore_ascii_case("text/javascript")
+                        || media_type.eq_ignore_ascii_case("application/javascript")
+                }
+            }
+    }
+}
+
 async fn inspect_package_upload<T, F>(
     state: &AppState,
     request: Request,
@@ -597,14 +628,12 @@ where
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(|value| value.split(';').next().unwrap_or_default().trim());
-    if !content_type.is_some_and(|kind| {
-        kind.eq_ignore_ascii_case("application/zip")
-            || kind.eq_ignore_ascii_case("application/octet-stream")
-    }) {
-        return Err(error_response(
-            "Expected a ZIP upload",
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        ));
+    if !content_type.is_some_and(|media_type| kind.accepts_media_type(media_type)) {
+        let expected = match kind {
+            PackageUploadKind::Archive(_) => "Expected a ZIP upload",
+            PackageUploadKind::ScheduledTaskScript => "Expected a JavaScript file",
+        };
+        return Err(error_response(expected, StatusCode::UNSUPPORTED_MEDIA_TYPE));
     }
     // Normal HTTP header casing is irrelevant. An invalid or repeated value
     // never silently disables the requested integrity check.
@@ -628,12 +657,23 @@ where
             ))
         }
     };
-    let kind = package_kind(request.headers())?;
-    let permit = package_permit()?;
     let limit = state
         .config_manager
         .max_request_body_bytes()
         .min(kind.max_bytes());
+    if request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|declared| declared > limit as u64)
+    {
+        return Err(error_response(
+            "Plugin input is too large",
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ));
+    }
+    let permit = package_permit()?;
     let bytes = tokio::time::timeout(
         std::time::Duration::from_secs(15),
         read_plugin_body(request.into_body(), limit),
@@ -642,7 +682,13 @@ where
     .map_err(|_| error_response("Plugin upload timed out", StatusCode::REQUEST_TIMEOUT))??;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let inspection = plugin_package::inspect(&bytes, expected, kind).ok_or_else(|| {
+        let inspection = match kind {
+            PackageUploadKind::Archive(kind) => plugin_package::inspect(&bytes, expected, kind),
+            PackageUploadKind::ScheduledTaskScript => {
+                plugin_package::inspect_task_script(&bytes, expected)
+            }
+        }
+        .ok_or_else(|| {
             error_response("Plugin input is too large", StatusCode::PAYLOAD_TOO_LARGE)
         })?;
         drop(bytes);
@@ -673,7 +719,8 @@ pub(crate) async fn handle_save_package_receipt(
     {
         // AppState shares this FileStore with other admin metadata. Receipts use their own key.
         let store = state.alert_store.clone();
-        let receipt = inspect_package_upload(&state, request, move |inspection| {
+        let kind = package_kind(request.headers(), false)?;
+        let receipt = inspect_package_upload(&state, request, kind, move |inspection| {
             plugin_package::receipts::record(&store, &inspection).map_err(receipt_error)
         })
         .await?;
@@ -743,15 +790,19 @@ fn receipt_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
 
 fn package_kind(
     headers: &HeaderMap,
-) -> Result<plugin_package::PackageKind, (StatusCode, Json<Value>)> {
+    allow_task_script: bool,
+) -> Result<PackageUploadKind, (StatusCode, Json<Value>)> {
+    use plugin_package::PackageKind;
+    use PackageUploadKind::{Archive, ScheduledTaskScript};
     let kind_headers = headers.get_all("x-plugin-package-kind");
     let mut kinds = kind_headers.iter();
     let kind = match (kinds.next(), kinds.next()) {
-        (None, _) => plugin_package::PackageKind::ProviderWasm,
+        (None, _) => Archive(PackageKind::ProviderWasm),
         (Some(value), None) => match value.to_str().ok() {
-            Some("provider_wasm") => plugin_package::PackageKind::ProviderWasm,
-            Some("scheduled_task") => plugin_package::PackageKind::ScheduledTask,
-            Some("local_collector") => plugin_package::PackageKind::LocalCollector,
+            Some("provider_wasm") => Archive(PackageKind::ProviderWasm),
+            Some("scheduled_task") => Archive(PackageKind::ScheduledTask),
+            Some("local_collector") => Archive(PackageKind::LocalCollector),
+            Some("scheduled_task_script") if allow_task_script => ScheduledTaskScript,
             _ => {
                 return Err(error_response(
                     "Invalid X-Plugin-Package-Kind",
@@ -872,23 +923,38 @@ mod tests {
         use plugin_package::PackageKind;
         let mut headers = HeaderMap::new();
         assert!(matches!(
-            package_kind(&headers),
-            Ok(PackageKind::ProviderWasm)
+            package_kind(&headers, true),
+            Ok(PackageUploadKind::Archive(PackageKind::ProviderWasm))
         ));
         headers.insert("x-plugin-package-kind", "scheduled_task".parse().unwrap());
         assert!(matches!(
-            package_kind(&headers),
-            Ok(PackageKind::ScheduledTask)
+            package_kind(&headers, true),
+            Ok(PackageUploadKind::Archive(PackageKind::ScheduledTask))
         ));
         headers.append("x-plugin-package-kind", "provider_wasm".parse().unwrap());
         assert!(matches!(
-            package_kind(&headers),
+            package_kind(&headers, true),
             Err((StatusCode::BAD_REQUEST, _))
         ));
         headers.insert("x-plugin-package-kind", "automatic".parse().unwrap());
         assert!(matches!(
-            package_kind(&headers),
+            package_kind(&headers, true),
             Err((StatusCode::BAD_REQUEST, _))
         ));
+        headers.insert(
+            "x-plugin-package-kind",
+            "scheduled_task_script".parse().unwrap(),
+        );
+        let kind = package_kind(&headers, true).unwrap_or_else(|_| panic!("expected task script"));
+        assert!(matches!(kind, PackageUploadKind::ScheduledTaskScript));
+        assert!(matches!(
+            package_kind(&headers, false),
+            Err((StatusCode::BAD_REQUEST, _))
+        ));
+        assert!(kind.accepts_media_type("text/javascript"));
+        assert!(!kind.accepts_media_type("application/zip"));
+        assert!(!PackageUploadKind::Archive(PackageKind::ScheduledTask)
+            .accepts_media_type("text/javascript"));
+        assert_eq!(kind.max_bytes(), 256 * 1024);
     }
 }

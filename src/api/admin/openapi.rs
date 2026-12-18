@@ -140,7 +140,7 @@ fn op_body(tag: &str, summary: &str, body: &str) -> Value {
 }
 
 fn plugin_package_receipt_op() -> Value {
-    let mut v = plugin_package_inspection_op();
+    let mut v = plugin_package_inspection_op(false);
     v["summary"] = json!("显式保存检查回执（不安装、不运行）");
     for (code, desc) in [
         ("409", "同版本摘要冲突"),
@@ -153,7 +153,7 @@ fn plugin_package_receipt_op() -> Value {
     v
 }
 
-fn plugin_package_inspection_op() -> Value {
+fn plugin_package_inspection_op(allow_task_script: bool) -> Value {
     let mut v = op(
         "插件",
         "离线检查提供商 WASM 或定时任务 ZIP（不安装、不执行）",
@@ -162,7 +162,7 @@ fn plugin_package_inspection_op() -> Value {
         "name": "X-Plugin-Sha256",
         "in": "header",
         "schema": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
-        "description": "可选：要与上传 ZIP 原始字节核对的 SHA-256"
+        "description": "可选：要与上传文件原始字节核对的 SHA-256"
     }, {
         "name": "X-Plugin-Package-Kind",
         "in": "header",
@@ -176,6 +176,21 @@ fn plugin_package_inspection_op() -> Value {
             "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
         }
     });
+    if allow_task_script {
+        v["summary"] = json!("离线检查插件 ZIP 或单文件定时任务 JS（不安装、不执行）");
+        v["parameters"][1]["schema"]["enum"] = json!([
+            "provider_wasm",
+            "scheduled_task",
+            "local_collector",
+            "scheduled_task_script"
+        ]);
+        v["parameters"][1]["description"] =
+            json!("单文件 JS 须显式指定 scheduled_task_script，仅检查前置声明，不写回执");
+        for media_type in ["text/javascript", "application/javascript"] {
+            v["requestBody"]["content"][media_type] =
+                json!({"schema": {"type": "string", "format": "binary"}});
+        }
+    }
     v
 }
 
@@ -1340,7 +1355,7 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
         },
         "/api/plugins/package/inspect": {
-            "post": plugin_package_inspection_op()
+            "post": plugin_package_inspection_op(true)
         },
         "/api/plugins/package/receipts": {
             "get": op("插件", "列出本地检查回执（不是安装列表）"),

@@ -85,6 +85,20 @@ pub enum ChannelType {
 }
 
 impl ChannelType {
+    /// Structural eligibility only. Status, authorization, capacity and model
+    /// matching still apply before a real dispatch.
+    pub(crate) const fn has_runtime_dispatch(&self) -> bool {
+        match self {
+            Self::Account | Self::Plugin => false,
+            Self::Cloudflare
+            | Self::OpenaiCompatible
+            | Self::Anthropic
+            | Self::Gemini
+            | Self::Zai
+            | Self::Vertex => true,
+        }
+    }
+
     /// 从字符串解析渠道类型
     pub fn from_str_lossy(s: &str) -> Self {
         match s.to_lowercase().as_str() {
@@ -3667,7 +3681,7 @@ impl ChannelStore {
     ) -> bool {
         self.snapshot().iter().any(|ch| {
             ch.is_enabled()
-                && !matches!(ch.channel_type, ChannelType::Account | ChannelType::Plugin)
+                && ch.channel_type.has_runtime_dispatch()
                 && ch
                     .effective_models()
                     .iter()

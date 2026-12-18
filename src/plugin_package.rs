@@ -163,16 +163,11 @@ pub(crate) fn parse_expected_digest(value: &str) -> Option<[u8; 32]> {
     Some(digest)
 }
 
-pub(crate) fn inspect(
-    bytes: &[u8],
-    expected: Option<[u8; 32]>,
-    kind: PackageKind,
-) -> Option<Inspection> {
-    if bytes.len() > kind.max_bytes() {
-        return None;
-    }
+pub(crate) const TASK_SCRIPT_MAX_BYTES: usize = scheduled_task::MAX_SCRIPT_BYTES as usize;
+
+fn inspection_for_bytes(bytes: &[u8], expected: Option<[u8; 32]>) -> Inspection {
     let hash: [u8; 32] = Sha256::digest(bytes).into();
-    let mut result = Inspection {
+    Inspection {
         sha256: hex::encode(hash),
         expected_digest: match expected {
             None => ExpectedDigest::NotSupplied,
@@ -185,7 +180,38 @@ pub(crate) fn inspect(
         scheduled_task: None,
         local_collector: None,
         findings: Vec::new(),
-    };
+    }
+}
+
+pub(crate) fn inspect_task_script(bytes: &[u8], expected: Option<[u8; 32]>) -> Option<Inspection> {
+    if bytes.len() > TASK_SCRIPT_MAX_BYTES {
+        return None;
+    }
+    let mut result = inspection_for_bytes(bytes, expected);
+    if !matches!(result.expected_digest, ExpectedDigest::Mismatch) {
+        match scheduled_task::inspect_script(bytes) {
+            Ok(task) => {
+                result.layout = Layout::Recognized;
+                result.scheduled_task = Some(task);
+            }
+            Err(finding) => {
+                result.layout = Layout::Rejected;
+                result.findings.push(finding);
+            }
+        }
+    }
+    Some(result)
+}
+
+pub(crate) fn inspect(
+    bytes: &[u8],
+    expected: Option<[u8; 32]>,
+    kind: PackageKind,
+) -> Option<Inspection> {
+    if bytes.len() > kind.max_bytes() {
+        return None;
+    }
+    let mut result = inspection_for_bytes(bytes, expected);
     if !matches!(result.expected_digest, ExpectedDigest::Mismatch) {
         let inspected = open_checked_archive(bytes, kind.max_declared_bytes()).and_then(
             |mut archive| match kind {
@@ -525,6 +551,54 @@ mod tests {
 */
 // A fixture only. Source text is never evaluated or returned.
 "#;
+
+    #[test]
+    fn task_script_and_zip_share_metadata_but_never_sniff_or_share_digest() {
+        let zip = archive(&[("script.js", TASK_SCRIPT)]);
+        let raw_sha: [u8; 32] = Sha256::digest(TASK_SCRIPT).into();
+        let zip_sha: [u8; 32] = Sha256::digest(&zip).into();
+        let raw = inspect_task_script(TASK_SCRIPT, Some(raw_sha)).unwrap();
+        let packed = super::inspect(&zip, Some(zip_sha), PackageKind::ScheduledTask).unwrap();
+        assert!(matches!(raw.layout, Layout::Recognized));
+        assert!(matches!(packed.layout, Layout::Recognized));
+        assert!(matches!(raw.expected_digest, ExpectedDigest::Matched));
+        assert!(matches!(packed.expected_digest, ExpectedDigest::Matched));
+        assert_ne!(raw.sha256, packed.sha256);
+        assert_eq!(raw.sha256, hex::encode(raw_sha));
+        assert_eq!(packed.sha256, hex::encode(zip_sha));
+        assert_eq!(
+            serde_json::to_value(raw.scheduled_task).unwrap(),
+            serde_json::to_value(packed.scheduled_task).unwrap()
+        );
+        let mismatch = inspect_task_script(TASK_SCRIPT, Some(zip_sha)).unwrap();
+        assert!(matches!(mismatch.layout, Layout::NotChecked));
+        assert!(mismatch.scheduled_task.is_none());
+        for bytes in [&zip[..], &b"/* @agent2api-task-plugin invalid */"[..]] {
+            assert!(matches!(
+                inspect_task_script(bytes, None).unwrap().layout,
+                Layout::Rejected
+            ));
+        }
+        for bytes in [TASK_SCRIPT, &zip[..zip.len() - 1]] {
+            assert!(matches!(
+                super::inspect(bytes, None, PackageKind::ScheduledTask)
+                    .unwrap()
+                    .layout,
+                Layout::Rejected
+            ));
+        }
+        let bom = [&b"\xef\xbb\xbf"[..], TASK_SCRIPT].concat();
+        assert!(matches!(
+            inspect_task_script(&bom, None).unwrap().layout,
+            Layout::Recognized
+        ));
+        let shebang = [&b"#!/usr/bin/env js\n"[..], TASK_SCRIPT].concat();
+        assert!(matches!(
+            inspect_task_script(&shebang, None).unwrap().layout,
+            Layout::Rejected
+        ));
+        assert!(inspect_task_script(&vec![b' '; TASK_SCRIPT_MAX_BYTES + 1], None).is_none());
+    }
 
     #[test]
     fn scheduled_task_preview_reports_declarations_only_with_exact_digest() {

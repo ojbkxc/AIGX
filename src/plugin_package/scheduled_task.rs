@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{valid_id, valid_version, Archive, Finding};
 
-const MAX_SCRIPT_BYTES: u64 = 256 * 1024;
+pub(super) const MAX_SCRIPT_BYTES: u64 = 256 * 1024;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_TASK_MANIFEST_BYTES: u64 = 32 * 1024;
 const SCRIPT_NAMES: [&str; 2] = ["script.js", "plugin.js"];
@@ -127,7 +127,45 @@ pub(super) fn inspect(archive: &mut Archive<'_>) -> Result<TaskPreview, Finding>
         }
     }
     let script = script.ok_or(Finding::MissingTaskScript)?;
-    let mut header = read_header(archive, script)?;
+    let header = read_header(archive, script)?;
+    validate_header(&header)?;
+    let manifest_pack = if manifest {
+        let bytes = read_small_entry(archive, "pack.json", MAX_TASK_MANIFEST_BYTES)?;
+        let pack: Pack = serde_json::from_slice(&bytes).map_err(|_| Finding::InvalidTaskPack)?;
+        if pack
+            .category
+            .as_deref()
+            .is_some_and(|category| category != "scheduled_task")
+            || pack
+                .target
+                .as_deref()
+                .is_some_and(|target| target != "task-script")
+            || pack.entry.as_deref().is_some_and(|entry| entry != script)
+        {
+            return Err(Finding::ConflictingTaskManifest);
+        }
+        if pack.id != header.id || pack.version != header.version {
+            return Err(Finding::TaskIdentityMismatch);
+        }
+        Some(pack)
+    } else {
+        None
+    };
+    preview(header, manifest_pack)
+}
+
+pub(super) fn inspect_script(bytes: &[u8]) -> Result<TaskPreview, Finding> {
+    if bytes.len() > MAX_SCRIPT_BYTES as usize {
+        return Err(Finding::TaskScriptTooLarge);
+    }
+    // The input is a text file, but its body is never parsed as JavaScript.
+    std::str::from_utf8(bytes).map_err(|_| Finding::InvalidTaskHeader)?;
+    let header = parse_header(bytes)?;
+    validate_header(&header)?;
+    preview(header, None)
+}
+
+fn validate_header(header: &Header) -> Result<(), Finding> {
     if !valid_id(&header.id)
         || !header.id.as_bytes()[0].is_ascii_lowercase()
         || !valid_version(&header.version)
@@ -153,28 +191,10 @@ pub(super) fn inspect(archive: &mut Archive<'_>) -> Result<TaskPreview, Finding>
     {
         return Err(Finding::InvalidTaskHeader);
     }
-    let manifest_pack = if manifest {
-        let bytes = read_small_entry(archive, "pack.json", MAX_TASK_MANIFEST_BYTES)?;
-        let pack: Pack = serde_json::from_slice(&bytes).map_err(|_| Finding::InvalidTaskPack)?;
-        if pack
-            .category
-            .as_deref()
-            .is_some_and(|category| category != "scheduled_task")
-            || pack
-                .target
-                .as_deref()
-                .is_some_and(|target| target != "task-script")
-            || pack.entry.as_deref().is_some_and(|entry| entry != script)
-        {
-            return Err(Finding::ConflictingTaskManifest);
-        }
-        if pack.id != header.id || pack.version != header.version {
-            return Err(Finding::TaskIdentityMismatch);
-        }
-        Some(pack)
-    } else {
-        None
-    };
+    Ok(())
+}
+
+fn preview(mut header: Header, manifest_pack: Option<Pack>) -> Result<TaskPreview, Finding> {
     header.permissions.additional_fields = unhandled_keys(&header.permissions.unknown)?;
     header.permissions.unknown.clear();
     Ok(TaskPreview {
@@ -227,10 +247,15 @@ fn read_header(archive: &mut Archive<'_>, script: &str) -> Result<Header, Findin
     // truncated mid-codepoint and are deliberately not parsed or interpreted.
     let mut bytes = Vec::new();
     entry
-        .take(MAX_HEADER_BYTES as u64 + 1)
+        .take(MAX_HEADER_BYTES as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| Finding::InvalidTaskHeader)?;
-    let start = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    parse_header(&bytes)
+}
+
+fn parse_header(bytes: &[u8]) -> Result<Header, Finding> {
+    let bytes = &bytes[..bytes.len().min(MAX_HEADER_BYTES)];
+    let start = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let block = trim_ascii_start(start)
         .strip_prefix(b"/*")
         .ok_or(Finding::InvalidTaskHeader)?;
@@ -244,8 +269,5 @@ fn read_header(archive: &mut Archive<'_>, script: &str) -> Result<Header, Findin
         .windows(2)
         .position(|bytes| bytes == b"*/")
         .ok_or(Finding::InvalidTaskHeader)?;
-    if end + 2 == rest.len() && bytes.len() > MAX_HEADER_BYTES {
-        return Err(Finding::InvalidTaskHeader);
-    }
     serde_json::from_slice(&rest[..end]).map_err(|_| Finding::InvalidTaskHeader)
 }

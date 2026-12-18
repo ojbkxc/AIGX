@@ -168,9 +168,7 @@ mod atomcode {
         )
     }
 
-    #[test]
-    #[ignore = "exact official package, isolated offline fixture only"]
-    fn offline_manual_account() -> Result<()> {
+    fn load_atomcode_module() -> Result<(wasmtime::Engine, wasmtime::Module)> {
         isolated()?;
         let meta = fs::symlink_metadata(MODULE)?;
         ensure!(
@@ -185,7 +183,15 @@ mod atomcode {
             bytes.len() == SIZE && hex::encode(Sha256::digest(&bytes)) == SHA,
             "wrong pinned AtomCode module"
         );
-        let (engine, module) = compile_pinned_bytes(&bytes)?;
+        compile_pinned_bytes(&bytes)
+    }
+
+    include!("fixtures/atomcode_login_cancel.rs");
+
+    #[test]
+    #[ignore = "exact official package, isolated offline fixture only"]
+    fn offline_manual_account() -> Result<()> {
+        let (engine, module) = load_atomcode_module()?;
 
         // The two synthetic credentials never leave this process. Each invocation
         // gets a fresh Store; no host operations, persistence or routing are wired.
