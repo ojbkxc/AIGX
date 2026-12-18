@@ -5,6 +5,10 @@ name: Pinned original A2A metadata discovery
 on:
   workflow_dispatch:
     inputs:
+      compare_worker_cold:
+        description: "Compare debug and targeted Cranelift optimization on the same offline CPU"
+        type: boolean
+        default: false
       verify_relay:
         description: "Also verify an offline relay checks actual worker exit before returning data"
         type: boolean
@@ -36,12 +40,14 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-       contains(github.event.head_commit.message, '[a2a-original-discovery]'))
+       (contains(github.event.head_commit.message, '[a2a-original-discovery]') ||
+        contains(github.event.head_commit.message, '[codearts-worker-cold]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      AIGX_VERIFY_CODEARTS_WORKER: ${{ contains(github.event.head_commit.message, '[codearts-fixed-worker]') || inputs.verify_fixed_worker == true || contains(github.event.head_commit.message, '[codearts-relay]') || inputs.verify_relay == true }}
-      AIGX_VERIFY_CODEARTS_RELAY: ${{ contains(github.event.head_commit.message, '[codearts-relay]') || inputs.verify_relay == true }}
+      AIGX_COMPARE_CODEARTS_COLD: ${{ contains(github.event.head_commit.message, '[codearts-worker-cold]') || inputs.compare_worker_cold == true }}
+      AIGX_VERIFY_CODEARTS_WORKER: ${{ contains(github.event.head_commit.message, '[codearts-fixed-worker]') || inputs.verify_fixed_worker == true || contains(github.event.head_commit.message, '[codearts-relay]') || inputs.verify_relay == true || contains(github.event.head_commit.message, '[codearts-worker-cold]') || inputs.compare_worker_cold == true }}
+      AIGX_VERIFY_CODEARTS_RELAY: ${{ contains(github.event.head_commit.message, '[codearts-relay]') || inputs.verify_relay == true || contains(github.event.head_commit.message, '[codearts-worker-cold]') || inputs.compare_worker_cold == true }}
       AIGX_VERIFY_CODEARTS_SOURCE_MATCH: ${{ contains(github.event.head_commit.message, '[codearts-source-match]') || inputs.verify_source_match == true }}
       OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
     steps:
@@ -127,6 +133,41 @@ jobs:
           assert exe.is_relative_to(stage / "target")
           shutil.copyfile(exe, stage / "codearts-relay")
           (stage / "codearts-relay").chmod(0o555)
+          PY
+          fi
+          if [[ "$AIGX_COMPARE_CODEARTS_COLD" == true ]]; then
+            timeout --kill-after=10s 12m cargo \
+              --config 'profile.dev.package.cranelift-codegen.opt-level=2' \
+              --config 'profile.dev.package.cranelift-frontend.opt-level=2' \
+              --config 'profile.dev.package.wasmtime-internal-cranelift.opt-level=2' \
+              build --locked --features experimental-a2a-probe --bin aigx-codearts-preview-worker --message-format=json-render-diagnostics > "$stage/worker-opt-cargo.jsonl"
+            python3 - "$stage" <<'PY'
+          import json, shutil, sys
+          from pathlib import Path
+          stage = Path(sys.argv[1]).resolve()
+          before = [json.loads(line) for line in (stage / "worker-cargo.jsonl").read_text().splitlines()]
+          after = [json.loads(line) for line in (stage / "worker-opt-cargo.jsonl").read_text().splitlines()]
+          targeted = {"cranelift-codegen", "cranelift-frontend", "wasmtime-internal-cranelift"}
+          def artifact_levels(records, package):
+              return {r["profile"]["opt_level"] for r in records
+                      if r.get("reason") == "compiler-artifact"
+                      and ("#" + package + "@") in r.get("package_id", "")
+                      and r.get("target", {}).get("kind") == ["lib"]
+                      and not r.get("profile", {}).get("test")}
+          for package in sorted(targeted):
+              assert artifact_levels(before, package) == {"0"}, package
+              assert artifact_levels(after, package) == {"2"}, package
+          [match] = [r for r in after if r.get("reason") == "compiler-artifact"
+                     and r.get("target", {}).get("name") == "aigx-codearts-preview-worker"
+                     and r.get("target", {}).get("kind") == ["bin"] and r.get("executable")
+                     and not r.get("profile", {}).get("test")]
+          assert Path(match["target"]["src_path"]).resolve() == Path("tools/a2a-codearts-preview-worker/main.rs").resolve()
+          assert "experimental-a2a-probe" in match["features"]
+          assert match["profile"]["opt_level"] == "0"
+          exe = Path(match["executable"]).resolve(strict=True)
+          assert exe.is_relative_to(stage / "target" / "debug")
+          shutil.copyfile(exe, stage / "codearts-worker-opt")
+          (stage / "codearts-worker-opt").chmod(0o555)
           PY
           fi
       - name: Verify the publisher ZIP and exact WASM bytes as data
@@ -216,7 +257,9 @@ jobs:
         shell: bash
         run: |
           stage="$AIGX_CODEARTS_STAGE"
-          (cd "$stage"; sha256sum codearts-relay codearts-worker verified-codearts.wasm valid.out worker-request.bin > codearts-relay.sha256)
+          compare_files=()
+          if [[ "$AIGX_COMPARE_CODEARTS_COLD" == true ]]; then compare_files+=(codearts-worker-opt); fi
+          (cd "$stage"; sha256sum codearts-relay codearts-worker verified-codearts.wasm valid.out worker-request.bin "${compare_files[@]}" > codearts-relay.sha256)
           bash tools/a2a-codearts-preview-relay/check-oci.sh "$stage" "$OCI_IMAGE"
       - name: Inspect exact publisher ZIP through the app source matcher without executing it
         if: env.AIGX_VERIFY_CODEARTS_SOURCE_MATCH == 'true'

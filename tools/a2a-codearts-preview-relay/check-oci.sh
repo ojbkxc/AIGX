@@ -26,10 +26,21 @@ CHILD
 chmod 0555 "$stage/relay-child-failed" "$stage/relay-child-hangs"
 chmod 0444 "$stage/valid.out"
 
+comparison_cpu=""
 run_case() {
-  local mode="$1" worker="$2" expected="$3" status started
-  local -a source_mount=()
-  if [[ "$mode" == positive ]]; then
+  local mode="$1" worker="$2" expected="$3" status positive=false cpu=""
+  local -a source_mount=() placement=()
+  case "$mode" in
+    positive) positive=true ;;
+    cold-dev-[12]|cold-opt-[12])
+      positive=true
+      [[ "$comparison_cpu" =~ ^[0-9]+$ ]]
+      cpu="$comparison_cpu"
+      placement+=(--cpuset-cpus "$cpu") ;;
+    nonzero|timeout) ;;
+    *) return 1 ;;
+  esac
+  if [[ "$positive" == true ]]; then
     source_mount+=(--mount "type=bind,source=$stage/verified-codearts.wasm,target=/verified-codearts.wasm,readonly")
   else
     source_mount+=(--mount "type=bind,source=$stage/valid.out,target=/fixture-reply,readonly")
@@ -41,7 +52,7 @@ run_case() {
     --env HOME=/nonexistent --env AIGX_CODEARTS_RELAY_FIXTURE_OCI=1 \
     --mount "type=bind,source=$stage/codearts-relay,target=/codearts-relay,readonly" \
     --mount "type=bind,source=$stage/$worker,target=/codearts-worker,readonly" \
-    "${source_mount[@]}" --entrypoint /codearts-relay "$image")"
+    "${source_mount[@]}" "${placement[@]}" --entrypoint /codearts-relay "$image")"
   docker inspect "$id" | python3 -c '
 import json,sys
 [d]=json.load(sys.stdin)
@@ -54,26 +65,34 @@ assert h["CapDrop"]==["ALL"] and not h["CapAdd"]
 assert set(h["SecurityOpt"])=={"no-new-privileges=true"}
 assert h["PidsLimit"]==64 and h["NanoCpus"]==10**9
 assert h["Memory"]==h["MemorySwap"]==384*1024**2
-stage,worker,mode=sys.argv[1:]
+stage,worker,positive,cpu=sys.argv[1:]
+assert h.get("CpusetCpus", "")==cpu
 expected={"/codearts-relay":stage+"/codearts-relay","/codearts-worker":stage+"/"+worker}
-if mode=="positive":
+if positive=="true":
     expected["/verified-codearts.wasm"]=stage+"/verified-codearts.wasm"
 else:
     expected["/fixture-reply"]=stage+"/valid.out"
 assert len(d["Mounts"])==len(expected)
 assert {m["Destination"]:m["Source"] for m in d["Mounts"]}==expected
 assert all(m["Type"]=="bind" and not m["RW"] for m in d["Mounts"])
-' "$stage" "$worker" "$mode"
-  started=$(date +%s%3N)
-  if (ulimit -f 4; timeout --kill-after=2s 20s docker start --attach --interactive "$id") \
-      <"$stage/worker-request.bin" >"$stage/relay-$mode.out" 2>"$stage/relay-$mode.err"; then
-    status=0
-  else
-    status="$?"
-  fi
-  printf 'CodeArts relay case=%s wall_ms=%s exit=%s\n' "$mode" "$(( $(date +%s%3N) - started ))" "$status"
+' "$stage" "$worker" "$positive" "$cpu"
+  local measurement wall_ms
+  measurement=$( (ulimit -f 4; python3 - "$id" "$stage/worker-request.bin" "$stage/relay-$mode.out" "$stage/relay-$mode.err" <<'TIME_PY'
+import subprocess,sys,time
+cid,request,out,err=sys.argv[1:]
+with open(request,'rb') as rx, open(out,'wb') as tx, open(err,'wb') as stderr:
+    start=time.monotonic_ns()
+    p=subprocess.run(['timeout','--kill-after=2s','20s','docker','start','--attach','--interactive',cid],
+                     stdin=rx,stdout=tx,stderr=stderr,check=False)
+    finish=time.monotonic_ns()
+print(p.returncode,(finish-start)//1_000_000)
+TIME_PY
+  ) )
+  read -r status wall_ms <<< "$measurement"
+  printf 'CodeArts relay case=%s wall_ms=%s exit=%s\n' "$mode" "$wall_ms" "$status"
+  printf '%s\n' "$wall_ms" > "$stage/relay-$mode.wall"
   if [[ "$status" != "$expected" ]]; then
-    cat "$stage/relay-$mode.err" >&2
+    if [[ "$mode" != cold-* ]]; then cat "$stage/relay-$mode.err" >&2; fi
     exit 1
   fi
   test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited $expected"
@@ -90,3 +109,33 @@ for mode in nonzero timeout; do
   grep -Fx 'CodeArts relay fixture failed' "$stage/relay-$mode.err"
 done
 printf '%s\n' 'pinned-codearts-relay-withholds-results-until-successful-child-exit-verified'
+
+if [[ "${AIGX_COMPARE_CODEARTS_COLD:-false}" == true ]]; then
+  comparison_cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+  if cmp -s "$stage/codearts-worker" "$stage/codearts-worker-opt"; then
+    printf '%s\n' 'CodeArts cold comparison refused identical worker binaries' >&2
+    exit 1
+  fi
+  run_case cold-dev-1 codearts-worker 0
+  run_case cold-opt-1 codearts-worker-opt 0
+  run_case cold-opt-2 codearts-worker-opt 0
+  run_case cold-dev-2 codearts-worker 0
+  for mode in cold-dev-1 cold-opt-1 cold-opt-2 cold-dev-2; do
+    cmp -s "$stage/relay-$mode.out" "$stage/valid.out"
+    test ! -s "$stage/relay-$mode.err"
+  done
+  python3 - "$stage" <<'PY'
+from pathlib import Path
+import json,sys
+stage=Path(sys.argv[1])
+order=["cold-dev-1","cold-opt-1","cold-opt-2","cold-dev-2"]
+times=[int((stage/f"relay-{m}.wall").read_text()) for m in order]
+assert all(t>0 for t in times)
+print("codearts-cold-build-abba " + json.dumps({
+    "order":order,
+    "wall_ms":times,
+    "dev_minus_opt_ms":[times[0]-times[1],times[3]-times[2]],
+    "scope":"fresh_container_attach_with_same_cpu_pin_and_fresh_worker_process_not_exclusive_host"
+}, sort_keys=True))
+PY
+fi
