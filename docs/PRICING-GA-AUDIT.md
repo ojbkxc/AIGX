@@ -240,3 +240,9 @@
 - **CI 复核补充**：`ddf6b4426` 的 `CI` run `50320411890`（全部 job success：6 组 check、lint、build frontend、route inventory gate、cargo test、cargo audit、e2e playwright）、`e2e-browser` run `50320411909` success、`alerts-lint` run `50320411715` success；`Gateway benchmark binary` run `50320411641` skipped。`d770f47dc`/`2453bee9d` 的 `e2e-browser` 失败（run `50318405688`/`50317956642`）由 `ddf6b4426` 修复后通过；`d770f47dc` 的 `Synthetic Bridge gateway OCI acceptance` success。
 - **发布注意**：`usage_pack::initialize()` 在 `run_gateway` 入口执行，默认绑定即线上 Plus/Pro ID；`AIGX_PLUS_USAGE_PLAN_ID`/`AIGX_PRO_USAGE_PLAN_ID` 必须成对覆盖。新代码生效前不得把线上 Plus 分组 ratio 手工改为 0.85（会连带影响同组旧月卡用户）；新代码按包替换倍率后 Plus 分组 ratio 可保持 1.0，Pro 分组 0.7225 与新包倍率数值相同。
 
+### 5.5 生产存量订阅复核（只读，2026-12-18 23:22 +08）
+
+- 通过管理员只读接口遍历线上 70 个用户（`GET /api/users?size=100` + `GET /api/subscription/admin/users/:id/subscriptions`）：线上全部订阅记录仅 **5 条**——1 条已过期日卡（`3ad70f91…`，user `a912f92e…`）、4 条已取消旧订阅（`c85957a0…`/`dddab88a…`）；**当前无任何 active Plus/Pro 额度包订阅、无 active 旧月卡**。
+- 因此 G1 迁移缺口当前生产无存量影响；发布后新购/新续用户走新 ownership 逻辑即可。仍建议 P13 对「无 `pack_group_revision` 的旧额度包订阅」在到期/取消时保留旧 downgrade 规则（不猜旧数据、不覆盖手动分组），并在 P15 记录。
+- G7 口径确认：额度实际用尽但未到期不切换用户组（仅影响同档再购资格；同档再购需实际 `amount_used` 达 `amount_total` 或已到期，预占不算用完）；分组恢复只在到期/取消等失效时按有效包最高档与 ownership 规则执行。
+
