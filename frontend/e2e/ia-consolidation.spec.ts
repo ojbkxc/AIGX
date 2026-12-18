@@ -115,7 +115,7 @@ test.describe('IA 整合 · 供应商页', () => {
 
     await expect(page.getByRole('tab')).toHaveCount(4);
     for (const name of ['供应渠道', '健康与熔断', '插件账号预登记', '插件账号']) {
-      await expect(page.getByRole('tab', { name })).toHaveCount(1);
+      await expect(page.getByRole('tab', { name, exact: true })).toHaveCount(1);
     }
     await expect(page.getByRole('tab', { name: '网关' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '账号池' })).toHaveCount(0);
