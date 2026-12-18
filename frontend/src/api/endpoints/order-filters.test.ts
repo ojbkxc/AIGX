@@ -5,6 +5,7 @@ import { endpoints as tickets } from './tickets';
 import { endpoints as usersModels } from './users_models';
 
 vi.mock('../auth-session', () => ({
+  authHeaders: () => ({ Authorization: 'Bearer fixture-token' }),
   getToken: () => 'fixture-token',
   handleUnauthorized: vi.fn(),
 }));
