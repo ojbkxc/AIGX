@@ -769,6 +769,14 @@
   color: var(--text-secondary);
 }
 
+.mpg-stored-candidates { flex-basis: 100%; min-width: 0; text-align: start; }
+.mpg-stored-candidates summary { cursor: pointer; font-weight: 600; padding-block: 6px; }
+.mpg-stored-candidates ol { padding-inline-start: 1.75rem; }
+.mpg-stored-candidates li + li { margin-top: 10px; }
+.mpg-stored-candidates dl { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 4px 0; }
+.mpg-stored-candidates dd { margin: 0; }
+.mpg-stored-candidates code { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .mpg-source-projection {
   flex-basis: 100%;
   min-width: 0;

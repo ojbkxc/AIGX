@@ -669,6 +669,17 @@ const PRICE_FIELD_LABELS = {
   price_type: '计价类型', listed: '上架状态',
 } as const;
 type PriceField = keyof typeof PRICE_FIELD_LABELS;
+const CANDIDATE_FIELDS = ['input_price', 'output_price', 'cache_price', 'count_price', 'price_type', 'listed'] as const;
+type CandidateField = typeof CANDIDATE_FIELDS[number];
+
+function candidateValue(record: PricingCatalogEntry, field: CandidateField): string | null {
+  const value = record[field];
+  if (value === undefined) return '未返回';
+  if (value === null) return 'null';
+  if (field === 'listed' ? typeof value === 'boolean' : field === 'price_type'
+    ? typeof value === 'string' : typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value);
+  return null;
+}
 type ConflictReason = '公开价格快照中有重复的对外名。' | '定价目录中有多条同名记录。'
   | '销售关联目录中有重复的对外名。' | '价格来源对是否已定价的记录不一致。';
 type ConflictEvidence = { reasons: Set<ConflictReason>; fields: PriceField[] };
@@ -1490,6 +1501,19 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
 
   const batchCatalogReady = admin && showAll && !comparing && !isError && !isFetching
     && catalogQuery.isSuccess && !catalogQuery.isFetching && catalogQuery.data?.truncated !== true;
+  const storedCandidates = useMemo(() => {
+    const groups = new Map<string, PricingCatalogEntry[]>();
+    if (batchCatalogReady) {
+      for (const record of catalogRecords) {
+        const key = pricingNameKey(record.model_name);
+        if (!conflictingNames.has(key)) continue;
+        const group = groups.get(key);
+        if (group) group.push(record);
+        else groups.set(key, [record]);
+      }
+    }
+    return groups;
+  }, [batchCatalogReady, catalogRecords, conflictingNames]);
   const batchListingReady = batchCatalogReady && catalogQuery.data?.listing_cas_version === 1;
   const batchV2 = catalogQuery.data?.pricing_batch_capability;
   const baseBatchVisible = showAll && !comparing && batchV2?.version === 2 && batchV2.base_prices === 'ready';
@@ -1636,6 +1660,9 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
 
   const renderConflictRow = (row: PriceRow, colSpan: number) => {
     const evidence = admin && showAll ? conflictingNames.get(pricingNameKey(row.model_name)) : undefined;
+    const candidates = evidence ? storedCandidates.get(pricingNameKey(row.model_name)) : undefined;
+    const differs = candidates && CANDIDATE_FIELDS.filter(field =>
+      new Set(candidates.map(record => candidateValue(record, field)).filter(value => value !== null)).size > 1);
     return (
       <tr key={row.model_name}>
         <td colSpan={colSpan} data-col={t('待核对')}>
@@ -1649,6 +1676,21 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 fields: evidence.fields.map(field => t(PRICE_FIELD_LABELS[field])).join(', '),
               })}
             </div>}
+            {candidates && candidates.length > 1 && <details className="mpg-stored-candidates">
+              <summary>{t('查看已保存的候选记录（{{count}} 条）', { count: candidates.length })}</summary>
+              <p>{t('以下是管理目录返回的原始销售字段，不代表生效价格；不推断单位或历史。')}</p>
+              {differs && differs.length > 0 && <p>{t('候选记录的不同字段：{{fields}}', {
+                fields: differs.map(field => t(PRICE_FIELD_LABELS[field])).join(', '),
+              })}</p>}
+              <ol>{candidates.map((record, index) => <li key={index}>
+                <div>{t('原始模型名')}：<code>{JSON.stringify(record.model_name)}</code></div>
+                <dl>{CANDIDATE_FIELDS.map(field => {
+                  const value = candidateValue(record, field);
+                  return <div key={field}><dt>{t(PRICE_FIELD_LABELS[field])}</dt>
+                    <dd><code>{value === null ? t('格式异常') : value === '未返回' ? t('未返回') : value}</code></dd></div>;
+                })}</dl>
+              </li>)}</ol>
+            </details>}
           </div>
         </td>
       </tr>
