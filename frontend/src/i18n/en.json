@@ -9832,7 +9832,7 @@
   "单键原地重试": "Single-key in-place retry",
   "上游托管（不叠加重试）": "Upstream managed (no extra retries)",
   "尚未配置可用路由渠道": "No available route channel is configured",
-  "路由渠道中的账号已停用": "The account is disabled in its route channel",
+  "路由渠道中的账号已停用": "Account disabled in the routing channel",
   "路由版本已变化": "Route version changed",
   "路由绑定已变化": "Route binding changed",
   "路由已变化": "Route changed",

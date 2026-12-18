@@ -32,7 +32,7 @@ impl Lock {
         &self.archive_sha256
     }
 
-        pub(crate) fn target(&self) -> &str {
+    pub(crate) fn target(&self) -> &str {
         &self.target
     }
 
