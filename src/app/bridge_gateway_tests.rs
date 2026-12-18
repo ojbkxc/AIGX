@@ -179,10 +179,10 @@ fn launch_fixture_child(name: &str, expected: &str, timeout_secs: u64) -> anyhow
         status.success() && captured.contains(expected),
         "fixture child failed: {captured}"
     );
-    for line in captured
-        .lines()
-        .filter(|line| line.starts_with("synthetic-paced-report "))
-    {
+    for line in captured.lines().filter(|line| {
+        line.starts_with("synthetic-paced-report ")
+            || *line == "synthetic-codearts-admin-single-use-cancel-drain-verified"
+    }) {
         println!("{line}");
     }
     Ok(())
@@ -857,6 +857,17 @@ async fn verify_package_receipts(
     )?;
     let auth = format!("Bearer {}", sessions.create_session(&admin.email).token);
     let ordinary = format!("Bearer {}", sessions.create_session(&ordinary.email).token);
+    #[cfg(feature = "experimental-plugin-trial")]
+    {
+        let second = format!("Bearer {}", sessions.create_session(&admin.email).token);
+        crate::plugin_trial::codearts_controller_fixture::exercise(
+            state.clone(),
+            &auth,
+            &second,
+            &ordinary,
+        )
+        .await?;
+    }
     let unread = Body::from_stream(futures::stream::poll_fn(
         |_| -> std::task::Poll<Option<Result<axum::body::Bytes, std::io::Error>>> {
             panic!("unauthorized upload body was polled")

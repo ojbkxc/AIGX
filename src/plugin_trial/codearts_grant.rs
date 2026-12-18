@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 const LIMIT: Duration = Duration::from_secs(30);
 const PREFIX: &str = "ca1-";
-const WASM_SHA: &str = "fbc3af1c45cabebe910e405ba301262b73aac5bbc7fa0c65775d843190b08760";
+pub(super) const WASM_SHA: &str =
+    "fbc3af1c45cabebe910e405ba301262b73aac5bbc7fa0c65775d843190b08760";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -17,7 +18,7 @@ enum Action {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Evidence {
+pub(super) struct Evidence {
     action: Action,
     source: (&'static str, &'static str, &'static str),
     catalog_sha256: [u8; 32],
@@ -28,7 +29,7 @@ struct Evidence {
 
 impl Evidence {
     // A future adapter must only construct this from verified server-side records.
-    fn from_verified_records(
+    pub(super) fn from_verified_records(
         id: &str,
         version: &str,
         target: &str,
@@ -53,7 +54,7 @@ impl Evidence {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Error {
+pub(super) enum Error {
     Busy,
     Missing,
     Expired,
@@ -76,9 +77,13 @@ impl Generation {
     }
 }
 
-struct Issued {
-    grant: String,
-    expires_in_millis: u64,
+pub(super) fn is_canonical_grant(wire: &str) -> bool {
+    Generation::parse(wire).is_some()
+}
+
+pub(super) struct Issued {
+    pub(super) grant: String,
+    pub(super) expires_in_millis: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -125,13 +130,13 @@ impl Pending {
     }
 }
 
-struct Book(parking_lot::Mutex<Option<Pending>>);
+pub(super) struct Book(parking_lot::Mutex<Option<Pending>>);
 impl Book {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self(parking_lot::Mutex::new(None))
     }
 
-    fn issue(
+    pub(super) fn issue(
         &self,
         owner: &Owner<'_>,
         fresh: impl FnOnce() -> Option<Evidence>,
@@ -202,7 +207,7 @@ impl Book {
         was_pending
     }
 
-    fn consume(
+    pub(super) fn consume(
         &self,
         owner: &Owner<'_>,
         wire: &str,
