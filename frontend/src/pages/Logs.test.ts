@@ -79,7 +79,7 @@ describe('请求日志筛选契约', () => {
 
   it('恢复预设时间档时按今天重算起止，不复用落盘的旧日期', () => {
     const saved = {
-      user: '', model: '', channel: '', key: '', status: '', keyword: '', client: '',
+      user: '', model: '', channel: '', key: '', ownedKey: '', status: '', keyword: '', client: '',
       start: '2020-01-01T00:00', end: '2020-01-02T23:59', range: '7',
     };
     const restored = resolveLogFilters(new URLSearchParams(), true, saved);
@@ -92,7 +92,7 @@ describe('请求日志筛选契约', () => {
 
   it('自定义时间档与链接起止原样保留', () => {
     const saved = {
-      user: '', model: '', channel: '', key: '', status: '', keyword: '', client: '',
+      user: '', model: '', channel: '', key: '', ownedKey: '', status: '', keyword: '', client: '',
       start: '2026-12-01T09:00', end: '2026-12-02T10:30', range: 'custom',
     };
     expect(resolveLogFilters(new URLSearchParams(), true, saved)).toMatchObject({

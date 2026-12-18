@@ -54,4 +54,18 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   const first = page.getByRole('region', { name: '快速接入' }).locator('details').filter({ hasText: '发送第一条真实消息' });
   await expect(first.locator('pre')).toContainText('"model":"token-only"');
   await expect(first.locator('pre')).toContainText('$AIGX_API_KEY');
+
+  const generationRequests: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/channels/chat_test') generationRequests.push(request.url());
+  });
+  await page.goto('/pricing');
+  await row('token-only').getByRole('button', { name: 'token-only', exact: true }).click();
+  await page.getByRole('link', { name: '试用此模型' }).click();
+  await expect(page).toHaveURL(/\/chat\?try_model=token-only$/);
+  const trial = page.getByRole('region', { name: '试用此模型' });
+  await expect(trial.getByText('token-only', { exact: true })).toBeVisible();
+  await expect(trial.getByRole('alert')).toContainText('不会自动选择其他对外模型 ID');
+  await expect(trial.getByRole('button', { name: '发送' })).toHaveCount(0);
+  expect(generationRequests).toHaveLength(0);
 });

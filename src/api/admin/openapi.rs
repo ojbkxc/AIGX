@@ -897,6 +897,7 @@ fn paths_logs() -> Value {
                 query_param("keyword", "string", "关键词"),
                 query_param("client", "string", "客户端名称或版本"),
                 query_param("key_suffix", "string", "网关 Key ID 尾号（仅管理员）"),
+                query_param("key_id", "string", "普通用户按自己现有的网关 Key ID 精确筛选（非密钥；未知或已删除 ID 无匹配）"),
                 query_param("page", "integer", "页码（默认 1）"),
                 query_param("size", "integer", "每页条数（默认 20）")
             ]),
@@ -927,6 +928,7 @@ fn paths_logs() -> Value {
                 query_param("keyword", "string", "关键词"),
                 query_param("client", "string", "客户端名称或版本"),
                 query_param("key_suffix", "string", "网关 Key ID 尾号（仅管理员）"),
+                query_param("key_id", "string", "普通用户按自己现有的网关 Key ID 精确筛选（非密钥；未知或已删除 ID 无匹配）"),
                 query_param("start", "integer", "起始时间戳"),
                 query_param("end", "integer", "截止时间戳")
             ])

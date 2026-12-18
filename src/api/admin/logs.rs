@@ -79,6 +79,9 @@ pub struct RequestLogQuery {
     /// 按网关 Key ID 后缀筛选，仅管理员可用（不是 API 密钥明文）。
     #[serde(default)]
     pub key_suffix: Option<String>,
+    /// Exact opaque Key ID from the signed-in user's own key list (not a key secret).
+    #[serde(default)]
+    pub key_id: Option<String>,
     #[serde(default)]
     pub start: Option<i64>,
     #[serde(default)]
@@ -142,10 +145,29 @@ pub struct ExportQuery {
     pub client: Option<String>,
     #[serde(default)]
     pub key_suffix: Option<String>,
+    /// Exact opaque Key ID from the signed-in user's own key list (not a key secret).
+    #[serde(default)]
+    pub key_id: Option<String>,
     #[serde(default)]
     pub start: Option<i64>,
     #[serde(default)]
     pub end: Option<i64>,
+}
+
+fn owned_key_selection(
+    state: &AppState,
+    user: Option<&str>,
+    admin: bool,
+    requested_key: Option<&str>,
+) -> bool {
+    !admin
+        && user.zip(requested_key).is_some_and(|(user, key)| {
+            state
+                .api_key_store
+                .list_by_user(user)
+                .iter()
+                .any(|entry| entry.id == key)
+        })
 }
 
 /// 列出请求日志（全员可见：管理员看全部，普通用户只看自己的）
@@ -180,6 +202,8 @@ pub async fn handle_list_request_logs(
         user_email = Some(user.id);
         (user_email.as_deref(), None)
     };
+    let key = (!admin).then_some(q.key_id.as_deref()).flatten();
+    let key_owned = owned_key_selection(&state, filter_user, admin, key);
     let (logs, total) = state.log_store.requests.list_with_filter_ext(
         filter_user,
         q.model.as_deref(),
@@ -191,7 +215,8 @@ pub async fn handle_list_request_logs(
             q.keyword.as_deref(),
             q.client.as_deref(),
             q.key_suffix.as_deref(),
-        ),
+        )
+        .with_owned_key(key, key_owned),
         q.page,
         q.effective_size(),
         admin,
@@ -421,6 +446,12 @@ pub async fn handle_export_request_logs(
         }
     };
 
+    let key_owned = owned_key_selection(
+        &state,
+        filter_user_id.as_deref(),
+        admin,
+        q.key_id.as_deref(),
+    );
     let store = state.log_store.clone();
     let result = tokio::task::spawn_blocking(move || {
         let user = filter_user_id.as_deref();
@@ -431,7 +462,8 @@ pub async fn handle_export_request_logs(
             q.keyword.as_deref(),
             q.client.as_deref(),
             q.key_suffix.as_deref(),
-        );
+        )
+        .with_owned_key((!admin).then_some(q.key_id.as_deref()).flatten(), key_owned);
         if fmt == "csv" {
             store
                 .requests
@@ -1976,6 +2008,7 @@ mod tests {
             keyword: None,
             client: None,
             key_suffix: None,
+            key_id: None,
             start: None,
             end: None,
             page: 1,

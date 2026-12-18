@@ -8,6 +8,7 @@ type RequestLogFilters = {
   start: string;
   end: string;
   key?: string;
+  ownedKey?: string;
 };
 
 /** Whole-day presets and report links represent their inclusive end date as T23:59.
@@ -45,5 +46,6 @@ export function requestLogFiltersQuery(filters: RequestLogFilters, admin = false
   }
   const keySuffix = admin ? filters.key?.trim() : '';
   if (keySuffix) query.key_suffix = keySuffix;
+  if (!admin && filters.ownedKey) query.key_id = filters.ownedKey;
   return query;
 }

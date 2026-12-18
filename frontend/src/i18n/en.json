@@ -1,4 +1,13 @@
 {
+  "试用此模型": "Try this model",
+  "返回模型价格": "Back to model pricing",
+  "这是临时试用，不会保存为聊天会话或更改默认模型。手动发送按账户规则计费，记录可在用量日志查看。": "This trial does not save a chat session or change your default model. Manual requests are billed at your account rates and may appear in Usage Logs.",
+  "无法确认该模型可用于聊天试用。不会自动选择其他对外模型 ID。": "Could not confirm this model is available for chat trials. No other public model ID will be selected automatically.",
+  "试用未完成。没有切换到其他模型。": "The trial did not complete. No other model was selected.",
+  "输入试用消息": "Enter a trial message",
+  "按我的 API 密钥筛选": "Filter by my API key",
+  "全部 API 密钥": "All API keys",
+  "无法加载密钥，仍可查看全部用量": "Could not load keys. All usage remains available.",
   "打开「显示未定价 / 已下架」可核对已保存的渠道关联。": "Open “Show unpriced / unlisted” to review saved channel associations.",
   "未核实受影响的用户组。": "Affected user groups have not been verified.",
   "查看「{{model}}」的销售定价": "View sales pricing for {{model}}",

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
@@ -113,4 +113,27 @@ it('does not confuse an HTTP 200 response with a successful request outcome', as
   const legacy = within(screen.getByText('legacy-response').closest('tr')!);
   expect(legacy.queryByText('成功')).toBeNull();
   expect(legacy.queryByText('失败')).toBeNull();
+});
+
+it('filters customer logs by the exact opaque ID from masked owned keys', async () => {
+  localStorage.setItem(AUTH.TOKEN, 'test-session');
+  vi.spyOn(api, 'listTokens').mockResolvedValue({ success: true, data: [
+    { id: 'opaque-id-1', name: 'Sandbox', key: 'masked-placeholder-a' },
+    { id: 'other-opaque-id-1', name: 'Production', key: 'masked-placeholder-b' },
+  ] });
+  vi.spyOn(api, 'getScheduledTasks').mockResolvedValue({ success: true, data: { tasks: [] } });
+  const list = vi.spyOn(api, 'listRequestLogs').mockResolvedValue({ success: true, total: 0, data: [] });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter><ToastProvider><Logs /></ToastProvider></MemoryRouter>
+  </QueryClientProvider>);
+  const select = await screen.findByRole('combobox', { name: '按我的 API 密钥筛选' });
+  expect(within(select).queryByText(/masked-placeholder/)).toBeNull();
+  expect(list.mock.lastCall?.[0]).not.toHaveProperty('key_id');
+  await act(async () => { fireEvent.change(select, { target: { value: 'opaque-id-1' } }); });
+  expect(list.mock.lastCall?.[0]).toMatchObject({ key_id: 'opaque-id-1', page: 1 });
+  expect(list.mock.lastCall?.[0]).not.toHaveProperty('key_suffix');
+  await act(async () => { fireEvent.change(select, { target: { value: 'other-opaque-id-1' } }); });
+  expect(list.mock.lastCall?.[0]).toMatchObject({ key_id: 'other-opaque-id-1' });
+  await act(async () => { fireEvent.change(select, { target: { value: '' } }); });
+  expect(list.mock.lastCall?.[0]).not.toHaveProperty('key_id');
 });

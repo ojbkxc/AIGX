@@ -230,6 +230,7 @@ interface Filters {
   channel: string;
   /** 命中 Key 尾号（仅管理员，按网关 Key ID 后缀匹配） */
   key: string;
+  ownedKey: string;
   /** 状态：'' 全部 / 'ok' / 'error' */
   status: string;
   /** 关键词：模糊匹配模型/渠道/错误/用户 */
@@ -293,7 +294,7 @@ function logsAuditColDefs(admin: boolean): TableColumnDef[] {
   ];
 }
 /** 筛选默认值（空串 = 全部 / 不限；记忆按此收窄，存坏回落默认） */
-const DEFAULT_LOGS_FILTERS: Filters = { user: '', model: '', channel: '', key: '', status: '', keyword: '', client: '', start: '', end: '', range: 'all' };
+const DEFAULT_LOGS_FILTERS: Filters = { user: '', model: '', channel: '', key: '', ownedKey: '', status: '', keyword: '', client: '', start: '', end: '', range: 'all' };
 
 /**
  * 时间档位（对齐 Agent2API requests-page 的 RANGE_OPTIONS，含自定义区间）。
@@ -486,12 +487,37 @@ export default function Logs(): JSX.Element {
     const range = RANGE_OPTIONS.some(([v]) => v === saved.range)
       ? saved.range
       : (saved.start || saved.end ? 'custom' : 'all');
-    const kept: Filters = { ...saved, range };
+    const kept: Filters = { ...saved, range, ownedKey: '' };
     return resolveLogFilters(params, admin, kept);
   });
   const [appliedFilters, setAppliedFilters] = useState(filters);
+  const session = getToken();
+  const [keyOptions, setOwnedKeys] = useState<Array<{ id: string; name: string }>>([]);
+  const loadedKeySession = useRef<string | null>(null);
+  const ownedKeys = loadedKeySession.current === session ? keyOptions : [];
+  const [ownedKeysFailed, setOwnedKeysFailed] = useState(false);
   useEffect(() => {
-    setFilter(LS_LOGS_FILTERS, appliedFilters);
+    setOwnedKeys([]);
+    setOwnedKeysFailed(false);
+    if (admin || !session) return;
+    let cancelled = false;
+    const stillCurrent = () => !cancelled && getToken() === session;
+    void api.listTokens().then((result) => {
+      if (!stillCurrent()) return;
+      if (!result.success || !Array.isArray(result.data)) {
+        setOwnedKeysFailed(true);
+        return;
+      }
+      loadedKeySession.current = session;
+      setOwnedKeys(result.data
+        .filter((key) => typeof key.id === 'string' && key.id.length > 0)
+        .map(({ id, name }) => ({ id, name: typeof name === 'string' ? name : '' })));
+    }).catch(() => { if (stillCurrent()) setOwnedKeysFailed(true); });
+    return () => { cancelled = true; };
+  }, [admin, session]);
+
+  useEffect(() => {
+    setFilter(LS_LOGS_FILTERS, { ...appliedFilters, ownedKey: '' });
   }, [appliedFilters]);
 
   /** Last URL written or consumed: distinguish our replace from external navigation. */
@@ -875,6 +901,7 @@ export default function Logs(): JSX.Element {
     appliedFilters.user && '用户',
     appliedFilters.client && '客户端',
     appliedFilters.key && '命中 Key 尾号',
+    appliedFilters.ownedKey && '按我的 API 密钥筛选',
     appliedFilters.keyword && '关键词',
   ].filter((value): value is string => Boolean(value));
   const emptyText = tab === 'requests' && hasActiveFilter
@@ -1281,6 +1308,22 @@ export default function Logs(): JSX.Element {
                 </div>
               </>
             ) : null}
+            {!admin && (ownedKeys.length > 0 || filters.ownedKey || ownedKeysFailed) && (
+              <div className="lg-search">
+                <select className="form-input" aria-label={t('按我的 API 密钥筛选')} value={filters.ownedKey}
+                  onChange={(event) => applyQuickFilter({ ownedKey: event.target.value })}>
+                  <option value="">{t('全部 API 密钥')}</option>
+                  {filters.ownedKey && !ownedKeys.some((key) => key.id === filters.ownedKey) &&
+                    <option value={filters.ownedKey}>{t('暂无记录')}</option>}
+                  {ownedKeys.map((key) => (
+                    <option key={key.id} value={key.id}>
+                      {key.name ? `${key.name} · ${key.id.slice(-8)}` : key.id.slice(-8)}
+                    </option>
+                  ))}
+                </select>
+                {ownedKeysFailed && <small role="status">{t('无法加载密钥，仍可查看全部用量')}</small>}
+              </div>
+            )}
             {/* 客户端过滤：匹配 client_name / client_version（管理员与普通用户均可用） */}
             <div className="lg-search">
               <Search size={13} className="lg-search-icon" />

@@ -1045,6 +1045,8 @@ pub struct RequestLogExtraFilters {
     keyword: Option<String>,
     client: Option<String>,
     key_suffix: Option<String>,
+    owned_key_id: Option<String>,
+    reject_owned_key: bool,
 }
 
 impl RequestLogExtraFilters {
@@ -1072,7 +1074,17 @@ impl RequestLogExtraFilters {
             keyword: normalized(keyword),
             client: normalized(client),
             key_suffix: normalized(key_suffix),
+            ..Self::default()
         }
+    }
+
+    /// Attach a validated key selection while preserving unknown/foreign as no matches.
+    pub(crate) fn with_owned_key(mut self, key_id: Option<&str>, owned: bool) -> Self {
+        if let Some(key_id) = key_id {
+            self.owned_key_id = owned.then(|| key_id.to_owned());
+            self.reject_owned_key = !owned;
+        }
+        self
     }
 
     fn is_empty(&self, admin: bool) -> bool {
@@ -1080,9 +1092,19 @@ impl RequestLogExtraFilters {
             && self.keyword.is_none()
             && self.client.is_none()
             && (!admin || self.key_suffix.is_none())
+            && self.owned_key_id.is_none()
+            && !self.reject_owned_key
     }
 
     fn matches(&self, l: &RequestLog, admin: bool) -> bool {
+        if self.reject_owned_key
+            || self
+                .owned_key_id
+                .as_deref()
+                .is_some_and(|id| l.key_id.as_deref() != Some(id))
+        {
+            return false;
+        }
         if admin
             && self.key_suffix.as_ref().is_some_and(|suffix| {
                 !l.key_id
@@ -4341,6 +4363,54 @@ mod tests {
             true,
         );
         assert_eq!(total, 1, "管理员仍应能按上游真名筛");
+    }
+
+    #[test]
+    fn owned_key_id_is_exact_user_scoped_and_applied_before_pagination_and_export() {
+        let s = store();
+        for (id, user, key, time) in [
+            ("older", "owner", "opaque-1", 1),
+            ("other-key", "owner", "another-opaque-1", 2),
+            ("foreign", "foreign-user", "opaque-1", 3),
+            ("newer", "owner", "opaque-1", 4),
+        ] {
+            let mut row = RequestLog::new();
+            row.id = id.to_owned();
+            row.user_id = Some(user.to_owned());
+            row.key_id = Some(key.to_owned());
+            row.created_at = time;
+            s.requests.add(row).unwrap();
+        }
+        let list = |extra: &RequestLogExtraFilters, page| {
+            s.requests.list_with_filter_ext(
+                Some("owner"),
+                None,
+                None,
+                None,
+                None,
+                extra,
+                page,
+                1,
+                false,
+            )
+        };
+        let exact = RequestLogExtraFilters::default().with_owned_key(Some("opaque-1"), true);
+        let (first, total) = list(&exact, 1);
+        let (second, repeated_total) = list(&exact, 2);
+        assert_eq!((total, repeated_total), (2, 2));
+        assert_eq!(first[0].id, "newer");
+        assert_eq!(second[0].id, "older");
+        let csv =
+            s.requests
+                .export_csv_with_extra(Some("owner"), None, None, None, None, false, &exact);
+        assert_eq!(csv.lines().count(), 3); // header + exactly the two owned rows
+        for unavailable in ["foreign-id", "deleted-id", ""] {
+            let blocked =
+                RequestLogExtraFilters::default().with_owned_key(Some(unavailable), false);
+            assert_eq!(list(&blocked, 1).1, 0);
+        }
+        let legacy = RequestLogExtraFilters::new(None, None, None, Some("no-such-suffix"));
+        assert_eq!(list(&legacy, 1).1, 3); // non-admin suffix remains ignored
     }
 
     /// P2-11：「仅失败」筛选（`status=error`）不得把成功 200 的缓存命中

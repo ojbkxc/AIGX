@@ -1487,3 +1487,11 @@
 .asst-history-switch > button:focus-visible {
   outline: 2px solid var(--accent-color);
 }
+
+/* The catalog trial never mounts the persisted conversation surface. */
+.asst-trial { max-width: 680px; margin: 20px auto; padding: 20px; border: 1px solid var(--border-color); border-radius: 12px; overflow-wrap: anywhere; }
+.asst-trial-form, .asst-trial-form label { display: grid; gap: 10px; }
+.asst-trial-form textarea { width: 100%; min-height: 108px; }
+.asst-trial-form .btn { margin-inline-end: 8px; }
+.asst-trial-answer { white-space: pre-wrap; }
+.asst-trial > a { display: inline-block; margin-top: 12px; }

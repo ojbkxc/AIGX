@@ -2418,10 +2418,14 @@ it('offers exact-model onboarding only for a supported chat model and copies the
     const target = new URL(href, window.location.origin);
     expect(target.pathname).toBe('/keys');
     expect(Array.from(target.searchParams.entries())).toEqual([['model', model]]);
+    const trial = new URL(screen.getByRole('link', { name: '试用此模型' }).getAttribute('href') ?? '', window.location.origin);
+    expect(trial.pathname).toBe('/chat');
+    expect(Array.from(trial.searchParams.entries())).toEqual([['try_model', model]]);
     fireEvent.click(screen.getByRole('button', { name: '复制模型 ID' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(model));
     fireEvent.click(screen.getByRole('button', { name: image }));
     expect(screen.queryByRole('link', { name: '查看调用示例' })).toBeNull();
+    expect(screen.queryByRole('link', { name: '试用此模型' })).toBeNull();
     expect(screen.getByRole('link', { name: '查看适用的 API 接口' }).getAttribute('href')).toBe('/keys?tab=api');
     expect(fetchMock.mock.calls.every(([url]) => String(url).endsWith('/api/pricing/public'))).toBe(true);
   } finally {

@@ -105,6 +105,7 @@ import { api } from '../api';
 import type { PricingCatalogEntry, PublicPricingModel, SalesPricingModel } from '../api/endpoints/pricing';
 import { Badge, Button, EmptyState, Modal, SkeletonTable, Switch } from '../components/ui';
 import PageHeader from '../components/PageHeader';
+import { supportsChatTrial } from './chat-model-trial';
 import AccountQuoteDialog from '../components/AccountQuoteDialog';
 import PricingValueBatch, { indexRawModelRatios } from '../components/PricingValueBatch';
 import PricingListingBatch, { isCompleteListingRecord } from '../components/PricingListingBatch';
@@ -1663,11 +1664,15 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   addToast(ok ? t('已复制') : t('复制失败，请手动选择复制'), ok ? 'success' : 'error');
                 });
               }}>{t('复制模型 ID')}</Button>
-              {row.model_name.length <= 256 && row.capabilities?.includes('chat') && !row.capabilities.some((cap) =>
-                ['image', 'embedding', 'rerank', 'audio', 'speech', 'transcription'].includes(cap)) ? (
-                <a className="btn btn-outline btn-sm" href={`/keys?model=${encodeURIComponent(row.model_name)}`}>
-                  {t('查看调用示例')}
-                </a>
+              {supportsChatTrial(row.model_name, row.capabilities) ? (
+                <>
+                  <a className="btn btn-outline btn-sm" href={`/chat?try_model=${encodeURIComponent(row.model_name)}`}>
+                    {t('试用此模型')}
+                  </a>
+                  <a className="btn btn-outline btn-sm" href={`/keys?model=${encodeURIComponent(row.model_name)}`}>
+                    {t('查看调用示例')}
+                  </a>
+                </>
               ) : (
                 <a className="btn btn-outline btn-sm" href="/keys?tab=api">{t('查看适用的 API 接口')}</a>
               )}

@@ -27,7 +27,8 @@
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useInRouterContext, useSearchParams } from 'react-router-dom';
+import ChatModelTrial from './ChatModelTrial';
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
 import { ChatRequestError, ContentPolicyBlockedError } from '../api/stream';
@@ -220,7 +221,22 @@ interface ChatProps {
   openDreamlandSession?: (id: string) => void;
 }
 
-export default function Chat({ dreamlandSessionId, openDreamlandSession }: ChatProps): JSX.Element {
+export default function Chat(props: ChatProps): JSX.Element {
+  const routed = useInRouterContext();
+  return routed && !props.dreamlandSessionId ? <RoutedChat {...props} /> : <ChatConversation {...props} />;
+}
+
+function RoutedChat(props: ChatProps): JSX.Element {
+  const [params] = useSearchParams();
+  const trials = params.getAll('try_model');
+  if (trials.length) {
+    const model = trials.length === 1 && trials[0].length <= 256 ? trials[0] : '';
+    return <ChatModelTrial key={model} model={model} />;
+  }
+  return <ChatConversation {...props} />;
+}
+
+function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProps): JSX.Element {
   const conversationMounted = useRef(false);
   useEffect(() => {
     conversationMounted.current = true;
