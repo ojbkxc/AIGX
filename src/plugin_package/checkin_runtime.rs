@@ -19,6 +19,12 @@
 //! `InvocationContext { account_id, account_generation, .. }` to the parent-side
 //! `HostBridge`, which must resolve the account record from its server-side
 //! store; a plugin without a granted account fails closed as Indeterminate.
+//! Runner installation uses `plugin_runtime::install_approved_runner` and
+//! `plugin_runtime::provider_host_bridge(policy, resolver)` together with
+//! `plugin_runtime::RuntimeAccountResolver` / `SealedAccountResolver` /
+//! `sealed_account_resolver`; the runtime bridge enforces provider family,
+//! `accounts.cas.v1`, generation fencing and keeps `account.update`/`state.*`
+//! unimplemented.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,9 +37,8 @@ use crate::plugin_package::checkin::{
 use crate::plugin_runtime::auth::{METHOD_CHECKIN_CLAIM, METHOD_CLAIM_STATUS};
 use crate::plugin_runtime::{
     global_registry, invoke_provider_checkin, invoke_provider_checkin_readonly,
-    parse_checkin_report, CancelHandle, CheckinClaimDecision, HostBridge, HostCallRequest,
-    HostFailure, InvocationContext, PermissionPolicy, PinnedLease, ProviderAuthBinding,
-    ProviderAuthCall, ProviderHost, RunnerRegistry, RunnerState,
+    parse_checkin_report, CancelHandle, CheckinClaimDecision, PinnedLease, ProviderAuthBinding,
+    ProviderAuthCall, RunnerRegistry, RunnerState,
 };
 
 const TENANT_ID: &str = "default";
@@ -216,76 +221,6 @@ impl CheckinHost for RuntimeCheckinHost {
         }
         parse_claim_status(&outcome.result)
     }
-}
-
-/// Server-side account lookup for the runtime's `account.get` host call.
-/// Implementations own the sealed credential store and must return a record
-/// only when the account is active and still matches `account_generation`;
-/// revoked/stale/missing accounts return `None` (fail closed). The normalized
-/// record should carry `{id, provider, identity, secret, public}` (with
-/// provider/public fields such as `public.userAgent`) as expected by A2A
-/// `store_get` consumers.
-#[allow(dead_code)] // Installed by the provider-runner/account-store integration.
-pub(crate) trait CheckinAccountRecords: Send + Sync {
-    fn resolve_account(&self, context: &InvocationContext) -> Option<Value>;
-}
-
-/// Dynamic host bridge for provider runners: resolves `account.get` from the
-/// per-invocation context instead of a runner-wide fixed account, and
-/// delegates every other host call (clock/http/stream/log) to the inner
-/// [`ProviderHost`]. `account.update` and `state.*` stay unimplemented so the
-/// plugin cannot bypass the host account-store CAS/generation fences.
-/// Credentials stay in the parent process and never enter worker params or
-/// logs.
-#[allow(dead_code)] // Installed by the provider-runner/account-store integration.
-pub(crate) struct AccountResolvingHostBridge {
-    inner: Arc<dyn HostBridge>,
-    accounts: Arc<dyn CheckinAccountRecords>,
-}
-
-#[allow(dead_code)] // Used by the runner install integration and tests.
-impl AccountResolvingHostBridge {
-    pub(crate) fn new(
-        inner: Arc<dyn HostBridge>,
-        accounts: Arc<dyn CheckinAccountRecords>,
-    ) -> Self {
-        Self { inner, accounts }
-    }
-}
-
-#[async_trait::async_trait]
-impl HostBridge for AccountResolvingHostBridge {
-    async fn call(&self, request: HostCallRequest) -> Result<Value, HostFailure> {
-        match request.method.as_str() {
-            "account.get" => {
-                let Some(context) = request.context.as_ref() else {
-                    return Err(HostFailure::forbidden(
-                        "account.get requires an invocation context",
-                    ));
-                };
-                self.accounts.resolve_account(context).ok_or_else(|| {
-                    HostFailure::forbidden("no active account record for this invocation")
-                })
-            }
-            "account.update" => Err(HostFailure::unimplemented(
-                "account updates require the host account store CAS",
-            )),
-            _ => self.inner.call(request).await,
-        }
-    }
-}
-
-/// Ready-to-install bridge for a provider runner: runtime provider host
-/// methods plus per-invocation account resolution from the account store.
-#[allow(dead_code)] // Used by the provider-runner install integration.
-pub(crate) fn provider_host_bridge(
-    policy: Arc<PermissionPolicy>,
-    accounts: Arc<dyn CheckinAccountRecords>,
-) -> Arc<dyn HostBridge> {
-    Arc::new(AccountResolvingHostBridge::new(
-        Arc::new(ProviderHost::new(policy)),
-        accounts,
-    ))
 }
 
 /// Installs the real runtime-backed host during bootstrap. Registration is
@@ -557,61 +492,5 @@ mod tests {
         assert_eq!(host.claim(&cancelled).await, UpstreamOutcome::Indeterminate);
         assert_eq!(host.verify(&cancelled).await, VerificationOutcome::Unknown);
         assert_eq!(runner.seen.lock().unwrap().len(), before);
-    }
-
-    struct StaticRecords;
-
-    impl CheckinAccountRecords for StaticRecords {
-        fn resolve_account(&self, context: &InvocationContext) -> Option<Value> {
-            (context.account_id == "account-1" && context.account_generation == 5).then(|| {
-                json!({
-                    "id": "account-1",
-                    "provider": "demo-provider",
-                    "identity": "account-1",
-                    "secret": "s",
-                    "public": {"name": "demo", "userAgent": "agent"},
-                })
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn account_bridge_resolves_by_invocation_context_only() {
-        use crate::plugin_runtime::DenyHost;
-
-        let bridge = AccountResolvingHostBridge::new(Arc::new(DenyHost), Arc::new(StaticRecords));
-        let context = InvocationContext {
-            tenant_id: "default".to_owned(),
-            account_id: "account-1".to_owned(),
-            account_generation: 5,
-            source_lock: None,
-        };
-        let got = bridge
-            .call(HostCallRequest::new("account.get", json!({})).with_context(context.clone()))
-            .await
-            .unwrap();
-        assert_eq!(got["identity"], "account-1");
-
-        assert!(bridge
-            .call(HostCallRequest::new("account.get", json!({})))
-            .await
-            .is_err());
-
-        let mut stale = context;
-        stale.account_generation = 4;
-        assert!(bridge
-            .call(HostCallRequest::new("account.get", json!({})).with_context(stale),)
-            .await
-            .is_err());
-
-        // Non-account methods delegate to the inner bridge (DenyHost here).
-        assert!(bridge
-            .call(HostCallRequest::new("http.open", json!({})))
-            .await
-            .is_err());
-        assert!(bridge
-            .call(HostCallRequest::new("account.update", json!({})))
-            .await
-            .is_err());
     }
 }
