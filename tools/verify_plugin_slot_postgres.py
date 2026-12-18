@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the plugin slot contract in a disposable PostgreSQL, not the runtime."""
+"""Exercise the check-in slot SQL and optional Rust adapter in isolated PostgreSQL."""
 import argparse
 import os
 from pathlib import Path
@@ -9,36 +9,11 @@ import subprocess
 import tempfile
 import time
 
-DUE = 1_800_000_000_000
-NEXT = DUE + 60_000
-SCHEMA = """
-CREATE TABLE schedules (
-    tenant text NOT NULL, account text NOT NULL, task text NOT NULL,
-    revision bigint NOT NULL, pin text NOT NULL, due bigint NOT NULL,
-    enabled boolean NOT NULL, PRIMARY KEY (tenant, account, task)
-);
-CREATE TABLE claims (
-    tenant text NOT NULL, account text NOT NULL, task text NOT NULL,
-    due bigint NOT NULL, revision bigint NOT NULL, pin text NOT NULL,
-    PRIMARY KEY (tenant, account, task, due)
-);
-CREATE FUNCTION claim_slot(t text, a text, k text, r bigint, p text, d bigint)
-RETURNS text LANGUAGE plpgsql AS $$
-DECLARE
-    s schedules%ROWTYPE;
-BEGIN
-    SELECT * INTO s FROM schedules
-        WHERE tenant = t AND account = a AND task = k FOR UPDATE;
-    IF NOT FOUND OR NOT s.enabled OR s.revision <> r OR s.pin <> p OR s.due <> d
-    THEN RETURN 'ineligible'; END IF;
-    INSERT INTO claims (tenant, account, task, due, revision, pin)
-        VALUES (t, a, k, d, r, p)
-        ON CONFLICT (tenant, account, task, due) DO NOTHING;
-    IF FOUND THEN RETURN 'admitted'; END IF;
-    RETURN 'already_claimed';
-END;
-$$;
-"""
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMA = ROOT / "src/plugin_package/task_calendar/checkin_slot.sql"
+CONTRACT = "aigx_plugin_checkin"
+MINUTE_MS = 60_000
+CLOCK = "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint * 1000"
 
 
 def stop(process):
@@ -56,12 +31,12 @@ def expect(actual, expected):
         raise AssertionError(f"expected {expected!r}, got {actual!r}")
 
 
-def wait_for(predicate, message):
-    deadline = time.monotonic() + 10
+def wait_for(predicate, message, timeout=10, interval=0.05):
+    deadline = time.monotonic() + timeout
     while not predicate():
         if time.monotonic() >= deadline:
             raise AssertionError(message)
-        time.sleep(0.05)
+        time.sleep(interval)
 
 
 def scenario(client, env):
@@ -71,13 +46,30 @@ def scenario(client, env):
             timeout=12, stdout=subprocess.PIPE,
         ).stdout.strip()
 
-    sql(SCHEMA)
-    sql(f"INSERT INTO schedules VALUES ('t', 'acct', 'checkin', 1, 'pin-a', {DUE}, true)")
-    old = f"SELECT claim_slot('t', 'acct', 'checkin', 1, 'pin-a', {DUE})"
-    current = "SELECT claim_slot('t', 'acct', 'checkin', 2, 'pin-b', {})"
+    def slot_args(revision, pin, due, *, generation=1, account="acct"):
+        return f"'t','{account}','checkin',{revision},{generation},decode(repeat('{pin}',32),'hex'),{due}"
+
+    def schedule(args, enabled=True):
+        return f"SELECT {CONTRACT}.set_schedule({args},{str(enabled).lower()})"
+
+    def claim(args, owner="original"):
+        return f"SELECT {CONTRACT}.claim_slot({args},'{owner}')"
+
+    def complete(args, owner="original", outcome="confirmed"):
+        return f"SELECT {CONTRACT}.complete_slot({args},'{owner}','{outcome}')"
+
+    sql(SCHEMA.read_text(encoding="utf-8"))
+    wait_for(lambda: int(sql(CLOCK)) % MINUTE_MS <= 20_000,
+             "did not reach the start of a UTC slot", timeout=65, interval=0.5)
+    now = int(sql(CLOCK))
+    due = now - now % MINUTE_MS
+    next_due = due + MINUTE_MS
+    old = slot_args(1, "11", due)
+    current = slot_args(2, "22", due, generation=2)
+    expect(sql(schedule(old)), "t")
     winner_ready = """SELECT EXISTS (SELECT 1 FROM pg_stat_activity
         WHERE application_name = 'aigx-slot-winner' AND state = 'idle in transaction'
-          AND (query LIKE 'SELECT claim_slot%' OR query LIKE 'WITH revoke AS%'))"""
+          AND query LIKE 'SELECT aigx_plugin_checkin.%')"""
     contender_blocked = """SELECT EXISTS (SELECT 1 FROM pg_stat_activity
         WHERE application_name = 'aigx-slot-contender' AND wait_event_type = 'Lock')"""
 
@@ -109,34 +101,68 @@ def scenario(client, env):
                 stop(first)
 
     # If the reservation never committed, no dispatch was permitted.
-    race(old, old, "ROLLBACK", "admitted", "admitted")
-    sql("TRUNCATE claims")
+    race(claim(old), claim(old, "contender"), "ROLLBACK", "admitted", "admitted")
+    expect(sql(f"SELECT owner FROM {CONTRACT}.slots"), "contender")
+    sql(f"TRUNCATE {CONTRACT}.slots")
     # If the reservation committed, losing the worker cannot permit a retry.
-    race(old, old, "COMMIT", "admitted", "already_claimed")
-    expect(sql(old), "already_claimed")
-    expect(sql("SELECT count(*) FROM claims"), "1")
-    sql("UPDATE schedules SET revision = 2, pin = 'pin-b'")
-    expect(sql(old.replace("'pin-a'", "'pin-b'")), "ineligible")
-    expect(sql(current.format(DUE).replace("'pin-b'", "'pin-a'")), "ineligible")
-    expect(sql(current.format(DUE).replace("'acct'", "'unknown'")), "ineligible")
-    expect(sql(current.format(DUE + 1)), "ineligible")
-    expect(sql(current.format(DUE)), "already_claimed")
-    sql(f"UPDATE schedules SET due = {NEXT}")
-    revoke = """WITH revoke AS (
-        UPDATE schedules SET enabled = false
-        WHERE tenant = 't' AND account = 'acct' AND task = 'checkin' RETURNING 1
-    ) SELECT 'revoked' FROM revoke"""
-    race(revoke, current.format(NEXT), "COMMIT", "revoked", "ineligible")
-    expect(sql(current.format(NEXT)), "ineligible")
-    sql("UPDATE schedules SET enabled = true")
-    expect(sql(current.format(NEXT)), "admitted")
-    expect(sql(current.format(NEXT)), "already_claimed")
-    expect(sql("SELECT count(*) FROM claims"), "2")
+    race(claim(old), claim(old, "contender"), "COMMIT", "admitted", "already_claimed")
+    expect(sql(claim(old)), "already_claimed")
+    expect(sql(complete(old, "contender")), "f")
+    expect(sql(f"SELECT outcome FROM {CONTRACT}.slots"), "indeterminate")
+    expect(sql(schedule(current)), "t")
+    expect(sql(schedule(old)), "f")
+    expect(sql(schedule(slot_args(3, "22", due, generation=1))), "f")
+    expect(sql(complete(old)), "f")
+    expect(sql(complete(current)), "f")
+    expect(sql(f"SELECT outcome FROM {CONTRACT}.slots"), "indeterminate")
+    expect(sql(claim(slot_args(1, "22", due, generation=2))), "ineligible")
+    expect(sql(claim(slot_args(2, "11", due, generation=2))), "ineligible")
+    expect(sql(claim(slot_args(2, "22", due, generation=1))), "ineligible")
+    expect(sql(claim(slot_args(2, "22", due, generation=2, account="unknown"))), "ineligible")
+    expect(sql(claim(slot_args(2, "22", due + 1, generation=2))), "ineligible")
+    expect(sql(claim(current)), "already_claimed")
+
+    future = slot_args(3, "22", next_due, generation=2)
+    revocation = slot_args(4, "22", next_due, generation=2)
+    restored = slot_args(5, "22", next_due, generation=2)
+    expect(sql(schedule(future)), "t")
+    expect(sql(claim(future)), "ineligible")
+    wait_for(lambda: int(sql(CLOCK)) >= next_due, "next UTC slot did not start", timeout=65, interval=0.5)
+    race(schedule(revocation, False), claim(future), "COMMIT", "t", "ineligible")
+    expect(sql(claim(revocation)), "ineligible")
+    expect(sql(schedule(restored)), "t")
+    expect(sql(claim(restored)), "admitted")
+    expect(sql(claim(restored)), "already_claimed")
+    expect(sql(complete(restored, outcome="indeterminate")), "f")
+    expect(sql(complete(restored)), "t")
+    expect(sql(complete(restored, outcome="rejected")), "f")
+    expect(sql(f"SELECT outcome FROM {CONTRACT}.slots ORDER BY due"), "indeterminate\nconfirmed")
+
+    past = slot_args(1, "11", due, account="past")
+    expect(sql(schedule(past)), "t")
+    expect(sql(claim(past)), "ineligible")
+
+
+def rust_acceptance(client, env, sock, user):
+    test = "plugin_package::task_calendar::checkin_slot::tests::postgres_dispatch"
+    subprocess.run([*client, "-c", "CREATE DATABASE aigx_slot_rust_fixture"],
+                   env=env, check=True, timeout=12)
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "--features", "postgres", "--bin", "aigx",
+         test, "--", "--exact", "--ignored", "--nocapture"],
+        cwd=ROOT, env={**env, "AIGX_SLOT_TEST_SOCKET": str(sock), "AIGX_SLOT_TEST_USER": user},
+        stdout=subprocess.PIPE, text=True, timeout=30 * 60,
+    )
+    print(result.stdout, end="")
+    result.check_returncode()
+    if f"test {test} ... ok" not in result.stdout.splitlines():
+        raise AssertionError("the Rust check-in adapter acceptance did not run")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path)
+    parser.add_argument("--run-rust", action="store_true", help="run the hosted Rust adapter acceptance")
     args = parser.parse_args()
     tools = []
     for name in ("initdb", "postgres", "psql"):
@@ -177,13 +203,15 @@ def main():
 
                 wait_for(ready, "isolated PostgreSQL did not start")
                 scenario(client, env)
+                if args.run_rust:
+                    rust_acceptance(client, env, sock, user)
             except Exception:
                 log.seek(0)
                 print(log.read()[-4000:], end="")
                 raise
             finally:
                 stop(server)
-    print("postgres plugin slot fixture: contention, fencing, and no replay verified")
+    print("postgres plugin slot contract: contention, fencing, completion, and no replay verified")
 
 
 if __name__ == "__main__":

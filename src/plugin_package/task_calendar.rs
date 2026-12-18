@@ -4,6 +4,15 @@ use chrono_tz::Tz;
 use croner::Cron;
 use serde::{Deserialize, Serialize};
 
+// The approved plugin host is the consumer of this PostgreSQL-only boundary.
+// Until that host is wired, the hosted acceptance exercises it directly.
+#[cfg(feature = "postgres")]
+#[cfg_attr(not(all(test, target_os = "linux")), allow(dead_code))]
+pub(crate) mod checkin_slot;
+
+#[cfg(all(test, feature = "sqlite-kv"))]
+mod slot_fixture;
+
 pub(crate) const MAX_BODY_BYTES: usize = 1024;
 const MIN_MS: i64 = 946_684_800_000; // 2000-01-01 UTC
 const MAX_MS: i64 = 4_102_444_800_000; // 2100-01-01 UTC, exclusive
@@ -218,6 +227,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-mod slot_fixture;

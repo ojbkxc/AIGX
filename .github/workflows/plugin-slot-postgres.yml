@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - tools/verify_plugin_slot_postgres.py
+      - src/plugin_package/task_calendar.rs
+      - src/plugin_package/task_calendar/checkin_slot.rs
+      - src/plugin_package/task_calendar/checkin_slot.sql
+      - src/plugin_package/task_calendar/checkin_slot/tests.rs
       - .github/workflows/plugin-slot-postgres.yml
   workflow_dispatch:
 
@@ -13,21 +17,24 @@ permissions:
 
 jobs:
   fixture:
-    name: Isolated PostgreSQL slot contention
+    name: Isolated PostgreSQL check-in dispatch and completion
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Run throwaway Unix-socket PostgreSQL fixture
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Exercise SQL and Rust dispatch against throwaway PostgreSQL
         shell: bash
         run: |
           shopt -s nullglob
           for bin in /usr/lib/postgresql/*/bin; do
             if [[ -x "$bin/initdb" && -x "$bin/postgres" && -x "$bin/psql" ]]; then
               "$bin/postgres" --version
-              exec python3 tools/verify_plugin_slot_postgres.py --bin-dir "$bin"
+              exec python3 tools/verify_plugin_slot_postgres.py --bin-dir "$bin" --run-rust
             fi
           done
           echo 'No local PostgreSQL server binaries on this runner' >&2
