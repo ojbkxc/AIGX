@@ -352,7 +352,7 @@ export async function verifyPricingGaAcceptance({ base, mockPort, api, login, ad
       PRO_ACTUAL + PLUS_ACTUAL, 'request logs must match charged packs');
     log('PASS — earliest-expiry single-pack hold, pack-specific multipliers, no cross-pack split, overflow=false leaves wallet untouched');
 
-    // ── 2b. 同一秒同到期：按 start_time + 稳定套餐 ID 打破平局 ─────────────
+    // ── 2b. 同一秒同到期：按 start_time + 稳定订阅 ID 打破平局 ─────────────
     const tieUser = await createUser('tie-break');
     let tiePro;
     let tiePlus;
@@ -369,20 +369,28 @@ export async function verifyPricingGaAcceptance({ base, mockPort, api, login, ad
       }
     }
     assert.ok(tiePro && tiePlus, 'could not establish two same-second pack grants');
+    assert.equal(tiePro.start_time, tiePlus.start_time);
     assert.equal(tiePro.end_time, tiePlus.end_time);
-    assert.ok(PLUS_PLAN_ID < PRO_PLAN_ID, 'fixture plan IDs must have a stable lexical order');
+    // The gateway breaks an exact expiry/start tie by the stable subscription
+    // ID recorded with each pack (byte order), not by plan name or insert order.
+    const tieOrder = [tiePlus, tiePro].sort((a, b) =>
+      (a.end_time - b.end_time) || (a.start_time - b.start_time)
+      || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const [tieWinner, tieLoser] = tieOrder;
+    const tieWinnerCost = tieWinner.plan_id === PLUS_PLAN_ID ? PLUS_ACTUAL : PRO_ACTUAL;
     const tieKey = await createKey(tieUser.token, 'accept-tie');
     const tieSeen = new Set();
     const tieReply = await sendChat(tieKey, { content: 'accept same-expiry tie break' });
     assert.ok(tieReply.ok, `tie-break request: HTTP ${tieReply.status}`);
-    await waitNewLogs(tieUser.id, MODEL, tieSeen, 1, 'tie-break charge');
+    const [tieRow] = await waitNewLogs(tieUser.id, MODEL, tieSeen, 1, 'tie-break charge');
+    assert.equal(tieRow.cost, tieWinnerCost, 'tie-break charge uses the selected pack rate');
     const tieState = await self(tieUser.token);
     assert.deepEqual([
-      findSub(tieState.items, tiePlus.id)?.amount_used,
-      findSub(tieState.items, tiePro.id)?.amount_used,
-    ], [PLUS_ACTUAL, 0], 'equal end_time/start_time must choose the stable smaller plan ID');
+      findSub(tieState.items, tieWinner.id)?.amount_used,
+      findSub(tieState.items, tieLoser.id)?.amount_used,
+    ], [tieWinnerCost, 0], 'equal end_time/start_time must choose the stable smaller subscription ID');
     assert.equal((await me(tieUser.token)).group, PRO_GROUP);
-    log('PASS — equal expiry with equal start_time breaks ties by stable plan ID');
+    log('PASS — equal expiry with equal start_time breaks ties by stable subscription ID');
 
     // ── 3. 满额预占不算耗尽、Unsettled 拒绝先于扣款、取消后可再购 ─────────
     await configurePackPlans({ plusTotal: 4600, proTotal: PRO_ESTIMATE });
