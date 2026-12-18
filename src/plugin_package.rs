@@ -11,6 +11,10 @@ use zip::ZipArchive;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod codearts_preview;
 mod local_collector;
+#[cfg(all(test, feature = "sqlite-kv"))]
+mod login_attempt_fixture;
+#[cfg(all(test, feature = "sqlite-kv"))]
+mod model_draft_fixture;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod receipts;
 mod scheduled_task;
