@@ -1,6 +1,7 @@
 // Run only in the pinned no-network CI container, never with user plugins.
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
+import { verifyPinnedCancel } from './cancel-smoke.mjs';
 
 assert.equal(process.env.AIGX_PINNED_MAGPIE_OCI, '1');
 assert.equal(process.env.HOME, '/nonexistent');
@@ -9,6 +10,7 @@ assert.deepEqual(readdirSync('/sys/class/net'), ['lo']);
 
 let fetchAttempts = 0;
 let allowFixture = false;
+let cancelTransport;
 const dummyKey = 'FIXTURE-NOT-A-KEY';
 const fixtureUrl = 'https://fixture.invalid/v1/chat/completions';
 const fixtureInput = { model: 'fixture-model', messages: [{ role: 'user', content: 'ping' }] };
@@ -16,6 +18,7 @@ Object.defineProperty(globalThis, 'fetch', {
   configurable: false,
   writable: false,
   async value(input, init) {
+    if (cancelTransport) return cancelTransport(input, init);
     fetchAttempts += 1;
     assert(allowFixture && fetchAttempts === 1, 'Only one in-memory request is permitted');
     const request = new Request(input, init);
@@ -72,3 +75,6 @@ assert.equal(received.choices[0].finish_reason, 'stop');
 assert.deepEqual(received.usage, { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 });
 assert(!JSON.stringify(received).includes(dummyKey));
 console.log('pinned-magpie-litellm-single-in-memory-chat-hook-verified');
+
+await verifyPinnedCancel((...args) => loaded.fetch(...args), (transport) => { cancelTransport = transport; }, dummyKey, fixtureInput);
+console.log('pinned-magpie-litellm-offline-signal-and-late-body-verified');

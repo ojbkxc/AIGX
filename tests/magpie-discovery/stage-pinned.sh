@@ -32,7 +32,7 @@ get "$zod_max" zod.tgz 'https://registry.npmjs.org/zod/-/zod-4.6.7.tgz' "$zod_sh
 install -d -m 0755 "$stage/probe"
 unzip -p "$stage/bun.zip" bun-linux-x64/bun > "$stage/probe/bun"
 chmod 0555 "$stage/probe/bun"
-install -m 0444 tests/magpie-discovery/smoke.mjs tests/magpie-discovery/gateway-probe.mjs "$stage/probe/"
+install -m 0444 tests/magpie-discovery/{smoke,cancel-smoke,gateway-probe}.mjs "$stage/probe/"
 # Materialize exact data files independently; no npm/Bun install, install hooks or symlinks.
 python3 - "$stage" <<'PY'
 import json, re, shutil, sys, tarfile
