@@ -109,13 +109,13 @@ test.describe('IA 整合 · 供应商页', () => {
     await loginAsAdmin(page, { sessions: [] });
   });
 
-  test('/channels h1 为供应渠道，恰好 3 个 Tab 且无「网关」', async ({ page, pageErrors }) => {
+  test('/channels h1 为供应渠道，恰好 4 个 Tab 且无「网关」', async ({ page, pageErrors }) => {
     await page.goto('/channels');
     await expect(gwTitle(page)).toHaveText('供应渠道');
 
-    await expect(page.getByRole('tab')).toHaveCount(3);
-    for (const name of ['供应渠道', '健康与熔断', '插件账号预登记']) {
-      await expect(page.getByRole('tab', { name })).toHaveCount(1);
+    await expect(page.getByRole('tab')).toHaveCount(4);
+    for (const name of ['供应渠道', '健康与熔断', '插件账号预登记', '插件账号']) {
+      await expect(page.getByRole('tab', { name, exact: true })).toHaveCount(1);
     }
     await expect(page.getByRole('tab', { name: '网关' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '账号池' })).toHaveCount(0);
@@ -165,9 +165,9 @@ test.describe('IA 整合 · 供应商页', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('供应商页无横向溢出（含 3 Tab）', async ({ page }) => {
+  test('供应商页无横向溢出（含 4 Tab）', async ({ page }) => {
     await page.goto('/channels');
-    await expect(page.getByRole('tab')).toHaveCount(3);
+    await expect(page.getByRole('tab')).toHaveCount(4);
     const overflow = await page.evaluate(() => {
       const de = document.documentElement;
       return de.scrollWidth - de.clientWidth;
