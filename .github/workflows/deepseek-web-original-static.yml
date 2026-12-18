@@ -1,0 +1,52 @@
+name: Pinned DeepSeek Web archive evidence
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/deepseek-web-original-static.yml
+
+permissions: {}
+
+jobs:
+  inspect:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify fixed publisher ZIP and WASM as data only
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 45 --max-filesize 367946 \
+            'https://github.com/ProvidersPlugin/Agent2WebProviders/releases/download/v3.5.0-beta.2/agent2api-wasm-deepseek-web-0.1.0-beta.1-wasm32-unknown-unknown.zip' | python3 -c '
+          import hashlib, io, json, stat, sys, zipfile
+
+          blob = sys.stdin.buffer.read(367947)
+          assert len(blob) == 367946
+          assert hashlib.sha256(blob).hexdigest() == "ebe80068c3632246e61cf68a16322bbd57b9f0090ad06acf155ee60578392b3b"
+          sizes = {"pack.json": 868, "wasm.json": 465, "deepseek-web.wasm": 350611,
+                   "assets/deepseek-web.png": 7727, "assets/logo.png": 7727}
+          with zipfile.ZipFile(io.BytesIO(blob)) as z:
+              entries = z.infolist()
+              assert len(entries) == len(sizes) and {m.filename for m in entries} == set(sizes)
+              for m in entries:
+                  assert m.file_size == sizes[m.filename] and not m.is_dir() and not (m.flag_bits & 1)
+                  assert stat.S_IFMT(m.external_attr >> 16) in (0, stat.S_IFREG)
+              pack = json.loads(z.read("pack.json"))
+              assert (pack["id"], pack["version"], pack["protocol"], pack["provider_category"]) == (
+                  "agent2api-wasm-deepseek-web", "0.1.0-beta.1", 1, "web")
+              assert [p["id"] for p in pack["providers"]] == ["deepseek-web"]
+              assert pack["entry"] == {"wasm32-unknown-unknown": "deepseek-web.wasm"}
+              perms = json.loads(z.read("wasm.json"))
+              assert perms["abi"] == 1 and perms["verified"] is False
+              assert (len(set(perms["requires"])), len(perms["requires"])) == (17, 17)
+              assert perms["memory_mib"] == 128 and perms["concurrency"] == 4
+              assert perms["origins"] == ["https://chat.deepseek.com"]
+              module = z.read("deepseek-web.wasm")
+              assert module[:8] == b"\0asm\x01\0\0\0"
+              assert hashlib.sha256(module).hexdigest() == "52790e34061db7fb61f37a095a3066a942b23d9dc00b91a96a94c5cfe28e1ee2"
+          print("pinned-deepseek-web-original-static-archive-verified")
+          '
