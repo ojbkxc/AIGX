@@ -171,6 +171,18 @@ export async function verifyPricingGaAcceptance({ base, mockPort, api, login, ad
   };
   await data('POST', '/api/plans', cardPlanBody, adminToken);
 
+  // Synthetic users below each log in once. The gateway's per-IP login limiter
+  // defaults to 10 attempts/60s and counts the bootstrap admin + usage-packs
+  // logins too, so raise the (disposable gateway) policy before creating users.
+  // Not restored in finally: the limiter cache keeps its 60s counter, and a
+  // restored 10/min limit would reject the remaining modules of this process.
+  const securityPolicy = await data('GET', '/api/security/policy', undefined, adminToken);
+  assert.equal(typeof securityPolicy.rateLimitPerMinute, 'number');
+  const raisedPolicy = await data('PUT', '/api/security/policy', {
+    rate_limit_per_minute: 1000,
+  }, adminToken);
+  assert.equal(raisedPolicy.rateLimitPerMinute, 1000);
+
   const createUser = async (tag, quota = 20_000) => {
     const email = userEmail(tag);
     const created = await data('POST', '/api/users', { email, password, role: 'user', quota, group: 'default' });
