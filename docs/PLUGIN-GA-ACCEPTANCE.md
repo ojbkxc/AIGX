@@ -1,8 +1,8 @@
 # AIGX 插件 GA 独立验收报告（P9）
 
-- 验收日期：2026-12-18
-- 被验产品提交：`main` `f7cb56102792e7f6fdf3c7e62a38431d29c38dd4`（`f7cb56102`，`merge(plugin): 合入 RuntimeLoginDriver 登录/续期运行时链路`）
-- 验收 worktree / 分支：`D:/tmp/aigx-team-plugin/verifier` @ `feat/plugin-ga-acceptance`（基于 `f7cb56102`，仅新增本验收文档，未改产品代码，未 push）
+- 验收日期：2026-12-18（2026-12-18 20:17Z 更新：PostgreSQL 专项证据已在 `main` `803042e35` 重跑成功）
+- 被验产品提交：`main` `f7cb56102792e7f6fdf3c7e62a38431d29c38dd4`（`f7cb56102`，`merge(plugin): 合入 RuntimeLoginDriver 登录/续期运行时链路`）；本报告合入 `main` 后为 `803042e352b2300d0e97be0aa1ff5a94454821b0`（`803042e35`，产品代码与 `f7cb56102` 相同，仅新增本文档）
+- 验收 worktree / 分支：`D:/tmp/aigx-team-plugin/verifier` @ `feat/plugin-ga-acceptance`（基于 `f7cb56102`，仅改本验收文档，未改产品代码，未 push）
 - 口径：只记录本轮实跑/CI 可核对的事实；**合成夹具通过 ≠ 真实原包通过**，预览/预登记/离线证据不当作安装、登录、签到或转发。**本轮未执行 #10 发版/tag/部署生产。**
 
 ## 0. 结论（发版门禁）
@@ -12,12 +12,13 @@
 1. **真实原包链路 BLOCKED**：本机无当前 `main` 的后端二进制且按约定不本地编译 Rust；仓库/CI 的 `e2e-browser` 也只使用合成来源锁与可注入 HTTP 插件上游。未改动原包（AtomCode / DeepSeek Web / AI Status Watch / Claude Code / Magpie LiteLLM）未在任何真实后端完成「安装→登录→签到/同步→发布→客户调用→撤销/回滚」验收；兼容矩阵「通过」仍为 **0**。
 2. **已批准原包字节不落盘，运行器无法装配**：`global_registry` 无任何已安装 provider runner，bootstrap 对登录/签到/路由/模型验证均如实 fail-closed（`not_ready` / `runner_unavailable` / `UnavailablePluginTransport`），真实原包登录/续期/签到/转发/取消未端到端验证（`src/plugin_runtime/assembly.rs`、`src/app/bootstrap.rs:676-712,1293-1297`）。
 3. **插件驱动的模型同步与真实运行器未接线**：`POST /api/plugins/accounts/pre-enrollments/:id/catalog/sync` 只记录调用方提交的 `synced/failed` 结果，不调用运行器 `models.list`（`src/plugin_package/account_registry.rs:1416`）；`account.update` HostBridge 固定 `unimplemented`（`docs/PLUGIN-RUNTIME-ISOLATION.md` §6）；`login.interaction` / `login.callback` 未接入（`login.submit` Form 链路已有）。
-4. **数据库（PostgreSQL）专项 e2e 证据未对应最终提交**：`Plugin slot PostgreSQL evidence` 最近一次运行是 `ca3b7a2055`（中间合并提交）**failure**（run `50357308118`，job `155349935607`），最终提交 `f7cb56102` 上未触发/未重跑；CI 的 `cargo test --locked` 为默认特性（`sqlite-kv`），PostgreSQL 时段适配器的 `--ignored` 测试未在最终提交执行。需要 lead 用 `workflow_dispatch` 或触发路径在最终提交重跑并全绿。
-5. **真实后端 e2e 覆盖缺口**：`run-browser-e2e.mjs` 未调用插件中心 `POST /api/plugins/sources*` / `installs*`（源添加、批准安装、启停、升级、回滚）与 `/api/plugins/checkins*`；新插件页面（`/plugin-center`、`/plugin-compatibility`、PluginCenter/ProviderAccounts/Checkin 组件）只经过 API 桩/stateful mock 的 Playwright，真实后端 UI 点击流未验收。
-6. **风险（非默认行为）**：默认配置下 `plugin_account_registry_local=false`，原生路由确认无额外运行器调用/查库；但显式开启 `AIGX_PLUGIN_ACCOUNT_REGISTRY=local_metadata_single_instance` 后，**每个原生对话请求与模型列表/详情请求**都会同步查一次 SQLite `kv`（`plugin_account_pre_enrollments:v1`）并校验整簿（`src/api/openai/resolve.rs:1389-1397,1730`、`src/api/openai/models.rs:126,725`、`src/plugin_package/account_registry.rs:1914-1950`、`src/storage/sqlite.rs:114-123`）。无缓存/快照、无计数回归测试。
-7. **范围阻塞**：Magpie 无固定 Bun 宿主（`blocked`）；CodeArts 被 A2A v3.7.2 拒绝；AI Status Watch ZIP 与 Claude Code 采集器无固定原包 ZIP 摘要；`AIGX_PLUGIN_ACCOUNT_REGISTRY` 仅本地单实例 SQLite 元数据，多实例/PostgreSQL 元数据接口返回 503。
+4. **真实后端 e2e 覆盖缺口**：`run-browser-e2e.mjs` 未调用插件中心 `POST /api/plugins/sources*` / `installs*`（源添加、批准安装、启停、升级、回滚）与 `/api/plugins/checkins*`；新插件页面（`/plugin-center`、`/plugin-compatibility`、PluginCenter/ProviderAccounts/Checkin 组件）只经过 API 桩/stateful mock 的 Playwright，真实后端 UI 点击流未验收。
+5. **风险（非默认行为）**：默认配置下 `plugin_account_registry_local=false`，原生路由确认无额外运行器调用/查库；但显式开启 `AIGX_PLUGIN_ACCOUNT_REGISTRY=local_metadata_single_instance` 后，**每个原生对话请求与模型列表/详情请求**都会同步查一次 SQLite `kv`（`plugin_account_pre_enrollments:v1`）并校验整簿（`src/api/openai/resolve.rs:1389-1397,1730`、`src/api/openai/models.rs:126,725`、`src/plugin_package/account_registry.rs:1914-1950`、`src/storage/sqlite.rs:114-123`）。无缓存/快照、无计数回归测试。
+6. **范围阻塞**：Magpie 无固定 Bun 宿主（`blocked`）；CodeArts 被 A2A v3.7.2 拒绝；AI Status Watch ZIP 与 Claude Code 采集器无固定原包 ZIP 摘要；`AIGX_PLUGIN_ACCOUNT_REGISTRY` 仅本地单实例 SQLite 元数据，多实例/PostgreSQL 元数据接口返回 503。
 
-## 1. CI 证据（被测提交 `f7cb56102`，实查 GitHub Actions API）
+> 已解除（历史阻塞 #4）：数据库（PostgreSQL）专项 e2e 证据已在 `main` `803042e35`（产品代码 = `f7cb56102`）通过 `workflow_dispatch` 重跑成功——run `50380014841`，job `155429826762`，`2026-12-18T20:17:09Z–20:21:11Z`（https://github.com/ojbkxc/AIGX/actions/runs/50380014841 ）。此前 `ca3b7a2055` 的失败 run `50357308118` 为中间提交历史，不再构成阻塞。
+
+## 1. CI 证据（被测提交 `f7cb56102` / 报告提交 `803042e35`（产品代码相同），实查 GitHub Actions API）
 
 | 工作流 / job | 结果 | 链接 / 说明 |
 |---|---|---|
@@ -38,7 +39,7 @@
 | Synthetic Bridge gateway OCI run `50376191791`（job `155415650309`） | success | |
 | alerts-lint run `50376191691` | success | |
 | Gateway benchmark binary run `50376191901` | skipped | 非失败 |
-| **Plugin slot PostgreSQL evidence** | **最近一次 failure / 未在 HEAD 运行** | 最近 run `50357308118`（`ca3b7a2055`，中间合并提交，该提交当时 `cargo test`/6 组 check 也均失败）步骤 `Exercise SQL and Rust dispatch against throwaway PostgreSQL` failure（job `155349935607`）；`f7cb56102` 无该 workflow run → 门禁证据缺失 |
+| **Plugin slot PostgreSQL evidence** | **success（已重跑）** | run `50380014841`，job `155429826762`，head `803042e35`（产品代码同 `f7cb56102`），`workflow_dispatch`，`2026-12-18T20:17:09Z–20:21:11Z`；步骤 `Exercise SQL and Rust dispatch against throwaway PostgreSQL`（含 `--run-rust` PostgreSQL 时段适配器测试）success：https://github.com/ojbkxc/AIGX/actions/runs/50380014841 。历史：run `50357308118`（`ca3b7a2055` 中间合并提交）曾 failure，不构成当前阻塞 |
 
 > `e2e-browser` 运行方式（`tests/e2e/run-browser-e2e.mjs:167-215`）：临时 HOME + 本地 SQLite、`AIGX_PLUGIN_ACCOUNT_REGISTRY=local_metadata_single_instance`、`AIGX_PLUGIN_ROUTE_UPSTREAM=<loopback plugin-route-upstream.mjs>`，使用**合成来源锁** `browser-receipt-fixture` 与合成 ZIP；不是原始插件包，也不是生产配置。
 
