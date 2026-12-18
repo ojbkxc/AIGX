@@ -2,13 +2,14 @@
 
 > 类型：独立验收（隔离环境）— 不使用真实客户账户、不扣真实费用、不写生产、不 push、不本地 `cargo`
 > 验收分支：`feat/pricing-ga-acceptance`（worktree `D:/tmp/aigx-team-pricing/accept`）
-> 验收基线：`main @ be1f4d03c`（含 P12 `45bdfc8b0`、P13 `38cb5732f`、P14b `a816820aa` 及合入提交；测试运行于随后合入 main 的同一代码快照）
+> 验收基线：`main @ be1f4d03c`（含 P12 `45bdfc8b0`、P13 `38cb5732f`、P14b `a816820aa` 及合入提交）；最终验证提交：`main @ 5b4755b31c`（含 UI #15 合入后的验收脚本与两次 CI 修正）
 > 生产只读状态：`v1.0.231`，`block_same_plan_overlap=false`，Plus 分组 ratio=1.0，Pro=0.7225（本次验收不修改生产开关）
 > 测试入口：`tests/e2e/pricing-ga-acceptance.mjs`（由 `tests/e2e/run-browser-e2e.mjs` 在全新 bootstrap admin 后调用）
 
 ## 1. 验收方法与隔离性
 
 - 复用现有 `run-browser-e2e.mjs` 的真实网关 + loopback mock 上游模式：每次 CI 启动独立临时目录、随机端口、一次性 bootstrap 管理员密码、SQLite KV、临时 `AIGX_PLUS_USAGE_PLAN_ID` / `AIGX_PRO_USAGE_PLAN_ID` 注入；进程退出后清理临时目录。
+- 验收脚本在创建合成用户前通过管理员 `PUT /api/security/policy` 将一次性隔离网关的登录限流 `rate_limit_per_minute` 提高到 1000（仅该临时进程，配置随临时目录销毁；不恢复是为避免同进程后续模块在 60s 限流计数窗口内再次 429），不涉及生产。
 - `pricing-ga-acceptance.mjs` 只通过管理/用户 API 创建合成用户、令牌、分组、模型定价和渠道；渠道只指向 `127.0.0.1` mock 上游；不读取、不修改、不消耗任何生产或真实客户数据。
 - `mock-upstream.mjs` 新增仅由消息内容标记触发的测试夹具：
   - `fixture: usage-pack hold`：挂起响应，测试调用 `POST /test/release-usage-pack-holds` 后按标准 usage 返回（用于在途预占/并发预占/满额不算耗尽）；
@@ -21,16 +22,16 @@
 
 | # | 验收点（lead 清单 / 业务规则） | 黑盒断言（`pricing-ga-acceptance.mjs`） | 当前状态 |
 |---|---|---|---|
-| 1 | 同档续购：有余额拒绝；跨档不受限；满额预占不算耗尽；实际用尽/取消后可再购；重复 operation_id 幂等；并发购包一笔成功 | 购买 Pro 后同档再买返回 400「同一套餐仍有未到期且可用的额度」且钱包/订阅不变；重放原 operation_id 返回原订阅 ID 且只扣一次；1.1s 后跨档买 Plus 成功（各自 30 天、不合并/不延长）；5 个并发同档购买仅 1 个成功、钱包一次扣款；整包满额预占（3700/3700）时同档再买返回 400「待结算」且不扣款，释放后只结算实际 289；取消后原组恢复并可新购；drain 模型 5 笔真实请求耗尽 5 额度后可直接再购新包（30 天） | **CI 待跑** |
-| 2 | 多笔同日/不同日购买：独立 30 天 end_time；最早到期先扣；同到期按 start_time + 稳定 ID | Pro 先购、1.1s 后 Plus 后购：start_time/end_time 均严格后移且各自 `end_time-start_time=30d`，首笔扣最早到期 Pro（289）；同一秒内管理员绑定 Plus+Pro（start/end 相同）后首笔扣稳定较小 ID 的 Plus（340）而 Pro 为 0 | **CI 待跑** |
-| 3 | 单包不拆分：两包单独不够但合计够时不跨包拆扣；overflow=false 时 402 不扣包/钱包 | Pro 剩余 3511 < 3700、Plus 剩余 4260 < 4352、合计 7771 ≥ 估算；下一笔请求返回 402 `insufficient_quota`，订阅、钱包流水、Key 用量、成功日志均不变 | **CI 待跑** |
-| 4 | 旧按次月卡并存：count 用户级优先；Plus/Pro 包不被扣；月卡额度/到期不变 | 月卡 + Plus 同用户：请求按旧按次路径扣月卡 `billing_flat_quota=200`，Plus `amount_used=0`、两包 `amount_total/end_time` 不变、钱包不变、日志 cost=200；取消月卡后因 Plus 仍有效保持 Plus 组，再取消 Plus 恢复 default；`membership_tier` 全程由可用包推导（plus→default） | **CI 待跑** |
-| 5 | 失败/重试/并发请求预占不残留、成功只扣一次；钱包流水与 Key 用量/请求账单一致 | 专用失败模型上游 500 后订阅无 used/reserved 残留、Key 用量 0、钱包与流水不变；失败后客户端重试成功仅扣 340 一次；两笔并发在途预占（2×4352）占满剩余容量，第三笔并发返回 402 且不改已有预占，释放后两笔各扣 340、`amount_reserved=0`；最终 `/api/users/:id/quota-ledger` 可用/账面额度等于购买后余额、无 `wallet_usage` 流水，`/api/logs/requests` 3 笔成功 cost 合计 1020 = Key `used_quota` | **CI 待跑** |
-| 6 | 分组：购包进入 Plus/Pro 组；重叠 Plus+Pro 取消/到期后按仍有效包恢复；管理员手动改组后取消/到期不得覆盖；legacy 无 `pack_group_revision` 订阅按旧规则 | 购 Plus→Plus 组、再购 Pro→Pro 组；取消 Pro→Plus 组、取消 Plus→default；管理员手动改为 `e2e-accept-manual` 后取消包→保持手动组不被覆盖。**到期**（非取消）与 legacy 无 revision 订阅：由 Rust 单测覆盖（见 §3），未做黑盒时钟跳变 | **黑盒取消通过待 CI；到期/legacy = Rust 单测证据** |
-| 7 | 钱包自动续费：报价/开通/换目标需确认/换档不自动转移/每人一条授权（API 断言） | GET 报价仅含已付费 Plus 包、金额 200 额度/1 元、含 `terms_revision`；PUT 开通后 `data.enabled=true`、单人单对象；再买 Pro 后授权仍绑定 Plus（不自动转移）；切到 Pro 不带 `replaces` → 409，旧 revision → 409，带正确 `replaces` → 成功且 revision 自增；关闭后 `enabled=false`；全程钱包只扣两次购买 200。真实到期调度由 Rust 单测 + 既有 `wallet-renewal-expiry.mjs` 证据 | **CI 待跑** |
-| 8 | 金额/倍率：Plus 0.85、Pro 0.7225 替换用户组倍率（不重复相乘）、旧月卡不改 | 用户组 ratio 设为 1.7（Plus 组）/2.3（Pro 组）：Pro 组用户请求先扣 Pro 包 289（0.7225 替换 2.3），Pro 包不足时改扣 Plus 包 340（0.85 替换 2.3/0.7225）；drain 模型每笔 1 额度验证同倍率（Pro 组）；月卡按次仍 200 不变；`/api/subscription/plans` 返回 Plus `usage_pack_ratio=0.85` / Pro `0.7225`、`duration_unit=day`、`duration_value=30`、`block_same_plan_overlap=true`、`allow_wallet_overflow=false`、`membership_tier=null` | **CI 待跑** |
-| 9 | 脚本/CI：本地 `node --check` 语法检查；真实后端由 CI `e2e (browser...)` 执行 | 本地已通过 `node --check`（mock-upstream / pricing-ga-acceptance / run-browser-e2e）；真实执行结果见 §4 | **语法 OK；CI 待跑** |
-| 10 | 冲突售价 API（GET/resolve/rollback） | 黑盒：普通用户/匿名访问 GET `/api/pricing/conflicts`、POST `resolve`、POST `rollback` 均 401/403；管理员 GET 返回 `conflicts` 数组。真实重复数据解析与回退由 Rust 单测覆盖（公开价格写入口按规范身份唯一，无法经 API 造出大小写重复行），见 §3 | **边界待 CI；解析/回退 = Rust 单测证据** |
+| 1 | 同档续购：有余额拒绝；跨档不受限；满额预占不算耗尽；实际用尽/取消后可再购；重复 operation_id 幂等；并发购包一笔成功 | 购买 Pro 后同档再买返回 400「同一套餐仍有未到期且可用的额度」且钱包/订阅不变；重放原 operation_id 返回原订阅 ID 且只扣一次；1.1s 后跨档买 Plus 成功（各自 30 天、不合并/不延长）；5 个并发同档购买仅 1 个成功、钱包一次扣款；整包满额预占（3700/3700）时同档再买返回 400「待结算」且不扣款，释放后只结算实际 289；取消后原组恢复并可新购；drain 模型 5 笔真实请求耗尽 5 额度后可直接再购新包（30 天） | **PASS（CI 50336623028）** |
+| 2 | 多笔同日/不同日购买：独立 30 天 end_time；最早到期先扣；同到期按 start_time + 稳定 ID | Pro 先购、1.1s 后 Plus 后购：start_time/end_time 均严格后移且各自 `end_time-start_time=30d`，首笔扣最早到期 Pro（289）；同一秒内管理员绑定 Plus+Pro（start/end 相同）后按 `(end_time, start_time, 订阅实例 ID)` 字节序取稳定较小订阅，首笔只扣该包包倍率（Plus 340 或 Pro 289），另一包为 0 | **PASS（CI 50336623028）** |
+| 3 | 单包不拆分：两包单独不够但合计够时不跨包拆扣；overflow=false 时 402 不扣包/钱包 | Pro 剩余 3511 < 3700、Plus 剩余 4260 < 4352、合计 7771 ≥ 估算；下一笔请求返回 402 `insufficient_quota`，订阅、钱包流水、Key 用量、成功日志均不变 | **PASS（CI 50336623028）** |
+| 4 | 旧按次月卡并存：count 用户级优先；Plus/Pro 包不被扣；月卡额度/到期不变 | 月卡 + Plus 同用户：请求按旧按次路径扣月卡 `billing_flat_quota=200`，Plus `amount_used=0`、两包 `amount_total/end_time` 不变、钱包不变、日志 cost=200；取消月卡后因 Plus 仍有效保持 Plus 组，再取消 Plus 恢复 default；`membership_tier` 全程由可用包推导（plus→default） | **PASS（CI 50336623028）** |
+| 5 | 失败/重试/并发请求预占不残留、成功只扣一次；钱包流水与 Key 用量/请求账单一致 | 专用失败模型上游 500 后订阅无 used/reserved 残留、Key 用量 0、钱包与流水不变；失败后客户端重试成功仅扣 340 一次；两笔并发在途预占（2×4352）占满剩余容量，第三笔并发返回 402 且不改已有预占，释放后两笔各扣 340、`amount_reserved=0`；最终 `/api/users/:id/quota-ledger` 可用/账面额度等于购买后余额、无 `wallet_usage` 流水，`/api/logs/requests` 3 笔成功 cost 合计 1020 = Key `used_quota` | **PASS（CI 50336623028）** |
+| 6 | 分组：购包进入 Plus/Pro 组；重叠 Plus+Pro 取消/到期后按仍有效包恢复；管理员手动改组后取消/到期不得覆盖；legacy 无 `pack_group_revision` 订阅按旧规则 | 购 Plus→Plus 组、再购 Pro→Pro 组；取消 Pro→Plus 组、取消 Plus→default；管理员手动改为 `e2e-accept-manual` 后取消包→保持手动组不被覆盖。**到期**（非取消）与 legacy 无 revision 订阅：由 Rust 单测覆盖（见 §3），未做黑盒时钟跳变 | **黑盒取消/回退 PASS（CI 50336623028）；到期/legacy = Rust 单测证据 PASS（非黑盒）** |
+| 7 | 钱包自动续费：报价/开通/换目标需确认/换档不自动转移/每人一条授权（API 断言） | GET 报价仅含已付费 Plus 包、金额 200 额度/1 元、含 `terms_revision`；PUT 开通后 `data.enabled=true`、单人单对象；再买 Pro 后授权仍绑定 Plus（不自动转移）；切到 Pro 不带 `replaces` → 409，旧 revision → 409，带正确 `replaces` → 成功且 revision 自增；关闭后 `enabled=false`；全程钱包只扣两次购买 200。真实到期调度由 Rust 单测 + 既有 `wallet-renewal-expiry.mjs` 证据 | **API 黑盒 PASS（CI 50336623028）；真实到期调度 = Rust 单测 + 既有证据** |
+| 8 | 金额/倍率：Plus 0.85、Pro 0.7225 替换用户组倍率（不重复相乘）、旧月卡不改 | 用户组 ratio 设为 1.7（Plus 组）/2.3（Pro 组）：Pro 组用户请求先扣 Pro 包 289（0.7225 替换 2.3），Pro 包不足时改扣 Plus 包 340（0.85 替换 2.3/0.7225）；drain 模型每笔 1 额度验证同倍率（Pro 组）；月卡按次仍 200 不变；`/api/subscription/plans` 返回 Plus `usage_pack_ratio=0.85` / Pro `0.7225`、`duration_unit=day`、`duration_value=30`、`block_same_plan_overlap=true`、`allow_wallet_overflow=false`、`membership_tier=null` | **PASS（CI 50336623028）** |
+| 9 | 脚本/CI：本地 `node --check` 语法检查；真实后端由 CI `e2e (browser...)` 执行 | 本地已通过 `node --check`（mock-upstream / pricing-ga-acceptance / run-browser-e2e）；真实执行结果见 §4 | **本地语法 PASS；CI `e2e-browser` 50336623028 PASS** |
+| 10 | 冲突售价 API（GET/resolve/rollback） | 黑盒：普通用户/匿名访问 GET `/api/pricing/conflicts`、POST `resolve`、POST `rollback` 均 401/403；管理员 GET 返回 `conflicts` 数组。真实重复数据解析与回退由 Rust 单测覆盖（公开价格写入口按规范身份唯一，无法经 API 造出大小写重复行），见 §3 | **管理员边界黑盒 PASS（CI 50336623028）；解析/回退 = Rust 单测证据 PASS（非黑盒）** |
 
 ## 3. 无法黑盒加速/造数的场景与已合入 Rust 单测证据
 
@@ -50,11 +51,25 @@
 
 ## 4. 真实 CI 运行记录与最终结论
 
-- 待合入 main 后由 GitHub Actions `e2e (browser, real backend + mock upstream)` job 执行本模块；最终结论将以该次实际 CI run 链接/日志为准（当前分支提交：见仓库 `git log`，待回填）。
-- 结论口径：若 CI `e2e (browser...)` 与 `CI` 全部通过，则黑盒项 PASS；到期/legacy/跨到期结算/冲突解析回退以 §3 已合入单测作为证据，整体结论按“黑盒覆盖项 PASS + 单测证据项 PASS（非黑盒）”如实标注；若 CI 有任何失败，结论为 FAIL/PARTIAL 并列出日志与修复提交。
+运行日期：2026-12-18。以下均为 `ojbkxc/AIGX` GitHub Actions 实跑结果（本机未执行 `cargo`）：
+
+| 提交 | Workflow run | 结果 |
+|---|---|---|
+| `03a20dab2`（首次合入 main，含 P15 脚本） | [e2e-browser run 50333971071](https://github.com/ojbkxc/AIGX/actions/runs/50333971071) | FAIL：同到期平局断言按套餐 ID 推预期（`find_active` 实际按订阅实例 ID 打破平局）；修复 `448334602` |
+| `448334602`（平局修正） | [e2e-browser run 50335013855](https://github.com/ojbkxc/AIGX/actions/runs/50335013855) | FAIL：第 1–5 节 PASS；第 6 节创建合成用户登录 HTTP 429（隔离网关登录限流默认 10 次/60s，bootstrap/改密重登/usage-packs/本验收合成用户共用计数）；修复 `5b4755b31`（仅对一次性隔离网关经 `PUT /api/security/policy` 提高限流至 1000） |
+| **`5b4755b31`（最终验证）** | [e2e-browser run 50336623028](https://github.com/ojbkxc/AIGX/actions/runs/50336623028)（job 155278005033） | **success**：日志中 `[runner] PASS` 含 `usage-packs` 1 条 + P15 验收 10 条（同档拒购/跨档独立包/operation 幂等/并发一笔、最早到期单包与倍率替换/不跨包拆扣与 402、同到期按订阅实例 ID 平局、满额预占 Unsettled 与取消后再购、真实用尽后再购、旧按次月卡并存与分组恢复、失败/重试/并发预占与钱包/Key/日志对账、分组换档/手动组保护、自动续费报价/开通/换目标确认/不自动转移/关闭、套餐 API 形状与冲突 API 管理员边界） |
+| **`5b4755b31`（最终验证）** | [CI run 50336623866](https://github.com/ojbkxc/AIGX/actions/runs/50336623866) | **success**：`cargo test`、`e2e (playwright)`、`build frontend`、`lint (fmt + clippy)`、`cargo audit`、6 组 `cargo check`、`route inventory gate` 全 success |
+| `5b4755b31` | [alerts-lint run 50336623063](https://github.com/ojbkxc/AIGX/actions/runs/50336623063) | **success** |
+| `5b4755b31` | [Gateway benchmark binary run 50336623048](https://github.com/ojbkxc/AIGX/actions/runs/50336623048) | skipped（分发/标签触发条件不满足，非失败） |
+
+最终结论：**PASS（黑盒覆盖项 PASS + 单测证据项 PASS（非黑盒））**。
+
+- 矩阵 #1–#10 的黑盒覆盖部分全部由 `e2e (browser, real backend + mock upstream)` run 50336623028 实际执行通过；对应 PASS 行位于该 job 日志 977–987 行（含 `usage-packs.mjs` 1 条与 `pricing-ga-acceptance.mjs` 10 条）。
+- 无法黑盒加速/造数的到期分组、legacy 无 revision、跨到期/晚结算、冲突解析与回退等以 §3 列出的已合入 Rust 单测为证据；这些单测随 `cargo test` run 50336623866 编译执行成功，口径如实标注为“非黑盒单测证据”。
+- 本次未修改生产、未发布 `v1.0.232+`，线上 `v1.0.231`、`block_same_plan_overlap=false` 与 Plus/Pro 分组倍率保持不变。
 
 ## 5. 阻塞与依赖
 
-- 无本地 Rust 编译能力（环境约定）：必须依赖 main 的 GitHub Actions 编译并执行 `e2e-browser`；在未获得实际 CI run 前不以本地推演代替结论。
-- UI #15（P14）若在本次验收后继续合入，界面展示类断言不在本模块范围（本模块断言 `/api/subscription/plans` 后端字段与 API 行为）；建议 UI 合入后补充页面级验证。
-- 验收通过后线上才可将 Plus/Pro `block_same_plan_overlap` 置 true 并发布 `v1.0.232+`；本次未改生产。
+- 无本地 Rust 编译能力（环境约定）：本机只做 `node --check` 与文档/脚本改动；真实后端与 Rust 单测均由 CI 执行，最终验证见 §4（全部 success）。
+- UI #15 已合入 main `7474b8ca6`；本模块断言 `/api/subscription/plans` 后端字段与 API 行为，未重复做页面级 UI 交互断言；如发布前 UI 再有改动，建议补页面级验证。
+- 验收已通过；后续由发布任务按发布门禁将线上 Plus/Pro `block_same_plan_overlap` 置 true 并发布 `v1.0.232+`。本次未改生产开关或生产数据。
