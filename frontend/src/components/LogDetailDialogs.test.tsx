@@ -1,3 +1,4 @@
+import * as clipboard from '../lib/clipboard';
 /**
  * 请求日志详情 —— 「供应商」一行的取值口径。
  *
@@ -16,7 +17,7 @@
  * 「取到的那一行」断言，不依赖「供应商」这个中文标签的翻译结果。
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { setQuotaPerYuan } from '../lib/quotaRate';
 import { RequestLogDetail } from './LogDetailDialogs';
@@ -111,9 +112,9 @@ describe('RequestLogDetail 请求观测', () => {
   });
 
   it('普通用户的详情不显示观测内部字段（即使客户端拿到了这些字段）', () => {
-    render(<RequestLogDetail admin={false} log={baseLog({
+    render(<MemoryRouter><RequestLogDetail admin={false} log={baseLog({
       key_id: 'chat_test', chat_surface: 'dreamland', purge_applied: true, purge_evaluated: true,
-    })} onClose={vi.fn()} />);
+    })} onClose={vi.fn()} /></MemoryRouter>);
     expect(screen.queryByText(/心动梦境（客户端标注）|Dreamland \(client-reported\)/)).toBeNull();
     expect(screen.queryByText(/已标记应用|Application recorded/)).toBeNull();
   });
@@ -137,10 +138,10 @@ describe('RequestLogDetail exact trace and usage', () => {
       expect(screen.getByText('req-1')).toBeTruthy();
       cleanup();
     }
-    render(<RequestLogDetail log={baseLog({
+    render(<MemoryRouter><RequestLogDetail log={baseLog({
       request_id: 'req-real', model: 'private-model', origin_model: 'public-model',
       provider: 'private-provider', selected_channel: 'private-route', channel_cost: 19,
-    })} admin={false} onClose={vi.fn()} />);
+    })} admin={false} onClose={vi.fn()} /></MemoryRouter>);
     expect(screen.queryByRole('link', { name: /查看完整路由回放|Open full route replay/ })).toBeNull();
     expect(screen.getByText('public-model')).toBeTruthy();
     expect(screen.queryByText('private-model')).toBeNull();
@@ -181,11 +182,49 @@ describe('RequestLogDetail procurement costs', () => {
 });
 
 describe('Customer request receipt', () => {
+  it('copies only the first-party request ID and links to the current visible model price', async () => {
+    const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    try {
+      render(<MemoryRouter><RequestLogDetail log={baseLog({
+        id: 'row-private', request_id: 'req-customer:7', model: 'private-provider-model',
+        origin_model: 'catalog/model+preview', user_id: 'customer-id', key_id: 'private-key-id',
+      })} admin={false} onClose={vi.fn()} /></MemoryRouter>);
+      const pricing = screen.getByRole('link', { name: /查看当前模型价格（非本笔扣费）|View current model pricing/ });
+      expect(pricing.getAttribute('href')).toBe('/pricing?model=catalog%2Fmodel%2Bpreview');
+      const button = screen.getByRole('button', { name: /复制请求编号|Copy request ID/ });
+      fireEvent.click(button);
+      expect(await screen.findByText(/已复制到剪贴板|Copied to clipboard/)).toBeTruthy();
+      expect(copy).toHaveBeenNthCalledWith(1, 'req-customer:7');
+      fireEvent.click(button);
+      expect(await screen.findByText(/复制失败，请手动选择后复制|Copy failed; please select and copy manually/)).toBeTruthy();
+      expect(copy).toHaveBeenNthCalledWith(2, 'req-customer:7');
+    } finally {
+      copy.mockRestore();
+    }
+  });
+
+  it('does not offer to copy internal, absent or invalid request identifiers', () => {
+    for (const request_id of [undefined, 'bad request?x=1']) {
+      render(<MemoryRouter><RequestLogDetail log={baseLog({
+        request_id,
+      })} admin={false} onClose={vi.fn()} /></MemoryRouter>);
+      expect(screen.queryByRole('button', { name: /复制请求编号|Copy request ID/ })).toBeNull();
+      expect(screen.getByText('req-1')).toBeTruthy();
+      cleanup();
+    }
+    render(<MemoryRouter><RequestLogDetail log={baseLog({
+      request_id: 'req-admin:7',
+    })} admin onClose={vi.fn()} /></MemoryRouter>);
+    expect(screen.queryByRole('button', { name: /复制请求编号|Copy request ID/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: /查看当前模型价格（非本笔扣费）|View current model pricing/ })).toBeNull();
+    expect(screen.getByRole('link', { name: /查看完整路由回放|Open full route replay/ })).toBeTruthy();
+  });
+
   it('keeps the customer receipt in recorded quota even when a current currency rate is configured', () => {
     setQuotaPerYuan(200);
-    render(<RequestLogDetail log={baseLog({
+    render(<MemoryRouter><RequestLogDetail log={baseLog({
       request_id: 'req-customer', input_tokens: 123, output_tokens: 45, cost: 30,
-    })} admin={false} onClose={vi.fn()} />);
+    })} admin={false} onClose={vi.fn()} /></MemoryRouter>);
     const receipt = screen.getByRole('region', { name: /单笔用量与费用|Request usage and charges/ });
     expect(receipt.textContent).toContain('req-customer');
     expect(receipt.textContent).toContain('123');

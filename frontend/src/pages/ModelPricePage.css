@@ -17,6 +17,10 @@
 .mpg-quote { display: grid; gap: 16px; color: var(--text-main); }
 .mpg-quote > p, .mpg-quote-result small { margin: 0; color: var(--text-muted); line-height: 1.5; }
 .mpg-quote-model { overflow-wrap: anywhere; }
+.mpg-quote-comparison { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); }
+.mpg-quote-comparison-item { min-width: 0; display: grid; gap: 5px; align-content: start; }
+.mpg-quote-comparison-item p { margin: 0; overflow-wrap: anywhere; }
+
 .mpg-quote-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .mpg-quote-fields label, .mpg-quote-result { display: grid; gap: 6px; }
 .mpg-quote-fields input { min-width: 0; width: 100%; font-variant-numeric: tabular-nums; }

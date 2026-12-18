@@ -1,3 +1,4 @@
+import { copyText } from '../lib/clipboard';
 import { recordedLogQuota } from '../lib/log-charge-display';
 import { REQUEST_FLAG_NOTE, hasPurgeObservation, purgeObservationLabel } from '../lib/request-log-status';
 import { useState } from 'react';
@@ -27,6 +28,19 @@ export function RequestLogDetail({ log, admin, onClose }: {
 
   const src = requestSourceLabel(log, admin, t);
   const requestId = parseRequestId(log.request_id);
+  const [copied, setCopied] = useState<{ requestId: string; ok: boolean } | null>(null);
+  const visibleModel = log.origin_model || log.model;
+  const pricePath = !admin && visibleModel?.trim()
+    ? `/pricing?model=${encodeURIComponent(visibleModel)}`
+    : null;
+  async function copyRequestId() {
+    if (admin || !requestId) return;
+    try {
+      setCopied({ requestId, ok: await copyText(requestId) });
+    } catch {
+      setCopied({ requestId, ok: false });
+    }
+  }
   const replayPath = admin && requestId
     ? '/routing?' + new URLSearchParams({ request: requestId }).toString()
     : null;
@@ -66,7 +80,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
     ...(admin && src ? [{ label: t('来源'), value: src }] : []),
     // 非 admin 下 `log.model` 已是后端重写后的「请求侧模型名」（上游实际模型
     // 已剥离），故标签用「模型」而不再写「模型（映射后）」，避免误导。
-    { label: admin ? t('模型（映射后）') : t('模型'), value: (admin ? log.model : log.origin_model || log.model) || '—', mono: true },
+    { label: admin ? t('模型（映射后）') : t('模型'), value: (admin ? log.model : visibleModel) || '—', mono: true },
     ...(admin ? [{ label: t('原始模型名'), value: log.origin_model || '—', mono: true }] : []),
     { label: t('客户端'), value: log.client_name ? `${log.client_name}${log.client_version ? ` ${log.client_version}` : ''}` : '—' },
     ...(admin ? [{
@@ -145,6 +159,21 @@ export function RequestLogDetail({ log, admin, onClose }: {
                   </div>
                 ))}
               </div>
+              {(requestId || pricePath) && (
+                <div className="log-customer-actions">
+                  {requestId && (
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => void copyRequestId()}>
+                      {t('复制请求编号')}
+                    </button>
+                  )}
+                  {pricePath && <Link to={pricePath} className="btn btn-outline btn-sm">{t('查看当前模型价格（非本笔扣费）')}</Link>}
+                  {requestId && copied?.requestId === requestId && (
+                    <span className="log-customer-copy-feedback" role="status">
+                      {copied.ok ? t('已复制到剪贴板') : t('复制失败，请手动选择后复制')}
+                    </span>
+                  )}
+                </div>
+              )}
             </section>
           )}
           <div className="log-detail-grid">

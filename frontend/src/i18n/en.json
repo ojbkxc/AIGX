@@ -1,4 +1,7 @@
 {
+  "对比试算": "Compare estimates",
+  "对比试算最多支持 3 个模型。": "Compare estimates for up to 3 models.",
+  "查看当前模型价格（非本笔扣费）": "View current model pricing (not this request’s charge)",
   "查看我的用量": "View my usage",
   "接入与用量": "API setup and usage",
   "试用此模型": "Try this model",

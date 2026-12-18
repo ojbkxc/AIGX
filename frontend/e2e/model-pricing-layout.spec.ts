@@ -41,6 +41,17 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   await quote.getByRole('button', { name: '关闭' }).click();
   await expect(quote).toHaveCount(0);
 
+  await page.getByRole('checkbox', { name: '对比 token-only' }).check();
+  await page.getByRole('checkbox', { name: '对比 token-dual' }).check();
+  await page.getByRole('button', { name: /对比已选/ }).click();
+  await page.getByRole('button', { name: '对比试算' }).click();
+  const comparison = page.getByRole('dialog', { name: '对比试算' });
+  await expect(comparison.getByText('token-only', { exact: true })).toBeVisible();
+  await expect(comparison.getByText('token-dual', { exact: true })).toBeVisible();
+  await expect(comparison.getByRole('textbox', { name: '输出 Token 数' })).toHaveValue('2000');
+  await comparison.getByRole('button', { name: '关闭' }).click();
+  await expect(comparison).toHaveCount(0);
+
   mode = 'count';
   await page.reload();
   await expect(count('token-only')).toBeVisible();

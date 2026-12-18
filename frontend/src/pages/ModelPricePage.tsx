@@ -1042,6 +1042,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   // 管理端「显示未定价 / 已下架」开关：默认关 = 客户视图（只有有价且上架的行）。
   const [showAll, setShowAll] = useState(false);
   const [quoteModel, setQuoteModel] = useState<string | null>(null);
+  const [quoteComparison, setQuoteComparison] = useState<string | null>(null);
   const [capability, setCapability] = useState('');
 
   // 展示偏好持久化（P2-2）：初始从 localStorage 读币种；**单位恒为每百万 Token**。
@@ -1065,6 +1066,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     setCompareOnly(false);
     setCapability('');
     setQuoteModel(null);
+    setQuoteComparison(null);
     setQuery(modelPreset);
     setExactModel(modelPreset);
     setPriceType('all');
@@ -1405,6 +1407,12 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   // 对比在当前可见目录内跨搜索保留选择，不能借此显示下架或无权查看的模型。
   const picked = useMemo(() => baseRows.filter(row => selected.has(row.model_name)), [baseRows, selected]);
   const comparing = compareOnly && picked.length > 0;
+  const comparisonNames = picked.map(row => row.model_name);
+  const comparisonKey = JSON.stringify(comparisonNames);
+  const canSelectQuoteComparison = !admin && comparing && picked.length >= 2 && picked.length <= 3;
+  const canQuoteComparison = canSelectQuoteComparison &&
+    picked.every(row => isCustomerVisible(row) && !row.price_conflict && !row.catalog_only);
+  useEffect(() => { setQuoteComparison(null); }, [comparisonKey, comparing]);
   const compareBox = (name: string) => (
     <label className="mpg-compare-target">
       <input
@@ -2077,6 +2085,17 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               setCompareOnly(false);
               setSelected(new Set());
             }}>{t('清空选择')}</button>
+            {canQuoteComparison && (
+              <Button size="sm" variant="outline" onClick={() => setQuoteComparison(comparisonKey)}>
+                {t('对比试算')}
+              </Button>
+            )}
+            {canSelectQuoteComparison && !canQuoteComparison && (
+              <span className="mpg-compare-hint">{t('无法确认此场景的账户报价，不显示金额。')}</span>
+            )}
+            {!admin && comparing && picked.length > 3 && (
+              <span className="mpg-compare-hint">{t('对比试算最多支持 3 个模型。')}</span>
+            )}
             {comparing && visiblePriceTypes.size > 1 && (
               <span className="mpg-compare-hint">{t('按量价和按次价单位不同，请在同一列内对比。')}</span>
             )}
@@ -2492,6 +2511,11 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           </div>
         )}
       </div>
+
+      {canQuoteComparison && quoteComparison === comparisonKey && (
+        <AccountQuoteDialog key={JSON.stringify([comparisonKey, groupName, billingMode])} models={comparisonNames}
+          group={groupName || undefined} onClose={() => setQuoteComparison(null)} />
+      )}
 
       {quoteModel != null && !showAll && baseRows.some((row) => row.model_name === quoteModel && isCustomerVisible(row) && !row.price_conflict) &&
         <AccountQuoteDialog key={JSON.stringify([quoteModel, groupName, billingMode])} model={quoteModel}

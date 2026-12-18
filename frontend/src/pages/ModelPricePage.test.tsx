@@ -833,6 +833,7 @@ describe('ModelPricePage — 排序', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: '对比 gpt-4o-mini' }));
     fireEvent.click(screen.getByRole('button', { name: /对比已选/ }));
     expect(screen.getByText('按量价和按次价单位不同，请在同一列内对比。')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '对比试算' })).toBeNull();
     expect(modelOrder()).toEqual(['gpt-4o-mini', 'gpt-image-1']);
     expect(screen.getByRole('combobox', { name: '货币' })).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: '搜索模型' })).toBeNull();
@@ -2471,4 +2472,44 @@ it('omits the personal usage link in admin customer-style preview', async () => 
   fireEvent.click(await screen.findByRole('button', { name: 'gpt-4o-mini' }));
   expect(screen.getByRole('button', { name: '复制模型 ID' })).toBeTruthy();
   expect(screen.queryByRole('link', { name: '查看我的用量' })).toBeNull();
+});
+
+it('quotes the same explicit scenario for selected models, renders partial results and invalidates stale requests', async () => {
+  stubPricingApi();
+  renderPage();
+  fireEvent.click(await screen.findByRole('checkbox', { name: '对比 gpt-4o-mini' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: '对比 glm-4-plus' }));
+  fireEvent.click(screen.getByRole('button', { name: /对比已选/ }));
+  fireEvent.click(screen.getByRole('button', { name: '对比试算' }));
+  const dialog = within(screen.getByRole('dialog', { name: '对比试算' }));
+  const quoteCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/pricing/estimate'));
+  expect(quoteCalls()).toHaveLength(0);
+  const quoteResponse = (model: string) => jsonResponse({ success: true, data: {
+    model, input_tokens: 10000, output_tokens: 2000, group: 'default', cost_usd: 99,
+    account_quote: { currency: 'CNY', amount_cny: 0.041, quota: 41, billing_mode: 'token', basis: 'token' },
+  } });
+  fetchMock.mockImplementationOnce(async (_url, init: RequestInit) => {
+    const data = JSON.parse(init.body as string);
+    return data.model === 'gpt-4o-mini' ? quoteResponse(data.model) : jsonResponse({ error: 'gone' }, 403);
+  }).mockImplementationOnce(async (_url, init: RequestInit) => {
+    const data = JSON.parse(init.body as string);
+    return data.model === 'gpt-4o-mini' ? quoteResponse(data.model) : jsonResponse({ error: 'gone' }, 403);
+  });
+  fireEvent.click(dialog.getByRole('button', { name: '计算预估费用' }));
+  expect((await dialog.findByTestId('account-quote-result')).closest('.mpg-quote-comparison-item')?.textContent)
+    .toContain('gpt-4o-mini');
+  expect((await dialog.findByRole('alert')).closest('.mpg-quote-comparison-item')?.textContent)
+    .toContain('glm-4-plus');
+  expect(quoteCalls().map(([, options]) => JSON.parse(options.body)).sort((a, b) => a.model.localeCompare(b.model))).toEqual(
+    ['glm-4-plus', 'gpt-4o-mini'].map(model => ({ model, input_tokens: 10000, output_tokens: 2000, group: 'default' })),
+  );
+  const finished: Array<(response: Response) => void> = [];
+  const pending = () => new Promise<Response>(resolve => { finished.push(resolve); });
+  fetchMock.mockImplementationOnce(pending).mockImplementationOnce(pending);
+  fireEvent.click(dialog.getByRole('button', { name: '计算预估费用' }));
+  fireEvent.change(dialog.getByLabelText('输入 Token 数'), { target: { value: '10001' } });
+  expect(quoteCalls().slice(-2).every(([, options]) => options.signal.aborted)).toBe(true);
+  await act(async () => { finished.forEach(resolve => resolve(quoteResponse('gpt-4o-mini'))); });
+  expect(dialog.queryByTestId('account-quote-result')).toBeNull();
+  expect(dialog.queryByRole('alert')).toBeNull();
 });

@@ -368,3 +368,21 @@
 .log-customer-usage .log-detail-mono {
   overflow-wrap: anywhere;
 }
+
+.log-customer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block-start: 0.75rem;
+}
+
+.log-customer-actions .btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
+.log-customer-copy-feedback {
+  font-size: 0.8rem;
+}
