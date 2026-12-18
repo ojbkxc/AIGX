@@ -39,8 +39,8 @@ describe('channel model scope', () => {
     mocks.patchChannel.mockResolvedValue({ success: true, data: { ...old, models: ['m-1'], saved_manual_models: ['m-1'] } });
     render(<ChannelModelScope channel={old} onClose={vi.fn()} onSaved={vi.fn()} />);
     fireEvent.click(screen.getByRole('radio', { name: /手动名单/ }));
-    expect((screen.getByRole('checkbox', { name: 'm-0', exact: true }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByRole('checkbox', { name: 'm-0', exact: true }));
+    expect((screen.getByRole('checkbox', { name: /^m-0$/ }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: /^m-0$/ }));
     expect(mocks.patchChannel).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '保存模型范围' }));
     await waitFor(() => expect(mocks.patchChannel).toHaveBeenCalledWith(old.id,
