@@ -110,7 +110,7 @@ fn acquire(
     semaphore: &LazyLock<Arc<tokio::sync::Semaphore>>,
     message: &'static str,
 ) -> Result<tokio::sync::OwnedSemaphorePermit, ReplyError> {
-    semaphore
+    (**semaphore)
         .clone()
         .try_acquire_owned()
         .map_err(|_| error_response(message, StatusCode::TOO_MANY_REQUESTS))

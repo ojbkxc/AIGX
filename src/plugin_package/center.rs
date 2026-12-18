@@ -2078,7 +2078,7 @@ fn hash_archive_entry(
     name: &str,
     max_bytes: u64,
 ) -> Result<(String, u64), Refusal> {
-    let mut entry = archive.by_name(name).map_err(|_| Refusal::NotInstallable)?;
+    let entry = archive.by_name(name).map_err(|_| Refusal::NotInstallable)?;
     if entry.is_dir() {
         return Err(Refusal::NotInstallable);
     }

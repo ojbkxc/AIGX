@@ -939,7 +939,7 @@ fn authorize_start(
     true
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CompleteKind {
     Recorded(OccStatus),
     Stale,
@@ -1073,6 +1073,7 @@ fn mark_indeterminate(
     ledger.occurrences.get(occurrence_day).cloned()
 }
 
+#[allow(dead_code)] // some variants are only produced by the PostgreSQL slot path
 enum DispatchResult {
     Upstream(UpstreamOutcome),
     NotCalled(&'static str),
@@ -1091,7 +1092,7 @@ async fn dispatch_upstream(
     if let Some(slots) = postgres_slots() {
         return dispatch_with_postgres_slots(slots, host, authority, occurrence, context).await;
     }
-    let _ = authority;
+    let _ = (authority, occurrence);
     DispatchResult::Upstream(host.claim(context).await)
 }
 
@@ -1338,14 +1339,14 @@ async fn run_checkin_with_timeout(
     let day_for_claim = occurrence_day.clone();
     let actor_for_claim = actor.clone();
     let claim = mutate_ledger(store.as_ref(), &authority.account_id, move |ledger| {
-        Ok(claim_occurrence(
+        claim_occurrence(
             ledger,
             trigger,
             &day_for_claim,
             due_utc_ms,
             now_ms,
             actor_for_claim.as_deref(),
-        )?)
+        )
     })?;
     let occurrence = match claim {
         ClaimOutcome::AlreadyClaimed(existing) => {
@@ -2372,14 +2373,7 @@ mod tests {
                         let ledger = sync_authority(store, &authority, now).unwrap();
                         assert!(ledger.account_active);
                         let result = mutate_ledger(store, &authority.account_id, move |ledger| {
-                            Ok(claim_occurrence(
-                                ledger,
-                                Trigger::Manual,
-                                &day,
-                                due,
-                                now,
-                                Some("admin"),
-                            )?)
+                            claim_occurrence(ledger, Trigger::Manual, &day, due, now, Some("admin"))
                         })
                         .unwrap();
                         match result {

@@ -254,7 +254,6 @@ fn source_configuration_enforces_https_domain_revision_and_persists() {
     assert_eq!(events[0].action, "source_updated");
     assert_eq!(events[0].actor_id, "admin-b");
     assert_eq!(events[1].action, "source_configured");
-    drop(registry);
     drop(store);
     let reopened = FileStore::open(path).unwrap();
     let registry = Registry::new(&reopened).unwrap();
@@ -680,15 +679,14 @@ fn approval_permission_change_and_lifecycle_rollback_are_revision_protected() {
             "install_rolled_back",
             "install_upgraded",
             "install_approved",
+            "package_previewed",
             "install_enabled",
             "install_approved",
-            "package_previewed",
             "package_previewed",
             "source_catalog_refreshed",
             "source_configured"
         ]
     );
-    drop(registry);
     drop(store);
     let reopened = FileStore::open(path).unwrap();
     let registry = Registry::new(&reopened).unwrap();

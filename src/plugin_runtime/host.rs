@@ -9,7 +9,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use md5::Md5;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::Sha1;
@@ -167,11 +166,16 @@ impl CtxLog {
             return;
         }
         let remaining = self.max_bytes - inner.bytes;
-        let clipped: String = line.chars().take(remaining).collect();
+        let separator = usize::from(!inner.lines.is_empty());
+        let capacity = remaining.saturating_sub(separator);
+        if capacity == 0 {
+            return;
+        }
+        let clipped: String = line.chars().take(capacity).collect();
         if clipped.is_empty() {
             return;
         }
-        inner.bytes += clipped.len() + 1;
+        inner.bytes += clipped.len() + separator;
         inner.lines.push(clipped);
     }
 
@@ -239,11 +243,7 @@ pub(super) fn crypto_helper(params: &Value) -> Result<Value, HostFailure> {
     let a1 = params.get("a1").and_then(Value::as_str).unwrap_or("");
     let a2 = params.get("a2").and_then(Value::as_str).unwrap_or("");
     let result = match op {
-        "md5" => {
-            let mut h = Md5::new();
-            h.update(a1.as_bytes());
-            hex::encode(h.finalize())
-        }
+        "md5" => format!("{:x}", md5::compute(a1.as_bytes())),
         "sha1" => {
             let mut h = Sha1::new();
             h.update(a1.as_bytes());
@@ -1001,7 +1001,13 @@ mod tests {
             .call(HostCallRequest::new("random.bytes", json!({"length": 8})))
             .await
             .unwrap();
-        assert_eq!(random.as_str().unwrap().len(), 16);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(random.as_str().unwrap())
+                .unwrap()
+                .len(),
+            8
+        );
         let batch = host
             .call(HostCallRequest::new("random.bytes", json!({"length": 257})))
             .await

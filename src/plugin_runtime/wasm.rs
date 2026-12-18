@@ -8,13 +8,11 @@
 //! - cancellation and wall-clock timeout drop the instance and its call future;
 //! - guest replies/envelopes are length-checked and range-checked.
 
-use std::collections::HashSet;
-use std::sync::Arc;
-use std::time::Duration;
-
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::sync::Arc;
 use wasmtime::{
     Caller, Config, Engine, ExternType, InstancePre, Linker, Memory, Module, ResourceLimiter,
     Store, StoreLimits, StoreLimitsBuilder, Trap, ValType,
@@ -538,6 +536,12 @@ impl WasmModule {
             },
         );
         store.limiter(|state| &mut state.limiter);
+        // Instantiation and the ABI handshake run guest code, so give the store
+        // compute fuel before instantiating; the invocation call re-sets the
+        // input-scaled budget before `a2a_call`.
+        store
+            .set_fuel(limits.fuel_for(0).max(1))
+            .map_err(|_| wasm_failure("Wasm fuel configuration failed"))?;
         store
             .fuel_async_yield_interval(Some(YIELD_INTERVAL))
             .map_err(|_| wasm_failure("Wasm fuel yield configuration failed"))?;
@@ -782,6 +786,7 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::time::Duration;
 
     #[derive(Default)]
     struct RecordingHost {
@@ -1071,7 +1076,7 @@ mod tests {
         assert_eq!(result, json!(true));
         assert!(host2.calls.lock().unwrap().is_empty());
 
-        let denied = host
+        let denied = crate::plugin_runtime::ProviderHost::new(Arc::new(provider_policy()))
             .call(HostCallRequest::new("fs.read_file", json!({})))
             .await
             .unwrap_err();

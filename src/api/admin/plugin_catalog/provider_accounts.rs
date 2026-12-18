@@ -233,7 +233,7 @@ pub(crate) async fn login(
                 Ok(serde_json::json!({}))
             })
             .await;
-            result?;
+            let _ = result?;
             return Err(runner_unavailable());
         };
         let store = state.alert_store.clone();
@@ -347,7 +347,7 @@ pub(crate) async fn renew(
                 Ok(serde_json::json!({}))
             })
             .await;
-            result?;
+            let _ = result?;
             return Err(runner_unavailable());
         };
         let store = state.alert_store.clone();

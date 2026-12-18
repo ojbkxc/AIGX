@@ -474,6 +474,25 @@ impl SqliteStore {
         T: DeserializeOwned + Serialize,
         F: FnOnce(Option<T>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
     {
+        self.mutate_with_writes_inner(key, f, false)
+    }
+
+    /// Atomic update where auxiliary writes may replace existing records
+    /// (used to tombstone replaced credentials). Journal writes keep using
+    /// [`Self::mutate_with_writes`] so duplicate history keys still roll back.
+    pub(crate) fn mutate_with_replace_writes<T, F>(&self, key: &str, f: F) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce(Option<T>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
+    {
+        self.mutate_with_writes_inner(key, f, true)
+    }
+
+    fn mutate_with_writes_inner<T, F>(&self, key: &str, f: F, replace: bool) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce(Option<T>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
+    {
         run_blocking(|| {
             self.transaction(|conn| {
                 let previous: Option<String> = {
@@ -485,9 +504,12 @@ impl SqliteStore {
                 let (next, writes) = f(current)?;
                 Self::put_conn(conn, key, &serde_json::to_value(&next)?)?;
                 if !writes.is_empty() {
-                    let mut stmt = conn.prepare_cached(
-                        "INSERT INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())",
-                    )?;
+                    let sql = if replace {
+                        "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())"
+                    } else {
+                        "INSERT INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())"
+                    };
+                    let mut stmt = conn.prepare_cached(sql)?;
                     for (key, value) in writes {
                         // Unexpected duplicate journal keys indicate a monotonically increasing
                         // sequence failure; rollback instead of silently overwriting history.
