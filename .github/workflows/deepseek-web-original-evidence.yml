@@ -1,0 +1,107 @@
+name: Pinned DeepSeek Web archive evidence
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/deepseek-web-original-evidence.yml
+
+permissions: {}
+
+jobs:
+  inspect-original:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(github.event.head_commit.message, '[deepseek-web-origin-evidence]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify fixed publisher archive as bounded data only
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-deepseek-web-origin.XXXXXX")"
+          trap 'rm -rf -- "$stage"' EXIT
+          curl --silent --show-error --fail --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
+            --max-filesize 16777216 -o "$stage/original.zip" \
+            'https://github.com/ProvidersPlugin/Agent2WebProviders/releases/download/v3.5.0-beta.2/agent2api-wasm-deepseek-web-0.1.0-beta.1-wasm32-unknown-unknown.zip'
+          printf '%s  %s\n' ebe80068c3632246e61cf68a16322bbd57b9f0090ad06acf155ee60578392b3b "$stage/original.zip" |
+            sha256sum --check --strict
+          python3 -I - "$stage/original.zip" <<'PY'
+          import hashlib, json, re, stat, sys, zipfile
+          from pathlib import PurePosixPath
+
+          # Publisher source 2577b08a2de3deba399c2a2fe5e27a572f7dadd2.
+          expected = set("""
+            http.v1 http.timeout.v1 accounts.cas.v1 accounts.identity.v1 clock.v1 random.v1
+            locks.v1 catalog.v1 catalog.accounts.v1 chat.stream.v1 login.forms.v1
+            login.interaction.v1 errors.v1 state.v1 resources.v1 resources.fetch-public.v1
+            resources.inbound-images.v1
+          """.split())
+          manifest_limit = 32 * 1024
+          module_limit = 16 * 1024 * 1024
+
+          def unique(pairs):
+              result = dict(pairs)
+              assert len(result) == len(pairs), 'duplicate manifest key'
+              return result
+
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              entries = archive.infolist()
+              assert 1 <= len(entries) <= 128
+              assert sum(e.file_size for e in entries) <= 32 * 1024 * 1024
+              seen = set()
+              for entry in entries:
+                  assert entry.orig_filename == entry.filename
+                  actual = entry.filename[:-1] if entry.is_dir() else entry.filename
+                  path = PurePosixPath(actual)
+                  assert path.parts and len(path.parts) <= 16
+                  assert not path.is_absolute() and path.as_posix() == actual
+                  assert all(re.fullmatch(r'[A-Za-z0-9._@+-]{1,128}', part)
+                             and part not in ('.', '..') for part in path.parts)
+                  assert path not in seen
+                  seen.add(path)
+                  assert not entry.flag_bits & 1
+                  kind = stat.S_IFMT(entry.external_attr >> 16)
+                  assert kind in (0, stat.S_IFDIR if entry.is_dir() else stat.S_IFREG)
+
+              def manifest(name):
+                  entry = archive.getinfo(name)
+                  assert not entry.is_dir() and 0 < entry.file_size <= manifest_limit
+                  with archive.open(entry) as data:
+                      raw = data.read(manifest_limit + 1)
+                  assert len(raw) == entry.file_size
+                  doc = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
+                  assert isinstance(doc, dict)
+                  return doc
+
+              pack = manifest('pack.json')
+              assert (pack['id'], pack['version'], pack['protocol'], pack['provider_category']) == (
+                  'agent2api-wasm-deepseek-web', '0.1.0-beta.1', 1, 'web')
+              assert [item['id'] for item in pack['providers']] == ['deepseek-web']
+              assert pack['entry'] == {'wasm32-unknown-unknown': 'deepseek-web.wasm'}
+              wasm = manifest('wasm.json')
+              assert wasm['abi'] == 1 and wasm['verified'] is False
+              assert wasm['memory_mib'] == 128 and wasm['concurrency'] == 4
+              assert wasm['origins'] == ['https://chat.deepseek.com']  # metadata; never contacted
+              requires = wasm['requires']
+              assert isinstance(requires, list) and all(isinstance(x, str) for x in requires)
+              assert len(requires) == len(expected) == 17 and set(requires) == expected
+              module = archive.getinfo('deepseek-web.wasm')
+              assert not module.is_dir() and 8 <= module.file_size <= module_limit
+              with archive.open(module) as stream:
+                  header = stream.read(8)
+                  assert header == b'\0asm\x01\0\0\0'
+                  digest = hashlib.sha256(header)
+                  count = len(header)
+                  while chunk := stream.read(65536):
+                      count += len(chunk)
+                      assert count <= module_limit
+                      digest.update(chunk)
+              assert count == module.file_size
+          print(f'deepseek-web-original-static-evidence version=0.1.0-beta.1 wasm_bytes={count} '
+                f'wasm_sha256={digest.hexdigest()} declared_capabilities=17 verified=false runtime_supported=false')
+          PY

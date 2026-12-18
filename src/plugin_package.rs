@@ -639,4 +639,48 @@ mod tests {
             [Finding::UnsupportedCollectorCapability]
         );
     }
+
+    #[test]
+    fn claude_code_0_1_collector_shape_is_bounded_metadata_only() {
+        // Pin the upstream manifest shape at 3f4b1076. All paths are synthetic
+        // and the module is only the WASM header; no guest or local I/O.
+        let pack = br#"{"id":"agent2api-collector-claude-code","version":"0.1.0","category":"local_collector","protocol":1,"collector":{"id":"claude-code","pathHint":"SYNTHETIC_HINT"},"entry":{"wasm32-unknown-unknown":"claude_code.wasm"}}"#;
+        let permissions = br#"{"abi":1,"verified":true,"requires":["collector.fs.v1","clock.v1","runtime.platform.v1"],"allowed_roots":[{"base":"env_or_home","env":"SYNTHETIC_ROOT_ENV","fallbackRel":"SYNTHETIC_FALLBACK","rel":"","kind":"cli","label":"SYNTHETIC_LABEL","wsl":true},{"base":"home","rel":"SYNTHETIC_XDG","kind":"cli_xdg","wsl":true}],"memory_mib":128}"#;
+        let input = |permissions: &[u8]| {
+            archive(&[
+                ("pack.json", pack),
+                ("wasm.json", permissions),
+                ("claude_code.wasm", &WASM_V1_HEADER),
+            ])
+        };
+        let result =
+            super::inspect(&input(permissions), None, PackageKind::LocalCollector).unwrap();
+        assert!(matches!(result.layout, Layout::Recognized));
+        let json = serde_json::to_value(result).unwrap();
+        let collector = &json["localCollector"];
+        assert_eq!(collector["id"], "agent2api-collector-claude-code");
+        assert_eq!(collector["collectorId"], "claude-code");
+        assert_eq!(collector["version"], "0.1.0");
+        assert_eq!(
+            collector["rootCategoryCounts"],
+            serde_json::json!({"env_or_home":1,"home":1})
+        );
+        assert_eq!(
+            collector["declaredCapabilities"],
+            serde_json::json!(["collector.fs.v1", "clock.v1", "runtime.platform.v1"])
+        );
+        assert_eq!(collector["uninspectedPermissionFields"], 2);
+        assert!(collector.get("verified").is_none());
+        assert!(!json.to_string().contains("SYNTHETIC_"));
+        let mut with_origin: serde_json::Value = serde_json::from_slice(permissions).unwrap();
+        with_origin["origins"] = serde_json::json!(["https://invalid.example"]);
+        let result = super::inspect(
+            &input(&serde_json::to_vec(&with_origin).unwrap()),
+            None,
+            PackageKind::LocalCollector,
+        )
+        .unwrap();
+        assert_eq!(result.findings, [Finding::UnsupportedCollectorCapability]);
+        assert!(result.local_collector.is_none());
+    }
 }
