@@ -2924,11 +2924,12 @@ impl LogStore {
         // 但内部路径（映射/别名/插件自报）仍可能带超长名——按字符截断，
         // 不切坏多字节，避免日志/报表/近似匹配被超长名拖垮。
         const MAX_MODEL_CHARS: usize = 256;
-        if log.model.chars().count() > MAX_MODEL_CHARS {
+        // UTF-8 字节数 >= 字符数：字节数不超上限就不可能超字符上限，跳过扫描。
+        if log.model.len() > MAX_MODEL_CHARS && log.model.chars().count() > MAX_MODEL_CHARS {
             log.model = log.model.chars().take(MAX_MODEL_CHARS).collect();
         }
         if let Some(origin) = log.origin_model.as_mut() {
-            if origin.chars().count() > MAX_MODEL_CHARS {
+            if origin.len() > MAX_MODEL_CHARS && origin.chars().count() > MAX_MODEL_CHARS {
                 *origin = origin.chars().take(MAX_MODEL_CHARS).collect();
             }
         }

@@ -1,0 +1,1 @@
+import{j as a}from"./vendor-react-DXvk_6QA.js";import{aI as i}from"./index-BRk9uk4-.js";function t({text:o,className:r}){return a.jsx("div",{className:i("loading",r),children:o||""})}export{t as L};

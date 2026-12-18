@@ -250,27 +250,38 @@ pub(crate) fn find_event_end_bytes_from(bytes: &[u8], from: usize) -> Option<usi
 /// 解析一条 SSE 消息，提取 `data:` 行。
 /// 一条消息可能包含多个 `data:` 行，按 SSE 规范以 `\n` 连接为单个事件负载。
 fn decode_message(message: &str, events: &mut Vec<SseEvent>) {
-    // 借用切片收集，免去逐行 `to_string()`；单行时只分配一次 payload。
-    let mut data_parts: Vec<&str> = Vec::new();
+    // 绝大多数 SSE 事件只有一行 `data:`：先记第一段引用，不在常见路径
+    // 上分配收集 `Vec`；只有确实出现多行 data（罕见）才用到尾部缓冲。
+    let mut first: Option<&str> = None;
+    let mut rest: Vec<&str> = Vec::new();
     let mut saw_done = false;
     for line in message.lines() {
         if let Some(payload) = line.strip_prefix("data:") {
             let payload = payload.strip_prefix(' ').unwrap_or(payload);
             if payload == "[DONE]" {
                 saw_done = true;
+            } else if first.is_none() {
+                first = Some(payload);
             } else {
-                data_parts.push(payload);
+                rest.push(payload);
             }
         }
         // 忽略其他 SSE 字段（event:, id:, retry:）
     }
-    if let Some(first) = data_parts.first().copied() {
-        // 绝大多数事件只有一行 data：直接 to_string 一次即可（旧路径 join 的二次拼接）；
-        // 多行（罕见）才按规范 \n 连接。
-        if data_parts.len() == 1 {
+    if let Some(first) = first {
+        // 单行 data：直接 to_string 一次；
+        // 多行（罕见）按规范 \n 连接并一次性预留精确容量。
+        if rest.is_empty() {
             events.push(SseEvent::Data(first.to_string()));
         } else {
-            events.push(SseEvent::Data(data_parts.join("\n")));
+            let extra: usize = rest.iter().map(|part| part.len() + 1).sum();
+            let mut joined = String::with_capacity(first.len() + extra);
+            joined.push_str(first);
+            for part in rest {
+                joined.push('\n');
+                joined.push_str(part);
+            }
+            events.push(SseEvent::Data(joined));
         }
     }
     if saw_done {
@@ -529,6 +540,15 @@ mod tests {
         let events = decoder.feed(b"data: [DONE]\n\n");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0], SseEvent::Done);
+    }
+
+    #[test]
+    fn multi_line_data_with_done_keeps_join_and_order() {
+        let mut decoder = SseDecoder::new();
+        let events = decoder.feed(b"data: first\ndata: second\n\ndata: [DONE]\n\n");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], SseEvent::Data("first\nsecond".into()));
+        assert_eq!(events[1], SseEvent::Done);
     }
 
     #[test]
