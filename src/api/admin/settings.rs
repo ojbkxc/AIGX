@@ -2209,7 +2209,7 @@ mod tests {
     fn gateway_prompt_update_applies_and_validates_rules() {
         let mut cfg = crate::prompt::GatewayPrompt::default();
         let rule = sample_prompt_rule("r1");
-        let body = json!({ "rules": serde_json::to_value(&rule).unwrap() });
+        let body = json!({ "rules": [serde_json::to_value(&rule).unwrap()] });
         apply_gateway_prompt_rules(&mut cfg, &body).unwrap();
         assert_eq!(cfg.rules, vec![rule]);
 
