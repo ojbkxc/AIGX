@@ -25,7 +25,12 @@ config = {
     "ociVersion": "1.0.2",
     "root": {"path": "rootfs", "readonly": True},
     "hostname": "aigx-fd-fixture",
-    "mounts": [],
+    # runc needs procfs after pivoting the root. Mount a new instance scoped to
+    # the guest PID namespace; never bind the host's /proc.
+    "mounts": [{
+        "destination": "/proc", "type": "proc", "source": "proc",
+        "options": ["nosuid", "noexec", "nodev", "ro"],
+    }],
     "process": {
         "terminal": False, "cwd": "/", "args": ["/test"], "env": [],
         "user": {"uid": 0, "gid": 0}, "noNewPrivileges": True,
