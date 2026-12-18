@@ -1773,7 +1773,17 @@ try {
     const tombstone = stored.body?.data?.accounts?.find((item) => item.id === row.id);
     if ([...results.map((result) => result.status)].sort().join(',') !== '200,409' ||
         tombstone?.status !== 'revoked' || tombstone.revision !== 2 || tombstone.runtime_authorized !== false) {
-      die('并发撤销应仅成功一次并保留不能运行的撤销记录');
+      throw new Error('并发撤销应仅成功一次并保留不能运行的撤销记录：' + JSON.stringify({
+        replies: results.map((result) => ({
+          status: result.status,
+          error: typeof result.body?.error === 'string' ? result.body.error.slice(0, 100) : undefined,
+        })),
+        listStatus: stored.status,
+        tombstoneFound: !!tombstone,
+        tombstoneRevision: tombstone?.revision,
+        tombstoneStatus: tombstone?.status,
+        runtimeAuthorized: tombstone?.runtime_authorized,
+      }));
     }
     log('PASS — 插件供应账号可预登记及并发撤销，不授予运行权限');
     await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
