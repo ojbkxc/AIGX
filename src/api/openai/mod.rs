@@ -15,6 +15,7 @@ mod billing;
 mod chat;
 mod completions;
 mod embeddings;
+pub(crate) mod family_access;
 mod image_quote;
 mod images;
 mod messages;

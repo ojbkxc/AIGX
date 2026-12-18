@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyBackupTakeover, verifyCommittedStreamEof, verifyProtectedRetry } from './protected-retry.mjs';
+import { verifyGptEntitlement } from './gpt-entitlement.mjs';
 import { verifyWalletRenewalExpiry } from './wallet-renewal-expiry.mjs';
 import { verifyImageSizeDispatch } from './image-size-dispatch.mjs';
 import { verifyOriginalDeepSeekWebPreview } from './deepseek-web-original-preview.mjs';
@@ -1036,6 +1037,11 @@ try {
     }
   }
   log('PASS — Chat / Responses / Messages 流式和非流式共享限流不重放，坏 Key 切换后只结算一次');
+
+  await verifyGptEntitlement({
+    base, upstream: `http://127.0.0.1:${mockInfo.port}`, api, adminToken, password: E2E_PASS, login, newKey,
+  });
+  log('PASS — 普通用户不能调用 GPT 或其销售别名，购买已授权套餐后可用');
 
   await verifyProtectedRetry({
     gateway: base, upstream: `http://127.0.0.1:${mockInfo.port}`,

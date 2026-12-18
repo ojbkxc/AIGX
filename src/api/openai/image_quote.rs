@@ -120,7 +120,10 @@ pub(crate) async fn handle_image_quote(
     // would acquire a usage lease, which a quote must never do.
     let key = verify_api_key_full(&state, &headers, &body.model)?;
     let group = resolve_billing_group(&state, &key);
-    if !customer_visible(&state, &group, &body.model) {
+    if !customer_visible(&state, &group, &body.model)
+        || (super::family_access::key_restricted(&state, &key)
+            && !super::family_access::catalog_allowed(&state, &body.model))
+    {
         return Err(openai_error_response(
             "model_not_found",
             "Model not found",

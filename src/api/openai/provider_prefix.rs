@@ -125,6 +125,12 @@ fn eligible(
         && key.allows_provider(provider.as_str())
         && key.allows_model(model)
         && customer_visible(state, group, model)
+        && (!super::family_access::key_restricted(state, key)
+            || (!super::family_access::protected(model)
+                && !channel
+                    .resolve_channel_mapping(model)
+                    .as_deref()
+                    .is_some_and(super::family_access::protected)))
         && state.model_mapper.resolve_targets(model).is_empty()
         && state.model_mapper.resolve_chain(model) == model
         && !state.model_rules.is_disabled(provider.as_str(), model)

@@ -815,6 +815,8 @@ pub enum VisionDecision {
 /// `Describe` 的完整执行计划（目标 + 可配置项，全部经数据面消费）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DescribePlan {
+    /// For customer traffic honor the same model family policy as the foreground route.
+    pub restrict_gpt: bool,
     /// 实际读图的视觉模型（含 provider / reasoning）。
     pub target: vision::VisionTarget,
     /// 相同图片的识读结果是否跨请求复用（`vision::VisionSettings::rules[].reuse_results`）。
@@ -995,6 +997,7 @@ pub fn vision_decision(
         Some(action) => match action.mode {
             vision::Mode::Assist => match action.assist_target {
                 Some(target) => VisionDecision::Describe(DescribePlan {
+                    restrict_gpt: false,
                     target,
                     reuse_results: action.reuse_results,
                     timeout_seconds: action.timeout_seconds,
@@ -1038,7 +1041,7 @@ pub async fn describe_images(
         return 0;
     }
     let prompt = prompt.to_string();
-    let reuse = plan.reuse_results;
+    let reuse = plan.reuse_results && !plan.restrict_gpt;
     let timeout_seconds = plan.timeout_seconds;
     // 1) 收集所有图片块位置与 URI，按内容哈希去重
     let mut slots: Vec<(usize, usize, String, String)> = Vec::new(); // (msg, block, hash, uri)
@@ -1094,6 +1097,7 @@ pub async fn describe_images(
             &prompt,
             uri,
             timeout_seconds,
+            plan.restrict_gpt,
         )
         .await;
         // 只缓存成功结果（失败留给下次重试）；`reuse_results=false` 时不写。
@@ -1149,6 +1153,7 @@ async fn describe_one(
     prompt: &str,
     uri: &str,
     timeout_seconds: u64,
+    restrict_gpt: bool,
 ) -> Option<String> {
     let candidates =
         crate::api::openai::resolve_bridges_with_affinity(state, vision_model, None, None, None);
@@ -1179,6 +1184,18 @@ async fn describe_one(
             &state.model_mapper,
             hit_target.as_deref(),
         );
+        if restrict_gpt
+            && [
+                Some(vision_model),
+                hit_target.as_deref(),
+                Some(upstream.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .any(crate::api::openai::family_access::protected)
+        {
+            continue;
+        }
         let req = ChatFormat {
             model: upstream,
             messages: vec![message.clone()],
@@ -1307,6 +1324,13 @@ impl RequestImageContext {
             decision,
             has_images,
         }
+    }
+
+    pub fn restrict_gpt(mut self, restricted: bool) -> Self {
+        if let VisionDecision::Describe(plan) = &mut self.decision {
+            plan.restrict_gpt = restricted;
+        }
+        self
     }
 
     /// 生效配置快照。
@@ -1797,6 +1821,7 @@ mod tests {
         assert_eq!(
             vision_decision(&cfg, Some(false), true, Some("p"), "m", None),
             VisionDecision::Describe(DescribePlan {
+                restrict_gpt: false,
                 target: vision::VisionTarget {
                     provider: String::new(),
                     model: "qwen-vl".to_string(),

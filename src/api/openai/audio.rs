@@ -150,6 +150,16 @@ pub(crate) async fn handle_audio_transcriptions(
 
     // 校验用户分组模型权限并解析计费分组（问题 5）
     let billing_group = check_group_model_permission(&state, &api_key, &model)?;
+    let upstream = state.model_mapper.resolve(&model);
+    if super::family_access::protected(&upstream)
+        && super::family_access::key_restricted(&state, &api_key)
+    {
+        return Err(openai_error_response(
+            "model_not_allowed",
+            "Model is not allowed",
+            StatusCode::FORBIDDEN,
+        ));
+    }
 
     // B09：前置校验模型定价——未配置价格的模型拒绝请求，避免免费用量
     let sales_quote = quote_usage(&state, &api_key, &model, &billing_group)?;
@@ -160,8 +170,8 @@ pub(crate) async fn handle_audio_transcriptions(
 
     match state
         .api_client
-        .run_audio(
-            &model,
+        .run_resolved_audio(
+            &upstream,
             audio_data.to_vec(),
             &mime_type,
             "/v1/audio/transcriptions",
@@ -336,6 +346,16 @@ pub(crate) async fn handle_audio_translations(
 
     // 校验用户分组模型权限并解析计费分组（问题 5）
     let billing_group = check_group_model_permission(&state, &api_key, &model)?;
+    let upstream = state.model_mapper.resolve(&model);
+    if super::family_access::protected(&upstream)
+        && super::family_access::key_restricted(&state, &api_key)
+    {
+        return Err(openai_error_response(
+            "model_not_allowed",
+            "Model is not allowed",
+            StatusCode::FORBIDDEN,
+        ));
+    }
 
     // B09：前置校验模型定价——未配置价格的模型拒绝请求，避免免费用量
     let sales_quote = quote_usage(&state, &api_key, &model, &billing_group)?;
@@ -346,8 +366,8 @@ pub(crate) async fn handle_audio_translations(
 
     match state
         .api_client
-        .run_audio(
-            &model,
+        .run_resolved_audio(
+            &upstream,
             audio_data.to_vec(),
             &mime_type,
             "/v1/audio/translations",

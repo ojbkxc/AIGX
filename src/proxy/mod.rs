@@ -395,10 +395,22 @@ impl CfApiClient {
         &self,
         model: &str,
         data: Vec<u8>,
-        _content_type: &str,
+        content_type: &str,
         endpoint: &str,
     ) -> std::result::Result<Value, CfError> {
         let cf_model = self.model_mapper.resolve(model);
+        self.run_resolved_audio(&cf_model, data, content_type, endpoint)
+            .await
+    }
+
+    /// Dispatch the exact model that the gateway already authorized.
+    pub(crate) async fn run_resolved_audio(
+        &self,
+        cf_model: &str,
+        data: Vec<u8>,
+        _content_type: &str,
+        endpoint: &str,
+    ) -> std::result::Result<Value, CfError> {
         if self.fallback_url.is_empty() {
             return Err(CfError::AuthError(
                 "No cf-ai-gw Worker configured (cf_binding_url is empty)".into(),
@@ -409,7 +421,7 @@ impl CfApiClient {
         self.audio_from_worker(
             &self.fallback_url,
             &self.fallback_key,
-            &cf_model,
+            cf_model,
             data,
             endpoint,
         )

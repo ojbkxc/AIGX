@@ -2001,7 +2001,10 @@ pub(crate) fn check_group_model_permission(
     model: &str,
 ) -> Result<String, (StatusCode, Json<Value>)> {
     let group = resolve_billing_group(state, api_key);
-    if !state.user_group_store.allows_model(&group, model) {
+    if !state.user_group_store.allows_model(&group, model)
+        || (super::family_access::protected(model)
+            && super::family_access::key_restricted(state, api_key))
+    {
         return Err(openai_error_response(
             "model_not_allowed",
             &format!("Model '{model}' is not allowed for group '{group}'"),

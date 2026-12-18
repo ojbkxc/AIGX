@@ -42,7 +42,7 @@ const GROUPS = [
 let fetchMock: ReturnType<typeof vi.fn>;
 
 /** 按 URL + method 路由打桩；upsert='fail' 模拟后端 500（名称重复） */
-function stubGroupsApi(upsert: 'ok' | 'fail' = 'ok'): void {
+function stubGroupsApi(upsert: 'ok' | 'fail' | 'legacy' = 'ok'): void {
   fetchMock.mockImplementation(async (url: string, options: RequestInit = {}) => {
     const method = options.method ?? 'GET';
     if (url.endsWith('/api/groups') && method === 'GET') {
@@ -58,8 +58,12 @@ function stubGroupsApi(upsert: 'ok' | 'fail' = 'ok'): void {
       if (upsert === 'fail') return jsonResponse({ error: '分组名已存在' }, 500);
       return jsonResponse({ success: true, data: { name: 'ok' } });
     }
+    if (url.endsWith('/api/groups/default') && method === 'PUT') {
+      return jsonResponse({ success: true, data: upsert === 'legacy'
+        ? GROUPS[0] : { ...GROUPS[0], ...JSON.parse(String(options.body)) } });
+    }
     if (url.endsWith('/api/groups/ViP%2BTeam') && method === 'PUT') {
-      return jsonResponse({ success: true, data: GROUPS[1] });
+      return jsonResponse({ success: true, data: { ...GROUPS[1], ...JSON.parse(String(options.body)) } });
     }
     if (url.endsWith('/api/ratios') && method === 'PATCH') {
       return jsonResponse({ success: true, data: {} });
@@ -154,6 +158,36 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
     expect(lastGroupWriteBody('PUT').allowed_models).toEqual([]);
+    expect(lastGroupWriteBody('PUT')).not.toHaveProperty('gpt_access');
+  });
+
+  it('普通组启用限制与套餐组授予权限分别提交，只改本次选择', async () => {
+    stubGroupsApi();
+    renderGroups();
+    await screen.findByText('ViP+Team');
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[0]);
+    const gate = screen.getByRole('switch', { name: '限制普通用户使用 GPT' });
+    expect(gate.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(gate);
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
+    expect(lastGroupWriteBody('PUT').gpt_access).toBe(false);
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
+    fireEvent.click(screen.getByRole('switch', { name: '套餐解锁 GPT' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
+    expect(lastGroupWriteBody('PUT').gpt_access).toBe(true);
+  });
+
+  it('旧后端忽略 GPT 权限字段时不提示成功', async () => {
+    stubGroupsApi('legacy');
+    renderGroups();
+    await screen.findByText('ViP+Team');
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[0]);
+    fireEvent.click(screen.getByRole('switch', { name: '限制普通用户使用 GPT' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(await screen.findByText('服务器未确认 GPT 权限设置。请重新打开分组核对；不要把本次操作当作已生效。')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '编辑分组' })).toBeTruthy();
   });
 
   it('新建可关闭破甲，编辑已关闭的组可再开启', async () => {

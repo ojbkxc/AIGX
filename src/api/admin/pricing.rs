@@ -317,7 +317,11 @@ pub async fn handle_public_pricing(
     // 当前用户的计费类型：任一活跃订阅为 count 套餐即 count，否则 token。
     let user_billing_mode = user_billing_mode_of(&state, &user.id);
     // 聚合（启用渠道/账号的映射对外名）。
-    let available = super::super::openai::collect_available_models(&state).await;
+    let mut available = super::super::openai::collect_available_models(&state).await;
+    if crate::api::openai::family_access::restricted(&state, Some(&user)) {
+        available
+            .retain(|(model, _)| crate::api::openai::family_access::catalog_allowed(&state, model));
+    }
     // 分组白名单（None / 空 = 不限）。过滤下沉到纯函数构建器：分组外不可见
     // 可以在单测里直接构造，不必起完整 AppState。
     let group_allow: Option<Vec<String>> = state
@@ -1129,7 +1133,9 @@ pub async fn handle_cost_estimate(
     let declared = super::super::openai::model_declared_by_channel(&state, &body.model)
         || state.model_mapper.is_active(&body.model);
     let rejection = estimate_gate_rejection(
-        state.model_metadata.is_hidden(&body.model),
+        state.model_metadata.is_hidden(&body.model)
+            || (crate::api::openai::family_access::restricted(&state, Some(&user))
+                && !crate::api::openai::family_access::catalog_allowed(&state, &body.model)),
         state
             .user_group_store
             .allows_model(&body.group, &body.model),

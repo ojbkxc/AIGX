@@ -425,6 +425,7 @@ export interface PriceEntry {
 }
 
 export interface GroupItem {
+  gpt_access?: boolean;
   purge_enabled?: boolean;
   name: string;
   ratio?: number;

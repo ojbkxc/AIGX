@@ -617,10 +617,12 @@ pub(crate) async fn handle_list_models(
     // 与 customer_visible）：数据面会分别以 403 拒绝这类调用，清单里保留只会
     // 让客户端选到必然失败的模型。
     let owners = model_owner_index(&state);
+    let restrict_gpt = super::family_access::key_restricted(&state, &key);
     let aggregated = collect_available_models(&state).await;
     let mut data: Vec<Value> = retain_customer_models(&state, &group, aggregated)
         .into_iter()
         .filter(|(name, _)| key.allows_model(name))
+        .filter(|(name, _)| !restrict_gpt || super::family_access::catalog_allowed(&state, name))
         .filter(|(name, _)| {
             has_paid_capacity
                 || state
@@ -696,7 +698,10 @@ pub(crate) async fn handle_get_model(
         if let Some((provider, canonical)) = super::provider_prefix::classify(&state, &model) {
             let key = verify_api_key_full(&state, &headers, canonical)?;
             let group = resolve_billing_group(&state, &key);
-            if !super::provider_prefix::authorized(&state, &key, &group, provider, canonical) {
+            if !super::provider_prefix::authorized(&state, &key, &group, provider, canonical)
+                || (super::family_access::key_restricted(&state, &key)
+                    && !super::family_access::catalog_allowed(&state, canonical))
+            {
                 return Err(openai_error_response(
                     "model_not_found",
                     "Provider-qualified chat model is unavailable",
@@ -732,7 +737,10 @@ pub(crate) async fn handle_get_model(
         // 未定价 / 已下架 / hidden / 分组受限的模型不提供详情，按「不存在」
         // 处理 —— 否则详情 200 会比清单多泄漏一层存在性与元信息。
         let group = resolve_billing_group(&state, &key);
-        if !customer_visible(&state, &group, &model) {
+        if !customer_visible(&state, &group, &model)
+            || (super::family_access::key_restricted(&state, &key)
+                && !super::family_access::catalog_allowed(&state, &model))
+        {
             return Err(openai_error_response(
                 "model_not_found",
                 &format!("Model '{model}' not found"),
