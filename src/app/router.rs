@@ -675,6 +675,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
                 .post(api::admin::plugin_catalog::account_registry::change_catalog),
         )
         .route(
+            "/api/plugins/accounts/pre-enrollments/:id/catalog/sync",
+            post(api::admin::plugin_catalog::account_registry::sync_catalog),
+        )
+        .route(
+            "/api/plugins/accounts/pre-enrollments/:id/catalog/validate",
+            post(api::admin::plugin_catalog::account_registry::validate_catalog),
+        )
+        .route(
             "/api/plugins/accounts/pre-enrollments/:id/revoke",
             post(api::admin::plugin_catalog::account_registry::revoke),
         )
@@ -742,6 +750,18 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/checkins/accounts/:id/history",
             get(api::admin::plugin_catalog::checkin::history),
+        )
+        .route(
+            "/api/plugins/route-network",
+            get(api::admin::plugin_catalog::account_registry::route_network),
+        )
+        .route(
+            "/api/plugins/route-preview",
+            get(api::admin::plugin_catalog::account_registry::route_preview),
+        )
+        .route(
+            "/api/plugins/route-channels/:id",
+            put(api::admin::plugin_catalog::account_registry::configure_route_channel),
         )
         .route(
             "/api/plugins/script/manifest/preview",

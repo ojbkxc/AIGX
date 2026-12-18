@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import PluginAccountPreEnrollments, { readPublicationBlockers } from './PluginAccountPreEnrollments';
+import PluginAccountPreEnrollments, { readPublicationBlockers, routeReasonText } from './PluginAccountPreEnrollments';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -8,14 +8,83 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 describe('plugin catalog publication blockers', () => {
   it('renders the recognized reasons once without echoing arbitrary data', () => {
     expect(readPublicationBlockers([
-      'runner_unavailable', 'toString', '<unknown>', 'runner_unavailable',
-      'validation_missing', 'shared_authority_unavailable', null,
-    ])).toEqual(['runner_unavailable', 'validation_missing', 'shared_authority_unavailable']);
+      'catalog_stale', 'toString', '<unknown>', 'catalog_stale',
+      'alias_binding_missing', 'account_binding_missing', 'model_not_approved',
+      'review_revoked', 'not_staged', 'runner_unavailable', 'validation_missing',
+      'shared_authority_unavailable', null,
+    ])).toEqual([
+      'catalog_stale', 'alias_binding_missing', 'account_binding_missing',
+      'model_not_approved', 'review_revoked', 'not_staged', 'runner_unavailable',
+      'validation_missing', 'shared_authority_unavailable',
+    ]);
   });
 
   it('accepts older responses with no reasons without implying readiness', () => {
     expect(readPublicationBlockers(undefined)).toEqual([]);
     expect(readPublicationBlockers('runner_unavailable')).toEqual([]);
+    expect(routeReasonText('channel_account_disabled')).toBe('路由渠道中的账号已停用');
+    expect(routeReasonText('validation_missing')).toBe('缺少原包运行验收');
+    expect(routeReasonText('unknown')).toBe('不可用');
+  });
+});
+
+describe('plugin route network', () => {
+  it('shows channel ordering and exclusion reasons and saves versioned channel config', async () => {
+    const accountId = '00000000-0000-4000-8000-000000000001';
+    const network = (routeVersion: number, revision: number, available: boolean) => ({
+      route_version: routeVersion, runner_ready: true,
+      channels: [{
+        channel_id: 'route-e2e', name: 'Route E2E', mode: 'ordinary', revision,
+        accounts: [{
+          account_id: accountId, role: 'primary', priority: 10, weight: 2, available,
+          account_status: 'pre_enrolled', reason: available ? null : 'channel_account_disabled',
+        }],
+      }],
+      models: [{
+        public_model: 'plugin-route-public',
+        candidates: [{
+          public_model: 'plugin-route-public', model_id: 'fixture-model', account_id: accountId,
+          plugin_id: 'fixture', plugin_version: '1.0.0', target: 'wasm32-unknown-unknown',
+          catalog_revision: 3, route_version: routeVersion, channel_id: 'route-e2e',
+          channel_name: 'Route E2E', mode: 'ordinary', role: 'primary', priority: 10,
+          weight: 2, eligible: available, reason: available ? 'eligible' : 'channel_account_disabled',
+        }],
+      }],
+    });
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const data = (value: unknown) => ({ success: true, data: value });
+      if (url === '/api/plugins/accounts/pre-enrollments') {
+        return { ok: true, status: 200, json: async () => data({ accounts: [] }) };
+      }
+      if (url === '/api/plugins/route-network') {
+        return { ok: true, status: 200, json: async () => data({ network: network(4, 2, false) }) };
+      }
+      if (url === '/api/plugins/route-channels/route-e2e' && init?.method === 'PUT') {
+        return { ok: true, status: 200, json: async () => data({ network: network(5, 3, true) }) };
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginAccountPreEnrollments />);
+    await screen.findByText('暂无账号预登记。');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '路由网络' }));
+    await screen.findByText('Route E2E');
+    expect(screen.getAllByText(/路由渠道中的账号已停用/).length).toBeGreaterThan(0);
+    expect(screen.getByText('路由快照版本').nextSibling?.textContent).toBe('4');
+    fireEvent.click(screen.getByRole('button', { name: '编辑该渠道' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存路由渠道' }));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/plugins/route-channels/route-e2e',
+      expect.objectContaining({ method: 'PUT' }),
+    ));
+    const call = fetch.mock.calls.find(([url]) => url === '/api/plugins/route-channels/route-e2e')!;
+    const body = JSON.parse(String(call[1]?.body));
+    expect(body).toEqual({
+      expected_revision: 2, name: 'Route E2E', mode: 'ordinary',
+      accounts: [{ account_id: accountId, role: 'primary', priority: 10, weight: 2, available: false }],
+    });
+    await screen.findByText('路由渠道已保存。');
   });
 });
 
@@ -51,5 +120,80 @@ describe('plugin account lifecycle', () => {
     expect(screen.queryByRole('button', { name: /登录|刷新凭据/ })).toBeNull();
     expect(fetch.mock.calls).toHaveLength(1);
     expect(fetch).toHaveBeenCalledWith('/api/plugins/accounts/pre-enrollments', expect.objectContaining({ method: 'GET' }));
+  });
+
+  it('shows the route preflight and requires explicit review before publishing', async () => {
+    const source = {
+      id: 'agent2api-wasm-atomcode', version: '0.1.0-beta.2', target: 'wasm32-unknown-unknown',
+      catalog_sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), archive_bytes: 1234,
+    };
+    const account = {
+      id: '00000000-0000-4000-8000-000000000001', instance_id: '00000000-0000-4000-8000-000000000003',
+      revision: 1, status: 'pre_enrolled', runtime_authorized: false, source_lock: source,
+    };
+    let catalog: Record<string, unknown> = {
+      instance_id: account.instance_id, account_id: account.id, account_revision: 1,
+      source_lock: source, catalog_revision: 1, model_ids: ['m1'], origin: 'manual_staging',
+      state: 'draft', approved_model_ids: [], approved_aliases: [], sync_state: 'manual', sync_error: null,
+      route_preflight: [{ model_id: 'm1', route_eligible: false, reason: 'model_not_approved' }],
+      publication_blockers: ['model_not_approved'], published: false, customer_visible: false,
+      route_eligible: false, route_version: 0, published_models: [],
+    };
+    const data = (value: unknown) => ({ success: true, data: value });
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/plugins/accounts/pre-enrollments') {
+        return { ok: true, status: 200, json: async () => data({ accounts: [account] }) };
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url === `/api/plugins/accounts/pre-enrollments/${account.id}/catalog` && init?.method === 'POST' && body?.action === 'approve') {
+        catalog = {
+          ...catalog,
+          catalog_revision: 2, state: 'approved', approved_model_ids: body.model_ids,
+          approved_aliases: body.aliases, publication_blockers: [],
+          route_preflight: [{ model_id: 'm1', route_eligible: false, reason: 'publication_blocked' }],
+        };
+        return { ok: true, status: 200, json: async () => data({ catalog }) };
+      }
+      if (url === `/api/plugins/accounts/pre-enrollments/${account.id}/catalog` && init?.method === 'POST' && body?.action === 'publish') {
+        catalog = {
+          ...catalog,
+          catalog_revision: 3, published: true, customer_visible: true, route_eligible: true,
+          route_version: 1,
+          route_preflight: [{ model_id: 'm1', route_eligible: true, reason: 'eligible' }],
+          published_models: [{ public_model: 'm1', model_id: 'm1', account_id: account.id }],
+        };
+        return { ok: true, status: 200, json: async () => data({ catalog }) };
+      }
+      if (url === `/api/plugins/accounts/pre-enrollments/${account.id}/catalog`) {
+        return { ok: true, status: 200, json: async () => data({ catalog }) };
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginAccountPreEnrollments />);
+    const row = (await screen.findByText(account.id)).closest('li')!;
+    fireEvent.click(within(row).getByText('模型草稿'));
+    const bind = await within(row).findByRole('checkbox', { name: /我已审核模型/ });
+    expect(within(row).getByRole('list', { name: '逐模型路由预演' }).textContent).toContain('模型未审核通过');
+    const publishButton = within(row).getByRole('button', { name: '发布模型' });
+    expect((publishButton as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(bind);
+    fireEvent.click(within(row).getByRole('button', { name: '保存审核' }));
+    await vi.waitFor(() => expect(
+      within(row).getByRole('list', { name: '逐模型路由预演' }).textContent,
+    ).toContain('发布条件未就绪'));
+    await vi.waitFor(() => expect((within(row).getByRole('button', { name: '发布模型' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(within(row).getByRole('button', { name: '发布模型' }));
+    await vi.waitFor(() => expect(
+      within(row).getByRole('list', { name: '逐模型路由预演' }).textContent,
+    ).toContain('可参与路由'));
+    expect((within(row).getByRole('button', { name: '下架模型' }) as HTMLButtonElement).disabled).toBe(false);
+    const approveCall = fetch.mock.calls.find(([url, init]) =>
+      url === `/api/plugins/accounts/pre-enrollments/${account.id}/catalog` && init?.method === 'POST' &&
+      JSON.parse(String(init.body)).action === 'approve')!;
+    const approveBody = JSON.parse(String(approveCall[1]?.body));
+    expect(approveBody.account_id).toBe(account.id);
+    expect(approveBody.model_ids).toEqual(['m1']);
+    expect(approveBody.aliases).toEqual([{ alias: 'm1', model_id: 'm1' }]);
   });
 });

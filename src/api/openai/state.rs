@@ -93,6 +93,9 @@ pub struct AppState {
     pub alert_store: Arc<crate::storage::FileStore>,
     /// Opt-in inactive plugin account metadata, never enabled on a DB fallback.
     pub(crate) plugin_account_registry_local: bool,
+    /// Injectable isolated plugin route transport (SQLite-KV local mode only).
+    #[cfg(feature = "sqlite-kv")]
+    pub(crate) plugin_transport: Arc<dyn crate::bridge::plugin::PluginTransport>,
     /// 全局 IP 白名单/黑名单过滤（批次3 IP 管理）
     pub ip_filter: Arc<IpFilterStore>,
     /// 价格同步服务（批次3 多源定价同步；tokio Mutex 以便跨 await 持锁）

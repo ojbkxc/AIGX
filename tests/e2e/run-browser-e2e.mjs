@@ -164,6 +164,17 @@ try {
   }
   log(`mock upstream 就绪: http://127.0.0.1:${mockInfo.port}`);
 
+  // ── isolated plugin route upstream (injectable PluginTransport) ──
+  const pluginUpstream = spawn(process.execPath, [path.join(HERE, 'plugin-route-upstream.mjs')], {
+    cwd: HERE,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  children.push(pluginUpstream);
+  pluginUpstream.stderr.on('data', (d) => console.error('[plugin-upstream]', String(d)));
+  const pluginUpstreamInfo = await readFirstLine(pluginUpstream);
+  const pluginUpstreamUrl = `http://127.0.0.1:${pluginUpstreamInfo.port}`;
+  log(`plugin route isolated upstream 就绪: ${pluginUpstreamUrl}`);
+
   // ── 起后端（499 spawn_server 姿势）──
   const port = await freePort();
   workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'aigx-browser-e2e-'));
@@ -196,6 +207,7 @@ try {
     AIGX_SERVER__HOST: '127.0.0.1',
     AIGX_PLUS_USAGE_PLAN_ID: usagePackPlanIds.plus,
     AIGX_PRO_USAGE_PLAN_ID: usagePackPlanIds.pro,
+    AIGX_PLUGIN_ROUTE_UPSTREAM: pluginUpstreamUrl,
   });
   const aigx = spawn(AIGX_BIN, [], {
     // cwd 必须 = REPO：find_static_dir()（src/web/mod.rs）的候选全是
@@ -1866,10 +1878,29 @@ try {
       base, 'PUT', draftPath(account),
       { expected_account_revision: account.revision, expected_catalog_revision: revision, model_ids: modelIds }, token,
     );
-    const changeCatalog = (account, revision, action, modelIds, token = adminToken) => api(
+    const changeCatalog = (account, revision, action, extra = {}, token = adminToken) => api(
       base, 'POST', draftPath(account),
-      { expected_account_revision: account.revision, expected_catalog_revision: revision, action, model_ids: modelIds }, token,
+      { expected_account_revision: account.revision, expected_catalog_revision: revision, action, ...extra }, token,
     );
+    const syncCatalog = (account, revision, outcome, extra = {}, token = adminToken) => api(
+      base, 'POST', `${draftPath(account)}/sync`,
+      {
+        expected_account_revision: account.revision,
+        expected_catalog_revision: revision,
+        plugin_id: account.source_lock.id,
+        plugin_version: account.source_lock.version,
+        account_id: account.id,
+        ...extra,
+        outcome,
+      }, token,
+    );
+    const identityAliases = (models) => models.map((model_id) => ({ alias: model_id, model_id }));
+    const approveCatalog = (account, revision, models, aliases = identityAliases(models), token = adminToken) =>
+      changeCatalog(account, revision, 'approve', { model_ids: models, aliases, account_id: account.id }, token);
+    const preflightOf = (catalog) => (catalog?.route_preflight ?? []).map(({ model_id, route_eligible, reason }) => ({
+      model_id, route_eligible, reason,
+    }));
+    const publicationBlockedReasons = ['validation_missing', 'shared_authority_unavailable'];
     const publicCatalog = async () => {
       const listings = await Promise.all([
         api(base, 'GET', '/v1/models', undefined, ordinary.key),
@@ -1893,38 +1924,49 @@ try {
     if (anonymousDraft.status !== 401 || !staged.ok || !sameDraft.ok || sameDraft.body?.data?.catalog?.catalog_revision !== 1 ||
         !storedDraft.ok || !otherDraft.ok || staleDraft.status !== 409 ||
         draft?.account_id !== row.id || draft.catalog_revision !== 1 || draft.origin !== 'manual_staging' ||
-        draft.published !== false || !draft.model_ids?.includes(onlyDraft) || !draft.model_ids?.includes('deepseek-chat') ||
+        draft.sync_state !== 'manual' || draft.sync_error !== null || draft.published !== false ||
+        draft.route_eligible !== false || !draft.model_ids?.includes(onlyDraft) || !draft.model_ids?.includes('deepseek-chat') ||
+        JSON.stringify(preflightOf(draft)) !== JSON.stringify([
+          { model_id: onlyDraft, route_eligible: false, reason: 'model_not_approved' },
+          { model_id: 'deepseek-chat', route_eligible: false, reason: 'model_not_approved' },
+        ]) ||
         separate?.account_id !== other.id || separate.catalog_revision !== 0 || separate.model_ids?.length !== 0) {
-      throw new Error('手动模型草稿必须按账号隔离、拒绝过时写入且不可发布');
+      throw new Error('手动模型草稿必须按账号隔离、带同步状态与逐模型预演、拒绝过时写入');
     }
-    const [anonymousReview, customerReview, stagedOther] = await Promise.all([
-      changeCatalog(row, 1, 'approve', [onlyDraft], ''),
-      changeCatalog(row, 1, 'approve', [onlyDraft], inviteeToken),
-      putDraft(other, 0, ['deepseek-chat']),
+    const stagedOther = await putDraft(other, 0, ['deepseek-chat']);
+    if (!stagedOther.ok) throw new Error('第二个账号的手工草稿应可保存');
+    const [anonymousReview, customerReview] = await Promise.all([
+      approveCatalog(row, 1, [onlyDraft], identityAliases([onlyDraft]), ''),
+      approveCatalog(row, 1, [onlyDraft], identityAliases([onlyDraft]), inviteeToken),
     ]);
-    const crossAccountReview = await changeCatalog(other, 1, 'approve', [onlyDraft]);
-    if (anonymousReview.status !== 401 || customerReview.status !== 403 || !stagedOther.ok || crossAccountReview.status !== 400) {
-      throw new Error('模型审核必须由管理员发起，而且只能审核该账号的草稿模型');
+    const crossAccountReview = await approveCatalog(other, 1, [onlyDraft]);
+    const wrongBinding = await changeCatalog(row, 1, 'approve', {
+      model_ids: [onlyDraft], aliases: identityAliases([onlyDraft]), account_id: other.id,
+    });
+    const missingAlias = await changeCatalog(row, 1, 'approve', {
+      model_ids: [onlyDraft], account_id: row.id,
+    });
+    const badAlias = await approveCatalog(row, 1, [onlyDraft], [{ alias: 'public', model_id: 'deepseek-chat' }]);
+    if (anonymousReview.status !== 401 || customerReview.status !== 403 ||
+        crossAccountReview.status !== 400 || wrongBinding.status !== 400 ||
+        missingAlias.status !== 400 || badAlias.status !== 400) {
+      throw new Error('模型审核必须由管理员发起，并明确审核本账号的模型、别名与账号绑定');
     }
     const [approved, approvedOther] = await Promise.all([
-      changeCatalog(row, 1, 'approve', [onlyDraft, 'deepseek-chat']),
-      changeCatalog(other, 1, 'approve', ['deepseek-chat']),
+      approveCatalog(row, 1, [onlyDraft, 'deepseek-chat']),
+      approveCatalog(other, 1, ['deepseek-chat']),
     ]);
     const review = approved.body?.data?.catalog;
-    const blockers = ['runner_unavailable', 'validation_missing', 'shared_authority_unavailable'];
     if (!approved.ok || !approvedOther.ok || review?.state !== 'approved' || review.catalog_revision !== 2 ||
         JSON.stringify(review.approved_model_ids) !== JSON.stringify([onlyDraft, 'deepseek-chat']) ||
-        JSON.stringify(review.publication_blockers) !== JSON.stringify(blockers) ||
-        review.published !== false || review.customer_visible !== false || review.route_eligible !== false) {
-      throw new Error('审核结果必须记录准确的账号模型、版本及发布阻塞原因');
-    }
-    const publish = await changeCatalog(row, 2, 'publish');
-    const afterPublish = await api(base, 'GET', draftPath(row), undefined, adminToken);
-    const customerDetail = await api(base, 'GET', `/v1/models/${encodeURIComponent(onlyDraft)}`, undefined, ordinary.key);
-    if (publish.status !== 409 || JSON.stringify(publish.body?.publication_blockers) !== JSON.stringify(blockers) ||
-        !afterPublish.ok || JSON.stringify(afterPublish.body?.data?.catalog) !== JSON.stringify(review) ||
-        customerDetail.status !== 404 || JSON.stringify(await publicCatalog()) !== JSON.stringify(previousCatalog)) {
-      throw new Error('发布被拒绝时须保留审核状态，且不得改变客户目录、详情或同名原生模型');
+        JSON.stringify(review.approved_aliases) !== JSON.stringify(identityAliases([onlyDraft, 'deepseek-chat'])) ||
+        JSON.stringify(review.publication_blockers) !== JSON.stringify(publicationBlockedReasons) ||
+        review.published !== false || review.customer_visible !== false || review.route_eligible !== false ||
+        JSON.stringify(preflightOf(review)) !== JSON.stringify([
+          { model_id: onlyDraft, route_eligible: false, reason: 'publication_blocked' },
+          { model_id: 'deepseek-chat', route_eligible: false, reason: 'publication_blocked' },
+        ])) {
+      throw new Error('审核结果必须记录准确的账号模型、别名、版本与等待发布条件就绪的预演原因');
     }
     const routeFixtureBody = {
       max_tokens: 16,
@@ -1951,9 +1993,7 @@ try {
     if (JSON.stringify(readPreflight.source_lock) !== JSON.stringify(row.source_lock)) {
       throw new Error(`管理员模型路由预演来源锁不符: actual=${JSON.stringify(readPreflight.source_lock)} expected=${JSON.stringify(row.source_lock)}`);
     }
-    const actualPreflight = Array.isArray(readPreflight?.route_preflight)
-      ? readPreflight.route_preflight.map(({ model_id, route_eligible, reason }) => ({ model_id, route_eligible, reason }))
-      : readPreflight?.route_preflight;
+    const actualPreflight = preflightOf(readPreflight);
     if (JSON.stringify(actualPreflight) !== JSON.stringify(expectedPreflight)) {
       throw new Error(`管理员模型路由预演结果不符: actual=${JSON.stringify(readPreflight?.route_preflight)} expected=${JSON.stringify(expectedPreflight)}`);
     }
@@ -1983,20 +2023,91 @@ try {
       throw new Error(`原生模型的真实上游对照未通过: HTTP ${nativeRoute.status}`);
     }
     log('PASS — 已审核但未发布的插件模型不可通过真实网关调用，回环上游零请求');
+
+    const blockedPublication = await changeCatalog(row, 2, 'publish');
+    const afterBlockedPublish = await api(base, 'GET', draftPath(row), undefined, adminToken);
+    const blockedCatalog = afterBlockedPublish.body?.data?.catalog;
+    const customerDetail = await api(base, 'GET', `/v1/models/${encodeURIComponent(onlyDraft)}`, undefined, ordinary.key);
+    if (blockedPublication.status !== 409 ||
+        JSON.stringify(blockedPublication.body?.publication_blockers) !== JSON.stringify(publicationBlockedReasons) ||
+        !afterBlockedPublish.ok || blockedCatalog?.state !== 'approved' || blockedCatalog.catalog_revision !== 2 ||
+        blockedCatalog.published !== false || blockedCatalog.customer_visible !== false || blockedCatalog.route_eligible !== false ||
+        blockedCatalog.route_version !== 0 || blockedCatalog.published_models?.length !== 0 ||
+        JSON.stringify(blockedCatalog.publication_blockers) !== JSON.stringify(publicationBlockedReasons) ||
+        JSON.stringify(preflightOf(blockedCatalog)) !== JSON.stringify([
+          { model_id: onlyDraft, route_eligible: false, reason: 'publication_blocked' },
+          { model_id: 'deepseek-chat', route_eligible: false, reason: 'publication_blocked' },
+        ]) ||
+        customerDetail.status !== 404 || JSON.stringify(await publicCatalog()) !== JSON.stringify(previousCatalog)) {
+      throw new Error('运行器/验收/共享授权未就绪时必须保持 publication_blocked，不得伪造发布成功或改客户目录');
+    }
+    const unpublishedAfterBlocked = await api(base, 'POST', '/v1/chat/completions', {
+      ...routeFixtureBody, model: onlyDraft,
+    }, ordinary.key);
+    if (unpublishedAfterBlocked.status !== 403 || await readRouteFixtureCount() !== afterDirectCall + 1) {
+      throw new Error(`发布被阻断的未定价插件模型不得发出上游请求: HTTP ${unpublishedAfterBlocked.status}`);
+    }
+    log('PASS — 发布条件未就绪时真实保持 publication_blocked，不伪造快照且客户目录保持不变');
+
+    const failedSync = await syncCatalog(other, 2, { state: 'failed', error_code: 'upstream_unreachable' });
+    const staleOther = failedSync.body?.data?.catalog;
+    const blockedPublish = await changeCatalog(other, 3, 'publish');
+    if (!failedSync.ok || staleOther?.catalog_revision !== 3 || staleOther.sync_state !== 'stale' ||
+        staleOther.sync_error !== 'upstream_unreachable' ||
+        JSON.stringify(staleOther.model_ids) !== JSON.stringify(['deepseek-chat']) ||
+        staleOther.state !== 'approved' ||
+        JSON.stringify(staleOther.publication_blockers) !== JSON.stringify(['catalog_stale']) ||
+        blockedPublish.status !== 409 ||
+        JSON.stringify(blockedPublish.body?.publication_blockers) !== JSON.stringify(['catalog_stale'])) {
+      throw new Error('同步失败必须保留上次成功草稿、标记过期并阻止发布');
+    }
+    const refreshedSync = await syncCatalog(other, 3, { state: 'synced', model_ids: ['deepseek-chat'] });
+    const refreshedOther = refreshedSync.body?.data?.catalog;
+    if (!refreshedSync.ok || refreshedOther?.catalog_revision !== 4 || refreshedOther.sync_state !== 'fresh' ||
+        refreshedOther.sync_error !== null || refreshedOther.state !== 'approved' ||
+        JSON.stringify(refreshedOther.publication_blockers) !== JSON.stringify(publicationBlockedReasons)) {
+      throw new Error('重新同步成功应清除过期并保留未变化模型的审核，同时真实报告发布条件未就绪');
+    }
+    const blockedOtherPublish = await changeCatalog(other, 4, 'publish');
+    if (blockedOtherPublish.status !== 409 ||
+        JSON.stringify(blockedOtherPublish.body?.publication_blockers) !== JSON.stringify(publicationBlockedReasons)) {
+      throw new Error('发布条件未就绪时第二个账号也不得伪造发布成功');
+    }
+    const lateSync = await syncCatalog(other, 2, { state: 'synced', model_ids: ['deepseek-chat'] });
+    const wrongVersionSync = await syncCatalog(other, 4, { state: 'synced', model_ids: ['deepseek-chat'] }, { plugin_version: '9.9.9' });
+    const wrongAccountSync = await syncCatalog(other, 4, { state: 'synced', model_ids: ['deepseek-chat'] }, { account_id: row.id });
+    const badCodeSync = await syncCatalog(other, 4, { state: 'failed', error_code: 'Bad Code!' });
+    if (lateSync.status !== 409 || wrongVersionSync.status !== 409 ||
+        wrongAccountSync.status !== 400 || badCodeSync.status !== 400) {
+      throw new Error('同步写入必须绑定账号、原包版本与最新草稿版本');
+    }
+    const changedSync = await syncCatalog(other, 4, { state: 'synced', model_ids: ['deepseek-chat', 'other-only'] });
+    const changedOther = changedSync.body?.data?.catalog;
+    if (!changedSync.ok || changedOther?.catalog_revision !== 5 || changedOther.state !== 'draft' ||
+        changedOther.published !== false || changedOther.published_models?.length !== 0 ||
+        JSON.stringify(preflightOf(changedOther)) !== JSON.stringify([
+          { model_id: 'deepseek-chat', route_eligible: false, reason: 'model_not_approved' },
+          { model_id: 'other-only', route_eligible: false, reason: 'model_not_approved' },
+        ])) {
+      throw new Error('模型列表变更须回到私有草稿并保持逐模型预演准确');
+    }
+    log('PASS — 模型同步成功/失败、过期标记、版本绑定与草稿隔离生效');
+
     const withdrawn = await changeCatalog(row, 2, 'revoke');
     const withdrawnReview = withdrawn.body?.data?.catalog;
-    const [stalePublish, otherReview] = await Promise.all([
-      changeCatalog(row, 2, 'publish'),
-      api(base, 'GET', draftPath(other), undefined, adminToken),
-    ]);
-    const otherReviewCatalog = otherReview.body?.data?.catalog;
+    const stalePublish = await changeCatalog(row, 3, 'publish');
     if (!withdrawn.ok || withdrawnReview?.state !== 'revoked' || withdrawnReview.catalog_revision !== 3 ||
-        withdrawnReview.approved_model_ids?.length !== 0 || stalePublish.status !== 409 ||
-        !otherReview.ok || otherReviewCatalog?.account_id !== other.id || otherReviewCatalog.state !== 'approved' ||
-        JSON.stringify(otherReviewCatalog.approved_model_ids) !== JSON.stringify(['deepseek-chat'])) {
-      throw new Error('撤回审核必须淘汰旧版本并保留其他账号对同名模型的审核');
+        withdrawnReview.approved_model_ids?.length !== 0 || withdrawnReview.published !== false ||
+        JSON.stringify(preflightOf(withdrawnReview)) !== JSON.stringify([
+          { model_id: onlyDraft, route_eligible: false, reason: 'review_revoked' },
+          { model_id: 'deepseek-chat', route_eligible: false, reason: 'review_revoked' },
+        ]) ||
+        stalePublish.status !== 409 ||
+        JSON.stringify(stalePublish.body?.publication_blockers) !== JSON.stringify(['review_revoked']) ||
+        JSON.stringify(await publicCatalog()) !== JSON.stringify(previousCatalog)) {
+      throw new Error('撤回审核必须淘汰审核并保持客户目录不变');
     }
-    log('PASS — 逐账号模型审核和撤回，发布缺少执行条件时拒绝且客户目录保持一致');
+    log('PASS — 撤回审核淘汰审核状态，客户目录保持一致');
     const revoke = () => api(base, 'POST', `${preEnrollPath}/${encodeURIComponent(row.id)}/revoke`, { expected_revision: 1 }, adminToken);
     const results = await Promise.all([revoke(), revoke()]);
     const stored = await api(base, 'GET', preEnrollPath, undefined, adminToken);
@@ -2018,7 +2129,7 @@ try {
     log('PASS — 插件供应账号可预登记及并发撤销，不授予运行权限');
     const retiredDraft = await api(base, 'GET', draftPath(row), undefined, adminToken);
     const [overlappingDraft, overlappingRevoke] = await Promise.all([
-      putDraft(other, 2, [onlyDraft]),
+      putDraft(other, 5, [onlyDraft]),
       api(base, 'POST', `${accountPath(other)}/revoke`, { expected_revision: other.revision }, adminToken),
     ]);
     const racedDraft = await api(base, 'GET', draftPath(other), undefined, adminToken);
@@ -2094,6 +2205,248 @@ try {
       throw new Error('插件供应账号验收清理失败');
     }
     log('PASS — 插件供应账号双租户隔离、运行器阻塞诚实返回、并发撤销与迟到登录围栏');
+    log('PASS — 插件模型草稿账号隔离、并发撤销后不可读，且不改变 API 与网页模型目录');
+
+    // P7: approved plugin route network with authoritative validation,
+    // exact account/model/plugin/route version binding and isolated upstream.
+    await fetch(`${pluginUpstreamUrl}/test/reset`, { method: 'POST' });
+    const pluginState = async () => {
+      const result = await fetch(`${pluginUpstreamUrl}/test/state`);
+      if (!result.ok) throw new Error('隔离插件上游状态接口不可用');
+      return result.json();
+    };
+    const enrollRouteAccount = async () => {
+      const created = await api(base, 'POST', preEnrollPath, source, adminToken);
+      const account = created.body?.data?.account;
+      if (!created.ok || !account?.id || account.revision !== 1) throw new Error('插件路由账号预登记失败');
+      return account;
+    };
+    const routeA = await enrollRouteAccount();
+    const routeB = await enrollRouteAccount();
+    const routeModelId = 'fixture-route-model';
+    const publicModel = 'plugin-route-public';
+    const routePrice = await api(base, 'POST', '/api/pricing', {
+      model_name: publicModel, input_price: 50, output_price: 100, price_type: 'token',
+    }, adminToken);
+    if (!routePrice.ok) throw new Error(`插件路由模型定价失败: HTTP ${routePrice.status}`);
+    for (const account of [routeA, routeB]) {
+      const stagedRoute = await api(base, 'PUT', draftPath(account), {
+        expected_account_revision: 1, expected_catalog_revision: 0, model_ids: [routeModelId],
+      }, adminToken);
+      const approvedRoute = stagedRoute.ok && await api(base, 'POST', draftPath(account), {
+        expected_account_revision: 1, expected_catalog_revision: 1, action: 'approve',
+        model_ids: [routeModelId],
+        aliases: [{ alias: publicModel, model_id: routeModelId }],
+        account_id: account.id,
+      }, adminToken);
+      if (!stagedRoute.ok || !approvedRoute.ok || approvedRoute.body?.data?.catalog?.state !== 'approved') {
+        throw new Error('插件路由模型审核必须在私有草稿中绑定模型、别名与账号');
+      }
+    }
+    const anonymousNetwork = await api(base, 'GET', '/api/plugins/route-network');
+    if (![401, 403].includes(anonymousNetwork.status)) throw new Error('路由网络读取必须限管理员');
+    const channelId = 'route-e2e';
+    const channelAccounts = (primaryAvailable, backupAvailable) => [
+      { account_id: routeA.id, role: 'primary', priority: 10, weight: 2, available: primaryAvailable },
+      { account_id: routeB.id, role: 'backup', priority: 1, weight: 1, available: backupAvailable },
+    ];
+    const configureRoute = (expectedRevision, accounts) => api(
+      base, 'PUT', `/api/plugins/route-channels/${channelId}`,
+      { expected_revision: expectedRevision, name: 'Route E2E', mode: 'ordinary', accounts }, adminToken,
+    );
+    const configuredRoute = await configureRoute(0, channelAccounts(true, true));
+    const configuredNetwork = configuredRoute.body?.data?.network;
+    if (!configuredRoute.ok || configuredNetwork?.runner_ready !== true ||
+        configuredNetwork?.route_version !== 1 || configuredNetwork?.channels?.length !== 1) {
+      throw new Error('路由渠道配置应记录主备/优先级/权重/可用账号并递增路由版本');
+    }
+    const blockedBeforeValidation = await api(base, 'POST', draftPath(routeA), {
+      expected_account_revision: 1, expected_catalog_revision: 2, action: 'publish',
+    }, adminToken);
+    if (blockedBeforeValidation.status !== 409 ||
+        JSON.stringify(blockedBeforeValidation.body?.publication_blockers) !== JSON.stringify(['validation_missing'])) {
+      throw new Error('缺少隔离运行验收时不得伪造发布成功');
+    }
+    for (const account of [routeA, routeB]) {
+      const validatedRoute = await api(base, 'POST', `${draftPath(account)}/validate`, {
+        expected_account_revision: 1, expected_catalog_revision: 2,
+      }, adminToken);
+      if (!validatedRoute.ok || validatedRoute.body?.data?.catalog?.publication_blockers?.length !== 0) {
+        throw new Error(`隔离运行验收失败: HTTP ${validatedRoute.status}`);
+      }
+    }
+    const validationState = await pluginState();
+    if (validationState.validations.length !== 2 ||
+        validationState.validations.some((item) => item.plugin_id !== source.id ||
+          item.plugin_version !== source.version || item.target !== source.target ||
+          JSON.stringify(item.model_ids) !== JSON.stringify([routeModelId]))) {
+      throw new Error('运行验收必须绑定原包版本、来源与准确模型清单');
+    }
+    const publishedRouteA = await api(base, 'POST', draftPath(routeA), {
+      expected_account_revision: 1, expected_catalog_revision: 2, action: 'publish',
+    }, adminToken);
+    const publishedRouteB = await api(base, 'POST', draftPath(routeB), {
+      expected_account_revision: 1, expected_catalog_revision: 2, action: 'publish',
+    }, adminToken);
+    const routeCatalogA = publishedRouteA.body?.data?.catalog;
+    const routeCatalogB = publishedRouteB.body?.data?.catalog;
+    const routeVersion = routeCatalogB?.route_version;
+    if (!publishedRouteA.ok || !publishedRouteB.ok || routeVersion !== 3 ||
+        routeCatalogA?.route_eligible !== true || routeCatalogB?.route_eligible !== true ||
+        routeCatalogA?.published !== true || routeCatalogB?.published !== true) {
+      throw new Error('运行验收与渠道就绪后发布应生成可路由快照');
+    }
+    const networkAfterPublish = await api(base, 'GET', '/api/plugins/route-network', undefined, adminToken);
+    const routeNetwork = networkAfterPublish.body?.data?.network;
+    const previewAfterPublish = await api(base, 'GET',
+      `/api/plugins/route-preview?model=${encodeURIComponent(publicModel)}`, undefined, adminToken);
+    const routePlan = previewAfterPublish.body?.data?.plan;
+    if (!networkAfterPublish.ok || routeNetwork?.route_version !== routeVersion ||
+        routeNetwork?.models?.[0]?.public_model !== publicModel ||
+        routeNetwork?.models?.[0]?.candidates?.length !== 2 ||
+        !previewAfterPublish.ok || routePlan?.route_version !== routeVersion ||
+        routePlan?.candidates?.length !== 2 ||
+        routePlan.candidates[0].role !== 'primary' || routePlan.candidates[1].role !== 'backup' ||
+        !routePlan.candidates.every((candidate) => candidate.eligible)) {
+      throw new Error('路由网络与预演须按主备/优先级/权重展示统一资格');
+    }
+    const publicModelsList = await api(base, 'GET', '/v1/models', undefined, ordinary.key);
+    const availableModelsList = await api(base, 'GET', '/api/models/available', undefined, adminToken);
+    const publicModelDetail = await api(base, 'GET', `/v1/models/${encodeURIComponent(publicModel)}`, undefined, ordinary.key);
+    if (!publicModelsList.ok || !ids(publicModelsList).includes(publicModel) ||
+        !availableModelsList.ok || !ids(availableModelsList).includes(publicModel) ||
+        !publicModelDetail.ok) {
+      throw new Error('客户端目录、网页模型列表与详情须共用同一批准资格');
+    }
+    const usedQuotaOf = async (keyId) => {
+      const result = await api(base, 'GET', '/api/tokens?all=1', undefined, adminToken);
+      return result.body?.data?.find((row) => row.id === keyId)?.used_quota ?? 0;
+    };
+    const logsFor = async (modelName) => {
+      const result = await api(base, 'GET',
+        `/api/logs/requests?model=${encodeURIComponent(modelName)}&size=50`, undefined, adminToken);
+      return result.ok && Array.isArray(result.body?.data) ? result.body.data : [];
+    };
+    const beforeSuccessUsed = await usedQuotaOf(ordinary.id);
+    const successChat = await api(base, 'POST', '/v1/chat/completions', {
+      model: publicModel, messages: [{ role: 'user', content: 'route-success' }],
+    }, ordinary.key);
+    const successState = await pluginState();
+    const successCall = successState.calls.at(-1);
+    const expectedBinding = {
+      public_model: publicModel, model_id: routeModelId, account_id: routeA.id,
+      plugin_id: source.id, plugin_version: source.version, target: source.target,
+      route_version: routeVersion, channel_id: channelId, channel_name: 'Route E2E',
+      mode: 'ordinary', role: 'primary', priority: 10, weight: 2,
+    };
+    if (!successChat.ok || successChat.body?.choices?.[0]?.message?.content !== `plugin reply ${routeA.id}` ||
+        successState.calls.length !== 1 || !successCall ||
+        Object.entries(expectedBinding).some(([key, value]) => successCall.binding?.[key] !== value) ||
+        successCall.request_model !== routeModelId ||
+        JSON.stringify(successCall).includes('credential') || JSON.stringify(successCall).includes('api_key')) {
+      throw new Error('真实转发必须绑定确切账号/模型/插件版本/路由版本且不携带凭据: ' +
+        JSON.stringify({ successCall, expectedBinding }));
+    }
+    let billedRouteRow;
+    let successRouteLogs = [];
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const rows = (await logsFor(routeModelId)).filter((row) =>
+        row.key_id === ordinary.id && row.origin_model === publicModel && row.status_code === 200);
+      successRouteLogs = rows;
+      billedRouteRow = rows.find((row) => row.cost > 0);
+      if (billedRouteRow) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    const afterSuccessUsed = await usedQuotaOf(ordinary.id);
+    if (!billedRouteRow || successRouteLogs.length !== 1 ||
+        afterSuccessUsed - beforeSuccessUsed !== billedRouteRow.cost ||
+        (await pluginState()).calls.length !== 1) {
+      throw new Error('隔离上游成功必须只扣一次账且只计一次来源请求');
+    }
+    log('PASS — 插件路由统一资格、主备/权重、精确版本绑定与只在成功时单次计费');
+
+    const retryStream = await api(base, 'POST', '/v1/chat/completions', {
+      model: publicModel, stream: true, messages: [{ role: 'user', content: 'retry-primary-fail' }],
+    }, ordinary.key);
+    const retryCalls = (await pluginState()).calls.filter((call) => call.content === 'retry-primary-fail');
+    if (!retryStream.ok || !retryStream.text.includes(`plugin stream reply ${routeB.id}`) ||
+        !retryStream.text.includes('[DONE]') || retryCalls.length !== 2 ||
+        retryCalls[0].binding.account_id !== routeA.id || retryCalls[1].binding.account_id !== routeB.id ||
+        retryCalls[1].binding.role !== 'backup' || retryCalls[1].stream !== true) {
+      throw new Error('普通多账号仅可在首字前预算内切换备用账号: ' + JSON.stringify(retryCalls));
+    }
+    const heartbeatStream = await api(base, 'POST', '/v1/chat/completions', {
+      model: publicModel, stream: true, messages: [{ role: 'user', content: 'heartbeat-success' }],
+    }, ordinary.key);
+    if (!heartbeatStream.ok || !heartbeatStream.text.includes(`plugin stream reply ${routeA.id}`) ||
+        heartbeatStream.text.includes('heartbeat') || !heartbeatStream.text.includes('[DONE]')) {
+      throw new Error('SSE 等待心跳不得混入模型内容');
+    }
+    const brokenStream = await api(base, 'POST', '/v1/chat/completions', {
+      model: publicModel, stream: true, messages: [{ role: 'user', content: 'error-after-content' }],
+    }, ordinary.key);
+    const brokenCalls = (await pluginState()).calls.filter((call) => call.content === 'error-after-content');
+    if (!brokenStream.ok || !brokenStream.text.includes('partial plugin output') ||
+        brokenStream.text.includes('[DONE]') || !brokenStream.text.includes('event: error') ||
+        brokenCalls.length !== 1 || brokenCalls[0].binding.account_id !== routeA.id) {
+      throw new Error('开始输出后的中断必须报告错误、不发 [DONE] 且不得换账号重放');
+    }
+    log('PASS — 首字前预算内切换、SSE 心跳隔离与输出后中断不重放');
+
+    const beforeFailUsed = await usedQuotaOf(ordinary.id);
+    const beforeFailCalls = (await pluginState()).calls.length;
+    const failChat = await api(base, 'POST', '/v1/chat/completions', {
+      model: publicModel, messages: [{ role: 'user', content: 'always-fail' }],
+    }, ordinary.key);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const afterFailUsed = await usedQuotaOf(ordinary.id);
+    const failCalls = (await pluginState()).calls.slice(beforeFailCalls);
+    if (failChat.ok || failChat.status < 500 || afterFailUsed !== beforeFailUsed || failCalls.length !== 2) {
+      throw new Error('全失败不得留下残余预扣或钱包兜底扣费: ' +
+        JSON.stringify({ status: failChat.status, beforeFailUsed, afterFailUsed, calls: failCalls.length }));
+    }
+    const disabledPrimary = await configureRoute(1, channelAccounts(false, true));
+    if (!disabledPrimary.ok) throw new Error('路由渠道停用主账号失败');
+    const disabledPreview = await api(base, 'GET',
+      `/api/plugins/route-preview?model=${encodeURIComponent(publicModel)}`, undefined, adminToken);
+    const disabledCandidates = disabledPreview.body?.data?.plan?.candidates ?? [];
+    const disabledPrimaryView = disabledCandidates.find((candidate) => candidate.account_id === routeA.id);
+    if (disabledPreview.body?.data?.plan?.route_version !== 4 ||
+        !disabledCandidates.some((candidate) => candidate.account_id === routeB.id && candidate.eligible) ||
+        !disabledPrimaryView || disabledPrimaryView.eligible ||
+        disabledPrimaryView.reason !== 'channel_account_disabled') {
+      throw new Error('停用账号必须立即在新派发与预演中给出排除原因');
+    }
+    const backupChat = await api(base, 'POST', '/v1/chat/completions', {
+      model: publicModel, messages: [{ role: 'user', content: 'route-backup' }],
+    }, ordinary.key);
+    const backupCall = (await pluginState()).calls.find((call) => call.content === 'route-backup');
+    if (!backupChat.ok || backupChat.body?.choices?.[0]?.message?.content !== `plugin reply ${routeB.id}` ||
+        !backupCall || backupCall.binding.account_id !== routeB.id || backupCall.binding.role !== 'backup' ||
+        backupCall.binding.route_version !== 4) {
+      throw new Error('停用主账号后新派发必须绑定备用账号与新路由版本');
+    }
+    const unpublishBackup = await api(base, 'POST', draftPath(routeB), {
+      expected_account_revision: 1, expected_catalog_revision: 3, action: 'unpublish',
+    }, adminToken);
+    const beforeBlockedCalls = (await pluginState()).calls.length;
+    const blockedChat = await api(base, 'POST', '/v1/chat/completions', {
+      model: publicModel, messages: [{ role: 'user', content: 'route-blocked' }],
+    }, ordinary.key);
+    if (!unpublishBackup.ok || blockedChat.status !== 503 ||
+        (await pluginState()).calls.length !== beforeBlockedCalls) {
+      throw new Error('下架与停用后新派发必须立即阻断且不触达隔离上游');
+    }
+    const revokeRouteA = await api(base, 'POST', `${accountPath(routeA)}/revoke`, { expected_revision: 1 }, adminToken);
+    const revokedNetwork = await api(base, 'GET', '/api/plugins/route-network', undefined, adminToken);
+    const revokedView = revokedNetwork.body?.data?.network?.channels?.[0]?.accounts
+      ?.find((account) => account.account_id === routeA.id);
+    if (!revokeRouteA.ok || revokedView?.account_status !== 'revoked' ||
+        revokedView?.reason !== 'account_revoked') {
+      throw new Error('撤销账号后路由网络必须显示撤销排除原因');
+    }
+    log('PASS — 停用/下架/撤销立即阻断新派发，失败回滚无残余预扣');
+
     await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
     const evidenceFixture = await renewalFixture.enable();
     await verifyWalletRenewalExpiry({

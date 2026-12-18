@@ -152,13 +152,47 @@ fn plugin_account_catalog_stage_op() -> Value {
 fn plugin_account_catalog_change_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "审核、请求发布或撤销指定账号的模型审核",
-        "action: approve|publish|revoke, expected_account_revision, expected_catalog_revision; approve requires exact model_ids subset",
+        "审核、发布、下架或撤销指定账号的模型审核",
+        "action: approve|publish|unpublish|revoke, expected_account_revision, expected_catalog_revision; approve requires model_ids, aliases ([{alias, model_id}]) and account_id matching the path",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint["responses"]["409"] = json!({
-        "description": "代次或状态冲突；发布缺少运行器、验证或共享账号权威时，返回 publication_blockers 且不修改状态"
+        "description": "代次或状态冲突；发布前置条件未满足时返回 publication_blockers 且不修改状态"
     });
+    endpoint
+}
+
+fn plugin_account_catalog_sync_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "按账号记录插件模型目录同步结果（成功写私有草稿，失败保留上次成功草稿并标记过期）",
+        "expected_account_revision, expected_catalog_revision, plugin_id, plugin_version, account_id, outcome: {state: synced, model_ids} | {state: failed, error_code}",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint["responses"]["409"] = json!({
+        "description": "账号、原包版本或草稿版本已变化，或账号不在预登记状态"
+    });
+    endpoint
+}
+
+fn plugin_account_catalog_validate_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "调用隔离插件传输校验当前已审核目录并记录路线验证结果（未配置运行器时拒绝）",
+        "expected_account_revision, expected_catalog_revision",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
+fn plugin_route_channel_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "按账号配置插件路由渠道：普通多账号/单键原地重试/上游托管模式及主备、优先级、权重与可用状态",
+        "expected_revision, name, mode: ordinary|single_key|upstream_managed, accounts: [{account_id, role: primary|backup, priority, weight, available}]",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint["responses"]["409"] = json!({"description": "渠道配置版本已变化"});
     endpoint
 }
 
@@ -1434,9 +1468,15 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "按准确原包记录预登记供应账号，不接受凭据或授权运行", "id, version, target, catalog_sha256, archive_sha256, archive_bytes")
         },
         "/api/plugins/accounts/pre-enrollments/{id}/catalog": {
-            "get": op_params("插件", "读取预登记账号的精确模型标识、审核状态及逐模型路由预演（不会派发）", &[path_param("id")]),
+            "get": op_params("插件", "读取预登记账号的精确模型标识、同步状态、审核状态及逐模型路由预演（不会派发）", &[path_param("id")]),
             "put": plugin_account_catalog_stage_op(),
             "post": plugin_account_catalog_change_op()
+        },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync": {
+            "post": plugin_account_catalog_sync_op()
+        },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/validate": {
+            "post": plugin_account_catalog_validate_op()
         },
         "/api/plugins/accounts/pre-enrollments/{id}/revoke": {
             "post": plugin_account_revoke_op()
@@ -1489,6 +1529,17 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/checkins/accounts/{id}/history": {
             "get": op_params("插件", "读取上游账号签到历史（最新在前，最多 200 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限")])
+        },
+        "/api/plugins/route-network": {
+            "get": op("插件", "读取插件路由渠道配置、账号主备/优先级/权重/可用状态与逐模型排除原因")
+        },
+        "/api/plugins/route-preview": {
+            "get": op_params("插件", "按模型预览插件路由候选资格与排除原因（可选 model 参数）", &[
+                query_param("model", "string", "对外模型别名（省略返回全部已审核模型）"),
+            ])
+        },
+        "/api/plugins/route-channels/{id}": {
+            "put": plugin_route_channel_op()
         },
         "/api/plugins/script/manifest/preview": {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
@@ -1949,6 +2000,14 @@ mod tests {
             "/api/plugins/accounts/pre-enrollments/{id}/catalog",
             &["get", "post", "put"],
         );
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync",
+            &["post"],
+        );
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/validate",
+            &["post"],
+        );
         add("/api/plugins/accounts/pre-enrollments", &["get", "post"]);
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/revoke",
@@ -1976,6 +2035,9 @@ mod tests {
         add("/api/plugins/checkins/accounts/{id}/capability", &["put"]);
         add("/api/plugins/checkins/accounts/{id}/verify", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/history", &["get"]);
+        add("/api/plugins/route-network", &["get"]);
+        add("/api/plugins/route-preview", &["get"]);
+        add("/api/plugins/route-channels/{id}", &["put"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);

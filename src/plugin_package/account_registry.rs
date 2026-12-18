@@ -6,6 +6,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::source_match::source_locks::{self, Lock};
+use crate::bridge::plugin::{PluginRouteBinding, PluginRouteMode, PluginRouteRole};
 use crate::storage::FileStore;
 
 #[cfg(test)]
@@ -17,7 +18,15 @@ const MAX_ACCOUNTS: usize = 128;
 const MAX_MODELS: usize = 32;
 const MAX_MODEL_ID_BYTES: usize = 128;
 const MAX_MODEL_BYTES: usize = 2048;
+const MAX_ALIASES: usize = 32;
+const MAX_SYNC_ERROR_BYTES: usize = 64;
 const MAX_CATALOG_REVISION: u16 = 256;
+const MAX_ROUTE_CHANNELS: usize = 32;
+const MAX_ROUTE_ACCOUNTS: usize = 64;
+const MAX_ROUTE_ID_BYTES: usize = 64;
+const MAX_ROUTE_PRIORITY: i64 = 1_000_000;
+const MAX_ROUTE_WEIGHT: u32 = 1_000;
+const ROUTE_AUDIT: &str = "plugin_account_route_audit:v1";
 pub(crate) const PUBLICATION_BLOCKERS: [&str; 3] = [
     "runner_unavailable",
     "validation_missing",
@@ -36,14 +45,14 @@ pub(crate) enum Refusal {
     NotFound,
     #[error("plugin account or catalog changed, or its state does not permit the operation")]
     Conflict,
-    #[error(
-        "plugin model publication requires a runner, validation and a shared account authority"
-    )]
-    PublicationBlocked,
+    #[error("plugin model publication is blocked: {0:?}")]
+    PublicationBlocked(Vec<&'static str>),
     #[error("plugin account metadata capacity reached")]
     Capacity,
     #[error("plugin account metadata integrity error")]
     Corrupt,
+    #[error("plugin catalog revision exhausted")]
+    Exhausted,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -83,6 +92,7 @@ pub(crate) struct CatalogInput {
 enum CatalogAction {
     Approve,
     Publish,
+    Unpublish,
     Revoke,
 }
 
@@ -93,6 +103,191 @@ pub(crate) struct CatalogChangeInput {
     expected_catalog_revision: u16,
     action: CatalogAction,
     model_ids: Option<Vec<String>>,
+    #[serde(default)]
+    aliases: Option<Vec<AliasBinding>>,
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SyncInput {
+    expected_account_revision: u64,
+    expected_catalog_revision: u16,
+    plugin_id: String,
+    plugin_version: String,
+    account_id: String,
+    outcome: SyncOutcome,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ValidationInput {
+    pub(crate) expected_account_revision: u64,
+    pub(crate) expected_catalog_revision: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RouteChannelInput {
+    pub(crate) expected_revision: u64,
+    pub(crate) name: String,
+    pub(crate) mode: PluginRouteMode,
+    pub(crate) accounts: Vec<RouteChannelAccount>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RouteChannelAccount {
+    pub(crate) account_id: String,
+    pub(crate) role: PluginRouteRole,
+    pub(crate) priority: i64,
+    pub(crate) weight: u32,
+    pub(crate) available: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RouteChannel {
+    channel_id: String,
+    name: String,
+    mode: PluginRouteMode,
+    accounts: Vec<RouteChannelAccount>,
+    revision: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AccountValidation {
+    account_id: String,
+    account_revision: u64,
+    catalog_revision: u16,
+    source_lock: Lock,
+    model_ids: Vec<String>,
+    validated_at_ms: i64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ValidationTarget {
+    pub(crate) account_id: String,
+    pub(crate) account_revision: u64,
+    pub(crate) catalog_revision: u16,
+    pub(crate) plugin_id: String,
+    pub(crate) plugin_version: String,
+    pub(crate) target: String,
+    pub(crate) model_ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RouteNetworkChannelAccountView {
+    account_id: String,
+    role: &'static str,
+    priority: i64,
+    weight: u32,
+    available: bool,
+    account_status: &'static str,
+    reason: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RouteNetworkChannelView {
+    channel_id: String,
+    name: String,
+    mode: &'static str,
+    revision: u64,
+    accounts: Vec<RouteNetworkChannelAccountView>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RouteNetworkCandidateView {
+    public_model: String,
+    model_id: String,
+    account_id: String,
+    plugin_id: String,
+    plugin_version: String,
+    target: String,
+    catalog_revision: u16,
+    route_version: u64,
+    channel_id: Option<String>,
+    channel_name: Option<String>,
+    mode: Option<&'static str>,
+    role: Option<&'static str>,
+    priority: Option<i64>,
+    weight: Option<u32>,
+    eligible: bool,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RouteNetworkModelView {
+    public_model: String,
+    candidates: Vec<RouteNetworkCandidateView>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RouteNetworkView {
+    route_version: u64,
+    runner_ready: bool,
+    channels: Vec<RouteNetworkChannelView>,
+    models: Vec<RouteNetworkModelView>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RouteDispatchPlanView {
+    route_version: u64,
+    runner_ready: bool,
+    public_model: Option<String>,
+    candidates: Vec<RouteNetworkCandidateView>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+enum SyncOutcome {
+    Synced { model_ids: Vec<String> },
+    Failed { error_code: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AliasBinding {
+    alias: String,
+    model_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CatalogOrigin {
+    #[default]
+    ManualStaging,
+    PluginSync,
+}
+
+impl CatalogOrigin {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ManualStaging => "manual_staging",
+            Self::PluginSync => "plugin_sync",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CatalogSyncState {
+    #[default]
+    Manual,
+    Fresh,
+    Stale,
+}
+
+impl CatalogSyncState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Fresh => "fresh",
+            Self::Stale => "stale",
+        }
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -102,6 +297,10 @@ enum CatalogReview {
     Draft,
     Approved {
         model_ids: Vec<String>,
+        #[serde(default)]
+        aliases: Vec<AliasBinding>,
+        #[serde(default)]
+        account_id: String,
     },
     Revoked,
 }
@@ -119,16 +318,56 @@ struct CatalogDraft {
     model_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "CatalogReview::is_draft")]
     review: CatalogReview,
+    #[serde(default)]
+    origin: CatalogOrigin,
+    #[serde(default)]
+    sync_state: CatalogSyncState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sync_error: Option<String>,
+    #[serde(default)]
+    sync_attempt: u64,
+    #[serde(default)]
+    last_success_revision: u16,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PublishedAccount {
+    account_revision: u64,
+    catalog_revision: u16,
+    source_lock: Lock,
+    model_ids: Vec<String>,
+    aliases: Vec<AliasBinding>,
+    route_version: u64,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RouteBook {
+    version: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    published: BTreeMap<String, PublishedAccount>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    channels: BTreeMap<String, RouteChannel>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    validations: BTreeMap<String, AccountValidation>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
 struct ModelRoutePreflight {
     model_id: String,
     route_eligible: bool,
     reason: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
+struct PublishedModelView {
+    public_model: String,
+    model_id: String,
+    account_id: String,
+}
+
+#[derive(Debug, Serialize)]
 pub(crate) struct Catalog {
     instance_id: String,
     account_id: String,
@@ -139,42 +378,87 @@ pub(crate) struct Catalog {
     origin: &'static str,
     state: &'static str,
     approved_model_ids: Vec<String>,
+    approved_aliases: Vec<AliasBinding>,
+    sync_state: &'static str,
+    sync_error: Option<String>,
     // Administrative explanation for this exact account, source lock and
     // catalog revision; not an authorization or customer-visible route.
     route_preflight: Vec<ModelRoutePreflight>,
-    publication_blockers: [&'static str; 3],
+    publication_blockers: Vec<&'static str>,
     published: bool,
     customer_visible: bool,
     route_eligible: bool,
+    route_version: u64,
+    published_models: Vec<PublishedModelView>,
 }
 
 impl Catalog {
-    fn from_account(account: &Account, draft: Option<CatalogDraft>) -> Self {
-        let (catalog_revision, model_ids, state, approved_model_ids) = match draft {
-            None => (0, Vec::new(), "not_staged", Vec::new()),
+    fn from_book(book: &Book, account: &Account, runtime_ready: bool) -> Self {
+        let draft = book.catalogs.get(&account.id);
+        let (
+            catalog_revision,
+            model_ids,
+            state,
+            approved_model_ids,
+            approved_aliases,
+            origin,
+            sync_state,
+            sync_error,
+        ) = match draft {
+            None => (
+                0,
+                Vec::new(),
+                "not_staged",
+                Vec::new(),
+                Vec::new(),
+                "manual_staging",
+                "manual",
+                None,
+            ),
             Some(record) => {
-                let (state, approved) = match record.review {
-                    CatalogReview::Draft => ("draft", Vec::new()),
-                    CatalogReview::Approved { model_ids } => ("approved", model_ids),
-                    CatalogReview::Revoked => ("revoked", Vec::new()),
+                let (state, approved, aliases) = match &record.review {
+                    CatalogReview::Draft => ("draft", Vec::new(), Vec::new()),
+                    CatalogReview::Approved {
+                        model_ids, aliases, ..
+                    } => ("approved", model_ids.clone(), aliases.clone()),
+                    CatalogReview::Revoked => ("revoked", Vec::new(), Vec::new()),
                 };
-                (record.catalog_revision, record.model_ids, state, approved)
+                (
+                    record.catalog_revision,
+                    record.model_ids.clone(),
+                    state,
+                    approved,
+                    aliases,
+                    record.origin.as_str(),
+                    record.sync_state.as_str(),
+                    record.sync_error.clone(),
+                )
             }
         };
         let route_preflight = model_ids
             .iter()
-            .map(|id| ModelRoutePreflight {
-                model_id: id.clone(),
-                route_eligible: false,
-                reason: if state == "revoked" {
-                    "review_revoked"
-                } else if approved_model_ids.contains(id) {
-                    "publication_blocked"
-                } else {
-                    "model_not_approved"
-                },
-            })
-            .collect();
+            .map(|id| book.model_route_preflight(&account.id, id, runtime_ready))
+            .collect::<Vec<_>>();
+        let published = book.publication_live(&account.id).is_some();
+        let published_models: Vec<PublishedModelView> = if published {
+            approved_aliases
+                .iter()
+                .map(|binding| PublishedModelView {
+                    public_model: binding.alias.clone(),
+                    model_id: binding.model_id.clone(),
+                    account_id: account.id.clone(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let route_eligible = route_preflight.iter().any(|row| row.route_eligible);
+        let publication_blockers = if published && route_eligible {
+            Vec::new()
+        } else {
+            publication_blockers_for(book, account, draft, runtime_ready)
+        };
+        let customer_visible = published && route_eligible && !published_models.is_empty();
         Self {
             instance_id: account.instance_id.clone(),
             account_id: account.id.clone(),
@@ -182,16 +466,26 @@ impl Catalog {
             source_lock: account.source_lock.clone(),
             catalog_revision,
             model_ids,
-            origin: "manual_staging",
+            origin,
             state,
             approved_model_ids,
+            approved_aliases,
+            sync_state,
+            sync_error,
             route_preflight,
-            publication_blockers: PUBLICATION_BLOCKERS,
-            published: false,
-            customer_visible: false,
-            route_eligible: false,
+            publication_blockers,
+            published,
+            customer_visible,
+            route_eligible,
+            route_version: book.routes.version,
+            published_models,
         }
     }
+}
+
+fn next_catalog_revision(current: u16) -> anyhow::Result<u16> {
+    anyhow::ensure!(current < MAX_CATALOG_REVISION, Refusal::Capacity);
+    Ok(current + 1)
 }
 
 fn valid_approval(ids: &[String], staged: &[String]) -> bool {
@@ -201,6 +495,30 @@ fn valid_approval(ids: &[String], staged: &[String]) -> bool {
         && ids
             .iter()
             .all(|id| staged.contains(id) && normalized.insert(id.to_ascii_lowercase()))
+}
+
+fn valid_aliases(aliases: &[AliasBinding], approved: &[String]) -> bool {
+    if aliases.len() > MAX_ALIASES {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    let mut bytes = 0usize;
+    aliases.iter().all(|binding| {
+        bytes += binding.alias.len();
+        (1..=MAX_MODEL_ID_BYTES).contains(&binding.alias.len())
+            && bytes <= MAX_MODEL_BYTES
+            && binding.alias.trim() == binding.alias
+            && !binding.alias.chars().any(char::is_control)
+            && approved.contains(&binding.model_id)
+            && seen.insert(binding.alias.to_ascii_lowercase())
+    })
+}
+
+fn valid_error_code(code: &str) -> bool {
+    (1..=MAX_SYNC_ERROR_BYTES).contains(&code.len())
+        && code.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
 }
 
 fn valid_models(ids: &[String]) -> bool {
@@ -219,6 +537,158 @@ fn valid_models(ids: &[String]) -> bool {
     })
 }
 
+fn valid_route_channel_id(id: &str) -> bool {
+    (1..=MAX_ROUTE_ID_BYTES).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn valid_route_name(name: &str) -> bool {
+    (1..=128).contains(&name.len()) && name.trim() == name && !name.chars().any(char::is_control)
+}
+
+fn valid_route_accounts(accounts: &[RouteChannelAccount]) -> bool {
+    if !(1..=MAX_ROUTE_ACCOUNTS).contains(&accounts.len()) {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    accounts.iter().all(|account| {
+        canonical_uuid(&account.account_id)
+            && seen.insert(account.account_id.as_str())
+            && account.priority.abs() <= MAX_ROUTE_PRIORITY
+            && (1..=MAX_ROUTE_WEIGHT).contains(&account.weight)
+    })
+}
+
+fn validation_matches(book: &Book, account: &Account, draft: &CatalogDraft) -> bool {
+    let Some(validation) = book.routes.validations.get(&account.id) else {
+        return false;
+    };
+    validation.account_id == account.id
+        && validation.account_revision == account.revision
+        && validation.source_lock == account.source_lock
+        && validation.model_ids == draft.model_ids
+}
+
+fn membership_order<'a>(
+    channel: &'a RouteChannel,
+    member: &'a RouteChannelAccount,
+) -> (
+    u8,
+    std::cmp::Reverse<i64>,
+    std::cmp::Reverse<u32>,
+    &'a str,
+    &'a str,
+) {
+    let role = match member.role {
+        PluginRouteRole::Primary => 0,
+        PluginRouteRole::Backup => 1,
+    };
+    (
+        role,
+        std::cmp::Reverse(member.priority),
+        std::cmp::Reverse(member.weight),
+        channel.channel_id.as_str(),
+        member.account_id.as_str(),
+    )
+}
+
+fn best_membership<'a>(
+    book: &'a Book,
+    account_id: &str,
+) -> Option<(&'a RouteChannel, &'a RouteChannelAccount)> {
+    book.routes
+        .channels
+        .values()
+        .filter_map(|channel| {
+            channel
+                .accounts
+                .iter()
+                .find(|member| member.account_id == account_id)
+                .map(|member| (channel, member))
+        })
+        .min_by_key(|(channel, member)| membership_order(channel, member))
+}
+
+fn available_membership<'a>(
+    book: &'a Book,
+    account_id: &str,
+) -> Option<(&'a RouteChannel, &'a RouteChannelAccount)> {
+    book.routes
+        .channels
+        .values()
+        .filter_map(|channel| {
+            channel
+                .accounts
+                .iter()
+                .find(|member| member.account_id == account_id && member.available)
+                .map(|member| (channel, member))
+        })
+        .min_by_key(|(channel, member)| membership_order(channel, member))
+}
+
+fn publication_readiness(
+    book: &Book,
+    account: &Account,
+    draft: &CatalogDraft,
+    runtime_ready: bool,
+) -> Vec<&'static str> {
+    let mut blockers = Vec::new();
+    if !runtime_ready {
+        blockers.push("runner_unavailable");
+    }
+    if !validation_matches(book, account, draft) {
+        blockers.push("validation_missing");
+    }
+    if available_membership(book, &account.id).is_none() {
+        blockers.push("shared_authority_unavailable");
+    }
+    blockers
+}
+
+fn publication_blockers_for(
+    book: &Book,
+    account: &Account,
+    draft: Option<&CatalogDraft>,
+    runtime_ready: bool,
+) -> Vec<&'static str> {
+    let Some(record) = draft else {
+        return vec!["not_staged"];
+    };
+    match &record.review {
+        CatalogReview::Revoked => vec!["review_revoked"],
+        CatalogReview::Draft => vec!["model_not_approved"],
+        CatalogReview::Approved {
+            model_ids,
+            aliases,
+            account_id,
+        } => {
+            let mut blockers = Vec::new();
+            if account_id.is_empty() || account_id != &account.id {
+                blockers.push("account_binding_missing");
+            }
+            if aliases.is_empty() {
+                blockers.push("alias_binding_missing");
+            }
+            if record.origin == CatalogOrigin::PluginSync
+                && record.sync_state == CatalogSyncState::Stale
+            {
+                blockers.push("catalog_stale");
+            }
+            if !valid_approval(model_ids, &record.model_ids) || !valid_aliases(aliases, model_ids) {
+                if !blockers.contains(&"model_not_approved") {
+                    blockers.push("model_not_approved");
+                }
+            }
+            if blockers.is_empty() {
+                blockers.extend(publication_readiness(book, account, record, runtime_ready));
+            }
+            blockers
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Book {
@@ -229,6 +699,8 @@ struct Book {
     // source locks and removes them when account revocation writes its tombstone.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     catalogs: BTreeMap<String, CatalogDraft>,
+    #[serde(default)]
+    routes: RouteBook,
 }
 
 impl Book {
@@ -238,6 +710,178 @@ impl Book {
             instance_id: Uuid::new_v4().to_string(),
             accounts: Vec::new(),
             catalogs: BTreeMap::new(),
+            routes: RouteBook::default(),
+        }
+    }
+
+    fn publication_live(&self, account_id: &str) -> Option<&PublishedAccount> {
+        let account = self.accounts.iter().find(|row| row.id == account_id)?;
+        if account.status != Status::PreEnrolled {
+            return None;
+        }
+        let published = self.routes.published.get(account_id)?;
+        if published.account_revision != account.revision
+            || published.source_lock != account.source_lock
+        {
+            return None;
+        }
+        let draft = self.catalogs.get(account_id)?;
+        let CatalogReview::Approved {
+            model_ids,
+            aliases,
+            account_id: bound_account,
+        } = &draft.review
+        else {
+            return None;
+        };
+        if !bound_account.is_empty() && bound_account != account_id {
+            return None;
+        }
+        if published.model_ids != *model_ids || published.aliases != *aliases {
+            return None;
+        }
+        if !valid_approval(model_ids, &draft.model_ids) || !valid_aliases(aliases, model_ids) {
+            return None;
+        }
+        Some(published)
+    }
+
+    fn route_eligibility(
+        &self,
+        account_id: &str,
+        model_id: &str,
+        public_model: &str,
+        runtime_ready: bool,
+    ) -> Result<PluginRouteBinding, &'static str> {
+        let account = self
+            .accounts
+            .iter()
+            .find(|row| row.id == account_id)
+            .ok_or("account_missing")?;
+        if account.status != Status::PreEnrolled {
+            return Err("account_revoked");
+        }
+        let draft = self.catalogs.get(account_id).ok_or("not_staged")?;
+        let (model_ids, aliases, bound_account) = match &draft.review {
+            CatalogReview::Revoked => return Err("review_revoked"),
+            CatalogReview::Draft => return Err("model_not_approved"),
+            CatalogReview::Approved {
+                model_ids,
+                aliases,
+                account_id: bound_account,
+            } => (model_ids, aliases, bound_account),
+        };
+        if !bound_account.is_empty() && bound_account != account_id {
+            return Err("account_binding_mismatch");
+        }
+        if !model_ids.iter().any(|approved| approved == model_id) {
+            return Err("model_not_approved");
+        }
+        if !aliases.iter().any(|binding| {
+            binding.alias.eq_ignore_ascii_case(public_model) && binding.model_id == model_id
+        }) {
+            return Err("alias_binding_missing");
+        }
+        if draft.origin == CatalogOrigin::PluginSync && draft.sync_state == CatalogSyncState::Stale
+        {
+            return Err("catalog_stale");
+        }
+        let Some(published) = self.routes.published.get(account_id) else {
+            return Err("publication_blocked");
+        };
+        if published.account_revision != account.revision
+            || published.source_lock != account.source_lock
+            || published.model_ids != *model_ids
+            || published.aliases != *aliases
+            || self.publication_live(account_id).is_none()
+        {
+            return Err("publication_stale");
+        }
+        if !runtime_ready {
+            return Err("runner_unavailable");
+        }
+        if !validation_matches(self, account, draft) {
+            return Err("validation_missing");
+        }
+        let Some((channel, member)) = available_membership(self, account_id) else {
+            return Err(if best_membership(self, account_id).is_some() {
+                "channel_account_disabled"
+            } else {
+                "shared_authority_unavailable"
+            });
+        };
+        Ok(PluginRouteBinding {
+            public_model: public_model.to_string(),
+            model_id: model_id.to_string(),
+            account_id: account.id.clone(),
+            plugin_id: account.source_lock.id().to_string(),
+            plugin_version: account.source_lock.version().to_string(),
+            target: account.source_lock.target().to_string(),
+            catalog_revision: draft.catalog_revision,
+            route_version: self.routes.version,
+            channel_id: channel.channel_id.clone(),
+            channel_name: channel.name.clone(),
+            mode: channel.mode,
+            role: member.role,
+            priority: member.priority,
+            weight: member.weight,
+        })
+    }
+
+    fn model_route_preflight(
+        &self,
+        account_id: &str,
+        model_id: &str,
+        runtime_ready: bool,
+    ) -> ModelRoutePreflight {
+        let not_eligible = |reason: &'static str| ModelRoutePreflight {
+            model_id: model_id.to_string(),
+            route_eligible: false,
+            reason,
+        };
+        let Some(account) = self.accounts.iter().find(|row| row.id == account_id) else {
+            return not_eligible("account_missing");
+        };
+        if account.status != Status::PreEnrolled {
+            return not_eligible("account_revoked");
+        }
+        let Some(draft) = self.catalogs.get(account_id) else {
+            return not_eligible("not_staged");
+        };
+        let public_model = match &draft.review {
+            CatalogReview::Revoked => return not_eligible("review_revoked"),
+            CatalogReview::Draft => return not_eligible("model_not_approved"),
+            CatalogReview::Approved {
+                model_ids,
+                aliases,
+                account_id: bound_account,
+            } => {
+                if !bound_account.is_empty() && bound_account != account_id {
+                    return not_eligible("account_binding_mismatch");
+                }
+                if !model_ids.iter().any(|approved| approved == model_id) {
+                    return not_eligible("model_not_approved");
+                }
+                let Some(alias) = aliases.iter().find(|binding| binding.model_id == model_id)
+                else {
+                    return not_eligible("alias_binding_missing");
+                };
+                alias.alias.as_str()
+            }
+        };
+        if self.publication_live(account_id).is_some() {
+            match self.route_eligibility(account_id, model_id, public_model, runtime_ready) {
+                Ok(_) => ModelRoutePreflight {
+                    model_id: model_id.to_string(),
+                    route_eligible: true,
+                    reason: "eligible",
+                },
+                Err(reason) => not_eligible(reason),
+            }
+        } else if self.routes.published.contains_key(account_id) {
+            not_eligible("publication_stale")
+        } else {
+            not_eligible("publication_blocked")
         }
     }
 
@@ -272,13 +916,82 @@ impl Book {
                     (1..=MAX_CATALOG_REVISION).contains(&draft.catalog_revision)
                         && valid_models(&draft.model_ids)
                         && active_ids.contains(id.as_str())
+                        && draft.last_success_revision <= draft.catalog_revision
+                        && draft.sync_error.as_deref().is_none_or(valid_error_code)
+                        && match (draft.origin, draft.sync_state) {
+                            (CatalogOrigin::ManualStaging, CatalogSyncState::Manual) => {
+                                draft.sync_error.is_none()
+                            }
+                            (CatalogOrigin::PluginSync, CatalogSyncState::Fresh)
+                            | (CatalogOrigin::PluginSync, CatalogSyncState::Stale) => true,
+                            _ => false,
+                        }
                         && match &draft.review {
-                            CatalogReview::Approved { model_ids } => {
-                                draft.catalog_revision < MAX_CATALOG_REVISION
-                                    && valid_approval(model_ids, &draft.model_ids)
+                            CatalogReview::Approved {
+                                model_ids,
+                                aliases,
+                                account_id,
+                            } => {
+                                valid_approval(model_ids, &draft.model_ids)
+                                    && valid_aliases(aliases, model_ids)
+                                    && (account_id.is_empty() || account_id == id)
                             }
                             CatalogReview::Draft | CatalogReview::Revoked => true,
                         }
+                }),
+            Refusal::Corrupt
+        );
+        anyhow::ensure!(
+            self.routes.published.len() <= self.accounts.len()
+                && self.routes.published.iter().all(|(id, published)| {
+                    active_ids.contains(id.as_str())
+                        && self.accounts.iter().any(|account| {
+                            account.id == *id
+                                && account.status == Status::PreEnrolled
+                                && account.revision == published.account_revision
+                                && account.source_lock == published.source_lock
+                        })
+                        && (1..=MAX_CATALOG_REVISION).contains(&published.catalog_revision)
+                        && published.route_version >= 1
+                        && published.route_version <= self.routes.version
+                        && !published.model_ids.is_empty()
+                        && valid_models(&published.model_ids)
+                        && valid_approval(&published.model_ids, &published.model_ids)
+                        && !published.aliases.is_empty()
+                        && valid_aliases(&published.aliases, &published.model_ids)
+                        && self.catalogs.get(id).is_some_and(|draft| {
+                            draft.catalog_revision >= published.catalog_revision
+                        })
+                }),
+            Refusal::Corrupt
+        );
+        anyhow::ensure!(
+            self.routes.channels.len() <= MAX_ROUTE_CHANNELS
+                && self.routes.channels.values().all(|channel| {
+                    valid_route_channel_id(&channel.channel_id)
+                        && channel.channel_id.len() <= MAX_ROUTE_ID_BYTES
+                        && valid_route_name(&channel.name)
+                        && channel.revision >= 1
+                        && valid_route_accounts(&channel.accounts)
+                        && channel
+                            .accounts
+                            .iter()
+                            .all(|member| ids.contains(member.account_id.as_str()))
+                }),
+            Refusal::Corrupt
+        );
+        anyhow::ensure!(
+            self.routes.validations.len() <= self.accounts.len()
+                && self.routes.validations.iter().all(|(id, validation)| {
+                    validation.account_id == *id
+                        && active_ids.contains(id.as_str())
+                        && valid_models(&validation.model_ids)
+                        && self.accounts.iter().any(|account| {
+                            account.id == *id
+                                && account.status == Status::PreEnrolled
+                                && account.revision == validation.account_revision
+                                && account.source_lock == validation.source_lock
+                        })
                 }),
             Refusal::Corrupt
         );
@@ -310,6 +1023,210 @@ impl Book {
         );
         Ok((account, draft))
     }
+}
+
+fn role_rank(role: PluginRouteRole) -> u8 {
+    match role {
+        PluginRouteRole::Primary => 0,
+        PluginRouteRole::Backup => 1,
+    }
+}
+
+fn compare_bindings(a: &PluginRouteBinding, b: &PluginRouteBinding) -> std::cmp::Ordering {
+    a.public_model
+        .to_ascii_lowercase()
+        .cmp(&b.public_model.to_ascii_lowercase())
+        .then_with(|| role_rank(a.role).cmp(&role_rank(b.role)))
+        .then_with(|| b.priority.cmp(&a.priority))
+        .then_with(|| b.weight.cmp(&a.weight))
+        .then_with(|| a.channel_id.cmp(&b.channel_id))
+        .then_with(|| a.account_id.cmp(&b.account_id))
+}
+
+fn compare_network_candidates(
+    a: &RouteNetworkCandidateView,
+    b: &RouteNetworkCandidateView,
+) -> std::cmp::Ordering {
+    let rank = |role: Option<&str>| match role {
+        Some("primary") => 0u8,
+        Some("backup") => 1,
+        _ => 2,
+    };
+    rank(a.role.as_deref())
+        .cmp(&rank(b.role.as_deref()))
+        .then_with(|| {
+            b.priority
+                .unwrap_or(i64::MIN)
+                .cmp(&a.priority.unwrap_or(i64::MIN))
+        })
+        .then_with(|| b.weight.unwrap_or(0).cmp(&a.weight.unwrap_or(0)))
+        .then_with(|| a.channel_id.cmp(&b.channel_id))
+        .then_with(|| a.account_id.cmp(&b.account_id))
+}
+
+fn route_network_candidate(
+    book: &Book,
+    account: &Account,
+    alias: &AliasBinding,
+    runtime_ready: bool,
+) -> RouteNetworkCandidateView {
+    match book.route_eligibility(&account.id, &alias.model_id, &alias.alias, runtime_ready) {
+        Ok(binding) => RouteNetworkCandidateView {
+            public_model: binding.public_model,
+            model_id: binding.model_id,
+            account_id: binding.account_id,
+            plugin_id: binding.plugin_id,
+            plugin_version: binding.plugin_version,
+            target: binding.target,
+            catalog_revision: binding.catalog_revision,
+            route_version: binding.route_version,
+            channel_id: Some(binding.channel_id),
+            channel_name: Some(binding.channel_name),
+            mode: Some(binding.mode.as_str()),
+            role: Some(binding.role.as_str()),
+            priority: Some(binding.priority),
+            weight: Some(binding.weight),
+            eligible: true,
+            reason: "eligible",
+        },
+        Err(reason) => {
+            let membership = best_membership(book, &account.id);
+            RouteNetworkCandidateView {
+                public_model: alias.alias.clone(),
+                model_id: alias.model_id.clone(),
+                account_id: account.id.clone(),
+                plugin_id: account.source_lock.id().to_string(),
+                plugin_version: account.source_lock.version().to_string(),
+                target: account.source_lock.target().to_string(),
+                catalog_revision: book
+                    .catalogs
+                    .get(&account.id)
+                    .map_or(0, |draft| draft.catalog_revision),
+                route_version: book.routes.version,
+                channel_id: membership.map(|(channel, _)| channel.channel_id.clone()),
+                channel_name: membership.map(|(channel, _)| channel.name.clone()),
+                mode: membership.map(|(channel, _)| channel.mode.as_str()),
+                role: membership.map(|(_, member)| member.role.as_str()),
+                priority: membership.map(|(_, member)| member.priority),
+                weight: membership.map(|(_, member)| member.weight),
+                eligible: false,
+                reason,
+            }
+        }
+    }
+}
+
+fn route_network_from_book(book: &Book, runtime_ready: bool) -> RouteNetworkView {
+    let mut channels = Vec::new();
+    for channel in book.routes.channels.values() {
+        let accounts = channel
+            .accounts
+            .iter()
+            .map(|member| {
+                let account = book.accounts.iter().find(|row| row.id == member.account_id);
+                let account_status = match account {
+                    None => "missing",
+                    Some(account) if account.status == Status::PreEnrolled => "pre_enrolled",
+                    Some(_) => "revoked",
+                };
+                let reason = match account {
+                    None => Some("account_missing"),
+                    Some(account) if account.status != Status::PreEnrolled => {
+                        Some("account_revoked")
+                    }
+                    Some(account) if !member.available => Some("channel_account_disabled"),
+                    Some(account) => match book.catalogs.get(&member.account_id) {
+                        None => Some("not_staged"),
+                        Some(draft) => {
+                            let blockers =
+                                publication_blockers_for(book, account, Some(draft), runtime_ready);
+                            if let Some(first) = blockers.first() {
+                                Some(*first)
+                            } else if book.publication_live(&member.account_id).is_none() {
+                                Some("publication_stale")
+                            } else {
+                                None
+                            }
+                        }
+                    },
+                };
+                RouteNetworkChannelAccountView {
+                    account_id: member.account_id.clone(),
+                    role: member.role.as_str(),
+                    priority: member.priority,
+                    weight: member.weight,
+                    available: member.available,
+                    account_status,
+                    reason,
+                }
+            })
+            .collect();
+        channels.push(RouteNetworkChannelView {
+            channel_id: channel.channel_id.clone(),
+            name: channel.name.clone(),
+            mode: channel.mode.as_str(),
+            revision: channel.revision,
+            accounts,
+        });
+    }
+    let mut models_map: BTreeMap<String, Vec<RouteNetworkCandidateView>> = BTreeMap::new();
+    for account in &book.accounts {
+        if account.status != Status::PreEnrolled {
+            continue;
+        }
+        let Some(draft) = book.catalogs.get(&account.id) else {
+            continue;
+        };
+        let CatalogReview::Approved { aliases, .. } = &draft.review else {
+            continue;
+        };
+        for alias in aliases {
+            let candidate = route_network_candidate(book, account, alias, runtime_ready);
+            models_map
+                .entry(alias.alias.clone())
+                .or_default()
+                .push(candidate);
+        }
+    }
+    let models = models_map
+        .into_iter()
+        .map(|(public_model, mut candidates)| {
+            candidates.sort_by(compare_network_candidates);
+            RouteNetworkModelView {
+                public_model,
+                candidates,
+            }
+        })
+        .collect();
+    RouteNetworkView {
+        route_version: book.routes.version,
+        runner_ready: runtime_ready,
+        channels,
+        models,
+    }
+}
+
+fn route_audit(
+    instance_id: &str,
+    subject: &str,
+    revision: u64,
+    actor: &str,
+    action: &str,
+    count: u64,
+) -> (String, serde_json::Value) {
+    let id = Uuid::new_v4();
+    (
+        format!("{ROUTE_AUDIT}:{instance_id}:{subject}:{revision}:{action}:{id}"),
+        json!({
+            "actor_id": actor,
+            "action": action,
+            "instance_id": instance_id,
+            "subject_id": subject,
+            "revision": revision,
+            "count": count,
+            "timestamp_utc_ms": chrono::Utc::now().timestamp_millis(),
+        }),
+    )
 }
 
 fn canonical_uuid(s: &str) -> bool {
@@ -350,12 +1267,20 @@ fn catalog_audit(
 
 pub(crate) struct Registry<'a> {
     store: &'a FileStore,
+    runtime_ready: bool,
 }
 
 impl<'a> Registry<'a> {
     pub(crate) fn new(store: &'a FileStore) -> anyhow::Result<Self> {
+        Self::with_runtime(store, false)
+    }
+
+    pub(crate) fn with_runtime(store: &'a FileStore, runtime_ready: bool) -> anyhow::Result<Self> {
         anyhow::ensure!(store.is_local_sqlite(), Refusal::Storage);
-        Ok(Self { store })
+        Ok(Self {
+            store,
+            runtime_ready,
+        })
     }
 
     pub(crate) fn list(&self) -> anyhow::Result<Vec<Account>> {
@@ -417,10 +1342,7 @@ impl<'a> Registry<'a> {
         let book = self.store.get::<Book>(KEY)?.ok_or(Refusal::NotFound)?;
         book.validate()?;
         let account = book.catalog_account(account_id)?;
-        Ok(Catalog::from_account(
-            account,
-            book.catalogs.get(account_id).cloned(),
-        ))
+        Ok(Catalog::from_book(&book, account, self.runtime_ready))
     }
 
     pub(crate) fn stage_catalog(
@@ -442,21 +1364,30 @@ impl<'a> Registry<'a> {
             .mutate_with_writes(KEY, move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
-                let (account, draft) = book.checked_catalog(
-                    &account_id,
-                    input.expected_account_revision,
-                    input.expected_catalog_revision,
-                )?;
-                if draft.map_or(input.model_ids.is_empty(), |record| {
-                    record.model_ids == input.model_ids
-                }) {
+                let (account, existing) = {
+                    let (account, draft) = book.checked_catalog(
+                        &account_id,
+                        input.expected_account_revision,
+                        input.expected_catalog_revision,
+                    )?;
+                    (account.clone(), draft.cloned())
+                };
+                if existing.is_none() && input.model_ids.is_empty() {
                     return Ok((book, Vec::new()));
                 }
-                let prior_rev = input.expected_catalog_revision;
-                anyhow::ensure!(prior_rev < MAX_CATALOG_REVISION, Refusal::Capacity);
-                let new_rev = prior_rev + 1;
+                let unchanged = existing.as_ref().is_some_and(|record| {
+                    record.model_ids == input.model_ids
+                        && record.origin == CatalogOrigin::ManualStaging
+                        && record.sync_state == CatalogSyncState::Manual
+                        && record.sync_error.is_none()
+                });
+                if unchanged {
+                    return Ok((book, Vec::new()));
+                }
+                let new_rev = next_catalog_revision(input.expected_catalog_revision)?;
+                let sync_attempt = existing.as_ref().map_or(0, |record| record.sync_attempt);
                 let event = catalog_audit(
-                    account,
+                    &account,
                     &actor,
                     "catalog_staged",
                     new_rev,
@@ -468,26 +1399,40 @@ impl<'a> Registry<'a> {
                         catalog_revision: new_rev,
                         model_ids: input.model_ids,
                         review: CatalogReview::Draft,
+                        origin: CatalogOrigin::ManualStaging,
+                        sync_state: CatalogSyncState::Manual,
+                        sync_error: None,
+                        sync_attempt,
+                        last_success_revision: new_rev,
                     },
                 );
                 Ok((book, vec![event]))
             })?;
         let account = book.catalog_account(&return_id)?;
-        let draft = book.catalogs.get(&return_id).cloned();
-        Ok(Catalog::from_account(account, draft))
+        Ok(Catalog::from_book(&book, account, self.runtime_ready))
     }
 
-    pub(crate) fn change_catalog(
+    pub(crate) fn sync_catalog(
         &self,
         account_id: String,
-        input: CatalogChangeInput,
+        input: SyncInput,
         actor: String,
     ) -> anyhow::Result<Catalog> {
         anyhow::ensure!(
             canonical_uuid(&account_id)
                 && actor_valid(&actor)
+                && input.account_id == account_id
                 && input.expected_account_revision != 0
-                && matches!(input.action, CatalogAction::Approve) == input.model_ids.is_some(),
+                && !input.plugin_id.is_empty()
+                && input.plugin_id.len() <= 128
+                && !input.plugin_id.chars().any(char::is_control)
+                && !input.plugin_version.is_empty()
+                && input.plugin_version.len() <= 128
+                && !input.plugin_version.chars().any(char::is_control)
+                && match &input.outcome {
+                    SyncOutcome::Synced { model_ids } => valid_models(model_ids),
+                    SyncOutcome::Failed { error_code } => valid_error_code(error_code),
+                },
             Refusal::Input
         );
         let return_id = account_id.clone();
@@ -496,49 +1441,559 @@ impl<'a> Registry<'a> {
             .mutate_with_writes(KEY, move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
-                let (account, prior) = book.checked_catalog(
-                    &account_id,
-                    input.expected_account_revision,
-                    input.expected_catalog_revision,
-                )?;
-                let mut draft = prior.cloned().ok_or(Refusal::Conflict)?;
-                let (action, model_count) = match input.action {
-                    CatalogAction::Approve => {
-                        let model_ids = input.model_ids.ok_or(Refusal::Input)?;
-                        anyhow::ensure!(valid_approval(&model_ids, &draft.model_ids), Refusal::Input);
-                        if matches!(&draft.review, CatalogReview::Approved { model_ids: approved } if *approved == model_ids) {
+                let account = book.catalog_account(&account_id)?.clone();
+                anyhow::ensure!(
+                    account.revision == input.expected_account_revision
+                        && account.source_lock.id() == input.plugin_id
+                        && account.source_lock.version() == input.plugin_version,
+                    Refusal::Conflict
+                );
+                let existing = book.catalogs.get(&account_id).cloned();
+                let prior_rev = existing
+                    .as_ref()
+                    .map_or(0, |record| record.catalog_revision);
+                anyhow::ensure!(
+                    prior_rev == input.expected_catalog_revision,
+                    Refusal::Conflict
+                );
+                match input.outcome {
+                    SyncOutcome::Synced { model_ids } => {
+                        if existing.as_ref().is_some_and(|record| {
+                            record.model_ids == model_ids
+                                && record.origin == CatalogOrigin::PluginSync
+                                && record.sync_state == CatalogSyncState::Fresh
+                                && record.sync_error.is_none()
+                        }) {
                             return Ok((book, Vec::new()));
                         }
-                        // Reserve the final revision for withdrawing an approval.
-                        anyhow::ensure!(draft.catalog_revision < MAX_CATALOG_REVISION - 1, Refusal::Capacity);
-                        let model_count = model_ids.len();
-                        draft.review = CatalogReview::Approved { model_ids };
-                        ("catalog_approved", model_count)
+                        let new_rev = next_catalog_revision(prior_rev)?;
+                        let mut review = existing
+                            .as_ref()
+                            .map(|record| record.review.clone())
+                            .unwrap_or_default();
+                        if existing
+                            .as_ref()
+                            .is_none_or(|record| record.model_ids != model_ids)
+                        {
+                            review = CatalogReview::Draft;
+                        } else if let CatalogReview::Approved {
+                            model_ids: approved,
+                            aliases,
+                            account_id: bound,
+                        } = &review
+                        {
+                            if !valid_approval(approved, &model_ids)
+                                || !valid_aliases(aliases, approved)
+                                || (!bound.is_empty() && bound != &account_id)
+                            {
+                                review = CatalogReview::Draft;
+                            }
+                        }
+                        let attempt = existing
+                            .as_ref()
+                            .map_or(0, |record| record.sync_attempt)
+                            .checked_add(1)
+                            .ok_or(Refusal::Exhausted)?;
+                        let count = model_ids.len();
+                        let event =
+                            catalog_audit(&account, &actor, "catalog_synced", new_rev, count);
+                        book.catalogs.insert(
+                            account_id,
+                            CatalogDraft {
+                                catalog_revision: new_rev,
+                                model_ids,
+                                review,
+                                origin: CatalogOrigin::PluginSync,
+                                sync_state: CatalogSyncState::Fresh,
+                                sync_error: None,
+                                sync_attempt: attempt,
+                                last_success_revision: new_rev,
+                            },
+                        );
+                        Ok((book, vec![event]))
+                    }
+                    SyncOutcome::Failed { error_code } => {
+                        if existing.as_ref().is_some_and(|record| {
+                            record.origin == CatalogOrigin::PluginSync
+                                && record.sync_state == CatalogSyncState::Stale
+                                && record.sync_error.as_deref() == Some(error_code.as_str())
+                        }) {
+                            return Ok((book, Vec::new()));
+                        }
+                        let new_rev = next_catalog_revision(prior_rev)?;
+                        let mut draft = existing.unwrap_or(CatalogDraft {
+                            catalog_revision: 0,
+                            model_ids: Vec::new(),
+                            review: CatalogReview::Draft,
+                            origin: CatalogOrigin::PluginSync,
+                            sync_state: CatalogSyncState::Stale,
+                            sync_error: None,
+                            sync_attempt: 0,
+                            last_success_revision: 0,
+                        });
+                        draft.catalog_revision = new_rev;
+                        draft.origin = CatalogOrigin::PluginSync;
+                        draft.sync_state = CatalogSyncState::Stale;
+                        draft.sync_attempt = draft
+                            .sync_attempt
+                            .checked_add(1)
+                            .ok_or(Refusal::Exhausted)?;
+                        draft.sync_error = Some(error_code);
+                        let count = draft.model_ids.len();
+                        let event =
+                            catalog_audit(&account, &actor, "catalog_sync_failed", new_rev, count);
+                        book.catalogs.insert(account_id, draft);
+                        Ok((book, vec![event]))
+                    }
+                }
+            })?;
+        let account = book.catalog_account(&return_id)?;
+        Ok(Catalog::from_book(&book, account, self.runtime_ready))
+    }
+
+    pub(crate) fn change_catalog(
+        &self,
+        account_id: String,
+        input: CatalogChangeInput,
+        actor: String,
+    ) -> anyhow::Result<Catalog> {
+        let approve = matches!(input.action, CatalogAction::Approve);
+        anyhow::ensure!(
+            canonical_uuid(&account_id)
+                && actor_valid(&actor)
+                && input.expected_account_revision != 0
+                && approve == input.model_ids.is_some()
+                && approve == input.aliases.is_some()
+                && approve == input.account_id.is_some(),
+            Refusal::Input
+        );
+        let return_id = account_id.clone();
+        let runtime_ready = self.runtime_ready;
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let (account, prior_draft) = {
+                    let (account, prior) = book.checked_catalog(
+                        &account_id,
+                        input.expected_account_revision,
+                        input.expected_catalog_revision,
+                    )?;
+                    (account.clone(), prior.cloned())
+                };
+                let mut draft = prior_draft.ok_or(Refusal::Conflict)?;
+                let (action, model_count, new_rev) = match input.action {
+                    CatalogAction::Approve => {
+                        let model_ids = input.model_ids.ok_or(Refusal::Input)?;
+                        let aliases = input.aliases.ok_or(Refusal::Input)?;
+                        let bound_account = input.account_id.ok_or(Refusal::Input)?;
+                        anyhow::ensure!(bound_account == account_id, Refusal::Input);
+                        anyhow::ensure!(
+                            valid_approval(&model_ids, &draft.model_ids),
+                            Refusal::Input
+                        );
+                        anyhow::ensure!(valid_aliases(&aliases, &model_ids), Refusal::Input);
+                        if matches!(
+                            &draft.review,
+                            CatalogReview::Approved {
+                                model_ids: approved,
+                                aliases: old_aliases,
+                                account_id: old_account,
+                            } if *approved == model_ids
+                                && *old_aliases == aliases
+                                && old_account == &bound_account
+                        ) {
+                            return Ok((book, Vec::new()));
+                        }
+                        let new_rev = next_catalog_revision(draft.catalog_revision)?;
+                        let count = model_ids.len();
+                        draft.review = CatalogReview::Approved {
+                            model_ids,
+                            aliases,
+                            account_id: bound_account,
+                        };
+                        ("catalog_approved", count, new_rev)
                     }
                     CatalogAction::Publish => {
-                        anyhow::ensure!(matches!(draft.review, CatalogReview::Approved { .. }), Refusal::Conflict);
-                        return Err(Refusal::PublicationBlocked.into());
+                        let blockers =
+                            publication_blockers_for(&book, &account, Some(&draft), runtime_ready);
+                        anyhow::ensure!(blockers.is_empty(), Refusal::PublicationBlocked(blockers));
+                        if book.publication_live(&account_id).is_some() {
+                            return Ok((book, Vec::new()));
+                        }
+                        let CatalogReview::Approved {
+                            model_ids, aliases, ..
+                        } = draft.review.clone()
+                        else {
+                            return Err(Refusal::Conflict.into());
+                        };
+                        let new_rev = next_catalog_revision(draft.catalog_revision)?;
+                        let route_version = book
+                            .routes
+                            .version
+                            .checked_add(1)
+                            .ok_or(Refusal::Exhausted)?;
+                        book.routes.version = route_version;
+                        book.routes.published.insert(
+                            account_id.clone(),
+                            PublishedAccount {
+                                account_revision: account.revision,
+                                catalog_revision: new_rev,
+                                source_lock: account.source_lock.clone(),
+                                model_ids: model_ids.clone(),
+                                aliases: aliases.clone(),
+                                route_version,
+                            },
+                        );
+                        let count = model_ids.len();
+                        ("catalog_published", count, new_rev)
+                    }
+                    CatalogAction::Unpublish => {
+                        if book.routes.published.remove(&account_id).is_none() {
+                            return Ok((book, Vec::new()));
+                        }
+                        let new_rev = next_catalog_revision(draft.catalog_revision)?;
+                        book.routes.version = book
+                            .routes
+                            .version
+                            .checked_add(1)
+                            .ok_or(Refusal::Exhausted)?;
+                        let count = match &draft.review {
+                            CatalogReview::Approved { model_ids, .. } => model_ids.len(),
+                            _ => 0,
+                        };
+                        ("catalog_unpublished", count, new_rev)
                     }
                     CatalogAction::Revoke => {
                         let model_count = match &draft.review {
-                            CatalogReview::Approved { model_ids } => model_ids.len(),
-                            CatalogReview::Revoked => return Ok((book, Vec::new())),
+                            CatalogReview::Approved { model_ids, .. } => model_ids.len(),
+                            CatalogReview::Revoked => {
+                                if book.routes.published.remove(&account_id).is_some() {
+                                    book.routes.version = book
+                                        .routes
+                                        .version
+                                        .checked_add(1)
+                                        .ok_or(Refusal::Exhausted)?;
+                                }
+                                return Ok((book, Vec::new()));
+                            }
                             CatalogReview::Draft => return Err(Refusal::Conflict.into()),
                         };
+                        let new_rev = next_catalog_revision(draft.catalog_revision)?;
+                        if book.routes.published.remove(&account_id).is_some() {
+                            book.routes.version = book
+                                .routes
+                                .version
+                                .checked_add(1)
+                                .ok_or(Refusal::Exhausted)?;
+                        }
                         draft.review = CatalogReview::Revoked;
-                        ("catalog_approval_revoked", model_count)
+                        ("catalog_approval_revoked", model_count, new_rev)
                     }
                 };
-                draft.catalog_revision += 1;
-                let event = catalog_audit(account, &actor, action, draft.catalog_revision, model_count);
+                draft.catalog_revision = new_rev;
+                let event = catalog_audit(&account, &actor, action, new_rev, model_count);
                 book.catalogs.insert(account_id, draft);
                 Ok((book, vec![event]))
             })?;
         let account = book.catalog_account(&return_id)?;
-        Ok(Catalog::from_account(
-            account,
-            book.catalogs.get(&return_id).cloned(),
-        ))
+        Ok(Catalog::from_book(&book, account, self.runtime_ready))
+    }
+
+    pub(crate) fn configure_channel(
+        &self,
+        channel_id: String,
+        input: RouteChannelInput,
+        actor: String,
+    ) -> anyhow::Result<RouteNetworkView> {
+        anyhow::ensure!(
+            valid_route_channel_id(&channel_id)
+                && actor_valid(&actor)
+                && valid_route_name(&input.name)
+                && valid_route_accounts(&input.accounts),
+            Refusal::Input
+        );
+        let runtime_ready = self.runtime_ready;
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let expected_revision = book
+                    .routes
+                    .channels
+                    .get(&channel_id)
+                    .map_or(0, |channel| channel.revision);
+                anyhow::ensure!(
+                    expected_revision == input.expected_revision,
+                    Refusal::Conflict
+                );
+                anyhow::ensure!(
+                    book.routes.channels.contains_key(&channel_id)
+                        || book.routes.channels.len() < MAX_ROUTE_CHANNELS,
+                    Refusal::Capacity
+                );
+                for member in &input.accounts {
+                    anyhow::ensure!(
+                        book.accounts
+                            .iter()
+                            .any(|account| account.id == member.account_id),
+                        Refusal::Input
+                    );
+                }
+                let revision = expected_revision.checked_add(1).ok_or(Refusal::Exhausted)?;
+                let account_count = input.accounts.len() as u64;
+                book.routes.channels.insert(
+                    channel_id.clone(),
+                    RouteChannel {
+                        channel_id: channel_id.clone(),
+                        name: input.name,
+                        mode: input.mode,
+                        accounts: input.accounts,
+                        revision,
+                    },
+                );
+                book.routes.version = book
+                    .routes
+                    .version
+                    .checked_add(1)
+                    .ok_or(Refusal::Exhausted)?;
+                let event = route_audit(
+                    &book.instance_id,
+                    &channel_id,
+                    revision,
+                    &actor,
+                    "route_channel_configured",
+                    account_count,
+                );
+                Ok((book, vec![event]))
+            })?;
+        Ok(route_network_from_book(&book, runtime_ready))
+    }
+
+    pub(crate) fn validation_target(
+        &self,
+        account_id: &str,
+        input: &ValidationInput,
+    ) -> anyhow::Result<ValidationTarget> {
+        anyhow::ensure!(
+            canonical_uuid(account_id)
+                && input.expected_account_revision != 0
+                && input.expected_catalog_revision != 0,
+            Refusal::Input
+        );
+        let book = self.store.get::<Book>(KEY)?.ok_or(Refusal::NotFound)?;
+        book.validate()?;
+        let account = book.catalog_account(account_id)?;
+        let draft = book.catalogs.get(account_id).ok_or(Refusal::Conflict)?;
+        anyhow::ensure!(
+            account.revision == input.expected_account_revision
+                && draft.catalog_revision == input.expected_catalog_revision,
+            Refusal::Conflict
+        );
+        anyhow::ensure!(
+            matches!(draft.review, CatalogReview::Approved { .. }) && !draft.model_ids.is_empty(),
+            Refusal::Conflict
+        );
+        Ok(ValidationTarget {
+            account_id: account.id.clone(),
+            account_revision: account.revision,
+            catalog_revision: draft.catalog_revision,
+            plugin_id: account.source_lock.id().to_string(),
+            plugin_version: account.source_lock.version().to_string(),
+            target: account.source_lock.target().to_string(),
+            model_ids: draft.model_ids.clone(),
+        })
+    }
+
+    pub(crate) fn record_validation(
+        &self,
+        account_id: String,
+        input: ValidationInput,
+        actor: String,
+    ) -> anyhow::Result<Catalog> {
+        anyhow::ensure!(
+            canonical_uuid(&account_id)
+                && actor_valid(&actor)
+                && input.expected_account_revision != 0
+                && input.expected_catalog_revision != 0,
+            Refusal::Input
+        );
+        let return_id = account_id.clone();
+        let runtime_ready = self.runtime_ready;
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let account = book.catalog_account(&account_id)?.clone();
+                let draft = book
+                    .catalogs
+                    .get(&account_id)
+                    .cloned()
+                    .ok_or(Refusal::Conflict)?;
+                anyhow::ensure!(
+                    account.revision == input.expected_account_revision
+                        && draft.catalog_revision == input.expected_catalog_revision,
+                    Refusal::Conflict
+                );
+                anyhow::ensure!(
+                    matches!(draft.review, CatalogReview::Approved { .. })
+                        && !draft.model_ids.is_empty(),
+                    Refusal::Conflict
+                );
+                let validation = AccountValidation {
+                    account_id: account_id.clone(),
+                    account_revision: account.revision,
+                    catalog_revision: draft.catalog_revision,
+                    source_lock: account.source_lock.clone(),
+                    model_ids: draft.model_ids.clone(),
+                    validated_at_ms: chrono::Utc::now().timestamp_millis(),
+                };
+                book.routes
+                    .validations
+                    .insert(account_id.clone(), validation);
+                let event = route_audit(
+                    &book.instance_id,
+                    &account_id,
+                    draft.catalog_revision as u64,
+                    &actor,
+                    "route_validated",
+                    draft.model_ids.len() as u64,
+                );
+                Ok((book, vec![event]))
+            })?;
+        let account = book.catalog_account(&return_id)?;
+        Ok(Catalog::from_book(&book, account, runtime_ready))
+    }
+
+    pub(crate) fn route_network(&self) -> anyhow::Result<RouteNetworkView> {
+        let Some(book) = self.store.get::<Book>(KEY)? else {
+            return Ok(RouteNetworkView {
+                route_version: 0,
+                runner_ready: self.runtime_ready,
+                channels: Vec::new(),
+                models: Vec::new(),
+            });
+        };
+        book.validate()?;
+        Ok(route_network_from_book(&book, self.runtime_ready))
+    }
+
+    pub(crate) fn route_dispatch_plan(
+        &self,
+        public_model: Option<&str>,
+    ) -> anyhow::Result<RouteDispatchPlanView> {
+        let Some(book) = self.store.get::<Book>(KEY)? else {
+            return Ok(RouteDispatchPlanView {
+                route_version: 0,
+                runner_ready: self.runtime_ready,
+                public_model: public_model.map(str::to_string),
+                candidates: Vec::new(),
+            });
+        };
+        book.validate()?;
+        let network = route_network_from_book(&book, self.runtime_ready);
+        let mut candidates = Vec::new();
+        for model in network.models {
+            if public_model.is_some_and(|name| !name.eq_ignore_ascii_case(&model.public_model)) {
+                continue;
+            }
+            candidates.extend(model.candidates);
+        }
+        Ok(RouteDispatchPlanView {
+            route_version: network.route_version,
+            runner_ready: network.runner_ready,
+            public_model: public_model.map(str::to_string),
+            candidates,
+        })
+    }
+
+    pub(crate) fn eligible_bindings(&self) -> anyhow::Result<Vec<PluginRouteBinding>> {
+        let Some(book) = self.store.get::<Book>(KEY)? else {
+            return Ok(Vec::new());
+        };
+        book.validate()?;
+        let mut bindings = Vec::new();
+        for account in &book.accounts {
+            let Some(draft) = book.catalogs.get(&account.id) else {
+                continue;
+            };
+            let CatalogReview::Approved { aliases, .. } = &draft.review else {
+                continue;
+            };
+            for alias in aliases {
+                if let Ok(binding) = book.route_eligibility(
+                    &account.id,
+                    &alias.model_id,
+                    &alias.alias,
+                    self.runtime_ready,
+                ) {
+                    bindings.push(binding);
+                }
+            }
+        }
+        bindings.sort_by(compare_bindings);
+        Ok(bindings)
+    }
+
+    pub(crate) fn published_bindings_for(
+        &self,
+        public_model: &str,
+    ) -> anyhow::Result<Vec<PluginRouteBinding>> {
+        let bindings = self.eligible_bindings()?;
+        Ok(bindings
+            .into_iter()
+            .filter(|binding| binding.public_model.eq_ignore_ascii_case(public_model))
+            .collect())
+    }
+
+    pub(crate) fn recheck_route_channel(
+        &self,
+        account_id: &str,
+        route_version: u64,
+        public_model: &str,
+        model_id: &str,
+        plugin_id: &str,
+    ) -> Result<PluginRouteBinding, &'static str> {
+        let Ok(Some(book)) = self.store.get::<Book>(KEY) else {
+            return Err("route_changed");
+        };
+        if book.validate().is_err() {
+            return Err("route_corrupt");
+        }
+        if route_version != book.routes.version {
+            return Err("route_version_changed");
+        }
+        let binding =
+            book.route_eligibility(account_id, model_id, public_model, self.runtime_ready)?;
+        if binding.plugin_id != plugin_id {
+            return Err("route_binding_changed");
+        }
+        Ok(binding)
+    }
+
+    pub(crate) fn recheck_binding(&self, binding: &PluginRouteBinding) -> Result<(), &'static str> {
+        let Ok(Some(book)) = self.store.get::<Book>(KEY) else {
+            return Err("route_changed");
+        };
+        if book.validate().is_err() {
+            return Err("route_corrupt");
+        }
+        if binding.route_version != book.routes.version {
+            return Err("route_version_changed");
+        }
+        match book.route_eligibility(
+            &binding.account_id,
+            &binding.model_id,
+            &binding.public_model,
+            self.runtime_ready,
+        ) {
+            Ok(current) if current == *binding => Ok(()),
+            Ok(_) => Err("route_binding_changed"),
+            Err(reason) => Err(reason),
+        }
     }
 
     pub(crate) fn revoke(
@@ -571,6 +2026,14 @@ impl<'a> Registry<'a> {
                 account.revision = 2;
                 let event = audit(account, &actor, "revoked");
                 book.catalogs.remove(&account_id);
+                book.routes.validations.remove(&account_id);
+                if book.routes.published.remove(&account_id).is_some() {
+                    book.routes.version = book
+                        .routes
+                        .version
+                        .checked_add(1)
+                        .ok_or(Refusal::Exhausted)?;
+                }
                 Ok((book, vec![event]))
             })?;
         if let Err(error) = crate::plugin_package::checkin::on_account_revoked(
