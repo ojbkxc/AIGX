@@ -168,6 +168,13 @@
       "url": "https://github.com/ojbkxc/AIGX/actions/runs/50209321616/job/154849625240",
       "check": "Disposable backend accepted and rejected inert raw-script fixtures without guest execution or receipt writes."
     },
+    "quickjs-raw-original-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "3fb3aaacc14d1f83c2620ef198f987f5866c0204",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50256124203/job/155002992070",
+      "check": "pinned-original-ai-status-watch-raw-preview-verified: exact publisher source passed read-only preview on the real backend without guest execution, installation or changes to receipts."
+    },
     "magpie-litellm-offline-ci": {
       "kind": "ci",
       "scope": "original",
@@ -386,9 +393,9 @@
         ]
       },
       "inspection": {
-        "scope": "synthetic_fixture",
+        "scope": "original_source",
         "evidence": [
-          "quickjs-raw-synthetic-ci"
+          "quickjs-raw-original-ci"
         ]
       },
       "lifecycle": {
