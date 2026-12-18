@@ -2,7 +2,7 @@ name: Plugin slot PostgreSQL evidence
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'verify/aigx-slots-80c90fbe']
     paths:
       - tools/verify_plugin_slot_postgres.py
       - src/plugin_package/task_calendar.rs
