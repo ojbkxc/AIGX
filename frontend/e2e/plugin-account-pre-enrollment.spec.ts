@@ -80,3 +80,68 @@ test('sends only selected source evidence and reloads a stale revoke without cla
   await expect(page.getByText('预登记已撤销。')).toHaveCount(0);
   expect(writes).toEqual([pin, { expected_revision: 1 }]);
 });
+
+test('loads the manual draft only on demand, preserves IDs, and reconciles conflict and revocation', async ({ page }) => {
+  await loginAsAdmin(page);
+  const catalogPath = `${root}/${enrolled.id}/catalog`;
+  const writes: unknown[] = [];
+  let reads = 0;
+  let revoked = false;
+  let rev = 0;
+  let modelIds: string[] = [];
+  await page.route(registry, route => route.fulfill({ json: { success: true, data: {
+    accounts: [revoked ? { ...enrolled, revision: 2, status: 'revoked' } : enrolled],
+  } } }));
+  await page.route(`**${catalogPath}`, route => {
+    const request = route.request();
+    const envelope = () => ({ success: true, data: { catalog: {
+      account_id: enrolled.id, account_revision: enrolled.revision, instance_id: enrolled.instance_id,
+      source_lock: pin, origin: 'manual_staging', published: false, catalog_revision: rev, model_ids: modelIds,
+    } } });
+    if (request.method() === 'GET') {
+      reads += 1;
+      return revoked ? route.fulfill({ status: 409, json: { success: false } }) : route.fulfill({ json: envelope() });
+    }
+    expect(request.method()).toBe('PUT');
+    const input = request.postDataJSON();
+    writes.push(input);
+    if (writes.length === 1) {
+      rev = 1;
+      modelIds = input.model_ids;
+      return route.fulfill({ json: envelope() });
+    }
+    if (writes.length === 2) {
+      rev = 2;
+      modelIds = ['Concurrent/Model'];
+    } else {
+      revoked = true;
+    }
+    return route.fulfill({ status: 409, json: { success: false } });
+  });
+
+  await page.goto('/channels?tab=plugin-accounts');
+  await expect(page.getByText('已预登记 · 未启用')).toBeVisible();
+  expect(reads).toBe(0);
+  await page.getByRole('button', { name: '模型草稿', exact: true }).click();
+  const panel = page.getByRole('region', { name: '模型草稿' });
+  const ids = panel.getByRole('textbox', { name: '模型标识（每行一个）' });
+  const save = panel.getByRole('button', { name: '保存模型草稿' });
+  await expect(ids).toHaveValue('');
+  expect(reads).toBe(1);
+  await ids.fill(' Vendor/Alpha');
+  await expect(save).toBeDisabled();
+  await ids.fill('Vendor/Alpha\nvendor/Alpha');
+  await save.click();
+  await expect(panel.getByText('模型草稿已保存，仍未发布。')).toBeVisible();
+  expect(writes).toEqual([{ model_ids: ['Vendor/Alpha', 'vendor/Alpha'], expected_account_revision: 1, expected_catalog_revision: 0 }]);
+  await ids.fill('Other/Model');
+  await save.click();
+  await expect(ids).toHaveValue('Concurrent/Model');
+  await expect(panel.getByText('草稿版本已变化；本次未保存，请核对草稿。')).toBeVisible();
+  await expect(panel.getByText('模型草稿已保存，仍未发布。')).toHaveCount(0);
+  await ids.fill('Late/Model');
+  await save.click();
+  await expect(page.getByText('已撤销', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '模型草稿', exact: true })).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+});

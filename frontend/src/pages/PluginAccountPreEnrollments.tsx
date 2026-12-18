@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, Card, Select, SkeletonList } from '../components/ui';
+import { Button, Card, Select, SkeletonList, Textarea } from '../components/ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../api/pluginPreview';
 import './PluginAccountPreEnrollments.css';
@@ -40,9 +40,9 @@ function status(error: unknown): number | undefined {
   return typeof value === 'number' ? value : undefined;
 }
 
-async function request(signal: AbortSignal, path = PATH, body?: PluginSourceMatch | { expected_revision: number }) {
+async function request(signal: AbortSignal, path = PATH, body?: object, method = body ? 'POST' : 'GET') {
   const response = await fetch(path, {
-    method: body ? 'POST' : 'GET',
+    method,
     body: body && JSON.stringify(body),
     headers: body ? { ...authHeaders(), 'Content-Type': 'application/json' } : authHeaders(),
     signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
@@ -53,6 +53,156 @@ async function request(signal: AbortSignal, path = PATH, body?: PluginSourceMatc
   const data = object(envelope?.data);
   if (envelope?.success !== true || !data) throw new Error('Invalid registry response');
   return data;
+}
+
+type Catalog = { revision: number; ids: string[] };
+const modelBytes = new TextEncoder();
+
+function validIds(ids: string[]): boolean {
+  if (ids.length > 32 || new Set(ids).size !== ids.length) return false;
+  let total = 0;
+  return ids.every(id => {
+    const length = modelBytes.encode(id).length;
+    total += length;
+    return length > 0 && length <= 128 && total <= 2048 && id.trim() === id &&
+      !Array.from(id).some(ch => {
+        const n = ch.charCodeAt(0);
+        return n < 32 || (n >= 127 && n <= 159);
+      });
+  });
+}
+
+function readCatalog(data: Record<string, unknown>, account: Account): Catalog {
+  const row = object(data.catalog);
+  if (!row || row.instance_id !== account.instance_id || row.account_id !== account.id ||
+      row.account_revision !== account.revision || row.origin !== 'manual_staging' || row.published !== false ||
+      !isSourceEvidence(row.source_lock) || !sameEvidence(row.source_lock, account.source_lock) ||
+      typeof row.catalog_revision !== 'number' || !Number.isInteger(row.catalog_revision) ||
+      row.catalog_revision < 0 || row.catalog_revision > 256 || !Array.isArray(row.model_ids) ||
+      !row.model_ids.every((id): id is string => typeof id === 'string') || !validIds(row.model_ids) ||
+      (row.catalog_revision === 0 && row.model_ids.length !== 0)) {
+    throw new Error('Invalid manual catalog receipt');
+  }
+  return { revision: row.catalog_revision, ids: row.model_ids };
+}
+
+function AccountCatalogEditor({ account, disabled, onGone }: {
+  account: Account; disabled: boolean; onGone: () => void;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState<Catalog | null>(null);
+  const [input, setInput] = useState('');
+  const [notice, setNotice] = useState('');
+  const [failed, setFailed] = useState(false);
+  const inflight = useRef<AbortController | null>(null);
+  const path = `${PATH}/${encodeURIComponent(account.id)}/catalog`;
+
+  useEffect(() => () => inflight.current?.abort(), []);
+
+  const load = async (signal: AbortSignal) => {
+    setDraft(null);
+    setFailed(false);
+    try {
+      const found = readCatalog(await request(signal, path), account);
+      if (!signal.aborted) {
+        setDraft(found);
+        setInput(found.ids.join('\n'));
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (status(error) === 404 || status(error) === 409 || status(error) === 503) onGone();
+      else setFailed(true);
+    }
+  };
+
+  const run = (action: (signal: AbortSignal) => Promise<void>) => {
+    if (inflight.current) return;
+    const active = new AbortController();
+    inflight.current = active;
+    setBusy(true);
+    void action(active.signal).finally(() => {
+      if (inflight.current === active) {
+        inflight.current = null;
+        setBusy(false);
+      }
+    });
+  };
+
+  const toggle = () => {
+    if (open) {
+      inflight.current?.abort();
+      inflight.current = null;
+      setBusy(false);
+      setOpen(false);
+      return;
+    }
+    setNotice('');
+    setOpen(true);
+    run(load);
+  };
+
+  const ids = input === '' ? [] : input.split('\n');
+  const valid = validIds(ids);
+  const changed = draft !== null && input !== draft.ids.join('\n');
+  const save = () => {
+    if (!draft || !valid || !changed || draft.revision >= 256) return;
+    run(async signal => {
+      setNotice('');
+      try {
+        const saved = readCatalog(await request(signal, path, {
+          expected_account_revision: account.revision,
+          expected_catalog_revision: draft.revision,
+          model_ids: ids,
+        }, 'PUT'), account);
+        if (saved.revision !== draft.revision + 1 || !ids.every((id, i) => saved.ids[i] === id) ||
+            saved.ids.length !== ids.length) throw new Error('Mismatched saved manual catalog');
+        if (signal.aborted) return;
+        setDraft(saved);
+        setNotice(t('模型草稿已保存，仍未发布。'));
+      } catch (error) {
+        if (signal.aborted) return;
+        setNotice(status(error) === 409
+          ? t('草稿版本已变化；本次未保存，请核对草稿。')
+          : t('无法确认操作结果，请先核对列表再试。'));
+        await load(signal);
+      }
+    });
+  };
+
+  return <>
+    <Button variant="outline" size="sm" disabled={disabled} aria-expanded={open} onClick={toggle}>
+      {open ? t('收起模型草稿') : t('模型草稿')}
+    </Button>
+    {open && <section className="plugin-account-catalog" aria-label={t('模型草稿')}>
+      <p>{t('仅手工暂存，未发布，不会出现在客户模型列表或参与路由。')}</p>
+      <p role="status">{notice}</p>
+      {busy && !draft && <SkeletonList rows={1} />}
+      {failed && <>
+        <p role="alert">{t('无法读取模型草稿。')}</p>
+        <Button variant="outline" size="sm" disabled={busy || disabled} onClick={() => { setNotice(''); run(load); }}>
+          {t('重新读取草稿')}
+        </Button>
+      </>}
+      {draft && <>
+        <Textarea
+          label={t('模型标识（每行一个）')}
+          hint={t('区分大小写，不要留空行或首尾空白；清空文本可清空草稿。')}
+          error={valid ? undefined : t('模型标识无效：最多 32 个，不能重复，每个最多 128 字节，合计最多 2048 字节。')}
+          value={input}
+          disabled={busy || disabled || draft.revision >= 256}
+          onChange={event => setInput(event.target.value)}
+          rows={4}
+          spellCheck={false}
+        />
+        {draft.revision >= 256 && <p>{t('此账号的模型草稿已达到可修改次数上限。')}</p>}
+        <Button size="sm" loading={busy} disabled={disabled || !valid || !changed || draft.revision >= 256} onClick={save}>
+          {t('保存模型草稿')}
+        </Button>
+      </>}
+    </section>}
+  </>;
 }
 
 export default function PluginAccountPreEnrollments(): JSX.Element {
@@ -192,9 +342,17 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
         {state.accounts.length === 0 ? <p>{t('暂无账号预登记。')}</p> : (
           <ul className="plugin-account-rows">
             {state.accounts.map(account => <li key={account.id}>
-              <div><strong>{account.source_lock.id} · {account.source_lock.version}</strong><br /><code>{account.id}</code></div>
+              <div className="plugin-account-summary"><strong>{account.source_lock.id} · {account.source_lock.version}</strong><br /><code>{account.id}</code></div>
               <span>{account.status === 'revoked' ? t('已撤销') : t('已预登记 · 未启用')}</span>
-              {account.status === 'pre_enrolled' && <Button variant="outline" size="sm" disabled={pending} onClick={() => confirmRevoke(account)}>{t('撤销预登记')}</Button>}
+              {account.status === 'pre_enrolled' && <>
+                <Button variant="outline" size="sm" disabled={pending} onClick={() => confirmRevoke(account)}>{t('撤销预登记')}</Button>
+                <AccountCatalogEditor account={account} disabled={pending} onGone={() => {
+                  const signal = controller.current?.signal;
+                  if (!signal) return;
+                  setNotice(t('记录已变化，请核对更新后的列表。'));
+                  void reload(signal);
+                }} />
+              </>}
             </li>)}
           </ul>
         )}

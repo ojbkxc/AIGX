@@ -9,8 +9,9 @@
   padding: 10px 0;
   border-bottom: 1px solid var(--border-color);
 }
-.plugin-account-pre-enrollments .plugin-account-rows li div { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.plugin-account-pre-enrollments .plugin-account-rows .plugin-account-summary { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .plugin-account-pre-enrollments .plugin-account-rows li span { color: var(--text-muted); font-size: 12px; }
 .plugin-account-pre-enrollments .plugin-account-rows li code { font-size: 11px; color: var(--text-muted); }
 .plugin-account-pre-enrollments .plugin-account-source { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 12px; }
 .plugin-account-pre-enrollments .plugin-account-source .form-group { flex: 1 1 240px; min-width: 0; margin-bottom: 0; }
+.plugin-account-pre-enrollments .plugin-account-catalog { flex: 1 0 100%; min-width: 0; padding-top: 4px; }

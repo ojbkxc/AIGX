@@ -9515,5 +9515,17 @@
   "没有可用的来源记录。请先在插件目录记录离线证据。": "No source evidence is available. Record offline evidence in the plugin catalog first.",
   "来源记录": "Recorded source",
   "选择已记录的来源": "Select a recorded source",
-  "保存预登记": "Save pre-enrollment"
+  "保存预登记": "Save pre-enrollment",
+  "收起模型草稿": "Close model draft",
+  "模型草稿": "Model draft",
+  "仅手工暂存，未发布，不会出现在客户模型列表或参与路由。": "Manually staged only. Not published, shown to clients, or used for routing.",
+  "模型草稿已保存，仍未发布。": "Model draft saved. It remains unpublished.",
+  "草稿版本已变化；本次未保存，请核对草稿。": "The draft changed. Your changes were not saved; check the draft.",
+  "无法读取模型草稿。": "Could not load the model draft.",
+  "重新读取草稿": "Reload draft",
+  "模型标识（每行一个）": "Model IDs (one per line)",
+  "区分大小写，不要留空行或首尾空白；清空文本可清空草稿。": "IDs are case-sensitive. Do not leave blank lines or leading or trailing whitespace. Empty text clears the draft.",
+  "模型标识无效：最多 32 个，不能重复，每个最多 128 字节，合计最多 2048 字节。": "Invalid IDs: use up to 32 unique IDs, up to 128 bytes each and 2048 bytes total.",
+  "此账号的模型草稿已达到可修改次数上限。": "This account's model draft has reached its edit limit.",
+  "保存模型草稿": "Save model draft"
 }
