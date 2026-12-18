@@ -199,7 +199,11 @@ async fn renew_one(state: &AppState, id: &str, now: i64) -> anyhow::Result<bool>
         // A completed matching receipt must already have advanced this cursor.
         return Ok(false);
     }
-    if consent.status != RenewalStatus::Enabled || consent.next_due_at > now || another_pending {
+    if consent.status != RenewalStatus::Enabled
+        || consent.next_due_at > now
+        || another_pending
+        || state.redemption_store.has_pending_subscription_claim(id)
+    {
         return Ok(false);
     }
     let Some(sub) = state.subscription_store.get(&consent.subscription_id) else {

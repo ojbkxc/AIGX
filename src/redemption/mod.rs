@@ -9,7 +9,7 @@
 use parking_lot::RwLock;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::storage::FileStore;
@@ -75,6 +75,17 @@ enum ClaimState {
 
 #[derive(Debug)]
 pub(crate) struct InvalidRedemption(&'static str);
+
+#[derive(Debug)]
+pub(crate) struct SubscriptionClaimConflict;
+
+impl std::fmt::Display for SubscriptionClaimConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("还有未完成的订阅操作，请先重试原订单或兑换码")
+    }
+}
+
+impl std::error::Error for SubscriptionClaimConflict {}
 
 impl std::fmt::Display for InvalidRedemption {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -187,6 +198,7 @@ pub struct RedemptionStore {
     store: Arc<FileStore>,
     by_id: RwLock<HashMap<String, Redemption>>,
     by_code: RwLock<HashMap<String, String>>, // code -> id
+    pending_subscription_by_user: RwLock<HashMap<String, HashSet<String>>>,
 }
 
 impl RedemptionStore {
@@ -195,6 +207,7 @@ impl RedemptionStore {
             store,
             by_id: RwLock::new(HashMap::new()),
             by_code: RwLock::new(HashMap::new()),
+            pending_subscription_by_user: RwLock::new(HashMap::new()),
         };
         let _ = s.load();
         s
@@ -204,10 +217,13 @@ impl RedemptionStore {
         let keys = self.store.list("redemption:")?;
         let mut by_id = self.by_id.write();
         let mut by_code = self.by_code.write();
+        let mut pending = self.pending_subscription_by_user.write();
         by_id.clear();
         by_code.clear();
+        pending.clear();
         for key in &keys {
             if let Some(r) = self.store.get::<Redemption>(key)? {
+                Self::index_subscription_claim(&mut pending, &r);
                 by_id.insert(r.id.clone(), r.clone());
                 by_code.insert(r.code.clone(), r.id.clone());
             }
@@ -500,9 +516,44 @@ impl RedemptionStore {
         Ok(())
     }
 
-    /// Reserve the immutable code ID for this user before touching the wallet.
-    /// Stored Pending claims remain recoverable across restart and expiration.
+    #[cfg(test)]
     pub(crate) fn claim_for_wallet(&self, code: &str, user_id: &str) -> anyhow::Result<Redemption> {
+        self.claim_for_wallet_with_policy(code, user_id, false)
+    }
+
+    pub(crate) fn has_pending_subscription_claim(&self, user_id: &str) -> bool {
+        self.pending_subscription_by_user
+            .read()
+            .contains_key(user_id)
+    }
+
+    fn index_subscription_claim(index: &mut HashMap<String, HashSet<String>>, claim: &Redemption) {
+        let Some(user_id) = claim.used_by.as_ref().filter(|_| claim.plan_id.is_some()) else {
+            return;
+        };
+        if claim.status == STATUS_USED && claim.claim_state == Some(ClaimState::Pending) {
+            index
+                .entry(user_id.clone())
+                .or_default()
+                .insert(claim.id.clone());
+        } else if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            index.entry(user_id.clone())
+        {
+            entry.get_mut().remove(&claim.id);
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
+    }
+
+    /// The caller holds the shared per-account subscription lock. Reject new
+    /// conflicting claims before burning the code; always allow original replays.
+    pub(crate) fn claim_for_wallet_with_policy(
+        &self,
+        code: &str,
+        user_id: &str,
+        wallet_purchase_pending: bool,
+    ) -> anyhow::Result<Redemption> {
         let mut by_id = self.by_id.write();
         let id = self
             .by_code
@@ -513,6 +564,28 @@ impl RedemptionStore {
         let key = format!("redemption:{id}");
         let owner = user_id.to_owned();
         let code = code.to_owned();
+        let candidate = by_id
+            .get(&id)
+            .ok_or(InvalidRedemption("invalid redemption code"))?;
+        let linkage = (candidate.plan_id.clone(), candidate.batch_id.clone());
+        let has_other_claim = linkage.0.is_some()
+            && self
+                .pending_subscription_by_user
+                .read()
+                .get(user_id)
+                .is_some_and(|claims| !claims.contains(&id) || claims.len() > 1);
+        if candidate.plan_id.is_some()
+            && candidate.status == STATUS_UNUSED
+            && candidate.archived_at.is_none()
+            && !candidate.is_expired()
+            && candidate.recipient_id.as_deref().is_none_or(|id| id == user_id)
+            && !wallet_purchase_pending
+            && !has_other_claim
+        {
+            // Validate the immutable issuance receipt outside the store mutation
+            // (which can hold a database write lock). Pin the same linkage below.
+            self.plan_for_claim(candidate)?;
+        }
         let saved = self.store.mutate::<Redemption, _>(&key, move |current| {
             let mut claim = current.ok_or(InvalidRedemption("invalid redemption code"))?;
             anyhow::ensure!(
@@ -538,11 +611,20 @@ impl RedemptionStore {
                 claim.quota > 0 || (claim.quota == 0 && claim.plan_id.is_some()),
                 InvalidRedemption("invalid redemption amount")
             );
+            anyhow::ensure!(
+                (&claim.plan_id, &claim.batch_id) == (&linkage.0, &linkage.1),
+                InvalidRedemption("redemption code changed; retry")
+            );
+            anyhow::ensure!(
+                claim.plan_id.is_none() || (!wallet_purchase_pending && !has_other_claim),
+                SubscriptionClaimConflict
+            );
             claim.status = STATUS_USED;
             claim.used_by = Some(owner);
             claim.claim_state = Some(ClaimState::Pending);
             Ok(claim)
         })?;
+        Self::index_subscription_claim(&mut self.pending_subscription_by_user.write(), &saved);
         by_id.insert(id, saved.clone());
         Ok(saved)
     }
@@ -568,6 +650,7 @@ impl RedemptionStore {
             }
             Ok(claim)
         })?;
+        Self::index_subscription_claim(&mut self.pending_subscription_by_user.write(), &saved);
         by_id.insert(id.to_owned(), saved);
         Ok(finalized.load(std::sync::atomic::Ordering::Relaxed))
     }
@@ -698,6 +781,93 @@ mod tests {
         assert_eq!(claim.quota, 0);
         assert_eq!(store.plan_for_claim(&claim).unwrap().total_amount, 123);
         assert!(store.issue_batch(op, spec, None).unwrap().1);
+    }
+
+    #[test]
+    fn pending_subscription_operations_do_not_consume_another_plan_voucher() {
+        let dir = TempDir::new().unwrap();
+        let db = Arc::new(FileStore::new(dir.path().to_owned()));
+        let store = RedemptionStore::new(db.clone());
+        let plan: crate::plan::Plan = serde_json::from_value(serde_json::json!({
+            "id": "p1", "name": "Plus", "plan_type": "subscription", "enabled": true,
+            "duration_unit": "day", "duration_value": 30, "total_amount": 6000,
+            "created_at": 1, "updated_at": 1
+        }))
+        .unwrap();
+        let spec = IssueSpec {
+            count: 2,
+            quota: 0,
+            name: "members".into(),
+            expires_at: 0,
+            recipient_id: None,
+            plan_id: Some(plan.id.clone()),
+        };
+        let (codes, _) = store
+            .issue_batch(uuid::Uuid::new_v4(), spec.clone(), Some(plan.clone()))
+            .unwrap();
+        let mut pro = plan;
+        pro.id = "p2".into();
+        pro.name = "Pro".into();
+        pro.total_amount = 12_000;
+        let pro_spec = IssueSpec {
+            count: 1,
+            plan_id: Some(pro.id.clone()),
+            ..spec
+        };
+        let (pro_codes, _) = store
+            .issue_batch(uuid::Uuid::new_v4(), pro_spec, Some(pro))
+            .unwrap();
+        let first = &codes[0];
+        let second = &codes[1];
+        let third = &pro_codes[0];
+        let error = store
+            .claim_for_wallet_with_policy(&first.code, "owner", true)
+            .unwrap_err();
+        assert!(error.is::<SubscriptionClaimConflict>());
+        assert!(!store.has_pending_subscription_claim("owner"));
+        store.claim_for_wallet(&first.code, "owner").unwrap();
+        assert!(store.has_pending_subscription_claim("owner"));
+        assert!(!store.has_pending_subscription_claim("another"));
+
+        let wallet_only = store.batch_generate(1, 10, "wallet", 0).unwrap().remove(0);
+        assert!(store
+            .claim_for_wallet_with_policy(&wallet_only.code, "owner", true)
+            .is_ok());
+        drop(store);
+        let store = RedemptionStore::new(db);
+        store.load().unwrap();
+        assert!(store.has_pending_subscription_claim("owner"));
+        let error = store.claim_for_wallet(&second.code, "owner").unwrap_err();
+        assert!(error.is::<SubscriptionClaimConflict>());
+        let replay = store
+            .claim_for_wallet_with_policy(&first.code, "owner", true)
+            .unwrap();
+        assert_eq!(replay.id, first.id);
+        assert!(store.complete_wallet_claim(&first.id, "owner").unwrap());
+        assert!(!store.has_pending_subscription_claim("owner"));
+        let barrier = std::sync::Barrier::new(2);
+        let (second_result, third_result) = std::thread::scope(|scope| {
+            let second_result = scope.spawn(|| {
+                barrier.wait();
+                store.claim_for_wallet(&second.code, "owner")
+            });
+            let third_result = scope.spawn(|| {
+                barrier.wait();
+                store.claim_for_wallet(&third.code, "owner")
+            });
+            (second_result.join().unwrap(), third_result.join().unwrap())
+        });
+        let (winner, unconsumed, conflict) = match (second_result, third_result) {
+            (Ok(winner), Err(conflict)) => (winner, third, conflict),
+            (Err(conflict), Ok(winner)) => (winner, second, conflict),
+            _ => panic!("only one of the concurrent claims can start"),
+        };
+        assert!(conflict.is::<SubscriptionClaimConflict>());
+        assert!(store.complete_wallet_claim(&winner.id, "owner").unwrap());
+        assert_eq!(
+            store.claim_for_wallet(&unconsumed.code, "owner").unwrap().id,
+            unconsumed.id
+        );
     }
 
     #[test]

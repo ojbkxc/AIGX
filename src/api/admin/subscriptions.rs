@@ -38,7 +38,7 @@ const PURCHASE_STRIPES: usize = 64;
 static PURCHASE_LOCKS: LazyLock<[tokio::sync::Mutex<()>; PURCHASE_STRIPES]> =
     LazyLock::new(|| std::array::from_fn(|_| tokio::sync::Mutex::new(())));
 
-fn purchase_lock(user_id: &str) -> &'static tokio::sync::Mutex<()> {
+pub(super) fn purchase_lock(user_id: &str) -> &'static tokio::sync::Mutex<()> {
     let mut hash = DefaultHasher::new();
     user_id.hash(&mut hash);
     &PURCHASE_LOCKS[(hash.finish() % PURCHASE_STRIPES as u64) as usize]
@@ -165,6 +165,12 @@ pub async fn handle_subscription_balance_pay(
     if another_pending {
         return Err(error_response(
             "还有未完成的订阅购买，请用原操作编号继续",
+            StatusCode::CONFLICT,
+        ));
+    }
+    if state.redemption_store.has_pending_subscription_claim(&user.id) {
+        return Err(error_response(
+            "还有未完成的订阅兑换，请先重试原兑换码",
             StatusCode::CONFLICT,
         ));
     }
@@ -301,14 +307,13 @@ fn grant_locked(
     Ok(saved)
 }
 
-/// Called exclusively from the redemption blocking worker.
-pub(super) fn grant_voucher(
+/// The redemption blocking worker keeps the account lock from claim to posting.
+pub(super) fn grant_claimed_voucher(
     state: &AppState,
     user_id: &str,
     plan: &Plan,
     id: &str,
 ) -> anyhow::Result<()> {
-    let _guard = purchase_lock(user_id).blocking_lock();
     grant_locked(state, user_id, plan, format!("voucher-{id}"), "redemption")?;
     Ok(())
 }
@@ -410,11 +415,18 @@ pub async fn handle_subscription_admin_bind(
         .ok_or_else(|| error_response("用户不存在", StatusCode::NOT_FOUND))?;
 
     let _purchase = purchase_lock(&user.id).lock().await;
+    let pending = || {
+        state.user_store.has_pending_balance_purchase(&user.id)
+            || state.redemption_store.has_pending_subscription_claim(&user.id)
+    };
     if let Some(operation) = body.operation_id {
         let uuid = uuid::Uuid::parse_str(&operation)
             .map_err(|_| error_response("Invalid operation ID", StatusCode::BAD_REQUEST))?;
         let id = format!("gift-{uuid}");
         let replayed = state.subscription_store.get(&id).is_some();
+        if !replayed && pending() {
+            return Err(subscription_grant_pending());
+        }
         let sub = grant_locked(&state, &user.id, &plan, id, "admin")
             .map_err(|_| error_response("Subscription grant unavailable", StatusCode::CONFLICT))?;
         if !replayed {
@@ -431,6 +443,9 @@ pub async fn handle_subscription_admin_bind(
         return Ok(Json(
             json!({ "success": true, "data": sub_json(&sub, Some(&plan)), "replayed": replayed }),
         ));
+    }
+    if pending() {
+        return Err(subscription_grant_pending());
     }
     let now = chrono::Utc::now().timestamp();
     let end_time = calc_plan_end(now, &plan)
@@ -495,6 +510,13 @@ pub async fn handle_subscription_admin_bind(
             StatusCode::INTERNAL_SERVER_ERROR,
         )),
     }
+}
+
+fn subscription_grant_pending() -> (StatusCode, Json<Value>) {
+    error_response(
+        "该账号有未完成的订阅操作，请先恢复原操作",
+        StatusCode::CONFLICT,
+    )
 }
 
 /// GET /api/subscription/admin/users/:id/subscriptions — 查看指定用户的订阅。

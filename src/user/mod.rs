@@ -1085,6 +1085,12 @@ impl UserStore {
             .is_some_and(|user| user.status == "active")
     }
 
+    pub(crate) fn has_pending_balance_purchase(&self, id: &str) -> bool {
+        self.by_id.read().get(id).is_some_and(|user| {
+            user.balance_purchases.values().any(|entry| !entry.completed)
+        })
+    }
+
     pub(crate) fn renewal_consent(&self, id: &str) -> Option<RenewalConsent> {
         self.by_id.read().get(id)?.auto_renew.clone()
     }

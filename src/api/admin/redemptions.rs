@@ -380,13 +380,21 @@ pub async fn handle_redeem(
     let redemption = state.redemption_store.clone();
     let grant_state = state.clone();
     let user_id = user.id.clone();
+    let guard = super::subscriptions::purchase_lock(&user_id).lock().await;
     let result = tokio::task::spawn_blocking(move || {
-        let claim = redemption.claim_for_wallet(&body.code, &user_id)?;
+        let _guard = guard;
+        let wallet_pending = grant_state.user_store.has_pending_balance_purchase(&user_id);
+        let claim = redemption.claim_for_wallet_with_policy(&body.code, &user_id, wallet_pending)?;
         let already_posted = crate::redemption::RedemptionStore::wallet_claim_posted(&claim);
         let replayed = if !already_posted {
             if claim.plan_id.is_some() {
                 let plan = redemption.plan_for_claim(&claim)?;
-                super::subscriptions::grant_voucher(&grant_state, &user_id, &plan, &claim.id)?;
+                super::subscriptions::grant_claimed_voucher(
+                    &grant_state,
+                    &user_id,
+                    &plan,
+                    &claim.id,
+                )?;
             } else {
                 let credited = grant_state.user_store.credit_redemption_once(
                     &user_id,
@@ -425,6 +433,9 @@ pub async fn handle_redeem(
         }
         Ok(Err(error)) if error.is::<crate::redemption::InvalidRedemption>() => {
             error_response(&error.to_string(), StatusCode::BAD_REQUEST).into_response()
+        }
+        Ok(Err(error)) if error.is::<crate::redemption::SubscriptionClaimConflict>() => {
+            error_response(&error.to_string(), StatusCode::CONFLICT).into_response()
         }
         _ => {
             tracing::warn!(user_id = %user.id, "Redemption unavailable; claim may still be recoverable");
