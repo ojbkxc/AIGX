@@ -1460,6 +1460,15 @@ export default function PurgeConsole(): JSX.Element {
     () => findDuplicates(draft?.structured_templates?.map((tpl) => tpl.name) ?? []),
     [draft?.structured_templates],
   );
+  // 规则搜索的结果同一区块里既用于计数、又用于渲染；每次渲染只过滤一遍。
+  const deadZoneFiltered = useMemo(
+    () => filterRules(draft?.rewrite_rules ?? [], deadZoneQuery),
+    [draft?.rewrite_rules, deadZoneQuery],
+  );
+  const synonymFiltered = useMemo(
+    () => filterRules(draft?.synonym_pairs ?? [], synonymQuery),
+    [draft?.synonym_pairs, synonymQuery],
+  );
 
   // 未保存离开保护：关闭/刷新页签前弹浏览器原生确认（dirty 时才挂监听）
   useEffect(() => {
@@ -3398,7 +3407,7 @@ export default function PurgeConsole(): JSX.Element {
             {deadZoneQuery.trim() ? (
               <span className="purge-hint">
                 {t('匹配 {{n}} / {{total}} 条', {
-                  n: filterRules(draft.rewrite_rules, deadZoneQuery).length,
+                  n: deadZoneFiltered.length,
                   total: draft.rewrite_rules.length,
                 })}
               </span>
@@ -3483,7 +3492,7 @@ export default function PurgeConsole(): JSX.Element {
           <p className="purge-empty" data-purge-fix="dead-zone-table">{t('暂无改写规则，点击右上角「添加规则」新建一条')}</p>
         ) : (
           <div className="purge-rules" ref={rulesRef} data-purge-fix="dead-zone-table">
-            {filterRules(draft.rewrite_rules, deadZoneQuery)
+            {deadZoneFiltered
               .filter(({ index }) => !deadZoneIssuesOnly || deadZoneIssues.has(index))
               .map(({ rule, index }) => (
               <RuleRow
@@ -3597,7 +3606,7 @@ export default function PurgeConsole(): JSX.Element {
             {synonymQuery.trim() ? (
               <span className="purge-hint">
                 {t('匹配 {{n}} / {{total}} 条', {
-                  n: filterRules(draft.synonym_pairs, synonymQuery).length,
+                  n: synonymFiltered.length,
                   total: draft.synonym_pairs.length,
                 })}
               </span>
@@ -3646,7 +3655,7 @@ export default function PurgeConsole(): JSX.Element {
           <p className="purge-empty" data-purge-fix="synonym-table">{t('暂无同义词，点击右上角「添加规则」新建一条')}</p>
         ) : (
           <div className="purge-rules" ref={synRulesRef} data-purge-fix="synonym-table">
-            {filterRules(draft.synonym_pairs, synonymQuery)
+            {synonymFiltered
               .filter(({ index }) => !synonymIssuesOnly || synonymIssues.has(index))
               .map(({ rule, index }) => (
               <RuleRow

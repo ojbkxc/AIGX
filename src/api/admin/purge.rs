@@ -275,19 +275,19 @@ pub async fn handle_list_purge_presets(
         let pinned = settings.auto_preset_id.trim();
         // 通用兜底开关与数据面同参：关掉时这里的 `match`/`applied` 必须一起变成
         // `None`/`false`，否则列表会承诺一条实际不会前插的正文。
-        let hit = presets::preset_for_model(model, pinned, settings.universal_fallback);
+        let hit = presets::preset_for_model_ref(model, pinned, settings.universal_fallback);
         let match_kind = hit.as_ref().map(|(_, kind)| match kind {
             presets::PresetMatch::Exact => "exact",
             presets::PresetMatch::Family => "family",
             presets::PresetMatch::Universal => "universal",
             presets::PresetMatch::Pinned => "pinned",
         });
-        let preset_id = hit.as_ref().map(|(detail, _)| detail.id.clone());
+        let preset_id = hit.as_ref().map(|(preset, _)| preset.id);
         // 与 `purge::apply_auto_preset` 的前置条件逐条对齐：总开关 ∧ 自动套用 ∧
         // 命中 ∧ 正文非空。这里不改写任何东西，只回答「会不会套」。
         let body_not_empty = hit
             .as_ref()
-            .is_some_and(|(detail, _)| !detail.body.trim().is_empty());
+            .is_some_and(|(preset, _)| !preset.body.trim().is_empty());
         let applied = settings.enabled && settings.auto_preset && body_not_empty;
         json!({
             "model": model,
@@ -742,8 +742,11 @@ fn preset_match_for_row(
     model: &crate::model::manage::ManageModel,
     pinned_id: &str,
     allow_universal: bool,
-) -> Option<(presets::PresetDetail, presets::PresetMatch)> {
-    if let Some(hit) = presets::preset_for_model(&model.id, pinned_id, false) {
+) -> Option<(
+    &'static crate::purge::preset_catalog::BuiltinPreset,
+    presets::PresetMatch,
+)> {
+    if let Some(hit) = presets::preset_for_model_ref(&model.id, pinned_id, false) {
         return Some(hit);
     }
     if is_image_model(&model.capabilities) {
@@ -751,7 +754,7 @@ fn preset_match_for_row(
             .alias_entries
             .iter()
             .filter(|entry| entry.enabled)
-            .find_map(|entry| presets::preset_for_model(&entry.alias, pinned_id, false))
+            .find_map(|entry| presets::preset_for_model_ref(&entry.alias, pinned_id, false))
         {
             return Some(hit);
         }
@@ -759,7 +762,7 @@ fn preset_match_for_row(
     if !allow_universal {
         return None;
     }
-    presets::preset_for_model(&model.id, pinned_id, true)
+    presets::preset_for_model_ref(&model.id, pinned_id, true)
 }
 
 /// 套甲总览的全部行（纯函数：模型视图 × 配置 → 行）。
@@ -780,17 +783,17 @@ fn coverage_rows(
         // 图片端点与文本同口径：都吃 `universal_fallback`（图片模型也要能正确套甲）。
         let allow_universal = settings.universal_fallback;
         let (kind, pid, title) = match preset_match_for_row(m, &pinned_id, allow_universal) {
-            Some((detail, crate::purge::presets::PresetMatch::Pinned)) => {
-                ("pinned", Some(detail.id), Some(detail.title))
+            Some((preset, crate::purge::presets::PresetMatch::Pinned)) => {
+                ("pinned", Some(preset.id), Some(preset.title))
             }
-            Some((detail, crate::purge::presets::PresetMatch::Exact)) => {
-                ("exact", Some(detail.id), Some(detail.title))
+            Some((preset, crate::purge::presets::PresetMatch::Exact)) => {
+                ("exact", Some(preset.id), Some(preset.title))
             }
-            Some((detail, crate::purge::presets::PresetMatch::Family)) => {
-                ("family", Some(detail.id), Some(detail.title))
+            Some((preset, crate::purge::presets::PresetMatch::Family)) => {
+                ("family", Some(preset.id), Some(preset.title))
             }
-            Some((detail, crate::purge::presets::PresetMatch::Universal)) => {
-                ("universal", Some(detail.id), Some(detail.title))
+            Some((preset, crate::purge::presets::PresetMatch::Universal)) => {
+                ("universal", Some(preset.id), Some(preset.title))
             }
             None => ("none", None, None),
         };
@@ -799,8 +802,8 @@ fn coverage_rows(
             provider: m.provider.clone(),
             owned_by: m.owned_by.clone(),
             match_kind: kind.to_string(),
-            preset_id: pid,
-            preset_title: title,
+            preset_id: pid.map(str::to_string),
+            preset_title: title.map(str::to_string),
             in_fallback: fallback.contains(&m.id.to_ascii_lowercase()),
             image_model,
         });

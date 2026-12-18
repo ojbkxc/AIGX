@@ -490,14 +490,15 @@ impl Applied {
     ///
     /// 只写明细、不碰任何统计计数器——统计由数据面在确认命中后显式调
     /// [`record_auto_preset_hit`]，预览/重放路径则永远不计。
-    pub fn record_auto_preset(
+    /// 入参用编译期预设引用：只取 id，不克隆 6–25 KB 正文。
+    pub fn record_auto_preset_ref(
         &mut self,
-        preset: &presets::PresetDetail,
+        preset: &preset_catalog::BuiltinPreset,
         kind: presets::PresetMatch,
     ) {
         self.changed = true;
         self.detail.auto_preset_applied = true;
-        self.detail.auto_preset_id = preset.id.clone();
+        self.detail.auto_preset_id = preset.id.to_string();
         self.detail.auto_preset_match = preset_match_label(kind).to_string();
     }
 }
@@ -1072,7 +1073,7 @@ pub fn preview_request(
     let mut applied = apply_inner(messages, cfg, false, false);
     if !model.trim().is_empty() {
         if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
-            applied.record_auto_preset(&preset, kind);
+            applied.record_auto_preset_ref(preset, kind);
             // 注意：**不**调 record_auto_preset_hit()——预览不写统计（与 synonym 同口径）
         }
     }
@@ -1086,7 +1087,7 @@ pub fn preview_request(
 pub fn apply_request(messages: &mut Vec<ChatMessage>, cfg: &PurgeSettings, model: &str) -> Applied {
     let mut applied = apply_messages(messages, cfg);
     if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
-        applied.record_auto_preset(&preset, kind);
+        applied.record_auto_preset_ref(preset, kind);
         record_auto_preset_hit();
     }
     applied
@@ -1101,7 +1102,7 @@ pub fn apply_request_without_stats(
 ) -> Applied {
     let mut applied = apply_inner(messages, cfg, false, true);
     if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
-        applied.record_auto_preset(&preset, kind);
+        applied.record_auto_preset_ref(preset, kind);
     }
     applied
 }
@@ -1137,13 +1138,13 @@ fn apply_auto_preset_with_match(
     messages: &mut Vec<ChatMessage>,
     cfg: &PurgeSettings,
     model: &str,
-) -> Option<(presets::PresetDetail, presets::PresetMatch)> {
+) -> Option<(&'static preset_catalog::BuiltinPreset, presets::PresetMatch)> {
     if !cfg.enabled || !cfg.auto_preset {
         return None;
     }
     let (preset, kind) =
-        presets::preset_for_model(model, cfg.auto_preset_id.as_str(), cfg.universal_fallback)?;
-    let body = preset.body.as_str();
+        presets::preset_for_model_ref(model, cfg.auto_preset_id.as_str(), cfg.universal_fallback)?;
+    let body = preset.body;
     if body.trim().is_empty() {
         return None;
     }
@@ -1210,7 +1211,7 @@ pub fn govern_image_prompt(
     let mut messages = messages;
     let mut purge = Applied::default();
     if let Some((preset, kind)) = apply_auto_preset_with_match(&mut messages, purge_cfg, model) {
-        purge.record_auto_preset(&preset, kind);
+        purge.record_auto_preset_ref(preset, kind);
         changed = true;
     }
     if !changed {

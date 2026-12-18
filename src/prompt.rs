@@ -27,7 +27,7 @@
 
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::bridge::{ChatMessage, Role};
 use crate::storage::FileStore;
@@ -727,13 +727,19 @@ fn apply_with(
             let mut next = Vec::with_capacity(messages.len() + 1);
             next.push(gateway());
             next.extend(messages.iter().filter(|m| m.role != Role::System).cloned());
-            let cleaned = if replace_reminders {
-                strip_reminders_from_messages(next.clone())
-            } else {
-                None
-            };
-            if let Some(cleaned) = cleaned {
-                next = cleaned;
+            if replace_reminders {
+                // 消费 next（不再整列表深拷贝一次）；清理失败时按原 messages 重建
+                // 未清理版本（旧行为：None 时保留 next 原样）。
+                next = match strip_reminders_from_messages(next) {
+                    Some(cleaned) => cleaned,
+                    None => {
+                        let mut restored = Vec::with_capacity(messages.len() + 1);
+                        restored.push(ChatMessage::system(text));
+                        restored
+                            .extend(messages.iter().filter(|m| m.role != Role::System).cloned());
+                        restored
+                    }
+                };
             }
             Some(next)
         }
@@ -774,27 +780,66 @@ const BEHAVIOR_SECTIONS: &[&str] = &["product_identity", "tone_and_style"];
 const ENV_SECTIONS: &[&str] = &["project_context", "connector-status"];
 const KEEP_ROLES: &[&str] = &["user-context", "additional-data", "craft_mode"];
 
+/// 行为区块清理用到的正则：全部模式的名称来自常量表，进程内只编译一次。
+struct BehaviorRegexes {
+    paired: Vec<Option<Regex>>,
+    self_closing: Option<Regex>,
+    open: Vec<Option<Regex>>,
+    blank_line: Option<Regex>,
+}
+
+fn behavior_regexes() -> &'static BehaviorRegexes {
+    static REGEXES: OnceLock<BehaviorRegexes> = OnceLock::new();
+    REGEXES.get_or_init(|| {
+        let names = BEHAVIOR_SECTIONS
+            .iter()
+            .chain(ENV_SECTIONS.iter())
+            .copied()
+            .collect::<Vec<_>>();
+        let self_closing = format!(r"(?i)<({})\b[^>]*/>", names.join("|"));
+        BehaviorRegexes {
+            paired: BEHAVIOR_SECTIONS
+                .iter()
+                .map(|name| {
+                    RegexBuilder::new(&format!(r"(?is)<{name}\b[^>]*>.*?</{name}\b[^>]*>"))
+                        .size_limit(1 << 20)
+                        .build()
+                        .ok()
+                })
+                .collect(),
+            self_closing: RegexBuilder::new(&self_closing)
+                .size_limit(1 << 20)
+                .build()
+                .ok(),
+            open: BEHAVIOR_SECTIONS
+                .iter()
+                .map(|name| {
+                    RegexBuilder::new(&format!(r"(?i)<{name}\b[^>]*>"))
+                        .size_limit(1 << 20)
+                        .build()
+                        .ok()
+                })
+                .collect(),
+            blank_line: Regex::new(r"\r?\n[ \t]*\r?\n").ok(),
+        }
+    })
+}
+
 /// 删掉文本里的行为区块（成对、自闭合、未闭合三种形态）。无改动返回 None。
 fn strip_text_sections(text: &str) -> Option<String> {
     if !text.contains('<') {
         return None;
     }
+    let regexes = behavior_regexes();
 
     let mut changed = false;
-    let mut next = strip_paired_behavior(text);
+    let mut next = strip_paired_behavior(text, regexes);
     if next != text {
         changed = true;
     }
     // 自闭合写法：<tone_and_style/>（没有内容，拆掉标签即可）。
     // 行为类 + 环境类一并清（Magpie SELF_CLOSING_RE 的四类）。
-    let names = BEHAVIOR_SECTIONS
-        .iter()
-        .chain(ENV_SECTIONS.iter())
-        .copied()
-        .collect::<Vec<_>>()
-        .join("|");
-    let self_closing = format!(r"(?i)<({names})\b[^>]*/>");
-    if let Ok(re) = RegexBuilder::new(&self_closing).size_limit(1 << 20).build() {
+    if let Some(re) = &regexes.self_closing {
         let replaced = re.replace_all(&next, "");
         if replaced != next {
             next = replaced.into_owned();
@@ -804,7 +849,7 @@ fn strip_text_sections(text: &str) -> Option<String> {
 
     // 未闭合写法：客户端写错（只有开标签没有闭标签）。只清到下一个空行，
     // 避免把后面用户真正的正文删掉。
-    if let Some(trimmed) = strip_unclosed_section(&next) {
+    if let Some(trimmed) = strip_unclosed_section(&next, regexes) {
         next = trimmed;
         changed = true;
     }
@@ -818,24 +863,20 @@ fn strip_text_sections(text: &str) -> Option<String> {
 
 /// 成对行为标签：`<product_identity>…</product_identity>`（允许属性与换行）。
 /// 受保护的提醒块只用这一档（Magpie `stripBehaviorOnly`）。
-fn strip_paired_behavior(text: &str) -> String {
+fn strip_paired_behavior(text: &str, regexes: &BehaviorRegexes) -> String {
     let mut next = text.to_string();
-    for name in BEHAVIOR_SECTIONS {
-        let pattern = format!(r"(?is)<{name}\b[^>]*>.*?</{name}\b[^>]*>");
-        if let Ok(re) = RegexBuilder::new(&pattern).size_limit(1 << 20).build() {
-            let replaced = re.replace_all(&next, "");
-            next = replaced.into_owned();
-        }
+    for re in regexes.paired.iter().flatten() {
+        let replaced = re.replace_all(&next, "");
+        next = replaced.into_owned();
     }
     next
 }
 
 /// 未闭合的行为标签：从 `<name ...>` 清到下一个空行（无空行则清到末尾）。
 /// 后面还有配对的闭标签就不算未闭合。
-fn strip_unclosed_section(text: &str) -> Option<String> {
-    for name in BEHAVIOR_SECTIONS {
-        let open = format!(r"(?i)<{name}\b[^>]*>");
-        let Ok(re) = RegexBuilder::new(&open).size_limit(1 << 20).build() else {
+fn strip_unclosed_section(text: &str, regexes: &BehaviorRegexes) -> Option<String> {
+    for (idx, name) in BEHAVIOR_SECTIONS.iter().enumerate() {
+        let Some(re) = regexes.open.get(idx).and_then(Option::as_ref) else {
             continue;
         };
         let Some(m) = re.find(text) else { continue };
@@ -845,8 +886,9 @@ fn strip_unclosed_section(text: &str) -> Option<String> {
         }
         // 找下一个空行（\r?\n[ \t]*\r?\n）
         let tail = &text[m.start()..];
-        let break_at = Regex::new(r"\r?\n[ \t]*\r?\n")
-            .ok()
+        let break_at = regexes
+            .blank_line
+            .as_ref()
             .and_then(|re| re.find(tail).map(|found| found.start()));
         let result = match break_at {
             Some(pos) => format!("{}{}", &text[..m.start()], &tail[pos..]),
@@ -913,7 +955,7 @@ fn rewrite_user_text(text: &str) -> Option<String> {
         let inner = if protected {
             // 受保护块（用户资料 / 附件 / 工作目录）：只清成对行为标签，
             // 环境类与未闭合写法都保留（Magpie `stripBehaviorOnly`）。
-            let stripped = strip_paired_behavior(&block.inner);
+            let stripped = strip_paired_behavior(&block.inner, behavior_regexes());
             (stripped != block.inner).then_some(stripped)
         } else {
             strip_text_sections(&block.inner)
@@ -956,9 +998,15 @@ struct ReminderBlock {
 
 /// 按嵌套深度配对切出所有 `<system-reminder>` 块。没配平的尾部不处理。
 fn split_reminders(text: &str) -> Vec<ReminderBlock> {
-    let Ok(re) = RegexBuilder::new(r"(?i)</?system-reminder\b[^>]*>")
-        .size_limit(1 << 20)
-        .build()
+    static TAG_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let Some(re) = TAG_RE
+        .get_or_init(|| {
+            RegexBuilder::new(r"(?i)</?system-reminder\b[^>]*>")
+                .size_limit(1 << 20)
+                .build()
+                .ok()
+        })
+        .as_ref()
     else {
         return Vec::new();
     };

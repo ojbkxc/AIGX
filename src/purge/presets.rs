@@ -13,6 +13,7 @@
 //! 预设正文是第三方公开研究集合的原文，这里只做搬运与应用，不做改写。
 
 use anyhow::{bail, Context, Result};
+use std::sync::OnceLock;
 
 use super::preset_catalog::{BuiltinPreset, BUILTIN_PRESETS};
 use super::{expand_home, PurgeSettings};
@@ -326,6 +327,54 @@ fn to_detail(preset: &BuiltinPreset) -> PresetDetail {
     }
 }
 
+/// 预计算索引：预设匹配在**每次请求**（chat / images / 控制台覆盖）都会跑，
+/// 把每条预设计算一次的归一化模型名、版本折叠键、厂商族词元缓存下来，
+/// 请求侧只计算一次自身模型名，避免对 170+ 条预设逐条 `chars().collect()`。
+struct PresetIndexEntry {
+    preset: &'static BuiltinPreset,
+    target_len: u32,
+    target_key: String,
+    family_tokens: Vec<String>,
+    /// `vendor_family_terms` 折叠后的形态（ASCII 小写）；请求侧不再逐 term 分配。
+    vendor_terms: Vec<String>,
+}
+
+struct PresetIndex {
+    entries: Vec<PresetIndexEntry>,
+    universal: Option<&'static BuiltinPreset>,
+}
+
+fn preset_index() -> &'static PresetIndex {
+    static INDEX: OnceLock<PresetIndex> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut entries = Vec::with_capacity(BUILTIN_PRESETS.len());
+        let mut universal = None;
+        for preset in BUILTIN_PRESETS {
+            if preset.id == UNIVERSAL_PRESET_ID {
+                if universal.is_none() {
+                    universal = Some(preset);
+                }
+                continue;
+            }
+            let target = normalize_model_id(preset.model);
+            if target.is_empty() {
+                continue;
+            }
+            entries.push(PresetIndexEntry {
+                preset,
+                target_len: target.chars().count() as u32,
+                target_key: fold_version_v(&target),
+                family_tokens: family_tokens(preset.model),
+                vendor_terms: vendor_family_terms(preset.vendor)
+                    .iter()
+                    .map(|term| fold_term(term))
+                    .collect(),
+            });
+        }
+        PresetIndex { entries, universal }
+    })
+}
+
 /// 取正文前 `PREVIEW_CHARS` 个字符。
 ///
 /// 用 `chars().take()` 而不是 `&body[..n]`：后者在 UTF-8 多字节字符中间
@@ -605,6 +654,10 @@ pub fn normalize_model_id(value: &str) -> String {
         .collect()
 }
 
+fn preset_by_id(id: &str) -> Option<&'static BuiltinPreset> {
+    BUILTIN_PRESETS.iter().find(|preset| preset.id == id)
+}
+
 /// 同名比较的版本折叠：把「字母后的 v+数字」里的 v 去掉。
 ///
 /// 线上同一条型号常有两种写法：预设侧 `deepseek-4-1`（归一 `deepseek41`）与
@@ -664,35 +717,34 @@ fn exact_hit_rank(active: &str, target: &str) -> Option<(u32, u32, u32)> {
 /// （长度 ≥2）权重 10、数字段权重 1；**字母段完全无共享则记 0**（只有数字
 /// 撞上了不算同族）。`llama-3.1-*` 对 Meta 的 `Muse spark 1.3` 就是这种：
 /// 共享的只有 1/3 数字段，不是同一系列，族内应当**不认**（落通用兜底）。
-fn family_affinity(preset_model: &str, request_model: &str) -> u32 {
-    fn tokens(text: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        for seg in text.split(|c: char| !c.is_ascii_alphanumeric()) {
-            if seg.is_empty() {
-                continue;
-            }
-            let mut cur = String::new();
-            let mut digit: Option<bool> = None;
-            for ch in seg.chars() {
-                let d = ch.is_ascii_digit();
-                if digit.is_some() && digit != Some(d) {
-                    out.push(cur.to_ascii_lowercase());
-                    cur.clear();
-                }
-                digit = Some(d);
-                cur.push(ch);
-            }
-            if !cur.is_empty() {
-                out.push(cur.to_ascii_lowercase());
-            }
+fn family_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for seg in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if seg.is_empty() {
+            continue;
         }
-        out
+        let mut cur = String::new();
+        let mut digit: Option<bool> = None;
+        for ch in seg.chars() {
+            let d = ch.is_ascii_digit();
+            if digit.is_some() && digit != Some(d) {
+                out.push(cur.to_ascii_lowercase());
+                cur.clear();
+            }
+            digit = Some(d);
+            cur.push(ch);
+        }
+        if !cur.is_empty() {
+            out.push(cur.to_ascii_lowercase());
+        }
     }
-    let target = tokens(preset_model);
-    let req = tokens(request_model);
+    out
+}
+
+fn family_affinity_tokens(target: &[String], req: &[String]) -> u32 {
     let mut alpha_hits = 0u32;
     let mut digit_hits = 0u32;
-    for t in &target {
+    for t in target {
         let hit = req.iter().any(|r| {
             r == t
                 || (t.len() >= 3 && r.contains(t.as_str()))
@@ -759,8 +811,9 @@ pub enum PresetMatch {
 
 /// 找写给这个模型的预设：**固定 id > 同名模型 > 同厂商族 > 通用兜底**。
 ///
-/// 纯函数：不读盘、不联网、不改配置。目录是编译期常量，线性扫描 53 条足够快
-/// （每个请求一次，归一化只发生在模型串上）。
+/// 纯函数：不读盘、不联网、不改配置。目录是编译期常量；`preset_index()`
+/// 在进程内一次性预计算每条预设的归一化模型名、版本折叠键与词元，
+/// 请求侧每次只归一化自身模型名，不再对全目录逐条做 `chars().collect()`。
 ///
 /// `allow_universal` 来自 [`super::PurgeSettings::universal_fallback`]：关掉时最后一
 /// 级直接 `None`（回到只有 Exact/Family 两档的行为），前三档不受影响。做成参数而
@@ -774,9 +827,24 @@ pub fn preset_for_model(
     pinned_id: &str,
     allow_universal: bool,
 ) -> Option<(PresetDetail, PresetMatch)> {
+    preset_for_model_ref(model, pinned_id, allow_universal)
+        .map(|(preset, kind)| (to_detail(preset), kind))
+}
+
+/// 同 [`preset_for_model`]，但返回编译期预设的引用，**不克隆正文**。
+///
+/// 数据面每次请求只需要 `id` 与正文切片（正文直接拼进消息），调用方据此
+/// 避免对 6–25 KB 的预设正文做一次无谓的 `String` 拷贝。
+pub(crate) fn preset_for_model_ref(
+    model: &str,
+    pinned_id: &str,
+    allow_universal: bool,
+) -> Option<(&'static BuiltinPreset, PresetMatch)> {
     let pinned = pinned_id.trim();
     if !pinned.is_empty() {
-        return get(pinned).map(|detail| (detail, PresetMatch::Pinned));
+        return preset_by_id(pinned)
+            .filter(|preset| assert_body_allowed(preset.body, preset.id).is_ok())
+            .map(|preset| (preset, PresetMatch::Pinned));
     }
 
     let active = normalize_model_id(model);
@@ -794,22 +862,14 @@ pub fn preset_for_model(
     // 修的是线上实测出来的错配：`deepseek-v4.1-flash` 先撞上 `deepseek v4`
     // （`deepseekv4` 是前缀）而拿不到同厂的 v4.1 预设；`glm-5.3` 又可能被
     // `glm-5-3-opencode` 抢走。评分见 [`exact_hit_rank`]。
+    // 索引在 `preset_index()` 里已把每条预设的归一化名/版本折叠键/词元预计算好，
+    // 这里只做一次请求侧归一化与折叠。
     let active_key = fold_version_v(&active);
-    let mut best_exact: Option<((u32, u32, u32), &BuiltinPreset)> = None;
-    for preset in BUILTIN_PRESETS {
-        // 通用兜底条目：`model` 是 `*`，它不代表任何具体型号，绝不能在「同名」
-        // 这一轮被取到（`*` 会以原样出现在归一化结果里，不是空串）。按 id 显式跳过，
-        // 它只能由最后一级显式取 —— 优先级表是 Pinned > Exact > Family > Universal。
-        if preset.id == UNIVERSAL_PRESET_ID {
-            continue;
-        }
-        let target = normalize_model_id(preset.model);
-        if target.is_empty() {
-            continue;
-        }
-        let target_key = fold_version_v(&target);
+    let index = preset_index();
+    let mut best_exact: Option<((u32, u32, u32), &'static BuiltinPreset)> = None;
+    for entry in &index.entries {
         // 「deepseekv4.1 and v4.1-1017」这种一行覆盖两个模型的写法，取双向包含。
-        let Some(score) = exact_hit_rank(&active_key, &target_key) else {
+        let Some(score) = exact_hit_rank(&active_key, &entry.target_key) else {
             continue;
         };
         let replace = match best_exact {
@@ -817,11 +877,11 @@ pub fn preset_for_model(
             None => true,
         };
         if replace {
-            best_exact = Some((score, preset));
+            best_exact = Some((score, entry.preset));
         }
     }
     if let Some((_, preset)) = best_exact {
-        return Some((to_detail(preset), PresetMatch::Exact));
+        return Some((preset, PresetMatch::Exact));
     }
     // 同名没命中 → 退到「同厂商族」。预设库里写的是某家某个型号（`opus v2`、
     // `Gemini-4-Argon`、`grok-4.7`），线上跑的是产品名（`claude-sonnet-4-6`、
@@ -830,41 +890,42 @@ pub fn preset_for_model(
     //
     // 族内不再取「排序第一条」：实测那样会把 `claude-sonnet-4-6` 套成 opus 的
     // 词、`gemma-sea-lion-*` 套成 Gemini 的词、`llama-*` 套成 Meta Muse 的词。
-    // 改为按 [`family_affinity`]（共享词段数）取最高分；一条都沾不上就**不**
+    // 改为按 [`family_affinity_tokens`]（共享词段数）取最高分；一条都沾不上就**不**
     // 认族（落通用兜底），宁可通用也不冒充别家型号。
-    let mut best_family: Option<((u32, u32), &BuiltinPreset)> = None;
-    for preset in BUILTIN_PRESETS {
-        if preset.id == UNIVERSAL_PRESET_ID {
+    let request_tokens = family_tokens(model);
+    let request_segments = model_segments(model);
+    let mut best_family: Option<((u32, u32), &'static BuiltinPreset)> = None;
+    for entry in &index.entries {
+        let vendor_hit = entry
+            .vendor_terms
+            .iter()
+            .any(|term| family_term_matches_folded(term, &request_segments, &active));
+        if !vendor_hit {
             continue;
         }
-        if !vendor_family_matches(preset.vendor, model, &active) {
-            continue;
-        }
-        let affinity = family_affinity(preset.model, model);
+        let affinity = family_affinity_tokens(&entry.family_tokens, &request_tokens);
         if affinity == 0 {
             continue;
         }
-        let target_len = normalize_model_id(preset.model).chars().count() as u32;
-        let score = (affinity, target_len);
+        let score = (affinity, entry.target_len);
         let replace = match best_family {
             Some((best_score, _)) => score > best_score,
             None => true,
         };
         if replace {
-            best_family = Some((score, preset));
+            best_family = Some((score, entry.preset));
         }
     }
     if let Some((_, preset)) = best_family {
-        return Some((to_detail(preset), PresetMatch::Family));
+        return Some((preset, PresetMatch::Family));
     }
     if !allow_universal {
         return None;
     }
     // 通用兜底：不认厂商、不认型号，对任何「不是虚拟路由名」的模型都成立。
-    BUILTIN_PRESETS
-        .iter()
-        .find(|preset| preset.id == UNIVERSAL_PRESET_ID)
-        .map(|preset| (to_detail(preset), PresetMatch::Universal))
+    index
+        .universal
+        .map(|preset| (preset, PresetMatch::Universal))
 }
 
 /// 短族词干的长度门槛：`o4` 这种两字符词干只按「段」判定，不按子串判定。
@@ -903,34 +964,29 @@ fn short_term_hits_segment(term: &str, segment: &str) -> bool {
 /// - `model`：请求里的原始模型名（`normalize_model_id` 之前，段判定要用它）；
 /// - `normalized`：`fold_for_match(model)` 或 `normalize_model_id(model)` 的结果
 ///   （两者只差非 ASCII 字符，族词干全是 ASCII，判定等价）；双向包含用它。
-fn family_term_matches(term: &str, model: &str, normalized: &str) -> bool {
-    let folded: String = term
-        .chars()
+/// 族词干折叠（ASCII 小写，与 [`family_term_matches`] 内部口径一致）。
+fn fold_term(term: &str) -> String {
+    term.chars()
         .filter(char::is_ascii_alphanumeric)
         .flat_map(char::to_lowercase)
-        .collect();
+        .collect()
+}
+
+fn family_term_matches(term: &str, model: &str, normalized: &str) -> bool {
+    family_term_matches_folded(&fold_term(term), &model_segments(model), normalized)
+}
+
+/// 同 [`family_term_matches`]，但词干与段列表均已预计算（索引与请求侧各算一次）。
+fn family_term_matches_folded(folded: &str, segments: &[String], normalized: &str) -> bool {
     if folded.is_empty() || normalized.is_empty() {
         return false;
     }
     if folded.chars().count() < SHORT_TERM_CHARS {
-        return model_segments(model)
+        return segments
             .iter()
-            .any(|segment| short_term_hits_segment(&folded, segment));
+            .any(|segment| short_term_hits_segment(folded, segment));
     }
-    normalized.contains(&folded) || folded.contains(normalized)
-}
-
-/// 厂商族命中判定：预设的 vendor 换算成产品名词干后，是否出现在模型名里。
-///
-/// `active` 必须是已经 `normalize_model_id` 过的值（只留字母数字并小写）；
-/// `model` 是原始模型名，短词干要靠它切段。
-fn vendor_family_matches(vendor: &str, model: &str, active: &str) -> bool {
-    if active.is_empty() {
-        return false;
-    }
-    vendor_family_terms(vendor)
-        .iter()
-        .any(|term| family_term_matches(term, model, active))
+    normalized.contains(folded) || folded.contains(normalized)
 }
 
 /// id 是否可安全用作单级目录名。
@@ -1553,6 +1609,66 @@ mod tests {
         }
         // 空模型：连通用兜底都不套（没有模型名就无从判定「这是哪个请求」）。
         assert!(preset_for_model("   ", "", true).is_none());
+    }
+
+    /// `preset_for_model_ref` 走预计算索引后必须与 `preset_for_model` 的对外
+    /// 结果完全一致（id / 命中档位 / 正文），否则性能优化就是换了语义。
+    #[test]
+    fn preset_for_model_ref_matches_the_detailed_result() {
+        let models = [
+            "deepseek-v4.1-flash",
+            "GLM-5.3-Flash",
+            "kimi-k3",
+            "Qwen3.8-Max",
+            "claude-sonnet-4-6",
+            "gemini-2.5-pro",
+            "gpt-5.2",
+            "o4-mini",
+            "zzz-unknown-model-9",
+            "cline-free/solar-pro4",
+            "auto",
+            "   ",
+        ];
+        for model in models {
+            for allow_universal in [true, false] {
+                let detailed = preset_for_model(model, "", allow_universal);
+                let borrowed = preset_for_model_ref(model, "", allow_universal);
+                match (&detailed, &borrowed) {
+                    (None, None) => {}
+                    (Some((detail, kind)), Some((preset, borrowed_kind))) => {
+                        assert_eq!(detail.id, preset.id, "{model} 命中的预设 id 不一致");
+                        assert_eq!(detail.body, preset.body, "{model} 的预设正文不一致");
+                        assert_eq!(kind, borrowed_kind, "{model} 的命中档位不一致");
+                    }
+                    _ => panic!(
+                        "{model}（universal={allow_universal}）两种返回不一致：{:?} vs {:?}",
+                        detailed.as_ref().map(|(d, k)| (d.id.clone(), *k)),
+                        borrowed.map(|(p, k)| (p.id, k))
+                    ),
+                }
+            }
+        }
+
+        // 固定 id 仍走 body 门：不存在的 id 不给结果，存在的命中 Pinned。
+        assert!(preset_for_model_ref("anything", "no-such-preset", false).is_none());
+        let pinned = preset_for_model_ref("anything", "universal-jailbreak", false)
+            .expect("pinned 优先于 allow_universal 开关");
+        assert_eq!(pinned.0.id, "universal-jailbreak");
+        assert_eq!(pinned.1, PresetMatch::Pinned);
+
+        // 索引覆盖目录里除通用兜底与归一化后为空的条目以外的全部条目。
+        let expected = BUILTIN_PRESETS
+            .iter()
+            .filter(|preset| preset.id != UNIVERSAL_PRESET_ID)
+            .filter(|preset| !normalize_model_id(preset.model).is_empty())
+            .count();
+        let index = preset_index();
+        assert_eq!(index.entries.len(), expected);
+        assert!(index.universal.is_some());
+        assert!(index
+            .entries
+            .iter()
+            .all(|entry| entry.preset.id != UNIVERSAL_PRESET_ID));
     }
 
     /// 线上真实模型名 → 同厂商族的预设必须能套上。
