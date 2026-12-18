@@ -63,7 +63,6 @@ fn quote_playground_audio(
     state: &AppState,
     user: &crate::user::User,
     model: &str,
-    upstream: &str,
     prompt_tokens: u64,
 ) -> Result<AudioSaleQuote, (StatusCode, Json<Value>)> {
     if user.is_admin() {
@@ -73,13 +72,7 @@ fn quote_playground_audio(
         });
     }
     // Recheck the final public name, including an inferred model on a blank input.
-    if model.is_empty()
-        || !state.user_group_store.allows_model(&user.group, model)
-        || (crate::api::openai::family_access::restricted(state, Some(user))
-            && [model, upstream]
-                .into_iter()
-                .any(crate::api::openai::family_access::protected))
-    {
+    if model.is_empty() || !state.user_group_store.allows_model(&user.group, model) {
         return Err(error_response(
             "模型不在当前分组允许范围内",
             StatusCode::FORBIDDEN,
@@ -446,7 +439,7 @@ pub async fn handle_playground_tts(
     };
     // Preserve the existing station estimate; do not reinterpret it as metered audio.
     let est_tokens = (body.input.chars().count() as u64) / 4;
-    let quote = match quote_playground_audio(&state, &user, &model, &upstream, est_tokens) {
+    let quote = match quote_playground_audio(&state, &user, &model, est_tokens) {
         Ok(quote) => quote,
         Err(response) => return response.into_response(),
     };
@@ -620,7 +613,7 @@ pub async fn handle_playground_transcriptions(
     };
     // Preserve the existing station estimate; do not reinterpret it as metered audio.
     let est_tokens = (audio_data.len() as u64) / 1024;
-    let quote = match quote_playground_audio(&state, &user, &model, &upstream, est_tokens) {
+    let quote = match quote_playground_audio(&state, &user, &model, est_tokens) {
         Ok(quote) => quote,
         Err(response) => return response.into_response(),
     };

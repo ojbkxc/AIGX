@@ -129,12 +129,8 @@ pub async fn handle_manage_view(
             &state.pricing_store,
             &state.model_mapper,
         );
-        let restricted = crate::api::openai::family_access::restricted(&state, Some(&user));
         view.models.retain(|m| {
-            m.enabled
-                && super::super::openai::customer_visible(&state, &user.group, &m.id)
-                && (!restricted
-                    || crate::api::openai::family_access::catalog_allowed(&state, &m.id))
+            m.enabled && super::super::openai::customer_visible(&state, &user.group, &m.id)
         });
         for model in view.models.iter_mut() {
             model.sources.clear();

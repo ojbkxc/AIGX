@@ -94,14 +94,7 @@ pub(crate) async fn handle_embeddings(
     let provider_filter = api_key.provider_filter();
     // 别名选路键（上游真名）：失败归因/过滤解释与 resolve 同口径
     let routing_model = routing_model_for(&state.model_mapper, &model_owned);
-    let mut candidates = resolve_bridges(&state, &model_owned, provider_filter.as_deref(), None);
-    let restrict_gpt = crate::api::openai::family_access::key_restricted(&state, &api_key);
-    crate::api::openai::family_access::filter_candidates(
-        restrict_gpt,
-        &state,
-        &model_owned,
-        &mut candidates,
-    )?;
+    let candidates = resolve_bridges(&state, &model_owned, provider_filter.as_deref(), None);
     if candidates.is_empty() {
         // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
         let log = no_bridge_log(
@@ -169,15 +162,6 @@ pub(crate) async fn handle_embeddings(
             tracing::warn!("embeddings {}", failover_budget.exhausted_reason());
             break;
         }
-        let upstream = resolve_upstream_model_for(
-            &model_owned,
-            ch_ref.as_ref(),
-            &state.model_mapper,
-            hit_target.as_deref(),
-        );
-        if restrict_gpt && crate::api::openai::family_access::protected(&upstream) {
-            continue;
-        }
         let route_exclusion = || {
             ch_ref.as_ref().and_then(|ch| {
                 super::resolve::formal_route_exclusion(
@@ -207,7 +191,12 @@ pub(crate) async fn handle_embeddings(
         }
         last_attempt_provider = Some(attempt_provider(&state, ch_ref.as_ref(), bridge.as_ref()));
         // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名（§1 多 target）。
-
+        let upstream = resolve_upstream_model_for(
+            &model_owned,
+            ch_ref.as_ref(),
+            &state.model_mapper,
+            hit_target.as_deref(),
+        );
         // 计价绑定请求别名（§4）：入口已按 alias 定价，target 自身未定价不再
         // 跳过渠道（多 target / 别名价格是销售侧唯一计费键）；仅保留改名诊断。
         if upstream != model_owned {

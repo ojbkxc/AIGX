@@ -1180,8 +1180,6 @@ pub async fn handle_patch_ratios(
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupRequest {
     #[serde(default)]
-    pub gpt_access: Option<bool>,
-    #[serde(default)]
     pub purge_enabled: Option<bool>,
     pub name: String,
     #[serde(default = "default_group_ratio")]
@@ -1203,7 +1201,6 @@ impl GroupRequest {
             name: self.name.clone(),
             ratio: self.ratio,
             purge_enabled: self.purge_enabled.unwrap_or(true),
-            gpt_access: self.gpt_access,
             allowed_models: self.allowed_models.clone(),
             description: self.description.clone(),
             created_at: now,

@@ -816,16 +816,12 @@ pub async fn handle_available_models(
     // 聚合 = 与 /v1/models 同一实现（渠道/账号模型 + 懒发现 + 全局别名 + 自定义模型），
     // 过滤也共用同一客户可见谓词（有价上架 + 非 hidden + 分组白名单，
     // 分组匹配大小写不敏感，与数据面 allows_model 同判据）。
-    let mut models = super::super::openai::retain_customer_models(
+    let models = super::super::openai::retain_customer_models(
         &state,
         &user.group,
         super::super::openai::collect_available_models(&state).await,
     );
 
-    if crate::api::openai::family_access::restricted(&state, Some(&user)) {
-        models
-            .retain(|(model, _)| crate::api::openai::family_access::catalog_allowed(&state, model));
-    }
     let data: Vec<Value> = models
         .into_iter()
         .map(|(m, owned_by)| {

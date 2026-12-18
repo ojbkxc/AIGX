@@ -22,7 +22,6 @@ import { Columns3 } from 'lucide-react';
 import './Groups.css';
 
 interface GroupItem {
-  gpt_access?: boolean;
   purge_enabled?: boolean;
   name: string;
   ratio?: number;
@@ -31,7 +30,6 @@ interface GroupItem {
 }
 
 interface GroupForm {
-  gpt_access?: boolean;
   purge_enabled: boolean;
   name: string;
   ratio: string;
@@ -171,7 +169,6 @@ export default function Groups(): JSX.Element {
       ? g.allowed_models
       : (g.allowed_models || '').split(',').map(name => name.trim()).filter(Boolean);
     setForm({
-      gpt_access: g.gpt_access,
       name: g.name || '',
       // 展示计费口径的倍率（RatioConfig），不回退到分组条目上那份不生效的旧值
       ratio: ratiosKnown ? String(groupRatios[g.name] != null ? groupRatios[g.name] : 1) : '',
@@ -232,19 +229,12 @@ export default function Groups(): JSX.Element {
         ratio,
         allowed_models: allowedModels,
         purge_enabled: form.purge_enabled,
-        ...(form.gpt_access !== undefined && form.gpt_access !== editing?.gpt_access ? { gpt_access: form.gpt_access } : {}),
         description: form.description || '',
       };
       const stored = ratioBaseline[payload.name] ?? null;
       const unchanged = editing !== null && ratio === (stored ?? 1);
       const response = editing ? await api.updateGroup(editing.name, payload) : await api.createGroup(payload);
       if (!response.success) throw new Error(response.error?.message || t('分组保存失败'));
-      if (payload.gpt_access !== undefined && response.data?.gpt_access !== payload.gpt_access) {
-        if (!editing) setEditing({ name: groupName });
-        void queryClient.invalidateQueries({ queryKey: GROUPS_KEY });
-        setModalError(t('服务器未确认 GPT 权限设置。请重新打开分组核对；不要把本次操作当作已生效。'));
-        return;
-      }
       metadataSaved = true;
       if (!unchanged && (stored !== null || ratio !== 1)) {
         await syncGroupRatio(payload.name, stored, ratio === 1 ? null : ratio);
@@ -515,18 +505,6 @@ export default function Groups(): JSX.Element {
             </>
           ) : <span className="form-hint">{t('本组不限制模型，后续新增的模型也不受本组白名单限制。')}</span>}
         </fieldset>
-        <div className="form-group">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <label htmlFor="group-gpt">{form.name.trim() === 'default' ? t('限制普通用户使用 GPT') : t('套餐解锁 GPT')}</label>
-            <Switch id="group-gpt"
-              ariaLabel={form.name.trim() === 'default' ? t('限制普通用户使用 GPT') : t('套餐解锁 GPT')}
-              checked={form.name.trim() === 'default' ? form.gpt_access === false : form.gpt_access === true}
-              onChange={checked => setForm(prev => ({ ...prev, gpt_access: prev.name.trim() === 'default' ? !checked : checked }))} />
-          </div>
-          <span className="form-hint">{form.name.trim() === 'default'
-            ? t('开启后，仅管理员或持有已授权套餐有效额度的用户可调用 GPT，包括映射别名。请先为对应的套餐用户组开启“套餐解锁 GPT”。')
-            : t('普通用户 GPT 限制开启时，本组绑定的有效套餐额度可解锁 GPT。仅手动加入本组不会解锁。')}</span>
-        </div>
         <div className="form-group">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <label htmlFor="group-purge">{t('破甲控制台')}</label>

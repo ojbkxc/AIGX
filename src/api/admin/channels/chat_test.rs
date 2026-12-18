@@ -1992,27 +1992,6 @@ pub async fn handle_channel_chat_test(
         }
     }
 
-    let restrict_gpt = crate::api::openai::family_access::restricted(&state, Some(&user));
-    let family_allowed = |channel: &Channel| {
-        let target = target_by_channel.get(&channel.id).map(String::as_str);
-        !crate::api::openai::family_access::protected(&model)
-            && !target.is_some_and(crate::api::openai::family_access::protected)
-            && !crate::api::openai::family_access::protected(
-                &crate::api::openai::resolve_upstream_model_for(
-                    &model,
-                    Some(channel),
-                    &state.model_mapper,
-                    target.or(Some(&model)),
-                ),
-            )
-    };
-    if restrict_gpt {
-        candidates.retain(&family_allowed);
-        if candidates.is_empty() {
-            return error_response("模型不在当前分组允许范围内", StatusCode::FORBIDDEN)
-                .into_response();
-        }
-    }
     // B-03：空 model 绕过分组白名单的口子 —— 请求没带 model 时也要对**推断出的**
     // 模型做白名单校验（原实现只在 requested_model 非空时校验，`model:""` 可直接
     // 被路由到任意渠道的 models[0]）。管理员豁免（调试职责）。
@@ -2239,9 +2218,6 @@ pub async fn handle_channel_chat_test(
                 })
             {
                 return Err(reason);
-            }
-            if restrict_gpt && !family_allowed(&current) {
-                return Err("模型不在当前分组允许范围内");
             }
             Ok(current)
         },

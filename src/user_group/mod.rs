@@ -20,9 +20,6 @@ use crate::storage::FileStore;
 pub struct UserGroup {
     /// 分组名（唯一键）
     pub name: String,
-    /// Optional family policy; omission preserves the stored setting on group edits.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gpt_access: Option<bool>,
     /// 计费倍率（1.0=原价）
     #[serde(default = "default_ratio")]
     pub ratio: f64,
@@ -56,7 +53,6 @@ impl UserGroup {
             name: name.into(),
             ratio,
             purge_enabled: true,
-            gpt_access: None,
             allowed_models: None,
             description: String::new(),
             created_at: now,
@@ -156,13 +152,6 @@ impl UserGroupStore {
         self.groups.read().get(name).cloned()
     }
 
-    pub(crate) fn gpt_access(&self, name: &str) -> Option<bool> {
-        self.groups
-            .read()
-            .get(name)
-            .and_then(|group| group.gpt_access)
-    }
-
     /// Create only. Exact keys remain case-sensitive for all existing bindings;
     /// reject new case variants to avoid visually duplicate group IDs.
     pub fn create(
@@ -200,7 +189,6 @@ impl UserGroupStore {
         let mut groups = self.groups.write();
         let existing = groups.get(name).ok_or(GroupWriteError::NotFound)?;
         group.created_at = existing.created_at;
-        group.gpt_access = group.gpt_access.or(existing.gpt_access);
         group.purge_enabled = enabled.unwrap_or(existing.purge_enabled);
         self.save(&mut groups, group)
     }
@@ -287,26 +275,6 @@ mod tests {
                 .unwrap()
                 .purge_enabled
         );
-    }
-
-    #[test]
-    fn omitted_family_policy_on_group_edit_preserves_previous_decision() {
-        let dir = TempDir::new().unwrap();
-        let groups = UserGroupStore::new(Arc::new(FileStore::new(dir.path().to_path_buf())));
-        assert_eq!(groups.gpt_access("default"), None);
-        let mut default = groups.get("default").unwrap();
-        default.gpt_access = Some(false);
-        groups.update("default", default, None).unwrap();
-        groups
-            .update("default", UserGroup::new("default", 1.0), None)
-            .unwrap();
-        groups.load().unwrap();
-        assert_eq!(groups.gpt_access("default"), Some(false));
-        let mut plus = UserGroup::new("Plus", 1.0);
-        plus.gpt_access = Some(true);
-        groups.create(plus, None).unwrap();
-        assert_eq!(groups.gpt_access("Plus"), Some(true));
-        assert_eq!(groups.gpt_access("plus"), None);
     }
 
     #[test]

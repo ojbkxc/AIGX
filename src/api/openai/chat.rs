@@ -443,10 +443,8 @@ pub(crate) async fn handle_chat_completions(
     // 图片兼容上下文（#7）：按快照裁决 describe/switch（switch 命中时把
     // routing_model 换成视觉模型——选路用视觉模型，销售计费仍用请求名；
     // 视觉模型未定价时 build 内自动降级回原模型）。压缩在每轮尝试发送前做。
-    let restrict_gpt = crate::api::openai::family_access::key_restricted(&state, &api_key);
     let image_ctx =
-        crate::image_compat::RequestImageContext::build(&state, &model, body_needs.images)
-            .restrict_gpt(restrict_gpt);
+        crate::image_compat::RequestImageContext::build(&state, &model, body_needs.images);
     if pinned_provider.is_some()
         && !matches!(
             image_ctx.decision(),
@@ -474,7 +472,7 @@ pub(crate) async fn handle_chat_completions(
         }
     }
     let provider_filter = api_key.provider_filter();
-    let mut candidates = resolve_scoped_bridges_with_affinity(
+    let candidates = resolve_scoped_bridges_with_affinity(
         &state,
         &model,
         session_id.as_deref(),
@@ -483,14 +481,6 @@ pub(crate) async fn handle_chat_completions(
         body_needs,
         pinned_provider,
     );
-    if let Err(error) = crate::api::openai::family_access::filter_candidates(
-        restrict_gpt,
-        &state,
-        &model,
-        &mut candidates,
-    ) {
-        return error.into_response();
-    }
     if candidates.is_empty() {
         // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
         // 带可解释过滤摘要（explain_failure_filters 不依赖 route_replay）；
@@ -864,7 +854,7 @@ pub(crate) async fn handle_chat_completions(
             handled: false,
         };
         // 破甲异源递进：主模型候选在前，配置了 fallback_models 时追加异源候选
-        let mut attempt_plan = build_attempt_plan(
+        let attempt_plan = build_attempt_plan(
             &state,
             &model,
             candidates,
@@ -872,23 +862,9 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
-        if restrict_gpt {
-            attempt_plan.retain(|(name, candidate)| {
-                crate::api::openai::family_access::candidate_allowed(&state, name, candidate)
-            });
-        }
         let mut route_recheck_skipped = 0usize;
         let mut remaining_plan = attempt_plan.into_iter();
         while let Some((plan_model, (bridge, cid, ch_ref, hit_target))) = remaining_plan.next() {
-            let upstream = resolve_upstream_model_for(
-                plan_model,
-                ch_ref.as_ref(),
-                &state.model_mapper,
-                hit_target.as_deref(),
-            );
-            if restrict_gpt && crate::api::openai::family_access::protected(&upstream) {
-                continue;
-            }
             let route_exclusion = || {
                 ch_ref.as_ref().and_then(|ch| {
                     super::resolve::formal_route_exclusion(
@@ -948,7 +924,12 @@ pub(crate) async fn handle_chat_completions(
             // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名
             //（§1 多 target：同一别名可对应多个 target，各候选各自命中）。
             // 每个渠道都需单独解析——同原始名在不同渠道可能映射到不同上游。
-
+            let upstream = resolve_upstream_model_for(
+                plan_model,
+                ch_ref.as_ref(),
+                &state.model_mapper,
+                hit_target.as_deref(),
+            );
             // 计价绑定请求别名（§4）：入口已按 alias 定价，target 自身未定价
             // 不再跳过渠道（多 target / 别名价格是销售侧唯一计费键）。这里只留
             // 一行改名诊断，不再调用 `ensure_model_priced` 做候选级门禁。
@@ -2266,7 +2247,7 @@ pub(crate) async fn handle_chat_completions(
             handled: false,
         };
         // 破甲异源递进：主模型候选在前，配置了 fallback_models 时追加异源候选
-        let mut attempt_plan = build_attempt_plan(
+        let attempt_plan = build_attempt_plan(
             &state,
             &model,
             candidates,
@@ -2274,23 +2255,9 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
-        if restrict_gpt {
-            attempt_plan.retain(|(name, candidate)| {
-                crate::api::openai::family_access::candidate_allowed(&state, name, candidate)
-            });
-        }
         let mut route_recheck_skipped = 0usize;
         let mut remaining_plan = attempt_plan.into_iter();
         while let Some((plan_model, (bridge, cid, ch_ref, hit_target))) = remaining_plan.next() {
-            let upstream = resolve_upstream_model_for(
-                plan_model,
-                ch_ref.as_ref(),
-                &state.model_mapper,
-                hit_target.as_deref(),
-            );
-            if restrict_gpt && crate::api::openai::family_access::protected(&upstream) {
-                continue;
-            }
             let route_exclusion = || {
                 ch_ref.as_ref().and_then(|ch| {
                     super::resolve::formal_route_exclusion(
@@ -2349,7 +2316,12 @@ pub(crate) async fn handle_chat_completions(
             }
             // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名
             //（§1 多 target：同一别名可对应多个 target，各候选各自命中）。
-
+            let upstream = resolve_upstream_model_for(
+                plan_model,
+                ch_ref.as_ref(),
+                &state.model_mapper,
+                hit_target.as_deref(),
+            );
             // 计价绑定请求别名（§4）：入口已按 alias 定价，target 未定价不再
             // 跳过渠道；仅保留改名诊断（不调用 `ensure_model_priced`）。
             if upstream.as_str() != plan_model {

@@ -332,16 +332,6 @@ pub async fn handle_assistant_chat(
         body.channel_id.as_deref(),
         user.is_admin(),
     )?;
-    if crate::api::openai::family_access::restricted(&state, Some(&user))
-        && [&body.model, &upstream_model]
-            .iter()
-            .any(|name| crate::api::openai::family_access::protected(name))
-    {
-        return Err(error_response(
-            "模型不在当前分组允许范围内",
-            StatusCode::FORBIDDEN,
-        ));
-    }
     let bridge = make_channel_bridge(&state, &ch)?;
 
     let mut billing = AssistantBilling {

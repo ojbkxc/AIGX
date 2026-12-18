@@ -655,10 +655,8 @@ pub async fn handle_messages(
     // 图片兼容上下文（#7）：describe/switch 裁决与 chat 端点同口径；
     // switch 命中时仅将选路切换至视觉模型，销售计费仍用请求名；
     // 视觉模型未定价时 build 内自动降级回原模型。
-    let restrict_gpt = crate::api::openai::family_access::key_restricted(&state, &api_key);
     let image_ctx =
-        crate::image_compat::RequestImageContext::build(&state, &model, body_needs.images)
-            .restrict_gpt(restrict_gpt);
+        crate::image_compat::RequestImageContext::build(&state, &model, body_needs.images);
     let sales_model = model;
     let mut model = image_ctx.routing_model(&sales_model);
     // 特殊路由（compact/title）：与 chat 面同一裁决，读 Anthropic 原生
@@ -680,7 +678,7 @@ pub async fn handle_messages(
         }
     }
     let provider_filter = api_key.provider_filter();
-    let mut candidates = super::openai::resolve_bridges_with_affinity_needs(
+    let candidates = super::openai::resolve_bridges_with_affinity_needs(
         &state,
         &model,
         session_id.as_deref(),
@@ -688,14 +686,6 @@ pub async fn handle_messages(
         route_capture.as_mut(),
         body_needs,
     );
-    if let Err(error) = crate::api::openai::family_access::filter_candidates(
-        restrict_gpt,
-        &state,
-        &model,
-        &mut candidates,
-    ) {
-        return error.into_response();
-    }
     if candidates.is_empty() {
         // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
         // 带可解释过滤摘要（explain_failure_filters 不依赖 route_replay）。
@@ -1019,7 +1009,7 @@ pub async fn handle_messages(
         });
         // 破甲异源递进：与 chat 端点共用同一计划构建（主模型候选在前，
         // fallback_models 候选在后；未定价的异源模型不进候选）。
-        let mut attempt_plan = super::openai::build_attempt_plan(
+        let attempt_plan = super::openai::build_attempt_plan(
             &state,
             &model,
             candidates,
@@ -1027,24 +1017,10 @@ pub async fn handle_messages(
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
-        if restrict_gpt {
-            attempt_plan.retain(|(name, candidate)| {
-                crate::api::openai::family_access::candidate_allowed(&state, name, candidate)
-            });
-        }
         let mut remaining_plan = attempt_plan.into_iter();
         while let Some((plan_model, (bridge, cid, ch_ref, hit_target))) = remaining_plan.next() {
             // An earlier attempt may have awaited while the operator changed this route.
             // The API key's provider allowlist is not a provider-qualified model request.
-            let upstream = super::openai::resolve_upstream_model_for(
-                plan_model,
-                ch_ref.as_ref(),
-                &state.model_mapper,
-                hit_target.as_deref(),
-            );
-            if restrict_gpt && crate::api::openai::family_access::protected(&upstream) {
-                continue;
-            }
             let route_exclusion = || {
                 ch_ref.as_ref().and_then(|ch| {
                     super::openai::resolve::formal_route_exclusion(
@@ -1086,7 +1062,12 @@ pub async fn handle_messages(
             }
             // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名
             //（§1 多 target），各候选各自命中（价格绑定请求别名，见入口计价）。
-
+            let upstream = super::openai::resolve_upstream_model_for(
+                plan_model,
+                ch_ref.as_ref(),
+                &state.model_mapper,
+                hit_target.as_deref(),
+            );
             // 计价绑定请求别名（§4）：入口已按 alias 定价，target 自身未定价
             // 不再跳过渠道（多 target / 别名价格是销售侧唯一计费键）；仅保留
             // 改名诊断，不调用 `ensure_model_priced` 做候选级门禁。
@@ -2282,7 +2263,7 @@ pub async fn handle_messages(
                 .lookup(sid, &affinity_model)
         });
         // 破甲异源递进：与流式/chat 端点共用同一计划构建。
-        let mut attempt_plan = super::openai::build_attempt_plan(
+        let attempt_plan = super::openai::build_attempt_plan(
             &state,
             &model,
             candidates,
@@ -2290,23 +2271,9 @@ pub async fn handle_messages(
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
-        if restrict_gpt {
-            attempt_plan.retain(|(name, candidate)| {
-                crate::api::openai::family_access::candidate_allowed(&state, name, candidate)
-            });
-        }
         for (plan_model, (bridge, cid, ch_ref, hit_target)) in attempt_plan {
             // An earlier attempt may have awaited while the operator changed this route.
             // The API key's provider allowlist is not a provider-qualified model request.
-            let upstream = super::openai::resolve_upstream_model_for(
-                plan_model,
-                ch_ref.as_ref(),
-                &state.model_mapper,
-                hit_target.as_deref(),
-            );
-            if restrict_gpt && crate::api::openai::family_access::protected(&upstream) {
-                continue;
-            }
             let route_exclusion = || {
                 ch_ref.as_ref().and_then(|ch| {
                     super::openai::resolve::formal_route_exclusion(
@@ -2348,7 +2315,12 @@ pub async fn handle_messages(
             }
             // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名
             //（§1 多 target），各候选各自命中（价格绑定请求别名，见入口计价）。
-
+            let upstream = super::openai::resolve_upstream_model_for(
+                plan_model,
+                ch_ref.as_ref(),
+                &state.model_mapper,
+                hit_target.as_deref(),
+            );
             // 计价绑定请求别名（§4）：入口已按 alias 定价，target 自身未定价
             // 不再跳过渠道（多 target / 别名价格是销售侧唯一计费键）；仅保留
             // 改名诊断，不调用 `ensure_model_priced` 做候选级门禁。
