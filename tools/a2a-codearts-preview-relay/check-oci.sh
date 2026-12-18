@@ -27,7 +27,7 @@ chmod 0555 "$stage/relay-child-failed" "$stage/relay-child-hangs"
 chmod 0444 "$stage/valid.out"
 
 run_case() {
-  local mode="$1" worker="$2" expected="$3" status
+  local mode="$1" worker="$2" expected="$3" status started
   local -a source_mount=()
   if [[ "$mode" == positive ]]; then
     source_mount+=(--mount "type=bind,source=$stage/verified-codearts.wasm,target=/verified-codearts.wasm,readonly")
@@ -64,12 +64,14 @@ assert len(d["Mounts"])==len(expected)
 assert {m["Destination"]:m["Source"] for m in d["Mounts"]}==expected
 assert all(m["Type"]=="bind" and not m["RW"] for m in d["Mounts"])
 ' "$stage" "$worker" "$mode"
-  if (ulimit -f 4; timeout --kill-after=2s 12s docker start --attach --interactive "$id") \
+  started=$(date +%s%3N)
+  if (ulimit -f 4; timeout --kill-after=2s 20s docker start --attach --interactive "$id") \
       <"$stage/worker-request.bin" >"$stage/relay-$mode.out" 2>"$stage/relay-$mode.err"; then
     status=0
   else
     status="$?"
   fi
+  printf 'CodeArts relay case=%s wall_ms=%s exit=%s\n' "$mode" "$(( $(date +%s%3N) - started ))" "$status"
   if [[ "$status" != "$expected" ]]; then
     cat "$stage/relay-$mode.err" >&2
     exit 1

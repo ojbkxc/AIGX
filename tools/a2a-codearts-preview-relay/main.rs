@@ -13,7 +13,8 @@ mod linux {
     const WORKER: &str = "/codearts-worker";
     const REQUEST_LIMIT: usize = 192;
     const REPLY_LIMIT: usize = 1024;
-    const TOTAL: Duration = Duration::from_secs(4);
+    // Experimental CI cold-start budget, including Wasmtime compilation.
+    const TOTAL: Duration = Duration::from_secs(12);
     const REAP_GRACE: Duration = Duration::from_millis(500);
 
     async fn read_one(input: impl AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>> {
@@ -122,7 +123,10 @@ mod linux {
             .spawn()?;
         let reply = match timeout_at(deadline, exchange(&mut child, &request, nonce)).await {
             Ok(Ok(reply)) => reply,
-            _ => {
+            failure => {
+                if failure.is_err() {
+                    eprintln!("CodeArts relay fixture deadline reached before worker completion");
+                }
                 let _ = child.start_kill();
                 ensure!(
                     matches!(timeout(REAP_GRACE, child.wait()).await, Ok(Ok(_))),
