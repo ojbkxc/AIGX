@@ -200,6 +200,7 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
             channel_id: request.channel_id,
             provider,
             source_lock: request.source_lock,
+            pre_enroll_account_id: request.pre_enroll_account_id,
         };
         run(state, move |accounts| {
             Ok(serde_json::json!({

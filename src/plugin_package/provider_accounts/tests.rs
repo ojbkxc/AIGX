@@ -49,6 +49,7 @@ fn create(
                 channel_id: channel.to_owned(),
                 provider: provider.to_owned(),
                 source_lock: lock(),
+                pre_enroll_account_id: None,
             },
             ACTOR.into(),
             now_ms,
@@ -140,6 +141,10 @@ fn is_input(refusal: &Refusal) -> bool {
 
 fn is_evidence(refusal: &Refusal) -> bool {
     matches!(refusal, Refusal::EvidenceMissing)
+}
+
+fn is_corrupt(refusal: &Refusal) -> bool {
+    matches!(refusal, Refusal::Corrupt)
 }
 
 #[test]
@@ -948,18 +953,21 @@ fn inputs_reject_credentials_and_invalid_bindings() {
             channel_id: "channel-a".into(),
             provider: "provider-a".into(),
             source_lock: lock(),
+            pre_enroll_account_id: None,
         },
         CreateInput {
             tenant_id: Some("tenant-a".into()),
             channel_id: "bad/channel".into(),
             provider: "provider-a".into(),
             source_lock: lock(),
+            pre_enroll_account_id: None,
         },
         CreateInput {
             tenant_id: Some("tenant-a".into()),
             channel_id: "channel-a".into(),
             provider: "bad provider".into(),
             source_lock: lock(),
+            pre_enroll_account_id: None,
         },
     ] {
         refusal(registry.create(input, ACTOR.into(), 1_000), is_input);
@@ -977,6 +985,7 @@ fn inputs_reject_credentials_and_invalid_bindings() {
                 channel_id: "channel-a".into(),
                 provider: "provider-a".into(),
                 source_lock: missing_evidence,
+                pre_enroll_account_id: None,
             },
             ACTOR.into(),
             1_000,
@@ -1908,4 +1917,375 @@ async fn runner_renewal_success_and_revoke_fence() {
         .unwrap()
         .to_string();
     assert!(!b_old.contains("enc1:") && !b_old.contains("renew-b-marker-v1"));
+}
+
+#[test]
+fn pre_enrollment_mapping_is_optional_unique_and_lookupable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let pre_a = "00000000-0000-4000-8000-0000000000a1";
+    let pre_b = "00000000-0000-4000-8000-0000000000b2";
+
+    refusal(
+        registry.create(
+            CreateInput {
+                tenant_id: Some("tenant-a".into()),
+                channel_id: "channel-a".into(),
+                provider: "provider-a".into(),
+                source_lock: lock(),
+                pre_enroll_account_id: Some("not-a-uuid".into()),
+            },
+            ACTOR.into(),
+            1_000,
+        ),
+        is_input,
+    );
+    let a = registry
+        .create(
+            CreateInput {
+                tenant_id: Some("tenant-a".into()),
+                channel_id: "channel-a".into(),
+                provider: "provider-a".into(),
+                source_lock: lock(),
+                pre_enroll_account_id: Some(pre_a.into()),
+            },
+            ACTOR.into(),
+            1_010,
+        )
+        .unwrap();
+    assert_eq!(a.pre_enroll_account_id.as_deref(), Some(pre_a));
+    assert_eq!(
+        serde_json::to_value(&a).unwrap()["pre_enroll_account_id"],
+        pre_a
+    );
+    // The same pre-enrollment account cannot be bound twice across tenants/channels.
+    refusal(
+        registry.create(
+            CreateInput {
+                tenant_id: Some("tenant-b".into()),
+                channel_id: "channel-b".into(),
+                provider: "provider-b".into(),
+                source_lock: lock(),
+                pre_enroll_account_id: Some(pre_a.into()),
+            },
+            ACTOR.into(),
+            1_020,
+        ),
+        is_conflict,
+    );
+    let b = registry
+        .create(
+            CreateInput {
+                tenant_id: Some("tenant-b".into()),
+                channel_id: "channel-b".into(),
+                provider: "provider-b".into(),
+                source_lock: lock(),
+                pre_enroll_account_id: Some(pre_b.into()),
+            },
+            ACTOR.into(),
+            1_030,
+        )
+        .unwrap();
+    assert_eq!(b.pre_enroll_account_id.as_deref(), Some(pre_b));
+
+    let found = registry.find_by_pre_enrollment(pre_a, 1_100).unwrap();
+    assert_eq!(found.id, a.id);
+    assert_eq!(found.tenant_id, "tenant-a");
+    assert_eq!(found.pre_enroll_account_id.as_deref(), Some(pre_a));
+    refusal(
+        registry.find_by_pre_enrollment("00000000-0000-4000-8000-0000000000c3", 1_100),
+        is_not_found,
+    );
+    refusal(registry.find_by_pre_enrollment("bad", 1_100), is_input);
+
+    let unmapped = create(
+        &registry,
+        Some("tenant-c"),
+        "channel-c",
+        "provider-c",
+        1_200,
+    );
+    assert!(unmapped.pre_enroll_account_id.is_none());
+    assert!(serde_json::to_value(&unmapped).unwrap()["pre_enroll_account_id"].is_null());
+
+    let source_lock = serde_json::to_value(lock()).unwrap();
+    let request = serde_json::from_value::<CreateRequest>(json!({
+        "channel_id": "channel-a",
+        "source_lock": source_lock,
+        "pre_enroll_account_id": pre_a,
+    }))
+    .unwrap();
+    assert_eq!(request.pre_enroll_account_id.as_deref(), Some(pre_a));
+    assert!(serde_json::from_value::<CreateRequest>(json!({
+        "channel_id": "channel-a",
+        "source_lock": source_lock,
+        "pre_enroll_account_id": "bad",
+    }))
+    .is_ok());
+}
+
+fn normalized_material(account_id: &str, provider: &str, secret: Value, public: Value) -> String {
+    serde_json::to_string(&json!({
+        "id": account_id,
+        "provider": provider,
+        "identity": "tenant-identity-a",
+        "secret": secret,
+        "public": public,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn account_update_cas_fences_generation_and_tombstones_old_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let session = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    let old_secret = json!({"accessToken": "old-token-marker", "refreshToken": "r1-marker"});
+    let old_public = json!({"name": "account-a"});
+    let material = normalized_material(&a.id, "provider-a", old_secret.clone(), old_public.clone());
+    let completed = complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &session.id,
+        &material,
+        None,
+        1_200,
+    )
+    .unwrap();
+    assert_eq!(completed.status, Status::Active);
+    assert_eq!(completed.revision, 2);
+    assert_eq!(completed.generation, 2);
+    let before = registry
+        .reveal_credential("tenant-a", &a.id, 2)
+        .unwrap()
+        .as_str()
+        .to_owned();
+
+    let mismatch = registry
+        .update_credential_cas(
+            "tenant-a",
+            &a.id,
+            CasUpdateInput {
+                expected_generation: 2,
+                expect_secret: json!({"accessToken": "wrong", "refreshToken": "r1-marker"}),
+                secret: json!({"accessToken": "new-token-marker", "refreshToken": "r2-marker"}),
+                public: json!({"name": "renamed"}),
+            },
+            1_300,
+        )
+        .unwrap();
+    assert!(matches!(mismatch, CasUpdateOutcome::NotUpdated));
+    let unchanged = registry.get(&a.id, 1_301).unwrap();
+    assert_eq!(unchanged.revision, 2);
+    assert_eq!(unchanged.generation, 2);
+    assert_eq!(
+        registry
+            .reveal_credential("tenant-a", &a.id, 2)
+            .unwrap()
+            .as_str(),
+        before
+    );
+
+    let new_secret = json!({"accessToken": "new-token-marker", "refreshToken": "r2-marker"});
+    let new_public = json!({"name": "account-a-renamed"});
+    let legacy_expect = Value::String(serde_json::to_string(&old_secret).unwrap());
+    let updated = registry
+        .update_credential_cas(
+            "tenant-a",
+            &a.id,
+            CasUpdateInput {
+                expected_generation: 2,
+                expect_secret: legacy_expect,
+                secret: new_secret.clone(),
+                public: new_public.clone(),
+            },
+            1_400,
+        )
+        .unwrap();
+    let view = match updated {
+        CasUpdateOutcome::Updated(view) => view,
+        CasUpdateOutcome::NotUpdated => panic!("expected CAS update"),
+    };
+    assert_eq!(view.revision, 3);
+    assert_eq!(view.generation, 3);
+    assert_eq!(view.credential.version, Some(3));
+    let revealed = registry.reveal_credential("tenant-a", &a.id, 3).unwrap();
+    let parsed: Value = serde_json::from_str(revealed.as_str()).unwrap();
+    assert_eq!(parsed["secret"], new_secret);
+    assert_eq!(parsed["public"], new_public);
+    assert_eq!(parsed["id"], a.id);
+    assert_eq!(parsed["provider"], "provider-a");
+    assert_eq!(parsed["identity"], "tenant-identity-a");
+    let old = store
+        .get::<Value>(&credential_key("tenant-a", &a.id, 2))
+        .unwrap()
+        .unwrap()
+        .to_string();
+    assert!(!old.contains("enc1:") && !old.contains("old-token-marker"));
+    let book_text = store.get::<Value>(KEY).unwrap().unwrap().to_string();
+    assert!(!book_text.contains("new-token-marker") && !book_text.contains("old-token-marker"));
+    for key in store.list(AUDIT).unwrap() {
+        let text = store.get::<Value>(&key).unwrap().unwrap().to_string();
+        assert!(!text.contains("new-token-marker") && !text.contains("old-token-marker"));
+    }
+
+    // Stale generation and malformed A2A inputs fail closed without writing.
+    refusal(
+        registry.update_credential_cas(
+            "tenant-a",
+            &a.id,
+            CasUpdateInput {
+                expected_generation: 2,
+                expect_secret: new_secret.clone(),
+                secret: json!({"accessToken": "stale"}),
+                public: json!({}),
+            },
+            1_500,
+        ),
+        is_conflict,
+    );
+    for (expect_secret, secret, public) in [
+        (json!("not-json"), json!({"accessToken": "x"}), json!({})),
+        (new_secret.clone(), json!("raw-token-string"), json!({})),
+        (new_secret.clone(), json!({}), json!({})),
+        (
+            new_secret.clone(),
+            json!({"accessToken": "x"}),
+            json!("bad-public"),
+        ),
+    ] {
+        refusal(
+            registry.update_credential_cas(
+                "tenant-a",
+                &a.id,
+                CasUpdateInput {
+                    expected_generation: 3,
+                    expect_secret,
+                    secret,
+                    public,
+                },
+                1_510,
+            ),
+            is_input,
+        );
+    }
+
+    let pending_session = begin(&registry, "tenant-a", &a.id, 3, 1_600);
+    refusal(
+        registry.update_credential_cas(
+            "tenant-a",
+            &a.id,
+            CasUpdateInput {
+                expected_generation: 3,
+                expect_secret: new_secret.clone(),
+                secret: json!({"accessToken": "while-pending"}),
+                public: json!({}),
+            },
+            1_610,
+        ),
+        is_conflict,
+    );
+    registry
+        .cancel_session("tenant-a", &a.id, &pending_session.id, action(3), 1_620)
+        .unwrap();
+    let disabled = registry
+        .disable("tenant-a", &a.id, action(3), 1_630)
+        .unwrap();
+    assert_eq!(disabled.status, Status::Disabled);
+    refusal(
+        registry.update_credential_cas(
+            "tenant-a",
+            &a.id,
+            CasUpdateInput {
+                expected_generation: 3,
+                expect_secret: new_secret.clone(),
+                secret: json!({"accessToken": "while-disabled"}),
+                public: json!({}),
+            },
+            1_640,
+        ),
+        is_conflict,
+    );
+    let revoked = registry
+        .revoke("tenant-a", &a.id, action(4), 1_650)
+        .unwrap();
+    assert_eq!(revoked.status, Status::Revoked);
+    refusal(
+        registry.update_credential_cas(
+            "tenant-a",
+            &a.id,
+            CasUpdateInput {
+                expected_generation: 3,
+                expect_secret: new_secret,
+                secret: json!({"accessToken": "after-revoke"}),
+                public: json!({}),
+            },
+            1_660,
+        ),
+        is_conflict,
+    );
+}
+
+#[test]
+fn account_update_cas_rejects_non_normalized_material_and_wrong_tenant() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let session = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &session.id,
+        "raw-token-marker",
+        None,
+        1_200,
+    )
+    .unwrap();
+    refusal(
+        registry.update_credential_cas(
+            "tenant-a",
+            &a.id,
+            CasUpdateInput {
+                expected_generation: 2,
+                expect_secret: json!({"accessToken": "raw-token-marker"}),
+                secret: json!({"accessToken": "new"}),
+                public: json!({}),
+            },
+            1_300,
+        ),
+        is_corrupt,
+    );
+    assert_eq!(registry.get(&a.id, 1_301).unwrap().generation, 2);
+    refusal(
+        registry.update_credential_cas(
+            "tenant-b",
+            &a.id,
+            CasUpdateInput {
+                expected_generation: 2,
+                expect_secret: json!({"accessToken": "raw-token-marker"}),
+                secret: json!({"accessToken": "new"}),
+                public: json!({}),
+            },
+            1_310,
+        ),
+        is_not_found,
+    );
 }

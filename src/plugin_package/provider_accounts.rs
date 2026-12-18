@@ -34,7 +34,8 @@ const MAX_SESSIONS: usize = 512;
 const MAX_FIELDS: usize = 16;
 const MAX_INSTRUCTIONS_CHARS: usize = 1024;
 const MAX_CONTEXT_BYTES: usize = 32 * 1024;
-const MAX_CREDENTIAL_BYTES: usize = 32 * 1024;
+const MAX_CREDENTIAL_BYTES: usize = 512 * 1024;
+const MAX_CAS_EXPECT_BYTES: usize = 256 * 1024;
 const MAX_SESSION_TTL_MS: u64 = 30 * 60 * 1000;
 const DEFAULT_SESSION_TTL_MS: u64 = 10 * 60 * 1000;
 const MAX_POLL_AFTER_MS: u32 = 60_000;
@@ -89,6 +90,8 @@ struct Account {
     tenant_id: String,
     channel_id: String,
     provider: String,
+    #[serde(default)]
+    pre_enroll_account_id: Option<String>,
     source_lock: Lock,
     revision: u64,
     generation: u64,
@@ -342,6 +345,7 @@ impl Book {
             Refusal::Corrupt
         );
         let mut ids = HashSet::new();
+        let mut pre_enroll_ids = HashSet::new();
         for account in &self.accounts {
             anyhow::ensure!(
                 canonical_uuid(&account.id)
@@ -349,6 +353,11 @@ impl Book {
                     && valid_tenant(&account.tenant_id)
                     && valid_channel(&account.channel_id)
                     && valid_provider(&account.provider)
+                    && account
+                        .pre_enroll_account_id
+                        .as_deref()
+                        .is_none_or(|pre_enroll_id| canonical_uuid(pre_enroll_id)
+                            && pre_enroll_ids.insert(pre_enroll_id))
                     && account.revision >= 1
                     && account.generation >= 1,
                 Refusal::Corrupt
@@ -526,6 +535,7 @@ pub(crate) struct AccountView {
     tenant_id: String,
     channel_id: String,
     provider: String,
+    pre_enroll_account_id: Option<String>,
     source_lock: Lock,
     revision: u64,
     generation: u64,
@@ -558,6 +568,7 @@ impl AccountView {
             tenant_id: account.tenant_id.clone(),
             channel_id: account.channel_id.clone(),
             provider: account.provider.clone(),
+            pre_enroll_account_id: account.pre_enroll_account_id.clone(),
             source_lock: account.source_lock.clone(),
             revision: account.revision,
             generation: account.generation,
@@ -579,6 +590,8 @@ pub(crate) struct CreateRequest {
     pub(crate) tenant_id: Option<String>,
     pub(crate) channel_id: String,
     pub(crate) source_lock: Lock,
+    #[serde(default)]
+    pub(crate) pre_enroll_account_id: Option<String>,
 }
 
 pub(crate) struct CreateInput {
@@ -586,6 +599,7 @@ pub(crate) struct CreateInput {
     pub(crate) channel_id: String,
     pub(crate) provider: String,
     pub(crate) source_lock: Lock,
+    pub(crate) pre_enroll_account_id: Option<String>,
 }
 
 pub(crate) struct ActionInput {
@@ -680,7 +694,11 @@ impl<'a> ProviderAccounts<'a> {
             valid_tenant(&tenant_id)
                 && valid_channel(&input.channel_id)
                 && valid_provider(&input.provider)
-                && actor_valid(&actor),
+                && actor_valid(&actor)
+                && input
+                    .pre_enroll_account_id
+                    .as_deref()
+                    .is_none_or(canonical_uuid),
             Refusal::Input
         );
         anyhow::ensure!(
@@ -693,6 +711,7 @@ impl<'a> ProviderAccounts<'a> {
             tenant_id,
             channel_id: input.channel_id,
             provider: input.provider,
+            pre_enroll_account_id: input.pre_enroll_account_id,
             source_lock: input.source_lock,
             revision: 1,
             generation: 1,
@@ -703,20 +722,46 @@ impl<'a> ProviderAccounts<'a> {
         };
         let event = audit_event(&account, &actor, "created", json!({}));
         let created_id = account.id.clone();
-        let book = self
-            .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
-                let mut book = prior.unwrap_or_else(Book::new);
-                book.validate()?;
-                anyhow::ensure!(
-                    book.accounts.len() < MAX_ACCOUNTS
-                        && book.accounts.iter().all(|row| row.id != account.id),
-                    Refusal::Capacity
-                );
-                book.accounts.push(account);
-                Ok((book, vec![event]))
-            })?;
+        let book =
+            self.store
+                .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                    let mut book = prior.unwrap_or_else(Book::new);
+                    book.validate()?;
+                    anyhow::ensure!(
+                        book.accounts.len() < MAX_ACCOUNTS
+                            && book.accounts.iter().all(|row| row.id != account.id),
+                        Refusal::Capacity
+                    );
+                    let duplicate_pre_enroll = account
+                        .pre_enroll_account_id
+                        .as_deref()
+                        .is_some_and(|pre_enroll_id| {
+                            book.accounts.iter().any(|row| {
+                                row.pre_enroll_account_id.as_deref() == Some(pre_enroll_id)
+                            })
+                        });
+                    anyhow::ensure!(!duplicate_pre_enroll, Refusal::Conflict);
+                    book.accounts.push(account);
+                    Ok((book, vec![event]))
+                })?;
         let account = book.find_account(&created_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    /// Finds the provider account explicitly mapped to a pre-enrollment account.
+    #[allow(dead_code)] // Consumed by the routing/runtime adapter integration; exercised by tests.
+    pub(crate) fn find_by_pre_enrollment(
+        &self,
+        pre_enroll_account_id: &str,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(canonical_uuid(pre_enroll_account_id), Refusal::Input);
+        let book = self.read_book()?;
+        let mut matches = book.accounts.iter().filter(|account| {
+            account.pre_enroll_account_id.as_deref() == Some(pre_enroll_account_id)
+        });
+        let account = matches.next().ok_or(Refusal::NotFound)?;
+        anyhow::ensure!(matches.next().is_none(), Refusal::Corrupt);
         Ok(AccountView::from_book(&book, account, now_ms))
     }
 
@@ -1409,6 +1454,148 @@ impl<'a> ProviderAccounts<'a> {
         );
         Ok(CredentialMaterial(plaintext))
     }
+
+    /// Server-side CAS primitive for A2A `account.update`.
+    ///
+    /// Requires an active account on the exact captured revision and
+    /// generation with no pending login session. The stored normalized
+    /// account JSON's `secret` object must equal `expect_secret`; a mismatch
+    /// returns [`CasUpdateOutcome::NotUpdated`] without writing anything.
+    /// On success, `secret` and `public` are replaced (keeping `id`,
+    /// `provider`, `identity` and other fields stable), a new credential
+    /// generation is written under the revision/generation fence and the old
+    /// credential key is tombstoned. Revoked, disabled, pending or stale
+    /// accounts fail closed.
+    #[allow(dead_code)] // Consumed by the runtime host adapter and tests.
+    pub(crate) fn update_credential_cas(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: CasUpdateInput,
+        now_ms: u64,
+    ) -> anyhow::Result<CasUpdateOutcome> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && canonical_uuid(account_id) && input.expected_generation >= 1,
+            Refusal::Input
+        );
+        let expect = cas_json_object(&input.expect_secret, MAX_CAS_EXPECT_BYTES, true, false)?;
+        let secret = cas_json_object(&input.secret, MAX_CREDENTIAL_BYTES, false, true)?;
+        let public = cas_json_object(&input.public, MAX_CREDENTIAL_BYTES, false, false)?;
+        let (pin, provider) = {
+            let book = self.read_book()?;
+            let account = book.find_tenant_account(tenant_id, account_id)?;
+            anyhow::ensure!(
+                account.status == Status::Active
+                    && account.generation == input.expected_generation
+                    && account.credential.as_ref().is_some_and(
+                        |credential| credential.generation == input.expected_generation
+                    )
+                    && pending_session(&book, account_id, now_ms).is_none(),
+                Refusal::Conflict
+            );
+            (
+                RevisionPin {
+                    revision: account.revision,
+                    generation: account.generation,
+                },
+                account.provider.clone(),
+            )
+        };
+        let material = self.reveal_credential(tenant_id, account_id, pin.generation)?;
+        let mut record: Value = serde_json::from_str(material.as_str())
+            .map_err(|_| anyhow::Error::from(Refusal::Corrupt))?;
+        let object = record.as_object_mut().ok_or(Refusal::Corrupt)?;
+        let current_secret = object.get("secret").cloned().ok_or(Refusal::Corrupt)?;
+        anyhow::ensure!(
+            current_secret
+                .as_object()
+                .is_some_and(|secret| !secret.is_empty()),
+            Refusal::Corrupt
+        );
+        if let Some(stored_id) = object.get("id").and_then(Value::as_str) {
+            anyhow::ensure!(stored_id == account_id, Refusal::Corrupt);
+        }
+        if let Some(stored_provider) = object.get("provider").and_then(Value::as_str) {
+            anyhow::ensure!(stored_provider == provider, Refusal::Corrupt);
+        }
+        if current_secret != expect {
+            return Ok(CasUpdateOutcome::NotUpdated);
+        }
+        object.insert("secret".to_owned(), secret);
+        object.insert("public".to_owned(), public);
+        let updated_text = serde_json::to_string(&record)?;
+        anyhow::ensure!(
+            updated_text.len() <= MAX_CREDENTIAL_BYTES && !updated_text.contains('\0'),
+            Refusal::Input
+        );
+        let envelope = self.seal(&updated_text)?;
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                let pending = pending_session(&book, &account_id_owned, now_ms).is_some();
+                let account = &mut book.accounts[account_index];
+                anyhow::ensure!(
+                    account.tenant_id == tenant
+                        && account.revision == pin.revision
+                        && account.generation == pin.generation
+                        && account.status == Status::Active
+                        && account.credential.is_some()
+                        && !pending,
+                    Refusal::Conflict
+                );
+                let previous_key =
+                    credential_key(&account.tenant_id, &account.id, account.generation);
+                let expires_at_ms = account
+                    .credential
+                    .as_ref()
+                    .and_then(|credential| credential.expires_at_ms);
+                let new_generation = account.generation.checked_add(1).ok_or(Refusal::Capacity)?;
+                let new_revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.generation = new_generation;
+                account.revision = new_revision;
+                account.credential = Some(CredentialRef {
+                    generation: new_generation,
+                    version: new_generation,
+                    updated_at_ms: now_ms,
+                    expires_at_ms,
+                });
+                account.updated_at_ms = now_ms;
+                let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
+                let stored = serde_json::to_value(StoredCredential {
+                    schema: 1,
+                    envelope,
+                })?;
+                let (audit_key, mut event) = audit_event(
+                    account,
+                    "system:account_update",
+                    "credential_updated_cas",
+                    json!({"flow": "cas"}),
+                );
+                event["credential_version"] = json!(new_generation);
+                Ok((
+                    book,
+                    vec![
+                        (new_key, stored),
+                        (audit_key, event),
+                        (previous_key, tombstone()),
+                    ],
+                ))
+            })?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        Ok(CasUpdateOutcome::Updated(AccountView::from_book(
+            &book, account, now_ms,
+        )))
+    }
 }
 
 // ── Server-side plugin login/renewal runner boundary ─────────────────────
@@ -1724,6 +1911,25 @@ pub(crate) struct StepInput {
     pub(crate) form_values: BTreeMap<String, String>,
 }
 
+/// Result of a CAS-protected credential update.
+#[allow(dead_code)] // Consumed by the runtime host adapter and tests.
+#[derive(Clone, Debug)]
+pub(crate) enum CasUpdateOutcome {
+    Updated(AccountView),
+    NotUpdated,
+}
+
+/// Input for a server-side `account.update` CAS primitive. `expect_secret`
+/// accepts a JSON object or a legacy JSON string encoding an object; `secret`
+/// and `public` must be JSON objects.
+#[allow(dead_code)] // Consumed by the runtime host adapter and tests.
+pub(crate) struct CasUpdateInput {
+    pub(crate) expected_generation: u64,
+    pub(crate) expect_secret: Value,
+    pub(crate) secret: Value,
+    pub(crate) public: Value,
+}
+
 pub(crate) struct SessionContent {
     pub(crate) challenge: LoginChallenge,
     pub(crate) context: String,
@@ -1772,6 +1978,29 @@ fn flow_account_of(account: &Account) -> FlowAccount {
         expected_revision: account.revision,
         expected_generation: account.generation,
     }
+}
+
+fn cas_json_object(
+    value: &Value,
+    max_bytes: usize,
+    allow_json_string: bool,
+    require_non_empty: bool,
+) -> anyhow::Result<Value> {
+    let parsed = if allow_json_string {
+        if let Value::String(text) = value {
+            anyhow::ensure!(text.len() <= max_bytes, Refusal::Input);
+            serde_json::from_str::<Value>(text).map_err(|_| Refusal::Input)?
+        } else {
+            value.clone()
+        }
+    } else {
+        value.clone()
+    };
+    let object = parsed.as_object().ok_or(Refusal::Input)?;
+    anyhow::ensure!(!require_non_empty || !object.is_empty(), Refusal::Input);
+    let encoded = serde_json::to_vec(&parsed).map_err(|_| Refusal::Input)?;
+    anyhow::ensure!(encoded.len() <= max_bytes, Refusal::Input);
+    Ok(parsed)
 }
 
 fn validate_step(
