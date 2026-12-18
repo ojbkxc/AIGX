@@ -186,4 +186,173 @@ describe('plugin provider accounts', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
     expect(screen.getByText('无法读取插件账号。')).toBeTruthy();
   });
+
+  it('drives server-side login form submit, poll and authorized outcomes', async () => {
+    const firstSession = {
+      id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+      created_at_ms: 1100, expires_at_ms: 61100,
+      challenge: {
+        kind: 'form', instructions: 'Enter one-time code <b>manually</b>',
+        fields: [{ name: 'otp', label: 'One-time code', secret: true, required: true }],
+      },
+      failure_code: null,
+    };
+    const secondSession = {
+      id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+      created_at_ms: 1100, expires_at_ms: 61100,
+      challenge: {
+        kind: 'awaiting_callback', instructions: 'Approve the device manually, then check again',
+      },
+      failure_code: null,
+    };
+    let current: Record<string, unknown> = account(pendingId, 'tenant-a');
+    const writes: Array<{ url: string; body: unknown }> = [];
+    const fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        writes.push({ url, body });
+        if (url.endsWith('/login')) {
+          current = account(pendingId, 'tenant-a', { login_session: firstSession });
+          return ok({ outcome: 'challenge', session: firstSession });
+        }
+        if (url.endsWith(`/sessions/${sessionId}/step`)) {
+          if (body.action === 'submit') {
+            current = account(pendingId, 'tenant-a', { login_session: secondSession });
+            return ok({ outcome: 'challenge', session: secondSession });
+          }
+          current = active(pendingId, 'tenant-a');
+          return ok({ outcome: 'authorized', account: current });
+        }
+      }
+      return ok({ accounts: [current] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const { container } = render(<PluginProviderAccounts />);
+    await screen.findByText(pendingId);
+    fireEvent.click(screen.getByRole('button', { name: '授权登录' }));
+    await screen.findByText('已开始授权登录，请按页面提示手动操作。');
+    await screen.findByText('Enter one-time code <b>manually</b>');
+    const input = screen.getByLabelText(/One-time code/) as HTMLInputElement;
+    expect(input.type).toBe('password');
+    fireEvent.change(input, { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交' }));
+    await screen.findByText('已提交，请按新的纯文本提示继续操作。');
+    await screen.findByText('Approve the device manually, then check again');
+    fireEvent.click(screen.getByRole('button', { name: '继续检查' }));
+    await screen.findByText('授权登录已完成，服务端凭据已保存。');
+    await screen.findByRole('button', { name: '续期' });
+    expect(screen.getByText('已授权')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '提交' })).toBeNull();
+    expect(container.querySelector('script')).toBeNull();
+    expect(container.innerHTML).not.toContain('driver-context');
+    expect(writes.map(item => [item.url, item.body])).toEqual([
+      [`/api/plugins/provider-accounts/${pendingId}/login`, { expected_revision: 1 }],
+      [`/api/plugins/provider-accounts/${pendingId}/sessions/${sessionId}/step`, {
+        expected_revision: 1, action: 'submit', form_values: { otp: '123456' },
+      }],
+      [`/api/plugins/provider-accounts/${pendingId}/sessions/${sessionId}/step`, {
+        expected_revision: 1, action: 'poll', form_values: {},
+      }],
+    ]);
+  });
+
+  it('applies direct authorized login and renewal receipts', async () => {
+    let current: Record<string, unknown> = account(pendingId, 'tenant-a');
+    let renewals = 0;
+    const fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/login')) {
+        expect(JSON.parse(String(init.body))).toEqual({ expected_revision: 1 });
+        current = active(pendingId, 'tenant-a');
+        return ok({ outcome: 'authorized', account: current });
+      }
+      if (init?.method === 'POST' && url.endsWith('/renew')) {
+        renewals += 1;
+        expect(JSON.parse(String(init.body))).toEqual({ expected_revision: 2 });
+        current = active(pendingId, 'tenant-a', 3, 3);
+        return ok({ account: current });
+      }
+      return ok({ accounts: [current] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    await screen.findByText(pendingId);
+    fireEvent.click(screen.getByRole('button', { name: '授权登录' }));
+    await screen.findByText('授权登录已完成，服务端凭据已保存。');
+    fireEvent.click(await screen.findByRole('button', { name: '续期' }));
+    await screen.findByText('账号授权已续期，服务端凭据版本已更新。');
+    expect(renewals).toBe(1);
+    expect(fetch).toHaveBeenCalledWith(
+      `/api/plugins/provider-accounts/${pendingId}/renew`,
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('maps runner failure blockers to explicit notices without changing state', async () => {
+    const current = active(activeId, 'tenant-a');
+    const replies = [
+      { status: 504, blockers: ['login_timed_out'], notice: '插件登录超时，未保存凭据。' },
+      { status: 409, blockers: ['login_busy'], notice: '该账号已有进行中的插件操作，请稍候。' },
+      { status: 409, blockers: ['plugin_login_failed'], notice: '插件授权失败，未保存凭据。' },
+      { status: 409, blockers: ['runner_unavailable'], notice: '运行器尚未就绪，无法续期账号授权。' },
+    ];
+    let index = 0;
+    const fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const reply = replies[Math.min(index, replies.length - 1)];
+        index += 1;
+        return {
+          ok: false, status: reply.status,
+          json: async () => ({ success: false, error: 'runner failure', blockers: reply.blockers }),
+        };
+      }
+      return ok({ accounts: [current] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    await screen.findByText(activeId);
+    for (const reply of replies) {
+      fireEvent.click(await screen.findByRole('button', { name: '续期' }));
+      await screen.findByText(reply.notice);
+    }
+    expect(index).toBe(4);
+    expect(screen.getByText('已授权')).toBeTruthy();
+  });
+
+  it('reports cancelled login steps and an unavailable login runner', async () => {
+    const session = {
+      id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+      created_at_ms: 1100, expires_at_ms: 61100,
+      challenge: { kind: 'awaiting_authorization', instructions: 'Open the upstream page manually.' },
+      failure_code: null,
+    };
+    const current = account(pendingId, 'tenant-a', { login_session: session });
+    const fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith(`/sessions/${sessionId}/step`)) {
+        expect(JSON.parse(String(init.body))).toEqual({ expected_revision: 1, action: 'poll', form_values: {} });
+        return {
+          ok: false, status: 409,
+          json: async () => ({ success: false, error: 'cancelled', blockers: ['login_cancelled'] }),
+        };
+      }
+      if (init?.method === 'POST' && url.endsWith('/login')) {
+        return {
+          ok: false, status: 409,
+          json: async () => ({ success: false, error: 'runner unavailable', blockers: ['runner_unavailable'] }),
+        };
+      }
+      return ok({ accounts: [current] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    await screen.findByText('Open the upstream page manually.');
+    fireEvent.click(screen.getByRole('button', { name: '继续检查' }));
+    await screen.findByText('登录已取消，未保存凭据。');
+    expect(screen.getByText('待登录')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '授权登录' }));
+    await screen.findByText('运行器尚未就绪，无法开始授权登录。');
+    expect(screen.getByText('待登录')).toBeTruthy();
+  });
 });

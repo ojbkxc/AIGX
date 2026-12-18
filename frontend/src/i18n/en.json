@@ -9634,5 +9634,16 @@
   "输入无效，请核对渠道、来源与租户标识。": "Invalid input. Check the channel, source and tenant ID.",
   "运行器尚未就绪，无法开始授权登录。": "The runner is not ready; authorization login cannot start.",
   "运行器尚未就绪，无法续期账号授权。": "The runner is not ready; account authorization cannot be renewed.",
-  "选择插件供应渠道": "Select plugin supply channel"
+  "选择插件供应渠道": "Select plugin supply channel",
+  "填写插件需要的手动输入；页面只发送到 AIGX 服务端，不会执行插件 HTML 或脚本。": "Manually enter the values the plugin requests. The page only sends them to the AIGX server and never runs plugin HTML or scripts.",
+  "已开始授权登录，请按页面提示手动操作。": "Authorization login started; follow the on-page instructions manually.",
+  "已提交，请按新的纯文本提示继续操作。": "Submitted; continue with the new plain-text guidance.",
+  "授权登录已完成，服务端凭据已保存。": "Authorization login completed; the server-side credential is stored.",
+  "提交": "Submit",
+  "插件授权失败，未保存凭据。": "Plugin authorization failed; no credential was saved.",
+  "插件登录超时，未保存凭据。": "Plugin login timed out; no credential was saved.",
+  "登录已取消，未保存凭据。": "Login was cancelled; no credential was saved.",
+  "继续检查": "Check again",
+  "该账号已有进行中的插件操作，请稍候。": "This account already has a plugin operation in progress; wait and try again.",
+  "账号授权已续期，服务端凭据版本已更新。": "Account authorization renewed; the server-side credential version is updated."
 }

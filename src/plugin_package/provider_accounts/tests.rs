@@ -1,7 +1,9 @@
 use super::*;
 use serde_json::{json, Value};
-use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
+use std::time::Duration;
 
 const ACTOR: &str = "fixture-admin";
 const TTL: u64 = 60_000;
@@ -1091,4 +1093,819 @@ fn inputs_reject_credentials_and_invalid_bindings() {
     // Prior session (cancelled) and failed session remain bounded and never leak context.
     let view = serde_json::to_value(registry.get(&a.id, 1_360).unwrap()).unwrap();
     assert!(!view.to_string().contains("ctx-"));
+}
+
+// ── P4b: injectable server-side runner boundary ──────────────────────────
+
+fn flow_options(now_ms: u64, timeout_ms: u64) -> FlowOptions {
+    FlowOptions {
+        now_ms,
+        timeout: Duration::from_millis(timeout_ms),
+    }
+}
+
+fn expect_flow_refusal<T>(result: Result<T, FlowError>, expected: fn(&Refusal) -> bool) {
+    match result {
+        Err(FlowError::Refusal(refusal)) => assert!(expected(&refusal), "unexpected refusal"),
+        _ => panic!("expected a refusal"),
+    }
+}
+
+async fn wait_started(flag: &AtomicBool, notify: &tokio::sync::Notify) {
+    loop {
+        if flag.load(Ordering::SeqCst) {
+            return;
+        }
+        let notified = notify.notified();
+        if flag.load(Ordering::SeqCst) {
+            return;
+        }
+        notified.await;
+    }
+}
+
+struct ImmediateDriver {
+    credential: String,
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for ImmediateDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        Ok(DriverStep::Authorized {
+            credential: CredentialMaterial::new(self.credential.clone()),
+            expires_at_ms: Some(99_000),
+        })
+    }
+
+    async fn step_login(&self, _request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        Ok(DriverStep::Authorized {
+            credential: CredentialMaterial::new(self.credential.clone()),
+            expires_at_ms: Some(99_000),
+        })
+    }
+}
+
+type StepRecord = (LoginAction, BTreeMap<String, String>, String);
+
+struct FormDriver {
+    steps: Arc<Mutex<Vec<StepRecord>>>,
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for FormDriver {
+    async fn start_login(&self, request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        assert_eq!(request.account.provider, "provider-a");
+        assert_eq!(request.account.expected_revision, 1);
+        let challenge: LoginChallenge = serde_json::from_value(json!({
+            "kind": "form",
+            "instructions": "Enter one-time code <b>manually</b>",
+            "fields": [{"name": "otp", "label": "One-time code", "secret": true, "required": true}],
+        }))
+        .unwrap();
+        Ok(DriverStep::Challenge {
+            challenge,
+            context: "driver-context-step-1".into(),
+        })
+    }
+
+    async fn step_login(&self, request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        self.steps.lock().unwrap().push((
+            request.action,
+            request.form_values.clone(),
+            request.context.clone(),
+        ));
+        match (request.action, request.context.as_str()) {
+            (LoginAction::Submit, "driver-context-step-1")
+                if request.form_values.get("otp").map(String::as_str) == Some("123456") =>
+            {
+                let challenge: LoginChallenge = serde_json::from_value(json!({
+                    "kind": "awaiting_callback",
+                    "instructions": "Approve the device manually, then check again",
+                }))
+                .unwrap();
+                Ok(DriverStep::Challenge {
+                    challenge,
+                    context: "driver-context-step-2".into(),
+                })
+            }
+            (LoginAction::Poll, "driver-context-step-2") => Ok(DriverStep::Authorized {
+                credential: CredentialMaterial::new("runner-credential-marker-7b1"),
+                expires_at_ms: Some(99_000),
+            }),
+            _ => Ok(DriverStep::Failed {
+                code: "invalid_credentials".into(),
+            }),
+        }
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+}
+
+struct SlowDriver;
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for SlowDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        Ok(DriverStep::Cancelled)
+    }
+
+    async fn step_login(&self, _request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        Ok(DriverStep::Cancelled)
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        Ok(DriverStep::Cancelled)
+    }
+}
+
+struct FailingDriver {
+    code: String,
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for FailingDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new(self.code.clone()))
+    }
+
+    async fn step_login(&self, _request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new(self.code.clone()))
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new(self.code.clone()))
+    }
+}
+
+struct CancelWaitStepDriver {
+    started: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for CancelWaitStepDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        let challenge: LoginChallenge = serde_json::from_value(json!({
+            "kind": "awaiting_authorization",
+            "instructions": "Open the upstream page manually.",
+        }))
+        .unwrap();
+        Ok(DriverStep::Challenge {
+            challenge,
+            context: "driver-context-cancel".into(),
+        })
+    }
+
+    async fn step_login(&self, request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        self.started.store(true, Ordering::SeqCst);
+        self.notify.notify_one();
+        request.cancel.cancelled().await;
+        Ok(DriverStep::Authorized {
+            credential: CredentialMaterial::new("late-marker-after-cancel"),
+            expires_at_ms: None,
+        })
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+}
+
+struct RevokeStartDriver {
+    started: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    credential: String,
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for RevokeStartDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        self.started.store(true, Ordering::SeqCst);
+        self.notify.notify_one();
+        self.release.notified().await;
+        Ok(DriverStep::Authorized {
+            credential: CredentialMaterial::new(self.credential.clone()),
+            expires_at_ms: None,
+        })
+    }
+
+    async fn step_login(&self, _request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+}
+
+struct RevokeRenewDriver {
+    started: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    credential: String,
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for RevokeRenewDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+
+    async fn step_login(&self, _request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        self.started.store(true, Ordering::SeqCst);
+        self.notify.notify_one();
+        self.release.notified().await;
+        Ok(DriverStep::Authorized {
+            credential: CredentialMaterial::new(self.credential.clone()),
+            expires_at_ms: None,
+        })
+    }
+}
+
+struct BusyDriver {
+    started: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for BusyDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        self.started.store(true, Ordering::SeqCst);
+        self.notify.notify_one();
+        self.release.notified().await;
+        let challenge: LoginChallenge = serde_json::from_value(json!({
+            "kind": "awaiting_authorization",
+            "instructions": "Manual approval required.",
+        }))
+        .unwrap();
+        Ok(DriverStep::Challenge {
+            challenge,
+            context: "driver-context-busy".into(),
+        })
+    }
+
+    async fn step_login(&self, _request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+}
+
+#[tokio::test]
+async fn injected_runner_login_form_poll_and_encrypted_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let driver: Arc<dyn ProviderLoginDriver> = Arc::new(FormDriver {
+        steps: steps.clone(),
+    });
+
+    let started = registry
+        .start_login_flow(
+            "tenant-a",
+            &a.id,
+            action(1),
+            driver.clone(),
+            flow_options(2_000, 1_000),
+        )
+        .await
+        .unwrap();
+    let first = match started {
+        LoginFlowResult::Challenge(session) => session,
+        LoginFlowResult::Authorized(_) => panic!("expected form challenge"),
+    };
+    assert_eq!(first.phase, SessionPhase::Pending);
+    let first_json = serde_json::to_value(&first).unwrap().to_string();
+    assert!(!first_json.contains("driver-context"));
+    assert!(!first_json.contains("123456"));
+
+    // Invalid manual inputs are rejected before the runner is called.
+    let mut unknown = BTreeMap::new();
+    unknown.insert("unexpected".to_owned(), "x".to_owned());
+    expect_flow_refusal(
+        registry
+            .step_login_flow(
+                "tenant-a",
+                &a.id,
+                &first.id,
+                StepInput {
+                    expected_revision: 1,
+                    actor: ACTOR.into(),
+                    action: LoginAction::Submit,
+                    form_values: unknown,
+                },
+                driver.clone(),
+                flow_options(2_010, 1_000),
+            )
+            .await,
+        is_input,
+    );
+    expect_flow_refusal(
+        registry
+            .step_login_flow(
+                "tenant-a",
+                &a.id,
+                &first.id,
+                StepInput {
+                    expected_revision: 1,
+                    actor: ACTOR.into(),
+                    action: LoginAction::Poll,
+                    form_values: BTreeMap::from([("otp".to_owned(), "1".to_owned())]),
+                },
+                driver.clone(),
+                flow_options(2_020, 1_000),
+            )
+            .await,
+        is_input,
+    );
+    assert!(steps.lock().unwrap().is_empty());
+
+    let mut form = BTreeMap::new();
+    form.insert("otp".to_owned(), "123456".to_owned());
+    let second = match registry
+        .step_login_flow(
+            "tenant-a",
+            &a.id,
+            &first.id,
+            StepInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                action: LoginAction::Submit,
+                form_values: form.clone(),
+            },
+            driver.clone(),
+            flow_options(2_030, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Challenge(session) => session,
+        LoginFlowResult::Authorized(_) => panic!("expected callback challenge"),
+    };
+    assert_eq!(second.id, first.id);
+    assert!(serde_json::to_value(&second)
+        .unwrap()
+        .to_string()
+        .contains("awaiting_callback"));
+    assert_eq!(registry.get(&a.id, 2_040).unwrap().revision, 1);
+
+    let done = registry
+        .step_login_flow(
+            "tenant-a",
+            &a.id,
+            &first.id,
+            StepInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                action: LoginAction::Poll,
+                form_values: BTreeMap::new(),
+            },
+            driver.clone(),
+            flow_options(2_050, 1_000),
+        )
+        .await
+        .unwrap();
+    let view = match done {
+        LoginFlowResult::Authorized(view) => view,
+        LoginFlowResult::Challenge(_) => panic!("expected authorized account"),
+    };
+    assert_eq!(view.status, Status::Active);
+    assert_eq!(view.revision, 2);
+    assert_eq!(view.generation, 2);
+    assert_eq!(view.credential.version, Some(2));
+    assert_eq!(
+        registry
+            .reveal_credential("tenant-a", &a.id, 2)
+            .unwrap()
+            .as_str(),
+        "runner-credential-marker-7b1"
+    );
+    let recorded = steps.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].0, LoginAction::Submit);
+    assert_eq!(recorded[0].1, form);
+    assert_eq!(recorded[0].2, "driver-context-step-1");
+    assert_eq!(recorded[1].0, LoginAction::Poll);
+    assert_eq!(recorded[1].2, "driver-context-step-2");
+
+    // Only ciphertext is persisted; views, book and audit never contain secrets.
+    let view_text = serde_json::to_value(registry.get(&a.id, 2_060).unwrap())
+        .unwrap()
+        .to_string();
+    let book_text = store.get::<Value>(KEY).unwrap().unwrap().to_string();
+    let credential_text = store
+        .get::<Value>(&credential_key("tenant-a", &a.id, 2))
+        .unwrap()
+        .unwrap()
+        .to_string();
+    for text in [&view_text, &book_text] {
+        assert!(!text.contains("runner-credential-marker"));
+        assert!(!text.contains("driver-context"));
+        assert!(!text.contains("123456"));
+    }
+    assert!(credential_text.contains("enc1:"));
+    assert!(!credential_text.contains("runner-credential-marker"));
+    for key in store.list(AUDIT).unwrap() {
+        let text = store.get::<Value>(&key).unwrap().unwrap().to_string();
+        assert!(!text.contains("runner-credential-marker"));
+        assert!(!text.contains("driver-context"));
+        assert!(!text.contains("123456"));
+    }
+}
+
+#[tokio::test]
+async fn runner_timeout_failure_and_busy_leave_account_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let slow: Arc<dyn ProviderLoginDriver> = Arc::new(SlowDriver);
+    let timed_out = registry
+        .start_login_flow("tenant-a", &a.id, action(1), slow, flow_options(2_000, 25))
+        .await;
+    assert!(matches!(timed_out, Err(FlowError::TimedOut)));
+    let unchanged = registry.get(&a.id, 2_100).unwrap();
+    assert_eq!(unchanged.status, Status::PendingLogin);
+    assert_eq!(unchanged.revision, 1);
+    assert!(!unchanged.credential.present);
+    assert!(registry
+        .list(2_100)
+        .unwrap()
+        .first()
+        .unwrap()
+        .login_session
+        .is_none());
+
+    let bad_code = "credential-marker-secret-BAD";
+    let failing: Arc<dyn ProviderLoginDriver> = Arc::new(FailingDriver {
+        code: bad_code.into(),
+    });
+    let failed = registry
+        .start_login_flow(
+            "tenant-a",
+            &a.id,
+            action(1),
+            failing,
+            flow_options(2_200, 1_000),
+        )
+        .await;
+    match failed {
+        Err(FlowError::DriverFailed { code }) => {
+            assert_eq!(code, "login_failed");
+            assert!(!code.contains("marker"));
+        }
+        _ => panic!("expected sanitized driver failure"),
+    }
+    let stored = store.get::<Value>(KEY).unwrap().unwrap().to_string();
+    assert!(!stored.contains("credential-marker-secret-BAD"));
+
+    let started = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let busy: Arc<dyn ProviderLoginDriver> = Arc::new(BusyDriver {
+        started: started.clone(),
+        notify: notify.clone(),
+        release: release.clone(),
+    });
+    let account_id = a.id.clone();
+    let first = async {
+        registry
+            .start_login_flow(
+                "tenant-a",
+                &account_id,
+                action(1),
+                busy,
+                flow_options(2_300, 2_000),
+            )
+            .await
+    };
+    let second = async {
+        wait_started(&started, &notify).await;
+        let second_driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+            credential: "second-marker".into(),
+        });
+        let result = registry
+            .start_login_flow(
+                "tenant-a",
+                &account_id,
+                action(1),
+                second_driver,
+                flow_options(2_301, 1_000),
+            )
+            .await;
+        release.notify_one();
+        result
+    };
+    let (first_result, second_result) = tokio::join!(first, second);
+    assert!(matches!(first_result, Ok(LoginFlowResult::Challenge(_))));
+    assert!(matches!(second_result, Err(FlowError::Busy)));
+    let final_view = registry.get(&a.id, 2_400).unwrap();
+    assert_eq!(final_view.status, Status::PendingLogin);
+    assert!(!final_view.credential.present);
+}
+
+#[tokio::test]
+async fn runner_cancel_and_revoke_fence_late_authorization() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let driver = Arc::new(CancelWaitStepDriver {
+        started: Arc::new(AtomicBool::new(false)),
+        notify: Arc::new(tokio::sync::Notify::new()),
+    });
+    let dyn_driver: Arc<dyn ProviderLoginDriver> = driver.clone();
+    let session = match registry
+        .start_login_flow(
+            "tenant-a",
+            &a.id,
+            action(1),
+            dyn_driver.clone(),
+            flow_options(2_000, 2_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Challenge(session) => session,
+        LoginFlowResult::Authorized(_) => panic!("expected challenge"),
+    };
+    let account_id = a.id.clone();
+    let session_id = session.id.clone();
+    let step_future = async {
+        registry
+            .step_login_flow(
+                "tenant-a",
+                &account_id,
+                &session_id,
+                StepInput {
+                    expected_revision: 1,
+                    actor: ACTOR.into(),
+                    action: LoginAction::Poll,
+                    form_values: BTreeMap::new(),
+                },
+                dyn_driver,
+                flow_options(2_010, 2_000),
+            )
+            .await
+    };
+    let cancel_future = async {
+        wait_started(&driver.started, &driver.notify).await;
+        let cancelled = registry
+            .cancel_session("tenant-a", &account_id, &session_id, action(1), 2_020)
+            .unwrap();
+        assert_eq!(cancelled.phase, SessionPhase::Cancelled);
+        cancel_account_inflight(&account_id);
+    };
+    let (step_result, ()) = tokio::join!(step_future, cancel_future);
+    assert!(matches!(step_result, Err(FlowError::Cancelled)));
+    let after_cancel = registry.get(&a.id, 2_100).unwrap();
+    assert_eq!(after_cancel.status, Status::PendingLogin);
+    assert_eq!(after_cancel.revision, 1);
+    assert!(!after_cancel.credential.present);
+    assert!(after_cancel.login_session.is_none());
+
+    // Revoke while an immediate login result is already in flight.
+    let b = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        3_000,
+    );
+    let started = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let driver: Arc<dyn ProviderLoginDriver> = Arc::new(RevokeStartDriver {
+        started: started.clone(),
+        notify: notify.clone(),
+        release: release.clone(),
+        credential: "late-marker-after-revoke".into(),
+    });
+    let b_id = b.id.clone();
+    let login_future = async {
+        registry
+            .start_login_flow(
+                "tenant-a",
+                &b_id,
+                action(1),
+                driver,
+                flow_options(3_010, 2_000),
+            )
+            .await
+    };
+    let revoke_future = async {
+        wait_started(&started, &notify).await;
+        let revoked = registry
+            .revoke("tenant-a", &b_id, action(1), 3_020)
+            .unwrap();
+        assert_eq!(revoked.status, Status::Revoked);
+        release.notify_one();
+    };
+    let (login_result, ()) = tokio::join!(login_future, revoke_future);
+    expect_flow_refusal(login_result, is_conflict);
+    let revoked = registry.get(&b.id, 3_100).unwrap();
+    assert_eq!(revoked.status, Status::Revoked);
+    assert_eq!(revoked.generation, 2);
+    assert!(!revoked.credential.present);
+    let stored = store.get::<Value>(KEY).unwrap().unwrap().to_string();
+    assert!(!stored.contains("late-marker-after-revoke"));
+    for key in store.list(&format!("{CREDENTIAL_PREFIX}:")).unwrap() {
+        let value = store.get::<Value>(&key).unwrap().unwrap().to_string();
+        assert!(!value.contains("late-marker-after-revoke"));
+    }
+    assert!(!serde_json::to_value(&revoked)
+        .unwrap()
+        .to_string()
+        .contains("late-marker"));
+
+    // Drain the in-flight entry from the cancelled account.
+    cancel_account_inflight(&a.id);
+}
+
+#[tokio::test]
+async fn runner_renewal_success_and_revoke_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let login_driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: "renew-marker-v1".into(),
+    });
+    let active = match registry
+        .start_login_flow(
+            "tenant-a",
+            &a.id,
+            action(1),
+            login_driver,
+            flow_options(2_000, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Authorized(view) => view,
+        LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
+    };
+    assert_eq!(active.status, Status::Active);
+    assert_eq!(active.generation, 2);
+    let renew_driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: "renew-marker-v2".into(),
+    });
+    let renewed = registry
+        .renew_flow(
+            "tenant-a",
+            &a.id,
+            action(2),
+            renew_driver,
+            flow_options(2_100, 1_000),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renewed.generation, 3);
+    assert_eq!(renewed.revision, 3);
+    assert_eq!(renewed.credential.version, Some(3));
+    assert_eq!(
+        registry
+            .reveal_credential("tenant-a", &a.id, 3)
+            .unwrap()
+            .as_str(),
+        "renew-marker-v2"
+    );
+    refusal(
+        registry.reveal_credential("tenant-a", &a.id, 2),
+        is_conflict,
+    );
+    assert_eq!(
+        registry
+            .bound_dispatch("tenant-a", &a.id, 2, 2_200)
+            .unwrap()
+            .reason,
+        "generation_stale"
+    );
+    assert!(
+        registry
+            .bound_dispatch("tenant-a", &a.id, 3, 2_200)
+            .unwrap()
+            .eligible
+    );
+    let old = store
+        .get::<Value>(&credential_key("tenant-a", &a.id, 2))
+        .unwrap()
+        .unwrap()
+        .to_string();
+    assert!(!old.contains("enc1:") && !old.contains("renew-marker-v1"));
+
+    // Revoke while a renewal result is in flight: late credential is discarded.
+    let b = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        3_000,
+    );
+    let login_driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: "renew-b-marker-v1".into(),
+    });
+    match registry
+        .start_login_flow(
+            "tenant-a",
+            &b.id,
+            action(1),
+            login_driver,
+            flow_options(3_100, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Authorized(_) => {}
+        LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
+    }
+    let started = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let driver: Arc<dyn ProviderLoginDriver> = Arc::new(RevokeRenewDriver {
+        started: started.clone(),
+        notify: notify.clone(),
+        release: release.clone(),
+        credential: "late-renewal-marker-v2".into(),
+    });
+    let b_id = b.id.clone();
+    let renew_future = async {
+        registry
+            .renew_flow(
+                "tenant-a",
+                &b_id,
+                action(2),
+                driver,
+                flow_options(3_200, 2_000),
+            )
+            .await
+    };
+    let revoke_future = async {
+        wait_started(&started, &notify).await;
+        let revoked = registry
+            .revoke("tenant-a", &b_id, action(2), 3_210)
+            .unwrap();
+        assert_eq!(revoked.status, Status::Revoked);
+        release.notify_one();
+    };
+    let (renew_result, ()) = tokio::join!(renew_future, revoke_future);
+    expect_flow_refusal(renew_result, is_conflict);
+    let revoked = registry.get(&b.id, 3_300).unwrap();
+    assert_eq!(revoked.status, Status::Revoked);
+    assert!(!revoked.credential.present);
+    refusal(
+        registry.reveal_credential("tenant-a", &b.id, 3),
+        is_conflict,
+    );
+    let stored = store.get::<Value>(KEY).unwrap().unwrap().to_string();
+    assert!(!stored.contains("late-renewal-marker-v2"));
+    let b_old = store
+        .get::<Value>(&credential_key("tenant-a", &b.id, 2))
+        .unwrap()
+        .unwrap()
+        .to_string();
+    assert!(!b_old.contains("enc1:") && !b_old.contains("renew-b-marker-v1"));
 }

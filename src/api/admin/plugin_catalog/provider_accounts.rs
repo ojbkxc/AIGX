@@ -5,20 +5,46 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
+#[cfg(feature = "sqlite-kv")]
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::super::common::{error_response, verify_admin_principal};
 use crate::api::openai::AppState;
+#[cfg(feature = "sqlite-kv")]
 use crate::channel::ChannelType;
+#[cfg(feature = "sqlite-kv")]
+use crate::plugin_package::provider_accounts::{
+    self, ActionInput, FlowError, FlowOptions, LoginAction, LoginFlowResult, ProviderAccounts,
+    StepInput, FLOW_DRIVER_TIMEOUT,
+};
 
 type Reply =
     Result<([(axum::http::HeaderName, &'static str); 1], Json<Value>), (StatusCode, Json<Value>)>;
 
+#[cfg(feature = "sqlite-kv")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RevisionRequest {
     expected_revision: u64,
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepRequest {
+    expected_revision: u64,
+    action: StepAction,
+    #[serde(default)]
+    form_values: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StepAction {
+    Submit,
+    Poll,
 }
 
 async fn authorized(
@@ -39,21 +65,77 @@ fn unavailable() -> (StatusCode, Json<Value>) {
     )
 }
 
-fn runner_unavailable() -> (StatusCode, Json<Value>) {
+#[cfg(feature = "sqlite-kv")]
+fn blocked(message: &str, blocker: &str, status: StatusCode) -> (StatusCode, Json<Value>) {
     (
-        StatusCode::CONFLICT,
+        status,
         Json(serde_json::json!({
             "success": false,
-            "error": "Plugin authorization runner is unavailable",
-            "blockers": ["runner_unavailable"],
+            "error": message,
+            "blockers": [blocker],
         })),
     )
 }
 
+#[cfg(feature = "sqlite-kv")]
+fn runner_unavailable() -> (StatusCode, Json<Value>) {
+    blocked(
+        "Plugin authorization runner is unavailable",
+        "runner_unavailable",
+        StatusCode::CONFLICT,
+    )
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn flow_failure(error: FlowError) -> (StatusCode, Json<Value>) {
+    use crate::plugin_package::provider_accounts::FlowError as Flow;
+    match &error {
+        Flow::Refusal(refusal) => refusal_error(*refusal),
+        Flow::RunnerUnavailable => runner_unavailable(),
+        Flow::Cancelled => blocked(
+            "Plugin authorization cancelled",
+            "login_cancelled",
+            StatusCode::CONFLICT,
+        ),
+        Flow::TimedOut => blocked(
+            "Plugin authorization timed out",
+            "login_timed_out",
+            StatusCode::GATEWAY_TIMEOUT,
+        ),
+        Flow::DriverFailed { .. } => {
+            let mut body = serde_json::json!({
+                "success": false,
+                "error": "Plugin authorization failed",
+                "blockers": ["plugin_login_failed"],
+            });
+            if let Some(code) = error.driver_code() {
+                body["plugin_error_code"] = serde_json::json!(code);
+            }
+            (StatusCode::CONFLICT, Json(body))
+        }
+        Flow::Busy => blocked(
+            "Plugin authorization already in progress",
+            "login_busy",
+            StatusCode::CONFLICT,
+        ),
+        Flow::Storage => unavailable(),
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
 fn now_ms() -> u64 {
     u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0)
 }
 
+#[cfg(feature = "sqlite-kv")]
+fn ok_data(value: Value) -> Reply {
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({"success": true, "data": value})),
+    ))
+}
+
+#[cfg(feature = "sqlite-kv")]
 fn channel_provider(
     state: &AppState,
     channel_id: &str,
@@ -110,10 +192,10 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        use crate::plugin_package::provider_accounts::CreateRequest;
+        use crate::plugin_package::provider_accounts::{CreateInput, CreateRequest};
         let request: CreateRequest = read_json(request, 8 * 1024).await?;
         let provider = channel_provider(&state, &request.channel_id)?;
-        let input = crate::plugin_package::provider_accounts::CreateInput {
+        let input = CreateInput {
             tenant_id: request.tenant_id,
             channel_id: request.channel_id,
             provider,
@@ -138,21 +220,111 @@ pub(crate) async fn login(
     Path(id): Path<String>,
     request: Request,
 ) -> Reply {
-    authorized(&state, request.headers()).await?;
+    let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
         let input: RevisionRequest = read_json(request, 4 * 1024).await?;
-        let result = run(state, move |accounts| {
-            accounts.login_preconditions(&id, input.expected_revision, now_ms())?;
-            Ok(serde_json::json!({}))
-        })
-        .await;
-        result?;
-        Err(runner_unavailable())
+        let expected_revision = input.expected_revision;
+        let Some(driver) = provider_accounts::login_driver() else {
+            let check_id = id.clone();
+            let result = run(state, move |accounts| {
+                accounts.login_preconditions(&check_id, expected_revision, now_ms())?;
+                Ok(serde_json::json!({}))
+            })
+            .await;
+            result?;
+            return Err(runner_unavailable());
+        };
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let options = FlowOptions {
+            now_ms: now_ms(),
+            timeout: FLOW_DRIVER_TIMEOUT,
+        };
+        let value = async {
+            let accounts =
+                ProviderAccounts::new(&store, data_dir).map_err(|error| registry_error(&error))?;
+            let tenant = accounts
+                .tenant_of(&id)
+                .map_err(|error| registry_error(&error))?;
+            let action = ActionInput {
+                expected_revision,
+                actor,
+            };
+            match accounts
+                .start_login_flow(&tenant, &id, action, driver, options)
+                .await
+            {
+                Ok(LoginFlowResult::Challenge(session)) => {
+                    Ok(serde_json::json!({"outcome": "challenge", "session": session}))
+                }
+                Ok(LoginFlowResult::Authorized(account)) => {
+                    Ok(serde_json::json!({"outcome": "authorized", "account": account}))
+                }
+                Err(error) => Err(flow_failure(error)),
+            }
+        }
+        .await?;
+        ok_data(value)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = id;
+        let _ = (actor, id);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn step(
+    State(state): State<AppState>,
+    Path((id, session_id)): Path<(String, String)>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: StepRequest = read_json(request, 16 * 1024).await?;
+        let driver = provider_accounts::login_driver().ok_or_else(runner_unavailable)?;
+        let action = match input.action {
+            StepAction::Submit => LoginAction::Submit,
+            StepAction::Poll => LoginAction::Poll,
+        };
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let options = FlowOptions {
+            now_ms: now_ms(),
+            timeout: FLOW_DRIVER_TIMEOUT,
+        };
+        let value = async {
+            let accounts =
+                ProviderAccounts::new(&store, data_dir).map_err(|error| registry_error(&error))?;
+            let tenant = accounts
+                .tenant_of(&id)
+                .map_err(|error| registry_error(&error))?;
+            let step_input = StepInput {
+                expected_revision: input.expected_revision,
+                actor,
+                action,
+                form_values: input.form_values,
+            };
+            match accounts
+                .step_login_flow(&tenant, &id, &session_id, step_input, driver, options)
+                .await
+            {
+                Ok(LoginFlowResult::Challenge(session)) => {
+                    Ok(serde_json::json!({"outcome": "challenge", "session": session}))
+                }
+                Ok(LoginFlowResult::Authorized(account)) => {
+                    Ok(serde_json::json!({"outcome": "authorized", "account": account}))
+                }
+                Err(error) => Err(flow_failure(error)),
+            }
+        }
+        .await?;
+        ok_data(value)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, session_id);
         Err(unavailable())
     }
 }
@@ -162,21 +334,51 @@ pub(crate) async fn renew(
     Path(id): Path<String>,
     request: Request,
 ) -> Reply {
-    authorized(&state, request.headers()).await?;
+    let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
         let input: RevisionRequest = read_json(request, 4 * 1024).await?;
-        let result = run(state, move |accounts| {
-            accounts.renewal_preconditions(&id, input.expected_revision, now_ms())?;
-            Ok(serde_json::json!({}))
-        })
-        .await;
-        result?;
-        Err(runner_unavailable())
+        let expected_revision = input.expected_revision;
+        let Some(driver) = provider_accounts::login_driver() else {
+            let check_id = id.clone();
+            let result = run(state, move |accounts| {
+                accounts.renewal_preconditions(&check_id, expected_revision, now_ms())?;
+                Ok(serde_json::json!({}))
+            })
+            .await;
+            result?;
+            return Err(runner_unavailable());
+        };
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let options = FlowOptions {
+            now_ms: now_ms(),
+            timeout: FLOW_DRIVER_TIMEOUT,
+        };
+        let value = async {
+            let accounts =
+                ProviderAccounts::new(&store, data_dir).map_err(|error| registry_error(&error))?;
+            let tenant = accounts
+                .tenant_of(&id)
+                .map_err(|error| registry_error(&error))?;
+            let action = ActionInput {
+                expected_revision: input.expected_revision,
+                actor,
+            };
+            match accounts
+                .renew_flow(&tenant, &id, action, driver, options)
+                .await
+            {
+                Ok(account) => Ok(serde_json::json!({"account": account})),
+                Err(error) => Err(flow_failure(error)),
+            }
+        }
+        .await?;
+        ok_data(value)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = id;
+        let _ = (actor, id);
         Err(unavailable())
     }
 }
@@ -189,19 +391,22 @@ pub(crate) async fn cancel_session(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        use crate::plugin_package::provider_accounts::ActionInput;
+        use crate::plugin_package::provider_accounts::cancel_account_inflight;
         let input: RevisionRequest = read_json(request, 4 * 1024).await?;
-        run(state, move |accounts| {
-            let tenant = accounts.tenant_of(&id)?;
+        let account_id = id.clone();
+        let result = run(state, move |accounts| {
+            let tenant = accounts.tenant_of(&account_id)?;
             let action = ActionInput {
                 expected_revision: input.expected_revision,
                 actor,
             };
             Ok(serde_json::json!({
-                "session": accounts.cancel_session(&tenant, &id, &session_id, action, now_ms())?
+                "session": accounts.cancel_session(&tenant, &account_id, &session_id, action, now_ms())?
             }))
         })
-        .await
+        .await?;
+        cancel_account_inflight(&id);
+        Ok(result)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
@@ -218,19 +423,22 @@ pub(crate) async fn revoke(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        use crate::plugin_package::provider_accounts::ActionInput;
+        use crate::plugin_package::provider_accounts::{cancel_account_inflight, ActionInput};
         let input: RevisionRequest = read_json(request, 4 * 1024).await?;
-        run(state, move |accounts| {
-            let tenant = accounts.tenant_of(&id)?;
+        let account_id = id.clone();
+        let result = run(state, move |accounts| {
+            let tenant = accounts.tenant_of(&account_id)?;
             let action = ActionInput {
                 expected_revision: input.expected_revision,
                 actor,
             };
             Ok(serde_json::json!({
-                "account": accounts.revoke(&tenant, &id, action, now_ms())?
+                "account": accounts.revoke(&tenant, &account_id, action, now_ms())?
             }))
         })
-        .await
+        .await?;
+        cancel_account_inflight(&id);
+        Ok(result)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
@@ -247,19 +455,22 @@ pub(crate) async fn disable(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        use crate::plugin_package::provider_accounts::ActionInput;
+        use crate::plugin_package::provider_accounts::{cancel_account_inflight, ActionInput};
         let input: RevisionRequest = read_json(request, 4 * 1024).await?;
-        run(state, move |accounts| {
-            let tenant = accounts.tenant_of(&id)?;
+        let account_id = id.clone();
+        let result = run(state, move |accounts| {
+            let tenant = accounts.tenant_of(&account_id)?;
             let action = ActionInput {
                 expected_revision: input.expected_revision,
                 actor,
             };
             Ok(serde_json::json!({
-                "account": accounts.disable(&tenant, &id, action, now_ms())?
+                "account": accounts.disable(&tenant, &account_id, action, now_ms())?
             }))
         })
-        .await
+        .await?;
+        cancel_account_inflight(&id);
+        Ok(result)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
@@ -332,13 +543,8 @@ async fn read_json<T: serde::de::DeserializeOwned>(
 #[cfg(feature = "sqlite-kv")]
 async fn run(
     state: AppState,
-    operation: impl FnOnce(
-            crate::plugin_package::provider_accounts::ProviderAccounts<'_>,
-        ) -> anyhow::Result<Value>
-        + Send
-        + 'static,
+    operation: impl FnOnce(ProviderAccounts<'_>) -> anyhow::Result<Value> + Send + 'static,
 ) -> Reply {
-    use crate::plugin_package::provider_accounts::ProviderAccounts;
     static WORK: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4)));
     let permit = WORK.clone().try_acquire_owned().map_err(|_| {
@@ -357,38 +563,126 @@ async fn run(
     .await
     .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?;
     let value = result.map_err(|error| registry_error(&error))?;
-    Ok((
-        [(axum::http::header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({"success": true, "data": value})),
-    ))
+    ok_data(value)
 }
 
 #[cfg(feature = "sqlite-kv")]
 fn registry_error(error: &anyhow::Error) -> (StatusCode, Json<Value>) {
     use crate::plugin_package::provider_accounts::Refusal;
-    let (message, status) = match error.downcast_ref::<Refusal>() {
-        Some(Refusal::Storage) => return unavailable(),
-        Some(Refusal::Input) => (
+    match error.downcast_ref::<Refusal>() {
+        Some(refusal) => refusal_error(*refusal),
+        None => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "success": false,
+                "error": "Could not access plugin provider accounts",
+            })),
+        ),
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn refusal_error(
+    refusal: crate::plugin_package::provider_accounts::Refusal,
+) -> (StatusCode, Json<Value>) {
+    use crate::plugin_package::provider_accounts::Refusal;
+    let (message, status) = match refusal {
+        Refusal::Storage => return unavailable(),
+        Refusal::Input => (
             "Invalid plugin provider account input",
             StatusCode::BAD_REQUEST,
         ),
-        Some(Refusal::EvidenceMissing) => (
+        Refusal::EvidenceMissing => (
             "Exact recorded source evidence not found",
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
-        Some(Refusal::NotFound) => ("Plugin provider account not found", StatusCode::NOT_FOUND),
-        Some(Refusal::Conflict) => (
+        Refusal::NotFound => ("Plugin provider account not found", StatusCode::NOT_FOUND),
+        Refusal::Conflict => (
             "Account changed, or its state does not permit this operation",
             StatusCode::CONFLICT,
         ),
-        Some(Refusal::Capacity) => (
+        Refusal::Capacity => (
             "Plugin provider account capacity reached",
             StatusCode::CONFLICT,
         ),
-        _ => (
+        Refusal::Corrupt => (
             "Could not access plugin provider accounts",
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
     };
     error_response(message, status)
+}
+
+#[cfg(all(test, feature = "sqlite-kv"))]
+mod tests {
+    use super::*;
+    use crate::plugin_package::provider_accounts::FlowError;
+
+    #[test]
+    fn flow_failures_expose_fixed_blockers_without_leaking_driver_codes() {
+        let (status, body) = flow_failure(FlowError::RunnerUnavailable);
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body.0["blockers"],
+            serde_json::json!(["runner_unavailable"])
+        );
+
+        let (status, body) = flow_failure(FlowError::Cancelled);
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body.0["blockers"], serde_json::json!(["login_cancelled"]));
+
+        let (status, body) = flow_failure(FlowError::TimedOut);
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(body.0["blockers"], serde_json::json!(["login_timed_out"]));
+
+        let (status, body) = flow_failure(FlowError::Busy);
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body.0["blockers"], serde_json::json!(["login_busy"]));
+
+        let (status, body) = flow_failure(FlowError::DriverFailed {
+            code: "login_failed",
+        });
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body.0["blockers"],
+            serde_json::json!(["plugin_login_failed"])
+        );
+        assert_eq!(body.0["plugin_error_code"], "login_failed");
+
+        let (_, body) = flow_failure(FlowError::Refusal(
+            crate::plugin_package::provider_accounts::Refusal::Conflict,
+        ));
+        assert_eq!(body.0["success"], false);
+        assert!(!body.0.to_string().contains("credential"));
+    }
+
+    #[test]
+    fn step_request_rejects_unknown_fields_and_credentials() {
+        let valid: StepRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 2,
+            "action": "submit",
+            "form_values": {"otp": "123456"}
+        }))
+        .unwrap();
+        assert!(matches!(valid.action, StepAction::Submit));
+        assert_eq!(valid.expected_revision, 2);
+        assert_eq!(
+            valid.form_values.get("otp").map(String::as_str),
+            Some("123456")
+        );
+        for bad in [
+            serde_json::json!({"expected_revision": 2, "action": "poll", "credential": "x"}),
+            serde_json::json!({"expected_revision": 2, "action": "poll", "api_key": "x"}),
+            serde_json::json!({"expected_revision": 2, "action": "other"}),
+        ] {
+            assert!(serde_json::from_value::<StepRequest>(bad).is_err());
+        }
+        let poll: StepRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 1,
+            "action": "poll"
+        }))
+        .unwrap();
+        assert!(matches!(poll.action, StepAction::Poll));
+        assert!(poll.form_values.is_empty());
+    }
 }

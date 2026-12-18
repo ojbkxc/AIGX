@@ -240,8 +240,18 @@ async function loadChannels(signal: AbortSignal): Promise<{ id: string; provider
   return channels;
 }
 
-function ChallengeBox({ session }: { session: Session }): JSX.Element {
+function ChallengeBox({ session, disabled, onStep }: {
+  session: Session;
+  disabled: boolean;
+  onStep: (action: 'submit' | 'poll', values: Record<string, string>) => void;
+}): JSX.Element {
   const { t } = useTranslation();
+  const [values, setValues] = useState<Record<string, string>>({});
+  const fields = session.challenge.fields ?? [];
+  const fieldSignature = fields.map(field => field.name).join('|');
+  useEffect(() => {
+    setValues({});
+  }, [session.id, session.challenge.kind, session.challenge.instructions, fieldSignature]);
   return (
     <section aria-label={t('登录提示')} className="my-2 grid gap-1">
       <p>
@@ -249,15 +259,45 @@ function ChallengeBox({ session }: { session: Session }): JSX.Element {
       </p>
       <p>{t('以下内容为服务端返回的纯文本提示，页面不会执行插件 HTML 或脚本，也不会自动处理挑战。')}</p>
       <p className="whitespace-pre-wrap break-words">{session.challenge.instructions}</p>
-      {(session.challenge.fields?.length ?? 0) > 0 && (
-        <ul className="list-disc ps-5">
-          {(session.challenge.fields ?? []).map(field => (
-            <li key={field.name}>
-              {field.label} ({field.name}){field.secret ? ` · ${t('敏感输入')}` : ''}
-              {field.required ? ` · ${t('必填')}` : ''}
-            </li>
-          ))}
-        </ul>
+      {fields.length > 0 && <>
+        <p>{t('填写插件需要的手动输入；页面只发送到 AIGX 服务端，不会执行插件 HTML 或脚本。')}</p>
+        <div className="grid gap-1">
+          {fields.map(field => {
+            const id = `plugin-challenge-${session.id}-${field.name}`;
+            return (
+              <label key={field.name} htmlFor={id} className="grid gap-1">
+                <span>
+                  {field.label} ({field.name}){field.secret ? ` · ${t('敏感输入')}` : ''}
+                  {field.required ? ` · ${t('必填')}` : ''}
+                </span>
+                <input
+                  id={id}
+                  className="rounded border px-2 py-1"
+                  type={field.secret ? 'password' : 'text'}
+                  autoComplete="off"
+                  value={values[field.name] ?? ''}
+                  disabled={disabled}
+                  onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))}
+                />
+              </label>
+            );
+          })}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" disabled={disabled} onClick={() => onStep('submit', values)}>
+            {t('提交')}
+          </Button>
+          <Button variant="outline" size="sm" disabled={disabled} onClick={() => onStep('poll', {})}>
+            {t('继续检查')}
+          </Button>
+        </div>
+      </>}
+      {fields.length === 0 && (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" disabled={disabled} onClick={() => onStep('poll', {})}>
+            {t('继续检查')}
+          </Button>
+        </div>
       )}
     </section>
   );
@@ -335,7 +375,13 @@ export default function PluginProviderAccounts(): JSX.Element {
 
   const describeFailure = (error: unknown, runnerText: string) => {
     const blockers = object(error)?.blockers;
-    if (Array.isArray(blockers) && blockers.includes('runner_unavailable')) return t(runnerText);
+    if (Array.isArray(blockers)) {
+      if (blockers.includes('runner_unavailable')) return t(runnerText);
+      if (blockers.includes('login_cancelled')) return t('登录已取消，未保存凭据。');
+      if (blockers.includes('login_timed_out')) return t('插件登录超时，未保存凭据。');
+      if (blockers.includes('plugin_login_failed')) return t('插件授权失败，未保存凭据。');
+      if (blockers.includes('login_busy')) return t('该账号已有进行中的插件操作，请稍候。');
+    }
     if (status(error) === 409) return t('账号已变化或当前状态不允许此操作，请核对列表后重试。');
     return t('无法确认操作结果，请先核对列表再试。');
   };
@@ -379,19 +425,36 @@ export default function PluginProviderAccounts(): JSX.Element {
   const runAction = (account: Account, action: 'login' | 'renew' | 'disable' | 'enable') => {
     void mutate(async signal => {
       try {
-        const { account: result } = await request(signal, `${PATH}/${encodeURIComponent(account.id)}/${action}`, {
+        const data = await request(signal, `${PATH}/${encodeURIComponent(account.id)}/${action}`, {
           expected_revision: account.revision,
         });
-        if (!isAccount(result) || result.id !== account.id || result.tenant_id !== account.tenant_id) {
-          throw new Error('Invalid account action receipt');
-        }
-        if (signal.aborted) return;
-        setNotice(t(
-          action === 'login' ? '授权登录请求已提交；运行器接入后由服务端继续登录会话。'
-            : action === 'renew' ? '续期请求已提交；运行器接入后由服务端继续续期会话。'
+        if (action === 'login') {
+          if (data.outcome === 'challenge') {
+            if (!isSession(data.session) || data.session.phase !== 'pending') {
+              throw new Error('Invalid login challenge receipt');
+            }
+            if (!signal.aborted) setNotice(t('已开始授权登录，请按页面提示手动操作。'));
+          } else if (data.outcome === 'authorized') {
+            if (!isAccount(data.account) || data.account.id !== account.id ||
+                data.account.tenant_id !== account.tenant_id) {
+              throw new Error('Invalid login completion receipt');
+            }
+            if (!signal.aborted) setNotice(t('授权登录已完成，服务端凭据已保存。'));
+          } else {
+            throw new Error('Invalid login outcome');
+          }
+        } else {
+          const result = data.account;
+          if (!isAccount(result) || result.id !== account.id || result.tenant_id !== account.tenant_id) {
+            throw new Error('Invalid account action receipt');
+          }
+          if (signal.aborted) return;
+          setNotice(t(
+            action === 'renew' ? '账号授权已续期，服务端凭据版本已更新。'
               : action === 'disable' ? '账号已停用，新派发资格已取消。'
                 : '账号已重新启用。'
-        ));
+          ));
+        }
       } catch (error) {
         if (signal.aborted) return;
         setNotice(describeFailure(
@@ -399,6 +462,37 @@ export default function PluginProviderAccounts(): JSX.Element {
           action === 'login' ? '运行器尚未就绪，无法开始授权登录。'
             : '运行器尚未就绪，无法续期账号授权。'
         ));
+      }
+      if (!signal.aborted) await reload(signal);
+    });
+  };
+
+  const runStep = (account: Account, session: Session, action: 'submit' | 'poll', values: Record<string, string>) => {
+    void mutate(async signal => {
+      try {
+        const data = await request(
+          signal,
+          `${PATH}/${encodeURIComponent(account.id)}/sessions/${encodeURIComponent(session.id)}/step`,
+          { expected_revision: account.revision, action, form_values: values },
+        );
+        if (data.outcome === 'challenge') {
+          if (!isSession(data.session) || data.session.id !== session.id ||
+              data.session.phase !== 'pending') {
+            throw new Error('Invalid login step receipt');
+          }
+          if (!signal.aborted) setNotice(t('已提交，请按新的纯文本提示继续操作。'));
+        } else if (data.outcome === 'authorized') {
+          if (!isAccount(data.account) || data.account.id !== account.id ||
+              data.account.tenant_id !== account.tenant_id) {
+            throw new Error('Invalid login completion receipt');
+          }
+          if (!signal.aborted) setNotice(t('授权登录已完成，服务端凭据已保存。'));
+        } else {
+          throw new Error('Invalid login step outcome');
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        setNotice(describeFailure(error, '运行器尚未就绪，无法开始授权登录。'));
       }
       if (!signal.aborted) await reload(signal);
     });
@@ -499,7 +593,16 @@ export default function PluginProviderAccounts(): JSX.Element {
                     <dd>{t(DISPATCH_REASON_TEXT[account.dispatch.reason] ?? '未知派发资格')}</dd>
                   </dl>
                 </details>
-                {account.login_session && <ChallengeBox session={account.login_session} />}
+                {account.login_session && (
+                  <ChallengeBox
+                    key={`${account.id}:${account.login_session.id}:${account.login_session.challenge.kind}:${account.login_session.challenge.instructions}`}
+                    session={account.login_session}
+                    disabled={pending}
+                    onStep={(action, values) => {
+                      if (account.login_session) runStep(account, account.login_session, action, values);
+                    }}
+                  />
+                )}
                 {account.status !== 'revoked' && <>
                   <Button variant="outline" size="sm" disabled={pending} onClick={() => runAction(account, 'login')}>
                     {t('授权登录')}

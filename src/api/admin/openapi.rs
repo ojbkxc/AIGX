@@ -188,6 +188,16 @@ fn plugin_provider_account_session_op() -> Value {
     endpoint
 }
 
+fn plugin_provider_account_step_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "按服务端登录会话提交手动表单值或轮询插件授权状态（失败不覆盖撤销）",
+        "expected_revision: integer, action: submit|poll, form_values?: object",
+    );
+    endpoint["parameters"] = json!([path_param("id"), path_param("session_id")]);
+    endpoint
+}
+
 fn plugin_package_receipt_op() -> Value {
     let mut v = plugin_package_inspection_op(false);
     v["summary"] = json!("显式保存检查回执（不安装、不运行）");
@@ -1447,6 +1457,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/{id}/sessions/{session_id}/cancel": {
             "post": plugin_provider_account_session_op()
         },
+        "/api/plugins/provider-accounts/{id}/sessions/{session_id}/step": {
+            "post": plugin_provider_account_step_op()
+        },
         "/api/plugins/script/manifest/preview": {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
         },
@@ -1920,6 +1933,10 @@ mod tests {
         add("/api/plugins/provider-accounts/{id}/enable", &["post"]);
         add(
             "/api/plugins/provider-accounts/{id}/sessions/{session_id}/cancel",
+            &["post"],
+        );
+        add(
+            "/api/plugins/provider-accounts/{id}/sessions/{session_id}/step",
             &["post"],
         );
         add("/api/plugins/script/manifest/preview", &["post"]);

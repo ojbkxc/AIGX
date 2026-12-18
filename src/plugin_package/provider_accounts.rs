@@ -2,13 +2,18 @@
 //!
 //! Metadata, session state and encrypted credential references live only in the
 //! server-side store. Browser responses never include credential material or
-//! login context. The plugin authorization runner is not part of this slice:
-//! lifecycle transitions are fenced by account revision and credential generation
-//! so a late login or renewal result can never overwrite a revoked or disabled
-//! account.
+//! login context. Login and renewal calls run through the injectable
+//! [`ProviderLoginDriver`] boundary implemented by the plugin-runtime adapter;
+//! lifecycle transitions are fenced by account revision and credential
+//! generation so a late login or renewal result can never overwrite a revoked
+//! or disabled account. Without an installed runner adapter the admin API
+//! reports an explicit `runner_unavailable` blocker instead of pretending to log in.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -31,9 +36,10 @@ const MAX_INSTRUCTIONS_CHARS: usize = 1024;
 const MAX_CONTEXT_BYTES: usize = 32 * 1024;
 const MAX_CREDENTIAL_BYTES: usize = 32 * 1024;
 const MAX_SESSION_TTL_MS: u64 = 30 * 60 * 1000;
+const DEFAULT_SESSION_TTL_MS: u64 = 10 * 60 * 1000;
 const MAX_POLL_AFTER_MS: u32 = 60_000;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, thiserror::Error)]
 pub(crate) enum Refusal {
     #[error("local plugin provider account storage unavailable")]
     Storage,
@@ -112,7 +118,7 @@ enum SessionPhase {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum ChallengeKind {
+pub(crate) enum ChallengeKind {
     AwaitingAuthorization,
     Form,
     AwaitingCallback,
@@ -120,13 +126,13 @@ enum ChallengeKind {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct LoginField {
-    name: String,
-    label: String,
+pub(crate) struct LoginField {
+    pub(crate) name: String,
+    pub(crate) label: String,
     #[serde(default)]
-    secret: bool,
+    pub(crate) secret: bool,
     #[serde(default)]
-    required: bool,
+    pub(crate) required: bool,
 }
 
 /// Structured, text-only login prompt returned by a server-side runner.
@@ -134,12 +140,12 @@ struct LoginField {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LoginChallenge {
-    kind: ChallengeKind,
-    instructions: String,
+    pub(crate) kind: ChallengeKind,
+    pub(crate) instructions: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    fields: Vec<LoginField>,
+    pub(crate) fields: Vec<LoginField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    poll_after_ms: Option<u32>,
+    pub(crate) poll_after_ms: Option<u32>,
 }
 
 impl LoginChallenge {
@@ -600,7 +606,7 @@ pub(crate) struct BeginInput {
 pub(crate) struct CredentialMaterial(String);
 
 impl CredentialMaterial {
-    #[cfg(test)]
+    #[allow(dead_code)] // Constructed by the server-side plugin runner adapter.
     pub(crate) fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
@@ -759,7 +765,6 @@ impl<'a> ProviderAccounts<'a> {
 
     /// Creates a server-side login session. Called by the trusted runner
     /// integration after the plugin produces its first structured challenge.
-    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
     pub(crate) fn begin_login(
         &self,
         tenant_id: &str,
@@ -772,7 +777,7 @@ impl<'a> ProviderAccounts<'a> {
 
     /// Creates a server-side renewal session fenced to the current credential
     /// generation. Only active accounts with a stored credential qualify.
-    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
+    #[allow(dead_code)] // Exercised by unit tests; direct renewals go through renew_flow.
     pub(crate) fn begin_renewal(
         &self,
         tenant_id: &str,
@@ -871,7 +876,6 @@ impl<'a> ProviderAccounts<'a> {
         Ok(SessionView::from_session(session, now_ms))
     }
 
-    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
     pub(crate) fn session_context(
         &self,
         tenant_id: &str,
@@ -969,7 +973,6 @@ impl<'a> ProviderAccounts<'a> {
         ))
     }
 
-    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
     pub(crate) fn fail_session(
         &self,
         tenant_id: &str,
@@ -1046,7 +1049,6 @@ impl<'a> ProviderAccounts<'a> {
     /// still on the exact revision and generation captured when the session
     /// started. A revoked/disabled or renewed account rejects late results and
     /// writes nothing.
-    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
     pub(crate) fn complete_session(
         &self,
         tenant_id: &str,
@@ -1363,9 +1365,16 @@ impl<'a> ProviderAccounts<'a> {
         Ok(account_eligibility(account, now_ms))
     }
 
-    /// Decrypts the credential for the trusted server-side runner only. Fails
-    /// closed for revoked, disabled, pending or generation-stale accounts.
-    #[allow(dead_code)] // Runner integration is pending; exercised by unit tests.
+    /// Decrypts the credential for the trusted server-side runner/resolver only.
+    ///
+    /// Fails closed unless the account is `Active`, its generation equals
+    /// `expected_generation` and its credential reference matches that
+    /// generation, so revoked, disabled, pending and stale-generation accounts
+    /// can never resolve. The adapter may store a serialized normalized account
+    /// record (`{id, provider, identity, secret, public}`) as the credential
+    /// material so both `token.refresh` and the runtime resolver can parse it.
+    /// Callers must combine this with dispatch eligibility (expiry) and must
+    /// never place the returned value in logs, browser views or snapshots.
     pub(crate) fn reveal_credential(
         &self,
         tenant_id: &str,
@@ -1399,5 +1408,979 @@ impl<'a> ProviderAccounts<'a> {
             Refusal::Corrupt
         );
         Ok(CredentialMaterial(plaintext))
+    }
+}
+
+// ── Server-side plugin login/renewal runner boundary ─────────────────────
+//
+// The browser never talks to a plugin directly. Admin HTTP handlers call the
+// async flows below; a server-side runner adapter implements
+// [`ProviderLoginDriver`] by invoking the plugin-runtime provider-auth methods
+// on a pinned lease (runtime method names: `login.start`, `login.submit`,
+// `login.poll`, `login.cancel`, `token.refresh`). Credential material, login
+// context and form values stay inside the server process; only structured,
+// text-only challenges reach the browser.
+
+/// Cooperative cancellation shared with a runner call and the in-flight map.
+#[derive(Clone, Default)]
+pub(crate) struct CancelSignal {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl CancelSignal {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        // Wake registered waiters and leave a permit for a waiter that has not
+        // polled its `Notified` future yet, so cancellation cannot be lost.
+        self.notify.notify_waiters();
+        self.notify.notify_one();
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+            if self.is_cancelled() {
+                return;
+            }
+        }
+    }
+}
+
+/// Public plugin/account metadata passed to the server-side runner adapter.
+#[allow(dead_code)] // Fields are consumed by the runner adapter and tests.
+#[derive(Clone, Debug)]
+pub(crate) struct FlowAccount {
+    pub(crate) tenant_id: String,
+    pub(crate) account_id: String,
+    pub(crate) channel_id: String,
+    pub(crate) provider: String,
+    pub(crate) source_lock: Lock,
+    pub(crate) expected_revision: u64,
+    pub(crate) expected_generation: u64,
+}
+
+#[allow(dead_code)] // Fields are consumed by the runner adapter integration.
+pub(crate) struct LoginDriverStart {
+    pub(crate) account: FlowAccount,
+    pub(crate) cancel: CancelSignal,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LoginAction {
+    Submit,
+    Poll,
+}
+
+#[allow(dead_code)] // Fields are consumed by the runner adapter integration.
+pub(crate) struct LoginDriverStep {
+    pub(crate) account: FlowAccount,
+    /// Server-side login context; never serialized to the browser or logs.
+    pub(crate) context: String,
+    pub(crate) action: LoginAction,
+    /// Raw manual form input for this step; never persisted or logged.
+    pub(crate) form_values: BTreeMap<String, String>,
+    pub(crate) cancel: CancelSignal,
+}
+
+#[allow(dead_code)] // Fields are consumed by the runner adapter integration.
+pub(crate) struct RenewalDriverRequest {
+    pub(crate) account: FlowAccount,
+    /// Decrypted server-side credential material. The runtime adapter may store
+    /// a serialized normalized account JSON (secret + public + identity) here
+    /// so `token.refresh` receives the full account object; never logged.
+    pub(crate) credential: String,
+    pub(crate) cancel: CancelSignal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DriverError {
+    pub(crate) code: String,
+}
+
+impl DriverError {
+    #[allow(dead_code)] // Constructed by the runner adapter / tests.
+    pub(crate) fn new(code: impl Into<String>) -> Self {
+        Self { code: code.into() }
+    }
+}
+
+/// Outcome of one runner step. Contains server-only material and deliberately
+/// does not implement `Debug`/`Serialize`.
+pub(crate) enum DriverStep {
+    Challenge {
+        challenge: LoginChallenge,
+        /// Server-side context for the next step; sealed before persistence.
+        context: String,
+    },
+    Authorized {
+        credential: CredentialMaterial,
+        expires_at_ms: Option<u64>,
+    },
+    Cancelled,
+    Failed {
+        code: String,
+    },
+}
+
+/// Server-side adapter for plugin login/renewal execution.
+///
+/// The runtime integration pins one plugin package (`source_lock`) and maps
+/// these calls onto the plugin-runtime provider-auth contract (`login.start`,
+/// `login.submit` for manual form submission, `login.poll`, `login.cancel` and
+/// `token.refresh`), wiring [`CancelSignal`] to its `CancelHandle` and keeping
+/// the runtime flow id inside `context`. Implementations must never log
+/// request secrets, form values, credentials or returned tokens, and must map
+/// runtime failure codes to [`DriverError::new`].
+#[async_trait::async_trait]
+pub(crate) trait ProviderLoginDriver: Send + Sync {
+    async fn start_login(&self, request: LoginDriverStart) -> Result<DriverStep, DriverError>;
+    async fn step_login(&self, request: LoginDriverStep) -> Result<DriverStep, DriverError>;
+    async fn renew(&self, request: RenewalDriverRequest) -> Result<DriverStep, DriverError>;
+}
+
+static LOGIN_DRIVER: OnceLock<parking_lot::RwLock<Option<Arc<dyn ProviderLoginDriver>>>> =
+    OnceLock::new();
+
+fn driver_slot() -> &'static parking_lot::RwLock<Option<Arc<dyn ProviderLoginDriver>>> {
+    LOGIN_DRIVER.get_or_init(|| parking_lot::RwLock::new(None))
+}
+
+/// Installs (or clears) the process-wide runner adapter. The plugin runtime
+/// integration calls this at bootstrap; only one adapter is expected.
+#[allow(dead_code)] // Called by the runtime integration / tests.
+pub(crate) fn install_login_driver(driver: Option<Arc<dyn ProviderLoginDriver>>) {
+    *driver_slot().write() = driver;
+}
+
+pub(crate) fn login_driver() -> Option<Arc<dyn ProviderLoginDriver>> {
+    driver_slot().read().clone()
+}
+
+pub(crate) fn require_login_driver() -> Result<Arc<dyn ProviderLoginDriver>, FlowError> {
+    login_driver().ok_or(FlowError::RunnerUnavailable)
+}
+
+struct InflightEntry {
+    id: String,
+    account_id: String,
+    signal: CancelSignal,
+}
+
+static INFLIGHT: OnceLock<parking_lot::Mutex<Vec<InflightEntry>>> = OnceLock::new();
+
+fn inflight_entries() -> &'static parking_lot::Mutex<Vec<InflightEntry>> {
+    INFLIGHT.get_or_init(|| parking_lot::Mutex::new(Vec::new()))
+}
+
+/// Keeps at most one active runner call per account and lets cancel/revoke/
+/// disable signal that call to stop promptly.
+struct InflightGuard {
+    id: String,
+    signal: CancelSignal,
+}
+
+impl InflightGuard {
+    fn acquire(account_id: &str) -> Result<Self, FlowError> {
+        let mut entries = inflight_entries().lock();
+        if entries.iter().any(|entry| entry.account_id == account_id) {
+            return Err(FlowError::Busy);
+        }
+        let signal = CancelSignal::new();
+        let id = Uuid::new_v4().to_string();
+        entries.push(InflightEntry {
+            id: id.clone(),
+            account_id: account_id.to_owned(),
+            signal: signal.clone(),
+        });
+        Ok(Self { id, signal })
+    }
+
+    fn signal(&self) -> &CancelSignal {
+        &self.signal
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.signal.cancel();
+        let mut entries = inflight_entries().lock();
+        entries.retain(|entry| entry.id != self.id);
+    }
+}
+
+/// Cancels any in-flight login/step/renewal runner call for one account.
+pub(crate) fn cancel_account_inflight(account_id: &str) {
+    let entries = inflight_entries().lock();
+    for entry in entries
+        .iter()
+        .filter(|entry| entry.account_id == account_id)
+    {
+        entry.signal.cancel();
+    }
+}
+
+const SAFE_DRIVER_CODES: &[&str] = &[
+    "invalid_credentials",
+    "challenge_expired",
+    "upstream_denied",
+    "upstream_unavailable",
+    "unsupported",
+    "invalid_request",
+    "forbidden",
+    "not_ready",
+    "timeout",
+    "cancelled",
+    "fuel_exhausted",
+    "memory_limit",
+    "stack_overflow",
+    "guest_trap",
+    "protocol",
+    "worker_crashed",
+    "host_call",
+    "host_missing",
+    "blocked",
+    "login_failed",
+];
+
+fn safe_driver_code(code: &str) -> &'static str {
+    SAFE_DRIVER_CODES
+        .iter()
+        .find(|known| **known == code)
+        .copied()
+        .unwrap_or("login_failed")
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FlowError {
+    #[error("plugin provider account error")]
+    Refusal(Refusal),
+    #[error("plugin authorization runner unavailable")]
+    RunnerUnavailable,
+    #[error("plugin authorization cancelled")]
+    Cancelled,
+    #[error("plugin authorization timed out")]
+    TimedOut,
+    #[error("plugin authorization failed")]
+    DriverFailed { code: &'static str },
+    #[error("plugin authorization already in progress")]
+    Busy,
+    #[error("plugin authorization storage unavailable")]
+    Storage,
+}
+
+impl FlowError {
+    pub(crate) fn refusal(&self) -> Option<Refusal> {
+        match self {
+            Self::Refusal(refusal) => Some(*refusal),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn driver_code(&self) -> Option<&'static str> {
+        match self {
+            Self::DriverFailed { code } => Some(*code),
+            _ => None,
+        }
+    }
+}
+
+fn flow_error(error: anyhow::Error) -> FlowError {
+    error
+        .downcast_ref::<Refusal>()
+        .copied()
+        .map(FlowError::Refusal)
+        .unwrap_or(FlowError::Storage)
+}
+
+fn seal_flow(accounts: &ProviderAccounts<'_>, plaintext: &str) -> Result<String, FlowError> {
+    accounts.seal(plaintext).map_err(flow_error)
+}
+
+/// Default runner timeout for one admin login/step/renew call.
+pub(crate) const FLOW_DRIVER_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub(crate) struct FlowOptions {
+    pub(crate) now_ms: u64,
+    pub(crate) timeout: Duration,
+}
+
+pub(crate) struct StepInput {
+    pub(crate) expected_revision: u64,
+    pub(crate) actor: String,
+    pub(crate) action: LoginAction,
+    pub(crate) form_values: BTreeMap<String, String>,
+}
+
+pub(crate) struct SessionContent {
+    pub(crate) challenge: LoginChallenge,
+    pub(crate) context: String,
+}
+
+pub(crate) enum LoginFlowResult {
+    Challenge(SessionView),
+    Authorized(AccountView),
+}
+
+#[derive(Clone, Copy)]
+struct RevisionPin {
+    revision: u64,
+    generation: u64,
+}
+
+enum DriverCall {
+    Done(DriverStep),
+    Cancelled,
+    TimedOut,
+    Failed(&'static str),
+}
+
+async fn call_driver<F>(future: F, cancel: &CancelSignal, timeout: Duration) -> DriverCall
+where
+    F: std::future::Future<Output = Result<DriverStep, DriverError>>,
+{
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => DriverCall::Cancelled,
+        result = tokio::time::timeout(timeout, future) => match result {
+            Ok(Ok(step)) => DriverCall::Done(step),
+            Ok(Err(error)) => DriverCall::Failed(safe_driver_code(&error.code)),
+            Err(_) => DriverCall::TimedOut,
+        },
+    }
+}
+
+fn flow_account_of(account: &Account) -> FlowAccount {
+    FlowAccount {
+        tenant_id: account.tenant_id.clone(),
+        account_id: account.id.clone(),
+        channel_id: account.channel_id.clone(),
+        provider: account.provider.clone(),
+        source_lock: account.source_lock.clone(),
+        expected_revision: account.revision,
+        expected_generation: account.generation,
+    }
+}
+
+fn validate_step(
+    action: LoginAction,
+    challenge: &LoginChallenge,
+    values: &BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    let mut total = 0usize;
+    match action {
+        LoginAction::Poll => anyhow::ensure!(values.is_empty(), Refusal::Input),
+        LoginAction::Submit => {
+            anyhow::ensure!(challenge.kind == ChallengeKind::Form, Refusal::Input);
+            anyhow::ensure!(values.len() <= MAX_FIELDS, Refusal::Input);
+            for (name, value) in values {
+                let field = challenge
+                    .fields
+                    .iter()
+                    .find(|field| &field.name == name)
+                    .ok_or(Refusal::Input)?;
+                anyhow::ensure!(
+                    value.len() <= 1024 && total + value.len() <= 4096 && !value.contains('\0'),
+                    Refusal::Input
+                );
+                anyhow::ensure!(!field.required || !value.is_empty(), Refusal::Input);
+                total += value.len();
+            }
+            anyhow::ensure!(
+                challenge
+                    .fields
+                    .iter()
+                    .filter(|field| field.required)
+                    .all(|field| values
+                        .get(&field.name)
+                        .is_some_and(|value| !value.is_empty())),
+                Refusal::Input
+            );
+        }
+    }
+    Ok(())
+}
+
+impl ProviderAccounts<'_> {
+    fn flow_account_for_login(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        expected_revision: u64,
+        now_ms: u64,
+    ) -> Result<FlowAccount, FlowError> {
+        let book = self.read_book().map_err(flow_error)?;
+        let account = book
+            .find_tenant_account(tenant_id, account_id)
+            .map_err(flow_error)?;
+        anyhow::ensure!(
+            expected_revision != 0
+                && account.revision == expected_revision
+                && account.status != Status::Revoked,
+            Refusal::Conflict
+        )
+        .map_err(flow_error)?;
+        anyhow::ensure!(
+            pending_session(&book, account_id, now_ms).is_none(),
+            Refusal::Conflict
+        )
+        .map_err(flow_error)?;
+        Ok(flow_account_of(account))
+    }
+
+    /// Runs the server-side login start call and either opens a fenced login
+    /// session with the first structured challenge or applies an immediate
+    /// authorized credential. A revoke/disable during the runner call makes
+    /// the follow-up commit fail with `Conflict`.
+    pub(crate) async fn start_login_flow(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: ActionInput,
+        driver: Arc<dyn ProviderLoginDriver>,
+        options: FlowOptions,
+    ) -> Result<LoginFlowResult, FlowError> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        )
+        .map_err(flow_error)?;
+        let flow_account = self.flow_account_for_login(
+            tenant_id,
+            account_id,
+            input.expected_revision,
+            options.now_ms,
+        )?;
+        let pin = RevisionPin {
+            revision: flow_account.expected_revision,
+            generation: flow_account.expected_generation,
+        };
+        let guard = InflightGuard::acquire(account_id)?;
+        let call = call_driver(
+            driver.start_login(LoginDriverStart {
+                account: flow_account,
+                cancel: guard.signal().clone(),
+            }),
+            guard.signal(),
+            options.timeout,
+        )
+        .await;
+        match call {
+            DriverCall::Done(DriverStep::Challenge { challenge, context }) => {
+                let session = self
+                    .begin_login(
+                        tenant_id,
+                        account_id,
+                        BeginInput {
+                            expected_revision: input.expected_revision,
+                            actor: input.actor,
+                            challenge,
+                            context,
+                            ttl_ms: DEFAULT_SESSION_TTL_MS,
+                        },
+                        options.now_ms,
+                    )
+                    .map_err(flow_error)?;
+                Ok(LoginFlowResult::Challenge(session))
+            }
+            DriverCall::Done(DriverStep::Authorized {
+                credential,
+                expires_at_ms,
+            }) => {
+                let view = self
+                    .complete_login_direct(
+                        tenant_id,
+                        account_id,
+                        pin,
+                        credential,
+                        expires_at_ms,
+                        options.now_ms,
+                    )
+                    .map_err(flow_error)?;
+                Ok(LoginFlowResult::Authorized(view))
+            }
+            DriverCall::Done(DriverStep::Cancelled) | DriverCall::Cancelled => {
+                Err(FlowError::Cancelled)
+            }
+            DriverCall::Done(DriverStep::Failed { code }) => Err(FlowError::DriverFailed {
+                code: safe_driver_code(&code),
+            }),
+            DriverCall::Failed(code) => Err(FlowError::DriverFailed { code }),
+            DriverCall::TimedOut => Err(FlowError::TimedOut),
+        }
+    }
+
+    /// Advances a pending login session by manually submitting form values or
+    /// polling. Late results after cancel/revoke fail the session revision and
+    /// generation fence and write nothing.
+    pub(crate) async fn step_login_flow(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        session_id: &str,
+        input: StepInput,
+        driver: Arc<dyn ProviderLoginDriver>,
+        options: FlowOptions,
+    ) -> Result<LoginFlowResult, FlowError> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && canonical_uuid(session_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        )
+        .map_err(flow_error)?;
+        let StepInput {
+            expected_revision,
+            actor,
+            action,
+            form_values,
+        } = input;
+        let flow_account = {
+            let book = self.read_book().map_err(flow_error)?;
+            let account = book
+                .find_tenant_account(tenant_id, account_id)
+                .map_err(flow_error)?;
+            anyhow::ensure!(
+                account.revision == expected_revision && account.status != Status::Revoked,
+                Refusal::Conflict
+            )
+            .map_err(flow_error)?;
+            let session = book
+                .sessions
+                .get(session_id)
+                .ok_or(Refusal::NotFound)
+                .map_err(flow_error)?;
+            anyhow::ensure!(
+                session.account_id == account_id
+                    && session.tenant_id == tenant_id
+                    && session.kind == SessionKind::Login,
+                Refusal::NotFound
+            )
+            .map_err(flow_error)?;
+            anyhow::ensure!(
+                session.phase == SessionPhase::Pending
+                    && options.now_ms < session.expires_at_ms
+                    && session.expected_revision == account.revision
+                    && session.expected_generation == account.generation,
+                Refusal::Conflict
+            )
+            .map_err(flow_error)?;
+            validate_step(action, &session.challenge, &form_values).map_err(flow_error)?;
+            flow_account_of(account)
+        };
+        let context = self
+            .session_context(tenant_id, account_id, session_id, options.now_ms)
+            .map_err(flow_error)?;
+        let guard = InflightGuard::acquire(account_id)?;
+        let call = call_driver(
+            driver.step_login(LoginDriverStep {
+                account: flow_account,
+                context,
+                action,
+                form_values,
+                cancel: guard.signal().clone(),
+            }),
+            guard.signal(),
+            options.timeout,
+        )
+        .await;
+        match call {
+            DriverCall::Done(DriverStep::Challenge { challenge, context }) => {
+                let session = self
+                    .advance_session(
+                        tenant_id,
+                        account_id,
+                        session_id,
+                        ActionInput {
+                            expected_revision,
+                            actor: actor.clone(),
+                        },
+                        SessionContent { challenge, context },
+                        options.now_ms,
+                    )
+                    .map_err(flow_error)?;
+                Ok(LoginFlowResult::Challenge(session))
+            }
+            DriverCall::Done(DriverStep::Authorized {
+                credential,
+                expires_at_ms,
+            }) => {
+                let view = self
+                    .complete_session(
+                        tenant_id,
+                        account_id,
+                        session_id,
+                        CompleteInput {
+                            credential,
+                            expires_at_ms,
+                        },
+                        options.now_ms,
+                    )
+                    .map_err(flow_error)?;
+                Ok(LoginFlowResult::Authorized(view))
+            }
+            DriverCall::Done(DriverStep::Cancelled) | DriverCall::Cancelled => {
+                let _ = self.cancel_session(
+                    tenant_id,
+                    account_id,
+                    session_id,
+                    ActionInput {
+                        expected_revision,
+                        actor,
+                    },
+                    options.now_ms,
+                );
+                Err(FlowError::Cancelled)
+            }
+            DriverCall::Done(DriverStep::Failed { code }) => {
+                let code = safe_driver_code(&code);
+                let _ = self.fail_session(tenant_id, account_id, session_id, code, options.now_ms);
+                Err(FlowError::DriverFailed { code })
+            }
+            DriverCall::Failed(code) => {
+                let _ = self.fail_session(tenant_id, account_id, session_id, code, options.now_ms);
+                Err(FlowError::DriverFailed { code })
+            }
+            DriverCall::TimedOut => Err(FlowError::TimedOut),
+        }
+    }
+
+    /// Refreshes an active account credential server-side and commits only if
+    /// the account is still on the captured revision and generation.
+    pub(crate) async fn renew_flow(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: ActionInput,
+        driver: Arc<dyn ProviderLoginDriver>,
+        options: FlowOptions,
+    ) -> Result<AccountView, FlowError> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        )
+        .map_err(flow_error)?;
+        let flow_account = {
+            let book = self.read_book().map_err(flow_error)?;
+            let account = book
+                .find_tenant_account(tenant_id, account_id)
+                .map_err(flow_error)?;
+            anyhow::ensure!(
+                account.revision == input.expected_revision
+                    && account.status == Status::Active
+                    && account.credential.is_some()
+                    && pending_session(&book, account_id, options.now_ms).is_none(),
+                Refusal::Conflict
+            )
+            .map_err(flow_error)?;
+            flow_account_of(account)
+        };
+        let pin = RevisionPin {
+            revision: flow_account.expected_revision,
+            generation: flow_account.expected_generation,
+        };
+        let guard = InflightGuard::acquire(account_id)?;
+        let credential = self
+            .reveal_credential(tenant_id, account_id, pin.generation)
+            .map_err(flow_error)?;
+        let call = call_driver(
+            driver.renew(RenewalDriverRequest {
+                account: flow_account,
+                credential: credential.0,
+                cancel: guard.signal().clone(),
+            }),
+            guard.signal(),
+            options.timeout,
+        )
+        .await;
+        match call {
+            DriverCall::Done(DriverStep::Authorized {
+                credential,
+                expires_at_ms,
+            }) => self
+                .complete_renewal_direct(
+                    tenant_id,
+                    account_id,
+                    pin,
+                    credential,
+                    expires_at_ms,
+                    options.now_ms,
+                )
+                .map_err(flow_error),
+            DriverCall::Done(DriverStep::Cancelled) | DriverCall::Cancelled => {
+                Err(FlowError::Cancelled)
+            }
+            DriverCall::Done(DriverStep::Failed { code }) => Err(FlowError::DriverFailed {
+                code: safe_driver_code(&code),
+            }),
+            DriverCall::Done(DriverStep::Challenge { .. }) => Err(FlowError::DriverFailed {
+                code: "login_failed",
+            }),
+            DriverCall::Failed(code) => Err(FlowError::DriverFailed { code }),
+            DriverCall::TimedOut => Err(FlowError::TimedOut),
+        }
+    }
+
+    /// Applies an immediate login result without a pending session, fenced by
+    /// the captured revision and generation.
+    fn complete_login_direct(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        pin: RevisionPin,
+        credential: CredentialMaterial,
+        expires_at_ms: Option<u64>,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && pin.revision != 0
+                && pin.generation != 0
+                && credential.valid()
+                && expires_at_ms.is_none_or(|expires| expires > 0),
+            Refusal::Input
+        );
+        let envelope = self.seal(credential.as_str())?;
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                let pending = pending_session(&book, &account_id_owned, now_ms).is_some();
+                let account = &mut book.accounts[account_index];
+                anyhow::ensure!(
+                    account.tenant_id == tenant
+                        && account.revision == pin.revision
+                        && account.generation == pin.generation
+                        && account.status != Status::Revoked
+                        && !pending,
+                    Refusal::Conflict
+                );
+                let previous_key = account
+                    .credential
+                    .as_ref()
+                    .map(|_| credential_key(&account.tenant_id, &account.id, account.generation));
+                let new_generation = account.generation.checked_add(1).ok_or(Refusal::Capacity)?;
+                let new_revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                if account.status == Status::PendingLogin {
+                    account.status = Status::Active;
+                }
+                account.generation = new_generation;
+                account.revision = new_revision;
+                account.credential = Some(CredentialRef {
+                    generation: new_generation,
+                    version: new_generation,
+                    updated_at_ms: now_ms,
+                    expires_at_ms,
+                });
+                account.updated_at_ms = now_ms;
+                let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
+                let stored = serde_json::to_value(StoredCredential {
+                    schema: 1,
+                    envelope,
+                })?;
+                let (audit_key, mut event) = audit_event(
+                    account,
+                    "system:runner",
+                    "login_completed",
+                    json!({"flow": "direct"}),
+                );
+                event["credential_version"] = json!(new_generation);
+                let mut writes = vec![(new_key, stored), (audit_key, event)];
+                if let Some(old_key) = previous_key {
+                    writes.push((old_key, tombstone()));
+                }
+                Ok((book, writes))
+            })?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    /// Applies an immediate renewal result without a pending session, fenced
+    /// by the captured revision and generation.
+    fn complete_renewal_direct(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        pin: RevisionPin,
+        credential: CredentialMaterial,
+        expires_at_ms: Option<u64>,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && pin.revision != 0
+                && pin.generation != 0
+                && credential.valid()
+                && expires_at_ms.is_none_or(|expires| expires > 0),
+            Refusal::Input
+        );
+        let envelope = self.seal(credential.as_str())?;
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                let pending = pending_session(&book, &account_id_owned, now_ms).is_some();
+                let account = &mut book.accounts[account_index];
+                anyhow::ensure!(
+                    account.tenant_id == tenant
+                        && account.revision == pin.revision
+                        && account.generation == pin.generation
+                        && account.status == Status::Active
+                        && account.credential.is_some()
+                        && !pending,
+                    Refusal::Conflict
+                );
+                let previous_key =
+                    credential_key(&account.tenant_id, &account.id, account.generation);
+                let new_generation = account.generation.checked_add(1).ok_or(Refusal::Capacity)?;
+                let new_revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.generation = new_generation;
+                account.revision = new_revision;
+                account.credential = Some(CredentialRef {
+                    generation: new_generation,
+                    version: new_generation,
+                    updated_at_ms: now_ms,
+                    expires_at_ms,
+                });
+                account.updated_at_ms = now_ms;
+                let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
+                let stored = serde_json::to_value(StoredCredential {
+                    schema: 1,
+                    envelope,
+                })?;
+                let (audit_key, mut event) = audit_event(
+                    account,
+                    "system:runner",
+                    "renewal_completed",
+                    json!({"flow": "direct"}),
+                );
+                event["credential_version"] = json!(new_generation);
+                Ok((
+                    book,
+                    vec![
+                        (new_key, stored),
+                        (audit_key, event),
+                        (previous_key, tombstone()),
+                    ],
+                ))
+            })?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    /// Replaces the structured challenge and server-side context for a still
+    /// pending login session, keeping the original revision/generation fence.
+    pub(crate) fn advance_session(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        session_id: &str,
+        input: ActionInput,
+        content: SessionContent,
+        now_ms: u64,
+    ) -> anyhow::Result<SessionView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && canonical_uuid(session_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor)
+                && content.challenge.valid()
+                && !content.context.is_empty()
+                && content.context.len() <= MAX_CONTEXT_BYTES,
+            Refusal::Input
+        );
+        let context_envelope = seal_flow(self, &content.context)?;
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let session_id_owned = session_id.to_owned();
+        let challenge = content.challenge;
+        let book = self
+            .store
+            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                let account = &book.accounts[account_index];
+                anyhow::ensure!(
+                    account.tenant_id == tenant && account.revision == input.expected_revision,
+                    Refusal::Conflict
+                );
+                let (session_id_value, session_kind) = {
+                    let session = book
+                        .sessions
+                        .get_mut(&session_id_owned)
+                        .ok_or(Refusal::NotFound)?;
+                    anyhow::ensure!(
+                        session.account_id == account_id_owned
+                            && session.tenant_id == tenant
+                            && session.kind == SessionKind::Login
+                            && session.phase == SessionPhase::Pending
+                            && now_ms < session.expires_at_ms
+                            && session.expected_revision == account.revision
+                            && session.expected_generation == account.generation,
+                        Refusal::Conflict
+                    );
+                    session.challenge = challenge;
+                    session.context_envelope = context_envelope;
+                    (session.id.clone(), session.kind)
+                };
+                let (key, mut event) =
+                    audit_event(account, &input.actor, "login_advanced", json!({}));
+                event["session_id"] = json!(session_id_value);
+                event["session_kind"] = json!(session_kind);
+                Ok((book, vec![(key, event)]))
+            })?;
+        Ok(SessionView::from_session(
+            book.sessions
+                .get(session_id)
+                .ok_or_else(|| anyhow::Error::from(Refusal::Corrupt))?,
+            now_ms,
+        ))
     }
 }

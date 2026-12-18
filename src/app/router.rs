@@ -700,6 +700,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::provider_accounts::cancel_session),
         )
         .route(
+            "/api/plugins/provider-accounts/:id/sessions/:session_id/step",
+            post(api::admin::plugin_catalog::provider_accounts::step),
+        )
+        .route(
             "/api/plugins/script/manifest/preview",
             post(api::admin::plugin_catalog::handle_preview_script_manifest),
         )
