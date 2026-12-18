@@ -145,6 +145,15 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     };
     #[cfg(not(feature = "sqlite-kv"))]
     let store = Arc::new(FileStore::new(data_dir.join("data")));
+    #[cfg(feature = "sqlite-kv")]
+    let plugin_account_registry_local = !config.database.is_enabled()
+        && store.is_local_sqlite()
+        && std::env::var("AIGX_PLUGIN_ACCOUNT_REGISTRY")
+            .ok()
+            .as_deref()
+            == Some("local_metadata_single_instance");
+    #[cfg(not(feature = "sqlite-kv"))]
+    let plugin_account_registry_local = false;
 
     // 调试报文持久化：注入 FileStore + 从上次运行恢复最近报文
     crate::debug_traffic::set_store(store.clone());
@@ -640,6 +649,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         notify_service,
         alert_evaluator,
         alert_store: store.clone(),
+        plugin_account_registry_local,
         ip_filter,
         price_sync,
         exchange_rate,

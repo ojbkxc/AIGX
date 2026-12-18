@@ -177,6 +177,9 @@ try {
   const logStream = fs.openSync(serverLog, 'a');
   // 中间盒/代理 env 一律清掉（网关出站直连 loopback mock；499 同款防御）
   const aigxEnv = { ...process.env };
+  // Explicitly local and non-runnable; never inherit a configured database URL.
+  delete aigxEnv.AIGX_DATABASE__URL;
+  aigxEnv.AIGX_PLUGIN_ACCOUNT_REGISTRY = 'local_metadata_single_instance';
   delete aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL;
   if (process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL = '1';
   for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
@@ -1748,6 +1751,31 @@ try {
     process.exitCode = r.status || 1;
   } else {
     log('浏览器 E2E 全部通过');
+    const preEnrollPath = '/api/plugins/accounts/pre-enrollments';
+    const seed = await api(base, 'GET', '/api/plugins/package/source-locks', undefined, adminToken);
+    const source = seed.body?.data?.locks?.find((item) => item.id === 'browser-receipt-fixture');
+    if (!seed.ok || !source || (await api(base, 'GET', preEnrollPath)).status !== 401) {
+      die('预登记检查需要原包记录及管理员权限');
+    }
+    const unknownPin = await api(base, 'POST', preEnrollPath, { ...source, archive_sha256: '0'.repeat(64) }, adminToken);
+    const rejectedCredential = await api(base, 'POST', preEnrollPath, { ...source, credential: 'inert-fixture' }, adminToken);
+    if (unknownPin.status !== 422 || rejectedCredential.status !== 400) {
+      die('预登记必须拒绝不一致的原包记录和额外凭据字段');
+    }
+    const created = await api(base, 'POST', preEnrollPath, source, adminToken);
+    const row = created.body?.data?.account;
+    if (!created.ok || !row?.id || row.revision !== 1 || row.status !== 'pre_enrolled' || row.runtime_authorized !== false) {
+      die('预登记不可授予运行资格');
+    }
+    const revoke = () => api(base, 'POST', `${preEnrollPath}/${encodeURIComponent(row.id)}/revoke`, { expected_revision: 1 }, adminToken);
+    const results = await Promise.all([revoke(), revoke()]);
+    const stored = await api(base, 'GET', preEnrollPath, undefined, adminToken);
+    const tombstone = stored.body?.data?.accounts?.find((item) => item.id === row.id);
+    if ([...results.map((result) => result.status)].sort().join(',') !== '200,409' ||
+        tombstone?.status !== 'revoked' || tombstone.revision !== 2 || tombstone.runtime_authorized !== false) {
+      die('并发撤销应仅成功一次并保留不能运行的撤销记录');
+    }
+    log('PASS — 插件供应账号可预登记及并发撤销，不授予运行权限');
     await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
     const evidenceFixture = await renewalFixture.enable();
     await verifyWalletRenewalExpiry({

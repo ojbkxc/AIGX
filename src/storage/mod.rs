@@ -512,6 +512,17 @@ enum FileStoreInner {
 
 #[cfg(feature = "sqlite-kv")]
 impl FileStore {
+    pub(crate) fn is_local_sqlite(&self) -> bool {
+        #[cfg(feature = "postgres")]
+        {
+            matches!(&self.inner, FileStoreInner::Sqlite(_))
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            true
+        }
+    }
+
     /// 打开（或创建）`dir` 下的 SQLite 数据库，并迁移旧版 JSON 数据。
     pub fn open(dir: PathBuf) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&dir)?;

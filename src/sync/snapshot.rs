@@ -160,10 +160,15 @@ pub fn hash_entries(entries: &BTreeMap<String, SyncEntry>) -> String {
     }
 }
 
-/// A balance or the sales catalog must not be restored as independent keys
-/// while the server is accepting writes. Keep this policy shared with backups.
+/// Coupled financial and plugin evidence/lifecycle state cannot be restored
+/// as independent keys while the server is accepting writes.
 pub(crate) fn requires_offline_restore(key: &str) -> bool {
     crate::pricing::is_sales_pricing_storage_key(key)
+        || matches!(
+            key,
+            "plugin_source_locks:v1" | "plugin_account_pre_enrollments:v1"
+        )
+        || key.starts_with("plugin_account_pre_enrollment_audit:v1:")
         || [
             "user:", // Includes durable wallet renewal consent and charge receipts.
             "order:",
@@ -806,6 +811,26 @@ mod tests {
         assert!(!is_synced_key("sync:key_versions"));
         assert!(!is_synced_key("backgroundTaskState"));
         assert!(!is_synced_key(""));
+    }
+
+    #[test]
+    fn plugin_evidence_and_account_lifecycle_require_offline_restore() {
+        for key in [
+            "plugin_source_locks:v1",
+            "plugin_account_pre_enrollments:v1",
+            "plugin_account_pre_enrollment_audit:v1:instance:account:2",
+        ] {
+            assert!(requires_offline_restore(key), "{key}");
+            assert!(!is_synced_key(key), "{key}");
+        }
+        for key in [
+            "plugin_source_locks:v10",
+            "plugin_account_pre_enrollments:v10",
+            "plugin_account_pre_enrollment_audit:v10:other",
+        ] {
+            assert!(!requires_offline_restore(key), "{key}");
+            assert!(is_synced_key(key), "{key}");
+        }
     }
 
     /// 合并模式的字符串解析。

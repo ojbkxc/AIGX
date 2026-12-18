@@ -16,6 +16,7 @@ use crate::{
     plugin_package,
 };
 
+pub(crate) mod account_registry;
 mod script_manifest;
 
 pub(crate) async fn handle_preview_script_manifest(

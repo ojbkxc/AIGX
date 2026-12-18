@@ -91,6 +91,8 @@ pub struct AppState {
         std::sync::Arc<parking_lot::Mutex<crate::notify::alert::AlertRuleEvaluator>>,
     /// 底层 FileStore（告警规则/历史持久化等轻量 KV 用）
     pub alert_store: Arc<crate::storage::FileStore>,
+    /// Opt-in inactive plugin account metadata, never enabled on a DB fallback.
+    pub(crate) plugin_account_registry_local: bool,
     /// 全局 IP 白名单/黑名单过滤（批次3 IP 管理）
     pub ip_filter: Arc<IpFilterStore>,
     /// 价格同步服务（批次3 多源定价同步；tokio Mutex 以便跨 await 持锁）

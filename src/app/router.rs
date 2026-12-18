@@ -652,6 +652,15 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::handle_preview_task_calendar),
         )
         .route(
+            "/api/plugins/accounts/pre-enrollments",
+            get(api::admin::plugin_catalog::account_registry::list)
+                .post(api::admin::plugin_catalog::account_registry::create),
+        )
+        .route(
+            "/api/plugins/accounts/pre-enrollments/{id}/revoke",
+            post(api::admin::plugin_catalog::account_registry::revoke),
+        )
+        .route(
             "/api/plugins/script/manifest/preview",
             post(api::admin::plugin_catalog::handle_preview_script_manifest),
         )

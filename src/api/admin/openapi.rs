@@ -139,6 +139,16 @@ fn op_body(tag: &str, summary: &str, body: &str) -> Value {
     v
 }
 
+fn plugin_account_revoke_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "按当前版本撤销未启用的供应账号",
+        "expected_revision: integer",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
 fn plugin_package_receipt_op() -> Value {
     let mut v = plugin_package_inspection_op(false);
     v["summary"] = json!("显式保存检查回执（不安装、不运行）");
@@ -1359,6 +1369,13 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/tasks/calendar/preview": {
             "post": op_body("插件", "预览任务日历（最多 14 天，不注册、不执行）", "cron: 5 fields, after_utc_ms, timezone?, horizon_hours?, limit?")
         },
+        "/api/plugins/accounts/pre-enrollments": {
+            "get": op("插件", "列出本地未启用的供应账号及撤销记录（默认禁用）"),
+            "post": op_body("插件", "按准确原包记录预登记供应账号，不接受凭据或授权运行", "id, version, target, catalog_sha256, archive_sha256, archive_bytes")
+        },
+        "/api/plugins/accounts/pre-enrollments/{id}/revoke": {
+            "post": plugin_account_revoke_op()
+        },
         "/api/plugins/script/manifest/preview": {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
         },
@@ -1814,6 +1831,11 @@ mod tests {
         add("/api/plugins/capacity", &["get", "patch"]);
         add("/api/plugins/catalog/preview", &["post"]);
         add("/api/plugins/tasks/calendar/preview", &["post"]);
+        add("/api/plugins/accounts/pre-enrollments", &["get", "post"]);
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/revoke",
+            &["post"],
+        );
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);

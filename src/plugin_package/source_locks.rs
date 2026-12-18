@@ -149,6 +149,70 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[test]
+    fn account_revocation_commits_with_audit_and_survives_reopen() {
+        use crate::plugin_package::account_registry::{Registry, RevokeInput};
+        use serde_json::{json, Value};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let store = FileStore::open(path.clone()).unwrap();
+        let zip = super::super::tests::package("fixture", "1.0.0");
+        let doc = super::super::tests::catalog(&zip, zip.len());
+        let pin = record(
+            &store,
+            &doc,
+            &zip,
+            Sha256::digest(&doc).into(),
+            "fixture",
+            "1.0.0",
+        )
+        .unwrap();
+        let registry = Registry::new(&store).unwrap();
+        let enrolled =
+            serde_json::to_value(registry.create(pin, "fixture-admin".into()).unwrap()).unwrap();
+        let id = enrolled["id"].as_str().unwrap();
+        let instance = enrolled["instance_id"].as_str().unwrap();
+        let prefix = format!("plugin_account_pre_enrollment_audit:v1:{instance}:{id}");
+        let created: Value = store.get(&format!("{prefix}:1")).unwrap().unwrap();
+        assert_eq!(created["actor_id"], "fixture-admin");
+        assert_eq!(created["action"], "pre_enrolled");
+        assert_eq!(enrolled["runtime_authorized"], false);
+        let blocked = format!("{prefix}:2");
+        let existing = json!({"fixture": "duplicate"});
+        store.put(&blocked, &existing).unwrap();
+        let request =
+            || -> RevokeInput { serde_json::from_value(json!({"expected_revision": 1})).unwrap() };
+        assert!(registry
+            .revoke(id.into(), request(), "fixture-admin".into())
+            .is_err());
+        assert_eq!(
+            serde_json::to_value(registry.list().unwrap()).unwrap(),
+            json!([enrolled])
+        );
+        assert_eq!(store.get::<Value>(&blocked).unwrap(), Some(existing));
+        store.delete(&blocked).unwrap();
+        let revoked = serde_json::to_value(
+            registry
+                .revoke(id.into(), request(), "fixture-admin".into())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(revoked["status"], "revoked");
+        assert_eq!(revoked["revision"], 2);
+        assert_eq!(revoked["runtime_authorized"], false);
+        drop(store);
+        let reopened = FileStore::open(path).unwrap();
+        let registry = Registry::new(&reopened).unwrap();
+        assert_eq!(
+            serde_json::to_value(registry.list().unwrap()).unwrap(),
+            json!([revoked])
+        );
+        assert!(registry
+            .revoke(id.into(), request(), "fixture-admin".into())
+            .is_err());
+    }
+
+    #[test]
     fn reverify_before_writing_then_pin_first_evidence_across_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileStore::open(dir.path().to_owned()).unwrap();

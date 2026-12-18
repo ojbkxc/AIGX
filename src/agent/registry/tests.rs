@@ -432,6 +432,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "管理员按指定时区预览定时任务，不注册、不执行，不开放给 AI 运维",
         ),
         (
+            "/api/plugins/accounts/pre-enrollments",
+            "插件供应账号预登记和撤销仅供人工管理员，不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/catalog/preview",
             "由管理员上传外部目录 JSON 的静态预览，不联网、不执行；不开放给 AI 运维",
         ),

@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 #[cfg(feature = "sqlite-kv")]
+pub(crate) mod account_registry;
+#[cfg(feature = "sqlite-kv")]
 pub(crate) mod codearts_preview;
 mod local_collector;
 #[cfg(all(test, feature = "sqlite-kv"))]
