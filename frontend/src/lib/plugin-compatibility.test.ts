@@ -76,8 +76,9 @@ describe('fixed plugin compatibility evidence', () => {
         const inspectionEvidence = refs(inspection.evidence);
         expect(inspectionEvidence.every(item => item.kind === 'ci')).toBe(true);
         if (inspection.scope === 'original_source') expect(artifact.kind).toBe('source_script');
-        expect(['original_archive', 'original_source']).toContain(inspection.scope);
-        expect(inspectionEvidence.every(item => item.scope === 'original')).toBe(true);
+        expect(['original_archive', 'original_source', 'synthetic_fixture']).toContain(inspection.scope);
+        const scope = inspection.scope === 'synthetic_fixture' ? 'synthetic' : 'original';
+        expect(inspectionEvidence.every(item => item.scope === scope)).toBe(true);
       }
     }
     const litellm = matrix.rows.find(row => row.id === 'magpie-litellm');
@@ -121,6 +122,10 @@ describe('fixed plugin compatibility evidence', () => {
     expect(codearts?.upstream.status).toBe('rejected');
     expect(codearts?.artifact.status).toBe('release_bytes_verified');
     expect(codearts?.lifecycle.install.status).toBe('untested');
+    const collector = matrix.rows.find(row => row.id === 'claude-code');
+    expect(collector?.artifact.status).toBe('manifest_only');
+    expect(collector?.inspection?.scope).toBe('synthetic_fixture');
+    expect(collector?.lifecycle.run.status).toBe('untested');
     const taskRows = matrix.rows.filter(row => row.sample.package === 'agent2api-task-ai-status-watch');
     expect(taskRows.map(row => row.artifact.status)).toEqual(['source_bytes_verified', 'manifest_only']);
     expect(taskRows.map(row => row.inspection?.scope ?? null)).toEqual(['original_source', null]);

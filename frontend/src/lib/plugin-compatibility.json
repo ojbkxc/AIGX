@@ -105,6 +105,13 @@
       "url": "https://github.com/ProvidersPlugin/Agent2LocalCollectors/blob/3f4b10766fae208e469af950cc5ef555af6883d1/collectors/claude-code/wasm.json",
       "check": "The collector source requires filesystem reads, clock and platform metadata."
     },
+    "claude-code-synthetic-static-ci": {
+      "kind": "ci",
+      "scope": "synthetic",
+      "commit": "dbdb2c2d0b76b09c45bd89661c68e2f6ba6c949b",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50261526757/job/155021120983",
+      "check": "synthetic-local-collector-static-preview-verified: authenticated loopback preview verified the digest, redacted synthetic paths, returned no runtime permission and did not persist receipts."
+    },
     "atomcode-archive-ci": {
       "kind": "ci",
       "scope": "original",
@@ -493,7 +500,12 @@
           "claude-code-permissions"
         ]
       },
-      "inspection": null,
+      "inspection": {
+        "scope": "synthetic_fixture",
+        "evidence": [
+          "claude-code-synthetic-static-ci"
+        ]
+      },
       "lifecycle": {
         "install": {
           "status": "untested"
