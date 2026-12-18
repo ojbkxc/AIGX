@@ -149,6 +149,19 @@ fn plugin_account_catalog_stage_op() -> Value {
     endpoint
 }
 
+fn plugin_account_catalog_change_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "审核、请求发布或撤销指定账号的模型审核",
+        "action: approve|publish|revoke, expected_account_revision, expected_catalog_revision; approve requires exact model_ids subset",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint["responses"]["409"] = json!({
+        "description": "代次或状态冲突；发布缺少运行器、验证或共享账号权威时，返回 publication_blockers 且不修改状态"
+    });
+    endpoint
+}
+
 fn plugin_account_revoke_op() -> Value {
     let mut endpoint = op_body(
         "插件",
@@ -1386,8 +1399,9 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "按准确原包记录预登记供应账号，不接受凭据或授权运行", "id, version, target, catalog_sha256, archive_sha256, archive_bytes")
         },
         "/api/plugins/accounts/pre-enrollments/{id}/catalog": {
-            "get": op_params("插件", "读取预登记账号的手工模型草稿（未发布、不参与路由）", &[path_param("id")]),
-            "put": plugin_account_catalog_stage_op()
+            "get": op_params("插件", "读取预登记账号的模型草稿、审核状态及发布阻塞原因", &[path_param("id")]),
+            "put": plugin_account_catalog_stage_op(),
+            "post": plugin_account_catalog_change_op()
         },
         "/api/plugins/accounts/pre-enrollments/{id}/revoke": {
             "post": plugin_account_revoke_op()
@@ -1849,7 +1863,7 @@ mod tests {
         add("/api/plugins/tasks/calendar/preview", &["post"]);
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/catalog",
-            &["get", "put"],
+            &["get", "post", "put"],
         );
         add("/api/plugins/accounts/pre-enrollments", &["get", "post"]);
         add(

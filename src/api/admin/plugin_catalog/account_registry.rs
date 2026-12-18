@@ -122,6 +122,27 @@ pub(crate) async fn stage_catalog(
     }
 }
 
+pub(crate) async fn change_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input = read_json(request, 8 * 1024).await?;
+        run(state, move |registry| {
+            Ok(serde_json::json!({"catalog": registry.change_catalog(id, input, actor)?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id);
+        Err(unavailable())
+    }
+}
+
 #[cfg(feature = "sqlite-kv")]
 async fn read_json<T: serde::de::DeserializeOwned>(
     request: Request,
@@ -185,7 +206,7 @@ async fn run(
 
 #[cfg(feature = "sqlite-kv")]
 fn registry_error(error: &anyhow::Error) -> (StatusCode, Json<Value>) {
-    use crate::plugin_package::account_registry::Refusal;
+    use crate::plugin_package::account_registry::{Refusal, PUBLICATION_BLOCKERS};
     let (message, status) = match error.downcast_ref::<Refusal>() {
         Some(Refusal::Storage) => return unavailable(),
         Some(Refusal::Input) => (
@@ -198,9 +219,19 @@ fn registry_error(error: &anyhow::Error) -> (StatusCode, Json<Value>) {
         ),
         Some(Refusal::NotFound) => ("Plugin account metadata not found", StatusCode::NOT_FOUND),
         Some(Refusal::Conflict) => (
-            "Account revision changed or account was revoked",
+            "Account or catalog revision changed, or its state does not permit this operation",
             StatusCode::CONFLICT,
         ),
+        Some(Refusal::PublicationBlocked) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "success": false,
+                    "error": "Publication requires a runner, validation and a shared account authority",
+                    "publication_blockers": PUBLICATION_BLOCKERS,
+                })),
+            );
+        }
         Some(Refusal::Capacity) => (
             "Plugin account metadata capacity reached",
             StatusCode::CONFLICT,

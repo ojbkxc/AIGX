@@ -1776,6 +1776,10 @@ try {
       base, 'PUT', draftPath(account),
       { expected_account_revision: account.revision, expected_catalog_revision: revision, model_ids: modelIds }, token,
     );
+    const changeCatalog = (account, revision, action, modelIds, token = adminToken) => api(
+      base, 'POST', draftPath(account),
+      { expected_account_revision: account.revision, expected_catalog_revision: revision, action, model_ids: modelIds }, token,
+    );
     const publicCatalog = async () => {
       const listings = await Promise.all([
         api(base, 'GET', '/v1/models', undefined, ordinary.key),
@@ -1803,6 +1807,49 @@ try {
         separate?.account_id !== other.id || separate.catalog_revision !== 0 || separate.model_ids?.length !== 0) {
       throw new Error('手动模型草稿必须按账号隔离、拒绝过时写入且不可发布');
     }
+    const [anonymousReview, customerReview, stagedOther] = await Promise.all([
+      changeCatalog(row, 1, 'approve', [onlyDraft], ''),
+      changeCatalog(row, 1, 'approve', [onlyDraft], inviteeToken),
+      putDraft(other, 0, ['deepseek-chat']),
+    ]);
+    const crossAccountReview = await changeCatalog(other, 1, 'approve', [onlyDraft]);
+    if (anonymousReview.status !== 401 || customerReview.status !== 403 || !stagedOther.ok || crossAccountReview.status !== 400) {
+      throw new Error('模型审核必须由管理员发起，而且只能审核该账号的草稿模型');
+    }
+    const [approved, approvedOther] = await Promise.all([
+      changeCatalog(row, 1, 'approve', [onlyDraft, 'deepseek-chat']),
+      changeCatalog(other, 1, 'approve', ['deepseek-chat']),
+    ]);
+    const review = approved.body?.data?.catalog;
+    const blockers = ['runner_unavailable', 'validation_missing', 'shared_authority_unavailable'];
+    if (!approved.ok || !approvedOther.ok || review?.state !== 'approved' || review.catalog_revision !== 2 ||
+        JSON.stringify(review.approved_model_ids) !== JSON.stringify([onlyDraft, 'deepseek-chat']) ||
+        JSON.stringify(review.publication_blockers) !== JSON.stringify(blockers) ||
+        review.published !== false || review.customer_visible !== false || review.route_eligible !== false) {
+      throw new Error('审核结果必须记录准确的账号模型、版本及发布阻塞原因');
+    }
+    const publish = await changeCatalog(row, 2, 'publish');
+    const afterPublish = await api(base, 'GET', draftPath(row), undefined, adminToken);
+    const customerDetail = await api(base, 'GET', `/v1/models/${encodeURIComponent(onlyDraft)}`, undefined, ordinary.key);
+    if (publish.status !== 409 || JSON.stringify(publish.body?.publication_blockers) !== JSON.stringify(blockers) ||
+        !afterPublish.ok || JSON.stringify(afterPublish.body?.data?.catalog) !== JSON.stringify(review) ||
+        customerDetail.status !== 404 || JSON.stringify(await publicCatalog()) !== JSON.stringify(previousCatalog)) {
+      throw new Error('发布被拒绝时须保留审核状态，且不得改变客户目录、详情或同名原生模型');
+    }
+    const withdrawn = await changeCatalog(row, 2, 'revoke');
+    const withdrawnReview = withdrawn.body?.data?.catalog;
+    const [stalePublish, otherReview] = await Promise.all([
+      changeCatalog(row, 2, 'publish'),
+      api(base, 'GET', draftPath(other), undefined, adminToken),
+    ]);
+    const otherReviewCatalog = otherReview.body?.data?.catalog;
+    if (!withdrawn.ok || withdrawnReview?.state !== 'revoked' || withdrawnReview.catalog_revision !== 3 ||
+        withdrawnReview.approved_model_ids?.length !== 0 || stalePublish.status !== 409 ||
+        !otherReview.ok || otherReviewCatalog?.account_id !== other.id || otherReviewCatalog.state !== 'approved' ||
+        JSON.stringify(otherReviewCatalog.approved_model_ids) !== JSON.stringify(['deepseek-chat'])) {
+      throw new Error('撤回审核必须淘汰旧版本并保留其他账号对同名模型的审核');
+    }
+    log('PASS — 逐账号模型审核和撤回，发布缺少执行条件时拒绝且客户目录保持一致');
     const revoke = () => api(base, 'POST', `${preEnrollPath}/${encodeURIComponent(row.id)}/revoke`, { expected_revision: 1 }, adminToken);
     const results = await Promise.all([revoke(), revoke()]);
     const stored = await api(base, 'GET', preEnrollPath, undefined, adminToken);
@@ -1824,7 +1871,7 @@ try {
     log('PASS — 插件供应账号可预登记及并发撤销，不授予运行权限');
     const retiredDraft = await api(base, 'GET', draftPath(row), undefined, adminToken);
     const [overlappingDraft, overlappingRevoke] = await Promise.all([
-      putDraft(other, 0, [onlyDraft]),
+      putDraft(other, 2, [onlyDraft]),
       api(base, 'POST', `${accountPath(other)}/revoke`, { expected_revision: other.revision }, adminToken),
     ]);
     const racedDraft = await api(base, 'GET', draftPath(other), undefined, adminToken);

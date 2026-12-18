@@ -433,7 +433,7 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
         ),
         (
             "/api/plugins/accounts/pre-enrollments",
-            "插件供应账号预登记和撤销仅供人工管理员，不开放给 AI 运维",
+            "插件供应账号预登记、模型审核和撤销仅供人工管理员，不开放给 AI 运维",
         ),
         (
             "/api/plugins/catalog/preview",
@@ -719,6 +719,10 @@ fn route_extractor_is_still_anchored() {
     assert!(
         real.values().all(|ms| !ms.is_empty()),
         "存在方法集为空的路由（提取器缺陷）"
+    );
+    assert_eq!(
+        real["/api/plugins/accounts/pre-enrollments/{id}/catalog"],
+        BTreeSet::from(["get".to_string(), "post".to_string(), "put".to_string()])
     );
     let unknown = real
         .values()

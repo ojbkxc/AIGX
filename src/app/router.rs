@@ -659,7 +659,8 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/accounts/pre-enrollments/:id/catalog",
             get(api::admin::plugin_catalog::account_registry::catalog)
-                .put(api::admin::plugin_catalog::account_registry::stage_catalog),
+                .put(api::admin::plugin_catalog::account_registry::stage_catalog)
+                .post(api::admin::plugin_catalog::account_registry::change_catalog),
         )
         .route(
             "/api/plugins/accounts/pre-enrollments/:id/revoke",

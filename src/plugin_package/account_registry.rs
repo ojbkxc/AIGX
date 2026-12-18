@@ -8,6 +8,9 @@ use uuid::Uuid;
 use super::source_match::source_locks::{self, Lock};
 use crate::storage::FileStore;
 
+#[cfg(test)]
+mod tests;
+
 const KEY: &str = "plugin_account_pre_enrollments:v1";
 const AUDIT: &str = "plugin_account_pre_enrollment_audit:v1";
 const MAX_ACCOUNTS: usize = 128;
@@ -15,6 +18,11 @@ const MAX_MODELS: usize = 32;
 const MAX_MODEL_ID_BYTES: usize = 128;
 const MAX_MODEL_BYTES: usize = 2048;
 const MAX_CATALOG_REVISION: u16 = 256;
+pub(crate) const PUBLICATION_BLOCKERS: [&str; 3] = [
+    "runner_unavailable",
+    "validation_missing",
+    "shared_authority_unavailable",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Refusal {
@@ -26,8 +34,12 @@ pub(crate) enum Refusal {
     EvidenceMissing,
     #[error("plugin account pre-enrollment not found")]
     NotFound,
-    #[error("plugin account revision changed or account already revoked")]
+    #[error("plugin account or catalog changed, or its state does not permit the operation")]
     Conflict,
+    #[error(
+        "plugin model publication requires a runner, validation and a shared account authority"
+    )]
+    PublicationBlocked,
     #[error("plugin account metadata capacity reached")]
     Capacity,
     #[error("plugin account metadata integrity error")]
@@ -66,11 +78,47 @@ pub(crate) struct CatalogInput {
     model_ids: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CatalogAction {
+    Approve,
+    Publish,
+    Revoke,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CatalogChangeInput {
+    expected_account_revision: u64,
+    expected_catalog_revision: u16,
+    action: CatalogAction,
+    model_ids: Option<Vec<String>>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+enum CatalogReview {
+    #[default]
+    Draft,
+    Approved {
+        model_ids: Vec<String>,
+    },
+    Revoked,
+}
+
+impl CatalogReview {
+    fn is_draft(&self) -> bool {
+        matches!(self, Self::Draft)
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CatalogDraft {
     catalog_revision: u16,
     model_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "CatalogReview::is_draft")]
+    review: CatalogReview,
 }
 
 #[derive(Serialize)]
@@ -82,14 +130,27 @@ pub(crate) struct Catalog {
     catalog_revision: u16,
     model_ids: Vec<String>,
     origin: &'static str,
+    state: &'static str,
+    approved_model_ids: Vec<String>,
+    publication_blockers: [&'static str; 3],
     published: bool,
+    customer_visible: bool,
+    route_eligible: bool,
 }
 
 impl Catalog {
     fn from_account(account: &Account, draft: Option<CatalogDraft>) -> Self {
-        let (catalog_revision, model_ids) = draft
-            .map(|record| (record.catalog_revision, record.model_ids))
-            .unwrap_or_default();
+        let (catalog_revision, model_ids, state, approved_model_ids) = match draft {
+            None => (0, Vec::new(), "not_staged", Vec::new()),
+            Some(record) => {
+                let (state, approved) = match record.review {
+                    CatalogReview::Draft => ("draft", Vec::new()),
+                    CatalogReview::Approved { model_ids } => ("approved", model_ids),
+                    CatalogReview::Revoked => ("revoked", Vec::new()),
+                };
+                (record.catalog_revision, record.model_ids, state, approved)
+            }
+        };
         Self {
             instance_id: account.instance_id.clone(),
             account_id: account.id.clone(),
@@ -98,9 +159,23 @@ impl Catalog {
             catalog_revision,
             model_ids,
             origin: "manual_staging",
+            state,
+            approved_model_ids,
+            publication_blockers: PUBLICATION_BLOCKERS,
             published: false,
+            customer_visible: false,
+            route_eligible: false,
         }
     }
+}
+
+fn valid_approval(ids: &[String], staged: &[String]) -> bool {
+    let mut normalized = HashSet::new();
+    !ids.is_empty()
+        && valid_models(ids)
+        && ids
+            .iter()
+            .all(|id| staged.contains(id) && normalized.insert(id.to_ascii_lowercase()))
 }
 
 fn valid_models(ids: &[String]) -> bool {
@@ -125,8 +200,8 @@ struct Book {
     schema: u8,
     instance_id: String,
     accounts: Vec<Account>,
-    // The same account book transaction binds drafts to immutable source
-    // locks and removes them when revocation writes its tombstone.
+    // The account book transaction binds drafts and reviews to immutable
+    // source locks and removes them when account revocation writes its tombstone.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     catalogs: BTreeMap<String, CatalogDraft>,
 }
@@ -172,6 +247,13 @@ impl Book {
                     (1..=MAX_CATALOG_REVISION).contains(&draft.catalog_revision)
                         && valid_models(&draft.model_ids)
                         && active_ids.contains(id.as_str())
+                        && match &draft.review {
+                            CatalogReview::Approved { model_ids } => {
+                                draft.catalog_revision < MAX_CATALOG_REVISION
+                                    && valid_approval(model_ids, &draft.model_ids)
+                            }
+                            CatalogReview::Draft | CatalogReview::Revoked => true,
+                        }
                 }),
             Refusal::Corrupt
         );
@@ -186,6 +268,22 @@ impl Book {
             .ok_or(Refusal::NotFound)?;
         anyhow::ensure!(account.status == Status::PreEnrolled, Refusal::Conflict);
         Ok(account)
+    }
+
+    fn checked_catalog(
+        &self,
+        id: &str,
+        account_revision: u64,
+        catalog_revision: u16,
+    ) -> anyhow::Result<(&Account, Option<&CatalogDraft>)> {
+        let account = self.catalog_account(id)?;
+        let draft = self.catalogs.get(id);
+        anyhow::ensure!(
+            account.revision == account_revision
+                && draft.map_or(0, |record| record.catalog_revision) == catalog_revision,
+            Refusal::Conflict
+        );
+        Ok((account, draft))
     }
 }
 
@@ -209,6 +307,20 @@ fn audit(account: &Account, actor: &str, action: &str) -> (String, serde_json::V
             "timestamp_utc_ms": chrono::Utc::now().timestamp_millis(),
         }),
     )
+}
+
+fn catalog_audit(
+    account: &Account,
+    actor: &str,
+    action: &str,
+    revision: u16,
+    model_count: usize,
+) -> (String, serde_json::Value) {
+    let (key, mut event) = audit(account, actor, action);
+    event["catalog_revision"] = json!(revision);
+    event["model_count"] = json!(model_count);
+    event["source_lock"] = json!(account.source_lock);
+    (format!("{key}:catalog:{revision}"), event)
 }
 
 pub(crate) struct Registry<'a> {
@@ -295,45 +407,103 @@ impl<'a> Registry<'a> {
             .mutate_with_writes(KEY, move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
-                let account = book.catalog_account(&account_id)?;
-                let prior_rev = book
-                    .catalogs
-                    .get(&account_id)
-                    .map_or(0, |draft| draft.catalog_revision);
-                anyhow::ensure!(
-                    account.revision == input.expected_account_revision
-                        && prior_rev == input.expected_catalog_revision,
-                    Refusal::Conflict
-                );
-                if book
-                    .catalogs
-                    .get(&account_id)
-                    .map_or(input.model_ids.is_empty(), |draft| {
-                        draft.model_ids == input.model_ids
-                    })
-                {
+                let (account, draft) = book.checked_catalog(
+                    &account_id,
+                    input.expected_account_revision,
+                    input.expected_catalog_revision,
+                )?;
+                if draft.map_or(input.model_ids.is_empty(), |record| {
+                    record.model_ids == input.model_ids
+                }) {
                     return Ok((book, Vec::new()));
                 }
+                let prior_rev = input.expected_catalog_revision;
                 anyhow::ensure!(prior_rev < MAX_CATALOG_REVISION, Refusal::Capacity);
                 let new_rev = prior_rev + 1;
-                let model_count = input.model_ids.len();
-                let (key, mut event) = audit(account, &actor, "catalog_staged");
-                let event_key = format!("{key}:catalog:{new_rev}");
-                event["catalog_revision"] = json!(new_rev);
-                event["model_count"] = json!(model_count);
-                event["source_lock"] = json!(account.source_lock);
+                let event = catalog_audit(
+                    account,
+                    &actor,
+                    "catalog_staged",
+                    new_rev,
+                    input.model_ids.len(),
+                );
                 book.catalogs.insert(
                     account_id,
                     CatalogDraft {
                         catalog_revision: new_rev,
                         model_ids: input.model_ids,
+                        review: CatalogReview::Draft,
                     },
                 );
-                Ok((book, vec![(event_key, event)]))
+                Ok((book, vec![event]))
             })?;
         let account = book.catalog_account(&return_id)?;
         let draft = book.catalogs.get(&return_id).cloned();
         Ok(Catalog::from_account(account, draft))
+    }
+
+    pub(crate) fn change_catalog(
+        &self,
+        account_id: String,
+        input: CatalogChangeInput,
+        actor: String,
+    ) -> anyhow::Result<Catalog> {
+        anyhow::ensure!(
+            canonical_uuid(&account_id)
+                && actor_valid(&actor)
+                && input.expected_account_revision != 0
+                && matches!(input.action, CatalogAction::Approve) == input.model_ids.is_some(),
+            Refusal::Input
+        );
+        let return_id = account_id.clone();
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let (account, prior) = book.checked_catalog(
+                    &account_id,
+                    input.expected_account_revision,
+                    input.expected_catalog_revision,
+                )?;
+                let mut draft = prior.cloned().ok_or(Refusal::Conflict)?;
+                let (action, model_count) = match input.action {
+                    CatalogAction::Approve => {
+                        let model_ids = input.model_ids.ok_or(Refusal::Input)?;
+                        anyhow::ensure!(valid_approval(&model_ids, &draft.model_ids), Refusal::Input);
+                        if matches!(&draft.review, CatalogReview::Approved { model_ids: approved } if *approved == model_ids) {
+                            return Ok((book, Vec::new()));
+                        }
+                        // Reserve the final revision for withdrawing an approval.
+                        anyhow::ensure!(draft.catalog_revision < MAX_CATALOG_REVISION - 1, Refusal::Capacity);
+                        let model_count = model_ids.len();
+                        draft.review = CatalogReview::Approved { model_ids };
+                        ("catalog_approved", model_count)
+                    }
+                    CatalogAction::Publish => {
+                        anyhow::ensure!(matches!(draft.review, CatalogReview::Approved { .. }), Refusal::Conflict);
+                        return Err(Refusal::PublicationBlocked.into());
+                    }
+                    CatalogAction::Revoke => {
+                        let model_count = match &draft.review {
+                            CatalogReview::Approved { model_ids } => model_ids.len(),
+                            CatalogReview::Revoked => return Ok((book, Vec::new())),
+                            CatalogReview::Draft => return Err(Refusal::Conflict.into()),
+                        };
+                        draft.review = CatalogReview::Revoked;
+                        ("catalog_approval_revoked", model_count)
+                    }
+                };
+                draft.catalog_revision += 1;
+                let event = catalog_audit(account, &actor, action, draft.catalog_revision, model_count);
+                book.catalogs.insert(account_id, draft);
+                Ok((book, vec![event]))
+            })?;
+        let account = book.catalog_account(&return_id)?;
+        Ok(Catalog::from_account(
+            account,
+            book.catalogs.get(&return_id).cloned(),
+        ))
     }
 
     pub(crate) fn revoke(
