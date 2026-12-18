@@ -37,6 +37,7 @@ interface PlanItem {
   allow_balance_pay?: boolean;
   allow_wallet_overflow?: boolean;
   max_purchase_per_user?: number;
+  block_same_plan_overlap?: boolean;
   upgrade_group?: string;
   downgrade_group?: string;
   sort_order?: number;
@@ -65,6 +66,7 @@ interface PlanFormState {
   allow_balance_pay: boolean;
   allow_wallet_overflow: boolean;
   max_purchase_per_user: string;
+  block_same_plan_overlap: boolean;
   upgrade_group: string;
   downgrade_group: string;
   sort_order: string;
@@ -91,6 +93,7 @@ const EMPTY_FORM: PlanFormState = {
   allow_balance_pay: true,
   allow_wallet_overflow: true,
   max_purchase_per_user: '',
+  block_same_plan_overlap: false,
   upgrade_group: '',
   downgrade_group: '',
   sort_order: '0',
@@ -176,6 +179,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
       allow_balance_pay: p.allow_balance_pay !== false,
       allow_wallet_overflow: p.allow_wallet_overflow !== false,
       max_purchase_per_user: p.max_purchase_per_user ? String(p.max_purchase_per_user) : '',
+      block_same_plan_overlap: p.block_same_plan_overlap === true,
       upgrade_group: p.upgrade_group || '',
       downgrade_group: p.downgrade_group || '',
       sort_order: p.sort_order != null ? String(p.sort_order) : '0',
@@ -189,6 +193,16 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
     setEditing(null);
   };
 
+  const totalAmount = Number(form.total_amount);
+  const salePrice = Number(form.price);
+  const canBlockSamePlanOverlap = form.plan_type === 'subscription'
+    && form.billing_mode === 'token'
+    && Number.isFinite(salePrice) && salePrice > 0
+    && Number.isInteger(totalAmount) && totalAmount > 0
+    && form.quota_reset_period === 'never'
+    && Number(form.max_purchase_per_user) === 0;
+  const overlapEligibility = t('仅支持有售价、固定按量额度、不周期重置且无终身限购的订阅。');
+
   // Esc 关闭编辑/发 key 弹窗（键盘可达性）
   // Esc 关闭发 key 弹窗（编辑弹窗由 FormDialog 接管）。
 
@@ -197,10 +211,15 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
       addToast(t('套餐名称为必填项'), 'error');
       return;
     }
+    const isSub = form.plan_type === 'subscription';
+    const blockOverlap = isSub && form.block_same_plan_overlap;
+    if (blockOverlap && !canBlockSamePlanOverlap) {
+      addToast(overlapEligibility, 'error');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
-      const isSub = form.plan_type === 'subscription';
       const payload: Record<string, unknown> = {
         name: form.name.trim(),
         price: Number(form.price || 0),
@@ -229,6 +248,9 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
         payload.upgrade_group = form.upgrade_group.trim();
         payload.downgrade_group = form.downgrade_group.trim();
         payload.billing_mode = form.billing_mode;
+      }
+      if (blockOverlap !== (editing?.block_same_plan_overlap === true)) {
+        payload.block_same_plan_overlap = blockOverlap;
       }
       const previousTier = editing?.membership_tier;
       const currentTier = isSub && form.membership_tier ? form.membership_tier : null;
@@ -411,6 +433,12 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                         <span className="plan-meta-label">{t('计费模式')}</span>
                         <span>{p.billing_mode === 'count' ? t('按次') : t('按量')}</span>
                       </div>
+                      {p.block_same_plan_overlap === true && (
+                        <div className="plan-meta">
+                          <span className="plan-meta-label">{t('同套餐续购限制')}</span>
+                          <span>{t('额度实际用完或到期后才可续购')}</span>
+                        </div>
+                      )}
                       {p.upgrade_group && (
                         <div className="plan-meta">
                           <span className="plan-meta-label">{t('升级分组')}</span>
@@ -623,6 +651,18 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                     value={form.max_purchase_per_user}
                     onChange={(e) => setForm({ ...form, max_purchase_per_user: e.target.value })}
                   />
+                  <Select
+                    label={t('同套餐续购限制')}
+                    hint={canBlockSamePlanOverlap
+                      ? t('开启后，同一个套餐须等额度实际用完或到期才可续购。不同套餐不受此限制。')
+                      : overlapEligibility}
+                    disabled={!canBlockSamePlanOverlap && !form.block_same_plan_overlap}
+                    value={form.block_same_plan_overlap ? 'on' : 'off'}
+                    onChange={(e) => setForm({ ...form, block_same_plan_overlap: e.target.value === 'on' })}
+                  >
+                    <option value="off">{t('关闭')}</option>
+                    <option value="on" disabled={!canBlockSamePlanOverlap}>{t('开启')}</option>
+                  </Select>
                   <Select
                     label={t('购买后升级分组')}
                     value={form.upgrade_group}
