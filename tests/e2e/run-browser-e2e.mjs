@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { verifyBackupTakeover, verifyCommittedStreamEof, verifyProtectedRetry } from './protected-retry.mjs';
 import { verifyWalletRenewalExpiry } from './wallet-renewal-expiry.mjs';
 import { verifyImageSizeDispatch } from './image-size-dispatch.mjs';
+import { verifyOriginalDeepSeekWebPreview } from './deepseek-web-original-preview.mjs';
 import { verifyRawTaskPreview } from './quickjs-raw-preview.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -260,6 +261,7 @@ try {
   }
   log('管理员改密完成，测试密码就绪');
   await verifyRawTaskPreview({ base, adminToken });
+  await verifyOriginalDeepSeekWebPreview({ base, adminToken });
   log('单文件定时脚本离线检查通过（没有执行或落回执）');
 
   const calendarPath = '/api/plugins/tasks/calendar/preview';
