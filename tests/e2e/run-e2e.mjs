@@ -89,7 +89,10 @@ try {
   // 5. 对话调试
   // 渠道行的对话按钮是图标按钮（无可见文本，title 承载文字），选择器用
   // button.ch-icon-btn[title="对话调试"]（重构后 MessageSquare 图标按钮）
-  const chatBtn = page.locator('button.ch-icon-btn[title="对话调试"]').first();
+  // 定位 mock 渠道那一行的按钮：前面的套餐用量对账会新增另一个渠道并排在最前，
+  // .first() 会点到不含 deepseek-chat 的渠道，这里按渠道名精确取 mock 行。
+  const mockRow = page.locator('table tbody tr').filter({ hasText: 'browser-e2e-mock' }).first();
+  const chatBtn = mockRow.locator('button.ch-icon-btn[title="对话调试"]').first();
   const hasChat = await chatBtn.isVisible({ timeout: 5000 }).catch(() => false);
   if (hasChat) {
     await chatBtn.click();
