@@ -166,11 +166,16 @@ impl CtxLog {
             return;
         }
         let remaining = self.max_bytes - inner.bytes;
-        let clipped: String = line.chars().take(remaining).collect();
+        let separator = usize::from(!inner.lines.is_empty());
+        let capacity = remaining.saturating_sub(separator);
+        if capacity == 0 {
+            return;
+        }
+        let clipped: String = line.chars().take(capacity).collect();
         if clipped.is_empty() {
             return;
         }
-        inner.bytes += clipped.len() + 1;
+        inner.bytes += clipped.len() + separator;
         inner.lines.push(clipped);
     }
 
@@ -996,7 +1001,13 @@ mod tests {
             .call(HostCallRequest::new("random.bytes", json!({"length": 8})))
             .await
             .unwrap();
-        assert_eq!(random.as_str().unwrap().len(), 16);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(random.as_str().unwrap())
+                .unwrap()
+                .len(),
+            8
+        );
         let batch = host
             .call(HostCallRequest::new("random.bytes", json!({"length": 257})))
             .await

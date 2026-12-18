@@ -503,6 +503,7 @@ mod tests {
     use serde_json::json;
     use std::sync::{Arc, Mutex};
 
+    #[allow(clippy::type_complexity)]
     struct AuthTestRunner {
         digest: Option<String>,
         seen: Mutex<Vec<(String, Value, bool, Option<InvocationContext>)>>,
@@ -733,10 +734,24 @@ mod tests {
         assert_eq!(err.code, failure_code::CANCELLED);
         assert_eq!(runner.seen.lock().unwrap().len(), before);
 
+        let live_cancel = CancelHandle::new();
+        invoke_provider_auth(
+            &lease,
+            ProviderAuthCall::new(
+                binding("0.1.0", Some(digest())),
+                METHOD_TOKEN_REFRESH,
+                json!({"account": {"id": "account-1"}}),
+                Duration::from_secs(5),
+            )
+            .with_cancel(live_cancel),
+        )
+        .await
+        .unwrap();
         let seen = runner.seen.lock().unwrap().clone();
-        assert_eq!(seen.len(), 3);
+        assert_eq!(seen.len(), 4);
         assert_eq!(seen[0].0, METHOD_LOGIN_START);
-        assert!(seen[0].2, "cancel handle must be attached to the request");
+        assert_eq!(seen[3].0, METHOD_TOKEN_REFRESH);
+        assert!(seen[3].2, "cancel handle must be attached to the request");
         let context = seen[0].3.as_ref().expect("invocation context");
         assert_eq!(context.account_id, "account-1");
         assert_eq!(context.account_generation, 5);

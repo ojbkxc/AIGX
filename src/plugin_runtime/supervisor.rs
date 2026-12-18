@@ -426,12 +426,10 @@ where
     write_result
 }
 
-fn child_cancel_future(cancel: Option<CancelHandle>) -> impl std::future::Future<Output = ()> {
-    async move {
-        match cancel {
-            Some(cancel) => cancel.cancelled().await,
-            None => std::future::pending::<()>().await,
-        }
+async fn child_cancel_future(cancel: Option<CancelHandle>) {
+    match cancel {
+        Some(cancel) => cancel.cancelled().await,
+        None => std::future::pending::<()>().await,
     }
 }
 

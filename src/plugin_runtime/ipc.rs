@@ -953,7 +953,7 @@ mod tests {
         assert!(bad.validate().is_err());
         let mut bad = job.clone();
         if let RunPayload::Wasm { module_b64, .. } = &mut bad.payload {
-            *module_b64 = "A".repeat(MAX_MODULE_BYTES + 10);
+            *module_b64 = "A".repeat(MAX_MODULE_BYTES.div_ceil(3) * 4 + 10);
         }
         assert!(bad.validate().is_err());
     }

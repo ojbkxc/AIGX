@@ -27,6 +27,7 @@ const MAX_ROUTE_ID_BYTES: usize = 64;
 const MAX_ROUTE_PRIORITY: i64 = 1_000_000;
 const MAX_ROUTE_WEIGHT: u32 = 1_000;
 const ROUTE_AUDIT: &str = "plugin_account_route_audit:v1";
+#[allow(dead_code)] // shared contract used by tests and the UI blocker list
 pub(crate) const PUBLICATION_BLOCKERS: [&str; 3] = [
     "runner_unavailable",
     "validation_missing",
@@ -676,10 +677,10 @@ fn publication_blockers_for(
             {
                 blockers.push("catalog_stale");
             }
-            if !valid_approval(model_ids, &record.model_ids) || !valid_aliases(aliases, model_ids) {
-                if !blockers.contains(&"model_not_approved") {
-                    blockers.push("model_not_approved");
-                }
+            if (!valid_approval(model_ids, &record.model_ids) || !valid_aliases(aliases, model_ids))
+                && !blockers.contains(&"model_not_approved")
+            {
+                blockers.push("model_not_approved");
             }
             if blockers.is_empty() {
                 blockers.extend(publication_readiness(book, account, record, runtime_ready));
@@ -1052,8 +1053,8 @@ fn compare_network_candidates(
         Some("backup") => 1,
         _ => 2,
     };
-    rank(a.role.as_deref())
-        .cmp(&rank(b.role.as_deref()))
+    rank(a.role)
+        .cmp(&rank(b.role))
         .then_with(|| {
             b.priority
                 .unwrap_or(i64::MIN)
@@ -1974,6 +1975,7 @@ impl<'a> Registry<'a> {
         Ok(binding)
     }
 
+    #[allow(dead_code)] // exercised by route binding tests and consumed by the runtime transport
     pub(crate) fn recheck_binding(&self, binding: &PluginRouteBinding) -> Result<(), &'static str> {
         let Ok(Some(book)) = self.store.get::<Book>(KEY) else {
             return Err("route_changed");

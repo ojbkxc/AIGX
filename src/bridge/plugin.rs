@@ -637,10 +637,6 @@ impl PluginBridge {
         Self { transport, binding }
     }
 
-    pub(crate) fn binding(&self) -> &PluginRouteBinding {
-        &self.binding
-    }
-
     fn call(
         &self,
         req: &ChatFormat,

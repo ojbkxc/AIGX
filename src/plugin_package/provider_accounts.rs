@@ -228,7 +228,7 @@ fn valid_channel(value: &str) -> bool {
 }
 
 fn valid_provider(value: &str) -> bool {
-    valid_slug(value, 128, &[b'.', b':'])
+    valid_slug(value, 128, b".:")
 }
 
 fn actor_valid(actor: &str) -> bool {
@@ -724,7 +724,7 @@ impl<'a> ProviderAccounts<'a> {
         let created_id = account.id.clone();
         let book =
             self.store
-                .mutate_with_writes::<Book, _>(KEY, move |prior| {
+                .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                     let mut book = prior.unwrap_or_else(Book::new);
                     book.validate()?;
                     anyhow::ensure!(
@@ -863,7 +863,7 @@ impl<'a> ProviderAccounts<'a> {
         let created_id = session_id.clone();
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);
@@ -914,10 +914,7 @@ impl<'a> ProviderAccounts<'a> {
                 book.prune_sessions();
                 Ok((book, vec![(key, event)]))
             })?;
-        let session = book
-            .sessions
-            .get(&created_id)
-            .ok_or_else(|| Refusal::Corrupt)?;
+        let session = book.sessions.get(&created_id).ok_or(Refusal::Corrupt)?;
         Ok(SessionView::from_session(session, now_ms))
     }
 
@@ -965,7 +962,7 @@ impl<'a> ProviderAccounts<'a> {
         let session_id_owned = session_id.to_owned();
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);
@@ -1039,7 +1036,7 @@ impl<'a> ProviderAccounts<'a> {
         let code = failure_code.to_owned();
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);
@@ -1117,7 +1114,7 @@ impl<'a> ProviderAccounts<'a> {
         let expires_at_ms = input.expires_at_ms;
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);
@@ -1216,7 +1213,7 @@ impl<'a> ProviderAccounts<'a> {
         let account_id_owned = account_id.to_owned();
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);
@@ -1265,7 +1262,7 @@ impl<'a> ProviderAccounts<'a> {
         let account_id_owned = account_id.to_owned();
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);
@@ -1311,7 +1308,7 @@ impl<'a> ProviderAccounts<'a> {
         let account_id_owned = account_id.to_owned();
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);
@@ -1533,7 +1530,7 @@ impl<'a> ProviderAccounts<'a> {
         let account_id_owned = account_id.to_owned();
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);
@@ -1706,6 +1703,7 @@ impl DriverError {
 
 /// Outcome of one runner step. Contains server-only material and deliberately
 /// does not implement `Debug`/`Serialize`.
+#[allow(dead_code)] // consumed by the runtime login driver adapter
 pub(crate) enum DriverStep {
     Challenge {
         challenge: LoginChallenge,
@@ -1756,6 +1754,7 @@ pub(crate) fn login_driver() -> Option<Arc<dyn ProviderLoginDriver>> {
     driver_slot().read().clone()
 }
 
+#[allow(dead_code)] // consumed by the runtime login driver adapter
 pub(crate) fn require_login_driver() -> Result<Arc<dyn ProviderLoginDriver>, FlowError> {
     login_driver().ok_or(FlowError::RunnerUnavailable)
 }
@@ -1851,6 +1850,7 @@ fn safe_driver_code(code: &str) -> &'static str {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[allow(dead_code)] // RunnerUnavailable is produced by the runtime login driver adapter
 pub(crate) enum FlowError {
     #[error("plugin provider account error")]
     Refusal(Refusal),
@@ -1869,6 +1869,7 @@ pub(crate) enum FlowError {
 }
 
 impl FlowError {
+    #[allow(dead_code)] // used by HTTP error mapping in tests and adapters
     pub(crate) fn refusal(&self) -> Option<Refusal> {
         match self {
             Self::Refusal(refusal) => Some(*refusal),
@@ -1913,6 +1914,7 @@ pub(crate) struct StepInput {
 
 /// Result of a CAS-protected credential update.
 #[allow(dead_code)] // Consumed by the runtime host adapter and tests.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub(crate) enum CasUpdateOutcome {
     Updated(AccountView),
@@ -1935,6 +1937,7 @@ pub(crate) struct SessionContent {
     pub(crate) context: String,
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum LoginFlowResult {
     Challenge(SessionView),
     Authorized(AccountView),
@@ -2054,13 +2057,13 @@ impl ProviderAccounts<'_> {
         let account = book
             .find_tenant_account(tenant_id, account_id)
             .map_err(flow_error)?;
-        if !(expected_revision != 0
-            && account.revision == expected_revision
-            && account.status != Status::Revoked)
+        if expected_revision == 0
+            || account.revision != expected_revision
+            || account.status == Status::Revoked
         {
             return Err(FlowError::Refusal(Refusal::Conflict));
         }
-        if !(pending_session(&book, account_id, now_ms).is_none()) {
+        if pending_session(&book, account_id, now_ms).is_some() {
             return Err(FlowError::Refusal(Refusal::Conflict));
         }
         Ok(flow_account_of(account))
@@ -2078,10 +2081,10 @@ impl ProviderAccounts<'_> {
         driver: Arc<dyn ProviderLoginDriver>,
         options: FlowOptions,
     ) -> Result<LoginFlowResult, FlowError> {
-        if !(valid_tenant(tenant_id)
-            && canonical_uuid(account_id)
-            && input.expected_revision != 0
-            && actor_valid(&input.actor))
+        if !valid_tenant(tenant_id)
+            || !canonical_uuid(account_id)
+            || input.expected_revision == 0
+            || !actor_valid(&input.actor)
         {
             return Err(FlowError::Refusal(Refusal::Input));
         }
@@ -2162,11 +2165,11 @@ impl ProviderAccounts<'_> {
         driver: Arc<dyn ProviderLoginDriver>,
         options: FlowOptions,
     ) -> Result<LoginFlowResult, FlowError> {
-        if !(valid_tenant(tenant_id)
-            && canonical_uuid(account_id)
-            && canonical_uuid(session_id)
-            && input.expected_revision != 0
-            && actor_valid(&input.actor))
+        if !valid_tenant(tenant_id)
+            || !canonical_uuid(account_id)
+            || !canonical_uuid(session_id)
+            || input.expected_revision == 0
+            || !actor_valid(&input.actor)
         {
             return Err(FlowError::Refusal(Refusal::Input));
         }
@@ -2181,7 +2184,7 @@ impl ProviderAccounts<'_> {
             let account = book
                 .find_tenant_account(tenant_id, account_id)
                 .map_err(flow_error)?;
-            if !(account.revision == expected_revision && account.status != Status::Revoked) {
+            if account.revision != expected_revision || account.status == Status::Revoked {
                 return Err(FlowError::Refusal(Refusal::Conflict));
             }
             let session = book
@@ -2189,16 +2192,16 @@ impl ProviderAccounts<'_> {
                 .get(session_id)
                 .ok_or(Refusal::NotFound)
                 .map_err(FlowError::Refusal)?;
-            if !(session.account_id == account_id
-                && session.tenant_id == tenant_id
-                && session.kind == SessionKind::Login)
+            if session.account_id != account_id
+                || session.tenant_id != tenant_id
+                || session.kind != SessionKind::Login
             {
                 return Err(FlowError::Refusal(Refusal::NotFound));
             }
-            if !(session.phase == SessionPhase::Pending
-                && options.now_ms < session.expires_at_ms
-                && session.expected_revision == account.revision
-                && session.expected_generation == account.generation)
+            if session.phase != SessionPhase::Pending
+                || options.now_ms >= session.expires_at_ms
+                || session.expected_revision != account.revision
+                || session.expected_generation != account.generation
             {
                 return Err(FlowError::Refusal(Refusal::Conflict));
             }
@@ -2292,10 +2295,10 @@ impl ProviderAccounts<'_> {
         driver: Arc<dyn ProviderLoginDriver>,
         options: FlowOptions,
     ) -> Result<AccountView, FlowError> {
-        if !(valid_tenant(tenant_id)
-            && canonical_uuid(account_id)
-            && input.expected_revision != 0
-            && actor_valid(&input.actor))
+        if !valid_tenant(tenant_id)
+            || !canonical_uuid(account_id)
+            || input.expected_revision == 0
+            || !actor_valid(&input.actor)
         {
             return Err(FlowError::Refusal(Refusal::Input));
         }
@@ -2304,10 +2307,10 @@ impl ProviderAccounts<'_> {
             let account = book
                 .find_tenant_account(tenant_id, account_id)
                 .map_err(flow_error)?;
-            if !(account.revision == input.expected_revision
-                && account.status == Status::Active
-                && account.credential.is_some()
-                && pending_session(&book, account_id, options.now_ms).is_none())
+            if account.revision != input.expected_revision
+                || account.status != Status::Active
+                || account.credential.is_none()
+                || pending_session(&book, account_id, options.now_ms).is_some()
             {
                 return Err(FlowError::Refusal(Refusal::Conflict));
             }
@@ -2384,7 +2387,7 @@ impl ProviderAccounts<'_> {
         let account_id_owned = account_id.to_owned();
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);
@@ -2468,7 +2471,7 @@ impl ProviderAccounts<'_> {
         let account_id_owned = account_id.to_owned();
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);
@@ -2555,7 +2558,7 @@ impl ProviderAccounts<'_> {
         let challenge = content.challenge;
         let book = self
             .store
-            .mutate_with_writes::<Book, _>(KEY, move |prior| {
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 book.expire_pending(now_ms);

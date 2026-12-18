@@ -536,6 +536,12 @@ impl WasmModule {
             },
         );
         store.limiter(|state| &mut state.limiter);
+        // Instantiation and the ABI handshake run guest code, so give the store
+        // compute fuel before instantiating; the invocation call re-sets the
+        // input-scaled budget before `a2a_call`.
+        store
+            .set_fuel(limits.fuel_for(0).max(1))
+            .map_err(|_| wasm_failure("Wasm fuel configuration failed"))?;
         store
             .fuel_async_yield_interval(Some(YIELD_INTERVAL))
             .map_err(|_| wasm_failure("Wasm fuel yield configuration failed"))?;
