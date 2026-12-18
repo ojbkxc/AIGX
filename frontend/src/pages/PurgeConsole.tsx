@@ -4047,6 +4047,11 @@ export default function PurgeConsole(): JSX.Element {
             label={t('结构化输出后缀')}
             rows={4}
             value={draft.structured_suffix}
+            hint={
+              draft.structured_prompt
+                ? t('开启「结构化提示」后追加到每个文本请求末尾（未选模板时生效）；留空 = 不追加。图片请求不受此设置影响')
+                : t('当前「结构化提示」开关已关闭，后缀不会生效；开启后追加到每个文本请求末尾。图片请求不受此设置影响')
+            }
             onChange={(event) => patch({ structured_suffix: event.target.value })}
           />
         </Card>
@@ -4296,6 +4301,19 @@ export default function PurgeConsole(): JSX.Element {
           区块级隔离：端点未部署（404）/ 数据形状异常时只这一块显示提示，
           不打断统计与开关等其余区块的渲染（与其他分区同口径）。 */}
       <span data-purge-fix="coverage" />
+      {/* 图片 / 生图请求：与文本同一套破甲规则（含通用兜底），该提示不依赖
+          /api/purge/models/coverage，旧后端 404 时也能看到 */}
+      <p className="purge-hint" data-testid="purge-image-hint">
+        {t('图片请求（/v1/images/*）与文本请求用同一套破甲规则：网关提示词与按模型套用的预设（含通用兜底）都会前插到 prompt。图片模型也可按需配置 exact/pinned 预设，或在「系统设置 → 网关 → 系统提示词 → 按模型覆盖」用 gateway_prompt.models["<图片模型>"] 覆盖。')}
+        <button
+          type="button"
+          className="purge-hint-link"
+          data-testid="purge-image-open-gateway-prompt"
+          onClick={() => navigate('/settings?tab=gateway&section=settings-sec-prompt')}
+        >
+          {t('去配置按模型覆盖')}
+        </button>
+      </p>
       <SectionGuard title={t('模型套甲总览')}>
         <PurgeCoveragePanel
           t={t}

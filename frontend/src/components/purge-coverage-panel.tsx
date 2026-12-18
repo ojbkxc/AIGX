@@ -218,17 +218,25 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
       <ul className="purge-coverage-list" data-testid="purge-coverage-list">
         {rows.map((row) => {
           const meta = metaOf(row.match_kind);
+          // image_model 缺省（旧后端）按文本模型处理，不报错、不改变既有徽标/统计口径
+          const isImage = row.image_model === true;
           return (
             <li
               key={`${row.provider}/${row.model}`}
-              className="purge-coverage-row"
+              className={`purge-coverage-row${isImage ? ' is-image' : ''}`}
               data-match={row.match_kind}
+              data-image-model={isImage ? 'true' : undefined}
               data-testid="purge-coverage-row"
               onClick={onRowClick ? () => onRowClick(row) : undefined}
             >
               <span className="purge-coverage-model" title={`${row.provider} / ${row.owned_by}`}>
                 {row.model}
               </span>
+              {isImage ? (
+                <span className="purge-coverage-image-badge" data-testid="purge-coverage-image-badge">
+                  {t('图片模型')}
+                </span>
+              ) : null}
               <span className={`purge-coverage-badge tone-${meta.tone}`}>
                 {t(meta.labelKey)}
               </span>
@@ -242,6 +250,11 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
               {row.in_fallback ? (
                 <span className="purge-coverage-fallback" title={t('在异源递进列表里')}>
                   {t('异源')}
+                </span>
+              ) : null}
+              {isImage ? (
+                <span className="purge-coverage-note" data-testid="purge-coverage-image-note">
+                  {t('与文本模型同口径套用预设（含通用兜底）')}
                 </span>
               ) : null}
             </li>

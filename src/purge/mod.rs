@@ -485,6 +485,23 @@ pub struct AppliedDetail {
     pub auto_preset_match: String,
 }
 
+impl Applied {
+    /// 记下一次「按模型套用了预设」的命中（预设 id + 匹配档位），并标 `changed`。
+    ///
+    /// 只写明细、不碰任何统计计数器——统计由数据面在确认命中后显式调
+    /// [`record_auto_preset_hit`]，预览/重放路径则永远不计。
+    pub fn record_auto_preset(
+        &mut self,
+        preset: &presets::PresetDetail,
+        kind: presets::PresetMatch,
+    ) {
+        self.changed = true;
+        self.detail.auto_preset_applied = true;
+        self.detail.auto_preset_id = preset.id.clone();
+        self.detail.auto_preset_match = preset_match_label(kind).to_string();
+    }
+}
+
 /// 进程级持有者：每请求快照（Arc clone），保存即生效。
 pub struct PurgeStore {
     current: parking_lot::RwLock<Arc<PurgeSettings>>,
@@ -1055,10 +1072,7 @@ pub fn preview_request(
     let mut applied = apply_inner(messages, cfg, false, false);
     if !model.trim().is_empty() {
         if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
-            applied.changed = true;
-            applied.detail.auto_preset_applied = true;
-            applied.detail.auto_preset_id = preset.id;
-            applied.detail.auto_preset_match = preset_match_label(kind).to_string();
+            applied.record_auto_preset(&preset, kind);
             // 注意：**不**调 record_auto_preset_hit()——预览不写统计（与 synonym 同口径）
         }
     }
@@ -1072,10 +1086,7 @@ pub fn preview_request(
 pub fn apply_request(messages: &mut Vec<ChatMessage>, cfg: &PurgeSettings, model: &str) -> Applied {
     let mut applied = apply_messages(messages, cfg);
     if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
-        applied.changed = true;
-        applied.detail.auto_preset_applied = true;
-        applied.detail.auto_preset_id = preset.id;
-        applied.detail.auto_preset_match = preset_match_label(kind).to_string();
+        applied.record_auto_preset(&preset, kind);
         record_auto_preset_hit();
     }
     applied
@@ -1090,10 +1101,7 @@ pub fn apply_request_without_stats(
 ) -> Applied {
     let mut applied = apply_inner(messages, cfg, false, true);
     if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
-        applied.changed = true;
-        applied.detail.auto_preset_applied = true;
-        applied.detail.auto_preset_id = preset.id;
-        applied.detail.auto_preset_match = preset_match_label(kind).to_string();
+        applied.record_auto_preset(&preset, kind);
     }
     applied
 }
@@ -1122,38 +1130,19 @@ pub fn apply_auto_preset(
 }
 
 /// 按模型前插预设正文，并返回命中的预设与匹配档位（供日志/预览记录「命中了什么」）。
+///
+/// 图片端点与 chat 共用这一口径：同样吃 `universal_fallback`（通用兜底），
+/// 图片模型也能通过 pinned / exact / family / universal 任一层被正确套甲。
 fn apply_auto_preset_with_match(
     messages: &mut Vec<ChatMessage>,
     cfg: &PurgeSettings,
     model: &str,
 ) -> Option<(presets::PresetDetail, presets::PresetMatch)> {
-    apply_auto_preset_with_match_allow_universal(messages, cfg, model, cfg.universal_fallback)
-}
-
-/// 只套管理员显式配置的预设（pinned / exact / family），**不走通用兜底**。
-///
-/// 图片端点用这一档：图片请求的 prompt 就是画面描述，通用兜底会把聊天用的
-/// 破甲正文塞进画面描述里，默认配置下会改变每个普通图片请求的上游输入。
-/// 只认「给这个模型/这一族专门配的预设」，没配就零改动。
-pub fn apply_auto_preset_explicit(
-    messages: &mut Vec<ChatMessage>,
-    cfg: &PurgeSettings,
-    model: &str,
-) -> bool {
-    apply_auto_preset_with_match_allow_universal(messages, cfg, model, false).is_some()
-}
-
-fn apply_auto_preset_with_match_allow_universal(
-    messages: &mut Vec<ChatMessage>,
-    cfg: &PurgeSettings,
-    model: &str,
-    allow_universal: bool,
-) -> Option<(presets::PresetDetail, presets::PresetMatch)> {
     if !cfg.enabled || !cfg.auto_preset {
         return None;
     }
     let (preset, kind) =
-        presets::preset_for_model(model, cfg.auto_preset_id.as_str(), allow_universal)?;
+        presets::preset_for_model(model, cfg.auto_preset_id.as_str(), cfg.universal_fallback)?;
     let body = preset.body.as_str();
     if body.trim().is_empty() {
         return None;
@@ -1177,6 +1166,73 @@ fn apply_auto_preset_with_match_allow_universal(
         None => messages.insert(0, ChatMessage::system(body.to_string())),
     }
     Some((preset, kind))
+}
+
+/// 图片端点提示词治理的结果（[`govern_image_prompt`] 的返回）。
+#[derive(Debug, Clone, Default)]
+pub struct ImagePromptGovernance {
+    /// 合并后的最终 prompt：system 文本在前、用户原 prompt 原文在后，`\n\n` 连接。
+    pub prompt: String,
+    /// 破甲预设是否命中（网关提示词的注入**不**算在这里）。
+    pub purge_applied: bool,
+    /// 破甲命中明细（未命中时为默认值），供请求日志 `record_purge_detail` 使用。
+    pub purge: Applied,
+}
+
+/// 图片端点的提示词治理（纯函数）：图片请求只有一条 `prompt` 字符串（没有
+/// system 角色），把网关提示词（模型/提供商/全局分层解析）与破甲控制台按模型
+/// 自动套用的预设拍平成一条 prompt。
+///
+/// 返回 `None`：prompt 为空，或网关提示词与预设都没产生改动（调用方保持
+/// 请求体原样）。网关提示词/预设的解析与拼接与 chat 链路共用同一处实现；
+/// 预设匹配口径与 chat 完全一致：pinned / exact / family / universal（是否
+/// 走通用兜底由 `universal_fallback` 决定），图片模型同样可以被正确套甲。
+pub fn govern_image_prompt(
+    gateway_prompt: &crate::prompt::GatewayPrompt,
+    purge_cfg: &PurgeSettings,
+    model: &str,
+    provider: &str,
+    prompt: &str,
+) -> Option<ImagePromptGovernance> {
+    if prompt.trim().is_empty() {
+        return None;
+    }
+    let messages = vec![ChatMessage::user(prompt)];
+    let mut changed = false;
+    let messages =
+        match crate::prompt::apply_prompt_selected(model, provider, &messages, gateway_prompt) {
+            Some(injected) => {
+                changed = true;
+                injected
+            }
+            None => messages,
+        };
+    let mut messages = messages;
+    let mut purge = Applied::default();
+    if let Some((preset, kind)) = apply_auto_preset_with_match(&mut messages, purge_cfg, model) {
+        purge.record_auto_preset(&preset, kind);
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for message in &messages {
+        let text = message.content_str();
+        if !text.trim().is_empty() {
+            parts.push(text);
+        }
+    }
+    let merged = parts.join("\n\n");
+    if merged.is_empty() {
+        return None;
+    }
+    let purge_applied = purge.changed;
+    Some(ImagePromptGovernance {
+        prompt: merged,
+        purge_applied,
+        purge,
+    })
 }
 
 fn apply_inner(

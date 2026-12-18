@@ -64,7 +64,7 @@ export const SWITCHES: Array<{ key: BoolKey; label: string; desc: string }> = [
   {
     key: 'structured_prompt',
     label: '结构化提示',
-    desc: '首轮追加格式指令，减少空答',
+    desc: '对每个文本请求追加格式指令；填了后缀或选了模板才生效，可能让简单或创作类回答变长',
   },
   {
     key: 'auto_preset',

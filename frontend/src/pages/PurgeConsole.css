@@ -100,6 +100,15 @@
   font-weight: 400;
 }
 
+.purge-hint-link {
+  border: 0;
+  background: none;
+  padding: 0 4px;
+  color: var(--primary, #4f46e5);
+  cursor: pointer;
+  font-size: 12px;
+}
+
 /* 统计 8 项，桌面两行、手机四行。 */
 .purge-stats {
   display: grid;

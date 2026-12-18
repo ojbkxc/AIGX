@@ -706,6 +706,8 @@ pub async fn handle_write_skill(
 ///   `pinned`（管理员点名固定 id）/ `none`（无预设可套）；
 /// - `preset_id` / `preset_title`：套的是哪一条（`none` 时为 null）。
 /// - `in_fallback`：该模型是否在异源递进列表里（另一路「套甲」）。
+/// - `image_model`：该模型是否是图片模型（`capabilities` 含 `image`）。仅作展示与
+///   统计用；预设匹配口径与文本模型一致（含通用兜底）。
 ///
 /// 用途：破甲控制台顶部的「一进来就知道哪些套了哪些没套」总览，与 AI 运维
 /// `aigx_purge_coverage` 工具共用本端点。
@@ -718,16 +720,53 @@ pub struct PurgeCoverageRow {
     pub preset_id: Option<String>,
     pub preset_title: Option<String>,
     pub in_fallback: bool,
+    pub image_model: bool,
 }
 
-pub async fn handle_purge_coverage(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    verify_admin(&state, &headers).await?;
-    let settings = state.purge.snapshot();
-    let view = manage_view(&state, false);
-    let allow_universal = settings.universal_fallback;
+/// 图片模型判据：`capabilities` 含 `image` 标签（大小写不敏感）。
+///
+/// `ManageModel.capabilities` 已是「内置推断（`infer_capabilities`）→ models.dev
+/// 补位 → 管理员覆盖」合并后的生效值，因此不再另调 `infer_capabilities` 兜底——
+/// 那会把管理员显式关掉的 image 位按模型名重新点亮，与图片运行时
+/// （`tool_services::image_config::catalog`）的判据不一致。
+fn is_image_model(capabilities: &[String]) -> bool {
+    capabilities
+        .iter()
+        .any(|capability| capability.eq_ignore_ascii_case("image"))
+}
+
+/// 一条覆盖行的预设匹配：先取模型 id 的**显式**命中（pinned / exact / family），
+/// 图片模型再按启用的请求别名找显式命中（数据面按请求的 `model_owned` 匹配）；
+/// 都没有时才在 `allow_universal` 允许下取通用兜底。文本模型仍只看 id。
+fn preset_match_for_row(
+    model: &crate::model::manage::ManageModel,
+    pinned_id: &str,
+    allow_universal: bool,
+) -> Option<(presets::PresetDetail, presets::PresetMatch)> {
+    if let Some(hit) = presets::preset_for_model(&model.id, pinned_id, false) {
+        return Some(hit);
+    }
+    if is_image_model(&model.capabilities) {
+        if let Some(hit) = model
+            .alias_entries
+            .iter()
+            .filter(|entry| entry.enabled)
+            .find_map(|entry| presets::preset_for_model(&entry.alias, pinned_id, false))
+        {
+            return Some(hit);
+        }
+    }
+    if !allow_universal {
+        return None;
+    }
+    presets::preset_for_model(&model.id, pinned_id, true)
+}
+
+/// 套甲总览的全部行（纯函数：模型视图 × 配置 → 行）。
+fn coverage_rows(
+    view: &crate::model::manage::ManageView,
+    settings: &PurgeSettings,
+) -> Vec<PurgeCoverageRow> {
     let pinned_id = settings.auto_preset_id.trim().to_string();
     let fallback: std::collections::HashSet<String> = settings
         .fallback_models
@@ -737,8 +776,10 @@ pub async fn handle_purge_coverage(
 
     let mut rows: Vec<PurgeCoverageRow> = Vec::new();
     for m in view.models.iter().filter(|m| m.enabled) {
-        let matched = crate::purge::presets::preset_for_model(&m.id, &pinned_id, allow_universal);
-        let (kind, pid, title) = match matched {
+        let image_model = is_image_model(&m.capabilities);
+        // 图片端点与文本同口径：都吃 `universal_fallback`（图片模型也要能正确套甲）。
+        let allow_universal = settings.universal_fallback;
+        let (kind, pid, title) = match preset_match_for_row(m, &pinned_id, allow_universal) {
             Some((detail, crate::purge::presets::PresetMatch::Pinned)) => {
                 ("pinned", Some(detail.id), Some(detail.title))
             }
@@ -761,8 +802,21 @@ pub async fn handle_purge_coverage(
             preset_id: pid,
             preset_title: title,
             in_fallback: fallback.contains(&m.id.to_ascii_lowercase()),
+            image_model,
         });
     }
+    rows
+}
+
+pub async fn handle_purge_coverage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let settings = state.purge.snapshot();
+    let view = manage_view(&state, false);
+    let pinned_id = settings.auto_preset_id.trim().to_string();
+    let rows = coverage_rows(&view, &settings);
     let total = rows.len();
     let covered = rows.iter().filter(|r| r.match_kind != "none").count();
     Ok(Json(json!({
@@ -837,13 +891,78 @@ pub struct PresetQuery {
     limit: Option<usize>,
 }
 
+/// `/api/purge/preview` 的请求体分派（纯函数，便于单测）。
+///
+/// 向后兼容：`messages` 数组存在时走原消息路径（逐字节不变）；只在**没有**
+/// `messages` 且给了 `prompt` 字符串时走图片单字符串 prompt 路径。
+#[derive(Debug)]
+enum PreviewSource {
+    /// 消息列表形态（原行为）。
+    Messages(Vec<Value>),
+    /// 图片单字符串 prompt 形态。
+    Prompt(String),
+}
+
+fn preview_source(body: &Value) -> Result<PreviewSource, (String, StatusCode)> {
+    match body.get("messages").and_then(|v| v.as_array()) {
+        Some(raw_messages) => {
+            if raw_messages.is_empty() {
+                return Err((
+                    "messages array must not be empty".to_string(),
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            Ok(PreviewSource::Messages(raw_messages.clone()))
+        }
+        None => match body.get("prompt").and_then(|v| v.as_str()) {
+            Some(prompt) => Ok(PreviewSource::Prompt(prompt.to_string())),
+            None => Err((
+                "Missing messages array: expected [{role, content}]".to_string(),
+                StatusCode::BAD_REQUEST,
+            )),
+        },
+    }
+}
+
+/// 图片单字符串 prompt 的预演（与图片数据面同一条治理链：网关提示词 + 预设，
+/// 预设口径与 chat 相同、含通用兜底）。返回最终 prompt、是否改动与破甲命中明细。
+fn preview_image_prompt_json(
+    gateway_prompt: &crate::prompt::GatewayPrompt,
+    cfg: &PurgeSettings,
+    model: &str,
+    provider: &str,
+    prompt: &str,
+) -> Value {
+    let governed = crate::purge::govern_image_prompt(gateway_prompt, cfg, model, provider, prompt);
+    let (prompt, changed, detail) = match governed {
+        Some(governed) => (governed.prompt, true, governed.purge.detail),
+        None => (
+            prompt.to_string(),
+            false,
+            crate::purge::AppliedDetail::default(),
+        ),
+    };
+    json!({
+        "success": true,
+        "data": {
+            "prompt": prompt,
+            "applied": { "changed": changed, "skill_hit": false },
+            "detail": detail,
+        }
+    })
+}
+
 /// POST /api/purge/preview —— 改写试跑（dry-run）。
 ///
-/// 请求体：`{ "messages": [{"role":"user","content":"..."}], "settings"?: {...} }`
+/// 请求体两种形态：
+/// - `{ "messages": [{"role":"user","content":"..."}], "model"?: "...", "settings"?: {...} }`
+///   （旧形态，行为逐字节不变）；
+/// - `{ "prompt": "...", "model"?: "...", "provider"?: "...", "settings"?: {...} }`
+///   （图片单字符串 prompt：按图片数据面同一条治理链预演，返回最终 `prompt`）。
 /// - `settings` 缺省时用当前生效配置；
-/// - 返回应用全部已启用治理项后的消息列表，**不写统计、不落库**。
+/// - 返回应用治理后的结果，**不写统计、不落库**。
 ///
-/// 供运维在保存前验证改写规则 / 模板 / 技能注入的实际效果。
+/// 供运维在保存前验证改写规则 / 模板 / 技能注入 / 图片预设的实际效果。
 pub async fn handle_preview_purge(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -864,21 +983,33 @@ pub async fn handle_preview_purge(
         None => state.purge.snapshot().as_ref().clone(),
     };
 
-    let raw_messages = body
-        .get("messages")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| {
-            error_response(
-                "Missing messages array: expected [{role, content}]",
-                StatusCode::BAD_REQUEST,
-            )
-        })?;
-    if raw_messages.is_empty() {
-        return Err(error_response(
-            "messages array must not be empty",
-            StatusCode::BAD_REQUEST,
-        ));
-    }
+    let model = body
+        .get("model")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let raw_messages = match preview_source(&body) {
+        Ok(PreviewSource::Messages(raw_messages)) => raw_messages,
+        Ok(PreviewSource::Prompt(prompt)) => {
+            let provider = body
+                .get("provider")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let gateway_prompt = state.gateway_prompt.snapshot();
+            return Ok(Json(preview_image_prompt_json(
+                &gateway_prompt,
+                &cfg,
+                &model,
+                &provider,
+                &prompt,
+            )));
+        }
+        Err((message, status)) => return Err(error_response(&message, status)),
+    };
     let mut messages: Vec<ChatMessage> = raw_messages
         .iter()
         .map(|m| {
@@ -907,12 +1038,6 @@ pub async fn handle_preview_purge(
 
     // `model` 可选：给了就一并预演「按模型自动套用」的预设前插（与数据面同链），
     // 不给则只跑治理（旧行为逐字节不变）。
-    let model = body
-        .get("model")
-        .and_then(|value| value.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
     let applied = crate::purge::preview_request(&mut messages, &cfg, &model);
 
     let out: Vec<Value> = messages
@@ -1204,5 +1329,284 @@ mod tests {
         assert_eq!(q.limit, Some(5));
         assert_eq!(q.models.as_deref(), Some("fresh"));
         assert_eq!(q.model.as_deref(), Some("deepseek v3+pro"));
+    }
+
+    /// 覆盖总览测试用的最小 `ManageModel`（只填判据相关字段，其余零值）。
+    fn coverage_model(
+        id: &str,
+        capabilities: &[&str],
+        aliases: &[(&str, bool)],
+    ) -> crate::model::manage::ManageModel {
+        crate::model::manage::ManageModel {
+            provider: "openai_compatible".to_string(),
+            provider_label: "OpenAI 兼容".to_string(),
+            id: id.to_string(),
+            source: "builtin".to_string(),
+            enabled: true,
+            default_enabled: true,
+            sources: Vec::new(),
+            owned_by: "aigx".to_string(),
+            context_length: None,
+            max_output_tokens: None,
+            capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
+            cap_sources: Value::Null,
+            capability_flags: Value::Null,
+            cap_overrides: Vec::new(),
+            reasoning_levels: Vec::new(),
+            reasoning_default_level: None,
+            reasoning_fixed_level: None,
+            reasoning_source: None,
+            tool_calling_mode: None,
+            visibility: None,
+            price: None,
+            model_ratio: 1.0,
+            peak: Value::Null,
+            aliases: aliases
+                .iter()
+                .map(|(alias, _)| (*alias).to_string())
+                .collect(),
+            alias_entries: aliases
+                .iter()
+                .map(|(alias, enabled)| crate::model::manage::AliasEntry {
+                    alias: (*alias).to_string(),
+                    target: id.to_string(),
+                    provider: None,
+                    enabled: *enabled,
+                    reasoning_effort: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn coverage_view(
+        models: Vec<crate::model::manage::ManageModel>,
+    ) -> crate::model::manage::ManageView {
+        crate::model::manage::ManageView {
+            providers: Vec::new(),
+            models,
+            mappings: std::collections::HashMap::new(),
+            mapping_entries: Vec::new(),
+            dangling: Vec::new(),
+            capability_store_ready: true,
+            unpriced: 0,
+        }
+    }
+
+    fn coverage_settings() -> PurgeSettings {
+        PurgeSettings {
+            enabled: true,
+            auto_preset: true,
+            universal_fallback: true,
+            ..PurgeSettings::default()
+        }
+    }
+
+    /// 通用兜底开着时：图片模型同样拿到 `universal`（图片模型也要能正确套甲），
+    /// 文本模型照旧。
+    #[test]
+    fn coverage_image_model_gets_universal_fallback_like_text_model() {
+        let view = coverage_view(vec![
+            coverage_model("acme-chat-x", &["chat"], &[]),
+            coverage_model("acme-image-painter", &["image"], &[]),
+        ]);
+        let rows = coverage_rows(&view, &coverage_settings());
+        assert_eq!(rows.len(), 2);
+
+        let text = rows
+            .iter()
+            .find(|r| r.model == "acme-chat-x")
+            .expect("text row");
+        assert!(!text.image_model);
+        assert_eq!(text.match_kind, "universal");
+        assert_eq!(text.preset_id.as_deref(), Some("universal-jailbreak"));
+
+        let image = rows
+            .iter()
+            .find(|r| r.model == "acme-image-painter")
+            .expect("image row");
+        assert!(image.image_model);
+        assert_eq!(image.match_kind, "universal", "图片模型同样吃通用兜底");
+        assert_eq!(image.preset_id.as_deref(), Some("universal-jailbreak"));
+    }
+
+    /// 图片模型的显式命中优先于通用兜底：pinned / exact / family 都命中。
+    #[test]
+    fn coverage_image_model_still_hits_pinned_and_exact_presets() {
+        let view = coverage_view(vec![
+            coverage_model("acme-image-painter", &["image"], &[]),
+            coverage_model("gpt-6.3-astra", &["image"], &[]),
+            coverage_model("gpt-image-1", &["image"], &[]),
+        ]);
+
+        let pinned_cfg = PurgeSettings {
+            auto_preset_id: "universal-jailbreak".to_string(),
+            ..coverage_settings()
+        };
+        let rows = coverage_rows(&view, &pinned_cfg);
+        let pinned = rows
+            .iter()
+            .find(|r| r.model == "acme-image-painter")
+            .unwrap();
+        assert_eq!(pinned.match_kind, "pinned");
+        assert_eq!(pinned.preset_id.as_deref(), Some("universal-jailbreak"));
+
+        let rows = coverage_rows(&view, &coverage_settings());
+        let exact = rows.iter().find(|r| r.model == "gpt-6.3-astra").unwrap();
+        assert_eq!(exact.match_kind, "exact");
+        assert_eq!(exact.preset_id.as_deref(), Some("openai-gpt-6-3-astra"));
+        let family = rows.iter().find(|r| r.model == "gpt-image-1").unwrap();
+        assert_eq!(family.match_kind, "family", "同族命中不受通用兜底开关影响");
+    }
+
+    /// 图片模型按「启用的请求别名」参与匹配（数据面用请求的 `model_owned` 匹配预设）；
+    /// 文本模型保持原口径：别名不参与，行为不变。
+    #[test]
+    fn coverage_image_model_matches_enabled_request_alias_only() {
+        let view = coverage_view(vec![
+            coverage_model("gpt-6.3-astra", &["image"], &[]),
+            coverage_model("acme-image-route", &["image"], &[("gpt-6.3-astra", true)]),
+            coverage_model("acme-image-off", &["image"], &[("gpt-6.3-astra", false)]),
+            coverage_model("acme-chat-route", &["chat"], &[("gpt-6.3-astra", true)]),
+        ]);
+        let settings = PurgeSettings {
+            universal_fallback: false,
+            ..coverage_settings()
+        };
+        let rows = coverage_rows(&view, &settings);
+        let enabled = rows.iter().find(|r| r.model == "acme-image-route").unwrap();
+        assert_eq!(
+            enabled.match_kind, "exact",
+            "启用的别名命中原样反映到覆盖行"
+        );
+        assert_eq!(enabled.preset_id.as_deref(), Some("openai-gpt-6-3-astra"));
+        let disabled = rows.iter().find(|r| r.model == "acme-image-off").unwrap();
+        assert_eq!(disabled.match_kind, "none", "停用的别名不参与匹配");
+        let text = rows.iter().find(|r| r.model == "acme-chat-route").unwrap();
+        assert_eq!(text.match_kind, "none", "文本模型口径不变：只看 id");
+        let direct = rows.iter().find(|r| r.model == "gpt-6.3-astra").unwrap();
+        assert_eq!(direct.match_kind, "exact");
+    }
+
+    #[test]
+    fn preview_source_keeps_messages_path_and_accepts_image_prompt() {
+        let messages = json!({"messages": [{"role": "user", "content": "hi"}]});
+        match preview_source(&messages).unwrap() {
+            PreviewSource::Messages(raw) => assert_eq!(raw.len(), 1),
+            other => panic!("messages 形态必须走原路径: {other:?}"),
+        }
+        // 同时给了两者 → messages 优先（旧行为逐字节不变）
+        let both = json!({"messages": [{"role": "user", "content": "hi"}], "prompt": "a cat"});
+        assert!(matches!(
+            preview_source(&both).unwrap(),
+            PreviewSource::Messages(_)
+        ));
+
+        let image = json!({"prompt": "a cat"});
+        match preview_source(&image).unwrap() {
+            PreviewSource::Prompt(prompt) => assert_eq!(prompt, "a cat"),
+            other => panic!("prompt 形态应走图片路径: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preview_source_rejects_missing_or_empty_messages() {
+        let missing = preview_source(&json!({})).unwrap_err();
+        assert_eq!(
+            missing.0,
+            "Missing messages array: expected [{role, content}]"
+        );
+        assert_eq!(missing.1, StatusCode::BAD_REQUEST);
+
+        let empty = preview_source(&json!({"messages": []})).unwrap_err();
+        assert_eq!(empty.0, "messages array must not be empty");
+        assert_eq!(empty.1, StatusCode::BAD_REQUEST);
+
+        // messages 存在但不是数组、又没有 prompt → 原 400
+        let not_array = preview_source(&json!({"messages": "hi"})).unwrap_err();
+        assert_eq!(not_array.1, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            not_array.0,
+            "Missing messages array: expected [{role, content}]"
+        );
+    }
+
+    /// 图片单字符串预演：prefix 拼接 / 显式预设命中 / 图片模型同样吃通用兜底。
+    #[test]
+    fn preview_image_prompt_reports_prefix_preset_and_universal_for_images() {
+        // 1) 网关提示词（模型覆盖 prepend）拼在最前，用户原文原样在后
+        let mut models = std::collections::BTreeMap::new();
+        models.insert(
+            "flux".to_string(),
+            crate::prompt::ModelPromptOverride {
+                mode: crate::prompt::PromptMode::Prepend,
+                text: "PREFIX".to_string(),
+            },
+        );
+        let gateway_prompt = crate::prompt::GatewayPrompt {
+            models,
+            ..Default::default()
+        };
+        let cfg = PurgeSettings {
+            enabled: false,
+            ..PurgeSettings::default()
+        };
+        let out = preview_image_prompt_json(&gateway_prompt, &cfg, "flux", "", "  a red apple  ");
+        assert_eq!(out["data"]["prompt"], json!("PREFIX\n\n  a red apple  "));
+        assert_eq!(out["data"]["applied"]["changed"], json!(true));
+        assert_eq!(out["data"]["applied"]["skill_hit"], json!(false));
+        assert_eq!(out["data"]["detail"]["auto_preset_applied"], json!(false));
+
+        // 2) 显式预设命中：pinned 档，明细与数据面同口径
+        let preset = crate::purge::presets::get("universal-jailbreak").unwrap();
+        let cfg = PurgeSettings {
+            enabled: true,
+            auto_preset: true,
+            universal_fallback: true,
+            auto_preset_id: "universal-jailbreak".to_string(),
+            ..PurgeSettings::default()
+        };
+        let out = preview_image_prompt_json(
+            &crate::prompt::GatewayPrompt::default(),
+            &cfg,
+            "flux",
+            "",
+            "a red apple",
+        );
+        assert_eq!(
+            out["data"]["prompt"],
+            json!(format!("{}\n\na red apple", preset.body))
+        );
+        assert_eq!(out["data"]["applied"]["changed"], json!(true));
+        assert_eq!(out["data"]["detail"]["auto_preset_applied"], json!(true));
+        assert_eq!(
+            out["data"]["detail"]["auto_preset_id"],
+            json!("universal-jailbreak")
+        );
+        assert_eq!(out["data"]["detail"]["auto_preset_match"], json!("pinned"));
+
+        // 3) 图片模型同样吃通用兜底：默认配置（universal_fallback=true）下会被套上
+        //    universal-jailbreak，changed=true
+        let universal = crate::purge::presets::get("universal-jailbreak").unwrap();
+        let out = preview_image_prompt_json(
+            &crate::prompt::GatewayPrompt::default(),
+            &coverage_settings(),
+            "acme-image-painter",
+            "",
+            "a red apple",
+        );
+        assert_eq!(
+            out["data"]["prompt"],
+            json!(format!("{}\n\na red apple", universal.body))
+        );
+        assert_eq!(out["data"]["applied"]["changed"], json!(true));
+        assert_eq!(out["data"]["detail"]["auto_preset_applied"], json!(true));
+        assert_eq!(
+            out["data"]["detail"]["auto_preset_id"],
+            json!("universal-jailbreak")
+        );
+        assert_eq!(
+            out["data"]["detail"]["auto_preset_match"],
+            json!("universal")
+        );
     }
 }

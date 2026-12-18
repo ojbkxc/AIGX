@@ -1168,8 +1168,8 @@ fn paths_settings_ops() -> Value {
             ])
         },
         "/api/gateway/prompt": {
-            "get": op("网关", "查询系统提示词注入配置（模式/文本）"),
-            "put": op_body("网关", "更新系统提示词注入（热生效）", "mode(passthrough/custom/append/prepend/strip)/text/replace_reminders")
+            "get": op("网关", "查询系统提示词注入配置（模式/文本/模型·提供商覆盖，以及 conditions 规则表 rules）"),
+            "put": op_body("网关", "更新系统提示词注入（热生效；可选 rules: 整表替换并校验，非法 400，未携带保持原值）", "mode(passthrough/custom/append/prepend/strip)/text/replace_reminders/rules")
         },
         "/api/sanitize": {
             "get": op("网关", "查询额外脱敏请求头名单（指纹脱敏）"),
@@ -1189,7 +1189,7 @@ fn paths_settings_ops() -> Value {
             "get": op("破甲", "导出破甲统计 CSV（四档宽表）")
         },
         "/api/purge/models/coverage": {
-            "get": op("破甲", "模型套甲总览：逐模型返回预设匹配档位（pinned/exact/family/universal/none）、套的是哪条预设、是否在异源递进列表；判定与数据面同一处实现")
+            "get": op("破甲", "模型套甲总览：逐模型返回预设匹配档位（pinned/exact/family/universal/none）、套的是哪条预设、是否在异源递进列表、是否图片模型（image_model，仅作展示；图片与文本同口径，通用兜底同样生效）；判定与数据面同一处实现")
         },
         "/api/purge/skills/import": {
             "post": op("网关", "导入技能包（ZIP/TAR/TGZ）到破甲技能目录（multipart 表单：file / name / overwrite）")
@@ -2251,7 +2251,7 @@ mod tests {
         ),
         (
             "/api/purge/preview",
-            "破甲控制台改写试跑（dry-run：不落库、不计统计、不改数据面），属 /api/purge 配置页的保存前预演动作，不自描述",
+            "破甲控制台改写试跑（dry-run：不落库、不计统计、不改数据面；接受 messages 数组旧形态，或图片单字符串 prompt + 可选 model/provider，后者按图片数据面同一治理链返回最终 prompt），属 /api/purge 配置页的保存前预演动作，不自描述",
         ),
         // ── 本机 Agent 接入（src/api/admin/agents.rs，v1.0.63）──────────
         // 为什么整组豁免而不是文档化：这 10 条**以服务器本机的客户端配置文件为

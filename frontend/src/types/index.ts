@@ -1959,6 +1959,8 @@ export interface PurgeCoverageRow {
   preset_title?: string | null;
   /** 该模型是否在异源递进列表里（另一路「套甲」） */
   in_fallback: boolean;
+  /** 是否是图片/生图模型（/v1/images/* 出图；预设口径与文本模型一致，通用兜底同样生效）。旧后端不返回 → undefined，按文本模型处理 */
+  image_model?: boolean;
 }
 
 /** GET /api/purge/models/coverage 的 data 结构 */

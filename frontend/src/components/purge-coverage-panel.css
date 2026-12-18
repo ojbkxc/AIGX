@@ -112,6 +112,28 @@
   color: #dc2626;
 }
 
+/* 图片 / 生图模型：独立徽标 + 「与文本模型同口径套用预设」行内说明 */
+.purge-coverage-row.is-image {
+  flex-wrap: wrap;
+}
+
+.purge-coverage-image-badge {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--primary, #4f46e5);
+  background: rgba(79, 70, 229, 0.12);
+}
+
+.purge-coverage-note {
+  flex: 1 0 100%;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
 .purge-coverage-preset {
   flex: 1 1 auto;
   min-width: 0;

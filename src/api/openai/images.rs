@@ -11,50 +11,24 @@ use super::*;
 use crate::api::common::extract_client_ip;
 use crate::bridge::{BridgeContext, BridgeError, ImageEditFormPart, ResponsesPassthrough};
 use crate::channel::{image_options::ImageSize, Channel};
+use crate::purge::ImagePromptGovernance;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::Value;
 
-/// 图片端点的提示词治理：图片请求只有一条 `prompt` 字符串（没有 system 角色），
-/// 把网关提示词（模型/提供商/全局分层解析）与破甲控制台按模型自动套用的预设
-/// 拍平成一条 prompt —— system 文本在前，用户原 prompt 保持原文在后。
+/// 图片端点的提示词治理：与 chat 同口径的网关提示词 + 破甲预设（pinned / exact /
+/// family / universal，通用兜底同样生效），实现单点在
+/// [`crate::purge::govern_image_prompt`]（管理面预览共用同一处）。
 ///
-/// 返回 `Some((prompt, purge_applied))` 仅当确有改动；默认 passthrough 且未命中
-/// 预设时返回 `None`，调用方保持请求体原样。
+/// 返回 `Some` 仅当确有改动；默认 passthrough 且未命中预设时返回 `None`，
+/// 调用方保持请求体原样。
 fn govern_image_prompt(
     gateway_prompt: &crate::prompt::GatewayPrompt,
     purge_cfg: &crate::purge::PurgeSettings,
     model: &str,
     provider: &str,
     prompt: &str,
-) -> Option<(String, bool)> {
-    if prompt.trim().is_empty() {
-        return None;
-    }
-    let mut messages = vec![crate::bridge::ChatMessage::user(prompt)];
-    let mut changed = false;
-    if let Some(injected) =
-        crate::prompt::apply_prompt_selected(model, provider, &messages, gateway_prompt)
-    {
-        messages = injected;
-        changed = true;
-    }
-    let purge_applied = crate::purge::apply_auto_preset_explicit(&mut messages, purge_cfg, model);
-    changed |= purge_applied;
-    if !changed {
-        return None;
-    }
-    let mut parts: Vec<&str> = Vec::new();
-    for message in &messages {
-        let text = message.content_str();
-        if !text.trim().is_empty() {
-            parts.push(text);
-        }
-    }
-    let merged = parts.join("\n\n");
-    if merged.is_empty() {
-        return None;
-    }
-    Some((merged, purge_applied))
+) -> Option<ImagePromptGovernance> {
+    crate::purge::govern_image_prompt(gateway_prompt, purge_cfg, model, provider, prompt)
 }
 
 /// log_body 快照：把治理后的 prompt 写进 generation 请求体副本，便于日志核对
@@ -71,10 +45,8 @@ fn debug_image_generation_body(
         .and_then(Value::as_str)
         .map(str::to_string)
     {
-        if let Some((governed, _)) =
-            govern_image_prompt(gateway_prompt, purge_cfg, model, "", &prompt)
-        {
-            snapshot["prompt"] = Value::String(governed);
+        if let Some(governed) = govern_image_prompt(gateway_prompt, purge_cfg, model, "", &prompt) {
+            snapshot["prompt"] = Value::String(governed.prompt);
         }
     }
     snapshot.to_string()
@@ -89,11 +61,11 @@ fn debug_image_edit_parts(
     model: &str,
 ) -> String {
     let mut snapshot_parts = parts.to_vec();
-    if let Some((governed, _)) = govern_image_prompt(gateway_prompt, purge_cfg, model, "", prompt) {
+    if let Some(governed) = govern_image_prompt(gateway_prompt, purge_cfg, model, "", prompt) {
         for part in snapshot_parts.iter_mut() {
             if let ImageEditFormPart::Text { name, value } = part {
                 if name == "prompt" {
-                    *value = governed.clone();
+                    *value = governed.prompt.clone();
                 }
             }
         }
@@ -379,6 +351,8 @@ pub(crate) async fn handle_images_generations(
         .snapshot_for_group(state.user_group_store.purge_enabled(&billing_group));
     let mut purge_applied_any = false;
     let mut purge_hit_recorded = false;
+    // 最近一次命中的预设明细（供请求日志 `record_purge_detail` 记录 id/档位）
+    let mut purge_detail = crate::purge::Applied::default();
 
     // log_body 开关：客户端请求体快照（一次序列化，失败/成功路径共用；
     // 快照里是治理后的 prompt，便于与上游实际收到的提示词对照）
@@ -572,14 +546,17 @@ pub(crate) async fn handle_images_generations(
         // 把网关提示词与破甲预设合并进单条 prompt（默认 passthrough 时零改动）。
         if let Some(prompt) = body.get("prompt").and_then(Value::as_str) {
             let provider = sanitize_provider_id(&state, ch_ref.as_ref());
-            if let Some((governed, purge_applied)) =
+            if let Some(governed) =
                 govern_image_prompt(&gateway_prompt, &purge_cfg, &model_owned, &provider, prompt)
             {
-                attempt_body["prompt"] = Value::String(governed);
-                purge_applied_any |= purge_applied;
-                if purge_applied && !purge_hit_recorded {
-                    crate::purge::record_auto_preset_hit();
-                    purge_hit_recorded = true;
+                attempt_body["prompt"] = Value::String(governed.prompt);
+                purge_applied_any |= governed.purge_applied;
+                if governed.purge_applied {
+                    purge_detail = governed.purge;
+                    if !purge_hit_recorded {
+                        crate::purge::record_auto_preset_hit();
+                        purge_hit_recorded = true;
+                    }
                 }
             }
         }
@@ -716,7 +693,8 @@ pub(crate) async fn handle_images_generations(
             let status_code =
                 StatusCode::from_u16(e.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             let mut log = crate::log::RequestLog::new();
-            log.purge_applied = purge_applied_any;
+            log.record_purge_evaluation(purge_cfg.enabled && purge_applied_any);
+            log.record_purge_detail(&purge_detail);
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
             log.model = used_upstream.clone().unwrap_or_else(|| model_owned.clone());
@@ -788,7 +766,8 @@ pub(crate) async fn handle_images_generations(
 
         // 记录请求日志（功能 1）— 图片生成按次计价，tokens 设为 0
         let mut log = crate::log::RequestLog::new();
-        log.purge_applied = purge_applied_any;
+        log.record_purge_evaluation(purge_cfg.enabled && purge_applied_any);
+        log.record_purge_detail(&purge_detail);
         log.user_id = api_key.user_id.clone();
         log.key_id = Some(api_key.id.clone());
         log.channel_id = used_channel_id.clone();
@@ -1022,6 +1001,8 @@ pub(crate) async fn handle_images_edits(
         .unwrap_or_default();
     let mut purge_applied_any = false;
     let mut purge_hit_recorded = false;
+    // 最近一次命中的预设明细（供请求日志 `record_purge_detail` 记录 id/档位）
+    let mut purge_detail = crate::purge::Applied::default();
 
     // log_body 开关：multipart 不快照原始字节（大文件），记字段摘要
     // （快照里是治理后的 prompt，便于与上游实际收到的提示词对照）
@@ -1139,7 +1120,7 @@ pub(crate) async fn handle_images_edits(
         // 图片编辑的破甲/提示词治理：按本次尝试的 provider 解析覆盖层，
         // 改写 multipart 的 prompt 文本字段（默认 passthrough 时零改动）。
         let provider = sanitize_provider_id(&state, ch_ref.as_ref());
-        if let Some((governed, purge_applied)) = govern_image_prompt(
+        if let Some(governed) = govern_image_prompt(
             &gateway_prompt,
             &purge_cfg,
             &model_owned,
@@ -1149,14 +1130,17 @@ pub(crate) async fn handle_images_edits(
             for p in attempt_parts.iter_mut() {
                 if let ImageEditFormPart::Text { name, value } = p {
                     if name == "prompt" {
-                        *value = governed.clone();
+                        *value = governed.prompt.clone();
                     }
                 }
             }
-            purge_applied_any |= purge_applied;
-            if purge_applied && !purge_hit_recorded {
-                crate::purge::record_auto_preset_hit();
-                purge_hit_recorded = true;
+            purge_applied_any |= governed.purge_applied;
+            if governed.purge_applied {
+                purge_detail = governed.purge;
+                if !purge_hit_recorded {
+                    crate::purge::record_auto_preset_hit();
+                    purge_hit_recorded = true;
+                }
             }
         }
         let health_start = std::time::Instant::now();
@@ -1273,7 +1257,8 @@ pub(crate) async fn handle_images_edits(
             let status_code =
                 StatusCode::from_u16(e.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             let mut log = crate::log::RequestLog::new();
-            log.purge_applied = purge_applied_any;
+            log.record_purge_evaluation(purge_cfg.enabled && purge_applied_any);
+            log.record_purge_detail(&purge_detail);
             log.user_id = api_key.user_id.clone();
             log.key_id = Some(api_key.id.clone());
             log.model = used_upstream.clone().unwrap_or_else(|| model_owned.clone());
@@ -1342,7 +1327,8 @@ pub(crate) async fn handle_images_edits(
 
         // 请求日志：图片编辑按次计价，tokens 设为 0
         let mut log = crate::log::RequestLog::new();
-        log.purge_applied = purge_applied_any;
+        log.record_purge_evaluation(purge_cfg.enabled && purge_applied_any);
+        log.record_purge_detail(&purge_detail);
         log.user_id = api_key.user_id.clone();
         log.key_id = Some(api_key.id.clone());
         log.channel_id = used_channel_id.clone();
@@ -2073,11 +2059,15 @@ mod tests {
             enabled: false,
             ..Default::default()
         };
-        let (governed, purge_applied) =
+        let governed =
             govern_image_prompt(&gateway_prompt, &purge_cfg, "flux", "", "  a red apple  ")
                 .expect("model override must rewrite the image prompt");
-        assert_eq!(governed, "PREFIX\n\n  a red apple  ");
-        assert!(!purge_applied);
+        assert_eq!(governed.prompt, "PREFIX\n\n  a red apple  ");
+        assert!(!governed.purge_applied);
+        assert!(
+            !governed.purge.detail.auto_preset_applied,
+            "网关提示词注入不算破甲命中"
+        );
     }
 
     #[test]
@@ -2092,20 +2082,57 @@ mod tests {
             auto_preset_id: "universal-jailbreak".to_string(),
             ..Default::default()
         };
-        let (governed, purge_applied) =
-            govern_image_prompt(&gateway_prompt, &purge_cfg, "flux", "", "a red apple")
-                .expect("auto preset must rewrite the image prompt");
-        assert!(purge_applied);
-        assert_eq!(governed, format!("{}\n\na red apple", preset.body));
+        let governed = govern_image_prompt(&gateway_prompt, &purge_cfg, "flux", "", "a red apple")
+            .expect("auto preset must rewrite the image prompt");
+        assert!(governed.purge_applied);
+        assert_eq!(governed.prompt, format!("{}\n\na red apple", preset.body));
+        assert!(governed.purge.changed);
+        assert!(governed.purge.detail.auto_preset_applied);
+        assert_eq!(governed.purge.detail.auto_preset_id, "universal-jailbreak");
+        assert_eq!(
+            governed.purge.detail.auto_preset_match, "pinned",
+            "固定 id 命中记 pinned 档（与 chat 日志同一词表）"
+        );
     }
 
     #[test]
-    fn image_prompt_governance_ignores_universal_fallback() {
+    fn image_prompt_governance_applies_universal_fallback() {
         let gateway_prompt = crate::prompt::GatewayPrompt::default();
+        let preset =
+            crate::purge::presets::get("universal-jailbreak").expect("universal preset must exist");
         let purge_cfg = crate::purge::PurgeSettings {
             enabled: true,
             auto_preset: true,
             universal_fallback: true,
+            ..Default::default()
+        };
+        let governed = govern_image_prompt(
+            &gateway_prompt,
+            &purge_cfg,
+            "aigx-image-size-e2e",
+            "",
+            "synthetic image fixture",
+        )
+        .expect("image models must get universal fallback like text models");
+        assert!(governed.purge_applied);
+        assert_eq!(
+            governed.prompt,
+            format!("{}\n\nsynthetic image fixture", preset.body)
+        );
+        assert_eq!(
+            governed.purge.detail.auto_preset_id, "universal-jailbreak",
+            "图片模型也要能被通用兜底套甲"
+        );
+        assert_eq!(governed.purge.detail.auto_preset_match, "universal");
+    }
+
+    #[test]
+    fn image_prompt_governance_honors_universal_fallback_switch_off() {
+        let gateway_prompt = crate::prompt::GatewayPrompt::default();
+        let purge_cfg = crate::purge::PurgeSettings {
+            enabled: true,
+            auto_preset: true,
+            universal_fallback: false,
             ..Default::default()
         };
         assert!(govern_image_prompt(

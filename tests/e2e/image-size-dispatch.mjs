@@ -25,7 +25,7 @@ export async function verifyImageSizeDispatch({ base, api, adminToken, newKey, l
       let body = '';
       for await (const chunk of req) {
         body += chunk;
-        if (body.length > 8192) throw new Error('mock image request too large');
+        if (body.length > 65536) throw new Error('mock image request too large');
       }
       calls.push(JSON.parse(body));
       json(res, { created: 1, data: [{ b64_json: image }] });
@@ -60,6 +60,17 @@ export async function verifyImageSizeDispatch({ base, api, adminToken, newKey, l
     const { key } = await newKey('browser-e2e-image-size', [model]);
     const post = (path, body) => api(base, 'POST', path, body, key);
     const request = { model, prompt: 'synthetic image fixture', n: 1 };
+    // 图片模型与文本同口径：破甲开启时同一提示会被套上预设正文（默认 universal 兜底）。
+    // 期望值从服务端当前 purge 配置 + 预设正文推算，而不是写死「原样透传」。
+    const purgeSettings = ok(await admin('GET', '/api/purge'), 'read purge settings').data?.settings ?? {};
+    const purgeOn = purgeSettings.enabled !== false && purgeSettings.auto_preset !== false;
+    const presetId = purgeSettings.auto_preset_id
+      || (purgeOn && purgeSettings.universal_fallback !== false ? 'universal-jailbreak' : '');
+    const purgePreset = purgeOn && presetId
+      ? ok(await admin('GET', `/api/purge/presets/${encodeURIComponent(presetId)}`), 'read applied preset').data
+      : null;
+    const upstreamPrompt = purgePreset?.body ? `${purgePreset.body}\n\n${request.prompt}` : request.prompt;
+    const expected = { ...request, prompt: upstreamPrompt };
     const quote = '/v1/images/quote';
     const generation = '/v1/images/generations';
 
@@ -76,10 +87,10 @@ export async function verifyImageSizeDispatch({ base, api, adminToken, newKey, l
 
     const defaultImage = ok(await post(generation, request), 'legacy default generation');
     assert.equal(defaultImage.data[0].b64_json, image);
-    assert.deepEqual(calls, [request], 'legacy default has no inferred parameter');
+    assert.deepEqual(calls, [expected], 'legacy default has no inferred parameter');
     const sizedImage = ok(await post(generation, { ...request, aigx_image_size: selected }), 'explicit generation');
     assert.equal(sizedImage.data[0].b64_json, image);
-    assert.deepEqual(calls, [request, { ...request, size: selected }],
+    assert.deepEqual(calls, [expected, { ...expected, size: selected }],
       'explicit size reaches upstream exactly once; the Studio marker must never be forwarded');
 
     const updated = ok(await admin('PATCH', channelPath, { quirks: declaration([fallback]) }),

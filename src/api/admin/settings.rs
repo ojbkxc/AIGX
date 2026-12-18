@@ -1076,6 +1076,43 @@ pub async fn handle_update_oauth_config(
     })))
 }
 
+/// `/api/gateway/prompt` 的响应 data（GET 与 PUT 共用同一形状）。
+///
+/// `rules` 是提示词规则表（与 `/api/prompt/rules` 的 `config.rules` 同一份数据）；
+/// 追加在末尾，旧字段与含义不变。
+fn gateway_prompt_json(cfg: &crate::prompt::GatewayPrompt) -> Value {
+    json!({
+        "mode": cfg.mode,
+        "text": cfg.text,
+        "models": cfg.models,
+        "providers": cfg.providers,
+        "developer_role_compat": cfg.developer_role_compat,
+        "gateway": cfg.gateway,
+        "gateway_text": cfg.gateway_text,
+        "replace_reminders": cfg.replace_reminders,
+        "rules": cfg.rules,
+    })
+}
+
+/// 把 body 里的 `rules` 应用到网关提示词配置（`/api/gateway/prompt` PUT 用）。
+///
+/// - 未携带（或 `null`）→ 保持原值，不动 `cfg.rules`；
+/// - 携带 → `Vec<PromptRule>` 解析 + `validate_prompt_rules` 校验，任一失败返回错误
+///   （调用方映射成 400），此时 `cfg.rules` 不被改动。
+fn apply_gateway_prompt_rules(
+    cfg: &mut crate::prompt::GatewayPrompt,
+    body: &Value,
+) -> Result<(), String> {
+    let Some(raw) = body.get("rules").filter(|value| !value.is_null()) else {
+        return Ok(());
+    };
+    let rules: Vec<crate::prompt::PromptRule> = serde_json::from_value(raw.clone())
+        .map_err(|error| format!("Invalid prompt rules: {error}"))?;
+    crate::prompt::validate_prompt_rules(&rules)?;
+    cfg.rules = rules;
+    Ok(())
+}
+
 /// GET /api/gateway/prompt —— 网关系统提示词（对照 Agent2API「设置 → 网关 → 系统提示词」）。
 pub async fn handle_get_gateway_prompt(
     State(state): State<AppState>,
@@ -1085,16 +1122,7 @@ pub async fn handle_get_gateway_prompt(
     let cfg = state.gateway_prompt.snapshot();
     Ok(Json(json!({
         "success": true,
-        "data": {
-            "mode": cfg.mode,
-            "text": cfg.text,
-            "models": cfg.models,
-            "providers": cfg.providers,
-            "developer_role_compat": cfg.developer_role_compat,
-            "gateway": cfg.gateway,
-            "gateway_text": cfg.gateway_text,
-            "replace_reminders": cfg.replace_reminders,
-        }
+        "data": gateway_prompt_json(&cfg),
     })))
 }
 
@@ -1244,6 +1272,10 @@ pub async fn handle_update_gateway_prompt(
         }
         cfg.gateway_text = next;
     }
+    // 提示词规则（与 /api/prompt/rules 同一份数据）：随 body 携带则整表替换，
+    // 未携带保持原值；解析/校验失败 400。
+    apply_gateway_prompt_rules(&mut cfg, &body)
+        .map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
 
     state.gateway_prompt.update(cfg.clone()).map_err(|e| {
         error_response(
@@ -1264,16 +1296,7 @@ pub async fn handle_update_gateway_prompt(
 
     Ok(Json(json!({
         "success": true,
-        "data": {
-            "mode": cfg.mode,
-            "text": cfg.text,
-            "developer_role_compat": cfg.developer_role_compat,
-            "models": cfg.models,
-            "providers": cfg.providers,
-            "gateway": cfg.gateway,
-            "gateway_text": cfg.gateway_text,
-            "replace_reminders": cfg.replace_reminders,
-        }
+        "data": gateway_prompt_json(&cfg),
     })))
 }
 
@@ -2122,6 +2145,89 @@ mod tests {
         );
         assert!(validate_chat_combo(&zero_on).is_err(), "危险组合必须 400");
         assert!(validate_chat_combo(&one_on).is_ok());
+    }
+
+    fn sample_prompt_rule(id: &str) -> crate::prompt::PromptRule {
+        crate::prompt::PromptRule {
+            id: id.to_string(),
+            name: format!("rule-{id}"),
+            enabled: true,
+            logic: crate::prompt::PromptLogic::All,
+            conditions: vec![crate::prompt::PromptCondition {
+                id: "c1".to_string(),
+                field: crate::prompt::PromptField::Provider,
+                op: crate::prompt::PromptOperator::Is,
+                values: vec!["openai_compatible".to_string()],
+            }],
+            mode: crate::prompt::PromptMode::Custom,
+            file: String::new(),
+            text: "RULE".to_string(),
+        }
+    }
+
+    /// `/api/gateway/prompt` 的 data 带 `rules`（与 `/api/prompt/rules` 同一份数据），
+    /// 旧字段一个不少。
+    #[test]
+    fn gateway_prompt_json_exposes_rules() {
+        let cfg = crate::prompt::GatewayPrompt {
+            rules: vec![sample_prompt_rule("r1")],
+            ..Default::default()
+        };
+        let data = gateway_prompt_json(&cfg);
+        assert_eq!(data["rules"].as_array().map(Vec::len), Some(1));
+        assert_eq!(data["rules"][0]["id"], json!("r1"));
+        for key in [
+            "mode",
+            "text",
+            "models",
+            "providers",
+            "developer_role_compat",
+            "gateway",
+            "gateway_text",
+            "replace_reminders",
+        ] {
+            assert!(data.get(key).is_some(), "旧字段 {key} 不能丢");
+        }
+    }
+
+    /// PUT body 未携带 rules（或给 null）→ 保持原值。
+    #[test]
+    fn gateway_prompt_update_without_rules_keeps_existing() {
+        let existing = sample_prompt_rule("keep");
+        let mut cfg = crate::prompt::GatewayPrompt {
+            rules: vec![existing.clone()],
+            ..Default::default()
+        };
+        apply_gateway_prompt_rules(&mut cfg, &json!({"text": "x"})).unwrap();
+        assert_eq!(cfg.rules, vec![existing.clone()]);
+        apply_gateway_prompt_rules(&mut cfg, &json!({"rules": null})).unwrap();
+        assert_eq!(cfg.rules, vec![existing]);
+    }
+
+    /// PUT body 携带 rules → 整表替换；形状不对或校验不过 → Err 且配置不被改动。
+    #[test]
+    fn gateway_prompt_update_applies_and_validates_rules() {
+        let mut cfg = crate::prompt::GatewayPrompt::default();
+        let rule = sample_prompt_rule("r1");
+        let body = json!({ "rules": serde_json::to_value(&rule).unwrap() });
+        apply_gateway_prompt_rules(&mut cfg, &body).unwrap();
+        assert_eq!(cfg.rules, vec![rule]);
+
+        let before = cfg.rules.clone();
+        assert!(
+            apply_gateway_prompt_rules(&mut cfg, &json!({"rules": "not-an-array"})).is_err(),
+            "形状不对必须报错（handler 映射 400）"
+        );
+        assert_eq!(cfg.rules, before, "校验失败不得改动原规则表");
+
+        let mut bad = sample_prompt_rule("r2");
+        bad.id = "bad id!".to_string();
+        let body = json!({ "rules": [serde_json::to_value(&bad).unwrap()] });
+        assert!(
+            apply_gateway_prompt_rules(&mut cfg, &body).is_err(),
+            "非法规则必须被 validate_prompt_rules 拦下"
+        );
+        assert_eq!(cfg.rules, before);
     }
 
     #[tokio::test]
