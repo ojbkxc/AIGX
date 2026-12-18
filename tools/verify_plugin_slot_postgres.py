@@ -174,8 +174,8 @@ def scenario(client, env, restart):
     before_restored = slot_args(3, "11", next_due, account="before")
     expect(sql(schedule(before)), "t")
     expect(sql(claim(before)), "admitted")
-    race(schedule(before_revoked, False), authorize(before), "COMMIT", "t", "f")
-    expect(sql(schedule(before_restored)), "t")
+    race(schedule(before_revoked, False, expected_revision=1), authorize(before), "COMMIT", "t", "f")
+    expect(sql(schedule(before_restored, expected_revision=2)), "t")
     expect(sql(claim(before_restored)), "already_claimed")
     expect(sql(authorize(before_restored)), "f")
 
@@ -183,7 +183,7 @@ def scenario(client, env, restart):
     after_revoked = slot_args(2, "11", next_due, account="after")
     expect(sql(schedule(after)), "t")
     expect(sql(claim(after)), "admitted")
-    race(authorize(after), schedule(after_revoked, False), "COMMIT", "t", "t")
+    race(authorize(after), schedule(after_revoked, False, expected_revision=1), "COMMIT", "t", "t")
     expect(sql(complete(after)), "f")
 
     past = slot_args(1, "11", due, account="past")
