@@ -112,6 +112,27 @@ struct PluginEntry {
     current: Option<VersionKey>,
     versions: HashMap<VersionKey, VersionSlot>,
     disabled: bool,
+    draining: bool,
+    uninstalling: bool,
+}
+
+impl PluginEntry {
+    fn active_leases(&self) -> usize {
+        self.versions.values().map(|slot| slot.active).sum()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DrainOutcome {
+    Drained,
+    Draining { active_leases: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallOutcome {
+    pub removed: bool,
+    pub active_leases: usize,
 }
 
 struct RegistryInner {
@@ -174,6 +195,31 @@ impl RunnerRegistry {
         generation: u64,
         runner: Arc<dyn PluginRunner>,
     ) -> Result<(), RuntimeFailure> {
+        let mut inner = self.inner.write();
+        Self::install_locked(&mut inner, plugin_id, version, generation, runner)
+    }
+
+    /// Install and activate atomically so a rejected activation can never leave
+    /// a half-registered runner behind.
+    pub fn install_and_activate(
+        &self,
+        plugin_id: &str,
+        version: &str,
+        generation: u64,
+        runner: Arc<dyn PluginRunner>,
+    ) -> Result<(), RuntimeFailure> {
+        let mut inner = self.inner.write();
+        Self::install_locked(&mut inner, plugin_id, version, generation, runner)?;
+        Self::activate_locked(&mut inner, plugin_id, version, generation)
+    }
+
+    fn install_locked(
+        inner: &mut RegistryInner,
+        plugin_id: &str,
+        version: &str,
+        generation: u64,
+        runner: Arc<dyn PluginRunner>,
+    ) -> Result<(), RuntimeFailure> {
         if plugin_id.is_empty() || plugin_id.len() > 128 || version.is_empty() || version.len() > 64
         {
             return Err(RuntimeFailure::new(
@@ -189,7 +235,6 @@ impl RunnerRegistry {
                 false,
             ));
         }
-        let mut inner = self.inner.write();
         let entry = inner
             .plugins
             .entry(plugin_id.to_string())
@@ -197,7 +242,14 @@ impl RunnerRegistry {
                 current: None,
                 versions: HashMap::new(),
                 disabled: false,
+                draining: false,
+                uninstalling: false,
             });
+        if entry.uninstalling {
+            return Err(RuntimeFailure::not_ready(
+                "plugin is being uninstalled; wait for draining leases",
+            ));
+        }
         let key = (version.to_string(), generation);
         if entry.versions.contains_key(&key) {
             return Err(RuntimeFailure::new(
@@ -249,6 +301,15 @@ impl RunnerRegistry {
         generation: u64,
     ) -> Result<(), RuntimeFailure> {
         let mut inner = self.inner.write();
+        Self::activate_locked(&mut inner, plugin_id, version, generation)
+    }
+
+    fn activate_locked(
+        inner: &mut RegistryInner,
+        plugin_id: &str,
+        version: &str,
+        generation: u64,
+    ) -> Result<(), RuntimeFailure> {
         let Some(entry) = inner.plugins.get_mut(plugin_id) else {
             return Err(RuntimeFailure::new(
                 "not_found",
@@ -258,6 +319,11 @@ impl RunnerRegistry {
         };
         let key = (version.to_string(), generation);
         let disabled = entry.disabled;
+        if entry.uninstalling {
+            return Err(RuntimeFailure::not_ready(
+                "plugin is being uninstalled; wait for draining leases",
+            ));
+        }
         let previous = entry.current.clone();
         {
             let slot = entry.versions.get_mut(&key).ok_or_else(|| {
@@ -278,6 +344,7 @@ impl RunnerRegistry {
                 RunnerState::NotReady
             };
         }
+        entry.draining = false;
         if previous.as_ref() == Some(&key) {
             return Ok(());
         }
@@ -314,6 +381,16 @@ impl RunnerRegistry {
         };
         if entry.disabled {
             return Err(RuntimeFailure::not_ready("plugin is disabled"));
+        }
+        if entry.uninstalling {
+            return Err(RuntimeFailure::not_ready(
+                "plugin is being uninstalled; no new dispatches",
+            ));
+        }
+        if entry.draining {
+            return Err(RuntimeFailure::not_ready(
+                "plugin runner is draining; no new dispatches",
+            ));
         }
         let Some(current) = entry.current.clone() else {
             return Err(RuntimeFailure::not_ready(
@@ -396,14 +473,22 @@ impl RunnerRegistry {
             .plugins
             .get_mut(plugin_id)
             .ok_or_else(|| RuntimeFailure::new("not_found", "plugin is not installed", false))?;
+        if entry.uninstalling {
+            return Err(RuntimeFailure::not_ready(
+                "plugin is being uninstalled; cannot re-enable",
+            ));
+        }
         entry.disabled = false;
+        let draining = entry.draining;
         let current = entry.current.clone();
         if let Some(slot) = current
             .as_ref()
             .and_then(|current| entry.versions.get_mut(current))
         {
             if slot.state == RunnerState::Disabled {
-                slot.state = if slot.runner.ready() {
+                slot.state = if draining {
+                    RunnerState::Draining
+                } else if slot.runner.ready() {
                     RunnerState::Ready
                 } else {
                     RunnerState::NotReady
@@ -411,6 +496,84 @@ impl RunnerRegistry {
             }
         }
         Ok(())
+    }
+
+    pub fn is_installed(&self, plugin_id: &str) -> bool {
+        self.inner.read().plugins.contains_key(plugin_id)
+    }
+
+    /// Stop new acquisitions for every version and report whether any lease is
+    /// still active. Existing leases keep the pinned runner until dropped;
+    /// `activate` or a fresh upgrade clears the drain state.
+    pub fn drain(&self, plugin_id: &str) -> Result<DrainOutcome, RuntimeFailure> {
+        let mut inner = self.inner.write();
+        let entry = inner
+            .plugins
+            .get_mut(plugin_id)
+            .ok_or_else(|| RuntimeFailure::new("not_found", "plugin is not installed", false))?;
+        entry.draining = true;
+        for slot in entry.versions.values_mut() {
+            if slot.state != RunnerState::Disabled {
+                slot.state = RunnerState::Draining;
+            }
+        }
+        let active_leases = entry.active_leases();
+        if active_leases == 0 {
+            Ok(DrainOutcome::Drained)
+        } else {
+            Ok(DrainOutcome::Draining { active_leases })
+        }
+    }
+
+    /// Remove a plugin entry immediately. Fails closed while any lease is
+    /// active; use [`uninstall`](Self::uninstall) for graceful draining.
+    pub fn remove(&self, plugin_id: &str) -> Result<bool, RuntimeFailure> {
+        let mut inner = self.inner.write();
+        let Some(entry) = inner.plugins.get(plugin_id) else {
+            return Ok(false);
+        };
+        let active_leases = entry.active_leases();
+        if active_leases > 0 {
+            return Err(RuntimeFailure::new(
+                failure_code::CONFLICT,
+                format!("cannot remove plugin runner while {active_leases} lease(s) are active"),
+                true,
+            ));
+        }
+        inner.plugins.remove(plugin_id);
+        Ok(true)
+    }
+
+    /// Graceful uninstall: stop new acquisitions, mark all versions draining,
+    /// and remove the plugin entry immediately when no lease is active or as
+    /// soon as the last active lease is dropped.
+    pub fn uninstall(&self, plugin_id: &str) -> Result<UninstallOutcome, RuntimeFailure> {
+        let mut inner = self.inner.write();
+        let Some(entry) = inner.plugins.get_mut(plugin_id) else {
+            return Ok(UninstallOutcome {
+                removed: false,
+                active_leases: 0,
+            });
+        };
+        entry.disabled = true;
+        entry.draining = true;
+        entry.uninstalling = true;
+        for slot in entry.versions.values_mut() {
+            slot.state = RunnerState::Draining;
+        }
+        let active_leases = entry.active_leases();
+        if active_leases == 0 {
+            inner.plugins.remove(plugin_id);
+            Ok(UninstallOutcome {
+                removed: true,
+                active_leases: 0,
+            })
+        } else {
+            Ok(UninstallOutcome {
+                removed: false,
+                active_leases,
+            })
+        }
     }
 
     /// Current-version health snapshot without mutating the circuit breaker.
@@ -475,12 +638,19 @@ impl RunnerRegistry {
         let mut remove = false;
         if let Some(slot) = entry.versions.get_mut(key) {
             slot.active = slot.active.saturating_sub(1);
-            if slot.state == RunnerState::Draining && slot.active == 0 {
+            // Upgrade/replaced versions reclaim their slot when idle. An
+            // explicit drain keeps the pinned version installed so `activate`
+            // can resume it; `uninstall` removes the whole plugin entry below.
+            if slot.state == RunnerState::Draining && slot.active == 0 && !entry.draining {
                 remove = true;
             }
         }
         if remove {
             entry.versions.remove(key);
+        }
+        let remove_plugin = entry.uninstalling && entry.active_leases() == 0;
+        if remove_plugin {
+            inner.plugins.remove(plugin_id);
         }
     }
 
@@ -923,5 +1093,181 @@ mod tests {
         let second = global_registry();
         assert!(std::ptr::eq(first, second));
         assert!(first.acquire("definitely-not-installed").is_err());
+    }
+
+    #[tokio::test]
+    async fn drain_blocks_new_leases_and_keeps_pinned_version_for_reactivation() {
+        let registry = RunnerRegistry::new();
+        register(
+            &registry,
+            "drain-demo",
+            "1.0.0",
+            1,
+            Arc::new(DummyRunner::new("v1")),
+        );
+        let lease = registry.acquire("drain-demo").unwrap();
+        assert_eq!(
+            registry.drain("drain-demo").unwrap(),
+            DrainOutcome::Draining { active_leases: 1 }
+        );
+        assert_eq!(
+            registry.acquire("drain-demo").err().unwrap().code,
+            failure_code::NOT_READY
+        );
+        assert_eq!(
+            registry.health("drain-demo").unwrap().state,
+            RunnerState::Draining
+        );
+        // Existing pinned lease keeps working while draining.
+        let result = lease
+            .invoke(InvocationRequest::new(
+                "ping",
+                json!({}),
+                Duration::from_secs(1),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(result["runner"], json!("v1"));
+        drop(lease);
+        // Explicit drain keeps the version installed (no slot reclamation).
+        assert!(registry.is_installed("drain-demo"));
+        let versions = registry.versions("drain-demo");
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].state, RunnerState::Draining);
+        assert_eq!(registry.drain("drain-demo").unwrap(), DrainOutcome::Drained);
+        // Reactivation clears the drain state and serves new leases.
+        registry.activate("drain-demo", "1.0.0", 1).unwrap();
+        let fresh = registry.acquire("drain-demo").unwrap();
+        assert_eq!(fresh.version(), "1.0.0");
+    }
+
+    #[tokio::test]
+    async fn remove_conflicts_with_active_lease_and_succeeds_when_idle() {
+        let registry = RunnerRegistry::new();
+        register(
+            &registry,
+            "remove-demo",
+            "1.0.0",
+            1,
+            Arc::new(DummyRunner::new("v1")),
+        );
+        let lease = registry.acquire("remove-demo").unwrap();
+        let conflict = registry.remove("remove-demo").unwrap_err();
+        assert_eq!(conflict.code, failure_code::CONFLICT);
+        assert!(conflict.retryable);
+        assert!(registry.is_installed("remove-demo"));
+        let probe = registry.acquire("remove-demo").unwrap();
+        let result = probe
+            .invoke(InvocationRequest::new(
+                "ping",
+                json!({}),
+                Duration::from_secs(1),
+            ))
+            .await;
+        assert!(result.is_ok());
+        drop(probe);
+        drop(lease);
+        assert!(registry.remove("remove-demo").unwrap());
+        assert!(!registry.is_installed("remove-demo"));
+        assert!(!registry.remove("remove-demo").unwrap());
+        assert!(registry.acquire("remove-demo").is_err());
+    }
+
+    #[tokio::test]
+    async fn uninstall_drains_active_lease_then_removes_plugin_entry() {
+        let registry = RunnerRegistry::new();
+        let runner = Arc::new(DummyRunner::new("v1"));
+        register(&registry, "uninstall-demo", "1.0.0", 1, runner.clone());
+        let lease = registry.acquire("uninstall-demo").unwrap();
+        let outcome = registry.uninstall("uninstall-demo").unwrap();
+        assert_eq!(
+            outcome,
+            UninstallOutcome {
+                removed: false,
+                active_leases: 1,
+            }
+        );
+        assert!(registry.is_installed("uninstall-demo"));
+        assert_eq!(
+            registry.health("uninstall-demo").unwrap().state,
+            RunnerState::Draining
+        );
+        // No new dispatches or re-installs during uninstall.
+        assert_eq!(
+            registry.acquire("uninstall-demo").err().unwrap().code,
+            failure_code::NOT_READY
+        );
+        assert!(registry
+            .install("uninstall-demo", "2.0.0", 2, runner.clone())
+            .is_err());
+        assert!(registry.activate("uninstall-demo", "1.0.0", 1).is_err());
+        assert!(registry.enable("uninstall-demo").is_err());
+        // The active lease drains normally until dropped.
+        let result = lease
+            .invoke(InvocationRequest::new(
+                "ping",
+                json!({}),
+                Duration::from_secs(1),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(result["runner"], json!("v1"));
+        drop(lease);
+        assert!(!registry.is_installed("uninstall-demo"));
+        assert!(registry.health("uninstall-demo").is_none());
+        // Reinstall after the last lease released works cleanly.
+        register(&registry, "uninstall-demo", "1.0.0", 1, runner);
+        assert!(registry.acquire("uninstall-demo").is_ok());
+    }
+
+    #[test]
+    fn uninstall_without_active_leases_removes_immediately() {
+        let registry = RunnerRegistry::new();
+        register(
+            &registry,
+            "idle-demo",
+            "1.0.0",
+            1,
+            Arc::new(DummyRunner::new("v1")),
+        );
+        assert_eq!(
+            registry.uninstall("idle-demo").unwrap(),
+            UninstallOutcome {
+                removed: true,
+                active_leases: 0,
+            }
+        );
+        assert!(!registry.is_installed("idle-demo"));
+        assert_eq!(
+            registry.uninstall("missing-demo").unwrap(),
+            UninstallOutcome {
+                removed: false,
+                active_leases: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn install_and_activate_is_atomic_on_failure() {
+        let registry = RunnerRegistry::new();
+        let runner = Arc::new(DummyRunner::new("v1"));
+        registry
+            .install_and_activate("atomic-demo", "1.0.0", 1, runner.clone())
+            .unwrap();
+        let lease = registry.acquire("atomic-demo").unwrap();
+        assert_eq!(lease.version(), "1.0.0");
+        // Duplicate version/generation is rejected without changing active state.
+        assert!(registry
+            .install_and_activate("atomic-demo", "1.0.0", 1, runner.clone())
+            .is_err());
+        assert!(registry
+            .install_and_activate("atomic-demo", "1.1.0", 1, runner.clone())
+            .is_err());
+        // Invalid generation is rejected before any entry is created.
+        assert!(registry
+            .install_and_activate("atomic-empty", "1.0.0", 0, runner)
+            .is_err());
+        assert!(!registry.is_installed("atomic-empty"));
+        assert_eq!(registry.versions("atomic-demo").len(), 1);
     }
 }

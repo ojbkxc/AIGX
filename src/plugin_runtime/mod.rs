@@ -52,8 +52,8 @@ pub use ipc::{FrameLimits, IpcFrame};
 pub use limits::ResourceLimits;
 pub use policy::{OriginRule, PermissionPolicy, PolicyError, RootRule};
 pub use registry::{
-    global_registry, PinnedLease, PluginRunner, RunnerDescriptor, RunnerHealth, RunnerRegistry,
-    RunnerState,
+    global_registry, DrainOutcome, PinnedLease, PluginRunner, RunnerDescriptor, RunnerHealth,
+    RunnerRegistry, RunnerState, UninstallOutcome,
 };
 pub use supervisor::ProcessRunner;
 pub(crate) use supervisor::{run_worker, worker_mode};
@@ -109,6 +109,7 @@ pub mod failure_code {
     pub const HOST_CALL: &str = "host_call";
     pub const HOST_MISSING: &str = "host_missing";
     pub const BLOCKED: &str = "blocked";
+    pub const CONFLICT: &str = "conflict";
 }
 
 /// Failure returned by any runner or lease call.
