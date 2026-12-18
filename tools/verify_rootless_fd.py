@@ -45,6 +45,7 @@ config = {
             "defaultAction": "SCMP_ACT_ERRNO",
             "syscalls": [{"action": "SCMP_ACT_ALLOW", "names": (
                 "read write close fstat newfstatat fcntl pread64 execve brk mmap mprotect munmap "
+                "fstatfs openat openat2 statx "
                 "arch_prctl set_tid_address set_robust_list rseq prlimit64 getrandom readlink "
                 "readlinkat exit exit_group"
             ).split()}],
