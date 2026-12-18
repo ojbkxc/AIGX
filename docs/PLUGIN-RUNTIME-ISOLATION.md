@@ -253,3 +253,46 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
    `provider_host_bridge`（带 `accounts.cas.v1` 能力检查），避免两套解析语义。
 8. **凭据送 worker 的 ABI 取舍**：见第 6 节末尾；如需“明文凭据绝不进入 worker
    内存”则必须改为宿主侧按插件注入上游凭据，超出通用 A2A 插件 ABI。
+9. **批准 runner 安装入口缺失**：插件中心 `install_approved` 只持久化审批元数据
+   （`archive_sha256`/`module_sha256`/`permissions`），预览阶段下载的 ZIP/WASM 字节
+   不落盘；离线原包 CLI 也只核验保管目录字节，不安装 runner。bootstrap 已能选择
+   runtime transport，但在接入原始 ZIP/WASM 字节存储或受控离线安装入口前，global
+   registry 仍为空，`runner_unavailable`/`UnavailablePluginTransport` 是如实结果，
+   不得用合成包伪造安装。
+
+## 9. P7 运行时路由传输与 bootstrap 选择
+
+`src/plugin_runtime/transport.rs` 实现 `PinnedLease` → `PluginTransport`：
+
+- `ready()` 仅当 `RunnerRegistry::ready_wasm_provider_with_digest()` 为真（当前活动
+  版本是 `Ready` 的 Agent/Web Wasm provider 且 `package_digest()` 是可校验的 64 位
+  hex）时为真；不激活/不伪造 runner。
+- `chat` / `chat_stream` 先按 `PluginRouteBinding.account_id` 经
+  `RouteAccountResolver` 解析服务端 route account context（租户、provider account
+  id、generation、`archive_sha256`、source lock），再获取 pinned lease 并校验
+  plugin 家族/版本/包摘要；随后以 A2A `conversation` 方法调用
+  `lease.invoke_stream`（params 含 `provider/account/body/headers/stream/session/
+  wire_model/client_stream/proxy`，body 恒 `stream:true`），`InvocationContext`
+  绑定 tenant/account/generation/source_lock；工人环境无凭据。
+- 流式原始字节按 OpenAI SSE 解析为现有 `PluginStreamEvent`（Head/Delta/Usage/
+  Finish/Terminated/Error），非流式聚合成 `PluginChatResult`（content/reasoning/
+  按 index 合并 tool_calls/usage/finish_reason）；也可规范化直接 `Output` JSON 结果。
+  RuntimeFailure 映射为 `PluginTransportError`（timeout/worker 失败 retryable，
+  cancel `aborted=true`，非 2xx head 透传 HTTP status，缺输出/协议错误不伪造成功）。
+  调用 future 或返回流被丢弃时取消 `CancelHandle`。
+- 生产路由账号解析器 `StoredRouteAccounts`（`sqlite-kv`）：从本地
+  `account_registry` 取 pre-enrollment 账号/来源锁，通过
+  `ProviderAccounts::find_by_pre_enrollment` 取映射 provider account，要求 dispatch
+  eligible、非撤销/过期且两处 `source_lock` 一致；缺失/损坏一律 fail closed。
+  provider account 必须设置 `pre_enroll_account_id` 才能被路由解析。
+- bootstrap：`AIGX_PLUGIN_ROUTE_UPSTREAM` 非空仍走原 `HttpPluginTransport`（隔离验收
+  路径不变）；未设置时若 `global_registry()` 已有 Wasm provider runner 安装记录，
+  使用 `RuntimePluginTransport` + `StoredRouteAccounts`，否则保持
+  `UnavailablePluginTransport`。runner 安装/boot 装配需发生在构造 `AppState` 之前
+  （当前尚无批准字节安装入口，见第 8 节）。
+- 账号解析 HostBridge 接线 helper（依赖 `SealedProviderAccountBook` trait）：
+  `install_approved_provider_runner(&registry, ApprovedRunnerInstall, Arc<B>, activate)`
+  / `install_approved_provider_runner_global(...)` 会用
+  `provider_host_bridge(Arc::new(policy.clone()), sealed_account_resolver(book))`
+  替换 `install.bridge`，仅接受 Agent/Web Wasm provider；provider-accounts 实现
+  `SealedProviderAccountBook` 后即可直接接入。

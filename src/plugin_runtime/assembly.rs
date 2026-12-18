@@ -625,6 +625,45 @@ pub fn provider_host_bridge(
     ))
 }
 
+/// Install an approved Wasm provider runner with the standard server-side
+/// account-resolving host bridge.
+///
+/// Wiring signature for the provider-account store:
+/// `install_approved_provider_runner(&registry, install, book, activate)` where
+/// `book: Arc<B>` implements [`SealedProviderAccountBook`]. The runner's
+/// `install.bridge` is replaced by
+/// `provider_host_bridge(Arc::new(install.policy.clone()), sealed_account_resolver(book))`,
+/// so `account.get` resolves only for eligible generation-matched accounts and
+/// `account.update`/`state.*` remain unimplemented. Package bytes, approved
+/// digests and the matching [`PermissionPolicy`] still come from
+/// [`ApprovedRunnerInstall`] and are verified exactly as for
+/// [`install_approved_runner`].
+pub fn install_approved_provider_runner<B: SealedProviderAccountBook + 'static>(
+    registry: &RunnerRegistry,
+    install: ApprovedRunnerInstall,
+    book: Arc<B>,
+    activate: bool,
+) -> Result<InstalledRunner, RuntimeFailure> {
+    if !install.family.is_wasm_provider() {
+        return Err(invalid_request(
+            "account-resolving host bridge requires an Agent/Web Wasm provider runner",
+        ));
+    }
+    let policy = Arc::new(install.policy.clone());
+    let mut install = install;
+    install.bridge = provider_host_bridge(policy, sealed_account_resolver(book));
+    install_approved_runner(registry, install, activate)
+}
+
+/// Process-wide variant of [`install_approved_provider_runner`].
+pub fn install_approved_provider_runner_global<B: SealedProviderAccountBook + 'static>(
+    install: ApprovedRunnerInstall,
+    book: Arc<B>,
+    activate: bool,
+) -> Result<InstalledRunner, RuntimeFailure> {
+    install_approved_provider_runner(global_registry(), install, book, activate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1249,5 +1288,50 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(update.code, "unimplemented");
+    }
+
+    #[test]
+    fn approved_provider_install_wires_sealed_account_resolver_bridge() {
+        let archive = b"approved-provider-archive";
+        let module = wasm_module();
+        let registry = RunnerRegistry::new();
+        let install = wasm_install(
+            "demo-provider",
+            "1.0.0",
+            1,
+            PluginFamily::AgentWasm,
+            archive,
+            &module,
+            wasm_policy(PluginFamily::AgentWasm),
+        );
+        let book = Arc::new(FakeBook::new("demo", json!({"secret": {"token": "tok"}})));
+        let expected_digest = digest(archive);
+        let summary = install_approved_provider_runner(&registry, install, book, true).unwrap();
+        assert!(summary.activated);
+        assert_eq!(summary.package_digest.as_str(), expected_digest.as_str());
+        let lease = registry.acquire("demo-provider").unwrap();
+        assert_eq!(lease.version(), "1.0.0");
+        assert_eq!(
+            lease.package_digest().as_deref(),
+            Some(expected_digest.as_str())
+        );
+
+        let task = wasm_install(
+            "demo-task",
+            "1.0.0",
+            1,
+            PluginFamily::QuickJsTask,
+            archive,
+            &module,
+            wasm_policy(PluginFamily::QuickJsTask),
+        );
+        let err = install_approved_provider_runner(
+            &registry,
+            task,
+            Arc::new(FakeBook::new("demo", json!({"secret": {"token": "tok"}}))),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, failure_code::INVALID_REQUEST);
     }
 }
