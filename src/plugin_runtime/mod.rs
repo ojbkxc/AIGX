@@ -1,0 +1,353 @@
+//! Isolated, on-demand plugin runtime and A2A v3.7.2 compatibility surface.
+//!
+//! Scope of this module:
+//! - permission policy with deny-by-default capabilities, origins and roots;
+//! - bounded resource limits, process isolation and IPC handshake/heartbeat;
+//! - real wasmtime/QuickJS execution engines with host-call mediation;
+//! - version-pinned runner registry and crash/failure isolation.
+//!
+//! It is deliberately not wired into customer routing yet: plugin center and
+//! model routing consume [`registry::PinnedLease`] / [`InvocationRequest`] in a
+//! later wave. Native gateway requests never touch this module.
+//!
+//! Original package bytes for Agent2API v3.7.2 are not present in this
+//! repository; [`compat`] records that blocker instead of substituting a
+//! synthetic package as original-package evidence.
+
+#![allow(dead_code)] // Runner API is consumed by plugin center/routing in the next wave; tests exercise it now.
+
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::Notify;
+
+pub mod assembly;
+pub mod auth;
+pub mod collector;
+pub mod compat;
+pub mod host;
+pub mod ipc;
+pub mod limits;
+pub mod policy;
+pub mod registry;
+pub mod supervisor;
+pub mod task;
+pub mod wasm;
+
+pub use assembly::{
+    activate_runner, build_runtime_account_record, drain_runner, install_approved_runner,
+    install_approved_runner_global, provider_host_bridge, remove_runner, sealed_account_resolver,
+    uninstall_runner, AccountResolvingHostBridge, ApprovedRunnerInstall, ArtifactSource,
+    InstalledRunner, RuntimeAccountResolver, SealedAccountResolver, SealedProviderAccountBook,
+};
+pub use auth::{
+    invoke_provider_auth, invoke_provider_checkin, invoke_provider_checkin_readonly,
+    parse_checkin_report, parse_login_poll, parse_login_start, renewal_token_from_result,
+    CheckinClaimDecision, ProviderAuthBinding, ProviderAuthCall, ProviderAuthOutcome,
+    ProviderCheckinOutcome, ProviderCheckinReport, ProviderLoginPoll, ProviderLoginStart,
+};
+pub use collector::{CollectorHost, PathGuard};
+pub use host::{
+    CtxLog, DenyHost, HostBridge, HostCallRequest, HostFailure, ProviderHost, TaskHost,
+};
+pub use ipc::{FrameLimits, IpcFrame};
+pub use limits::ResourceLimits;
+pub use policy::{OriginRule, PermissionPolicy, PolicyError, RootRule};
+pub use registry::{
+    global_registry, DrainOutcome, PinnedLease, PluginRunner, RunnerDescriptor, RunnerHealth,
+    RunnerRegistry, RunnerState, UninstallOutcome,
+};
+pub use supervisor::ProcessRunner;
+pub(crate) use supervisor::{run_worker, worker_mode};
+
+/// Pinned compatibility baseline used by manifests and docs.
+pub const A2A_COMPAT_BASELINE: &str = "Agent2API v3.7.2 d11b649bac0042cc5afbe8e0b36de5fedfd6f8db";
+
+/// Plugin families that Agent2API v3.7.2 actually loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginFamily {
+    AgentWasm,
+    WebWasm,
+    #[serde(rename = "quickjs_task")]
+    QuickJsTask,
+    LocalCollector,
+    MagpieProviderScript,
+}
+
+impl PluginFamily {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AgentWasm => "agent_wasm",
+            Self::WebWasm => "web_wasm",
+            Self::QuickJsTask => "quickjs_task",
+            Self::LocalCollector => "local_collector",
+            Self::MagpieProviderScript => "magpie_provider_script",
+        }
+    }
+
+    pub fn is_wasm_provider(self) -> bool {
+        matches!(self, Self::AgentWasm | Self::WebWasm)
+    }
+
+    pub fn is_wasm(self) -> bool {
+        matches!(self, Self::AgentWasm | Self::WebWasm | Self::LocalCollector)
+    }
+}
+
+/// Stable failure code strings shared with the plugin bridge.
+pub mod failure_code {
+    pub const INVALID_REQUEST: &str = "invalid_request";
+    pub const FORBIDDEN: &str = "forbidden";
+    pub const NOT_READY: &str = "not_ready";
+    pub const TIMEOUT: &str = "timeout";
+    pub const CANCELLED: &str = "cancelled";
+    pub const FUEL_EXHAUSTED: &str = "fuel_exhausted";
+    pub const MEMORY_LIMIT: &str = "memory_limit";
+    pub const STACK_OVERFLOW: &str = "stack_overflow";
+    pub const GUEST_TRAP: &str = "guest_trap";
+    pub const PROTOCOL: &str = "protocol";
+    pub const WORKER_CRASHED: &str = "worker_crashed";
+    pub const HOST_CALL: &str = "host_call";
+    pub const HOST_MISSING: &str = "host_missing";
+    pub const BLOCKED: &str = "blocked";
+    pub const CONFLICT: &str = "conflict";
+}
+
+/// Failure returned by any runner or lease call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeFailure {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl RuntimeFailure {
+    pub fn new(code: impl Into<String>, message: impl Into<String>, retryable: bool) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            retryable,
+        }
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(failure_code::FORBIDDEN, message, false)
+    }
+
+    pub fn not_ready(message: impl Into<String>) -> Self {
+        Self::new(failure_code::NOT_READY, message, true)
+    }
+
+    pub fn timed_out() -> Self {
+        Self::new(failure_code::TIMEOUT, "plugin invocation timed out", true)
+    }
+
+    pub fn cancelled() -> Self {
+        Self::new(
+            failure_code::CANCELLED,
+            "plugin invocation was cancelled",
+            true,
+        )
+    }
+
+    pub fn protocol(message: impl Into<String>) -> Self {
+        Self::new(failure_code::PROTOCOL, message, false)
+    }
+}
+
+impl std::fmt::Display for RuntimeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for RuntimeFailure {}
+
+/// Cooperative cancellation handle. Dropping it does not cancel; calling
+/// [`CancelHandle::cancel`] wakes waits and the supervisor kills the worker.
+#[derive(Clone, Default)]
+pub struct CancelHandle {
+    flag: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl CancelHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    pub async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+            if self.is_cancelled() {
+                return;
+            }
+        }
+    }
+}
+
+/// Events emitted by a streaming invocation. The first four variants map to
+/// the A2A data protocol states; `Terminated` is always last.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InvocationEvent {
+    /// Response headers were accepted by the plugin.
+    Head { value: Value },
+    /// Raw response bytes; caller decides SSE parsing/buffering.
+    Chunk { data: Vec<u8> },
+    /// Usage facts reported by the plugin (never billing authority).
+    Usage { value: Value },
+    /// Final structured result of the invocation.
+    Output { value: Value },
+    /// Explicit normal terminal event (never emitted before final output).
+    Terminated,
+}
+
+/// Per-invocation server-side context passed to host bridges. Contains only
+/// tenant/account identifiers and fences; credentials are resolved by the
+/// parent-side bridge from its own store and never cross the worker boundary.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvocationContext {
+    #[serde(default)]
+    pub tenant_id: String,
+    #[serde(default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub account_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lock: Option<String>,
+}
+
+/// Per-call options shared by in-process and process-isolated runners.
+#[derive(Clone, Debug)]
+pub struct InvocationRequest {
+    pub method: String,
+    pub params: Value,
+    pub timeout: Duration,
+    pub cancel: Option<CancelHandle>,
+    pub context: Option<InvocationContext>,
+}
+
+impl InvocationRequest {
+    pub fn new(method: impl Into<String>, params: Value, timeout: Duration) -> Self {
+        Self {
+            method: method.into(),
+            params,
+            timeout,
+            cancel: None,
+            context: None,
+        }
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelHandle) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    pub fn with_context(mut self, context: InvocationContext) -> Self {
+        self.context = Some(context);
+        self
+    }
+}
+
+/// Streaming sink handed to a runner for `conversation` or task execution.
+pub type EventSender = tokio::sync::mpsc::Sender<InvocationEvent>;
+
+/// Compatibility validation hook used by tests: rejects empty method names and
+/// enforces the shared timeout envelope before any process is spawned.
+pub fn validate_request(request: &InvocationRequest) -> Result<(), RuntimeFailure> {
+    if request.method.is_empty() || request.method.len() > 128 {
+        return Err(RuntimeFailure::new(
+            failure_code::INVALID_REQUEST,
+            "plugin method name is empty or too long",
+            false,
+        ));
+    }
+    if request.timeout.is_zero()
+        || request.timeout.as_millis() == 0
+        || request.timeout > Duration::from_secs(300)
+    {
+        return Err(RuntimeFailure::new(
+            failure_code::INVALID_REQUEST,
+            "plugin invocation timeout must be within 1ms..=300s",
+            false,
+        ));
+    }
+    if request.params.as_object().is_none() && !request.params.is_null() {
+        return Err(RuntimeFailure::new(
+            failure_code::INVALID_REQUEST,
+            "plugin invocation params must be a JSON object or null",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn request_validation_rejects_oversized_or_null_methods() {
+        let ok = InvocationRequest::new("ping", json!({}), Duration::from_secs(1));
+        assert!(validate_request(&ok).is_ok());
+        let null_params = InvocationRequest::new("init", Value::Null, Duration::from_secs(1));
+        assert!(validate_request(&null_params).is_ok());
+        let bad_method = InvocationRequest::new("", json!({}), Duration::from_secs(1));
+        assert_eq!(
+            validate_request(&bad_method).unwrap_err().code,
+            failure_code::INVALID_REQUEST
+        );
+        let bad_timeout = InvocationRequest::new("ping", json!({}), Duration::from_secs(301));
+        assert!(validate_request(&bad_timeout).is_err());
+        let bad_params = InvocationRequest::new("ping", json!([1]), Duration::from_secs(1));
+        assert!(validate_request(&bad_params).is_err());
+    }
+
+    #[tokio::test]
+    async fn cancel_handle_is_latched_and_wakes_waiters() {
+        let cancel = CancelHandle::new();
+        assert!(!cancel.is_cancelled());
+        let waiter = cancel.clone();
+        let task = tokio::spawn(async move { waiter.cancelled().await });
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("cancel wait did not wake")
+            .unwrap();
+        assert!(cancel.is_cancelled());
+        // Already-cancelled handle resolves immediately.
+        cancel.cancelled().await;
+    }
+
+    #[test]
+    fn families_have_stable_wire_names() {
+        assert_eq!(PluginFamily::AgentWasm.as_str(), "agent_wasm");
+        assert!(PluginFamily::AgentWasm.is_wasm_provider());
+        assert!(!PluginFamily::LocalCollector.is_wasm_provider());
+        assert_eq!(
+            serde_json::to_string(&PluginFamily::QuickJsTask).unwrap(),
+            "\"quickjs_task\""
+        );
+    }
+}

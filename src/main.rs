@@ -85,6 +85,7 @@ mod payment;
 mod plan;
 mod plugin_catalog;
 mod plugin_package;
+mod plugin_runtime;
 #[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
 mod plugin_trial;
 mod pricing;
@@ -139,6 +140,9 @@ fn main() -> anyhow::Result<()> {
         return plugin_package::source_match::offline_import::check::run(args);
         #[cfg(not(all(target_os = "linux", feature = "sqlite-kv")))]
         anyhow::bail!("offline plugin original check is unavailable in this build");
+    }
+    if plugin_runtime::worker_mode() {
+        return plugin_runtime::run_worker();
     }
     #[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
     if plugin_trial::worker_mode() {
