@@ -2487,8 +2487,7 @@ fn provider_account_book_verifies_dispatch_generation_expiry_and_source_lock_evi
 #[test]
 fn provider_account_book_credential_material_and_resolver_fail_closed() {
     use crate::plugin_runtime::{
-        sealed_account_resolver, InvocationContext, RuntimeAccountResolver,
-        SealedProviderAccountBook,
+        sealed_account_resolver, InvocationContext, SealedProviderAccountBook,
     };
 
     let dir = tempfile::tempdir().unwrap();

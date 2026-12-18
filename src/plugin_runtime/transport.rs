@@ -322,7 +322,7 @@ impl PluginTransport for RuntimePluginTransport {
         let (events_rx, done_rx) = spawn_invocation(lease, request);
         let collect = async move {
             let mut events_rx = events_rx;
-            let mut done_rx = done_rx;
+            let done_rx = done_rx;
             let mut parser = SseParser::new();
             let mut accumulator = ChatAccumulator::default();
             let mut event_output: Option<Value> = None;
@@ -1713,12 +1713,20 @@ mod tests {
         let error = empty.chat(&chat_call(false)).await.unwrap_err();
         assert!(error.pre_send);
         assert!(error.retryable);
-        let error = empty.chat_stream(&chat_call(true)).await.unwrap_err();
+        let error = empty
+            .chat_stream(&chat_call(true))
+            .await
+            .err()
+            .expect("registry without a runner must reject the stream");
         assert!(error.pre_send);
         assert!(runner.seen().is_empty());
 
         // Stream path also rejects version mismatch before spawning.
-        let error = transport.chat_stream(&wrong_version).await.unwrap_err();
+        let error = transport
+            .chat_stream(&wrong_version)
+            .await
+            .err()
+            .expect("version mismatch must reject the stream");
         assert!(error.message.contains("version"));
         assert!(runner.seen().is_empty());
     }
@@ -1805,8 +1813,8 @@ mod tests {
             data: b"data: {\"id\":\"chatcmpl-cancel\",\"model\":\"plugin-upstream-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"},\"finish_reason\":null}]}\n\n".to_vec(),
         }]));
         runner.wait_for_cancel.store(true, Ordering::SeqCst);
-        let transport = Arc::new(transport(runner.clone()));
-        let mut stream = transport.chat_stream(&chat_call(true)).await.unwrap();
+        let runtime = Arc::new(transport(runner.clone()));
+        let mut stream = runtime.chat_stream(&chat_call(true)).await.unwrap();
         let first = stream.next().await.unwrap();
         assert!(first.is_ok());
         drop(stream);
@@ -1818,9 +1826,9 @@ mod tests {
 
         let runner = Arc::new(FakeRunner::new());
         runner.wait_for_cancel.store(true, Ordering::SeqCst);
-        let transport = Arc::new(transport(runner.clone()));
+        let runtime = Arc::new(transport(runner.clone()));
         let call = chat_call(false);
-        let handle = tokio::spawn(async move { transport.chat(&call).await });
+        let handle = tokio::spawn(async move { runtime.chat(&call).await });
         let deadline = Instant::now() + Duration::from_secs(2);
         while !runner.started.load(Ordering::SeqCst) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(2)).await;

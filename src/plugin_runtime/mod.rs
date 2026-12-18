@@ -37,6 +37,7 @@ pub mod policy;
 pub mod registry;
 pub mod supervisor;
 pub mod task;
+#[cfg(feature = "sqlite-kv")]
 pub mod transport;
 pub mod wasm;
 

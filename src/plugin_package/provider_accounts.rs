@@ -2693,6 +2693,7 @@ fn runtime_secret_is_empty(secret: &Value) -> bool {
 ///   credential expiry) and verifies full source-lock evidence when supplied;
 /// - `sealed_credential_material` decrypts only for an active account on the
 ///   exact generation and returns normalized account JSON.
+///
 /// Errors are fixed strings and never include credential material.
 #[allow(dead_code)] // Constructed by bootstrap/runtime assembly and tests.
 pub(crate) struct ProviderAccountBook {
