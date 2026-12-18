@@ -36,6 +36,11 @@ name = "experimental-a2a-probe"
 path = "tools/a2a-wasm-probe/main.rs"
 required-features = ["experimental-a2a-probe"]
 
+[[bin]]
+name = "aigx-codearts-preview-worker"
+path = "tools/a2a-codearts-preview-worker/main.rs"
+required-features = ["experimental-a2a-probe"]
+
 [features]
 experimental-a2a-probe = []
 experimental-plugin-trial = []
