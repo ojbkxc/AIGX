@@ -299,3 +299,9 @@ jobs:
         run: cargo test --locked
       - name: Verify release build
         run: cargo build --release --locked
+      - name: Verify offline custody CLI in isolated Linux namespaces
+        if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[offline-custody-cli]')) }}
+        timeout-minutes: 2
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python3 tools/verify_offline_original_cli.py target/release/aigx
