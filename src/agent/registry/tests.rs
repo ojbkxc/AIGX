@@ -452,6 +452,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "固定首份离线目录与原包证据，须由管理员显式保存，不开放给 AI 运维",
         ),
         (
+            "/api/plugins/previews/codearts/evidence",
+            "管理员手动检查固定 CodeArts 版本的离线记录，不签发授权或试跑，不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/trials/builtin",
             "管理员手动试跑内置 worker，不接客户流量，不开放给 AI 运维",
         ),

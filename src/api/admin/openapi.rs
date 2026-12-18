@@ -1353,6 +1353,9 @@ fn paths_settings_ops() -> Value {
             "get": op("插件", "列出离线目录与原包固定记录，不是安装列表"),
             "post": op_body("插件", "重新核对并显式保存首份固定记录，不授予安装或运行权限", "multipart catalog / package; X-Plugin-Catalog-Sha256, X-Plugin-Id, X-Plugin-Version")
         },
+        "/api/plugins/previews/codearts/evidence": {
+            "get": op("插件", "检查固定 CodeArts 版本的离线来源和回执；不签发授权或运行")
+        },
         "/api/plugins/trials/builtin": {
             "post": op("插件", "管理员内置 worker 试跑，空请求与一次性 X-AIGX-Trial-Grant；默认禁用")
         },
@@ -1792,6 +1795,7 @@ mod tests {
         add("/api/plugins/package/receipts", &["get", "post"]);
         add("/api/plugins/package/source-match", &["post"]);
         add("/api/plugins/package/source-locks", &["get", "post"]);
+        add("/api/plugins/previews/codearts/evidence", &["get"]);
         add("/api/plugins/trials/builtin", &["post"]);
         add("/api/plugins/trials/builtin/grant", &["delete", "post"]);
         add("/api/web-tool-emulation", &["get", "put"]);
