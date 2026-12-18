@@ -1195,23 +1195,6 @@ mod stored_accounts {
         }
     }
 
-    /// Canonical source-lock evidence passed as `InvocationContext.source_lock`.
-    /// Mirrors `provider_accounts::source_lock_evidence` (feat/plugin-ga-accounts,
-    /// consumed by `ProviderAccountBook::eligible_provider`): compact JSON array
-    /// `[id, version, target, catalog_sha256, archive_sha256, archive_bytes]`.
-    fn source_lock_evidence(lock: &Lock) -> String {
-        let value = serde_json::to_value(lock).unwrap_or(Value::Null);
-        let tuple = serde_json::json!([
-            value.get("id").cloned().unwrap_or(Value::Null),
-            value.get("version").cloned().unwrap_or(Value::Null),
-            value.get("target").cloned().unwrap_or(Value::Null),
-            value.get("catalog_sha256").cloned().unwrap_or(Value::Null),
-            value.get("archive_sha256").cloned().unwrap_or(Value::Null),
-            value.get("archive_bytes").cloned().unwrap_or(Value::Null),
-        ]);
-        serde_json::to_string(&tuple).unwrap_or_default()
-    }
-
     fn context_from_account_value(lock: &Lock, value: &Value) -> Option<RouteAccountContext> {
         let dispatch = value.get("dispatch")?;
         if dispatch.get("eligible").and_then(Value::as_bool) != Some(true) {
@@ -1232,7 +1215,7 @@ mod stored_accounts {
             account_id: account_id.to_string(),
             account_generation,
             package_digest: lock.archive_sha256().to_string(),
-            source_lock: Some(source_lock_evidence(lock)),
+            source_lock: Some(crate::plugin_package::provider_accounts::source_lock_evidence(lock)),
         })
     }
 
