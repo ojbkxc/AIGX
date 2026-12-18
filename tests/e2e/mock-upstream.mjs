@@ -12,6 +12,7 @@ const CONTENT = '你好，我是 AIGX 测试回复。';
 const USAGE = { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 };
 
 let supportCalls = 0;
+let pluginDraftRouteCalls = 0;
 let modelTest429Calls = 0;
 let aliasRevokedTargetCalls = 0;
 let releaseAliasThrottle = null;
@@ -19,6 +20,10 @@ const requestOnlyCalls = new Map();
 const rejectedFixtures = new Map();
 const protectedRetryCalls = new Map();
 const server = http.createServer((req, res) => {
+  if (req.url === '/test/plugin-draft-route-count') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ count: pluginDraftRouteCalls }));
+  }
   if (req.url === '/test/ai-support-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ count: supportCalls }));
@@ -57,6 +62,10 @@ const server = http.createServer((req, res) => {
     let holdAliasThrottle = false;
     try {
       const j = JSON.parse(body || '{}');
+      if (req.url === '/v1/chat/completions' && Array.isArray(j.messages) &&
+          j.messages.some((message) => message?.content === 'fixture: unpublished plugin route')) {
+        pluginDraftRouteCalls++;
+      }
       if (j.model) model = j.model;
       stream = !!j.stream;
       holdAliasThrottle = Array.isArray(j.messages) && j.messages.some(

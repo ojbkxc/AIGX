@@ -1836,6 +1836,32 @@ try {
         customerDetail.status !== 404 || JSON.stringify(await publicCatalog()) !== JSON.stringify(previousCatalog)) {
       throw new Error('发布被拒绝时须保留审核状态，且不得改变客户目录、详情或同名原生模型');
     }
+    const routeFixtureBody = {
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'fixture: unpublished plugin route' }],
+    };
+    const readRouteFixtureCount = async () => {
+      const result = await fetch(`http://127.0.0.1:${mockInfo.port}/test/plugin-draft-route-count`);
+      const count = result.ok ? (await result.json()).count : null;
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error('回环上游计数不可用');
+      return count;
+    };
+    const beforeDirectCall = await readRouteFixtureCount();
+    const unpublishedRoute = await api(base, 'POST', '/v1/chat/completions', {
+      ...routeFixtureBody, model: onlyDraft,
+    }, ordinary.key);
+    const afterDirectCall = await readRouteFixtureCount();
+    if (![400, 404, 503].includes(unpublishedRoute.status) || afterDirectCall !== beforeDirectCall) {
+      throw new Error(`已审核但未发布的插件模型不得发出上游请求: HTTP ${unpublishedRoute.status}, calls=${afterDirectCall - beforeDirectCall}`);
+    }
+    // Positive control: the same key/body must reach the counter on a native model.
+    const nativeRoute = await api(base, 'POST', '/v1/chat/completions', {
+      ...routeFixtureBody, model: 'deepseek-chat',
+    }, ordinary.key);
+    if (!nativeRoute.ok || await readRouteFixtureCount() !== afterDirectCall + 1) {
+      throw new Error(`原生模型的真实上游对照未通过: HTTP ${nativeRoute.status}`);
+    }
+    log('PASS — 已审核但未发布的插件模型不可通过真实网关调用，回环上游零请求');
     const withdrawn = await changeCatalog(row, 2, 'revoke');
     const withdrawnReview = withdrawn.body?.data?.catalog;
     const [stalePublish, otherReview] = await Promise.all([
