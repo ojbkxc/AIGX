@@ -866,8 +866,8 @@ impl<'a> Registry<'a> {
                 let account = book.catalog_account(&account_id)?.clone();
                 anyhow::ensure!(
                     account.revision == input.expected_account_revision
-                        && account.source_lock.id == input.plugin_id
-                        && account.source_lock.version == input.plugin_version,
+                        && account.source_lock.id() == input.plugin_id
+                        && account.source_lock.version() == input.plugin_version,
                     Refusal::Conflict
                 );
                 let existing = book.catalogs.get(&account_id).cloned();

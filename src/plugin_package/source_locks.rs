@@ -20,6 +20,18 @@ pub(crate) struct Lock {
 }
 
 impl Lock {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn version(&self) -> &str {
+        &self.version
+    }
+
+    pub(crate) fn target(&self) -> &str {
+        &self.target
+    }
+
     pub(crate) fn has_release_key(&self, id: &str, version: &str, target: &str) -> bool {
         self.id == id && self.version == version && self.target == target
     }
