@@ -1128,7 +1128,12 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                         // 1) 到期扫描：status 落库 + 分组回退
                         let expired = ss.expire_due(now);
                         let mut actions = expired.len() as u64;
-                        for sub in expired.iter().filter(|sub| sub.usage_pack_tier().is_none()) {
+                        for sub in expired.iter().filter(|sub| {
+                            // New tracked packs are synchronized by ownership
+                            // below; legacy packs still need the legacy
+                            // downgrade path so their group is not left stuck.
+                            sub.usage_pack_tier().is_none() || sub.pack_group_revision.is_none()
+                        }) {
                             let _guard =
                                 crate::api::admin::subscriptions::purchase_lock(&sub.user_id)
                                     .lock()

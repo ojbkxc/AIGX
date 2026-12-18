@@ -288,6 +288,17 @@ impl User {
         self.manual_group_revision
     }
 
+    pub(crate) fn manual_group_baseline(&self) -> Option<&str> {
+        self.manual_group_baseline.as_deref()
+    }
+
+    /// True when the effective group is the administrator's last explicit
+    /// assignment. Legacy packs without ownership must never move it.
+    pub(crate) fn has_current_manual_group(&self) -> bool {
+        self.manual_group_revision > 0
+            && self.manual_group_baseline.as_deref() == Some(self.group.as_str())
+    }
+
     pub(crate) fn owns_usage_pack_group(&self) -> bool {
         self.usage_pack_group
             .as_ref()
@@ -958,14 +969,17 @@ impl UserStore {
         }
         let mut next = current.clone();
         if let Some((subscription_id, group)) = target {
-            if active.is_none() && group == current.group {
-                return Ok(String::new());
-            }
             next.usage_pack_group = Some(UsagePackGroup {
                 subscription_id: subscription_id.to_owned(),
                 group: group.to_owned(),
                 previous_group: active.map_or_else(
-                    || current.group.clone(),
+                    || {
+                        current
+                            .manual_group_baseline
+                            .clone()
+                            .filter(|baseline| !baseline.is_empty())
+                            .unwrap_or_else(|| current.group.clone())
+                    },
                     |active| active.previous_group.clone(),
                 ),
             });
@@ -973,6 +987,53 @@ impl UserStore {
         } else if let Some(active) = active {
             next.group.clone_from(&active.previous_group);
             next.usage_pack_group = None;
+        }
+        if next.group == current.group && next.usage_pack_group == current.usage_pack_group {
+            return Ok(String::new());
+        }
+        let changed_group = if next.group != current.group {
+            next.group.clone()
+        } else {
+            String::new()
+        };
+        next.version = current
+            .version
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
+        *current = self.commit_user_edit(current, next)?;
+        Ok(changed_group)
+    }
+
+    /// Clears usage-pack group ownership when the last effective pack ends.
+    /// Prefers an active legacy upgrade group, otherwise restores the group
+    /// remembered when the pack took ownership. A manual group change clears
+    /// ownership first, so it is never overwritten here.
+    pub(crate) fn release_usage_pack_group(
+        &self,
+        id: &str,
+        fallback_group: Option<&str>,
+    ) -> Result<String> {
+        let mut users = self.by_id.write();
+        let Some(current) = users.get_mut(id) else {
+            return Ok(String::new());
+        };
+        let Some(active) = current
+            .usage_pack_group
+            .as_ref()
+            .filter(|active| current.group == active.group)
+            .cloned()
+        else {
+            return Ok(String::new());
+        };
+        let target = fallback_group
+            .map(str::trim)
+            .filter(|group| !group.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| active.previous_group.clone());
+        let mut next = current.clone();
+        next.usage_pack_group = None;
+        if !target.is_empty() && next.group != target {
+            next.group.clone_from(&target);
         }
         if next.group == current.group && next.usage_pack_group == current.usage_pack_group {
             return Ok(String::new());
@@ -1369,13 +1430,24 @@ impl UserStore {
             if renewal.is_none() {
                 purchase.subscription.pack_group_revision = Some(user.manual_group_revision());
             }
-        } else if !upgrade.is_empty() && &user.group != upgrade {
-            purchase
-                .subscription
-                .prev_user_group
-                .clone_from(&user.group);
-            next.group.clone_from(upgrade);
-            next.usage_pack_group = None;
+        } else if !upgrade.is_empty() {
+            if &user.group != upgrade {
+                purchase
+                    .subscription
+                    .prev_user_group
+                    .clone_from(&user.group);
+                next.group.clone_from(upgrade);
+                next.usage_pack_group = None;
+            } else if purchase.subscription.prev_user_group.trim().is_empty() {
+                // The group was already active from another entitlement.
+                // Remember the administrator's baseline so expiry cannot leave
+                // a stale upgrade group behind.
+                purchase.subscription.prev_user_group = user
+                    .manual_group_baseline
+                    .clone()
+                    .filter(|baseline| !baseline.is_empty())
+                    .unwrap_or_else(|| user.group.clone());
+            }
         }
         next.quota = next
             .quota
@@ -2342,6 +2414,198 @@ mod tests {
         );
         assert_eq!(renewed.status, RenewalStatus::Disabled);
         assert!(users.due_renewal_users(200).is_empty());
+    }
+
+    #[test]
+    fn legacy_purchase_into_matching_group_records_baseline_without_changing_group() {
+        let users = store();
+        let user = users
+            .create("matching-group@test.com", "pw", Role::User, 100)
+            .unwrap();
+        users
+            .update(&user.id, |u| u.group = "premium".into())
+            .unwrap();
+        let purchase: BalancePurchase = serde_json::from_value(serde_json::json!({
+            "plan": {"id": "plan", "name": "Plan", "created_at": 1, "updated_at": 1},
+            "subscription": {"id": "sub-premium", "user_id": user.id, "plan_id": "plan",
+                "start_time": 1, "end_time": 100, "created_at": 1, "upgrade_group": "premium"},
+            "order": {"order_no": "order-premium", "user_id": user.id, "plan_id": "plan",
+                "plan_name": "Plan", "order_type": "new", "period": "month", "create_time": 1,
+                "status": "paid", "amount": 1.0},
+            "completed": false
+        }))
+        .unwrap();
+        let receipt = users
+            .begin_durable_balance_purchase(&user.id, "op-premium", 40, purchase.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.subscription.prev_user_group, "default");
+        let current = users.get_by_id(&user.id).unwrap();
+        assert_eq!(current.group, "premium");
+        assert_eq!(current.quota, 60);
+        assert!(!current.owns_usage_pack_group());
+
+        // Without a known administrator baseline, keep the effective group
+        // rather than inventing one.
+        let other = users
+            .create("unknown-baseline@test.com", "pw", Role::User, 100)
+            .unwrap();
+        users
+            .update(&other.id, |u| {
+                u.group = "premium".into();
+                u.manual_group_baseline = None;
+            })
+            .unwrap();
+        let mut purchase = purchase;
+        purchase.subscription.id = "sub-premium-unknown".into();
+        purchase.subscription.user_id = other.id.clone();
+        purchase.order.user_id = other.id.clone();
+        purchase.order.order_no = "order-premium-unknown".into();
+        let receipt = users
+            .begin_durable_balance_purchase(&other.id, "op-premium-unknown", 40, purchase)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.subscription.prev_user_group, "premium");
+        assert_eq!(users.get_by_id(&other.id).unwrap().group, "premium");
+    }
+
+    #[test]
+    fn renewal_consent_is_single_snapshot_and_target_switch_requires_revision() {
+        let users = store();
+        let user = users
+            .create("consent@test.com", "pw", Role::User, 100)
+            .unwrap();
+        let initial = RenewalConsent {
+            plan_id: "plan".into(),
+            plan_name: "Plan".into(),
+            subscription_id: "old-sub".into(),
+            status: RenewalStatus::Enabled,
+            next_due_at: 50,
+            amount_quota: 40,
+            amount_cny: 1.0,
+            terms_revision: "v1".into(),
+            revision: 0,
+        };
+        let first = users.edit_renewal(&user.id, None, initial).unwrap();
+        assert_eq!(first.revision, 1);
+        let mut switched = first.clone();
+        switched.plan_id = "other-plan".into();
+        switched.subscription_id = "other-sub".into();
+        assert!(users
+            .edit_renewal(&user.id, None, switched.clone())
+            .is_err());
+        let second = users
+            .edit_renewal(&user.id, Some(&first), switched.clone())
+            .unwrap();
+        assert_eq!(second.revision, 2);
+        assert_eq!(second.subscription_id, "other-sub");
+        assert!(users
+            .edit_renewal(&user.id, Some(&first), switched)
+            .is_err());
+        assert_eq!(
+            users.renewal_consent(&user.id).unwrap().subscription_id,
+            "other-sub"
+        );
+    }
+
+    #[test]
+    fn wallet_renewal_requires_tracked_usage_pack_and_keeps_its_revision() {
+        let users = store();
+        let user = users
+            .create("pack-renewal@test.com", "pw", Role::User, 100)
+            .unwrap();
+        let make_purchase = |revision: Option<u64>| -> BalancePurchase {
+            let mut purchase: BalancePurchase = serde_json::from_value(serde_json::json!({
+                "plan": {"id": "test-plus-usage", "name": "Plus", "price": 1.0,
+                    "plan_type": "subscription", "duration_unit": "day", "duration_value": 30,
+                    "total_amount": 100, "quota_reset_period": "never",
+                    "upgrade_group": "plus-group", "enabled": true, "allow_balance_pay": true,
+                    "created_at": 1, "updated_at": 1},
+                "subscription": {"id": "new-plus", "user_id": user.id,
+                    "plan_id": "test-plus-usage", "amount_total": 100, "start_time": 50,
+                    "end_time": 2592050, "created_at": 50, "upgrade_group": "plus-group"},
+                "order": {"order_no": "renewal-plus-order", "user_id": user.id,
+                    "plan_id": "test-plus-usage", "plan_name": "Plus", "order_type": "renew",
+                    "period": "month", "create_time": 50, "status": "paid", "amount": 1.0},
+                "completed": false
+            }))
+            .unwrap();
+            purchase.subscription.pack_group_revision = revision;
+            purchase
+        };
+        let initial = RenewalConsent {
+            plan_id: "test-plus-usage".into(),
+            plan_name: "Plus".into(),
+            subscription_id: "old-plus".into(),
+            status: RenewalStatus::Enabled,
+            next_due_at: 50,
+            amount_quota: 40,
+            amount_cny: 1.0,
+            terms_revision: "v1".into(),
+            revision: 0,
+        };
+        let enabled = users.edit_renewal(&user.id, None, initial).unwrap();
+        assert!(users
+            .begin_durable_renewal(&user.id, &enabled, make_purchase(None))
+            .is_err());
+        assert_eq!(users.get_by_id(&user.id).unwrap().quota, 100);
+        assert!(users
+            .balance_purchase(&user.id, &renewal_operation_id("old-plus"))
+            .0
+            .is_none());
+        let receipt = users
+            .begin_durable_renewal(&user.id, &enabled, make_purchase(Some(0)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.subscription.pack_group_revision, Some(0));
+        assert_eq!(users.get_by_id(&user.id).unwrap().quota, 60);
+        assert_eq!(users.get_by_id(&user.id).unwrap().group, "default");
+    }
+
+    #[test]
+    fn releasing_owned_group_prefers_fallback_and_never_moves_manual_group() {
+        let users = store();
+        let user = users
+            .create("release-group@test.com", "pw", Role::User, 100)
+            .unwrap();
+        let user = users
+            .update(&user.id, |u| u.assign_manual_group("manual-group"))
+            .unwrap();
+        users
+            .sync_usage_pack_group(
+                &user.id,
+                Some(user.manual_group_revision()),
+                Some(("pack-1", "plus-group")),
+            )
+            .unwrap();
+        assert_eq!(users.get_by_id(&user.id).unwrap().group, "plus-group");
+        assert_eq!(
+            users
+                .release_usage_pack_group(&user.id, Some("legacy-group"))
+                .unwrap(),
+            "legacy-group"
+        );
+        let released = users.get_by_id(&user.id).unwrap();
+        assert_eq!(released.group, "legacy-group");
+        assert!(!released.owns_usage_pack_group());
+        users
+            .sync_usage_pack_group(
+                &user.id,
+                Some(released.manual_group_revision()),
+                Some(("pack-2", "plus-group")),
+            )
+            .unwrap();
+        users
+            .update(&user.id, |u| u.assign_manual_group("custom-group"))
+            .unwrap();
+        let before = users.get_by_id(&user.id).unwrap();
+        assert!(users
+            .release_usage_pack_group(&user.id, Some("default"))
+            .unwrap()
+            .is_empty());
+        let after = users.get_by_id(&user.id).unwrap();
+        assert_eq!(after.group, "custom-group");
+        assert_eq!(after.version, before.version);
     }
 
     #[test]

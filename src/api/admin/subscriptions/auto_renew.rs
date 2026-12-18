@@ -334,3 +334,82 @@ pub async fn run_wallet_renewals(state: &AppState) -> u64 {
     }
     actions
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::auto_renew::RenewalStatus;
+
+    fn consent(status: RenewalStatus, subscription_id: &str, revision: u64) -> RenewalConsent {
+        RenewalConsent {
+            plan_id: "plan".into(),
+            plan_name: "Plan".into(),
+            subscription_id: subscription_id.into(),
+            status,
+            next_due_at: 100,
+            amount_quota: 10,
+            amount_cny: 1.0,
+            terms_revision: "v1".into(),
+            revision,
+        }
+    }
+
+    fn replacement(subscription_id: &str, consent_revision: &str) -> Replacement {
+        Replacement {
+            subscription_id: subscription_id.into(),
+            consent_revision: consent_revision.into(),
+        }
+    }
+
+    #[test]
+    fn replacement_confirmation_required_only_when_changing_enabled_target() {
+        let enabled = consent(RenewalStatus::Enabled, "sub-a", 2);
+        let disabled = consent(RenewalStatus::Disabled, "sub-a", 2);
+        let matching = replacement("sub-a", "2");
+
+        assert!(replacement_matches(None, "sub-a", None));
+        assert!(!replacement_matches(None, "sub-a", Some(&matching)));
+        assert!(replacement_matches(Some(&disabled), "sub-a", None));
+        assert!(!replacement_matches(
+            Some(&disabled),
+            "sub-a",
+            Some(&matching)
+        ));
+
+        // Same enabled target does not need replacement confirmation.
+        assert!(replacement_matches(Some(&enabled), "sub-a", None));
+        assert!(!replacement_matches(
+            Some(&enabled),
+            "sub-a",
+            Some(&matching)
+        ));
+
+        // Switching the enabled target needs the old subscription and its
+        // current consent revision.
+        assert!(!replacement_matches(Some(&enabled), "sub-b", None));
+        assert!(replacement_matches(
+            Some(&enabled),
+            "sub-b",
+            Some(&matching)
+        ));
+        assert!(!replacement_matches(
+            Some(&enabled),
+            "sub-b",
+            Some(&replacement("sub-a", "1"))
+        ));
+        assert!(!replacement_matches(
+            Some(&enabled),
+            "sub-b",
+            Some(&replacement("sub-x", "2"))
+        ));
+
+        // Suspended consents are not active authorizations to replace.
+        let suspended = consent(RenewalStatus::InsufficientBalance, "sub-a", 2);
+        assert!(replacement_matches(Some(&suspended), "sub-b", None));
+        assert!(!replacement_matches(
+            Some(&suspended),
+            "sub-b",
+            Some(&matching)
+        ));
+    }
+}
