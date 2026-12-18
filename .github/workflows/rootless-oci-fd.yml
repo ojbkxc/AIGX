@@ -1,0 +1,34 @@
+name: Rootless OCI synthetic descriptor handoff
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/rootless-oci-fd.yml
+      - tests/fixtures/fd-oci-inert.c
+      - tools/verify_rootless_fd.py
+permissions:
+  contents: read
+jobs:
+  transport:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pass only a tiny inert descriptor to a rootless OCI guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(id -u)" -ne 0
+          command -v runc
+          runc --version
+          d="$(mktemp -d "$RUNNER_TEMP/aigx-fd-oci.XXXXXX")"
+          trap 'rm -rf -- "$d"' EXIT
+          mkdir -m700 "$d/state" "$d/rootfs"
+          cc -static -O2 -Wall -Wextra -Werror tests/fixtures/fd-oci-inert.c -o "$d/rootfs/test"
+          chmod 0555 "$d/rootfs/test"
+          python3 tools/verify_rootless_fd.py "$d"
