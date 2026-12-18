@@ -1,0 +1,68 @@
+name: Synthetic gateway CPU placement preflight
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/gateway-cpu-preflight.yml
+      - tools/bench/isolated_cpu_preflight.py
+      - tools/bench/test_isolated_cpu_preflight.py
+
+permissions:
+  contents: read
+
+jobs:
+  host-candidate:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(github.event.head_commit.message, '[gateway-cpu-preflight]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Deliberately not a job container. Do not call Docker or run a workload.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and CPU selection tests
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m unittest discover -s tools/bench -p test_isolated_cpu_preflight.py
+      - name: Report host-visible candidate CPU split, not capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$(mktemp "$RUNNER_TEMP/aigx-cpu-preflight.XXXXXX")"
+          trap 'rm -f -- "$result"' EXIT
+          rc=0
+          if [[ "${RUNNER_ENVIRONMENT:-unknown}" != github-hosted ||
+                "${RUNNER_OS:-unknown}" != Linux || -e /.dockerenv || -e /run/.containerenv ]]; then
+            printf '%s\n' '{"status":"unknown","reason":"unverified_runner_context","gateway_cpus":[],"client_cpus":[]}' > "$result"
+            rc=3
+          else
+            # The visible root is a broad common-ancestor candidate, not an
+            # attestation of any future Docker placement or CPU entitlement.
+            python3 tools/bench/isolated_cpu_preflight.py --parent / > "$result" || rc=$?
+          fi
+          python3 - "$result" "$rc" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          report = json.loads(Path(sys.argv[1]).read_text())
+          statuses = {0: 'ready', 2: 'unavailable', 3: 'unknown'}
+          rc = int(sys.argv[2])
+          if statuses.get(rc) != report.get('status'):
+              raise SystemExit('Unexpected preflight result or exit code')
+          verdict = {0: 'candidate_only', 2: 'insufficient_skip', 3: 'unknown_skip'}[rc]
+          print(f'AIGX gateway CPU preflight: {verdict}')
+          print(json.dumps(report, sort_keys=True))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write(f'### AIGX gateway CPU preflight: {verdict}\n\n')
+              summary.write('Visible candidate parent: /. No traffic or throughput test.\n\n')
+              summary.write(json.dumps(report, sort_keys=True) + '\n\n')
+              summary.write('A future run must verify the actual child cgroup paths, cpusets and quotas, plus throttling.\n')
+          PY
