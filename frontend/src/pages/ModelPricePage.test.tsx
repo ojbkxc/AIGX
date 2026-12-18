@@ -1564,11 +1564,29 @@ describe('ModelPricePage — admin evidence boundaries', () => {
     await enableShowAll();
     await screen.findByText('同名价格记录不一致。已暂停显示价格和编辑，请刷新后核对。');
     const row = within(rowOf(disputed.model_name));
+    expect(row.getByText('公开快照与定价目录的不同字段：输入价')).toBeTruthy();
+    expect(row.queryByText(/有多条同名记录/)).toBeNull();
     expect(row.queryByRole('button', { name: /编辑价格|删除定价|下架/ })).toBeNull();
     expect(row.queryByText(/\$|¥/)).toBeNull();
     fireEvent.click(within(screen.getByRole('group', { name: '价格状态' })).getByRole('button', { name: /待核对.*1/ }));
     expect(modelOrder()).toEqual([disputed.model_name]);
     expect(fetchMock.mock.calls.every(([, init]) => (init as RequestInit | undefined)?.method !== 'POST')).toBe(true);
+  });
+
+  it('identifies duplicate sources without choosing prices or comparing an arbitrary pair', async () => {
+    setAdmin();
+    const entry = { model_name: 'same-price-name', input_price: 11, output_price: 12, price_type: 'token', priced: true };
+    const variant = { ...entry, model_name: 'SAME-PRICE-NAME', input_price: 23 };
+    stubPricingApi({ ...PRICING_DATA, models: [entry, variant] }, [{ ...variant, input_price: 34 }, entry]);
+    renderPage();
+    await screen.findByText(/同名价格记录不一致/);
+    expect(screen.queryByText('公开价格快照中有重复的对外名。')).toBeNull();
+    await enableShowAll();
+    const row = within((await screen.findByText('定价目录中有多条同名记录。')).closest('tr')!);
+    expect(row.getByText('公开价格快照中有重复的对外名。')).toBeTruthy();
+    expect(row.queryByText(/不同字段/)).toBeNull();
+    expect(row.queryByText(/\$|¥/)).toBeNull();
+    expect(row.queryByRole('button')).toBeNull();
   });
 
   it('displays saved relationships only in management mode, separates recorded zero from unknown', async () => {
@@ -1631,8 +1649,10 @@ describe('ModelPricePage — admin evidence boundaries', () => {
     expect(pending.closest('tr')?.textContent).not.toMatch(/免费|\$0|¥0/);
     const conflict = (await screen.findByText('conflict-name')).closest('tr')!;
     expect(within(conflict).getByText(/同名价格记录不一致/)).toBeTruthy();
+    expect(within(conflict).getByText('定价目录中有多条同名记录。')).toBeTruthy();
     expect(within(conflict).queryByRole('button')).toBeNull();
     expect(screen.getAllByText('duplicate-name')).toHaveLength(1);
+    expect(within(rowOf('duplicate-name')).getByText('销售关联目录中有重复的对外名。')).toBeTruthy();
     expect(screen.getAllByText('gpt-4o-mini')).toHaveLength(1);
     expect(screen.queryByText('priced-without-record')).toBeNull();
   });

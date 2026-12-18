@@ -663,30 +663,47 @@ function pricingNameKey(name: string): string {
   return name.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
-function pricingSnapshotConflicts(models: PublicPricingModel[], catalog: PricingCatalogEntry[]): Set<string> {
+const PRICE_FIELD_LABELS = {
+  input_price: '输入价', output_price: '输出价', cache_price: '缓存价', count_price: '按次价',
+  official_input_price: '官方输入价', official_output_price: '官方输出价', official_cache_price: '官方缓存价',
+  price_type: '计价类型', listed: '上架状态',
+} as const;
+type PriceField = keyof typeof PRICE_FIELD_LABELS;
+type ConflictReason = '公开价格快照中有重复的对外名。' | '定价目录中有多条同名记录。'
+  | '销售关联目录中有重复的对外名。' | '价格来源对是否已定价的记录不一致。';
+type ConflictEvidence = { reasons: Set<ConflictReason>; fields: PriceField[] };
+
+function evidenceFor(conflicts: Map<string, ConflictEvidence>, name: string): ConflictEvidence {
+  const found = conflicts.get(name);
+  if (found) return found;
+  const evidence: ConflictEvidence = { reasons: new Set(), fields: [] };
+  conflicts.set(name, evidence);
+  return evidence;
+}
+
+function pricingSnapshotConflicts(models: PublicPricingModel[], catalog: PricingCatalogEntry[]): Map<string, ConflictEvidence> {
   // Only compare protocol fields known on both snapshots. Missing older-client
   // fields may be unknown; they are not the same as a configured zero.
-  const fields = [
-    'input_price', 'output_price', 'cache_price', 'count_price',
-    'official_input_price', 'official_output_price', 'official_cache_price',
-    'price_type', 'listed',
-  ] as const;
-  const conflicts = new Set<string>();
-  const index = <T extends { model_name: string }>(rows: T[]) => {
+  const fields = Object.keys(PRICE_FIELD_LABELS) as PriceField[];
+  const conflicts = new Map<string, ConflictEvidence>();
+  const index = <T extends { model_name: string }>(rows: T[], duplicate: ConflictReason) => {
     const byName = new Map<string, T>();
     for (const row of rows) {
       const name = pricingNameKey(row.model_name);
-      if (byName.has(name)) conflicts.add(name);
+      if (byName.has(name)) evidenceFor(conflicts, name).reasons.add(duplicate);
       else byName.set(name, row);
     }
     return byName;
   };
-  const byCatalog = index(catalog);
-  for (const [name, model] of index(models)) {
+  const byCatalog = index(catalog, '定价目录中有多条同名记录。');
+  for (const [name, model] of index(models, '公开价格快照中有重复的对外名。')) {
     const current = byCatalog.get(name);
-    if (current && (model.priced === false
-      || fields.some((field) => model[field] !== undefined && current[field] !== undefined
-        && model[field] !== current[field]))) conflicts.add(name);
+    // With duplicates there is no unique pair to compare. Never choose one as evidence.
+    if (!current || conflicts.has(name)) continue;
+    const differing = fields.filter(field => model[field] !== undefined && current[field] !== undefined
+      && model[field] !== current[field]);
+    if (differing.length) evidenceFor(conflicts, name).fields = differing;
+    if (model.priced === false) evidenceFor(conflicts, name).reasons.add('价格来源对是否已定价的记录不一致。');
   }
   return conflicts;
 }
@@ -1312,12 +1329,14 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     return { salesByName: known, repeatedSales: repeated, adminIdentities: identities };
   }, [admin, showAll, catalogQuery.data, catalogQuery.isError]);
   const conflictingNames = useMemo(() => {
-    const conflicts = admin ? pricingSnapshotConflicts(models, catalogRecords) : new Set<string>();
-    for (const name of repeatedSales) conflicts.add(name);
-    for (const [name, row] of salesByName) if (row.price_status === 'conflict') conflicts.add(name);
+    const conflicts = admin ? pricingSnapshotConflicts(models, catalogRecords) : new Map<string, ConflictEvidence>();
+    for (const name of repeatedSales) evidenceFor(conflicts, name).reasons.add('销售关联目录中有重复的对外名。');
+    for (const [name, row] of salesByName) {
+      if (row.price_status === 'conflict') evidenceFor(conflicts, name).reasons.add('定价目录中有多条同名记录。');
+    }
     for (const row of [...models.filter(row => !isUnpriced(row)), ...catalogRecords]) {
       const name = pricingNameKey(row.model_name);
-      if (salesByName.get(name)?.price_status === 'pending') conflicts.add(name);
+      if (salesByName.get(name)?.price_status === 'pending') evidenceFor(conflicts, name).reasons.add('价格来源对是否已定价的记录不一致。');
     }
     return conflicts;
   }, [admin, models, catalogRecords, salesByName, repeatedSales]);
@@ -1615,17 +1634,26 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       ? t('已保存候选为零') : t('采购成本未知或未核实')}</small>;
   };
 
-  const renderConflictRow = (row: PriceRow, colSpan: number) => (
-    <tr key={row.model_name}>
-      <td colSpan={colSpan} data-col={t('待核对')}>
-        <div className="mpg-conflict">
-          <strong className="mpg-model">{row.model_name}</strong>
-          {showAll && renderSavedSourceStatus(row)}
-          <span>{t('同名价格记录不一致。已暂停显示价格和编辑，请刷新后核对。')}</span>
-        </div>
-      </td>
-    </tr>
-  );
+  const renderConflictRow = (row: PriceRow, colSpan: number) => {
+    const evidence = admin && showAll ? conflictingNames.get(pricingNameKey(row.model_name)) : undefined;
+    return (
+      <tr key={row.model_name}>
+        <td colSpan={colSpan} data-col={t('待核对')}>
+          <div className="mpg-conflict">
+            <strong className="mpg-model">{row.model_name}</strong>
+            {showAll && renderSavedSourceStatus(row)}
+            <span>{t('同名价格记录不一致。已暂停显示价格和编辑，请刷新后核对。')}</span>
+            {evidence && <div>
+              {[...evidence.reasons].map(reason => <div key={reason}>{t(reason)}</div>)}
+              {evidence.fields.length > 0 && t('公开快照与定价目录的不同字段：{{fields}}', {
+                fields: evidence.fields.map(field => t(PRICE_FIELD_LABELS[field])).join(', '),
+              })}
+            </div>}
+          </div>
+        </td>
+      </tr>
+    );
+  };
 
   /** 展开详情行：上下文 / 能力（本地化）/ 计价类型 / 官方价对照 / 悬空定价说明。 */
   const renderDetailRow = (row: PublicPricingModel, colSpan: number): ReactNode => (

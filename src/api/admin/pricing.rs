@@ -452,7 +452,7 @@ pub(crate) fn build_public_pricing(
                     // count 套餐视角实付按次价：有则原值、无则 null（前端显示「按固定额度」）。
                     "effective_count_price": p.count_price,
                     // 模型倍率（实付价 = 基准 × 本倍率 × 组倍率；缺省 1.0）。
-                    "model_ratio": ratios.model_ratio(name),
+                    "model_ratio": ratios.model_ratio(&p.model_name),
                     // 官方价：仅展示用（CNY/百万 token），缺失为 null（前端不显示折扣）。
                     "official_input_price": p.official_input_price,
                     "official_output_price": p.official_output_price,
@@ -2567,6 +2567,37 @@ mod tests {
             Value::Null,
             "未定价行没有可算的实付价 → model_ratio = null"
         );
+    }
+
+    #[test]
+    fn public_pricing_uses_the_sale_rows_spelling_for_legacy_ratio_collisions() {
+        let dir = TempDir::new().unwrap();
+        let backing = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let pricing = PricingStore::new(Arc::clone(&backing));
+        pricing
+            .upsert_price(ModelPrice::new("Public-Name", 1.0, 2.0))
+            .unwrap();
+        let mut legacy = RatioConfig::default();
+        legacy.model_ratio.insert("Public-Name".to_owned(), 2.0);
+        legacy.model_ratio.insert("public-name".to_owned(), 3.0);
+        // Normal writes reject such collisions; load a persisted legacy configuration.
+        backing.put("ratio_config", &legacy).unwrap();
+        pricing.load().unwrap();
+        for name in ["public-name", "PUBLIC-NAME"] {
+            let payload = build_public_pricing(
+                &pricing,
+                &public_metadata_registry(),
+                &ExchangeRateService::new(),
+                aggregated(&[(name, None)]),
+                "token",
+                "default",
+                None,
+                false,
+            );
+            let row = &payload["data"]["models"][0];
+            assert_eq!(row["model_name"], json!(name));
+            assert_eq!(row["model_ratio"], json!(2.0));
+        }
     }
 
     /// PP-02 数据用例（与 fe 的桩对齐）：count 型模型在 **token 套餐**用户
