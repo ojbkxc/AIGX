@@ -484,6 +484,37 @@ impl SubscriptionStore {
         subs
     }
 
+    /// Read usage and its current-cycle reservations from the same index snapshot.
+    /// An incomplete index must not present unknown reservations as zero.
+    pub(crate) fn list_with_reserved_quota(
+        &self,
+        user_id: &str,
+    ) -> (Vec<UserSubscription>, HashMap<String, i64>) {
+        let index = self.index.read();
+        let mut subscriptions: Vec<_> = index.for_user(user_id).cloned().collect();
+        let reserved = if index.load_complete {
+            subscriptions
+                .iter()
+                .map(|sub| {
+                    let amount = index
+                        .holds
+                        .get(&sub.id)
+                        .into_iter()
+                        .flatten()
+                        .filter(|hold| hold.cycle == sub.last_reset_time)
+                        .fold(0i64, |sum, hold| sum.saturating_add(hold.amount.max(0)))
+                        .min(sub.amount_used.max(0));
+                    (sub.id.clone(), amount)
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        drop(index);
+        subscriptions.sort_by(|a, b| b.end_time.cmp(&a.end_time).then(b.id.cmp(&a.id)));
+        (subscriptions, reserved)
+    }
+
     /// 用户的活跃订阅（动态判断过期，end_time 升序——优先消耗快到期的）
     pub fn find_active(&self, user_id: &str, now: i64) -> Vec<UserSubscription> {
         let mut subs: Vec<UserSubscription> = self
@@ -1062,6 +1093,69 @@ mod tests {
                 updated_at: now,
             })
             .unwrap()
+    }
+
+    #[test]
+    fn quota_view_keeps_same_and_different_plan_purchases_independent() {
+        let store = sub_store();
+        let first = active_sub(&store, 100, 3600);
+        let mut same_plan = first.clone();
+        same_plan.id = "same-plan-same-end".into();
+        store.create(same_plan.clone()).unwrap();
+        let mut other_plan = first.clone();
+        other_plan.id = "other-plan-other-end".into();
+        other_plan.plan_id = "p2".into();
+        other_plan.end_time += 86_400;
+        store.create(other_plan.clone()).unwrap();
+        let mut other_user = first.clone();
+        other_user.id = "other-user".into();
+        other_user.user_id = "u2".into();
+        store.create(other_user.clone()).unwrap();
+
+        assert!(store.try_charge(&first.id, 10));
+        let hold = store.try_reserve(&first.id, 20).unwrap().unwrap();
+        let _ = store.try_reserve(&other_user.id, 40).unwrap().unwrap();
+        let (rows, reserved) = store.list_with_reserved_quota("u1");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, other_plan.id);
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.id == first.id)
+                .unwrap()
+                .amount_used,
+            30
+        );
+        assert_eq!(reserved.get(&first.id), Some(&20));
+        assert_eq!(reserved.get(&same_plan.id), Some(&0));
+        assert_eq!(reserved.get(&other_plan.id), Some(&0));
+        assert!(!reserved.contains_key(&other_user.id));
+
+        store.settle(&first.id, &hold, 12);
+        let (rows, reserved) = store.list_with_reserved_quota("u1");
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.id == first.id)
+                .unwrap()
+                .amount_used,
+            22
+        );
+        assert_eq!(reserved.get(&first.id), Some(&0));
+    }
+
+    #[test]
+    fn quota_view_omits_holds_from_a_previous_cycle_or_incomplete_index() {
+        let store = sub_store();
+        let sub = active_sub(&store, 100, 3600);
+        let _ = store.try_reserve(&sub.id, 40).unwrap().unwrap();
+        store.apply_reset(&sub.id, 1, 0).unwrap();
+        let _ = store.try_reserve(&sub.id, 10).unwrap().unwrap();
+        let (rows, reserved) = store.list_with_reserved_quota("u1");
+        assert_eq!(rows[0].amount_used, 10);
+        assert_eq!(reserved.get(&sub.id), Some(&10));
+        store.index.write().load_complete = false;
+        let (rows, reserved) = store.list_with_reserved_quota("u1");
+        assert_eq!(rows.len(), 1);
+        assert!(reserved.is_empty());
     }
 
     #[test]

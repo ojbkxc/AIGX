@@ -109,10 +109,16 @@ pub async fn handle_subscription_self(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user = verify_user(&state, &headers).await?;
-    let subs = state.subscription_store.list_by_user(&user.id);
+    let (subs, reserved) = state.subscription_store.list_with_reserved_quota(&user.id);
     let items: Vec<Value> = subs
         .iter()
-        .map(|s| sub_json(s, state.plan_store.get(&s.plan_id).as_ref()))
+        .map(|s| {
+            let mut item = sub_json(s, state.plan_store.get(&s.plan_id).as_ref());
+            if let (Some(object), Some(amount)) = (item.as_object_mut(), reserved.get(&s.id)) {
+                object.insert("amount_reserved".into(), json!(amount));
+            }
+            item
+        })
         .collect();
     let membership = effective_membership(&subs, chrono::Utc::now().timestamp());
     Ok(Json(

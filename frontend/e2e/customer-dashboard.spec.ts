@@ -82,6 +82,14 @@ test('customer dashboard shows self-service, fetches the selected Key only on cl
   await workflow.getByRole('link', { name: '快速接入' }).click();
   await expect(page).toHaveURL(/\/keys$/);
   await expect(page.getByRole('region', { name: '快速接入' }).getByText('查看 curl 示例')).toBeVisible();
+  await page.goto('/wallet?tab=subscriptions');
+  const packList = page.getByRole('table', { name: '当前套餐额度包' });
+  const pack = packList.getByRole('row').filter({ hasText: '我的月度套餐' });
+  await expect(pack).toBeVisible();
+  await expect(pack.getByText('2,366 额度', { exact: true })).toBeVisible();
+  await expect(pack).toContainText('已用（含预占）：234 额度');
+  await expect(packList).not.toContainText('不应出现的订阅');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
 });
 
 test('administrator keeps the system dashboard and no customer invitation or copying shortcut', async ({ page }) => {

@@ -206,11 +206,12 @@ describe('Wallet 失败态（C 组 P1）', () => {
     vi.useFakeTimers();
     vi.setSystemTime(now * 1000);
     const row = (name: string, used: number, total: number, extra = {}) => ({
-      id: name, plan_id: name, plan_name: name, status: 'active', start_time: now - 60,
+      id: `test-${name}`, plan_id: name, plan_name: name, status: 'active', start_time: now - 60,
       end_time: now + 10, amount_total: total, amount_used: used, next_reset_time: 0, ...extra,
     });
     apiMock.subscriptionSelf.mockReturnValue(ok([
-      row('Pro 额度耗尽', 10, 10),
+      row('Pro 额度耗尽', 10, 10, { amount_reserved: 0 }),
+      row('暂时预占', 10, 10, { amount_reserved: 3 }),
       row('不限用量', 999, 0),
       row('Plus 待生效', 0, 10, { start_time: now + 5 }),
       row('异常订阅', 0, 10, { status: 'other' }),
@@ -223,14 +224,57 @@ describe('Wallet 失败态（C 组 P1）', () => {
       expect(within(tr).getByText(text)).toBeTruthy();
     };
     status('Pro 额度耗尽', '额度已用完');
+    status('暂时预占', '暂无可用额度');
     status('不限用量', '生效中');
+    expect(screen.queryByText('Plus 待生效')).toBeNull();
+    const packTable = screen.getByRole('table', { name: '当前套餐额度包' });
+    fireEvent.click(screen.getByRole('button', { name: /其他订阅记录/ }));
     status('Plus 待生效', '未开始');
     status('异常订阅', '状态未知');
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     status('Plus 待生效', '生效中');
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(packTable.isConnected).toBe(false);
+    expect(screen.getByText('当前没有有效套餐额度包。')).toBeTruthy();
     status('不限用量', '已到期');
     status('Pro 额度耗尽', '已到期');
+    expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
+  });
+
+  it.each(['overview', 'subscriptions'])('shows separate current balances for overlapping purchases in %s', async (tab) => {
+    const now = 1_800_000_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(now * 1000);
+    primeAllSuccess();
+    const sold = (id: string, name: string, end: number, used: number, extra = {}) => ({
+      id, plan_id: name, plan_name: name, status: 'active', billing_mode: 'token',
+      start_time: now - 10, end_time: end, amount_total: 6000, amount_used: used, next_reset_time: 0, ...extra,
+    });
+    apiMock.subscriptionSelf.mockReturnValue(ok([
+      sold('pro-next', 'Pro', now + 86400, 1000, { amount_total: 12000, amount_reserved: 200 }),
+      sold('plus-b', 'Plus', now + 60, 5900, { amount_reserved: 0 }),
+      sold('plus-a', 'Plus', now + 60, 100, { amount_reserved: 20 }),
+      sold('legacy', '月卡', now + 1, 5, { billing_mode: 'count' }),
+      sold('past', '旧包', now, 100),
+      sold('foreign', '其他用户额度包', now + 120, 100, { user_id: 'different-user' }),
+      sold('cancel', '取消包', now + 120, 0, { status: 'cancelled' }),
+    ]));
+    render(<MemoryRouter initialEntries={[`/wallet?tab=${tab}`]}><Wallet /></MemoryRouter>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const table = screen.getByRole('table', { name: '当前套餐额度包' });
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(rows.map((r) => r.querySelector('code')?.textContent)).toEqual(['legacy', 'plus-a', 'plus-b', 'pro-next']);
+    expect(rows.map((r) => r.querySelector('td')?.textContent)).toEqual(['5,995 额度', '5,900 额度', '100 额度', '11,000 额度']);
+    expect(rows[0].textContent).toContain('按次计费');
+    expect(rows[0].textContent).toContain('已用（含预占）：5 额度');
+    expect(rows[1].textContent).toContain('已结算用量：80 额度');
+    expect(rows[1].textContent).toContain('预占额度：20 额度');
+    expect(rows[3].textContent).toContain('已结算用量：800 额度');
+    expect(rows[1].textContent).toContain(new Date((now + 60) * 1000).toLocaleString('zh-CN'));
+    expect(within(table).queryByText('旧包')).toBeNull();
+    expect(within(table).queryByText('取消包')).toBeNull();
+    expect(screen.queryByText('其他用户额度包')).toBeNull();
+    expect(screen.getByText('钱包可用额度')).toBeTruthy();
     expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
   });
 
@@ -646,6 +690,7 @@ describe('Wallet workspace navigation and plan terms', () => {
     fireEvent.click(buy);
     const dialog = await screen.findByRole('dialog', { name: '确认购买订阅' });
     expect(dialog.textContent).toContain(notice);
+    expect(dialog.textContent).toContain('每次购买单独计时，不会延长已有套餐的到期时间。');
     expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
   });
 });

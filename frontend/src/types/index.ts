@@ -516,8 +516,10 @@ export interface UserSubscriptionItem {
   plan_id: string;
   /** 订阅总配额（0 = 不限） */
   amount_total: number;
-  /** 已用配额 */
+  /** 已扣及暂时预占配额 */
   amount_used: number;
+  /** 当前周期暂时预占的部分，是 amount_used 的子集；旧服务可能不提供 */
+  amount_reserved?: number;
   start_time: number;
   end_time: number;
   /** active / expired / cancelled */

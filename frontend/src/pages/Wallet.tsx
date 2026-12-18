@@ -98,9 +98,12 @@ interface SubPlan {
 /** 我的订阅实例（#85，对齐后端 /api/subscription/self） */
 interface MySubscription {
   id: string;
+  user_id?: string;
   plan_id: string;
   amount_total: number;
   amount_used: number;
+  amount_reserved?: number;
+  billing_mode?: string;
   start_time: number;
   end_time: number;
   status: string;
@@ -208,6 +211,7 @@ export default function Wallet(): JSX.Element {
   // 订阅（#85 套餐订阅化）
   const [subPlans, setSubPlans] = useState<SubPlan[]>([]);
   const [mySubs, setMySubs] = useState<MySubscription[]>([]);
+  const [showOtherSubs, setShowOtherSubs] = useState(false);
   const [subscriptionRead, setSubscriptionRead] = useState<SectionRead>('loading');
   const [subscriptionClock, setSubscriptionClock] = useState(() => Math.floor(Date.now() / 1000));
 
@@ -313,6 +317,7 @@ export default function Wallet(): JSX.Element {
     setInviteLoading(true);
     setAffCode('');
     setSubscriptionRead('loading');
+    setShowOtherSubs(false);
     setSubPlans([]);
     setMySubs([]);
 
@@ -589,7 +594,7 @@ export default function Wallet(): JSX.Element {
   };
 
   const handleBuySubscription = (p: SubPlan) => {
-    if (!accountId || !currentSubscriptionStorage || currentSubscriptionStorage.unavailable || pendingSubscription) return;
+    if (subscriptionRead !== 'ready' || !accountId || !currentSubscriptionStorage || currentSubscriptionStorage.unavailable || pendingSubscription) return;
     const rate = epay?.price;
     const raw = typeof rate === 'number' && rate > 0 && typeof p.price === 'number' && p.price >= 0
       ? rate * p.price : NaN;
@@ -601,6 +606,10 @@ export default function Wallet(): JSX.Element {
       message: (
         <>
           {t('即将以余额购买订阅「{{name}}」，将从余额扣费，订阅期间消耗优先走订阅配额池。', { name: p.name })}
+          {p.description && <><br />{p.description}</>}
+          <br />{t('本次有效期')}：{fmtSubDuration(p)}
+          <br />{t('每次购买单独计时，不会延长已有套餐的到期时间。')}
+          {p.upgrade_group && <><br />{t('购买后用户组')}：{p.upgrade_group}</>}
           {p.total_amount ? <><br />{t('订阅总配额')}：{fmtQuotaBoth(p.total_amount)}</> : null}
           <br />{t(walletOverflowPolicy(p.allow_wallet_overflow))}
           <br />{t('售价')}：{fmtYuan(Number(p.price || 0))}
@@ -836,9 +845,24 @@ export default function Wallet(): JSX.Element {
         !Number.isSafeInteger(s.amount_used) || s.amount_used < 0) {
       return { cls: neutral, text: t('状态未知') };
     }
-    if (s.amount_total > 0 && s.amount_used >= s.amount_total) return { cls: neutral, text: t('额度已用完') };
+    if (s.amount_total > 0 && s.amount_used >= s.amount_total) {
+      return { cls: neutral, text: s.amount_reserved === 0 ? t('额度已用完') : t('暂无可用额度') };
+    }
     return { cls: 'badge badge-success', text: t('生效中') };
   };
+
+  const activePeriod = (sub: MySubscription) => sub.status === 'active'
+    && Number.isSafeInteger(sub.start_time) && Number.isSafeInteger(sub.end_time)
+    && sub.start_time <= subscriptionClock && subscriptionClock < sub.end_time;
+  // The self endpoint is account-scoped. Do not show explicitly foreign
+  // records if an older or malformed server sends a mixed response.
+  const accountPacks = mySubs.filter((sub) => sub.user_id == null || sub.user_id === accountId);
+  const currentPacks = accountPacks.filter(activePeriod).sort((a, b) =>
+    a.end_time - b.end_time || a.start_time - b.start_time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const otherPacks = accountPacks.filter((sub) => !activePeriod(sub));
+  const quotaValue = (value: number | undefined) => value !== undefined && Number.isSafeInteger(value) && value >= 0;
+  const packMode = (mode?: string) => mode === 'count' ? t('按次计费')
+    : mode === '' || mode === 'token' ? t('按量计费') : t('未知');
 
   // 关键请求失败（支付信息 / 账户信息）→ 错误态（横幅 + 重试），
   // 不能落到下方「未配置易支付」分支把故障误报成未启用。
@@ -887,7 +911,7 @@ export default function Wallet(): JSX.Element {
               <div className="wallet-value-18">{me.email || '—'}</div>
             </div>
             <div>
-              <div className="wallet-label">{t('可用额度')}</div>
+              <div className="wallet-label">{t('钱包可用额度')}</div>
               <div className="wallet-value-22 wallet-accent"><QuotaAmount value={remaining} unit showExact /></div>
               {remainingForEstimate !== undefined && epay && typeof epay.price === 'number' && epay.price > 0 ? (
                 <div className="wallet-sub">{t('按当前倍率估算：{{amount}}，非现金余额', { amount: fmtYuan(yuanOf(remainingForEstimate)) })}</div>
@@ -900,6 +924,49 @@ export default function Wallet(): JSX.Element {
           </div>
         </Card>
       ) : null}
+
+      {(section === 'overview' || section === 'subscriptions') && accountId && (
+        <Card title={t('当前套餐额度包')}>
+          <p className="wallet-note">{t('每笔额度单独列出，按到期时间排列，不计入钱包余额。')}</p>
+          {subscriptionRead === 'loading' ? <p role="status">{t('加载中…')}</p> : null}
+          {subscriptionRead === 'error' && !currentPacks.length ? <p role="alert">{t('部分数据加载失败，请刷新重试')}</p> : null}
+          {subscriptionRead === 'ready' && !currentPacks.length ? <p>{t('当前没有有效套餐额度包。')}</p> : null}
+          {currentPacks.length > 0 && <div className="table-wrapper table-wrapper-scroll">
+            <table className="dense-table wallet-pack-table" aria-label={t('当前套餐额度包')}>
+              <thead><tr>
+                <th>{t('套餐')}</th><th>{t('剩余额度')}</th><th>{t('用量明细')}</th>
+                <th>{t('到期时间')}</th><th>{t('状态')}</th>
+              </tr></thead>
+              <tbody>{currentPacks.map((sub) => {
+                const valid = quotaValue(sub.amount_total) && quotaValue(sub.amount_used);
+                const reserved = sub.amount_reserved;
+                const split = reserved !== undefined && quotaValue(reserved) && reserved <= sub.amount_used;
+                const badge = subStatusBadge(sub);
+                return (
+                  <tr key={sub.id}>
+                    <th scope="row">
+                      <span>{sub.plan_name || sub.plan_id}</span>
+                      <small className="wallet-unit-sub">{t('订阅编号')}：<code>{sub.id}</code></small>
+                      <small className="wallet-unit-sub">{packMode(sub.billing_mode)}</small>
+                    </th>
+                    <td data-label={t('剩余额度')}>{!valid ? '—' : sub.amount_total === 0 ? t('不限') : fmtQuotaUnit(Math.max(0, sub.amount_total - sub.amount_used))}</td>
+                    <td data-label={t('用量明细')}>{valid ? <>
+                      <span>{split ? t('已结算用量') : t('已用（含预占）')}：{fmtQuotaUnit(split ? sub.amount_used - reserved : sub.amount_used)}</span>
+                      {split && reserved > 0 && <small className="wallet-unit-sub">{t('预占额度')}：{fmtQuotaUnit(reserved)}</small>}
+                      <small className="wallet-unit-sub">{t('订阅总配额')}：{sub.amount_total === 0 ? t('不限') : fmtQuotaUnit(sub.amount_total)}</small>
+                    </> : '—'}</td>
+                    <td data-label={t('到期时间')}>
+                      {formatDateTime(sub.end_time, i18n.language)}
+                      {sub.next_reset_time > 0 && <small className="wallet-unit-sub">{t('下次重置')}：{formatDateTime(sub.next_reset_time, i18n.language)}</small>}
+                    </td>
+                    <td data-label={t('状态')}><span className={badge.cls}>{badge.text}</span></td>
+                  </tr>
+                );
+              })}</tbody>
+            </table>
+          </div>}
+        </Card>
+      )}
 
       {criticalFailed ? (
         <Card>
@@ -1030,6 +1097,7 @@ export default function Wallet(): JSX.Element {
                     </div>
                   )}
                 </div>
+                <p className="wallet-plan-policy">{t('每次购买单独计时，不会延长已有套餐的到期时间。')}</p>
                 <p className="wallet-plan-policy">{t(walletOverflowPolicy(p.allow_wallet_overflow))}</p>
                 {p.description && (
                   <p className="wallet-plan-desc">{p.description}</p>
@@ -1037,7 +1105,7 @@ export default function Wallet(): JSX.Element {
                 <Button
                   size="sm"
                   className="wallet-plan-buy"
-                  disabled={buyingSubId !== null || p.allow_balance_pay === false || !currentSubscriptionStorage
+                  disabled={subscriptionRead !== 'ready' || buyingSubId !== null || p.allow_balance_pay === false || !currentSubscriptionStorage
                     || currentSubscriptionStorage.unavailable || Boolean(pendingSubscription)}
                   onClick={() => handleBuySubscription(p)}
                 >
@@ -1049,8 +1117,11 @@ export default function Wallet(): JSX.Element {
             ))}
           </div>
 
-          {/* 我的订阅列表 */}
-          {mySubs.length > 0 && (
+          {otherPacks.length > 0 && <button type="button" aria-expanded={showOtherSubs}
+            className="btn btn-sm btn-outline" onClick={() => setShowOtherSubs(!showOtherSubs)}>
+            {t('其他订阅记录（{{count}}）', { count: otherPacks.length })}
+          </button>}
+          {otherPacks.length > 0 && showOtherSubs && (
             <div className="table-wrapper table-wrapper-scroll">
               <table className="dense-table">
                 <thead>
@@ -1063,7 +1134,7 @@ export default function Wallet(): JSX.Element {
                   </tr>
                 </thead>
                 <tbody>
-                  {mySubs.map((s) => {
+                  {otherPacks.map((s) => {
                     const badge = subStatusBadge(s);
                     const active = s.status === 'active' && s.start_time <= subscriptionClock && s.end_time > subscriptionClock;
                     return (
