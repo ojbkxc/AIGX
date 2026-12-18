@@ -26,7 +26,7 @@
 import {
   LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package, Tag,
   Settings, MessageSquare, Boxes, Bot, Headphones, UserRound,
-  Route as RouteIcon, Flame, Sparkles,
+  Route as RouteIcon, Flame, Sparkles, Plug, ListChecks,
   Receipt, ClipboardList,
   type LucideIcon,
 } from 'lucide-react';
@@ -93,6 +93,8 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/channels', labelKey: '供应渠道', icon: Satellite, adminOnly: true, group: 'gateway' },
   { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true, group: 'gateway' },
   { key: '/routing', labelKey: '路由网络', icon: RouteIcon, adminOnly: true, group: 'gateway' },
+  { key: '/plugin-center', labelKey: '插件中心', icon: Plug, adminOnly: true, group: 'gateway' },
+  { key: '/plugin-compatibility', labelKey: '兼容矩阵', icon: ListChecks, adminOnly: true, group: 'gateway' },
   // 分发与商业化
   { key: '/keys', labelKey: 'API 密钥', icon: KeyRound, group: 'distribution' },
   { key: '/logs', labelKey: '用量日志', icon: ScrollText, group: 'distribution' },

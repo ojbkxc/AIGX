@@ -1,0 +1,274 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import PluginOverview from './PluginOverview';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+type Reply = { status: number; body?: unknown };
+
+function stubFetch(handler: (url: string) => Reply | undefined) {
+  const fn = vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const reply = handler(url) ?? { status: 404, body: { success: false } };
+    return {
+      ok: reply.status >= 200 && reply.status < 300,
+      status: reply.status,
+      json: async () => reply.body ?? { success: false },
+    };
+  });
+  vi.stubGlobal('fetch', fn);
+  return fn;
+}
+
+const sha = 'a'.repeat(64);
+const hash = 'b'.repeat(64);
+const accountId = '00000000-0000-4000-8000-000000000001';
+const sourceLock = {
+  id: 'agent2api-wasm-atomcode', version: '0.1.0-beta.2', target: 'wasm32-unknown-unknown',
+  catalog_sha256: sha, archive_sha256: hash, archive_bytes: 100,
+};
+
+function ok(data: unknown): Reply {
+  return { status: 200, body: { success: true, data } };
+}
+
+function healthyBackend(overrides: Partial<Record<string, Reply>> = {}) {
+  return (url: string): Reply | undefined => {
+    if (overrides[url]) return overrides[url];
+    if (url === '/api/plugins/sources') {
+      return ok({
+        mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false,
+        sources: [{
+          id: 'community', url: 'https://plugins.example.test/catalog.json', revision: 2, trusted_keys: [],
+          snapshot: {
+            revision: 5, source_revision: 2, catalog_sha256: sha, fetched_at_utc_ms: 1,
+            schema_version: 2, entries: [], omitted_entries: 0,
+          },
+        }],
+      });
+    }
+    if (url === '/api/plugins/installs') {
+      return ok({
+        mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false,
+        installs: [
+          {
+            plugin_id: 'atomcode', revision: 3, state: 'approved', active_version: null,
+            versions: {
+              '0.1.0-beta.2': {
+                version: '0.1.0-beta.2', package_kind: 'provider_wasm', category: 'agent',
+                verification_state: 'unsigned', signature_state: 'unsigned', archive_sha256: hash, installed: false,
+              },
+            },
+          },
+          {
+            plugin_id: 'deepseek-web', revision: 4, state: 'enabled', active_version: '0.1.0-beta.1',
+            versions: {
+              '0.1.0-beta.1': {
+                version: '0.1.0-beta.1', package_kind: 'provider_wasm', category: 'web',
+                verification_state: 'verified', signature_state: 'verified', archive_sha256: hash, installed: true,
+              },
+            },
+          },
+        ],
+      });
+    }
+    if (url === '/api/plugins/provider-accounts') {
+      return ok({
+        accounts: [
+          {
+            id: 'acct-1', tenant_id: 'tenant-a', channel_id: 'ch-1', provider: 'agent2api-wasm-atomcode',
+            status: 'pending_login', revision: 2, generation: 1,
+            credential: { present: false, version: null, updated_at_ms: null, expires_at_ms: null },
+            dispatch: { eligible: false, reason: 'login_pending' },
+          },
+          {
+            id: 'acct-2', tenant_id: 'tenant-a', channel_id: 'ch-2', provider: 'agent2api-wasm-deepseek-web',
+            status: 'active', revision: 3, generation: 1,
+            credential: { present: true, version: 1, updated_at_ms: 1, expires_at_ms: Date.now() + 600000 },
+            dispatch: { eligible: true, reason: 'eligible' },
+          },
+        ],
+      });
+    }
+    if (url === '/api/plugins/checkins') {
+      return ok({
+        mode: 'admin_upstream_checkin', customer_checkin_separate: true, auto_checkin_default: false,
+        host_available: false,
+        accounts: [
+          {
+            account_id: 'acct-1', plugin_id: 'agent2api-wasm-atomcode', plugin_version: '0.1.0-beta.2',
+            package_digest: sha, account_revision: 2, account_active: true,
+            capability: { state: 'unsupported', reason: 'provider_declares_no_checkin', method: null, declared: null },
+            plan: { cron: '0 8 * * *', timezone: 'Asia/Shanghai', auto_enabled: false, revision: 0, exists: false, updated_utc_ms: null },
+            latest: null, history_count: 0,
+          },
+          {
+            account_id: 'acct-2', plugin_id: 'agent2api-wasm-deepseek-web', plugin_version: '0.1.0-beta.1',
+            package_digest: sha, account_revision: 3, account_active: true,
+            capability: { state: 'supported', reason: 'declared_checkin', method: 'manual', declared: null },
+            plan: { cron: '0 8 * * *', timezone: 'Asia/Shanghai', auto_enabled: true, revision: 1, exists: true, updated_utc_ms: 2 },
+            latest: {
+              occurrence_day: '2026-12-18', due_utc_ms: 1, trigger: 'manual', status: 'confirmed',
+              claimed_utc_ms: 1, started_utc_ms: 1, finished_utc_ms: 2,
+              verification: { outcome: 'checked_in', at_utc_ms: 2 },
+            },
+            history_count: 1,
+          },
+        ],
+      });
+    }
+    if (url === '/api/plugins/accounts/pre-enrollments') {
+      return ok({
+        accounts: [{
+          id: accountId, instance_id: '00000000-0000-4000-8000-000000000002',
+          revision: 3, status: 'pre_enrolled', runtime_authorized: false, source_lock: sourceLock,
+        }],
+      });
+    }
+    if (url.endsWith('/catalog')) {
+      return ok({
+        catalog: {
+          account_id: accountId, account_revision: 3, instance_id: '00000000-0000-4000-8000-000000000002',
+          source_lock: sourceLock, catalog_revision: 2, model_ids: ['Claude/Model'], origin: 'manual_staging',
+          state: 'draft', approved_model_ids: [], approved_aliases: [],
+          sync_state: 'stale', sync_error: 'upstream_timeout',
+          route_preflight: [{ model_id: 'Claude/Model', route_eligible: false, reason: 'model_not_approved' }],
+          publication_blockers: ['model_not_approved', 'catalog_stale'],
+          published: false, customer_visible: false, route_eligible: false, route_version: 0, published_models: [],
+        },
+      });
+    }
+    if (url === '/api/plugins/package/source-locks') {
+      return ok({ mode: 'offline_source_evidence', locks: [sourceLock] });
+    }
+    return undefined;
+  };
+}
+
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <PluginOverview />
+    </MemoryRouter>,
+  );
+}
+
+describe('PluginOverview unified states', () => {
+  it('shows the same real state across center, accounts, check-in, models and routing with actionable next steps', async () => {
+    stubFetch(healthyBackend());
+    renderPage();
+
+    const install = await screen.findByTestId('overview-install-atomcode');
+    expect(within(install).getByTestId('overview-install-state-atomcode').textContent)
+      .toBe('已批准安装 · 未启用');
+    expect(within(install).queryByText('已启用')).toBeNull();
+    expect(within(install).getByText('待批准启用')).toBeTruthy();
+    expect(within(install).getByText('前往插件中心 →').getAttribute('href'))
+      .toBe('/settings?tab=about&section=settings-sec-maintenance');
+
+    const enabled = screen.getByTestId('overview-install-deepseek-web');
+    expect(within(enabled).getByTestId('overview-install-state-deepseek-web').textContent)
+      .toBe('已批准启用 · 运行器未就绪（不参与路由）');
+    expect(within(enabled).queryByText('已启用')).toBeNull();
+    expect(screen.getByText('运行器未就绪（不参与路由）')).toBeTruthy();
+
+    const pendingAccount = screen.getByTestId('overview-account-acct-1');
+    expect(within(pendingAccount).getByText('待登录')).toBeTruthy();
+    expect(within(pendingAccount).getByText('尚未完成登录，不能参与派发')).toBeTruthy();
+    expect(within(pendingAccount).getByText('前往插件账号 →').getAttribute('href'))
+      .toBe('/channels?tab=provider-accounts');
+    const activeAccount = screen.getByTestId('overview-account-acct-2');
+    expect(within(activeAccount).getByText('已授权')).toBeTruthy();
+    expect(within(activeAccount).getByText('可参与新派发')).toBeTruthy();
+
+    const unsupported = screen.getByTestId('overview-checkin-acct-1');
+    expect(within(unsupported).getByText('不支持签到')).toBeTruthy();
+    expect(within(unsupported).getByText('插件声明不提供签到。')).toBeTruthy();
+    expect(within(unsupported).getByText('自动签到关闭')).toBeTruthy();
+    expect(within(unsupported).getByText('此插件/账号未提供上游签到（不适用，不当作失败，也不阻塞推理）。')).toBeTruthy();
+    const supported = screen.getByTestId('overview-checkin-acct-2');
+    expect(within(supported).getByText('支持签到')).toBeTruthy();
+    expect(within(supported).getByText(/已确认签到成功/)).toBeTruthy();
+    expect(within(supported).getByText('自动签到已开启')).toBeTruthy();
+    expect(screen.getByText('运行器未就绪：不会执行签到')).toBeTruthy();
+
+    const model = await screen.findByTestId(`overview-model-${accountId}`);
+    expect(within(model).getByText(/审核状态/).textContent).toContain('草稿');
+    expect(within(model).getByText(/同步状态/).textContent).toContain('同步已过期');
+    expect(within(model).getByText('未发布 · 不进入客户模型列表或路由')).toBeTruthy();
+    expect(within(model).getByText('客户规则不可见')).toBeTruthy();
+    expect(within(model).getByText('当前无可路由模型')).toBeTruthy();
+    expect(within(model).getByText(/模型同步失败/)).toBeTruthy();
+    expect(within(model).getByText('模型尚未审核通过')).toBeTruthy();
+    expect(within(model).getByText('模型同步已过期，请重新同步或手工暂存')).toBeTruthy();
+    expect(within(model).getAllByText('前往模型审核 →').every(link =>
+      link.getAttribute('href') === '/channels?tab=plugin-accounts')).toBe(true);
+
+    const preflight = screen.getByTestId(`overview-preflight-${accountId}-Claude/Model`);
+    expect(within(preflight).getByText('模型未审核通过')).toBeTruthy();
+    expect(within(preflight).getByText('前往模型审核 →').getAttribute('href'))
+      .toBe('/channels?tab=plugin-accounts');
+
+    const route = screen.getByTestId(`overview-route-${accountId}-Claude/Model`);
+    expect(within(route).getByText('模型未审核通过')).toBeTruthy();
+    expect(within(route).getByText('前往模型审核 →')).toBeTruthy();
+    expect(screen.getByText('可路由模型：0')).toBeTruthy();
+    expect(screen.getByText('被排除模型：1')).toBeTruthy();
+    expect(screen.getByText('客户 API（/v1/models）与网页当前没有已发布的插件模型；未发布模型不会出现。'))
+      .toBeTruthy();
+
+    expect(screen.getByText('已记录 {{count}} 条来源固定证据。')).toBeTruthy();
+    expect(screen.getByTestId('overview-endpoint-sources').textContent).toContain('已读取');
+    expect(screen.getByTestId('overview-endpoint-source-locks').textContent).toContain('/api/plugins/package/source-locks');
+  });
+
+  it('distinguishes 503 disabled, 404 not integrated and errors without treating them as empty', async () => {
+    stubFetch(healthyBackend({
+      '/api/plugins/sources': { status: 404 },
+      '/api/plugins/installs': { status: 503 },
+      '/api/plugins/provider-accounts': { status: 500 },
+      '/api/plugins/checkins': { status: 404 },
+      '/api/plugins/accounts/pre-enrollments': { status: 503 },
+      '/api/plugins/package/source-locks': ok({ mode: 'offline_source_evidence', locks: [] }),
+    }));
+    renderPage();
+
+    const center = screen.getByTestId('overview-center');
+    await waitFor(() => expect(within(center).getByText(/后端尚未接入该接口（404）/)).toBeTruthy());
+    expect(within(center).getByText(/该接口返回 503：当前部署未启用，不能视为空列表或已就绪。/)).toBeTruthy();
+    expect(within(center).queryByText('尚未配置插件源。')).toBeNull();
+    expect(within(center).queryByText('暂无插件安装记录。')).toBeNull();
+
+    const accounts = screen.getByTestId('overview-accounts');
+    await waitFor(() => expect(within(accounts).getByText(/读取失败（HTTP \{\{status\}\}）/)).toBeTruthy());
+    expect(within(accounts).queryByText('暂无插件供应账号。')).toBeNull();
+
+    const checkins = screen.getByTestId('overview-checkins');
+    await waitFor(() => expect(within(checkins).getByText(/后端尚未接入该接口（404）/)).toBeTruthy());
+    expect(within(checkins).queryByText('暂无上游签到账号。')).toBeNull();
+
+    const models = screen.getByTestId('overview-models');
+    await waitFor(() => expect(within(models).getByText(/该接口返回 503/)).toBeTruthy());
+    expect(within(models).queryByText('暂无账号预登记与模型草稿。')).toBeNull();
+
+    expect(screen.getByTestId('overview-endpoint-sources').textContent).toContain('后端尚未接入（404）');
+    expect(screen.getByTestId('overview-endpoint-installs').textContent).toContain('当前部署未启用');
+    expect(screen.getByTestId('overview-endpoint-accounts').textContent).toContain('读取失败');
+    expect(screen.getByTestId('overview-endpoint-checkins').textContent).toContain('后端尚未接入（404）');
+    expect(screen.getByTestId('overview-endpoint-pre-enrollments').textContent).toContain('当前部署未启用');
+    expect(screen.getByTestId('overview-endpoint-source-locks').textContent).toContain('已读取');
+    expect(screen.getByText('尚未记录来源固定证据。')).toBeTruthy();
+  });
+
+  it('reloads every endpoint on demand', async () => {
+    const fetchMock = stubFetch(healthyBackend());
+    renderPage();
+    await screen.findByTestId('overview-source-community');
+    const before = fetchMock.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: '刷新状态' }));
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before + 5));
+    expect(await screen.findByTestId(`overview-model-${accountId}`)).toBeTruthy();
+  });
+});
