@@ -709,7 +709,17 @@ mod tests {
         );
         assert_eq!(
             foo.snapshot_sha256,
-            group_snapshot_sha256(&[same_a, same_b]).unwrap()
+            group_snapshot_sha256(&[
+                ConflictCandidate {
+                    storage_key: "Foo".into(),
+                    price: same_a,
+                },
+                ConflictCandidate {
+                    storage_key: "foo".into(),
+                    price: same_b,
+                },
+            ])
+            .unwrap()
         );
         let bar = &conflicts[1];
         // Storage keys sort "Bar" before "bar " (ASCII 'B' < 'b').
