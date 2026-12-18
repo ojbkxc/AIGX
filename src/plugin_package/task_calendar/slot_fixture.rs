@@ -99,8 +99,8 @@ fn two_independent_connections_admit_only_one_dispatch_for_the_same_slot() {
         claim(&mut db, SCOPE, 1, PIN, DUE).unwrap()
     };
     let outcomes = std::thread::scope(|scope| {
-        let a = scope.spawn(&attempt);
-        let b = scope.spawn(&attempt);
+        let a = scope.spawn(attempt);
+        let b = scope.spawn(attempt);
         [a.join().unwrap(), b.join().unwrap()]
     });
     assert!(outcomes.contains(&Claim::Admitted));

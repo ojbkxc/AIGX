@@ -1,0 +1,34 @@
+name: Plugin slot PostgreSQL evidence
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - tools/verify_plugin_slot_postgres.py
+      - .github/workflows/plugin-slot-postgres.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    name: Isolated PostgreSQL slot contention
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run throwaway Unix-socket PostgreSQL fixture
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for bin in /usr/lib/postgresql/*/bin; do
+            if [[ -x "$bin/initdb" && -x "$bin/postgres" && -x "$bin/psql" ]]; then
+              "$bin/postgres" --version
+              exec python3 tools/verify_plugin_slot_postgres.py --bin-dir "$bin"
+            fi
+          done
+          echo 'No local PostgreSQL server binaries on this runner' >&2
+          exit 1
