@@ -359,6 +359,19 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
             {state.accounts.map(account => <li key={account.id}>
               <div className="plugin-account-summary"><strong>{account.source_lock.id} · {account.source_lock.version}</strong><br /><code>{account.id}</code></div>
               <span>{account.status === 'revoked' ? t('已撤销') : t('已预登记 · 未启用')}</span>
+              <details className="basis-full">
+                <summary>{t('账号详情')}</summary>
+                <dl className="my-2 grid gap-1 break-all">
+                  <dt>{t('账号记录版本')}</dt>
+                  <dd>{account.revision}</dd>
+                  <dt>{t('原包 SHA-256')}</dt>
+                  <dd><code>{account.source_lock.archive_sha256}</code></dd>
+                  <dt>{t('凭据与登录')}</dt>
+                  <dd>{account.status === 'revoked'
+                    ? t('预登记已撤销，无法用于登录或刷新凭据。')
+                    : t('仅预登记，未保存凭据，尚不能登录或刷新。')}</dd>
+                </dl>
+              </details>
               {account.status === 'pre_enrolled' && <>
                 <Button variant="outline" size="sm" disabled={pending} onClick={() => confirmRevoke(account)}>{t('撤销预登记')}</Button>
                 <AccountCatalogEditor account={account} disabled={pending} onGone={() => {

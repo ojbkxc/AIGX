@@ -122,7 +122,9 @@ impl CheckinSlots {
             Some(("indeterminate", true)) => Ok(Some(SlotStatus::StartedUnconfirmed)),
             Some(("confirmed", _)) => Ok(Some(SlotStatus::Confirmed)),
             Some(("rejected", _)) => Ok(Some(SlotStatus::Rejected)),
-            _ => Err(sqlx::Error::Protocol("invalid check-in slot outcome".into())),
+            _ => Err(sqlx::Error::Protocol(
+                "invalid check-in slot outcome".into(),
+            )),
         }
     }
 
