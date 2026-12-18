@@ -1511,6 +1511,12 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
     }
   }, [addToast, dreamlandSessionId, guardBusy, openDreamlandSession, persistSessions, saveActiveNow, t]);
 
+  // 稳定包装：AsstMessages 的 MessageRow 是 memo，内联箭头会每帧换引用，
+  // 导致流式/输入时所有历史消息跟着重渲染（markdown 重新解析）。
+  const forkMessage = useCallback((index: number): void => {
+    void forkAt(index);
+  }, [forkAt]);
+
   const syncReading = useCallback((): void => {
     setAttachmentsReading(pendingImagesRef.current > 0 || pendingVideosRef.current > 0 || pendingFilesRef.current > 0);
   }, []);
@@ -1891,7 +1897,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
                 <ChatDebugger
                   initialMessages={messages}
                   onBusyChange={(next) => { busyRef.current = next; setBusy(next); }}
-                  onForkMessage={(index) => void forkAt(index)}
+                  onForkMessage={forkMessage}
                 />
               </Suspense>
             </div>
@@ -1978,7 +1984,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
                       onBeginEdit={beginEdit}
                       onDelete={deleteMessage}
                       onRegenerate={regenerate}
-                      onFork={(index) => void forkAt(index)}
+                      onFork={forkMessage}
                       reasoningMsOf={reasoningMsOf}
                     />
                     <StreamPhaseIndicator

@@ -176,15 +176,9 @@ async fn postgres_dispatch() {
         .await
         .unwrap());
     assert!(worker_b.set_schedule(revoked, false).await.unwrap());
-    assert!(!worker_a
-        .authorize_start(reserved, "owner-a")
-        .await
-        .unwrap());
+    assert!(!worker_a.authorize_start(reserved, "owner-a").await.unwrap());
     assert!(worker_b.set_schedule(reenabled, true).await.unwrap());
-    assert!(!worker_a
-        .authorize_start(reserved, "owner-a")
-        .await
-        .unwrap());
+    assert!(!worker_a.authorize_start(reserved, "owner-a").await.unwrap());
     assert!(!worker_a
         .authorize_start(reenabled, "owner-a")
         .await
@@ -212,14 +206,8 @@ async fn postgres_dispatch() {
         worker_a.claim(started, "owner-a").await.unwrap(),
         "admitted"
     );
-    assert!(worker_a
-        .authorize_start(started, "owner-a")
-        .await
-        .unwrap());
-    assert!(!worker_b
-        .authorize_start(started, "owner-a")
-        .await
-        .unwrap());
+    assert!(worker_a.authorize_start(started, "owner-a").await.unwrap());
+    assert!(!worker_b.authorize_start(started, "owner-a").await.unwrap());
     assert!(worker_b
         .set_schedule(
             Slot {

@@ -132,10 +132,10 @@ impl SqliteStore {
         // 与 Agent2API `core::blocking::in_place` 同一口径。
         run_blocking(|| -> anyhow::Result<()> {
             let conn = self.conn.lock();
-            conn.execute(
+            let mut stmt = conn.prepare_cached(
                 "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())",
-                rusqlite::params![key, content],
             )?;
+            stmt.execute(rusqlite::params![key, content])?;
             Ok(())
         })
     }
@@ -147,10 +147,12 @@ impl SqliteStore {
         value: &serde_json::Value,
     ) -> anyhow::Result<()> {
         let content = serde_json::to_string(value)?;
-        conn.execute(
+        // 批量落盘（日志 writer 每批最多 512 条）逐条复用同一条缓存语句，
+        // 避免每行重新 prepare/编译 SQL。
+        let mut stmt = conn.prepare_cached(
             "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())",
-            rusqlite::params![key, content],
         )?;
+        stmt.execute(rusqlite::params![key, content])?;
         Ok(())
     }
 
@@ -159,10 +161,10 @@ impl SqliteStore {
     pub fn put_raw(&self, key: &str, raw_json: &str) -> anyhow::Result<()> {
         run_blocking(|| -> anyhow::Result<()> {
             let conn = self.conn.lock();
-            conn.execute(
+            let mut stmt = conn.prepare_cached(
                 "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())",
-                rusqlite::params![key, raw_json],
             )?;
+            stmt.execute(rusqlite::params![key, raw_json])?;
             Ok(())
         })
     }
@@ -181,11 +183,11 @@ impl SqliteStore {
     pub fn put_if_absent_raw(&self, key: &str, raw_json: &str) -> anyhow::Result<bool> {
         run_blocking(|| -> anyhow::Result<bool> {
             let conn = self.conn.lock();
-            let n = conn.execute(
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())
                  ON CONFLICT(key) DO NOTHING",
-                rusqlite::params![key, raw_json],
             )?;
+            let n = stmt.execute(rusqlite::params![key, raw_json])?;
             Ok(n > 0)
         })
     }
@@ -193,11 +195,11 @@ impl SqliteStore {
     pub fn put_if_absent<T: Serialize>(&self, key: &str, value: &T) -> anyhow::Result<bool> {
         let content = serde_json::to_string(value)?;
         let conn = self.conn.lock();
-        let n = conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())
              ON CONFLICT(key) DO NOTHING",
-            rusqlite::params![key, content],
         )?;
+        let n = stmt.execute(rusqlite::params![key, content])?;
         Ok(n > 0)
     }
 
