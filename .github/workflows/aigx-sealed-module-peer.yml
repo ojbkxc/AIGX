@@ -1,0 +1,84 @@
+name: AIGX sealed module descriptor acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/aigx-sealed-module-peer.yml
+      - tools/aigx_sealed_module_peer_fixture.py
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-descriptor:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify peer credentials and one immutable descriptor
+        shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          source=$(realpath tools/aigx_sealed_module_peer_fixture.py)
+          mnt=$(readlink /proc/self/ns/mnt)
+          net=$(readlink /proc/self/ns/net)
+          sudo /usr/bin/timeout --kill-after=2s 100s \
+            /usr/bin/unshare --mount --net --propagation private \
+            /bin/bash -s -- "$source" "$mnt" "$net" <<'SH'
+          set -euo pipefail
+          [[ $(readlink /proc/self/ns/mnt) != "$2" && $(readlink /proc/self/ns/net) != "$3" ]]
+          awk '($5=="/" || $5=="/run"){ for (i=7;$i!="-";i++) if ($i ~ /^(shared:|master:|propagate_from:)/) exit 1; if ($5=="/") found=1 } END{if (!found) exit 1}' /proc/self/mountinfo
+          [[ $(awk -F: 'NR>2 {gsub(/ /,"",$1); print $1}' /proc/self/net/dev) == lo ]]
+          mount -t tmpfs -o mode=0755,size=1m,nosuid,nodev,noexec tmpfs /run
+          [[ $(findmnt -rn -o TARGET,FSTYPE -T /run) == '/run tmpfs' ]]
+          for uid in 61020 61021 61022; do
+            if getent passwd "$uid" >/dev/null; then exit 1; fi
+          done
+          if getent group 61023 >/dev/null; then exit 1; fi
+          stage=/run/aigx-sealed-fixture-tests
+          socketdir=/run/aigx-module-fixture
+          install -d -m 0755 "$stage"
+          install -m 0444 "$1" "$stage/test.py"
+          job=
+          cleanup() {
+            if [[ -n "$job" ]]; then kill "$job" 2>/dev/null || true; wait "$job" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          as_uid() {
+            local uid=$1; shift
+            exec /usr/bin/timeout --kill-after=1s 12s /usr/bin/setpriv \
+              --reuid "$uid" --regid 61023 --clear-groups --no-new-privs \
+              /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C /usr/bin/python3 -B "$stage/test.py" "$@"
+          }
+          for case in valid extra ancillary-truncation packet-truncation writable unsealed wrong-digest wrong-listener wrong-sender; do
+            sender=61020 receiver=61021
+            [[ "$case" != wrong-listener ]] || receiver=61022
+            [[ "$case" != wrong-sender ]] || sender=61022
+            install -d -m 2750 -o "$receiver" -g 61023 "$socketdir"
+            (as_uid "$receiver" server "$case") >"$stage/server.log" 2>&1 & job=$!
+            for i in {1..60}; do
+              if grep -Fxq fixture-bound "$stage/server.log"; then break; fi
+              kill -0 "$job" 2>/dev/null || break
+              sleep .08
+            done
+            grep -Fxq fixture-bound "$stage/server.log" || { cat "$stage/server.log" >&2; exit 1; }
+            if ! (as_uid "$sender" client "$case") >"$stage/client.log" 2>&1; then
+              cat "$stage/client.log" "$stage/server.log" >&2; exit 1
+            fi
+            grep -Fxq "client-ok:$case" "$stage/client.log"
+            wait "$job" || { cat "$stage/server.log" >&2; exit 1; }
+            job=
+            grep -Fxq "server-ok:$case" "$stage/server.log"
+            rm "$socketdir/channel.sock"
+            rmdir "$socketdir"
+          done
+          echo 'aigx-sealed-descriptor-kernel-acceptance-no-worker-verified'
+          SH
