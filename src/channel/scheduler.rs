@@ -915,6 +915,7 @@ mod scheduler_trait_tests {
                 cost_pricing: std::collections::HashMap::new(),
                 last_error: None,
                 last_used_at: None,
+                saved_manual_models: Vec::new(),
                 discovered_models: vec![],
                 response_time: None,
                 test_time: None,

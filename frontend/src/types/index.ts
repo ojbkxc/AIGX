@@ -314,6 +314,8 @@ export interface ChannelItem {
   models?: string[];
   /// 上游 /models 自动发现并缓存的模型快照（"留空=全部"渠道调试下拉用）
   discovered_models?: string[];
+  saved_manual_models?: string[];
+  can_edit_model_scope?: boolean;
   /// 渠道状态（"enabled" / "disabled" 等）；后端始终返回
   status?: string;
   priority?: number;

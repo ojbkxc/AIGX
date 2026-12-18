@@ -48,6 +48,7 @@ const CALLBACKS = {
     openChat: vi.fn(),
     openRowMenu: vi.fn(),
     openKeyDrawer: vi.fn(),
+    openModelScope: vi.fn(),
     goManageAccounts: vi.fn(),
     describeBalanceRefresh: () => ({ state: 'off' as const, title: '' }),
     setActiveIndex: vi.fn(),

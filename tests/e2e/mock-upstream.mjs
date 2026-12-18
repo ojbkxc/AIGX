@@ -81,6 +81,14 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify(Object.fromEntries(requestOnlyCalls)));
   }
+  if (req.method === 'GET' && req.url === '/v1/models' &&
+      req.headers.authorization === 'Bearer sk-model-scope-fixture') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({
+      object: 'list',
+      data: Array.from({ length: 53 }, (_, i) => ({ id: `e2e-scope-${i}`, object: 'model' })),
+    }));
+  }
   if (!req.url || !req.url.startsWith('/v1/')) {
     res.writeHead(404, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ error: 'not found' }));

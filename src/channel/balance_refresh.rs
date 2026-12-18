@@ -139,6 +139,7 @@ mod tests {
             plugin_provider: String::new(),
             last_error: None,
             last_used_at: None,
+            saved_manual_models: Vec::new(),
             discovered_models: Vec::new(),
             response_time: None,
             test_time: None,

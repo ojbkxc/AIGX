@@ -408,7 +408,7 @@ fn paths_channels() -> Value {
         },
         "/api/channels/{id}": {
             "put": op_params("渠道", "更新渠道", &[path_param("id")]),
-            "patch": op_params("渠道", "部分更新渠道字段，或单独提交 remove_allowlist_model；移除最后一项须指定 disable_channel 或 allow_automatic", &[path_param("id")]),
+            "patch": op_params("渠道", "部分更新渠道字段，或单独提交 set_model_scope 原子切换；旧 remove_allowlist_model 保持兼容", &[path_param("id")]),
             "delete": op_params("渠道", "删除渠道", &[path_param("id")])
         },
         "/api/channels/{id}/patch": {
