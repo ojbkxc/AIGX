@@ -733,9 +733,20 @@ impl SubscriptionStore {
         amount: i64,
         hold_id: Option<(String, Option<&str>)>,
     ) -> Result<super::DirectChargeOutcome> {
+        self.charge_or_hold_with_clock(id, amount, hold_id, || chrono::Utc::now().timestamp())
+    }
+
+    fn charge_or_hold_with_clock(
+        &self,
+        id: &str,
+        amount: i64,
+        hold_id: Option<(String, Option<&str>)>,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<super::DirectChargeOutcome> {
         use super::DirectChargeOutcome::{Confirmed, Rejected, Unconfirmed};
-        let now = chrono::Utc::now().timestamp();
         let mut index = self.index.write();
+        // A write queued before expiry may only acquire the lock afterwards.
+        let now = clock();
         let Some(mut sub) = index.by_id.get(id).cloned() else {
             return Ok(Rejected);
         };
@@ -1758,6 +1769,30 @@ mod tests {
         expired.end_time = chrono::Utc::now().timestamp() - 1;
         s.create(expired).unwrap();
         assert!(!s.try_charge(&sub.id, 1));
+    }
+
+    #[test]
+    fn new_debits_observe_expiry_under_the_ledger_lock_but_old_holds_still_settle() {
+        let s = sub_store();
+        let sub = active_sub(&s, 100, 3600);
+        let later = active_sub(&s, 100, 7200);
+        let initial = s.try_reserve(&sub.id, 85).unwrap().unwrap();
+        for hold in [Some(("late-hold".to_owned(), None)), None] {
+            let outcome = s
+                .charge_or_hold_with_clock(&sub.id, 1, hold, || {
+                    assert!(s.index.try_read().is_none());
+                    sub.end_time
+                })
+                .unwrap();
+            assert_eq!(outcome, crate::plan::DirectChargeOutcome::Rejected);
+        }
+        assert_eq!(s.get(&sub.id).unwrap().amount_used, 85);
+        assert_eq!(s.expire_due(sub.end_time).len(), 1);
+        s.settle(&sub.id, &initial, 72);
+        s.settle(&sub.id, &initial, 72);
+        s.load().unwrap();
+        assert_eq!(s.get(&sub.id).unwrap().amount_used, 72);
+        assert_eq!(s.get(&later.id).unwrap().amount_used, 0);
     }
 
     #[test]
