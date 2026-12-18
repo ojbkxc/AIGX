@@ -312,7 +312,7 @@ export default function Groups(): JSX.Element {
           <Loading text={t('加载用户分组')} />
         ) : (
           <Card
-            title={`${t('所有分组')} (${groups.length})`}
+            title={`${t('用户组管理')} (${groups.length})`}
             actions={
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>

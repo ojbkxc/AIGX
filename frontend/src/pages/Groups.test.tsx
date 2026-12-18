@@ -97,6 +97,7 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     renderGroups();
     await waitFor(() => expect(screen.getByText('ViP+Team')).toBeTruthy());
     expect(screen.getByText('default')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '用户组管理 (2)' })).toBeTruthy();
     // 计费倍率徽章取自 RatioConfig（分组条目上的 ratio 不生效）
     expect(screen.getByText('×2')).toBeTruthy();
   });
