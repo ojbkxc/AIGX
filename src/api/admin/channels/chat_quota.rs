@@ -262,6 +262,7 @@ mod tests {
         subs.create(sub).unwrap();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn timed_subscription(
         subs: &SubscriptionStore,
         user_id: &str,

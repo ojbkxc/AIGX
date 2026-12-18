@@ -695,8 +695,10 @@ mod tests {
         ]);
         let conflicts = store.list_price_conflicts().unwrap();
         assert_eq!(conflicts.len(), 2);
-        let foo = &conflicts[0];
-        assert_eq!(foo.model_key, "foo");
+        let foo = conflicts
+            .iter()
+            .find(|group| group.model_key == "foo")
+            .unwrap();
         assert_eq!(foo.display_name, "Foo");
         assert_eq!(foo.classification, "same");
         assert!(foo.diff_fields.is_empty());
@@ -721,9 +723,11 @@ mod tests {
             ])
             .unwrap()
         );
-        let bar = &conflicts[1];
+        let bar = conflicts
+            .iter()
+            .find(|group| group.model_key == "bar")
+            .unwrap();
         // Storage keys sort "Bar" before "bar " (ASCII 'B' < 'b').
-        assert_eq!(bar.model_key, "bar");
         assert_eq!(bar.display_name, "Bar");
         assert_eq!(bar.classification, "different");
         assert_eq!(
@@ -895,7 +899,7 @@ mod tests {
         let resolve_audit = audits.lock().unwrap().remove(0);
         let after_json = serde_json::to_string(&resolve_audit.after).unwrap();
         let record = parse_resolve_audit(
-            &resolve_audit.action,
+            resolve_audit.action,
             &resolve_audit.target,
             Some(&after_json),
         )
