@@ -684,7 +684,26 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                             http_client.as_ref().clone(),
                         ))
                     }
-                    _ => std::sync::Arc::new(crate::bridge::plugin::UnavailablePluginTransport),
+                    _ => {
+                        if crate::plugin_runtime::transport::installed_provider_runner(
+                            crate::plugin_runtime::global_registry(),
+                        ) {
+                            let accounts = std::sync::Arc::new(
+                                crate::plugin_runtime::transport::StoredRouteAccounts::new(
+                                    store.clone(),
+                                    data_dir.clone(),
+                                ),
+                            );
+                            std::sync::Arc::new(
+                                crate::plugin_runtime::transport::RuntimePluginTransport::new(
+                                    crate::plugin_runtime::global_registry().clone(),
+                                    accounts,
+                                ),
+                            )
+                        } else {
+                            std::sync::Arc::new(crate::bridge::plugin::UnavailablePluginTransport)
+                        }
+                    }
                 };
             transport
         },

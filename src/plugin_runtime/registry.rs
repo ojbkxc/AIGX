@@ -591,6 +591,27 @@ impl RunnerRegistry {
         })
     }
 
+    /// Whether any active runner is a ready Wasm provider whose pinned package
+    /// digest can be verified (64 hex characters). Used by the runtime route
+    /// transport; this never activates or fabricates a runner.
+    pub fn ready_wasm_provider_with_digest(&self) -> bool {
+        let inner = self.inner.read();
+        inner.plugins.values().any(|entry| {
+            let Some(current) = entry.current.as_ref() else {
+                return false;
+            };
+            let Some(slot) = entry.versions.get(current) else {
+                return false;
+            };
+            slot.state == RunnerState::Ready
+                && slot.runner.family().is_wasm_provider()
+                && slot.runner.ready()
+                && slot.runner.package_digest().is_some_and(|digest| {
+                    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+        })
+    }
+
     /// Descriptors for every installed version of a plugin (including draining ones).
     pub fn versions(&self, plugin_id: &str) -> Vec<RunnerDescriptor> {
         let inner = self.inner.read();

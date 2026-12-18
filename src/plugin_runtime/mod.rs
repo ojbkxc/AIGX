@@ -37,11 +37,13 @@ pub mod policy;
 pub mod registry;
 pub mod supervisor;
 pub mod task;
+pub mod transport;
 pub mod wasm;
 
 #[allow(unused_imports)]
 pub use assembly::{
-    activate_runner, build_runtime_account_record, drain_runner, install_approved_runner,
+    activate_runner, build_runtime_account_record, drain_runner, install_approved_provider_runner,
+    install_approved_provider_runner_global, install_approved_runner,
     install_approved_runner_global, provider_host_bridge, remove_runner, sealed_account_resolver,
     uninstall_runner, AccountResolvingHostBridge, ApprovedRunnerInstall, ArtifactSource,
     InstalledRunner, RuntimeAccountResolver, SealedAccountResolver, SealedProviderAccountBook,
