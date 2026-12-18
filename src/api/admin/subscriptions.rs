@@ -311,8 +311,16 @@ fn grant_locked(
         sub.id = id;
         if sub.usage_pack_tier().is_some() {
             sub.pack_group_revision = Some(user.manual_group_revision());
-        } else if !sub.upgrade_group.is_empty() && user.group != sub.upgrade_group {
-            sub.prev_user_group = user.group.clone();
+        } else if !sub.upgrade_group.is_empty() {
+            if user.group != sub.upgrade_group {
+                sub.prev_user_group = user.group.clone();
+            } else if sub.prev_user_group.trim().is_empty() {
+                sub.prev_user_group = user
+                    .manual_group_baseline()
+                    .filter(|baseline| !baseline.is_empty())
+                    .unwrap_or(user.group.as_str())
+                    .to_owned();
+            }
         }
         state.subscription_store.get_or_create_purchase(sub)?
     };
@@ -506,6 +514,12 @@ pub async fn handle_subscription_admin_bind(
                         StatusCode::INTERNAL_SERVER_ERROR,
                     )
                 })?;
+        } else if !sub.upgrade_group.is_empty() && sub.prev_user_group.trim().is_empty() {
+            sub.prev_user_group = user
+                .manual_group_baseline()
+                .filter(|baseline| !baseline.is_empty())
+                .unwrap_or(user.group.as_str())
+                .to_owned();
         }
         state.subscription_store.create(sub)
     };
