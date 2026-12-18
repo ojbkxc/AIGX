@@ -20,20 +20,19 @@ pub(crate) struct Lock {
 }
 
 impl Lock {
-    pub(crate) fn matches_archive(
+    pub(crate) fn has_release_key(&self, id: &str, version: &str, target: &str) -> bool {
+        self.id == id && self.version == version && self.target == target
+    }
+
+    pub(crate) fn matching_archive_catalog_digest(
         &self,
-        id: &str,
-        version: &str,
-        target: &str,
         digest: &str,
         bytes: u64,
-    ) -> bool {
-        self.id == id
-            && self.version == version
-            && self.target == target
-            && self.archive_sha256 == digest
-            && self.archive_bytes == bytes
-            && crate::plugin_package::parse_expected_digest(&self.catalog_sha256).is_some()
+    ) -> Option<[u8; 32]> {
+        if self.archive_sha256 != digest || self.archive_bytes != bytes {
+            return None;
+        }
+        crate::plugin_package::parse_expected_digest(&self.catalog_sha256)
     }
 }
 
