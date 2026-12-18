@@ -7,6 +7,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub(crate) mod grant;
 
+#[cfg(all(test, feature = "sqlite-kv"))]
+mod codearts_grant;
+
 const MAX_FRAME: usize = 192;
 const ARG: &str = "--internal-aigx-plugin-trial-v1";
 const VERSION: u8 = 1;

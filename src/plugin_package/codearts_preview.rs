@@ -6,11 +6,11 @@ use super::{
 use crate::storage::FileStore;
 use serde::Serialize;
 
-const ID: &str = "agent2api-wasm-codearts";
-const VERSION: &str = "0.1.0-beta.1";
-const TARGET: &str = "wasm32-unknown-unknown";
-const ARCHIVE: &str = "ba0df16bd0a579ef0ea6d71408dd07d4cccb39e2d65357d784d045cd0194f5c1";
-const ARCHIVE_BYTES: u64 = 706_865;
+pub(crate) const ID: &str = "agent2api-wasm-codearts";
+pub(crate) const VERSION: &str = "0.1.0-beta.1";
+pub(crate) const TARGET: &str = "wasm32-unknown-unknown";
+pub(crate) const ARCHIVE: &str = "ba0df16bd0a579ef0ea6d71408dd07d4cccb39e2d65357d784d045cd0194f5c1";
+pub(crate) const ARCHIVE_BYTES: u64 = 706_865;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
