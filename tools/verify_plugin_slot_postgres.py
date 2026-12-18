@@ -55,6 +55,9 @@ def scenario(client, env):
     def claim(args, owner="original"):
         return f"SELECT {CONTRACT}.claim_slot({args},'{owner}')"
 
+    def authorize(args, owner="original"):
+        return f"SELECT {CONTRACT}.authorize_start({args},'{owner}')"
+
     def complete(args, owner="original", outcome="confirmed"):
         return f"SELECT {CONTRACT}.complete_slot({args},'{owner}','{outcome}')"
 
@@ -133,10 +136,31 @@ def scenario(client, env):
     expect(sql(schedule(restored)), "t")
     expect(sql(claim(restored)), "admitted")
     expect(sql(claim(restored)), "already_claimed")
+    expect(sql(complete(restored)), "f")
+    expect(sql(authorize(restored, "contender")), "f")
+    expect(sql(authorize(restored)), "t")
+    expect(sql(authorize(restored)), "f")
     expect(sql(complete(restored, outcome="indeterminate")), "f")
     expect(sql(complete(restored)), "t")
     expect(sql(complete(restored, outcome="rejected")), "f")
     expect(sql(f"SELECT outcome FROM {CONTRACT}.slots ORDER BY due"), "indeterminate\nconfirmed")
+
+    before = slot_args(1, "11", next_due, account="before")
+    before_revoked = slot_args(2, "11", next_due, account="before")
+    before_restored = slot_args(3, "11", next_due, account="before")
+    expect(sql(schedule(before)), "t")
+    expect(sql(claim(before)), "admitted")
+    race(schedule(before_revoked, False), authorize(before), "COMMIT", "t", "f")
+    expect(sql(schedule(before_restored)), "t")
+    expect(sql(claim(before_restored)), "already_claimed")
+    expect(sql(authorize(before_restored)), "f")
+
+    after = slot_args(1, "11", next_due, account="after")
+    after_revoked = slot_args(2, "11", next_due, account="after")
+    expect(sql(schedule(after)), "t")
+    expect(sql(claim(after)), "admitted")
+    race(authorize(after), schedule(after_revoked, False), "COMMIT", "t", "t")
+    expect(sql(complete(after)), "f")
 
     past = slot_args(1, "11", due, account="past")
     expect(sql(schedule(past)), "t")

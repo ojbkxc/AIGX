@@ -147,6 +147,98 @@ async fn postgres_dispatch() {
         Dispatch::Ineligible
     );
 
+    // Drive the handoff phases independently to deterministically order two pools.
+    let reserved = Slot {
+        account: "revoked-before-start",
+        ..slot
+    };
+    let revoked = Slot {
+        revision: 2,
+        account_generation: 2,
+        package_digest: &[18; 32],
+        ..reserved
+    };
+    let reenabled = Slot {
+        revision: 3,
+        ..revoked
+    };
+    assert!(worker_a.set_schedule(reserved, true).await.unwrap());
+    assert_eq!(
+        worker_a.claim(reserved, "owner-a").await.unwrap(),
+        "admitted"
+    );
+    assert!(!worker_b
+        .authorize_start(reserved, "wrong-owner")
+        .await
+        .unwrap());
+    assert!(!worker_b
+        .complete(reserved, "owner-a", "confirmed")
+        .await
+        .unwrap());
+    assert!(worker_b.set_schedule(revoked, false).await.unwrap());
+    assert!(!worker_a
+        .authorize_start(reserved, "owner-a")
+        .await
+        .unwrap());
+    assert!(worker_b.set_schedule(reenabled, true).await.unwrap());
+    assert!(!worker_a
+        .authorize_start(reserved, "owner-a")
+        .await
+        .unwrap());
+    assert!(!worker_a
+        .authorize_start(reenabled, "owner-a")
+        .await
+        .unwrap());
+    assert_eq!(
+        worker_b
+            .dispatch(reenabled, |_| async {
+                panic!("spent reservation replayed")
+            })
+            .await
+            .unwrap(),
+        Dispatch::AlreadyClaimed,
+    );
+    assert_eq!(
+        read_outcome(&pool_b, reserved).await.as_deref(),
+        Some("indeterminate")
+    );
+
+    let started = Slot {
+        account: "revoked-after-start",
+        ..slot
+    };
+    assert!(worker_a.set_schedule(started, true).await.unwrap());
+    assert_eq!(
+        worker_a.claim(started, "owner-a").await.unwrap(),
+        "admitted"
+    );
+    assert!(worker_a
+        .authorize_start(started, "owner-a")
+        .await
+        .unwrap());
+    assert!(!worker_b
+        .authorize_start(started, "owner-a")
+        .await
+        .unwrap());
+    assert!(worker_b
+        .set_schedule(
+            Slot {
+                revision: 2,
+                ..started
+            },
+            false,
+        )
+        .await
+        .unwrap());
+    assert!(!worker_a
+        .complete(started, "owner-a", "confirmed")
+        .await
+        .unwrap());
+    assert_eq!(
+        read_outcome(&pool_b, started).await.as_deref(),
+        Some("indeterminate")
+    );
+
     let abandoned = Slot {
         account: "abandoned-account",
         ..slot

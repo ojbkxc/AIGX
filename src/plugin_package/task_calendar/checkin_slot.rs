@@ -85,6 +85,8 @@ impl CheckinSlots {
 
     /// Both manual and scheduled triggers must call this boundary before any
     /// upstream side effect. The host supplies a single-attempt dispatcher.
+    /// Revocation fences starts until their authorization commits; it cannot
+    /// cancel a start that already committed.
     pub(crate) async fn dispatch<'a, F>(
         &self,
         slot: Slot<'a>,
@@ -105,7 +107,15 @@ impl CheckinSlots {
             _ => return Err(DispatchError::InvalidAdmission),
         }
 
-        // The claim is already committed. Cancellation, loss of the worker, or
+        if !self
+            .authorize_start(slot, &owner)
+            .await
+            .map_err(DispatchError::Admission)?
+        {
+            return Ok(Dispatch::Ineligible);
+        }
+
+        // Start authorization committed. Cancellation, loss of the worker, or
         // an ambiguous upstream outcome leaves the slot permanently spent.
         let outcome = run_once(slot).await;
         let recorded = match outcome {
@@ -146,6 +156,25 @@ impl CheckinSlots {
                 .bind(owner)
                 .fetch_one(&mut *tx)
                 .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    async fn authorize_start(&self, slot: Slot<'_>, owner: &str) -> Result<bool, sqlx::Error> {
+        let mut tx = self.durable_transaction().await?;
+        let result: bool = sqlx::query_scalar(
+            "SELECT aigx_plugin_checkin.authorize_start($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(slot.tenant)
+        .bind(slot.account)
+        .bind(slot.task)
+        .bind(slot.revision)
+        .bind(slot.account_generation)
+        .bind(slot.package_digest.as_slice())
+        .bind(slot.due_utc_ms)
+        .bind(owner)
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(result)
     }

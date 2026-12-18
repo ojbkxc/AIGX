@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS aigx_plugin_checkin.slots (
     PRIMARY KEY (tenant, account, task, due)
 );
 
+-- The nullable column preserves existing history; only new starts can be completed.
+ALTER TABLE aigx_plugin_checkin.slots
+    ADD COLUMN IF NOT EXISTS started_at timestamptz;
+
 -- Schedule changes are authoritative in this database. Revisions fence changes
 -- to time, package and permission. An account generation cannot be rolled back.
 CREATE OR REPLACE FUNCTION aigx_plugin_checkin.set_schedule(
@@ -71,6 +75,32 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION aigx_plugin_checkin.authorize_start(
+    t text, a text, k text, r bigint, g bigint, p bytea, d bigint, o text
+) RETURNS boolean LANGUAGE plpgsql STRICT SET search_path = pg_catalog AS $$
+DECLARE
+    s aigx_plugin_checkin.schedules%ROWTYPE;
+    now_ms bigint;
+BEGIN
+    SELECT * INTO s FROM aigx_plugin_checkin.schedules
+        WHERE tenant = t AND account = a AND task = k FOR UPDATE;
+    IF NOT FOUND OR NOT s.enabled OR s.revision <> r OR s.account_generation <> g
+        OR s.pin <> p OR s.due <> d
+    THEN RETURN false; END IF;
+
+    -- The database clock chooses the current UTC minute after acquiring the lock.
+    now_ms := floor(extract(epoch FROM clock_timestamp()))::bigint * 1000;
+    IF now_ms < s.due OR now_ms >= s.due + 60000
+    THEN RETURN false; END IF;
+
+    UPDATE aigx_plugin_checkin.slots SET started_at = clock_timestamp()
+        WHERE tenant = t AND account = a AND task = k AND due = d
+          AND revision = r AND account_generation = g AND pin = p AND owner = o
+          AND started_at IS NULL AND outcome = 'indeterminate';
+    RETURN FOUND;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION aigx_plugin_checkin.complete_slot(
     t text, a text, k text, r bigint, g bigint, p bytea, d bigint, o text, result text
 ) RETURNS boolean LANGUAGE plpgsql STRICT SET search_path = pg_catalog AS $$
@@ -89,7 +119,7 @@ BEGIN
     UPDATE aigx_plugin_checkin.slots SET outcome = result
         WHERE tenant = t AND account = a AND task = k AND due = d
           AND revision = r AND account_generation = g AND pin = p AND owner = o
-          AND outcome = 'indeterminate';
+          AND started_at IS NOT NULL AND outcome = 'indeterminate';
     RETURN FOUND;
 END;
 $$;
