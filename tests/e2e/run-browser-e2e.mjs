@@ -2028,6 +2028,72 @@ try {
       throw new Error('撤销须关闭并发草稿；账号草稿不得新增客户模型或改动同名原生模型');
     }
     log('PASS — 手动模型草稿账号隔离、并发撤销后不可读，且不改变 API 与网页模型目录');
+    const providerAccountsPath = '/api/plugins/provider-accounts';
+    const providerChannel = await api(base, 'POST', '/api/channels', {
+      name: 'plugin-supply-e2e-fixture',
+      channel_type: 'plugin',
+      plugin_provider: 'provider-e2e-fixture',
+      status: 'disabled',
+      models: [],
+    }, adminToken);
+    const providerChannelId = providerChannel.body?.data?.id;
+    if (!providerChannel.ok || !providerChannelId) {
+      throw new Error('插件供应渠道创建失败: ' + JSON.stringify(providerChannel.body));
+    }
+    const anonymousProviderAccounts = await api(base, 'GET', providerAccountsPath, undefined, '');
+    const badProviderChannel = await api(base, 'POST', providerAccountsPath, {
+      channel_id: 'not-a-plugin-channel', source_lock: source,
+    }, adminToken);
+    const providerA = await api(base, 'POST', providerAccountsPath, {
+      channel_id: providerChannelId, source_lock: source, tenant_id: 'tenant-a',
+    }, adminToken);
+    const providerB = await api(base, 'POST', providerAccountsPath, {
+      channel_id: providerChannelId, source_lock: source, tenant_id: 'tenant-b',
+    }, adminToken);
+    const providerRowA = providerA.body?.data?.account;
+    const providerRowB = providerB.body?.data?.account;
+    const providerList = await api(base, 'GET', providerAccountsPath, undefined, adminToken);
+    if (anonymousProviderAccounts.status !== 401 || badProviderChannel.status !== 422 ||
+        !providerA.ok || !providerRowA?.id || providerRowA.revision !== 1 || providerRowA.generation !== 1 ||
+        providerRowA.status !== 'pending_login' || providerRowA.tenant_id !== 'tenant-a' ||
+        providerRowA.provider !== 'provider-e2e-fixture' || providerRowA.credential?.present !== false ||
+        providerRowA.dispatch?.eligible !== false || providerRowA.dispatch?.reason !== 'login_pending' ||
+        !providerB.ok || !providerRowB?.id || providerRowB.id === providerRowA.id ||
+        providerRowB.tenant_id !== 'tenant-b' || !providerList.ok ||
+        providerList.body?.data?.accounts?.length !== 2) {
+      throw new Error('插件供应账号绑定、管理员权限或双租户隔离校验失败');
+    }
+    const providerPayloadText = JSON.stringify([providerA.body, providerB.body, providerList.body]);
+    if (providerPayloadText.includes('enc1:') || providerPayloadText.includes('context_envelope')) {
+      throw new Error('插件供应账号响应不得包含服务端凭据或登录上下文');
+    }
+    const providerSessionId = '00000000-0000-4000-8000-000000000099';
+    const loginBlocker = await api(base, 'POST', `${providerAccountsPath}/${providerRowA.id}/login`, { expected_revision: 1 }, adminToken);
+    const stepBlocker = await api(base, 'POST', `${providerAccountsPath}/${providerRowA.id}/sessions/${providerSessionId}/step`, {
+      expected_revision: 1, action: 'poll',
+    }, adminToken);
+    const anonymousLogin = await api(base, 'POST', `${providerAccountsPath}/${providerRowA.id}/login`, { expected_revision: 1 }, '');
+    if (anonymousLogin.status !== 401 || loginBlocker.status !== 409 || stepBlocker.status !== 409 ||
+        JSON.stringify(loginBlocker.body?.blockers) !== JSON.stringify(['runner_unavailable']) ||
+        JSON.stringify(stepBlocker.body?.blockers) !== JSON.stringify(['runner_unavailable']) ||
+        loginBlocker.text.includes('enc1:') || JSON.stringify(stepBlocker.body).includes('context')) {
+      throw new Error('插件授权登录/步骤在运行器未接入时须返回明确的 runner_unavailable 阻塞');
+    }
+    const providerRevoke = () => api(base, 'POST', `${providerAccountsPath}/${providerRowA.id}/revoke`, { expected_revision: 1 }, adminToken);
+    const providerRevokes = await Promise.all([providerRevoke(), providerRevoke()]);
+    const revokedA = providerRevokes.find((result) => result.ok)?.body?.data?.account;
+    const staleRevokedLogin = await api(base, 'POST', `${providerAccountsPath}/${providerRowA.id}/login`, { expected_revision: 1 }, adminToken);
+    if ([...providerRevokes.map((result) => result.status)].sort().join(',') !== '200,409' ||
+        revokedA?.status !== 'revoked' || revokedA.credential?.present !== false || revokedA.dispatch?.eligible !== false ||
+        staleRevokedLogin.status !== 409 || JSON.stringify(staleRevokedLogin.body).includes('runner_unavailable')) {
+      throw new Error('插件供应账号并发撤销须仅成功一次，且撤销后的旧登录请求被修订号围栏拒绝');
+    }
+    const cleanupProviderB = await api(base, 'POST', `${providerAccountsPath}/${providerRowB.id}/revoke`, { expected_revision: 1 }, adminToken);
+    const cleanupProviderChannel = await api(base, 'DELETE', `/api/channels/${providerChannelId}`, { password: E2E_PASS }, adminToken);
+    if (!cleanupProviderB.ok || !cleanupProviderChannel.ok) {
+      throw new Error('插件供应账号验收清理失败');
+    }
+    log('PASS — 插件供应账号双租户隔离、运行器阻塞诚实返回、并发撤销与迟到登录围栏');
     await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
     const evidenceFixture = await renewalFixture.enable();
     await verifyWalletRenewalExpiry({

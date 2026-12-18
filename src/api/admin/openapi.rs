@@ -172,6 +172,32 @@ fn plugin_account_revoke_op() -> Value {
     endpoint
 }
 
+fn plugin_provider_account_action_op(summary: &str) -> Value {
+    let mut endpoint = op_body("插件", summary, "expected_revision: integer");
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
+fn plugin_provider_account_session_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "取消服务端待处理的登录或续期会话",
+        "expected_revision: integer",
+    );
+    endpoint["parameters"] = json!([path_param("id"), path_param("session_id")]);
+    endpoint
+}
+
+fn plugin_provider_account_step_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "按服务端登录会话提交手动表单值或轮询插件授权状态（失败不覆盖撤销）",
+        "expected_revision: integer, action: submit|poll, form_values?: object",
+    );
+    endpoint["parameters"] = json!([path_param("id"), path_param("session_id")]);
+    endpoint
+}
+
 fn plugin_package_receipt_op() -> Value {
     let mut v = plugin_package_inspection_op(false);
     v["summary"] = json!("显式保存检查回执（不安装、不运行）");
@@ -1415,6 +1441,34 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/accounts/pre-enrollments/{id}/revoke": {
             "post": plugin_account_revoke_op()
         },
+        "/api/plugins/provider-accounts": {
+            "get": op("插件", "列出管理员绑定的上游供应账号、派发资格与登录会话（不含凭据）"),
+            "post": op_body("插件", "把管理员管理的上游账号绑定到插件供应渠道，仅保存来源证据和加密凭据引用", "channel_id, source_lock, optional tenant_id")
+        },
+        "/api/plugins/provider-accounts/{id}": {
+            "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")])
+        },
+        "/api/plugins/provider-accounts/{id}/login": {
+            "post": plugin_provider_account_action_op("开始授权登录；运行器未就绪时返回 runner_unavailable 阻塞")
+        },
+        "/api/plugins/provider-accounts/{id}/renew": {
+            "post": plugin_provider_account_action_op("续期账号授权；运行器未就绪时返回 runner_unavailable 阻塞")
+        },
+        "/api/plugins/provider-accounts/{id}/revoke": {
+            "post": plugin_provider_account_action_op("撤销上游账号并销毁服务端凭据，旧登录/续期结果不能复活")
+        },
+        "/api/plugins/provider-accounts/{id}/disable": {
+            "post": plugin_provider_account_action_op("停用上游账号，立即取消新派发资格并中止待处理会话")
+        },
+        "/api/plugins/provider-accounts/{id}/enable": {
+            "post": plugin_provider_account_action_op("重新启用已停用且仍持有服务端凭据的上游账号")
+        },
+        "/api/plugins/provider-accounts/{id}/sessions/{session_id}/cancel": {
+            "post": plugin_provider_account_session_op()
+        },
+        "/api/plugins/provider-accounts/{id}/sessions/{session_id}/step": {
+            "post": plugin_provider_account_step_op()
+        },
         "/api/plugins/script/manifest/preview": {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
         },
@@ -1877,6 +1931,21 @@ mod tests {
         add("/api/plugins/accounts/pre-enrollments", &["get", "post"]);
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/revoke",
+            &["post"],
+        );
+        add("/api/plugins/provider-accounts", &["get", "post"]);
+        add("/api/plugins/provider-accounts/{id}", &["get"]);
+        add("/api/plugins/provider-accounts/{id}/login", &["post"]);
+        add("/api/plugins/provider-accounts/{id}/renew", &["post"]);
+        add("/api/plugins/provider-accounts/{id}/revoke", &["post"]);
+        add("/api/plugins/provider-accounts/{id}/disable", &["post"]);
+        add("/api/plugins/provider-accounts/{id}/enable", &["post"]);
+        add(
+            "/api/plugins/provider-accounts/{id}/sessions/{session_id}/cancel",
+            &["post"],
+        );
+        add(
+            "/api/plugins/provider-accounts/{id}/sessions/{session_id}/step",
             &["post"],
         );
         add("/api/plugins/script/manifest/preview", &["post"]);

@@ -216,6 +216,15 @@ fn open_envelope(value: &str, data_dir: &Path) -> Result<String, String> {
     String::from_utf8(plaintext).map_err(|_| "解密结果不是合法 UTF-8".to_string())
 }
 
+/// 解开 `enc1:` 信封（严格版）：只接受 AES-GCM 信封，失败返回错误而不是空串。
+///
+/// 供服务端凭据保管等必须 fail-closed 的调用方使用；旧的 [`open_secret`]
+/// 为存量兼容保留宽松语义。
+#[allow(dead_code)] // 预留：服务端插件账号凭据解码（runner 接入后调用）
+pub(crate) fn unseal_secret(value: &str, data_dir: &Path) -> Result<String, String> {
+    open_envelope(value, data_dir)
+}
+
 /// 当前数据目录的全局 cell（仅生产运行时由 [`set_data_dir`] 设置一次）。
 fn current_data_dir_cell() -> &'static Mutex<PathBuf> {
     static DIR: OnceLock<Mutex<PathBuf>> = OnceLock::new();

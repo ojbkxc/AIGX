@@ -679,6 +679,43 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::account_registry::revoke),
         )
         .route(
+            "/api/plugins/provider-accounts",
+            get(api::admin::plugin_catalog::provider_accounts::list)
+                .post(api::admin::plugin_catalog::provider_accounts::create),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id",
+            get(api::admin::plugin_catalog::provider_accounts::get),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/login",
+            post(api::admin::plugin_catalog::provider_accounts::login),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/renew",
+            post(api::admin::plugin_catalog::provider_accounts::renew),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/revoke",
+            post(api::admin::plugin_catalog::provider_accounts::revoke),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/disable",
+            post(api::admin::plugin_catalog::provider_accounts::disable),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/enable",
+            post(api::admin::plugin_catalog::provider_accounts::enable),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/sessions/:session_id/cancel",
+            post(api::admin::plugin_catalog::provider_accounts::cancel_session),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/sessions/:session_id/step",
+            post(api::admin::plugin_catalog::provider_accounts::step),
+        )
+        .route(
             "/api/plugins/script/manifest/preview",
             post(api::admin::plugin_catalog::handle_preview_script_manifest),
         )

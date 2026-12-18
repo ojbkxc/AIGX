@@ -1,0 +1,177 @@
+import { expect, loginAsAdmin, test } from './fixtures';
+
+const root = '/api/plugins/provider-accounts';
+const accountId = '00000000-0000-4000-8000-000000000011';
+const sessionId = '00000000-0000-4000-8000-000000000021';
+const source = {
+  id: 'fixture-plugin', version: '1.0.0', target: 'wasm32-unknown-unknown',
+  catalog_sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), archive_bytes: 123,
+};
+const baseAccount = {
+  id: accountId, tenant_id: 'tenant-a', channel_id: 'plugin-channel', provider: 'provider-a',
+  source_lock: source, revision: 1, generation: 1, status: 'pending_login',
+  credential: { present: false, version: null, updated_at_ms: null, expires_at_ms: null },
+  dispatch: {
+    eligible: false, reason: 'login_pending', tenant_id: 'tenant-a', account_id: accountId,
+    channel_id: 'plugin-channel', provider: 'provider-a', generation: 1,
+  },
+  login_session: null,
+  created_at_ms: 1000, updated_at_ms: 1000,
+};
+const sessionBase = {
+  id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+  created_at_ms: 1100, expires_at_ms: 61100, failure_code: null,
+};
+const formSession = {
+  ...sessionBase,
+  challenge: {
+    kind: 'form',
+    instructions: 'Enter one-time code <b>manually</b><script>window.__pluginChallenge=1</script>',
+    fields: [{ name: 'otp', label: 'One-time code', secret: true, required: true }],
+  },
+};
+const callbackSession = {
+  ...sessionBase,
+  challenge: {
+    kind: 'awaiting_callback',
+    instructions: 'Approve the device manually, then check again',
+  },
+};
+const activeAccount = {
+  ...baseAccount,
+  revision: 2, generation: 2, status: 'active',
+  credential: { present: true, version: 2, updated_at_ms: 1200, expires_at_ms: null },
+  dispatch: {
+    eligible: true, reason: 'eligible', tenant_id: 'tenant-a', account_id: accountId,
+    channel_id: 'plugin-channel', provider: 'provider-a', generation: 2,
+  },
+};
+
+test('runs server-side plugin login form, poll, renewal and authorized state', async ({ page }) => {
+  await loginAsAdmin(page);
+  let current: Record<string, unknown> = baseAccount;
+  const writes: Array<{ path: string; body: unknown }> = [];
+  await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?$/, async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'GET' && path === root) {
+      return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
+    }
+    const body = request.postDataJSON();
+    writes.push({ path, body });
+    if (request.method() === 'POST' && path === `${root}/${accountId}/login`) {
+      current = { ...baseAccount, login_session: formSession };
+      return route.fulfill({
+        json: { success: true, data: { outcome: 'challenge', session: formSession } },
+      });
+    }
+    if (request.method() === 'POST' && path === `${root}/${accountId}/sessions/${sessionId}/step`) {
+      if (body.action === 'submit') {
+        current = { ...baseAccount, login_session: callbackSession };
+        return route.fulfill({
+          json: { success: true, data: { outcome: 'challenge', session: callbackSession } },
+        });
+      }
+      current = activeAccount;
+      return route.fulfill({
+        json: { success: true, data: { outcome: 'authorized', account: activeAccount } },
+      });
+    }
+    if (request.method() === 'POST' && path === `${root}/${accountId}/renew`) {
+      const renewed = {
+        ...activeAccount, revision: 3, generation: 3,
+        credential: { present: true, version: 3, updated_at_ms: 1300, expires_at_ms: null },
+        dispatch: { ...activeAccount.dispatch, generation: 3 },
+      };
+      current = renewed;
+      return route.fulfill({ json: { success: true, data: { account: renewed } } });
+    }
+    return route.fulfill({ status: 500, json: { success: false } });
+  });
+
+  await page.goto('/channels?tab=provider-accounts');
+  await expect(page.getByText(accountId)).toBeVisible();
+  await page.getByRole('button', { name: '授权登录' }).click();
+  await expect(page.getByText('已开始授权登录，请按页面提示手动操作。')).toBeVisible();
+  await expect(page.getByText('Enter one-time code <b>manually</b><script>window.__pluginChallenge=1</script>')).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__pluginChallenge)).toBeUndefined();
+  const otp = page.getByLabel(/One-time code/);
+  await expect(otp).toHaveAttribute('type', 'password');
+  await otp.fill('123456');
+  await page.getByRole('button', { name: '提交', exact: true }).click();
+  await expect(page.getByText('已提交，请按新的纯文本提示继续操作。')).toBeVisible();
+  await expect(page.getByText('Approve the device manually, then check again')).toBeVisible();
+  await page.getByRole('button', { name: '继续检查', exact: true }).click();
+  await expect(page.getByText('授权登录已完成，服务端凭据已保存。')).toBeVisible();
+  await expect(page.getByText('已授权')).toBeVisible();
+  await page.getByRole('button', { name: '续期', exact: true }).click();
+  await expect(page.getByText('账号授权已续期，服务端凭据版本已更新。')).toBeVisible();
+  expect(writes).toEqual([
+    { path: `${root}/${accountId}/login`, body: { expected_revision: 1 } },
+    {
+      path: `${root}/${accountId}/sessions/${sessionId}/step`,
+      body: { expected_revision: 1, action: 'submit', form_values: { otp: '123456' } },
+    },
+    {
+      path: `${root}/${accountId}/sessions/${sessionId}/step`,
+      body: { expected_revision: 1, action: 'poll', form_values: {} },
+    },
+    { path: `${root}/${accountId}/renew`, body: { expected_revision: 2 } },
+  ]);
+  expect(await page.content()).not.toContain('driver-context');
+});
+
+test('cancels a login session and reports the unavailable runner blocker honestly', async ({ page }) => {
+  await loginAsAdmin(page);
+  let current: Record<string, unknown> = {
+    ...baseAccount,
+    login_session: {
+      ...sessionBase,
+      challenge: { kind: 'awaiting_authorization', instructions: 'Open the upstream page manually.' },
+    },
+  };
+  const writes: Array<{ path: string; body: unknown }> = [];
+  await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?$/, async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'GET' && path === root) {
+      return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
+    }
+    const body = request.postDataJSON();
+    writes.push({ path, body });
+    if (request.method() === 'POST' && path === `${root}/${accountId}/sessions/${sessionId}/cancel`) {
+      current = baseAccount;
+      return route.fulfill({
+        json: {
+          success: true,
+          data: {
+            session: {
+              ...sessionBase, phase: 'cancelled',
+              challenge: { kind: 'awaiting_authorization', instructions: 'Open the upstream page manually.' },
+            },
+          },
+        },
+      });
+    }
+    if (request.method() === 'POST' && path === `${root}/${accountId}/login`) {
+      return route.fulfill({
+        status: 409,
+        json: { success: false, error: 'Plugin authorization runner is unavailable', blockers: ['runner_unavailable'] },
+      });
+    }
+    return route.fulfill({ status: 500, json: { success: false } });
+  });
+
+  await page.goto('/channels?tab=provider-accounts');
+  await expect(page.getByText('Open the upstream page manually.')).toBeVisible();
+  await page.getByRole('button', { name: '取消登录', exact: true }).click();
+  await expect(page.getByText('登录会话已取消。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '提交', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '授权登录', exact: true }).click();
+  await expect(page.getByText('运行器尚未就绪，无法开始授权登录。')).toBeVisible();
+  await expect(page.getByText('待登录')).toBeVisible();
+  expect(writes).toEqual([
+    { path: `${root}/${accountId}/sessions/${sessionId}/cancel`, body: { expected_revision: 1 } },
+    { path: `${root}/${accountId}/login`, body: { expected_revision: 1 } },
+  ]);
+});
