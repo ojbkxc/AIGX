@@ -259,20 +259,69 @@ mod tests {
         super::super::retain_at(&dir, &path, uid, &source, &zip)?;
         let before = stdfs::read(&path)?;
         let report = check(&pins, &raw)?;
-        let sealed = check_with_module(
-            &dir,
-            &path,
-            uid,
-            ("fixture", "1.0.0"),
-            &raw,
-            &pins,
-            (true, |_, bytes: Option<&[u8]>| {
-                super::super::sealed_module::sealed_read_only(
-                    bytes.ok_or_else(|| anyhow!("missing verified bytes"))?,
-                    pins.module,
-                )
-            }),
-        )?;
+        // Test-only boundary; the peer is synthetic, not authenticated by a launcher.
+        use std::time::{Duration, Instant};
+        use uuid::Uuid;
+
+        type Peer = (Uuid, u32, u32);
+        type Lease = (Peer, Uuid, Instant, Pins);
+        let peer = (Uuid::new_v4(), 65_534, 65_534);
+        let wrong_peer = (peer.0, peer.1, 65_533);
+        let issue = |expires| (peer, Uuid::new_v4(), expires, make_pins());
+        let deadline = || Instant::now() + Duration::from_secs(30);
+        let prepare = |lease: &mut Option<Lease>,
+                       actor: Peer,
+                       token: Uuid,
+                       catalog: &[u8]|
+         -> Result<OwnedFd> {
+            ensure!(lease.as_ref().is_some_and(|l| (l.0, l.1) == (actor, token)));
+            // A matching attempt spends the lease, including when revalidation fails.
+            let (_, _, expires, granted) = lease.take().ok_or_else(|| anyhow!("no lease"))?;
+            ensure!(Instant::now() < expires);
+            check_with_module(
+                &dir,
+                &path,
+                uid,
+                ("fixture", "1.0.0"),
+                catalog,
+                &granted,
+                (true, |descriptor: Descriptor<'_>, bytes: Option<&[u8]>| {
+                    ensure!(descriptor.id == "fixture" && descriptor.version == "1.0.0");
+                    ensure!(descriptor.target == TARGET && descriptor.module_bytes == 8);
+                    ensure!(Instant::now() < expires);
+                    let fd = super::super::sealed_module::sealed_read_only(
+                        bytes.ok_or_else(|| anyhow!("missing verified bytes"))?,
+                        granted.module,
+                    )?;
+                    ensure!(Instant::now() < expires);
+                    Ok(fd)
+                }),
+            )
+        };
+
+        let live = issue(deadline());
+        let token = live.1;
+        let mut lease = Some(live);
+        assert!(prepare(&mut lease, wrong_peer, token, &raw).is_err());
+        assert!(prepare(&mut lease, peer, Uuid::nil(), &raw).is_err());
+        assert!(lease.is_some());
+        let sealed = prepare(&mut lease, peer, token, &raw)?;
+        assert!(prepare(&mut lease, peer, token, &raw).is_err());
+
+        let stale = issue(deadline());
+        let stale_token = stale.1;
+        let mut lease = Some(stale);
+        let mut changed = raw.clone();
+        changed.push(b'\n');
+        assert!(prepare(&mut lease, peer, stale_token, &changed).is_err());
+        assert!(lease.is_none());
+        assert!(prepare(&mut lease, peer, stale_token, &raw).is_err());
+
+        let expired = issue(Instant::now());
+        let expired_token = expired.1;
+        let mut lease = Some(expired);
+        assert!(prepare(&mut lease, peer, expired_token, &raw).is_err());
+        assert!(lease.is_none());
         let mut sealed = stdfs::File::from(sealed);
         let mut delivered = Vec::new();
         sealed.read_to_end(&mut delivered)?;
