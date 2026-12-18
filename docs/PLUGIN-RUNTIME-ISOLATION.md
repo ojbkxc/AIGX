@@ -283,8 +283,20 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
 - 生产路由账号解析器 `StoredRouteAccounts`（`sqlite-kv`）：从本地
   `account_registry` 取 pre-enrollment 账号/来源锁，通过
   `ProviderAccounts::find_by_pre_enrollment` 取映射 provider account，要求 dispatch
-  eligible、非撤销/过期且两处 `source_lock` 一致；缺失/损坏一律 fail closed。
-  provider account 必须设置 `pre_enroll_account_id` 才能被路由解析。
+  eligible、非撤销/过期且两处 `source_lock` 完整相等（id/version/target/
+  catalog_sha256/archive_sha256/archive_bytes）；缺失/损坏一律 fail closed。
+  provider account 必须设置 `pre_enroll_account_id` 才能被路由解析。传给
+  `InvocationContext.source_lock` 的是规范证据串（紧凑 JSON 数组
+  `[id,version,target,catalog_sha256,archive_sha256,archive_bytes]`），与
+  provider-accounts 分支 `provider_accounts::source_lock_evidence` /
+  `ProviderAccountBook::eligible_provider` 的校验格式一致（该分支合并后应把
+  `transport.rs` 内的同名 helper 替换为 `provider_accounts::source_lock_evidence`，
+  避免两份实现）。`StoredRouteAccounts` 只做 route id → provider account 元数据
+  映射，不解析/解密凭据；凭据解密仅由 `ProviderAccountBook`
+  （`SealedProviderAccountBook`）在宿主 `account.get` 时完成，二者互补、无重复
+  登录/凭据解析逻辑。接线建议：bootstrap 用
+  `install_approved_provider_runner_global(install, Arc::new(ProviderAccountBook::new(store, data_dir)), true)`
+  安装 runner，路由传输继续用 `StoredRouteAccounts`。
 - bootstrap：`AIGX_PLUGIN_ROUTE_UPSTREAM` 非空仍走原 `HttpPluginTransport`（隔离验收
   路径不变）；未设置时若 `global_registry()` 已有 Wasm provider runner 安装记录，
   使用 `RuntimePluginTransport` + `StoredRouteAccounts`，否则保持

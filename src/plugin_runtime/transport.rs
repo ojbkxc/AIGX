@@ -42,7 +42,8 @@ const MAX_DIGEST_CHARS: usize = 64;
 /// `account.get` host call (not the pre-enrollment route id). The adapter
 /// requires `package_digest` to match the pinned runner lease before invoking;
 /// `source_lock` is carried opaquely to the host resolver for additional
-/// source-lock fencing.
+/// source-lock fencing (production sets the canonical evidence JSON tuple
+/// expected by the sealed provider-account book).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteAccountContext {
     pub tenant_id: String,
@@ -1150,12 +1151,14 @@ mod stored_accounts {
     use super::{RouteAccountContext, RouteAccountResolver};
     use crate::plugin_package::account_registry::{Registry, Status};
     use crate::plugin_package::provider_accounts::ProviderAccounts;
+    use crate::plugin_package::source_match::source_locks::Lock;
     use crate::storage::FileStore;
 
     /// Production route-account resolver backed by the local SQLite metadata
     /// stores. It resolves the pre-enrollment route id through the explicit
     /// provider-account mapping, requires active dispatch eligibility and
-    /// verifies that both stores recorded the same source-lock archive digest.
+    /// verifies that both stores recorded the identical full source lock
+    /// (id, version, target, catalog digest, archive digest and archive size).
     pub struct StoredRouteAccounts {
         store: Arc<FileStore>,
         data_dir: PathBuf,
@@ -1192,10 +1195,24 @@ mod stored_accounts {
         }
     }
 
-    fn context_from_account_value(
-        lock: &crate::plugin_package::source_match::source_locks::Lock,
-        value: &Value,
-    ) -> Option<RouteAccountContext> {
+    /// Canonical source-lock evidence passed as `InvocationContext.source_lock`.
+    /// Mirrors `provider_accounts::source_lock_evidence` (feat/plugin-ga-accounts,
+    /// consumed by `ProviderAccountBook::eligible_provider`): compact JSON array
+    /// `[id, version, target, catalog_sha256, archive_sha256, archive_bytes]`.
+    fn source_lock_evidence(lock: &Lock) -> String {
+        let value = serde_json::to_value(lock).unwrap_or(Value::Null);
+        let tuple = serde_json::json!([
+            value.get("id").cloned().unwrap_or(Value::Null),
+            value.get("version").cloned().unwrap_or(Value::Null),
+            value.get("target").cloned().unwrap_or(Value::Null),
+            value.get("catalog_sha256").cloned().unwrap_or(Value::Null),
+            value.get("archive_sha256").cloned().unwrap_or(Value::Null),
+            value.get("archive_bytes").cloned().unwrap_or(Value::Null),
+        ]);
+        serde_json::to_string(&tuple).unwrap_or_default()
+    }
+
+    fn context_from_account_value(lock: &Lock, value: &Value) -> Option<RouteAccountContext> {
         let dispatch = value.get("dispatch")?;
         if dispatch.get("eligible").and_then(Value::as_bool) != Some(true) {
             return None;
@@ -1203,15 +1220,11 @@ mod stored_accounts {
         let tenant_id = value.get("tenant_id").and_then(Value::as_str)?;
         let account_id = value.get("id").and_then(Value::as_str)?;
         let account_generation = value.get("generation").and_then(Value::as_u64)?;
-        let provider_lock = value.get("source_lock")?;
-        if provider_lock.get("id").and_then(Value::as_str) != Some(lock.id())
-            || provider_lock.get("version").and_then(Value::as_str) != Some(lock.version())
-            || provider_lock.get("target").and_then(Value::as_str) != Some(lock.target())
-            || provider_lock
-                .get("archive_sha256")
-                .and_then(Value::as_str)
-                .is_none_or(|digest| !digest.eq_ignore_ascii_case(lock.archive_sha256()))
-        {
+        if tenant_id.is_empty() || account_id.is_empty() || account_generation == 0 {
+            return None;
+        }
+        let provider_lock: Lock = serde_json::from_value(value.get("source_lock")?.clone()).ok()?;
+        if &provider_lock != lock {
             return None;
         }
         Some(RouteAccountContext {
@@ -1219,13 +1232,7 @@ mod stored_accounts {
             account_id: account_id.to_string(),
             account_generation,
             package_digest: lock.archive_sha256().to_string(),
-            source_lock: Some(format!(
-                "{}@{}:{}:{}",
-                lock.id(),
-                lock.version(),
-                lock.target(),
-                lock.archive_sha256()
-            )),
+            source_lock: Some(source_lock_evidence(lock)),
         })
     }
 
@@ -1234,7 +1241,7 @@ mod stored_accounts {
         use super::*;
         use serde_json::{json, Value};
 
-        fn lock() -> crate::plugin_package::source_match::source_locks::Lock {
+        fn lock() -> Lock {
             serde_json::from_value(json!({
                 "id": "demo-provider",
                 "version": "0.1.0",
@@ -1264,18 +1271,54 @@ mod stored_accounts {
             assert_eq!(context.account_id, "00000000-0000-4000-8000-000000000002");
             assert_eq!(context.account_generation, 3);
             assert_eq!(context.package_digest, "b".repeat(64));
-            assert!(context
-                .source_lock
-                .as_deref()
-                .unwrap()
-                .contains("b".repeat(64).as_str()));
+            let expected_evidence = serde_json::to_string(&json!([
+                "demo-provider",
+                "0.1.0",
+                "wasm32-unknown-unknown",
+                "a".repeat(64),
+                "b".repeat(64),
+                1234
+            ]))
+            .unwrap();
+            assert_eq!(
+                context.source_lock.as_deref(),
+                Some(expected_evidence.as_str())
+            );
 
             let mut ineligible = account_value();
             ineligible["dispatch"]["eligible"] = json!(false);
             assert!(context_from_account_value(&lock, &ineligible).is_none());
-            let mut other_lock = account_value();
-            other_lock["source_lock"]["archive_sha256"] = json!("c".repeat(64));
-            assert!(context_from_account_value(&lock, &other_lock).is_none());
+            for key in [
+                "id",
+                "version",
+                "target",
+                "catalog_sha256",
+                "archive_sha256",
+                "archive_bytes",
+            ] {
+                let mut altered = account_value();
+                altered["source_lock"][key] = if key == "archive_bytes" {
+                    json!(999)
+                } else if key == "id" {
+                    json!("other-provider")
+                } else if key == "version" {
+                    json!("9.9.9")
+                } else if key == "target" {
+                    json!("wasm32-wasi")
+                } else {
+                    json!("c".repeat(64))
+                };
+                assert!(
+                    context_from_account_value(&lock, &altered).is_none(),
+                    "altered source lock field {key} must fail closed"
+                );
+            }
+            let mut missing_lock = account_value();
+            missing_lock.as_object_mut().unwrap().remove("source_lock");
+            assert!(context_from_account_value(&lock, &missing_lock).is_none());
+            let mut zero_generation = account_value();
+            zero_generation["generation"] = json!(0);
+            assert!(context_from_account_value(&lock, &zero_generation).is_none());
         }
     }
 }
