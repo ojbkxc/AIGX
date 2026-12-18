@@ -362,7 +362,11 @@ fn build_wallet_purchase(
         order_type: order_type.to_string(),
         plan_id: plan.id.clone(),
         plan_name: plan.name.clone(),
-        period: period_from_duration(&plan.duration_unit, plan.duration_value),
+        period: if crate::plan::usage_pack::plan_ratio(&plan).is_some() {
+            period_from_duration("day", 30)
+        } else {
+            period_from_duration(&plan.duration_unit, plan.duration_value)
+        },
         amount: plan.price,
         status: "paid".into(),
         create_time: now,
@@ -615,8 +619,56 @@ pub async fn handle_subscription_admin_cancel(
 
 #[cfg(test)]
 mod purchase_tests {
-    use super::purchase_lock;
+    use super::{build_wallet_purchase, plan_json, purchase_lock, subscription_snapshot};
+    use crate::plan::subscription::calc_plan_end;
+    use crate::plan::Plan;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn usage_pack_snapshots_are_independent_thirty_day_terms_and_count_card_is_unchanged() {
+        let plan = |id: &str, unit: &str, value: i64, mode: &str| -> Plan {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "price": 1.0, "plan_type": "subscription",
+                "duration_unit": unit, "duration_value": value, "total_amount": 1000,
+                "quota_reset_period": "never", "billing_mode": mode, "created_at": 0
+            }))
+            .unwrap()
+        };
+        // 2024-01-15 UTC: a calendar month is 31 days, not a forced 30.
+        let now = 1_705_276_800_i64;
+        for (id, ratio) in [("test-plus-usage", 0.85), ("test-pro-usage", 0.7225)] {
+            let pack = plan(id, "month", 1, "token");
+            let shown = plan_json(&pack);
+            assert_eq!(shown["duration_unit"], "day");
+            assert_eq!(shown["duration_value"], 30);
+            assert_eq!(shown["usage_pack_ratio"], serde_json::json!(ratio));
+            let first = subscription_snapshot(&pack, "u1", now, "balance").unwrap();
+            let later = subscription_snapshot(&pack, "u1", now + 3_600, "balance").unwrap();
+            assert!(first.usage_pack_tier().is_some());
+            assert_eq!(first.end_time - first.start_time, 30 * 86_400);
+            assert_eq!(later.start_time - first.start_time, 3_600);
+            assert_eq!(later.end_time - later.start_time, 30 * 86_400);
+            assert_ne!(first.id, later.id, "tier switches never merge pack rows");
+            let purchase = build_wallet_purchase(pack, "u1", now, "new").unwrap();
+            assert_eq!(purchase.order.period, "30天");
+            assert_eq!(purchase.subscription.end_time - now, 30 * 86_400);
+        }
+        let count = plan("test-plus-usage", "month", 1, "count");
+        let shown = plan_json(&count);
+        assert_eq!(shown["duration_unit"], "month");
+        assert_eq!(shown["duration_value"], 1);
+        assert!(shown.get("usage_pack_ratio").is_none());
+        let sub = subscription_snapshot(&count, "u1", now, "balance").unwrap();
+        assert!(sub.usage_pack_tier().is_none());
+        assert_eq!(sub.end_time, calc_plan_end(now, &count).unwrap());
+        assert_ne!(
+            sub.end_time - sub.start_time,
+            30 * 86_400,
+            "old monthly count card keeps its existing calendar duration"
+        );
+        let purchase = build_wallet_purchase(count, "u1", now, "new").unwrap();
+        assert_eq!(purchase.order.period, "月");
+    }
 
     #[tokio::test]
     async fn one_account_cannot_use_the_last_purchase_slot_twice() {
