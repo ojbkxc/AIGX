@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{csv_escape, RequestLog, RequestLogExtraFilters, RequestLogStore};
+use super::{csv_escape, customer_log_error, RequestLog, RequestLogExtraFilters, RequestLogStore};
 
 impl RequestLogStore {
     /// 导出全部（或按过滤条件）为 JSON 字符串（管理员视角，含全部字段）
@@ -190,7 +190,14 @@ impl RequestLogStore {
                 },
                 l.latency_ms,
                 l.status_code,
-                csv_escape(l.error_msg.as_deref().unwrap_or("")),
+                csv_escape(
+                    if admin {
+                        l.error_msg.as_deref()
+                    } else {
+                        customer_log_error(l.error_msg.as_deref(), l.cache_hit)
+                    }
+                    .unwrap_or(""),
+                ),
                 csv_escape(l.ip.as_deref().unwrap_or("")),
                 // 客户端身份两列：普通用户可见（是其自身识别信息，非上游拓扑），
                 // 与列表/JSON 口径一致。

@@ -2421,12 +2421,16 @@ it('offers exact-model onboarding only for a supported chat model and copies the
     const trial = new URL(screen.getByRole('link', { name: '试用此模型' }).getAttribute('href') ?? '', window.location.origin);
     expect(trial.pathname).toBe('/chat');
     expect(Array.from(trial.searchParams.entries())).toEqual([['try_model', model]]);
+    const usage = new URL(screen.getByRole('link', { name: '查看我的用量' }).getAttribute('href') ?? '', window.location.origin);
+    expect(usage.pathname).toBe('/logs');
+    expect(Array.from(usage.searchParams.entries())).toEqual([['model', model]]);
     fireEvent.click(screen.getByRole('button', { name: '复制模型 ID' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(model));
     fireEvent.click(screen.getByRole('button', { name: image }));
     expect(screen.queryByRole('link', { name: '查看调用示例' })).toBeNull();
     expect(screen.queryByRole('link', { name: '试用此模型' })).toBeNull();
     expect(screen.getByRole('link', { name: '查看适用的 API 接口' }).getAttribute('href')).toBe('/keys?tab=api');
+    expect(screen.getByRole('link', { name: '查看我的用量' }).getAttribute('href')).toBe('/logs?model=image-special');
     expect(fetchMock.mock.calls.every(([url]) => String(url).endsWith('/api/pricing/public'))).toBe(true);
   } finally {
     if (original) Object.defineProperty(navigator, 'clipboard', original);
@@ -2458,4 +2462,13 @@ describe('单条销售定价影响预览', () => {
     expect(preview.queryByText('新值')).toBeNull();
     expect(lastPriceUpsertBody()).toBeUndefined();
   });
+});
+
+it('omits the personal usage link in admin customer-style preview', async () => {
+  setAdmin();
+  stubPricingApi();
+  renderPage();
+  fireEvent.click(await screen.findByRole('button', { name: 'gpt-4o-mini' }));
+  expect(screen.getByRole('button', { name: '复制模型 ID' })).toBeTruthy();
+  expect(screen.queryByRole('link', { name: '查看我的用量' })).toBeNull();
 });

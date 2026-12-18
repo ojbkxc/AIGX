@@ -1143,9 +1143,12 @@ impl RequestLogExtraFilters {
                         && l.channel_name
                             .as_deref()
                             .is_some_and(|c| c.to_lowercase().contains(k)))
-                    || l.error_msg
-                        .as_deref()
-                        .is_some_and(|e| e.to_lowercase().contains(k))
+                    || (if admin {
+                        l.error_msg.as_deref()
+                    } else {
+                        customer_log_error(l.error_msg.as_deref(), l.cache_hit)
+                    })
+                    .is_some_and(|e| e.to_lowercase().contains(k))
                     || l.user_id
                         .as_deref()
                         .is_some_and(|u| u.to_lowercase().contains(k))
@@ -2306,6 +2309,16 @@ pub(crate) fn redact_model_for_non_admin(obj: &mut serde_json::Map<String, Value
     mask_upstream_identity(obj, visible.as_deref());
 }
 
+/// Raw log errors can contain diagnostic text from a provider. Report only a
+/// stable customer-safe summary; keep the internal cache marker for existing clients.
+fn customer_log_error(error: Option<&str>, cache_hit: bool) -> Option<&'static str> {
+    match error.filter(|value| !value.trim().is_empty()) {
+        Some("cache_hit") if cache_hit => Some("cache_hit"),
+        Some(_) => Some("Request failed. See HTTP status and request ID."),
+        None => None,
+    }
+}
+
 /// 非管理员视角剥离：去掉管理员排障 / 审计专属字段，再把上游身份遮掉。
 ///
 /// **唯一实现**：列表（`api::admin::logs::logs_with_user_email`）与 JSON 导出
@@ -2329,10 +2342,32 @@ pub(crate) fn redact_model_for_non_admin(obj: &mut serde_json::Map<String, Value
 ///
 /// **刻意保留**（用户有权知道的自己的请求细节）：`attempts` / `phase` /
 /// `attempt_details`（遮罩后）/ `attempt_details_truncated` / 状态码 / 耗时 /
-/// 错误文案 / token 与费用。
+/// 安全错误摘要 / token 与费用。
 pub(crate) fn strip_non_admin_fields(obj: &mut serde_json::Map<String, Value>) {
     obj.remove("route_attribution");
+    let cache_hit = obj.get("cache_hit").and_then(Value::as_bool) == Some(true);
+    if let Some(error) = obj.get_mut("error_msg") {
+        *error = customer_log_error(error.as_str(), cache_hit)
+            .map_or(Value::Null, |text| Value::String(text.to_owned()));
+    }
+    if let Some(attempts) = obj.get_mut("attempt_details").and_then(Value::as_array_mut) {
+        for attempt in attempts.iter_mut().filter_map(Value::as_object_mut) {
+            attempt.remove("notice");
+            let status = attempt.get("status").and_then(Value::as_u64);
+            if let Some(error) = attempt.get_mut("error") {
+                if error.as_str().is_some_and(|text| !text.trim().is_empty()) {
+                    *error = Value::String(match status {
+                        Some(status @ 400..=599) => format!("upstream returned HTTP {status}"),
+                        _ => "Request attempt failed".to_owned(),
+                    });
+                } else {
+                    *error = Value::Null;
+                }
+            }
+        }
+    }
     for key in [
+        "upstream_request_id",
         "debug",
         "conversation",
         "candidate_channels",
@@ -4568,13 +4603,17 @@ mod tests {
         success.cache_hit = true;
         s.requests.add(success).unwrap();
 
-        let extra = RequestLogExtraFilters::new(
-            Some("error"),
-            Some("  TIMEOUT "),
-            Some(" desktop "),
-            Some(" aBcD "),
-        );
         for (admin, count) in [(true, 1), (false, 2)] {
+            let extra = RequestLogExtraFilters::new(
+                Some("error"),
+                Some(if admin {
+                    "  TIMEOUT "
+                } else {
+                    " visible-model "
+                }),
+                Some(" desktop "),
+                Some(" aBcD "),
+            );
             let (listed, total) = s.requests.list_with_filter_ext(
                 Some("u1"),
                 None,
@@ -4611,6 +4650,93 @@ mod tests {
                 assert!(json.iter().all(|row| row["model"] == "visible-model"));
             }
         }
+    }
+
+    #[test]
+    fn customer_log_projection_search_and_exports_hide_internal_diagnostics() {
+        assert_eq!(
+            customer_log_error(Some("cache_hit"), true),
+            Some("cache_hit")
+        );
+        assert_eq!(customer_log_error(Some(" "), false), None);
+        let store = store();
+        let mut row = RequestLog::new();
+        row.user_id = Some("customer-user".into());
+        row.request_id = Some("customer-request".into());
+        row.upstream_request_id = Some("diagnostic-provider-trace".into());
+        row.status_code = 502;
+        row.error_msg = Some("synthetic-internal-diagnostic".into());
+        row.attempt_details = vec![AttemptDetail {
+            index: 1,
+            channel_id: "private-channel".into(),
+            channel_name: "private-name".into(),
+            provider: "private-provider".into(),
+            account: String::new(),
+            model: "private-model".into(),
+            sticky_hit: false,
+            started_at: 1,
+            finished_at: Some(2),
+            status: Some(502),
+            error: Some("synthetic-attempt-diagnostic".into()),
+            notice: Some("synthetic-internal-note".into()),
+            response_at: None,
+        }];
+        store.requests.add(row.clone()).unwrap();
+        let customer = Some("customer-user");
+        let extra =
+            RequestLogExtraFilters::new(None, Some("synthetic-internal-diagnostic"), None, None);
+        for admin in [false, true] {
+            let (_, count) = store
+                .requests
+                .list_with_filter_ext(customer, None, None, None, None, &extra, 1, 10, admin);
+            assert_eq!(count, if admin { 1 } else { 0 });
+        }
+        let projected = row.response_value(false);
+        assert_eq!(projected["request_id"], "customer-request");
+        assert_eq!(projected["outcome"], "error");
+        assert_eq!(
+            projected["attempt_details"][0]["error"],
+            "upstream returned HTTP 502"
+        );
+        let json = store
+            .requests
+            .export_json_filtered(customer, None, None, None, None, false);
+        let csv = store.requests.export_csv_with_extra(
+            customer,
+            None,
+            None,
+            None,
+            None,
+            false,
+            &RequestLogExtraFilters::default(),
+        );
+        for customer_text in [projected.to_string(), json, csv] {
+            assert!(customer_text.contains("Request failed. See HTTP status and request ID."));
+            for internal in [
+                "synthetic-",
+                "diagnostic-provider-trace",
+                "private-channel",
+                "private-provider",
+            ] {
+                assert!(!customer_text.contains(internal));
+            }
+        }
+        let admin_json = store
+            .requests
+            .export_json_filtered(customer, None, None, None, None, true);
+        assert!(admin_json.contains("synthetic-internal-diagnostic"));
+        assert!(admin_json.contains("synthetic-attempt-diagnostic"));
+        assert!(admin_json.contains("diagnostic-provider-trace"));
+        let admin_csv = store.requests.export_csv_with_extra(
+            customer,
+            None,
+            None,
+            None,
+            None,
+            true,
+            &RequestLogExtraFilters::default(),
+        );
+        assert!(admin_csv.contains("synthetic-internal-diagnostic"));
     }
 
     #[test]

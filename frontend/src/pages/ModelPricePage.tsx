@@ -1664,6 +1664,9 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   addToast(ok ? t('已复制') : t('复制失败，请手动选择复制'), ok ? 'success' : 'error');
                 });
               }}>{t('复制模型 ID')}</Button>
+              {!admin && <a className="btn btn-outline btn-sm" href={`/logs?model=${encodeURIComponent(row.model_name)}`}>
+                {t('查看我的用量')}
+              </a>}
               {supportsChatTrial(row.model_name, row.capabilities) ? (
                 <>
                   <a className="btn btn-outline btn-sm" href={`/chat?try_model=${encodeURIComponent(row.model_name)}`}>

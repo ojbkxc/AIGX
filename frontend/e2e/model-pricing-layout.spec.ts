@@ -68,4 +68,19 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   await expect(trial.getByRole('alert')).toContainText('不会自动选择其他对外模型 ID');
   await expect(trial.getByRole('button', { name: '发送' })).toHaveCount(0);
   expect(generationRequests).toHaveLength(0);
+
+  await trial.getByRole('link', { name: '返回模型价格' }).click();
+  await row('token-only').getByRole('button', { name: 'token-only', exact: true }).click();
+  const usage = page.getByRole('link', { name: '查看我的用量' });
+  await expect(usage).toHaveAttribute('href', '/logs?model=token-only');
+  const filtered = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/logs/requests' && url.searchParams.get('model') === 'token-only';
+  });
+  await usage.click();
+  const query = new URL((await filtered).url()).searchParams;
+  expect(query.has('start')).toBe(false);
+  expect(query.has('end')).toBe(false);
+  expect(query.has('channel')).toBe(false);
+  await expect(page.getByRole('textbox', { name: '模型', exact: true }).first()).toHaveValue('token-only');
 });
