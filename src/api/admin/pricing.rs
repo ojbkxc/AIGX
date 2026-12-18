@@ -1209,12 +1209,30 @@ pub async fn handle_cost_estimate(
         }
     };
 
+    // The historical cost fields are a raw model estimate, not an account charge.
+    // Only quote the signed-in account; an administrator can still simulate other groups
+    // using the existing fields, but that is not the price of the administrator's account.
+    // An empty bound-user group falls back to a specific API key's group on the
+    // data plane; no key was selected here, so the account price cannot be known.
+    let account_quote = if !user.group.is_empty() && body.group == user.group {
+        super::super::openai::quote_catalog_scenario(
+            &state,
+            &price,
+            &body.group,
+            user_billing_mode_of(&state, &user.id) == "count",
+            input_tokens,
+            output_tokens,
+        )
+    } else {
+        None
+    };
     Ok(Json(cost_estimate_response(
         &body,
         (input_tokens, output_tokens, token_source),
         &price,
         cost,
         cost_quoted,
+        account_quote,
     )))
 }
 
@@ -1224,6 +1242,7 @@ fn cost_estimate_response(
     price: &ModelPrice,
     cost_cny: f64,
     cost_quoted: i64,
+    account_quote: Option<super::super::openai::CatalogAccountQuote>,
 ) -> Value {
     json!({
         "success": true,
@@ -1232,6 +1251,7 @@ fn cost_estimate_response(
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "token_source": token_source,
+            "account_quote": account_quote,
             "group": body.group,
             "cost_cny": cost_cny,
             // Deprecated: retain the historical CNY value under its old name.
@@ -1605,7 +1625,7 @@ mod tests {
 
         // The quota field is independent of the currency field and retains
         // its previous wire value. No FX rate is involved.
-        let response = cost_estimate_response(&req, usage, &price, cost_cny, 1000);
+        let response = cost_estimate_response(&req, usage, &price, cost_cny, 1000, None);
         assert_eq!(response["success"], true);
         let data = &response["data"];
         assert_eq!(data["cost_cny"], 5.0);

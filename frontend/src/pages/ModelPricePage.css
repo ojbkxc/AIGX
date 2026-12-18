@@ -1,3 +1,18 @@
+.mpg-account-price { color: var(--text-main); }
+.mpg-quote-action { margin-top: 4px; }
+.mpg-quote { display: grid; gap: 16px; color: var(--text-main); }
+.mpg-quote > p, .mpg-quote-result small { margin: 0; color: var(--text-muted); line-height: 1.5; }
+.mpg-quote-model { overflow-wrap: anywhere; }
+.mpg-quote-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.mpg-quote-fields label, .mpg-quote-result { display: grid; gap: 6px; }
+.mpg-quote-fields input { min-width: 0; width: 100%; font-variant-numeric: tabular-nums; }
+.mpg-quote-result { padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--surface-bg); }
+.mpg-quote-result strong { font-size: 1.4rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+@media (max-width: 767px) {
+  .mpg-quote-action, .mpg-quote button { min-height: 44px; }
+  .mpg-quote-fields input { font-size: 16px; }
+}
+
 /* Model price catalog: one search surface, quiet filters, and comparable prices. */
 .mpg-page {
   min-width: 0;

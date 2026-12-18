@@ -368,7 +368,17 @@ fn capture_price_snapshot(
     row: &crate::pricing::ModelPrice,
     group: &str,
 ) -> PriceSnapshot {
-    if is_count_billing(state, api_key) {
+    snapshot_for_billing_mode(state, is_count_billing(state, api_key), row, group)
+}
+
+// Keep the authenticated customer preview on the same price terms as real requests.
+fn snapshot_for_billing_mode(
+    state: &AppState,
+    count_billing: bool,
+    row: &crate::pricing::ModelPrice,
+    group: &str,
+) -> PriceSnapshot {
+    if count_billing {
         // free 优先：免费模型任何套餐下都是 0（冻结为 0 的固定额）。
         if row.is_free() {
             return PriceSnapshot {
@@ -418,6 +428,86 @@ fn capture_price_snapshot(
         quota_rate: crate::pricing::quota_per_yuan(),
         tool_prices: Some(state.pricing_store.tool_price_snapshot()),
     }
+}
+
+/// A scenario for one ordinary request: no upstream or gateway cache hit, no tools,
+/// no wallet debit or balance check. The CNY amount is the value of the rounded quota.
+#[derive(serde::Serialize)]
+pub(crate) struct CatalogAccountQuote {
+    amount_cny: f64,
+    quota: i64,
+    billing_mode: &'static str,
+    basis: &'static str,
+    currency: &'static str,
+}
+
+pub(crate) fn quote_catalog_scenario(
+    state: &AppState,
+    row: &crate::pricing::ModelPrice,
+    group: &str,
+    count_billing: bool,
+    input: u64,
+    output: u64,
+) -> Option<CatalogAccountQuote> {
+    let snapshot = snapshot_for_billing_mode(state, count_billing, row, group);
+    catalog_scenario_from_snapshot(&snapshot, row.is_free(), input, output)
+}
+
+fn catalog_scenario_from_snapshot(
+    snapshot: &PriceSnapshot,
+    explicitly_free: bool,
+    input: u64,
+    output: u64,
+) -> Option<CatalogAccountQuote> {
+    // A broken historical config must not become a zero-price quote through a
+    // NaN-to-integer cast. An explicitly configured zero rate remains legitimate.
+    let invalid = |x: f64| !x.is_finite() || x < 0.0;
+    if !snapshot.has_price_terms()
+        || invalid(snapshot.quota_rate)
+        || snapshot.quota_rate == 0.0
+        || invalid(snapshot.model_ratio)
+        || invalid(snapshot.group_ratio)
+        || snapshot.count_price.is_some_and(invalid)
+        || snapshot.price.as_ref().is_some_and(|p| {
+            !matches!(p.price_type.as_str(), "token" | "count" | "free")
+                || invalid(p.input_price)
+                || invalid(p.output_price)
+                || p.cache_price.is_some_and(invalid)
+        })
+    {
+        return None;
+    }
+    let quota = compute_cost_from_snapshot_pure(snapshot, input, output, 0);
+    let amount_cny = quota as f64 / snapshot.quota_rate;
+    // Do not advertise a saturated amount or an integer the web client cannot represent.
+    if !(0..=9_007_199_254_740_991).contains(&quota) || !amount_cny.is_finite() {
+        return None;
+    }
+    let basis = if explicitly_free {
+        "free"
+    } else if snapshot.count_flat.is_some() {
+        "fixed_quota"
+    } else if snapshot.count_price.is_some()
+        || snapshot
+            .price
+            .as_ref()
+            .is_some_and(|p| p.price_type == "count")
+    {
+        "per_call"
+    } else {
+        "token"
+    };
+    Some(CatalogAccountQuote {
+        amount_cny,
+        quota,
+        billing_mode: if snapshot_is_count_mode(snapshot) {
+            "count"
+        } else {
+            "token"
+        },
+        basis,
+        currency: "CNY",
+    })
 }
 
 /// Nominal one-image charge at the current configuration, not a reservation
@@ -2229,6 +2319,51 @@ mod price_snapshot_tests {
             quota_rate: 200.0,
             tool_prices: None,
         }
+    }
+
+    #[test]
+    fn catalog_quote_uses_rounded_uncached_account_quota_not_a_wallet_debit() {
+        let mut snap = token_snapshot(1.0, 3.0, Some(0.0), 3.0, 0.5);
+        let quote = |snap: &PriceSnapshot, free| {
+            catalog_scenario_from_snapshot(snap, free, 1_000, 100).unwrap()
+        };
+        let by_token = quote(&snap, false);
+        assert_eq!(
+            (by_token.basis, by_token.billing_mode, by_token.quota),
+            ("token", "token", 1)
+        );
+        assert_eq!(by_token.amount_cny, 0.005);
+        assert_eq!(
+            serde_json::to_value(&by_token).unwrap(),
+            serde_json::json!({
+                "amount_cny": 0.005, "quota": 1, "basis": "token",
+                "billing_mode": "token", "currency": "CNY"
+            })
+        );
+        let whole = catalog_scenario_from_snapshot(&snap, false, 1_000_000, 0).unwrap();
+        assert_eq!(whole.quota, 300); // one CNY × model 3 × group 0.5 × 200
+
+        snap.price.as_mut().unwrap().price_type = "count".into();
+        assert_eq!(quote(&snap, false).basis, "per_call");
+        assert_eq!(quote(&snap, false).quota, 300);
+        snap.price = None;
+        snap.count_price = Some(0.25);
+        let by_call = quote(&snap, false);
+        assert_eq!(
+            (by_call.basis, by_call.billing_mode, by_call.quota),
+            ("per_call", "count", 75)
+        );
+        snap.count_price = None;
+        snap.count_flat = Some(17);
+        assert_eq!(quote(&snap, false).basis, "fixed_quota");
+        assert_eq!(quote(&snap, false).quota, 17);
+        snap.count_flat = Some(0);
+        assert_eq!(quote(&snap, true).basis, "free");
+        assert_eq!(quote(&snap, true).amount_cny, 0.0);
+        snap.count_flat = Some(i64::MAX);
+        assert!(catalog_scenario_from_snapshot(&snap, false, 0, 0).is_none());
+        let invalid = token_snapshot(f64::NAN, 1.0, None, 1.0, 1.0);
+        assert!(catalog_scenario_from_snapshot(&invalid, false, 1000, 0).is_none());
     }
 
     #[test]

@@ -24,7 +24,7 @@
  * 语言钉死 zh。
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import i18n from 'i18next';
 import { ToastProvider } from '../components/Toast';
@@ -2150,18 +2150,18 @@ describe('ModelPricePage — 提示、详情与错误态', () => {
     renderPage();
     await waitFor(() => expect(screen.getByText('gpt-4o-mini')).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('button', { name: /gpt-4o-mini/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'gpt-4o-mini' }));
 
     await waitFor(() => {
       expect(screen.getByText('上下文长度')).toBeTruthy();
       expect(screen.getByText('模型能力')).toBeTruthy();
       // PP-36：能力键本地化（tools → 工具调用），不再直出英文键
-      expect(screen.getByText('工具调用')).toBeTruthy();
+      expect(within(screen.getByText('模型能力').closest('tr')!).getByText('工具调用')).toBeTruthy();
       // PP-06：官方价数值对照（输入 ¥25 / 输出 ¥100 / 缓存 ¥12.5 + 折扣）
       expect(screen.getByText(/¥25 \/ 输出 ¥100 \/ 缓存 ¥12\.5/)).toBeTruthy();
       expect(screen.getByText(/本站实付约为官方价 1 折/)).toBeTruthy();
     });
-    expect(screen.getByRole('button', { name: /gpt-4o-mini/ }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: 'gpt-4o-mini' }).getAttribute('aria-expanded')).toBe('true');
   });
 
   it('官方价未登记：详情显示「未登记」', async () => {
@@ -2170,7 +2170,7 @@ describe('ModelPricePage — 提示、详情与错误态', () => {
     renderPage();
     await waitFor(() => expect(screen.getByText('glm-4-plus')).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('button', { name: /glm-4-plus/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'glm-4-plus' }));
     await waitFor(() => expect(screen.getByText('官方价')).toBeTruthy());
     expect(screen.getByText('未登记')).toBeTruthy();
   });
@@ -2316,5 +2316,87 @@ describe('ModelPricePage — 列宽与长名布局（回归）', () => {
       expect(detail).toBeTruthy();
       expect(detail?.textContent).toContain(LONG_NAME);
     });
+  });
+});
+
+describe('ModelPricePage — 当前账户的费用试算', () => {
+  async function openQuote(model = 'gpt-4o-mini') {
+    fireEvent.click(await screen.findByRole('button', { name: '试算 ' + model }));
+    return screen.getByRole('dialog', { name: '费用试算' });
+  }
+  const scenario = { model: 'gpt-4o-mini', input_tokens: 10000, output_tokens: 2000, group: 'default' };
+  const quote = { currency: 'CNY', amount_cny: 0.041, quota: 41, billing_mode: 'token', basis: 'token' };
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: '计算预估费用' }));
+  it('sends the explicit scenario once on submit; never reuses the legacy estimate or display currency', async () => {
+    localStorage.setItem('mpg:display', JSON.stringify({ currency: 'USD', unit: '1m' }));
+    stubPricingApi();
+    renderPage();
+    const dialog = await openQuote();
+    expect((within(dialog).getByLabelText('输入 Token 数') as HTMLInputElement).value).toBe('10000');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/estimate'))).toBe(false);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ success: true, data: {
+      ...scenario, cost_cny: 888, cost_usd: 777, account_quote: quote,
+    } }));
+    submit();
+    const result = await screen.findByTestId('account-quote-result');
+    expect(result.textContent).toContain('¥0.041');
+    expect(result.textContent).toContain('CNY');
+    expect(result.textContent).not.toMatch(/888|777/);
+    const calls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/pricing/estimate'));
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1].method).toBe('POST');
+    expect(JSON.parse(calls[0][1].body)).toEqual(scenario);
+    fireEvent.change(within(dialog).getByLabelText('输入 Token 数'), { target: { value: '-2' } });
+    expect(screen.queryByTestId('account-quote-result')).toBeNull();
+    expect((screen.getByRole('button', { name: '计算预估费用' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('never labels a missing, malformed or cross-model quote as free, even when legacy cost is zero', async () => {
+    stubPricingApi();
+    renderPage();
+    await openQuote();
+    for (const data of [
+      { ...scenario, cost_cny: 0 },
+      { ...scenario, account_quote: { ...quote, amount_cny: null } },
+      { ...scenario, model: 'another-model', account_quote: quote },
+    ]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ success: true, data }));
+      submit();
+      expect((await screen.findByRole('alert')).textContent).toContain('无法确认');
+      expect(screen.queryByTestId('account-quote-result')).toBeNull();
+    }
+    fetchMock.mockResolvedValueOnce(jsonResponse({ success: true, data: {
+      ...scenario, account_quote: { ...quote, basis: 'free', quota: 0, amount_cny: 0 },
+    } }));
+    submit();
+    expect((await screen.findByTestId('account-quote-result')).textContent).toContain('¥0');
+  });
+  it('clears failed requests and prevents a late estimate from appearing on the next model', async () => {
+    stubPricingApi();
+    renderPage();
+    const dialog = await openQuote();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'rare quote unavailable' }, 403));
+    submit();
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('未能取得报价');
+    let finish!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    submit();
+    expect((await within(dialog).findByRole('status')).textContent).toContain('正在获取');
+    const signal = fetchMock.mock.calls[fetchMock.mock.calls.length - 1][1].signal as AbortSignal;
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
+    expect(signal.aborted).toBe(true);
+    const next = await openQuote('glm-4-plus');
+    await act(async () => { finish(jsonResponse({ success: true, data: { ...scenario, account_quote: quote } })); });
+    expect(within(next).queryByTestId('account-quote-result')).toBeNull();
+    expect(within(next).queryByRole('status')).toBeNull();
+  });
+  it('filters by capabilities in the visible catalog and clears the active filter', async () => {
+    stubPricingApi();
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    showPricingFilters();
+    fireEvent.change(screen.getByRole('combobox', { name: '模型能力' }), { target: { value: 'tools' } });
+    expect(modelOrder()).toEqual(['gpt-4o-mini']);
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索与筛选' }));
+    expect(modelOrder()).toHaveLength(4);
   });
 });

@@ -455,9 +455,14 @@ fn paths_pricing() -> Value {
         "费用试算",
         "model/input_tokens/output_tokens 等估算字段",
     );
-    estimate["responses"]["200"]["description"] = json!(
-        "data.cost_cny 为人民币预计费用，data.cost_quoted 为预计额度；data.cost_usd 为已弃用的兼容字段，数值仍为人民币，并非美元。"
-    );
+    estimate["responses"]["200"]["description"] = json!(concat!(
+        "data.account_quote 是当前账户一次普通请求的试算，不预留或扣费。",
+        "amount_cny 为预计额度折合人民币，quota 为取整后的预计额度，currency 固定为 CNY；",
+        "billing_mode 是套餐计费方式，basis 标识 token / per_call / fixed_quota / free。",
+        "假设无缓存命中、无工具调用，不含额外费用；管理员试算其他组或无法可靠报价时为 null。",
+        "data.cost_cny、data.cost_quoted 保留旧的模型用量试算；",
+        "已弃用的 data.cost_usd 仍为人民币，并非美元。"
+    ));
     json!({
         "/api/pricing": {
             "get": op("定价", "列出模型定价目录"),

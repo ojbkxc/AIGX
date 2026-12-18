@@ -176,7 +176,19 @@ type PricingCatalogResponse = ApiResponse<PricingCatalogEntry[]> & {
   model_ratio_expectations?: RawModelRatio[];
 };
 
+export interface AccountQuote {
+  amount_cny: number;
+  quota: number;
+  currency: 'CNY';
+  billing_mode: 'token' | 'count';
+  basis: 'token' | 'per_call' | 'fixed_quota' | 'free';
+}
+interface AccountQuoteScenario { model: string; input_tokens: number; output_tokens: number; group?: string }
+type AccountQuoteResponse = AccountQuoteScenario & { account_quote?: AccountQuote | null };
+
 export const endpoints = {
+  estimateAccountQuote: (scenario: AccountQuoteScenario, signal?: AbortSignal): Promise<ApiResponse<AccountQuoteResponse>> =>
+    request<ApiResponse<AccountQuoteResponse>>('POST', `${API_BASE}/pricing/estimate`, scenario, { signal }),
   /** 公开定价快照：登录可见（request 自动带鉴权头；401 走全局登出单点） */
   getPublicPricing: (): Promise<ApiResponse<PublicPricingData>> =>
     request<ApiResponse<PublicPricingData>>('GET', `${API_BASE}/pricing/public`),

@@ -105,6 +105,7 @@ import { api } from '../api';
 import type { PricingCatalogEntry, PublicPricingModel, SalesPricingModel } from '../api/endpoints/pricing';
 import { Badge, Button, EmptyState, Modal, SkeletonTable, Switch } from '../components/ui';
 import PageHeader from '../components/PageHeader';
+import AccountQuoteDialog from '../components/AccountQuoteDialog';
 import PricingValueBatch, { indexRawModelRatios } from '../components/PricingValueBatch';
 import PricingListingBatch, { isCompleteListingRecord } from '../components/PricingListingBatch';
 import SalesPricingRelationships from '../components/SalesPricingRelationships';
@@ -1038,6 +1039,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const admin = isAdmin();
   // 管理端「显示未定价 / 已下架」开关：默认关 = 客户视图（只有有价且上架的行）。
   const [showAll, setShowAll] = useState(false);
+  const [quoteModel, setQuoteModel] = useState<string | null>(null);
+  const [capability, setCapability] = useState('');
 
   // 展示偏好持久化（P2-2）：初始从 localStorage 读币种；**单位恒为每百万 Token**。
   const [persistedDisplay] = useState(readPersistedDisplay);
@@ -1058,6 +1061,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [expanded, setExpanded] = useState<string | null>(null);
   useEffect(() => {
     setCompareOnly(false);
+    setCapability('');
+    setQuoteModel(null);
     setQuery(modelPreset);
     setExactModel(modelPreset);
     setPriceType('all');
@@ -1417,11 +1422,14 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     </label>
   );
 
-  /** 搜索（模型名）+ 计价类型 + 有缓存价 筛选后的可见行（排序前）。 */
+  const capabilityOptions = useMemo(() => Array.from(new Set(baseRows.flatMap(row => row.capabilities ?? []))).sort(), [baseRows]);
+
+  /** 搜索（模型名）+ 模型能力 + 计价类型 + 有缓存价 筛选后的可见行（排序前）。 */
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     const terms = q.split(/\s+/);
     return baseRows.filter((m) => {
+      if (capability && !m.capabilities?.includes(capability)) return false;
       const name = m.model_name.toLowerCase();
       if (q && (exactModel ? pricingNameKey(m.model_name) !== pricingNameKey(query) : !terms.every(term => name.includes(term)))) return false;
       if (admin && showAll && savedSourceFilter !== 'all') {
@@ -1438,7 +1446,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       if (cacheFilter === 'missing' && (hasCachePrice(m) || priceTypeOf(m.price_type) !== 'token')) return false;
       return true;
     });
-  }, [baseRows, query, exactModel, priceType, cacheFilter, billingMode, admin, showAll, savedSourceFilter, salesByName]);
+  }, [baseRows, query, exactModel, priceType, cacheFilter, billingMode, admin, showAll, savedSourceFilter, salesByName, capability]);
 
   const stateCounts = useMemo(() => {
     const counts = { all: matches.length, listed: 0, unpriced: 0, delisted: 0, catalog: 0, conflict: 0 };
@@ -1524,6 +1532,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   /** 搜索/筛选无命中时的空态引导——一键清除搜索与全部筛选。 */
   const resetFilters = (): void => {
     setSort({ key: 'input', dir: 'asc' });
+    setCapability('');
     setQuery('');
     setExactModel('');
     setPriceType('all');
@@ -1857,7 +1866,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     effectiveSort.key === 'model' ? 'model' : `${effectiveSort.key}-${effectiveSort.dir}`;
 
   const hasCustomSort = sortValue !== (priceSortDisabled ? 'model' : 'input-asc');
-  const advancedCount = Number(cacheFilter !== 'all') + Number(hasCustomSort);
+  const advancedCount = Number(cacheFilter !== 'all') + Number(hasCustomSort) + Number(Boolean(capability));
   const canReset = Boolean(query.trim() || priceType !== 'all' || priceState !== 'all' || savedSourceFilter !== 'all' || advancedCount > 0);
   const updateSearch = (value: string) => {
     setExactModel('');
@@ -1915,6 +1924,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       {/* 说明当前账户计费方式，和目录筛选保持独立。 */}
       {data && (
         <div className={`mpg-billing mpg-billing-${billingMode}`} role="status">
+          {!showAll && <strong className="mpg-account-price">{t('你的账户价')}</strong>}
+          <span>{t('展示币种：{{currency}}', { currency })}</span>
           <span className="mpg-billing-tag">
             {billingMode === 'count' ? t('按次计费') : t('按量计费')}
           </span>
@@ -1992,7 +2003,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         <div hidden={comparing}>
           <FilterDisclosure defaultOpen={false} panelClassName="mpg-filters"
             activeCount={advancedCount}
-            onResetAdvanced={() => { setCacheFilter('all'); setSort({ key: 'input', dir: 'asc' }); }}
+            onResetAdvanced={() => { setCacheFilter('all'); setCapability(''); setSort({ key: 'input', dir: 'asc' }); }}
             primary={<>
               <div className="mpg-search">
                 <Search size={17} className="models-search-icon" aria-hidden="true" />
@@ -2043,6 +2054,11 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 {t('未配置缓存价')}
               </button>
             </div>
+            {(capabilityOptions.length > 0 || capability) && <select className="form-input mpg-mini-select"
+              aria-label={t('模型能力')} value={capability} onChange={(e) => setCapability(e.target.value)}>
+              <option value="">{t('全部能力')}</option>
+              {capabilityOptions.map((key) => <option key={key} value={key}>{capabilityLabel(key, t)}</option>)}
+            </select>}
             <select
               className="form-input mpg-mini-select"
               value={sortValue}
@@ -2349,6 +2365,9 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             i18n.language,
                             displayRowOf(row),
                           )}
+                          <Button className="mpg-quote-action" size="sm" variant="outline"
+                            aria-label={t('试算 {{model}}', { model: row.model_name })}
+                            onClick={() => setQuoteModel(row.model_name)}>{t('试算')}</Button>
                         </td>
                         <td className={volumePlaceholder ? 'ta-right mpg-price-placeholder' : 'ta-right'} data-col={volumeHeader}>
                           {renderVolumePriceCell(
@@ -2390,6 +2409,10 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           </div>
         )}
       </div>
+
+      {quoteModel != null && !showAll && baseRows.some((row) => row.model_name === quoteModel && isCustomerVisible(row) && !row.price_conflict) &&
+        <AccountQuoteDialog key={JSON.stringify([quoteModel, groupName, billingMode])} model={quoteModel}
+          group={groupName || undefined} onClose={() => setQuoteModel(null)} />}
 
       {/* P0：「设为免费」二次确认（不可撤销，且会清空缓存价与按次价） */}
       <Modal

@@ -32,6 +32,15 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
     else await expect(empty).toBeVisible();
   }
 
+  const quoteButton = row('token-only').getByRole('button', { name: '试算 token-only' });
+  await quoteButton.click();
+  const quote = page.getByRole('dialog', { name: '费用试算' });
+  await expect(quote.getByText('token-only', { exact: true })).toBeVisible();
+  await expect(quote.getByRole('textbox', { name: '输入 Token 数' })).toHaveValue('10000');
+  await expect(quote.getByRole('textbox', { name: '输出 Token 数' })).toHaveValue('2000');
+  await quote.getByRole('button', { name: '关闭' }).click();
+  await expect(quote).toHaveCount(0);
+
   mode = 'count';
   await page.reload();
   await expect(count('token-only')).toBeVisible();
