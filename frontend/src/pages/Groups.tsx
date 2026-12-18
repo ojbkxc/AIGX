@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Button, Card, Loading, EmptyState, FormDialog, Switch } from '../components/ui';
+import { Button, Card, Loading, EmptyState, FormDialog, MultiSelect, Switch } from '../components/ui';
 import {
   applyTableColumns,
   readTableColumns,
@@ -33,7 +33,8 @@ interface GroupForm {
   purge_enabled: boolean;
   name: string;
   ratio: string;
-  allowed_models: string;
+  allowed_models: string[];
+  model_mode: 'all' | 'selected';
   description: string;
 }
 
@@ -129,7 +130,16 @@ export default function Groups(): JSX.Element {
 
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<GroupItem | null>(null);
-  const [form, setForm] = useState<GroupForm>({ name: '', ratio: '1', purge_enabled: true, allowed_models: '', description: '' });
+  const [form, setForm] = useState<GroupForm>({ name: '', ratio: '1', purge_enabled: true, allowed_models: [], model_mode: 'all', description: '' });
+  const modelsQuery = useQuery({
+    queryKey: ['groups', 'model-options'],
+    enabled: showModal && form.model_mode === 'selected',
+    retry: false,
+    queryFn: async () => {
+      const res = await api.listModels();
+      return [...new Set((res.data ?? []).map(model => model?.id).filter(id => typeof id === 'string' && id.trim()))].sort();
+    },
+  });
   const [saving, setSaving] = useState(false);
   // 弹窗内错误：渲染在表单顶部，避免页面顶部错误被遮罩挡住看不见
   const [modalError, setModalError] = useState<ModalError>('');
@@ -140,7 +150,7 @@ export default function Groups(): JSX.Element {
 
   const openAdd = () => {
     setEditing(null);
-    setForm({ name: '', ratio: '1', purge_enabled: true, allowed_models: '', description: '' });
+    setForm({ name: '', ratio: '1', purge_enabled: true, allowed_models: [], model_mode: 'all', description: '' });
     setModalError('');
     setRatioLocked(false);
     setRatioBaseline(groupRatios);
@@ -155,13 +165,15 @@ export default function Groups(): JSX.Element {
     const ratiosKnown = ratiosQuery.data !== undefined;
     setRatioLocked(!ratiosKnown);
     setRatioBaseline(groupRatios);
+    const allowedModels = Array.isArray(g.allowed_models)
+      ? g.allowed_models
+      : (g.allowed_models || '').split(',').map(name => name.trim()).filter(Boolean);
     setForm({
       name: g.name || '',
       // 展示计费口径的倍率（RatioConfig），不回退到分组条目上那份不生效的旧值
       ratio: ratiosKnown ? String(groupRatios[g.name] != null ? groupRatios[g.name] : 1) : '',
-      allowed_models: Array.isArray(g.allowed_models)
-        ? g.allowed_models.join(', ')
-        : (g.allowed_models || ''),
+      allowed_models: allowedModels,
+      model_mode: allowedModels.length ? 'selected' : 'all',
       purge_enabled: g.purge_enabled ?? true,
       description: g.description || '',
     });
@@ -194,14 +206,15 @@ export default function Groups(): JSX.Element {
       setModalError(t('分组倍率尚未成功读取，无法安全保存；请关闭弹窗后重试加载倍率'));
       return;
     }
+    const allowedModels = form.model_mode === 'all' ? [] : form.allowed_models;
+    if (form.model_mode === 'selected' && !allowedModels.length) {
+      setModalError(t('请至少选择一个模型，或明确选择允许全部模型。'));
+      return;
+    }
     setSaving(true);
     let metadataSaved = false;
     setModalError('');
     try {
-      const allowedModels = form.allowed_models
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
       // 倍率 0 是合法值（0 = 该分组不收费），不能用 `Number(x) || 1`：
       // 那会把用户填的 0 静默改成 1（免费组变成原价），而输入框 min="0" 明明允许 0。
       // 非法输入同样不得静默兜底成 1：显式报错。
@@ -474,15 +487,24 @@ export default function Groups(): JSX.Element {
               : t('倍率是系数，不是单价。×1 不变，×0.8 为八折。')}
           </span>
         </div>
-        <div className="form-group">
-          <label>{t('允许模型')}</label>
-          <input
-            className="form-input"
-            placeholder={t('(逗号分隔，留空则允许全部)')}
-            value={form.allowed_models}
-            onChange={(e) => setForm({ ...form, allowed_models: e.target.value })}
-          />
-        </div>
+        <fieldset className="form-group group-model-access">
+          <legend>{t('模型权限')}</legend>
+          <div className="group-model-mode">
+            <label><input type="radio" name="group-model-mode" checked={form.model_mode === 'all'}
+              onChange={() => setForm(prev => ({ ...prev, model_mode: 'all' }))} /> {t('允许全部模型')}</label>
+            <label><input type="radio" name="group-model-mode" checked={form.model_mode === 'selected'}
+              onChange={() => setForm(prev => ({ ...prev, model_mode: 'selected' }))} /> {t('仅允许所选模型')}</label>
+          </div>
+          {form.model_mode === 'selected' ? (
+            <>
+              <MultiSelect value={form.allowed_models} options={modelsQuery.data ?? []}
+                onChange={allowed_models => setForm(prev => ({ ...prev, allowed_models }))}
+                placeholder={t('搜索或输入对外模型 ID')}
+                emptyHint={t('暂无模型候选，可输入完整对外模型 ID 后按回车。')} />
+              <span className="form-hint">{t('请选择对外模型名。若某个映射也指向不允许的模型，不要将该映射加入白名单。')}</span>
+            </>
+          ) : <span className="form-hint">{t('本组不限制模型，后续新增的模型也不受本组白名单限制。')}</span>}
+        </fieldset>
         <div className="form-group">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <label htmlFor="group-purge">{t('破甲控制台')}</label>

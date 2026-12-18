@@ -51,6 +51,9 @@ function stubGroupsApi(upsert: 'ok' | 'fail' = 'ok'): void {
     if (url.endsWith('/api/ratios') && method === 'GET') {
       return jsonResponse({ success: true, data: { group_ratio: { 'ViP+Team': 2 } } });
     }
+    if (url.endsWith('/api/models/available') && method === 'GET') {
+      return jsonResponse({ success: true, data: [{ id: 'deepseek-flash' }, { id: 'qwen-plus' }] });
+    }
     if (url.endsWith('/api/groups') && method === 'POST') {
       if (upsert === 'fail') return jsonResponse({ error: '分组名已存在' }, 500);
       return jsonResponse({ success: true, data: { name: 'ok' } });
@@ -116,20 +119,40 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     await waitFor(() => expect(screen.getByText('ViP+Team')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '+ 新建分组' }));
     fireEvent.change(screen.getByPlaceholderText('例如：vip'), { target: { value: 'vip2' } });
-    fireEvent.change(screen.getByPlaceholderText('(逗号分隔，留空则允许全部)'), {
-      target: { value: 'a, b' },
-    });
+    expect((screen.getByRole('radio', { name: '允许全部模型' }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole('radio', { name: '仅允许所选模型' }));
+    const search = screen.getByRole('combobox');
+    fireEvent.change(search, { target: { value: 'deep' } });
+    fireEvent.mouseDown(await screen.findByRole('option', { name: 'deepseek-flash' }));
+    fireEvent.change(search, { target: { value: 'qwen' } });
+    fireEvent.mouseDown(screen.getByRole('option', { name: 'qwen-plus' }));
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => (c[1] as RequestInit)?.method === 'POST')).toBe(true));
     expect(lastGroupWriteBody()).toMatchObject({
       name: 'vip2',
       purge_enabled: true,
       ratio: 1,
-      allowed_models: ['a', 'b'],
+      allowed_models: ['deepseek-flash', 'qwen-plus'],
       description: '',
     });
     // 提交成功 → 弹窗关闭（FormDialog 生命周期由页面在成功后 onClose）
     await waitFor(() => expect(screen.queryByRole('heading', { name: '新建分组' })).toBeNull());
+  });
+
+  it('编辑：保留已有模型，移除最后一个勾选后不会误保存成允许全部', async () => {
+    stubGroupsApi();
+    renderGroups();
+    await screen.findByText('ViP+Team');
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
+    expect((screen.getByRole('radio', { name: '仅允许所选模型' }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.mouseDown(screen.getByRole('button', { name: '移除 gpt-4' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(await screen.findByText('请至少选择一个模型，或明确选择允许全部模型。')).toBeTruthy();
+    expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PUT')).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: '允许全部模型' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '编辑分组' })).toBeNull());
+    expect(lastGroupWriteBody('PUT').allowed_models).toEqual([]);
   });
 
   it('新建可关闭破甲，编辑已关闭的组可再开启', async () => {
