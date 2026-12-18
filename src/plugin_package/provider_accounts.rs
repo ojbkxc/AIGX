@@ -1410,6 +1410,41 @@ impl<'a> ProviderAccounts<'a> {
         Ok(account_eligibility(account, now_ms))
     }
 
+    /// Single-read dispatch proof used by the runtime sealed-account adapter.
+    /// Returns the dispatch eligibility plus the full source-lock evidence of
+    /// the matched account so callers can verify an invocation's source_lock
+    /// without a second read. Missing accounts, wrong tenants, invalid ids and
+    /// storage errors return `Err`.
+    #[allow(dead_code)] // Consumed by ProviderAccountBook and tests.
+    pub(crate) fn dispatch_proof(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        generation: u64,
+        now_ms: u64,
+    ) -> anyhow::Result<(DispatchEligibility, Lock)> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && canonical_uuid(account_id) && generation >= 1,
+            Refusal::Input
+        );
+        let book = self.read_book()?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        let eligibility = if generation != account.generation {
+            DispatchEligibility {
+                eligible: false,
+                reason: "generation_stale",
+                tenant_id: account.tenant_id.clone(),
+                account_id: account.id.clone(),
+                channel_id: account.channel_id.clone(),
+                provider: account.provider.clone(),
+                generation,
+            }
+        } else {
+            account_eligibility(account, now_ms)
+        };
+        Ok((eligibility, account.source_lock.clone()))
+    }
+
     /// Decrypts the credential for the trusted server-side runner/resolver only.
     ///
     /// Fails closed unless the account is `Active`, its generation equals
@@ -2611,5 +2646,188 @@ impl ProviderAccounts<'_> {
                 .ok_or_else(|| anyhow::Error::from(Refusal::Corrupt))?,
             now_ms,
         ))
+    }
+}
+
+// ── Runtime sealed-account adapter (SealedProviderAccountBook) ───────────
+
+/// Canonical evidence string for one source lock: a compact JSON array holding
+/// `[id, version, target, catalog_sha256, archive_sha256, archive_bytes]`.
+/// Adapters pass this as `InvocationContext.source_lock` so the sealed account
+/// book can verify the complete evidence, not just id/version. The equality
+/// check also accepts the JSON object form of the same lock.
+pub(crate) fn source_lock_evidence(lock: &Lock) -> String {
+    let value = serde_json::to_value(lock).unwrap_or(Value::Null);
+    let tuple = json!([
+        value.get("id").cloned().unwrap_or(Value::Null),
+        value.get("version").cloned().unwrap_or(Value::Null),
+        value.get("target").cloned().unwrap_or(Value::Null),
+        value.get("catalog_sha256").cloned().unwrap_or(Value::Null),
+        value.get("archive_sha256").cloned().unwrap_or(Value::Null),
+        value.get("archive_bytes").cloned().unwrap_or(Value::Null),
+    ]);
+    serde_json::to_string(&tuple).unwrap_or_default()
+}
+
+fn source_lock_matches(lock: &Lock, evidence: &str) -> bool {
+    if evidence.is_empty() || evidence.len() > 4096 {
+        return false;
+    }
+    if source_lock_evidence(lock) == evidence {
+        return true;
+    }
+    serde_json::from_str::<Lock>(evidence).is_ok_and(|provided| &provided == lock)
+}
+
+fn runtime_now_ms() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0)
+}
+
+fn runtime_secret_is_empty(secret: &Value) -> bool {
+    match secret {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(map) => map.is_empty(),
+        _ => false,
+    }
+}
+
+/// Server-side sealed account book for the plugin runtime resolver.
+///
+/// Wraps the local `ProviderAccounts` store and implements the runtime's
+/// `SealedProviderAccountBook` contract:
+/// - `eligible_provider` reuses dispatch eligibility (active, generation,
+///   credential expiry) and verifies full source-lock evidence when supplied;
+/// - `sealed_credential_material` decrypts only for an active account on the
+///   exact generation and returns normalized account JSON.
+/// Errors are fixed strings and never include credential material.
+#[allow(dead_code)] // Constructed by bootstrap/runtime assembly and tests.
+pub(crate) struct ProviderAccountBook {
+    store: Arc<FileStore>,
+    data_dir: PathBuf,
+}
+
+#[allow(dead_code)] // Constructed by bootstrap/runtime assembly and tests.
+impl ProviderAccountBook {
+    pub(crate) fn new(store: Arc<FileStore>, data_dir: PathBuf) -> Self {
+        Self { store, data_dir }
+    }
+
+    pub(crate) fn eligible_provider_at(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        account_generation: u64,
+        source_lock: Option<&str>,
+        now_ms: u64,
+    ) -> Result<String, String> {
+        let accounts = ProviderAccounts::new(&self.store, self.data_dir.clone())
+            .map_err(|_| "provider account store is unavailable".to_owned())?;
+        let (eligibility, lock) = accounts
+            .dispatch_proof(tenant_id, account_id, account_generation, now_ms)
+            .map_err(|_| "provider account dispatch proof failed".to_owned())?;
+        if !eligibility.eligible {
+            return Err(format!(
+                "provider account is not eligible: {}",
+                eligibility.reason
+            ));
+        }
+        if source_lock.is_some_and(|evidence| !source_lock_matches(&lock, evidence)) {
+            return Err("provider account source_lock evidence does not match".to_owned());
+        }
+        if eligibility.provider.trim().is_empty() {
+            return Err("provider account provider is empty".to_owned());
+        }
+        Ok(eligibility.provider)
+    }
+
+    pub(crate) fn sealed_credential_material_at(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        expected_generation: u64,
+        now_ms: u64,
+    ) -> Result<String, String> {
+        const UNAVAILABLE: &str = "provider account credential is unavailable";
+        let accounts = ProviderAccounts::new(&self.store, self.data_dir.clone())
+            .map_err(|_| UNAVAILABLE.to_owned())?;
+        let view = accounts
+            .get(account_id, now_ms)
+            .map_err(|_| UNAVAILABLE.to_owned())?;
+        if view.tenant_id != tenant_id
+            || view.status != Status::Active
+            || view.generation != expected_generation
+        {
+            return Err(UNAVAILABLE.to_owned());
+        }
+        let material = accounts
+            .reveal_credential(tenant_id, account_id, expected_generation)
+            .map_err(|_| UNAVAILABLE.to_owned())?;
+        let parsed: Value =
+            serde_json::from_str(material.as_str()).map_err(|_| UNAVAILABLE.to_owned())?;
+        let object = parsed.as_object().ok_or_else(|| UNAVAILABLE.to_owned())?;
+        let secret = object.get("secret").ok_or_else(|| UNAVAILABLE.to_owned())?;
+        if runtime_secret_is_empty(secret) {
+            return Err(UNAVAILABLE.to_owned());
+        }
+        if object
+            .get("id")
+            .is_some_and(|stored_id| !stored_id.is_null() && stored_id.as_str() != Some(account_id))
+        {
+            return Err(UNAVAILABLE.to_owned());
+        }
+        if object.get("provider").is_some_and(|stored_provider| {
+            !stored_provider.is_null() && stored_provider.as_str() != Some(view.provider.as_str())
+        }) {
+            return Err(UNAVAILABLE.to_owned());
+        }
+        if object.get("identity").is_some_and(|identity| {
+            !identity.is_null()
+                && !identity
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty() && text.len() <= 512)
+        }) {
+            return Err(UNAVAILABLE.to_owned());
+        }
+        if object
+            .get("public")
+            .is_some_and(|public| !public.is_null() && !public.is_object())
+        {
+            return Err(UNAVAILABLE.to_owned());
+        }
+        Ok(material.as_str().to_owned())
+    }
+}
+
+impl crate::plugin_runtime::SealedProviderAccountBook for ProviderAccountBook {
+    fn eligible_provider(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        account_generation: u64,
+        source_lock: Option<&str>,
+    ) -> Result<String, String> {
+        self.eligible_provider_at(
+            tenant_id,
+            account_id,
+            account_generation,
+            source_lock,
+            runtime_now_ms(),
+        )
+    }
+
+    fn sealed_credential_material(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        expected_generation: u64,
+    ) -> Result<String, String> {
+        self.sealed_credential_material_at(
+            tenant_id,
+            account_id,
+            expected_generation,
+            runtime_now_ms(),
+        )
     }
 }

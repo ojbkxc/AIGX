@@ -2289,3 +2289,425 @@ fn account_update_cas_rejects_non_normalized_material_and_wrong_tenant() {
         is_not_found,
     );
 }
+
+#[test]
+fn provider_account_book_verifies_dispatch_generation_expiry_and_source_lock_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open(dir.path()));
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let session = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    let secret =
+        json!({"accessToken": "book-secret-marker", "refreshToken": "book-refresh-marker"});
+    let material =
+        normalized_material(&a.id, "provider-a", secret, json!({"name": "book-account"}));
+    complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &session.id,
+        &material,
+        None,
+        1_200,
+    )
+    .unwrap();
+    let book = ProviderAccountBook::new(store.clone(), dir.path().to_path_buf());
+    let evidence = source_lock_evidence(&lock());
+    assert_eq!(
+        book.eligible_provider_at("tenant-a", &a.id, 2, Some(evidence.as_str()), 2_000)
+            .unwrap(),
+        "provider-a"
+    );
+    // Source-lock absent: existing dispatch semantics still apply.
+    assert_eq!(
+        book.eligible_provider_at("tenant-a", &a.id, 2, None, 2_000)
+            .unwrap(),
+        "provider-a"
+    );
+
+    // Every source-lock field participates in the full equality proof.
+    let base = serde_json::to_value(lock()).unwrap();
+    for (field, value) in [
+        ("id", json!("other-plugin")),
+        ("version", json!("9.9.9")),
+        ("target", json!("wasm32-wasi")),
+        ("catalog_sha256", json!("c".repeat(64))),
+        ("archive_sha256", json!("d".repeat(64))),
+        ("archive_bytes", json!(1_235)),
+    ] {
+        let mut altered = base.clone();
+        altered[field] = value;
+        let altered_text = serde_json::to_string(&altered).unwrap();
+        let error = book
+            .eligible_provider_at("tenant-a", &a.id, 2, Some(altered_text.as_str()), 2_000)
+            .unwrap_err();
+        assert!(error.contains("source_lock"), "field {field}: {error}");
+        assert!(!error.contains("book-secret-marker"));
+        assert!(!error.contains("book-refresh-marker"));
+    }
+    for evidence in ["", "not-json", "{}", r#"{"id":"agent2api-wasm-atomcode"}"#] {
+        assert!(book
+            .eligible_provider_at("tenant-a", &a.id, 2, Some(evidence), 2_000)
+            .is_err());
+    }
+    // Tenant, generation and existence failures.
+    assert!(book
+        .eligible_provider_at("tenant-b", &a.id, 2, Some(evidence.as_str()), 2_000)
+        .is_err());
+    assert!(book
+        .eligible_provider_at("tenant-a", &a.id, 1, Some(evidence.as_str()), 2_000)
+        .is_err());
+    assert!(book
+        .eligible_provider_at(
+            "tenant-a",
+            "00000000-0000-4000-8000-0000000000ff",
+            2,
+            Some(evidence.as_str()),
+            2_000
+        )
+        .is_err());
+
+    // Missing credential and pending login are rejected.
+    let pending = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_300,
+    );
+    assert!(book
+        .eligible_provider_at("tenant-a", &pending.id, 1, None, 2_000)
+        .is_err());
+    // Expired credential is rejected by the existing dispatch semantics.
+    let expired = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_400,
+    );
+    let session = begin(&registry, "tenant-a", &expired.id, 1, 1_500);
+    complete(
+        &registry,
+        "tenant-a",
+        &expired.id,
+        &session.id,
+        &normalized_material(
+            &expired.id,
+            "provider-a",
+            json!({"accessToken": "expired-marker"}),
+            json!({}),
+        ),
+        Some(5_000),
+        1_600,
+    )
+    .unwrap();
+    assert!(book
+        .eligible_provider_at("tenant-a", &expired.id, 2, None, 4_999)
+        .is_ok());
+    let expired_error = book
+        .eligible_provider_at("tenant-a", &expired.id, 2, None, 5_000)
+        .unwrap_err();
+    assert!(expired_error.contains("credential_expired"));
+    assert!(!expired_error.contains("expired-marker"));
+
+    // Disabled, re-enabled and revoked states fail closed.
+    let lifecycle = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_700,
+    );
+    let session = begin(&registry, "tenant-a", &lifecycle.id, 1, 1_800);
+    complete(
+        &registry,
+        "tenant-a",
+        &lifecycle.id,
+        &session.id,
+        &normalized_material(
+            &lifecycle.id,
+            "provider-a",
+            json!({"accessToken": "lifecycle-marker"}),
+            json!({}),
+        ),
+        None,
+        1_900,
+    )
+    .unwrap();
+    registry
+        .disable("tenant-a", &lifecycle.id, action(2), 2_000)
+        .unwrap();
+    let disabled_error = book
+        .eligible_provider_at("tenant-a", &lifecycle.id, 2, None, 2_100)
+        .unwrap_err();
+    assert!(disabled_error.contains("account_disabled"));
+    registry
+        .enable("tenant-a", &lifecycle.id, action(3), 2_200)
+        .unwrap();
+    assert!(book
+        .eligible_provider_at("tenant-a", &lifecycle.id, 2, None, 2_300)
+        .is_ok());
+    registry
+        .revoke("tenant-a", &lifecycle.id, action(4), 2_400)
+        .unwrap();
+    let revoked_error = book
+        .eligible_provider_at("tenant-a", &lifecycle.id, 3, None, 2_500)
+        .unwrap_err();
+    assert!(revoked_error.contains("account_revoked"));
+    assert!(book
+        .eligible_provider_at("tenant-a", &lifecycle.id, 2, None, 2_500)
+        .is_err());
+
+    // Trait entry point shares the same behavior.
+    use crate::plugin_runtime::SealedProviderAccountBook;
+    assert_eq!(
+        SealedProviderAccountBook::eligible_provider(
+            &book,
+            "tenant-a",
+            &a.id,
+            2,
+            Some(evidence.as_str())
+        )
+        .unwrap(),
+        "provider-a"
+    );
+    assert!(
+        SealedProviderAccountBook::eligible_provider(&book, "tenant-a", &a.id, 2, Some("{}"))
+            .is_err()
+    );
+}
+
+#[test]
+fn provider_account_book_credential_material_and_resolver_fail_closed() {
+    use crate::plugin_runtime::{
+        sealed_account_resolver, InvocationContext, RuntimeAccountResolver,
+        SealedProviderAccountBook,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open(dir.path()));
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let session = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    let secret =
+        json!({"accessToken": "resolver-secret-marker", "refreshToken": "resolver-refresh-marker"});
+    let material = normalized_material(
+        &a.id,
+        "provider-a",
+        secret.clone(),
+        json!({"name": "resolver-account"}),
+    );
+    complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &session.id,
+        &material,
+        None,
+        1_200,
+    )
+    .unwrap();
+    let book = Arc::new(ProviderAccountBook::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+    ));
+    let evidence = source_lock_evidence(&lock());
+
+    assert_eq!(
+        book.sealed_credential_material("tenant-a", &a.id, 2)
+            .unwrap(),
+        material
+    );
+    for (tenant, generation) in [("tenant-b", 2), ("tenant-a", 1), ("tenant-a", 3)] {
+        let error = book
+            .sealed_credential_material(tenant, &a.id, generation)
+            .unwrap_err();
+        assert!(!error.contains("resolver-secret-marker"));
+        assert!(!error.contains("resolver-refresh-marker"));
+    }
+    // Disabled and revoked accounts fail closed without leaking material.
+    let lifecycle = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_300,
+    );
+    let session = begin(&registry, "tenant-a", &lifecycle.id, 1, 1_400);
+    complete(
+        &registry,
+        "tenant-a",
+        &lifecycle.id,
+        &session.id,
+        &normalized_material(
+            &lifecycle.id,
+            "provider-a",
+            json!({"accessToken": "lifecycle-credential-marker"}),
+            json!({}),
+        ),
+        None,
+        1_500,
+    )
+    .unwrap();
+    registry
+        .disable("tenant-a", &lifecycle.id, action(2), 1_600)
+        .unwrap();
+    let disabled = book
+        .sealed_credential_material("tenant-a", &lifecycle.id, 2)
+        .unwrap_err();
+    assert!(!disabled.contains("lifecycle-credential-marker"));
+    registry
+        .enable("tenant-a", &lifecycle.id, action(3), 1_700)
+        .unwrap();
+    registry
+        .revoke("tenant-a", &lifecycle.id, action(4), 1_800)
+        .unwrap();
+    assert!(book
+        .sealed_credential_material("tenant-a", &lifecycle.id, 3)
+        .is_err());
+
+    // Raw token material, empty secret and mismatched record id fail closed.
+    let raw = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_900,
+    );
+    let session = begin(&registry, "tenant-a", &raw.id, 1, 2_000);
+    complete(
+        &registry,
+        "tenant-a",
+        &raw.id,
+        &session.id,
+        "raw-token-secret-marker",
+        None,
+        2_100,
+    )
+    .unwrap();
+    let raw_error = book
+        .sealed_credential_material("tenant-a", &raw.id, 2)
+        .unwrap_err();
+    assert!(!raw_error.contains("raw-token-secret-marker"));
+
+    let empty = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        2_200,
+    );
+    let session = begin(&registry, "tenant-a", &empty.id, 1, 2_300);
+    complete(
+        &registry,
+        "tenant-a",
+        &empty.id,
+        &session.id,
+        &serde_json::to_string(&json!({"id": empty.id.clone(), "secret": {}, "public": {}}))
+            .unwrap(),
+        None,
+        2_400,
+    )
+    .unwrap();
+    assert!(book
+        .sealed_credential_material("tenant-a", &empty.id, 2)
+        .is_err());
+
+    let wrong_id = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        2_500,
+    );
+    let session = begin(&registry, "tenant-a", &wrong_id.id, 1, 2_600);
+    let wrong_material = normalized_material(
+        "00000000-0000-4000-8000-0000000000aa",
+        "provider-a",
+        json!({"accessToken": "wrong-id-marker"}),
+        json!({}),
+    );
+    complete(
+        &registry,
+        "tenant-a",
+        &wrong_id.id,
+        &session.id,
+        &wrong_material,
+        None,
+        2_700,
+    )
+    .unwrap();
+    let wrong_error = book
+        .sealed_credential_material("tenant-a", &wrong_id.id, 2)
+        .unwrap_err();
+    assert!(!wrong_error.contains("wrong-id-marker"));
+
+    // End-to-end through the runtime's SealedAccountResolver.
+    let resolver = sealed_account_resolver(book);
+    let context = InvocationContext {
+        tenant_id: "tenant-a".into(),
+        account_id: a.id.clone(),
+        account_generation: 2,
+        source_lock: Some(evidence.clone()),
+    };
+    let record = resolver.resolve_account(&context).unwrap();
+    assert_eq!(record["id"], a.id);
+    assert_eq!(record["provider"], "provider-a");
+    assert_eq!(record["identity"], "tenant-identity-a");
+    assert_eq!(record["secret"], secret);
+    assert_eq!(record["public"], json!({"name": "resolver-account"}));
+    let keys = record
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<HashSet<_>>();
+    assert_eq!(keys.len(), 5);
+    for key in ["id", "provider", "identity", "secret", "public"] {
+        assert!(keys.contains(key));
+    }
+
+    // Missing source_lock keeps existing dispatch semantics; mismatches fail.
+    let mut no_lock = context.clone();
+    no_lock.source_lock = None;
+    assert!(resolver.resolve_account(&no_lock).is_some());
+    let mut bad_lock = context.clone();
+    let mut altered = serde_json::to_value(lock()).unwrap();
+    altered["archive_sha256"] = json!("e".repeat(64));
+    bad_lock.source_lock = Some(serde_json::to_string(&altered).unwrap());
+    assert!(resolver.resolve_account(&bad_lock).is_none());
+    let mut stale = context.clone();
+    stale.account_generation = 1;
+    assert!(resolver.resolve_account(&stale).is_none());
+    let mut wrong_tenant = context.clone();
+    wrong_tenant.tenant_id = "tenant-b".into();
+    assert!(resolver.resolve_account(&wrong_tenant).is_none());
+    // Raw/non-normalized credential fails resolver construction.
+    let raw_context = InvocationContext {
+        tenant_id: "tenant-a".into(),
+        account_id: raw.id.clone(),
+        account_generation: 2,
+        source_lock: None,
+    };
+    assert!(resolver.resolve_account(&raw_context).is_none());
+    // Revocation immediately blocks resolution for the new generation too.
+    registry
+        .revoke("tenant-a", &a.id, action(2), 2_800)
+        .unwrap();
+    let mut revoked = context.clone();
+    revoked.account_generation = 3;
+    assert!(resolver.resolve_account(&revoked).is_none());
+}
