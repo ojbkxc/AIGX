@@ -89,6 +89,15 @@ describe('fixed plugin compatibility evidence', () => {
     }]);
   });
 
+  it('does not promote AtomCode offline receiver evidence to installation or lifecycle parity', () => {
+    const atomcode = matrix.rows.find(row => row.id === 'atomcode');
+    expect(atomcode?.lifecycle.run.status).toBe('partial');
+    expect(atomcode?.lifecycle.run.evidence).toContain('atomcode-offline-operator-ci');
+    expect(atomcode?.lifecycle.run.evidence).toContain('atomcode-sealed-receiver-ci');
+    expect(atomcode?.lifecycle.install).toEqual({ status: 'untested' });
+    expect(atomcode?.lifecycle.rollback).toEqual({ status: 'untested' });
+  });
+
   it('keeps archive, synthetic, and partial tests distinct from lifecycle acceptance', () => {
     for (const row of matrix.rows) {
       for (const [step, result] of Object.entries(row.lifecycle)) {
