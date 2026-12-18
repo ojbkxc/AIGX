@@ -205,7 +205,6 @@ jobs:
           (cd "$stage"; sha256sum --strict --check SHA256SUMS)
           # Existing fixture step installs only the public CA for AIGX bootstrap.
           test -f "$stage/public-ca.pem"
-          install -d -m 0777 "$stage/magpie-ipc"
           bash tests/magpie-discovery/stage-pinned.sh "$stage"
           gateway=""
           bun=""
@@ -218,13 +217,18 @@ jobs:
           }
           trap cleanup EXIT
           target=app::bootstrap::bridge_gateway_tests::isolated_magpie_bridge_subprocess
+          for mode in positive truncated; do
+          ipc="$stage/magpie-ipc-$mode"
+          log="$stage/magpie-gateway-$mode.log"
+          install -d -m 0777 "$ipc"
+          if [[ "$mode" == truncated ]]; then : > "$ipc/truncated-mode"; fi
           gateway="$(docker create --platform linux/amd64 --pull never \
             --network none --ipc none --cgroupns private --read-only --user 65534:65534 \
             --cap-drop ALL --security-opt no-new-privileges=true --no-healthcheck \
             --pids-limit 64 --cpus 1 --memory 512m --memory-swap 512m \
             --mount "type=bind,source=$stage/aigx-gateway-test,target=/aigx-gateway-test,readonly" \
             --mount "type=bind,source=$stage/public-ca.pem,target=/etc/ssl/certs/ca-certificates.crt,readonly" \
-            --mount "type=bind,source=$stage/magpie-ipc,target=/magpie-fixture-ipc" \
+            --mount "type=bind,source=$ipc,target=/magpie-fixture-ipc" \
             --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777 \
             --env HOME=/tmp --env TMPDIR=/tmp \
             --entrypoint /aigx-gateway-test "$OCI_IMAGE" --ignored --exact "$target" --nocapture)"
@@ -239,7 +243,7 @@ jobs:
           docker inspect "$gateway" "$bun" | python3 -c '
           import json,sys
           gateway,bun=json.load(sys.stdin)
-          stage,target=sys.argv[1:]
+          stage,target,ipc=sys.argv[1:]
           for entry,mem in ((gateway,512),(bun,384)):
               h,c=entry["HostConfig"],entry["Config"]
               assert c["User"]=="65534:65534" and not c["Tty"]
@@ -269,26 +273,32 @@ jobs:
           assert binds(gateway)=={
               "/aigx-gateway-test":(stage+"/aigx-gateway-test",False),
               "/etc/ssl/certs/ca-certificates.crt":(stage+"/public-ca.pem",False),
-              "/magpie-fixture-ipc":(stage+"/magpie-ipc",True),
+              "/magpie-fixture-ipc":(ipc,True),
           }
           assert binds(bun)=={"/probe":(stage+"/probe",False)}
-          ' "$stage" "$target"
-          timeout --kill-after=5s 48s docker start --attach "$gateway" > "$stage/magpie-gateway.log" 2>&1 &
+          ' "$stage" "$target" "$ipc"
+          timeout --kill-after=5s 48s docker start --attach "$gateway" > "$log" 2>&1 &
           driver=$!
-          if ! python3 tests/magpie-discovery/relay-gateway.py "$stage/magpie-ipc" "$bun"; then
-            cat "$stage/magpie-gateway.log"
+          if ! python3 tests/magpie-discovery/relay-gateway.py "$ipc" "$bun" "$mode"; then
+            cat "$log"
             exit 1
           fi
           if ! wait "$driver"; then
-            cat "$stage/magpie-gateway.log"
+            cat "$log"
             exit 1
           fi
           driver=""
-          cat "$stage/magpie-gateway.log"
+          cat "$log"
           test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$gateway")" = "exited 0"
-          grep -F "test $target ... ok" "$stage/magpie-gateway.log"
-          grep -F '1 passed; 0 failed' "$stage/magpie-gateway.log"
+          grep -F "test $target ... ok" "$log"
+          grep -F '1 passed; 0 failed' "$log"
+          cleanup
+          gateway=""
+          bun=""
+          driver=""
+          done
           printf '%s\n' 'original-magpie-offline-gateway-sse-wallet-verified'
+          printf '%s\n' 'original-magpie-offline-gateway-truncated-zero-wallet-verified'
       - name: Delete test staging
         if: always()
         shell: bash

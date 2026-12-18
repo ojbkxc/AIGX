@@ -120,6 +120,24 @@ async fn await_reply(path: &Path, nonce: &str) -> anyhow::Result<Reply> {
     }
 }
 
+pub(super) fn truncated_mode() -> bool {
+    Path::new(DIRECTORY).join("truncated-mode").is_file()
+}
+
+pub(super) fn assert_truncated_reply() -> anyhow::Result<()> {
+    let mut frame = Vec::new();
+    File::open(Path::new(DIRECTORY).join("reply.bin"))?
+        .take((PREFIX + LIMIT + 1) as u64)
+        .read_to_end(&mut frame)?;
+    ensure!(frame.len() > PREFIX && frame.len() < PREFIX + LIMIT);
+    let declared = u32::from_be_bytes(frame[..PREFIX].try_into()?) as usize;
+    ensure!(
+        declared == frame.len() - PREFIX + 1,
+        "fixture reply was not exactly one byte short"
+    );
+    Ok(())
+}
+
 pub(super) async fn fixture_stream(model: &str) -> anyhow::Result<ChatChunkStream> {
     super::require_network_isolation()?;
     let dir = Path::new(DIRECTORY);

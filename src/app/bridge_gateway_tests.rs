@@ -103,11 +103,16 @@ pub(super) async fn exercise_magpie_bridge(
 ) -> anyhow::Result<()> {
     require_network_isolation()?;
     assert!(state.channel_store.list().is_empty());
+    let reject_magpie_reply = magpie::truncated_mode();
     let bridge = Arc::new(OrderedBridge {
         mounted_magpie: true,
+        reject_magpie_reply,
         ..Default::default()
     });
     let (user, auth) = provision_with_bridge(&state, MODEL, bridge.clone())?;
+    if reject_magpie_reply {
+        return verify_rejected_magpie(state, config, bridge, user, auth).await;
+    }
     verify_provisioned_route(
         state,
         config,
@@ -185,6 +190,72 @@ fn launch_fixture_child(name: &str, expected: &str, timeout_secs: u64) -> anyhow
     }) {
         println!("{line}");
     }
+    Ok(())
+}
+
+async fn verify_rejected_magpie(
+    state: AppState,
+    config: &crate::config::AppConfig,
+    bridge: Arc<OrderedBridge>,
+    user_id: String,
+    auth: String,
+) -> anyhow::Result<()> {
+    let body = json!({"model":MODEL,"stream":true,"max_tokens":32,"messages":[{"role":"user","content":"Fixture"}]});
+    let response = build_router(state, config)
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", auth)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json")));
+    let body = to_bytes(response.into_body(), 256 * 1024).await?;
+    let wire = std::str::from_utf8(&body)?;
+    let error: Value = serde_json::from_str(wire)?;
+    assert!(
+        error["error"].is_object() && error.get("choices").is_none() && !wire.contains("[DONE]"),
+        "{error}"
+    );
+    magpie::assert_truncated_reply()?;
+    assert_eq!(
+        bridge
+            .calls
+            .lock()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec![MODEL]
+    );
+    assert_eq!(bridge.success.calls(), 0);
+    let dir = crate::config::expand_path(&config.server.data_dir).join("data");
+    let persisted = crate::user::UserStore::new(Arc::new(crate::storage::FileStore::open(dir)?));
+    persisted.load()?;
+    let page = serde_json::to_value(
+        persisted
+            .wallet_ledger_page(&user_id, 100, None)?
+            .expect("fixture ledger"),
+    )?;
+    assert_eq!(page["truncated"], false, "{page}");
+    assert!(
+        page["entries"]
+            .as_array()
+            .expect("ledger rows")
+            .iter()
+            .all(|row| row["kind"] != "wallet_usage"),
+        "{page}"
+    );
+    assert_eq!(
+        page["book_balance_quota"],
+        STARTING_QUOTA.to_string(),
+        "{page}"
+    );
+    assert_eq!(page["reserved_quota"], "0", "{page}");
     Ok(())
 }
 
@@ -335,6 +406,7 @@ struct OrderedBridge {
     #[cfg(feature = "experimental-plugin-trial")]
     mounted_worker: bool,
     mounted_magpie: bool,
+    reject_magpie_reply: bool,
 }
 
 #[async_trait::async_trait]
@@ -381,7 +453,7 @@ impl crate::bridge::Bridge for OrderedBridge {
                 "synthetic upstream overloaded",
             ));
         }
-        if self.mounted_magpie {
+        if self.mounted_magpie && !(self.reject_magpie_reply && req.model == BACKUP) {
             return magpie::fixture_stream(&req.model).await.map_err(|error| {
                 eprintln!("offline Magpie fixture rejected reply: {error:#}");
                 crate::bridge::BridgeError::StreamAborted
@@ -433,6 +505,7 @@ fn provision_with_bridge(
     model: &str,
     bridge: Arc<OrderedBridge>,
 ) -> anyhow::Result<(String, String)> {
+    let reject_magpie_reply = bridge.reject_magpie_reply;
     state.hub.register_specialized("cloudflare", bridge);
     let interrupted = model == INTERRUPTED_MODEL;
     let candidates: &[(&str, &str, i64)] = if model == FAILOVER_MODEL {
@@ -445,13 +518,23 @@ fn provision_with_bridge(
             ("synthetic-interrupt-primary", INTERRUPTED_PRIMARY, 200),
             ("synthetic-interrupt-backup", INTERRUPTED_BACKUP, 100),
         ]
+    } else if reject_magpie_reply {
+        &[
+            ("synthetic-gateway-channel", MODEL, 200),
+            ("synthetic-magpie-backup", BACKUP, 100),
+        ]
     } else {
         &[("synthetic-gateway-channel", MODEL, 100)]
     };
     for (id, upstream, priority) in candidates {
+        let failure_policy = if reject_magpie_reply && *upstream == MODEL {
+            "request_only"
+        } else {
+            "inherit"
+        };
         let channel: crate::channel::Channel = serde_json::from_value(json!({
             "id":id,"name":id,"channel_type":"cloudflare","models":[model],
-            "model_mapping":{(model):upstream},"priority":priority,"failure_policy":"inherit"
+            "model_mapping":{(model):upstream},"priority":priority,"failure_policy":failure_policy
         }))?;
         state.channel_store.add(channel)?;
     }

@@ -1,5 +1,6 @@
 """Relay one fixed framed request to the already inspected, offline Bun container."""
 
+import json
 import os
 import re
 import selectors
@@ -73,8 +74,15 @@ def call_bun(container, request):
 
 def main():
     directory, container = Path(sys.argv[1]), sys.argv[2]
+    assert 3 <= len(sys.argv) <= 4
+    mode = sys.argv[3] if len(sys.argv) == 4 else 'positive'
+    assert mode in ('positive', 'truncated')
     assert directory.is_dir() and not directory.is_symlink()
     reply = call_bun(container, wait_request(directory / "request.bin"))
+    assert json.loads(read_frame(reply))["mock_fetches"] == 1
+    if mode == 'truncated':
+        # Inject damage only after the original offline hook finished successfully.
+        reply = reply[:-1]
     pending = directory / "reply.pending"
     with pending.open("xb") as f:
         f.write(reply)
