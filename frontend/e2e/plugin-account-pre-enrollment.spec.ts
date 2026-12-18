@@ -97,6 +97,10 @@ test('loads the manual draft only on demand, preserves IDs, and reconciles confl
     const envelope = () => ({ success: true, data: { catalog: {
       account_id: enrolled.id, account_revision: enrolled.revision, instance_id: enrolled.instance_id,
       source_lock: pin, origin: 'manual_staging', published: false, catalog_revision: rev, model_ids: modelIds,
+      state: 'draft', sync_state: 'manual', sync_error: null, customer_visible: false,
+      route_eligible: false, route_version: 0, approved_model_ids: [], approved_aliases: [],
+      route_preflight: modelIds.map(id => ({ model_id: id, route_eligible: false, reason: 'model_not_approved' })),
+      publication_blockers: ['model_not_approved'], published_models: [],
     } } });
     if (request.method() === 'GET') {
       reads += 1;
