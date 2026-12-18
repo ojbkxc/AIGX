@@ -1550,12 +1550,15 @@ mod tests {
         use std::sync::Arc;
 
         let directory = tempfile::tempdir().unwrap();
-        let files = Arc::new(crate::storage::FileStore::open(directory.path().to_path_buf()).unwrap());
+        let files =
+            Arc::new(crate::storage::FileStore::open(directory.path().to_path_buf()).unwrap());
         let store = Arc::new(crate::channel::ChannelStore::new(files.clone()));
         let mut channel = test_channel(ChannelType::OpenaiCompatible, "https://example.com");
         channel.models = (0..7).map(|n| format!("model-{n}")).collect();
         channel.discovered_models = (0..53).map(|n| format!("model-{n}")).collect();
-        channel.model_mapping.insert("alias".into(), "model-0".into());
+        channel
+            .model_mapping
+            .insert("alias".into(), "model-0".into());
         let channel = store.add(channel).unwrap();
         let id = &channel.id;
         let old = store.snapshot();
