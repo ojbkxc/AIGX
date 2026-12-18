@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { listPluginSourceLocks, matchPluginSource, previewPluginFile, savePluginSourceLock } from './pluginPreview';
+import { checkCodeArtsPreviewEvidence, listPluginSourceLocks, matchPluginSource, previewPluginFile, savePluginSourceLock } from './pluginPreview';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -138,4 +138,27 @@ it('uses raw first-party JSON and no digest for a script manifest', async () => 
     method: 'POST', body: file, headers: { 'Content-Type': 'application/json' },
     signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
   });
+});
+
+it('accepts only fixed read-only CodeArts evidence, never a runnable claim', async () => {
+  localStorage.setItem('token', 'fixture-token');
+  const data = {
+    id: 'agent2api-wasm-codearts', version: '0.1.0-beta.1',
+    status: 'evidence_verified_runner_unavailable',
+  };
+  const reply = (value: typeof data) => Response.json({ success: true, data: value });
+  const fetch = vi.fn().mockResolvedValueOnce(reply(data))
+    .mockResolvedValueOnce(reply({ ...data, status: 'runnable' }))
+    .mockResolvedValueOnce(reply({ ...data, version: '1.0.0' }))
+    .mockResolvedValueOnce(new Response('hidden server details', { status: 501 }));
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+  await expect(checkCodeArtsPreviewEvidence(signal)).resolves.toBe(data.status);
+  expect(fetch).toHaveBeenNthCalledWith(1, '/api/plugins/previews/codearts/evidence', {
+    method: 'GET', signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: { Authorization: 'Bearer fixture-token' },
+  });
+  await expect(checkCodeArtsPreviewEvidence(signal)).rejects.toThrow('Invalid CodeArts preview evidence');
+  await expect(checkCodeArtsPreviewEvidence(signal)).rejects.toThrow('Invalid CodeArts preview evidence');
+  await expect(checkCodeArtsPreviewEvidence(signal)).rejects.toMatchObject({ status: 501 });
 });

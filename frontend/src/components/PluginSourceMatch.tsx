@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   canMatchPluginSource, listPluginSourceLocks, matchPluginSource, savePluginSourceLock,
-  type PluginSourceMatch, type PluginSourceSelection,
+  CODEARTS_PREVIEW_ID, CODEARTS_PREVIEW_VERSION, checkCodeArtsPreviewEvidence,
+  type CodeArtsPreviewEvidence, type PluginSourceMatch, type PluginSourceSelection,
 } from '../api/pluginPreview';
 import { adminHttpStatus } from '../lib/admin-api-message';
 import { Button } from './ui';
@@ -21,6 +22,7 @@ export default function PluginSourceMatch(): JSX.Element {
   const [lockError, setLockError] = useState('');
   const [lockSaved, setLockSaved] = useState(false);
   const [locks, setLocks] = useState<PluginSourceMatch[] | null>(null);
+  const [codeArts, setCodeArts] = useState<CodeArtsPreviewEvidence | 'idle' | 'loading' | 'error'>('idle');
   const request = useRef<AbortController | null>(null);
 
   useEffect(() => () => request.current?.abort(), []);
@@ -37,6 +39,7 @@ export default function PluginSourceMatch(): JSX.Element {
     setLockError('');
     setLockSaved(false);
     setLocks(null);
+    setCodeArts('idle');
   }
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -88,6 +91,7 @@ export default function PluginSourceMatch(): JSX.Element {
         if (request.current === current && !current.signal.aborted) {
           setLockSaved(true);
           setLocks(null);
+          setCodeArts('idle');
         }
       } else {
         const next = await listPluginSourceLocks(current.signal);
@@ -112,6 +116,22 @@ export default function PluginSourceMatch(): JSX.Element {
       }
     }
   }
+
+  async function checkCodeArts(): Promise<void> {
+    if (request.current) return;
+    const current = new AbortController();
+    request.current = current;
+    setCodeArts('loading');
+    try {
+      const status = await checkCodeArtsPreviewEvidence(current.signal);
+      if (request.current === current && !current.signal.aborted) setCodeArts(status);
+    } catch {
+      if (request.current === current && !current.signal.aborted) setCodeArts('error');
+    } finally {
+      if (request.current === current) request.current = null;
+    }
+  }
+  const checkingCodeArts = codeArts === 'loading';
 
   return (
     <details className="plugin-preview-result">
@@ -148,7 +168,7 @@ export default function PluginSourceMatch(): JSX.Element {
             {t('请从独立可信渠道取得目录 SHA-256，不要用所选目录计算的值替代。')}
           </p>
         </div>
-        <Button type="submit" size="sm" loading={busy} disabled={busy || !!lockBusy || !canMatchPluginSource(input)}>
+        <Button type="submit" size="sm" loading={busy} disabled={busy || !!lockBusy || checkingCodeArts || !canMatchPluginSource(input)}>
           {t('核对目录与安装包')}
         </Button>
       </form>
@@ -166,9 +186,9 @@ export default function PluginSourceMatch(): JSX.Element {
         <h4>{t('离线来源固定记录')}</h4>
         <p className="form-hint">{t('固定记录不验证发布者，不授予安装或运行权限。若保存中断，可查看记录确认是否写入。')}</p>
         <div className="plugin-preview-badges">
-          <Button type="button" size="sm" loading={lockBusy === 'save'} disabled={!result || busy || !!lockBusy}
+          <Button type="button" size="sm" loading={lockBusy === 'save'} disabled={!result || busy || !!lockBusy || checkingCodeArts}
             onClick={() => void lockAction('save')}>{t('保存固定记录')}</Button>
-          <Button type="button" size="sm" loading={lockBusy === 'list'} disabled={busy || !!lockBusy}
+          <Button type="button" size="sm" loading={lockBusy === 'list'} disabled={busy || !!lockBusy || checkingCodeArts}
             onClick={() => void lockAction('list')}>{t('查看固定记录')}</Button>
         </div>
         {lockError && <p className="plugin-preview-alert" role="alert">{lockError}</p>}
@@ -182,6 +202,22 @@ export default function PluginSourceMatch(): JSX.Element {
             </li>)}
           </ul>)}
       </div>
+      <section className="plugin-preview-result" aria-labelledby={id + '-codearts'}>
+        <h4 id={id + '-codearts'}>{t('CodeArts 离线预览证据')}</h4>
+        <p className="form-hint"><code>{CODEARTS_PREVIEW_ID}</code> · <code>{CODEARTS_PREVIEW_VERSION}</code></p>
+        <p className="form-hint">{t('仅检查已保存的来源固定记录与包校验回执，不安装或运行插件。')}</p>
+        <Button type="button" size="sm" loading={checkingCodeArts} disabled={busy || !!lockBusy}
+          onClick={() => void checkCodeArts()}>{t('检查 CodeArts 预览证据')}</Button>
+        <div role="status">
+          {codeArts === 'loading' && <p>{t('正在检查 CodeArts 预览证据。')}</p>}
+          {codeArts === 'missing_source_lock' && <p>{t('未找到匹配此版本的来源固定记录。')}</p>}
+          {codeArts === 'missing_digest_matched_receipt' && <p>{t('来源固定记录已匹配，但缺少预期摘要匹配的包校验回执。')}</p>}
+          {codeArts === 'evidence_verified_runner_unavailable' &&
+            <p>{t('来源固定记录和包校验回执均已匹配，但运行器不可用，无法运行。')}</p>}
+        </div>
+        {codeArts === 'error' &&
+          <p role="alert" className="plugin-preview-alert">{t('无法检查 CodeArts 预览证据，请重试。')}</p>}
+      </section>
     </details>
   );
 }

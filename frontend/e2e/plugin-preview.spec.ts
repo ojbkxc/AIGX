@@ -311,3 +311,38 @@ test('built-in admin worker trial is explicit, empty and reports disabled separa
   await expect(run).toBeDisabled();
   expect([grants, runs]).toEqual([2, 1]);
 });
+
+test('CodeArts evidence requires explicit read and never exposes a run action', async ({ page }) => {
+  await loginAsAdmin(page, { language: 'en' });
+  const statuses = ['missing_source_lock', 'missing_digest_matched_receipt',
+    'evidence_verified_runner_unavailable', 'runnable'];
+  let requests = 0;
+  await page.route('**/api/plugins/previews/codearts/evidence', async route => {
+    expect(route.request().method()).toBe('GET');
+    expect(route.request().postData()).toBeNull();
+    await route.fulfill({ json: { success: true, data: {
+      id: 'agent2api-wasm-codearts', version: '0.1.0-beta.1', status: statuses[requests++],
+    } } });
+  });
+  await page.goto(maintenance);
+  const panel = page.getByRole('region', { name: 'Plugin file inspection' });
+  await panel.getByText('Catalog and package consistency check', { exact: true }).click();
+  const region = panel.getByRole('region', { name: 'CodeArts offline preview evidence' });
+  const button = region.getByRole('button', { name: 'Check CodeArts preview evidence' });
+  await expect(button).toBeVisible();
+  expect(requests).toBe(0);
+  const status = region.getByRole('status');
+  for (const text of [
+    'No matching source pin was found for this version.',
+    'The source pin matches, but there is no package verification receipt matching the expected digest.',
+    'The source pin and package verification receipt match, but the runner is unavailable, so the plugin cannot run.',
+  ]) {
+    await button.click();
+    await expect(status).toHaveText(text);
+  }
+  await button.click();
+  await expect(region.getByRole('alert')).toHaveText('Unable to check CodeArts preview evidence. Try again.');
+  await expect(status).toBeEmpty();
+  await expect(region.getByRole('button')).toHaveCount(1);
+  expect(requests).toBe(4);
+});

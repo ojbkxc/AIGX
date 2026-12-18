@@ -277,6 +277,26 @@ export async function listPluginSourceLocks(signal: AbortSignal): Promise<Plugin
   return data.locks.map(copyEvidence);
 }
 
+export const CODEARTS_PREVIEW_ID = 'agent2api-wasm-codearts';
+export const CODEARTS_PREVIEW_VERSION = '0.1.0-beta.1';
+export type CodeArtsPreviewEvidence =
+  | 'missing_source_lock'
+  | 'missing_digest_matched_receipt'
+  | 'evidence_verified_runner_unavailable';
+
+export async function checkCodeArtsPreviewEvidence(signal: AbortSignal): Promise<CodeArtsPreviewEvidence> {
+  const data = await sourceResponse(await fetch('/api/plugins/previews/codearts/evidence', {
+    method: 'GET', signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: authHeaders(),
+  }));
+  const { id, version, status } = data;
+  if (id !== CODEARTS_PREVIEW_ID || version !== CODEARTS_PREVIEW_VERSION ||
+      (status !== 'missing_source_lock' && status !== 'missing_digest_matched_receipt' &&
+        status !== 'evidence_verified_runner_unavailable')) {
+    throw new Error('Invalid CodeArts preview evidence');
+  }
+  return status;
+}
+
 const TRIAL_GRANT_PATH = '/api/plugins/trials/builtin/grant';
 const TRIAL_GRANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export type BuiltinTrialGrant = { grant: string; expires_in_seconds: number };

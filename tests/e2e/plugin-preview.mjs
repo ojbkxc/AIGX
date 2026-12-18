@@ -25,6 +25,8 @@ export async function verifyPluginPreviews(page, base) {
   const receiptUrl = new URL('/api/plugins/package/receipts', origin).href;
   const inspectUrl = new URL('/api/plugins/package/inspect', origin).href;
   const sourceUrl = new URL('/api/plugins/package/source-match', origin).href;
+  const evidenceUrl = new URL('/api/plugins/previews/codearts/evidence', origin).href;
+  const evidenceRequests = [];
   const lockUrl = new URL('/api/plugins/package/source-locks', origin).href;
   const receiptRequests = [];
   const sourceRequests = [];
@@ -34,6 +36,7 @@ export async function verifyPluginPreviews(page, base) {
     if (request.url() === receiptUrl) receiptRequests.push(request.method());
     if (request.url() === sourceUrl) sourceRequests.push(request.method());
     if (request.url() === lockUrl) lockRequests.push(request.method());
+    if (request.url() === evidenceUrl) evidenceRequests.push(request.method());
   };
   const waitFor = (url, method) => page.waitForResponse(
     (response) => response.url() === url && response.request().method() === method,
@@ -50,6 +53,7 @@ export async function verifyPluginPreviews(page, base) {
       const start = receiptRequests.length;
       const sourceStart = sourceRequests.length;
       const lockStart = lockRequests.length;
+      const evidenceStart = evidenceRequests.length;
       await page.setViewportSize({ width, height: 900 });
       await page.goto(new URL('/settings?tab=about&section=settings-sec-maintenance', origin).href);
       const panel = page.getByRole('region', { name: '插件文件检查' });
@@ -129,6 +133,21 @@ export async function verifyPluginPreviews(page, base) {
       assert.equal(await panel.getByRole('button', { name: /安装|启用|运行/ }).count(), 0);
 
       await panel.getByText('目录与安装包一致性检查', { exact: true }).click();
+      const codearts = panel.getByRole('region', { name: 'CodeArts 离线预览证据', exact: true });
+      await codearts.waitFor();
+      assert.deepEqual(evidenceRequests.slice(evidenceStart), []);
+      const [evidence] = await Promise.all([
+        waitFor(evidenceUrl, 'GET'),
+        codearts.getByRole('button', { name: '检查 CodeArts 预览证据', exact: true }).click(),
+      ]);
+      assert.equal(evidence.status(), 200);
+      assert.equal(await evidence.headerValue('cache-control'), 'no-store');
+      assert.deepEqual((await evidence.json()).data, {
+        id: 'agent2api-wasm-codearts', version: '0.1.0-beta.1', status: 'missing_source_lock',
+      });
+      await codearts.getByText('未找到匹配此版本的来源固定记录。', { exact: true }).waitFor();
+      assert.equal(await codearts.getByRole('button').count(), 1);
+      assert.deepEqual(evidenceRequests.slice(evidenceStart), ['GET']);
       const match = panel.getByRole('button', { name: '核对目录与安装包', exact: true });
       const saveLock = panel.getByRole('button', { name: '保存固定记录', exact: true });
       const lockRows = panel.getByRole('list', { name: '离线来源固定记录', exact: true });
