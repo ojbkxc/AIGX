@@ -80,6 +80,32 @@ fn check_at<'a>(
     catalog: &[u8],
     pins: &Pins,
 ) -> Result<Descriptor<'a>> {
+    check_with_module(
+        directory,
+        path,
+        uid,
+        (id, version),
+        catalog,
+        pins,
+        (false, |descriptor, _: Option<&[u8]>| Ok(descriptor)),
+    )
+}
+
+// The consumer borrows only the bytes whose independent pin just matched,
+// while the original's read lock is still held. Metadata-only callers do not
+// allocate a module buffer or receive any raw bytes.
+fn check_with_module<'a, T>(
+    directory: &OwnedFd,
+    path: &Path,
+    uid: u32,
+    (id, version): (&'a str, &'a str),
+    catalog: &[u8],
+    pins: &Pins,
+    (capture, consume): (
+        bool,
+        impl FnOnce(Descriptor<'a>, Option<&[u8]>) -> Result<T>,
+    ),
+) -> Result<T> {
     let _locked = read_lock(directory, path, uid)?;
     let conn = Connection::open_with_flags(
         path,
@@ -121,6 +147,7 @@ fn check_at<'a>(
     let mut hash = Sha256::new();
     let mut actual_bytes = 0_u64;
     let mut buffer = [0_u8; 16 * 1024];
+    let mut captured = capture.then(|| Vec::with_capacity(declared as usize));
     loop {
         let n = bounded.read(&mut buffer)?;
         if n == 0 {
@@ -129,22 +156,28 @@ fn check_at<'a>(
         actual_bytes += n as u64;
         ensure!(actual_bytes <= declared);
         hash.update(&buffer[..n]);
+        if let Some(bytes) = &mut captured {
+            bytes.extend_from_slice(&buffer[..n]);
+        }
     }
     let digest: Sha = hash.finalize().into();
     ensure!(actual_bytes == declared && digest == pins.module);
-    Ok(Descriptor {
-        id,
-        version,
-        target: TARGET,
-        catalog_sha256: verified.catalog_sha256,
-        archive_sha256: verified.archive_sha256,
-        archive_bytes: verified.archive_bytes,
-        module_sha256: hex::encode(digest),
-        module_bytes: actual_bytes,
-        publisher_signature: "not_checked",
-        wasm_engine_validation: "not_checked",
-        runtime_authorized: false,
-    })
+    consume(
+        Descriptor {
+            id,
+            version,
+            target: TARGET,
+            catalog_sha256: verified.catalog_sha256,
+            archive_sha256: verified.archive_sha256,
+            archive_bytes: verified.archive_bytes,
+            module_sha256: hex::encode(digest),
+            module_bytes: actual_bytes,
+            publisher_signature: "not_checked",
+            wasm_engine_validation: "not_checked",
+            runtime_authorized: false,
+        },
+        captured.as_deref(),
+    )
 }
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
@@ -226,6 +259,41 @@ mod tests {
         super::super::retain_at(&dir, &path, uid, &source, &zip)?;
         let before = stdfs::read(&path)?;
         let report = check(&pins, &raw)?;
+        let sealed = check_with_module(
+            &dir,
+            &path,
+            uid,
+            ("fixture", "1.0.0"),
+            &raw,
+            &pins,
+            (true, |_, bytes: Option<&[u8]>| {
+                super::super::sealed_module::sealed_read_only(
+                    bytes.ok_or_else(|| anyhow!("missing verified bytes"))?,
+                    pins.module,
+                )
+            }),
+        )?;
+        let mut sealed = stdfs::File::from(sealed);
+        let mut delivered = Vec::new();
+        sealed.read_to_end(&mut delivered)?;
+        assert_eq!(delivered, b"\0asm\x01\0\0\0");
+        assert!(sealed.write_all(b"x").is_err());
+        let wrong = Pins {
+            module: [0; 32],
+            ..make_pins()
+        };
+        assert!(check_with_module(
+            &dir,
+            &path,
+            uid,
+            ("fixture", "1.0.0"),
+            &raw,
+            &wrong,
+            (true, |_, _: Option<&[u8]>| -> Result<()> {
+                panic!("wrong pin reached consumer")
+            })
+        )
+        .is_err());
         assert_eq!(report.module_sha256, hex::encode(pins.module));
         assert_eq!(report.module_bytes, 8);
         let value = serde_json::to_value(report)?;

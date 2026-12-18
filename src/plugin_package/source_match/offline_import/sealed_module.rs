@@ -15,7 +15,7 @@ fn required_seals() -> SealFlags {
     SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL
 }
 
-fn sealed_read_only(module: &[u8], expected: [u8; 32]) -> Result<OwnedFd> {
+pub(super) fn sealed_read_only(module: &[u8], expected: [u8; 32]) -> Result<OwnedFd> {
     ensure!((8..=crate::plugin_package::MAX_WASM_BYTES).contains(&(module.len() as u64)));
     ensure!(<[u8; 32]>::from(Sha256::digest(module)) == expected);
     let mut writable = File::from(fs::memfd_create(
