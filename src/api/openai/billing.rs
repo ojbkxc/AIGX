@@ -309,7 +309,8 @@ fn collect_unreserved_usage(
     state
         .api_key_store
         .settle_unreserved_usage(&api_key.id, metered_cost);
-    evidence.warn_if_incomplete(None, cost, metered_cost);
+    let excluded = if wallet_blocked { remaining } else { 0 };
+    evidence.report(None, cost, metered_cost, excluded);
     evidence.confirmed
 }
 
@@ -1112,7 +1113,7 @@ impl SettlementEvidence {
         }
     }
 
-    fn warn_if_incomplete(&self, request_id: Option<&str>, assessed: i64, metered: i64) {
+    fn report(&self, request_id: Option<&str>, assessed: i64, metered: i64, policy_excluded: i64) {
         if self.unpaid > 0 || self.unconfirmed > 0 || self.overdraft > 0 {
             tracing::warn!(
                 request_id = request_id.unwrap_or(""),
@@ -1120,9 +1121,19 @@ impl SettlementEvidence {
                 metered_quota = metered,
                 confirmed_quota = self.confirmed,
                 unpaid_quota = self.unpaid,
+                policy_excluded_quota = policy_excluded,
                 unconfirmed_quota = self.unconfirmed,
                 overdraft_quota = self.overdraft,
                 "Usage settlement not fully funded and confirmed; do not automatically retry"
+            );
+        } else if policy_excluded > 0 {
+            tracing::info!(
+                request_id = request_id.unwrap_or(""),
+                assessed_quota = assessed,
+                metered_quota = metered,
+                confirmed_quota = self.confirmed,
+                policy_excluded_quota = policy_excluded,
+                "Wallet overflow disabled; excluded quota was not charged"
             );
         }
     }
@@ -1203,7 +1214,12 @@ fn distribute_settlement(
     state
         .api_key_store
         .settle_quota(&api_key.id, reservation.key_token, metered_cost);
-    evidence.warn_if_incomplete(reservation.request_id.as_deref(), actual_cost, metered_cost);
+    evidence.report(
+        reservation.request_id.as_deref(),
+        actual_cost,
+        metered_cost,
+        actual_cost.max(0) - metered_cost,
+    );
     evidence.confirmed
 }
 

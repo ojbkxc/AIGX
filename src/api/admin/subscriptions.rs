@@ -26,7 +26,8 @@ use super::common::{
 use crate::payment::subscription_order::{period_from_duration, SubscriptionOrder};
 use crate::plan::auto_renew::{wallet_charge, OP_PREFIX};
 use crate::plan::subscription::{
-    calc_next_reset, calc_plan_end, downgrade_user_group, effective_membership, UserSubscription,
+    calc_next_reset, calc_plan_end, downgrade_user_group, effective_membership, PlanAdmissionBlocked,
+    UserSubscription,
 };
 use crate::plan::Plan;
 mod auto_renew;
@@ -77,6 +78,7 @@ fn plan_json(p: &Plan) -> Value {
         "upgrade_group": p.upgrade_group,
         "sort_order": p.sort_order,
         "billing_mode": p.billing_mode,
+        "block_same_plan_overlap": p.block_same_plan_overlap,
     })
 }
 
@@ -210,6 +212,18 @@ pub async fn handle_subscription_balance_pay(
         .ok_or_else(|| error_response("套餐金额配置无效", StatusCode::BAD_REQUEST))?;
 
     let now = chrono::Utc::now().timestamp();
+    state
+        .subscription_store
+        .ensure_new_plan_admissible(&user.id, &plan, now)
+        .map_err(|error| {
+            let status = match error.downcast_ref::<PlanAdmissionBlocked>() {
+                Some(PlanAdmissionBlocked::InUse | PlanAdmissionBlocked::Unsettled) => {
+                    StatusCode::BAD_REQUEST
+                }
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            error_response(&error.to_string(), status)
+        })?;
     // 订单类型：该用户此前无该套餐的活跃订阅 → new，否则 renew。
     // （在创建新订阅之前判定，避免把刚建的这条算进去。）
     let had_active_same_plan = state
@@ -432,6 +446,9 @@ pub async fn handle_subscription_admin_bind(
         if !replayed && pending() {
             return Err(subscription_grant_pending());
         }
+        if !replayed {
+            check_new_admin_grant(&state, &user.id, &plan, chrono::Utc::now().timestamp())?;
+        }
         let sub = grant_locked(&state, &user.id, &plan, id, "admin")
             .map_err(|_| error_response("Subscription grant unavailable", StatusCode::CONFLICT))?;
         if !replayed {
@@ -453,6 +470,7 @@ pub async fn handle_subscription_admin_bind(
         return Err(subscription_grant_pending());
     }
     let now = chrono::Utc::now().timestamp();
+    check_new_admin_grant(&state, &user.id, &plan, now)?;
     let end_time = calc_plan_end(now, &plan)
         .map_err(|e| error_response(&format!("套餐时长配置无效: {e}"), StatusCode::BAD_REQUEST))?;
     let next_reset = calc_next_reset(now, &plan, end_time);
@@ -522,6 +540,18 @@ fn subscription_grant_pending() -> (StatusCode, Json<Value>) {
         "该账号有未完成的订阅操作，请先恢复原操作",
         StatusCode::CONFLICT,
     )
+}
+
+fn check_new_admin_grant(
+    state: &AppState,
+    user_id: &str,
+    plan: &Plan,
+    now: i64,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    state
+        .subscription_store
+        .ensure_new_plan_admissible(user_id, plan, now)
+        .map_err(|error| error_response(&error.to_string(), StatusCode::CONFLICT))
 }
 
 /// GET /api/subscription/admin/users/:id/subscriptions — 查看指定用户的订阅。

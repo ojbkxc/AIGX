@@ -112,6 +112,10 @@ pub struct Plan {
     /// 每用户最多购买次数（0 = 不限）
     #[serde(default)]
     pub max_purchase_per_user: i64,
+    /// Opt-in: a new purchase of this plan requires every previous unexpired
+    /// entitlement with the same plan ID to be definitively exhausted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub block_same_plan_overlap: bool,
     /// 购买后升级到的用户分组（空 = 不变）
     #[serde(default)]
     pub upgrade_group: String,
@@ -131,6 +135,10 @@ pub struct Plan {
     /// 更新时间
     #[serde(default)]
     pub updated_at: i64,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_duration_unit() -> String {
@@ -157,6 +165,23 @@ impl Plan {
     /// 是否为时长订阅套餐
     pub fn is_subscription(&self) -> bool {
         self.plan_type == "subscription"
+    }
+
+    /// This policy is not a lifetime purchase count and cannot be combined
+    /// with a recurring quota reset or a legacy count/unlimited entitlement.
+    pub(crate) fn validate_overlap_policy(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.block_same_plan_overlap
+                || (self.is_subscription()
+                    && self.price.is_finite()
+                    && self.price > 0.0
+                    && self.total_amount > 0
+                    && self.quota_reset_period == "never"
+                    && self.max_purchase_per_user == 0
+                    && matches!(self.billing_mode.as_str(), "" | "token")),
+            "同档续购限制仅适用于有售价、固定用量额度、不周期重置且无终身限购的订阅套餐"
+        );
+        Ok(())
     }
 
     /// 订阅是否按次计费（count = 每次固定扣额度）
@@ -224,9 +249,23 @@ impl PlanStore {
     }
 
     /// 创建或更新套餐（按 id upsert）。
-    pub fn upsert(&self, mut p: Plan) -> anyhow::Result<Plan> {
+    pub fn upsert(&self, p: Plan) -> anyhow::Result<Plan> {
+        self.save_plan(p, false)
+    }
+
+    /// Old admin clients omit the overlap field. Resolve omission inside the
+    /// write lock; another admin can change it after the form was rendered.
+    pub(crate) fn upsert_preserving_overlap(&self, p: Plan) -> anyhow::Result<Plan> {
+        self.save_plan(p, true)
+    }
+
+    fn save_plan(&self, mut p: Plan, preserve_overlap: bool) -> anyhow::Result<Plan> {
         let now = chrono::Utc::now().timestamp();
         let mut by_id = self.by_id.write();
+        if preserve_overlap {
+            p.block_same_plan_overlap = by_id.get(&p.id).is_some_and(|old| old.block_same_plan_overlap);
+        }
+        p.validate_overlap_policy()?;
         if p.id.is_empty() {
             p.id = uuid::Uuid::new_v4().to_string();
             p.created_at = now;
@@ -364,6 +403,7 @@ mod tests {
             allow_balance_pay: true,
             allow_wallet_overflow: true,
             max_purchase_per_user: 0,
+            block_same_plan_overlap: false,
             upgrade_group: String::new(),
             downgrade_group: String::new(),
             sort_order: 0,
@@ -378,8 +418,40 @@ mod tests {
         let plan = sample_plan("Legacy plan", 100, 30);
         let raw = serde_json::to_value(plan).unwrap();
         assert!(raw.get("membership_tier").is_none());
+        assert!(raw.get("block_same_plan_overlap").is_none());
         let loaded: Plan = serde_json::from_value(raw).unwrap();
         assert_eq!(loaded.membership_tier, None);
+        assert!(!loaded.block_same_plan_overlap);
+    }
+
+    #[test]
+    fn overlap_policy_is_opt_in_for_finite_nonresetting_paid_usage_only() {
+        let mut plan = sample_plan("Unrestricted legacy", 0, 0);
+        assert!(plan.validate_overlap_policy().is_ok());
+        plan.block_same_plan_overlap = true;
+        assert!(plan.validate_overlap_policy().is_err());
+        plan.plan_type = "subscription".into();
+        plan.quota_reset_period = "never".into();
+        plan.total_amount = 6000;
+        assert!(plan.validate_overlap_policy().is_ok());
+        let raw = serde_json::to_value(&plan).unwrap();
+        assert_eq!(raw["block_same_plan_overlap"], true);
+        let store = store();
+        let mut stale_form = store.upsert(plan.clone()).unwrap();
+        stale_form.block_same_plan_overlap = false;
+        let updated = store.upsert_preserving_overlap(stale_form).unwrap();
+        assert!(updated.block_same_plan_overlap);
+        let mut changed = plan.clone();
+        changed.max_purchase_per_user = 1;
+        assert!(changed.validate_overlap_policy().is_err());
+        let mut changed = plan.clone();
+        changed.quota_reset_period = "daily".into();
+        assert!(changed.validate_overlap_policy().is_err());
+        let mut changed = plan.clone();
+        changed.billing_mode = "count".into();
+        assert!(changed.validate_overlap_policy().is_err());
+        plan.price = 0.0;
+        assert!(plan.validate_overlap_policy().is_err());
     }
 
     #[test]

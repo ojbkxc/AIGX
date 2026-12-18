@@ -62,6 +62,9 @@ pub struct PlanRequest {
     pub allow_wallet_overflow: bool,
     #[serde(default)]
     pub max_purchase_per_user: i64,
+    /// Omit when editing with a legacy form to preserve the existing choice.
+    #[serde(default)]
+    pub block_same_plan_overlap: Option<bool>,
     #[serde(default)]
     pub upgrade_group: String,
     #[serde(default)]
@@ -192,12 +195,13 @@ pub async fn handle_upsert_plan(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
     // Omitted preserves legacy clients; explicit null removes the tier for future purchases.
-    let membership_tier = body.membership_tier.unwrap_or_else(|| {
-        state
-            .plan_store
-            .get(&body.id)
-            .and_then(|plan| plan.membership_tier)
-    });
+    let previous = state.plan_store.get(&body.id);
+    let membership_tier = body
+        .membership_tier
+        .unwrap_or_else(|| previous.as_ref().and_then(|plan| plan.membership_tier));
+    let block_same_plan_overlap = body
+        .block_same_plan_overlap
+        .unwrap_or_else(|| previous.as_ref().is_some_and(|plan| plan.block_same_plan_overlap));
     if let Err(msg) = body.validate(membership_tier) {
         return Err(error_response(&msg, StatusCode::BAD_REQUEST));
     }
@@ -227,6 +231,7 @@ pub async fn handle_upsert_plan(
         allow_balance_pay: body.allow_balance_pay,
         allow_wallet_overflow: body.allow_wallet_overflow,
         max_purchase_per_user: body.max_purchase_per_user,
+        block_same_plan_overlap,
         upgrade_group: body.upgrade_group.trim().to_string(),
         downgrade_group: body.downgrade_group.trim().to_string(),
         sort_order: body.sort_order,
@@ -234,8 +239,16 @@ pub async fn handle_upsert_plan(
         created_at: 0,
         updated_at: 0,
     };
+    if let Err(error) = plan.validate_overlap_policy() {
+        return Err(error_response(&error.to_string(), StatusCode::BAD_REQUEST));
+    }
     let is_create = body.id.is_empty();
-    match state.plan_store.upsert(plan) {
+    let saved = if body.block_same_plan_overlap.is_some() {
+        state.plan_store.upsert(plan)
+    } else {
+        state.plan_store.upsert_preserving_overlap(plan)
+    };
+    match saved {
         Ok(p) => {
             let admin_id = admin_id_from_session(&state, &headers).await;
             record_audit(

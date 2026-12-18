@@ -180,6 +180,7 @@ fn suspend(
 enum Decision {
     Suspend(RenewalStatus),
     Purchase(Box<crate::user::BalancePurchase>),
+    Defer,
 }
 
 async fn renew_one(state: &AppState, id: &str, now: i64) -> anyhow::Result<bool> {
@@ -249,6 +250,13 @@ async fn renew_one(state: &AppState, id: &str, now: i64) -> anyhow::Result<bool>
                 if !owned_state.user_store.is_active_user(&owned_id) {
                     return Ok(Decision::Suspend(RenewalStatus::SubscriptionChanged));
                 }
+                if owned_state
+                    .subscription_store
+                    .ensure_new_plan_admissible(&owned_id, plan, now)
+                    .is_err()
+                {
+                    return Ok(Decision::Defer);
+                }
                 // Start at the current time, never at the missed period's expiry.
                 // New manual purchases use today's label; this agreement keeps
                 // the immutable label on the purchased subscription cycle.
@@ -268,6 +276,7 @@ async fn renew_one(state: &AppState, id: &str, now: i64) -> anyhow::Result<bool>
     .await??;
     drop(config);
     match decision {
+        Decision::Defer => Ok(false),
         Decision::Suspend(status) => suspend(state, id, &consent, status),
         Decision::Purchase(receipt) => {
             let _ = fulfill_balance_purchase(state, &op, *receipt)
