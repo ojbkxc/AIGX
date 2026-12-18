@@ -326,6 +326,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "客户视角定价目录：登录用户只读查看模型价格（货币/单位换算展示），非运维动作，不向 AI 面开放",
         ),
         (
+            "/api/pricing/conflicts",
+            "冲突售价解析/回退：高风险人工操作（需显式选定保留项、快照 CAS、审计与回退依据），不向 AI 面开放",
+        ),
+        (
             "/api/purge/presets",
             "破甲预设库：UI 侧浏览/落盘的便捷入口。AI 面已有 `/api/purge` GET/PUT 可等价读写模板配置；`/apply` 额外引入「按 id 往技能目录写文件」的副作用，不向 AI 面开放",
         ),
