@@ -1,4 +1,5 @@
 {
+  "接入与用量": "API setup and usage",
   "试用此模型": "Try this model",
   "返回模型价格": "Back to model pricing",
   "这是临时试用，不会保存为聊天会话或更改默认模型。手动发送按账户规则计费，记录可在用量日志查看。": "This trial does not save a chat session or change your default model. Manual requests are billed at your account rates and may appear in Usage Logs.",

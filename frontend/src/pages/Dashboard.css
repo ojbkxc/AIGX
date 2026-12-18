@@ -579,6 +579,7 @@
   text-underline-offset: 3px;
 }
 .customer-home-actions .btn { text-decoration: none; }
+.customer-connect-path { padding-block: 2px 8px; border-bottom: 1px solid var(--border-color); }
 .customer-connect-links { border-top: 1px solid var(--border-color); padding-top: 6px; }
 .customer-usage-header { justify-content: space-between; }
 

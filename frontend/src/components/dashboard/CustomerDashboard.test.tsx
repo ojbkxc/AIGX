@@ -51,6 +51,11 @@ it('does not disguise failed or absent metrics as zero', async () => {
   expect(await within(usage).findByText('0', { exact: true })).toBeTruthy();
   expect(within(usage).getAllByText('—')).toHaveLength(2);
   expect(mocks.keyList).not.toHaveBeenCalled();
+  const workflow = within(screen.getByRole('navigation', { name: '接入与用量' }));
+  expect(workflow.getByRole('link', { name: '快速接入' }).getAttribute('href')).toBe('/keys');
+  expect(workflow.getByRole('link', { name: '模型价格' }).getAttribute('href')).toBe('/pricing');
+  expect(workflow.getByRole('link', { name: '用量日志' }).getAttribute('href')).toBe('/logs');
+
 });
 
 it('shows an exact wallet balance beside large units while exposing both the compact and exact token count', async () => {

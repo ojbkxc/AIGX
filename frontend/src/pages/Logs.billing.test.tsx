@@ -27,10 +27,12 @@ describe('request log station billing confirmation', () => {
   it.each([false, true])('distinguishes unconfirmed charges and old zero charges (admin=%s)', async (admin) => {
     if (admin) localStorage.setItem(AUTH.ROLE, 'admin');
     vi.spyOn(api, 'getScheduledTasks').mockResolvedValue({ success: true, data: { tasks: [] } });
-    vi.spyOn(api, 'listRequestLogs').mockResolvedValue({ success: true, total: 2, data: [
+    vi.spyOn(api, 'listRequestLogs').mockResolvedValue({ success: true, total: 4, data: [
       { id: 'receipt-missing', model: 'station-voice', cost: admin ? 250 : 0, station_charge_unconfirmed: true,
         status_code: 200, channel_cost: 10, channel_cost_known: true },
       { id: 'legacy-zero', model: 'legacy-voice', cost: 0, status_code: 200 },
+      { id: 'missing-cost', model: 'missing-cost-model', status_code: 200 },
+      { id: 'recorded-positive', model: 'recorded-positive-model', cost: 250, status_code: 200 },
     ] });
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter><ToastProvider><Logs /></ToastProvider></MemoryRouter>
@@ -40,7 +42,14 @@ describe('request log station billing confirmation', () => {
     expect(within(pendingRow).queryByText(/¥/)).toBeNull();
     const oldRow = screen.getByText('legacy-voice').closest('tr')!;
     expect(within(oldRow).queryByText('扣费待确认')).toBeNull();
-    expect(within(oldRow).getByText(/¥0/)).toBeTruthy();
+    expect(within(oldRow).getByText(admin ? /¥0/ : /^0 额度$/)).toBeTruthy();
+    if (!admin) {
+      const heading = screen.getByRole('columnheader', { name: '费用（日志记录）' });
+      const idx = screen.getAllByRole('columnheader').indexOf(heading);
+      expect(screen.getByText('missing-cost-model').closest('tr')!.cells[idx].textContent).toBe('—');
+      expect(screen.getByText('recorded-positive-model').closest('tr')!.cells[idx].textContent).toBe('250 额度');
+      expect(within(oldRow).queryByText(/¥/)).toBeNull();
+    }
     fireEvent.click(pendingRow);
     const detail = within(screen.getByRole('dialog'));
     expect(detail.getByText('费用（日志记录）').nextElementSibling?.textContent).toBe('扣费待确认');
@@ -132,6 +141,21 @@ it('filters customer logs by the exact opaque ID from masked owned keys', async 
   await act(async () => { fireEvent.change(select, { target: { value: 'opaque-id-1' } }); });
   expect(list.mock.lastCall?.[0]).toMatchObject({ key_id: 'opaque-id-1', page: 1 });
   expect(list.mock.lastCall?.[0]).not.toHaveProperty('key_suffix');
+  // Export failure avoids download side effects while proving both formats use the applied selection.
+  const exportFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+    new Response(JSON.stringify({ error: 'test export failed' }), { status: 500 }));
+  try {
+    for (const format of ['CSV', 'JSON']) {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: `导出 ${format}` })); });
+      const call = exportFetch.mock.lastCall?.[0] as string;
+      expect(call).toContain('/api/logs/requests/export?');
+      expect(new URL(call, 'https://test.invalid').searchParams.get('format')).toBe(format.toLowerCase());
+      expect(new URL(call, 'https://test.invalid').searchParams.get('key_id')).toBe('opaque-id-1');
+      expect(new URL(call, 'https://test.invalid').searchParams.has('key_suffix')).toBe(false);
+    }
+  } finally {
+    exportFetch.mockRestore();
+  }
   await act(async () => { fireEvent.change(select, { target: { value: 'other-opaque-id-1' } }); });
   expect(list.mock.lastCall?.[0]).toMatchObject({ key_id: 'other-opaque-id-1' });
   await act(async () => { fireEvent.change(select, { target: { value: '' } }); });

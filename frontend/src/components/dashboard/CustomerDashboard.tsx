@@ -167,6 +167,11 @@ export default function CustomerDashboard(): JSX.Element {
         </section>
         <section className="customer-home-card" aria-labelledby="customer-connect-heading">
           <h2 id="customer-connect-heading">{t('接入 API')}</h2>
+          <nav className="customer-home-actions customer-connect-path" aria-label={t('接入与用量')}>
+            <Link className="btn btn-primary btn-sm" to="/keys">{t('快速接入')}</Link>
+            <Link to="/pricing">{t('模型价格')}</Link>
+            <Link to="/logs">{t('用量日志')}</Link>
+          </nav>
           <p>{t('下面是 OpenAI 兼容客户端的地址。Anthropic SDK / Claude Code 的地址请看接入文档。')}</p>
           <div className="customer-api-address">
             <code>{baseUrl}</code>
@@ -204,7 +209,6 @@ export default function CustomerDashboard(): JSX.Element {
         </dl>}
         <div className="customer-home-actions">
           <Link to="/logs">{t('用量日志')}<ArrowUpRight size={13} aria-hidden="true" /></Link>
-          <Link to="/pricing">{t('模型价格')}</Link>
         </div>
         <details className="customer-trend" onToggle={(event) => setChartOpen(event.currentTarget.open)}>
           <summary>{t('查看用量趋势')}</summary>

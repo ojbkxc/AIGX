@@ -45,6 +45,10 @@ test('customer dashboard shows self-service, fetches the selected Key only on cl
   }));
   await page.goto('/');
   const dashboard = page.locator('.customer-home');
+  const workflow = dashboard.getByRole('navigation', { name: '接入与用量' });
+  await expect(workflow.getByRole('link', { name: '快速接入' })).toHaveAttribute('href', '/keys');
+  await expect(workflow.getByRole('link', { name: '模型价格' })).toHaveAttribute('href', '/pricing');
+  await expect(workflow.getByRole('link', { name: '用量日志' })).toHaveAttribute('href', '/logs');
   await expect(dashboard.getByText('5,835')).toBeVisible();
   await expect(dashboard.getByRole('heading', { name: '我的用量' })).toBeVisible();
   await expect(dashboard.getByRole('tab', { name: '今日' })).toHaveAttribute('aria-selected', 'true');
@@ -72,6 +76,9 @@ test('customer dashboard shows self-service, fetches the selected Key only on cl
   expect(requests.filter((path) => path.endsWith('/key'))).toEqual(['/api/tokens/key-b/key']);
   await expect(page.locator('body')).not.toContainText(secret);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await workflow.getByRole('link', { name: '快速接入' }).click();
+  await expect(page).toHaveURL(/\/keys$/);
+  await expect(page.getByRole('region', { name: '快速接入' }).getByText('查看 curl 示例')).toBeVisible();
 });
 
 test('administrator keeps the system dashboard and no customer invitation or copying shortcut', async ({ page }) => {

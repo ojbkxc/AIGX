@@ -1,3 +1,4 @@
+import { recordedLogQuota } from '../lib/log-charge-display';
 import { REQUEST_FLAG_NOTE, hasPurgeObservation, purgeObservationLabel } from '../lib/request-log-status';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -32,7 +33,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
   const speed = fmtSpeed(genSpeed(log.latency_ms, log.first_response_ms, log.output_tokens));
   const chargeUnconfirmed = log.station_charge_unconfirmed === true;
   const recordedCost = !chargeUnconfirmed && Number.isFinite(log.cost) ? log.cost : undefined;
-  const quotaCost = recordedCost === undefined ? '—' : t('{{n}} 额度', { n: recordedCost.toLocaleString(lang) });
+  const quotaCost = recordedLogQuota(log.cost, log.station_charge_unconfirmed, lang, t);
   const yuanCost = fmtCost(recordedCost, lang);
   const procurementCost = log.channel_cost_known === true && typeof log.channel_cost === 'number'
     && Number.isFinite(log.channel_cost) ? log.channel_cost : undefined;
@@ -56,8 +57,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
     { label: t('输入 Tokens'), value: fmtTokenExact(log.input_tokens, lang) },
     { label: t('输出 Tokens'), value: fmtTokenExact(log.output_tokens, lang) },
     ...(log.cache_hit === true ? [{ label: t('请求缓存'), value: t('已命中') }] : []),
-    { label: t('费用（日志记录）'), value: chargeUnconfirmed
-      ? t('扣费待确认') : !admin || yuanCost === '—' ? quotaCost : `${quotaCost} · ${yuanCost}` },
+    { label: t('费用（日志记录）'), value: !admin || yuanCost === '—' ? quotaCost : `${quotaCost} · ${yuanCost}` },
   ];
   const rows: Array<{ label: string; value: string; mono?: boolean }> = [
     ...(admin ? [identityRow] : []),

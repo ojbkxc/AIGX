@@ -1,3 +1,4 @@
+import { recordedLogQuota } from '../lib/log-charge-display';
 import { REQUEST_FLAG_NOTE, chatSurfaceLabel, hasPurgeObservation, purgeObservationLabel } from '../lib/request-log-status';
 import { parseRequestId } from '../lib/request-id';
 import { loggedChannelAttribution, type LoggedChannelEvidence } from '../lib/request-log-channel';
@@ -269,7 +270,7 @@ function logsReqColDefs(admin: boolean, showPurge = admin): TableColumnDef[] {
     { key: 'client', label: '客户端', width: 140 },
     ...(admin ? [{ key: 'channel', label: '供应商', width: 120 }] : []),
     { key: 'tokens', label: 'Tokens', align: 'right' as const, width: 110 },
-    { key: 'cost', label: '费用', align: 'right' as const, width: 100 },
+    { key: 'cost', label: admin ? '费用' : '费用（日志记录）', align: 'right' as const, width: admin ? 100 : 140 },
     { key: 'latency', label: '延迟', align: 'right' as const, width: 90 },
     // 生成速度（A2A requests 页「速度」列，同口径）：输出 token ÷ 流式段用时
     // （总用时 − 首响），流式段不足总用时一半时按总用时计。纯前端现算，
@@ -1588,7 +1589,8 @@ export default function Logs(): JSX.Element {
                         </td>
                       )}
                       {visibleKeySet.has('cost') && (
-                        <td className="lg-nowrap">{l.station_charge_unconfirmed === true ? t('扣费待确认') : fmtCost(l.cost, lang)}</td>
+                        <td className="lg-nowrap">{admin && l.station_charge_unconfirmed !== true
+                          ? fmtCost(l.cost, lang) : recordedLogQuota(l.cost, l.station_charge_unconfirmed, lang, t)}</td>
                       )}
                       {visibleKeySet.has('latency') && (
                         <td className="lg-nowrap">{l.latency_ms != null ? `${l.latency_ms}ms` : '—'}</td>
