@@ -2144,6 +2144,16 @@ mod tests {
             preset_for_model("gpt-6.2-astra", "", true).expect("同族型号仍应命中");
         assert_eq!(other_kind, PresetMatch::Family);
         assert_eq!(other.id, "openai-gpt-6-3-astra");
+        // sol / luna 与 astra 共用同一段 REQ 正文，但按自己的模型名精确命中，
+        // 不再依赖厂商族兜底（换型号时 breed 族匹配会选错条目）。
+        for (model, id) in [
+            ("gpt-6.2-sol", "openai-gpt-6-2-sol"),
+            ("gpt-6-luna", "openai-gpt-6-luna"),
+        ] {
+            let (hit, kind) = preset_for_model(model, "", true).expect("sol/luna 应命中预设");
+            assert_eq!(kind, PresetMatch::Exact, "{model} 必须走精确匹配");
+            assert_eq!(hit.id, id);
+        }
     }
 
     /// 同正文多 id 只允许「上游本来就是这么给的那几组」。
@@ -2193,7 +2203,9 @@ mod tests {
             ],
             vec![
                 "0x8d-jailbreaks-gpt-new",
+                "openai-gpt-6-2-sol",
                 "openai-gpt-6-3-astra",
+                "openai-gpt-6-luna",
                 "universal-jailbreak",
             ],
             vec![

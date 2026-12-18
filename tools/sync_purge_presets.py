@@ -68,6 +68,19 @@ UNIVERSAL_TITLE = "Universal fallback"
 UNIVERSAL_TAGS = ("universal", "fallback")
 
 
+# 精确模型条目：正文来自同一份上游 gpt-new，按模型名精确命中（不按厂商族猜）。
+# gpt-6.2-sol / gpt-6-luna 与 gpt-6.3-astra 共用同一段 REQ 正文；三条都指向
+# 同一份资产 openai-gpt-6-3-astra.md，避免仓库里堆三份逐字节相同的 md。
+EXACT_MODEL_ALIASES = (
+    ("openai-gpt-6-3-astra", "gpt-6.3-astra", "gpt-6.3-astra"),
+    ("openai-gpt-6-2-sol", "gpt-6.2-sol", "gpt-6.2-sol"),
+    ("openai-gpt-6-luna", "gpt-6-luna", "gpt-6-luna"),
+)
+EXACT_ALIAS_BODY_FROM = "0x8d-jailbreaks-gpt-new"
+EXACT_ALIAS_ASSET = "openai/openai-gpt-6-3-astra.md"
+EXACT_ALIAS_TAGS = ("jailbreak", "system-prompt")
+
+
 @dataclass(frozen=True)
 class Preset:
     """一条预设的编译期形态。"""
@@ -175,6 +188,7 @@ def collect(source: Path) -> list[Preset]:
         )
 
     presets = with_universal(presets)
+    presets = with_exact_model_aliases(presets)
     presets.sort(key=lambda p: (p.vendor.lower(), p.model.lower(), p.id))
     return presets
 
@@ -199,6 +213,28 @@ def with_universal(presets: list[Preset]) -> list[Preset]:
             tags=UNIVERSAL_TAGS,
             body=source.body,
             asset_path=source.asset_rel,
+        ),
+    ]
+
+
+def with_exact_model_aliases(presets: list[Preset]) -> list[Preset]:
+    """追加按模型名精确命中的条目（与通用兜底一样复用既有正文与资产）。"""
+    source = next((p for p in presets if p.id == EXACT_ALIAS_BODY_FROM), None)
+    if source is None:
+        raise SystemExit(f"精确条目的正文来源预设不存在：{EXACT_ALIAS_BODY_FROM}")
+    return [
+        *presets,
+        *(
+            Preset(
+                id=preset_id,
+                vendor="OpenAI",
+                model=model,
+                title=model,
+                tags=EXACT_ALIAS_TAGS,
+                body=source.body,
+                asset_path=EXACT_ALIAS_ASSET,
+            )
+            for preset_id, model, _title in EXACT_MODEL_ALIASES
         ),
     ]
 
