@@ -69,6 +69,11 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   await expect(count('token-dual')).toContainText('$0.5');
 
   await row('token-only').getByRole('button', { name: 'token-only', exact: true }).click();
+  await page.getByRole('link', { name: '模型定价链接' }).click();
+  await expect(page).toHaveURL(/\/pricing\?model=token-only$/);
+  await expect(page.getByRole('textbox', { name: '搜索模型' })).toHaveValue('token-only');
+  await expect(row('token-dual')).toHaveCount(0);
+  await row('token-only').getByRole('button', { name: 'token-only', exact: true }).click();
   await page.getByRole('link', { name: '查看调用示例' }).click();
   await expect(page).toHaveURL(/\/keys\?model=token-only$/);
   const first = page.getByRole('region', { name: '快速接入' }).locator('details').filter({ hasText: '发送第一条真实消息' });

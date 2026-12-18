@@ -2439,6 +2439,9 @@ it('offers exact-model onboarding only for a supported chat model and copies the
     const trial = new URL(screen.getByRole('link', { name: '试用此模型' }).getAttribute('href') ?? '', window.location.origin);
     expect(trial.pathname).toBe('/chat');
     expect(Array.from(trial.searchParams.entries())).toEqual([['try_model', model]]);
+    const pricing = new URL(screen.getByRole('link', { name: '模型定价链接' }).getAttribute('href') ?? '', window.location.origin);
+    expect(pricing.pathname).toBe('/pricing');
+    expect(Array.from(pricing.searchParams.entries())).toEqual([['model', model]]);
     const usage = new URL(screen.getByRole('link', { name: '查看我的用量' }).getAttribute('href') ?? '', window.location.origin);
     expect(usage.pathname).toBe('/logs');
     expect(Array.from(usage.searchParams.entries())).toEqual([['model', model]]);
@@ -2489,6 +2492,7 @@ it('omits the personal usage link in admin customer-style preview', async () => 
   fireEvent.click(await screen.findByRole('button', { name: 'gpt-4o-mini' }));
   expect(screen.getByRole('button', { name: '复制模型 ID' })).toBeTruthy();
   expect(screen.queryByRole('link', { name: '查看我的用量' })).toBeNull();
+  expect(screen.queryByRole('link', { name: '模型定价链接' })).toBeNull();
 });
 
 it('quotes the same explicit scenario for selected models, renders partial results and invalidates stale requests', async () => {

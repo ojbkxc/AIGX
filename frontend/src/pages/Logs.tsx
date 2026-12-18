@@ -893,6 +893,9 @@ export default function Logs(): JSX.Element {
     filters[key as keyof Filters] !== DEFAULT_LOGS_FILTERS[key as keyof Filters]);
   const hasFilterEdits = (Object.keys(DEFAULT_LOGS_FILTERS) as Array<keyof Filters>)
     .some((key) => filters[key] !== appliedFilters[key]);
+  // Compare the same normalized query the export sends (e.g. whitespace-only keywords are ignored).
+  const exportNeedsSearch = !admin && hasFilterEdits &&
+    JSON.stringify(requestLogFiltersQuery(filters)) !== JSON.stringify(requestLogFiltersQuery(appliedFilters));
   const appliedLabels = [
     appliedFilters.range !== 'all' && RANGE_OPTIONS.find(([value]) => value === appliedFilters.range)?.[1],
     appliedFilters.status === 'ok' && '成功',
@@ -1066,12 +1069,17 @@ export default function Logs(): JSX.Element {
           )}
           {tab === 'requests' && (
             <>
-              <Button variant="outline" size="sm" onClick={() => void handleExport('json')} disabled={exporting !== null}>
+              <Button variant="outline" size="sm" onClick={() => void handleExport('json')}
+                disabled={exporting !== null || exportNeedsSearch} aria-describedby={exportNeedsSearch ? 'log-export-hint' : undefined}>
                 {exporting === 'json' ? t('导出中…') : t('导出 JSON')}
               </Button>
-              <Button variant="outline" size="sm" onClick={() => void handleExport('csv')} disabled={exporting !== null}>
+              <Button variant="outline" size="sm" onClick={() => void handleExport('csv')}
+                disabled={exporting !== null || exportNeedsSearch} aria-describedby={exportNeedsSearch ? 'log-export-hint' : undefined}>
                 {exporting === 'csv' ? t('导出中…') : t('导出 CSV')}
               </Button>
+              {exportNeedsSearch && (
+                <small className="lg-hint" id="log-export-hint">{t('先点击「查询」应用筛选，再导出日志。')}</small>
+              )}
             </>
           )}
           {tab === 'requests' && (

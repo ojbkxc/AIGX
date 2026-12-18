@@ -161,3 +161,34 @@ it('filters customer logs by the exact opaque ID from masked owned keys', async 
   await act(async () => { fireEvent.change(select, { target: { value: '' } }); });
   expect(list.mock.lastCall?.[0]).not.toHaveProperty('key_id');
 });
+
+it('blocks broader customer exports until draft filters are applied, but allows equivalent filters', async () => {
+  vi.spyOn(api, 'getScheduledTasks').mockResolvedValue({ success: true, data: { tasks: [] } });
+  const list = vi.spyOn(api, 'listRequestLogs').mockResolvedValue({ success: true, total: 0, data: [] });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter><ToastProvider><Logs /></ToastProvider></MemoryRouter>
+  </QueryClientProvider>);
+  const input = await screen.findByRole('textbox', { name: '关键词' });
+  const buttons = ['CSV', 'JSON'].map(format => screen.getByRole<HTMLButtonElement>('button', { name: `导出 ${format}` }));
+  const hint = '先点击「查询」应用筛选，再导出日志。';
+  const exportFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
+  fireEvent.change(input, { target: { value: '   ' } });
+  for (const button of buttons) expect(button.disabled).toBe(false);
+  fireEvent.change(input, { target: { value: '  sample  ' } });
+  expect(screen.getByText(hint)).toBeTruthy();
+  for (const button of buttons) {
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+  }
+  expect(exportFetch).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '查询' })); });
+  expect(list.mock.lastCall?.[0]).toMatchObject({ keyword: 'sample' });
+  expect(screen.queryByText(hint)).toBeNull();
+  for (const button of buttons) {
+    expect(button.disabled).toBe(false);
+    await act(async () => { fireEvent.click(button); });
+    const params = new URL(String(exportFetch.mock.lastCall?.[0]), 'https://example.invalid').searchParams;
+    expect(params.get('keyword')).toBe('sample');
+    expect(params.get('format')).toBe(button.textContent?.includes('CSV') ? 'csv' : 'json');
+  }
+});

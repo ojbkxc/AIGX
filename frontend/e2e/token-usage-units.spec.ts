@@ -30,6 +30,17 @@ test('log summaries abbreviate both counts but the request details retain the or
   const row = page.getByRole('row').filter({ hasText: 'token-usage-example' });
   await expect(row.getByText('2.5百万', { exact: true })).toBeVisible();
   await expect(row.getByText('1.2亿', { exact: true })).toBeVisible();
+  const csv = page.getByRole('button', { name: '导出 CSV' });
+  const json = page.getByRole('button', { name: '导出 JSON' });
+  await expect(csv).toBeEnabled();
+  await expect(json).toBeEnabled();
+  await page.getByRole('textbox', { name: '模型', exact: true }).fill('token-usage-example');
+  await expect(csv).toBeDisabled();
+  await expect(json).toBeDisabled();
+  await expect(csv).toHaveAccessibleDescription('先点击「查询」应用筛选，再导出日志。');
+  await page.getByRole('button', { name: '查询', exact: true }).click();
+  await expect(csv).toBeEnabled();
+  await expect(json).toBeEnabled();
   await row.click();
   const detail = page.locator('.ui-drawer-panel');
   await expect(detail.getByText('2,500,003', { exact: true })).toBeVisible();

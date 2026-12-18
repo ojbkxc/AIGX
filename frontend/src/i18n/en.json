@@ -1,4 +1,6 @@
 {
+  "模型定价链接": "Model pricing link",
+  "先点击「查询」应用筛选，再导出日志。": "Apply your filters with Search before exporting logs.",
   "查看全部用量日志": "View all usage logs",
   "查看该时段的用量日志": "View usage logs for this period",
   "常用 Token 量": "Common token counts",
