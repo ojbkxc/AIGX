@@ -10,9 +10,10 @@ import './Gateways.css';
 // chunk。默认 Tab 对应的 Channels（供应渠道）保持静态引用——它是打开本页即要
 // 显示的，避免首次进入多一次 chunk 往返。
 const Diagnostics = lazy(() => import('./Diagnostics'));
+const PluginAccountPreEnrollments = lazy(() => import('./PluginAccountPreEnrollments'));
 
 /**
- * 供应渠道 —— 单页双 Tab（供应渠道 / 健康与熔断）。
+ * 供应渠道 —— 供应渠道 / 健康与熔断 / 插件账号预登记。
  *
  * Tab 清单（合并史）：
  * - 供应渠道：上游渠道统一列表（API Key 型供应商保存 Key / 模型映射 / 成本价）。
@@ -21,12 +22,13 @@ const Diagnostics = lazy(() => import('./Diagnostics'));
  *   网关运行参数改为列表页顶部单行 Status Bar 胶囊栏（只读）。
  * - 健康与熔断：2026-11-07 原独立「系统诊断」页并入（07 E.3）——诊断三件套
  *   （体检摘要/批量测活/熔断器）全部以渠道为粒度，看到问题就在旁边修。
+ * - 插件账号预登记：仅管理离线预登记与撤销，不是旧账号池，也不启用渠道。
  *
  * Tab 切换 / URL `?tab=` 深链 / 保活挂载统一由 TabPageShell 原语承接：
  * 首次访问只挂载当前 Tab，切过去才挂载另一个（之后保留在 DOM 里，
  * 切回不重新拉数据、不丢筛选状态）。
  */
-type GatewayTab = 'providers' | 'health';
+type GatewayTab = 'providers' | 'health' | 'plugin-accounts';
 
 /** 旧 Tab 名兼容：upstream / gateway / accounts / checkin → providers（书签与外链不 404） */
 const TAB_ALIASES: Record<string, GatewayTab> = {
@@ -58,6 +60,7 @@ export default function Gateways(): JSX.Element {
         items={[
           { key: 'providers', label: t('供应渠道') },
           { key: 'health', label: t('健康与熔断') },
+          { key: 'plugin-accounts', label: t('插件账号预登记') },
         ]}
         panels={{
           providers: (
@@ -71,6 +74,11 @@ export default function Gateways(): JSX.Element {
           health: (
             <Suspense fallback={<SkeletonList rows={6} />}>
               <Diagnostics embedded />
+            </Suspense>
+          ),
+          'plugin-accounts': (
+            <Suspense fallback={<SkeletonList rows={4} />}>
+              <PluginAccountPreEnrollments />
             </Suspense>
           ),
         }}

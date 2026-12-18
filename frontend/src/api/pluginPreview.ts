@@ -201,7 +201,7 @@ export function canMatchPluginSource(input: PluginSourceSelection): boolean {
 const SOURCE_MATCH_PATH = '/api/plugins/package/source-match';
 const SOURCE_LOCK_PATH = '/api/plugins/package/source-locks';
 
-function isSourceEvidence(value: unknown): value is PluginSourceMatch {
+export function isSourceEvidence(value: unknown): value is PluginSourceMatch {
   const row = objectOf(value);
   return !!row && typeof row.id === 'string' && PLUGIN_SOURCE_ID.test(row.id) &&
     typeof row.version === 'string' && PLUGIN_SOURCE_VERSION.test(row.version) &&
@@ -212,7 +212,7 @@ function isSourceEvidence(value: unknown): value is PluginSourceMatch {
     row.archive_bytes <= PREVIEW_FILE_LIMITS.package * 1024 * 1024;
 }
 
-function sameEvidence(left: PluginSourceMatch, right: PluginSourceMatch): boolean {
+export function sameEvidence(left: PluginSourceMatch, right: PluginSourceMatch): boolean {
   return left.id === right.id && left.version === right.version && left.target === right.target &&
     left.catalog_sha256 === right.catalog_sha256 && left.archive_sha256 === right.archive_sha256 &&
     left.archive_bytes === right.archive_bytes;
