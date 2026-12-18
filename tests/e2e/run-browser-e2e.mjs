@@ -259,6 +259,23 @@ try {
   await verifyRawTaskPreview({ base, adminToken });
   log('单文件定时脚本离线检查通过（没有执行或落回执）');
 
+  const calendarPath = '/api/plugins/tasks/calendar/preview';
+  const calendarQuery = { cron: '0 8 * * *', timezone: 'Asia/Shanghai',
+    after_utc_ms: Date.parse('2026-01-15T00:00:00Z'), horizon_hours: 25, limit: 1 };
+  const anonymousCalendar = await api(base, 'POST', calendarPath, calendarQuery);
+  if (![401, 403].includes(anonymousCalendar.status)) die('任务日历预览必须限管理员');
+  const calendar = await api(base, 'POST', calendarPath, calendarQuery, adminToken);
+  if (!calendar.ok || calendar.body?.data?.mode !== 'calendar_preview_only' ||
+      calendar.body?.data?.scheduled !== false || calendar.body?.data?.preview?.status !== 'limit_reached' ||
+      calendar.body?.data?.preview?.occurrences_utc_ms?.[0] !== Date.parse('2026-01-16T00:00:00Z')) {
+    die('五段任务日历须按时区返回严格晚于给定起点的下一次，且不可注册任务');
+  }
+  const crossesOffset = await api(base, 'POST', calendarPath, {
+    ...calendarQuery, timezone: 'America/New_York', after_utc_ms: Date.parse('2026-03-08T00:00:00Z'),
+  }, adminToken);
+  if (crossesOffset.status !== 422) die('遇到时区偏移变化的预览窗口应明确拒绝');
+  log('PASS — 只读任务日历检查明确时间、管理员权限和偏移变化，不注册任务');
+
   // Verify the anonymous document view and admin-only writes on the disposable site.
   const publicLegalPath = '/api/public/legal';
   const adminLegalPath = '/api/legal-settings';

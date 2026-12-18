@@ -86,6 +86,95 @@ pub(crate) async fn handle_preview(
     })))
 }
 
+type CalendarResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+static CALENDAR_PREVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+pub(crate) async fn handle_preview_task_calendar(
+    State(state): State<AppState>,
+    request: Request,
+) -> CalendarResult {
+    let access = verify_admin(&state, request.headers()).await.map(|_| ());
+    preview_task_calendar_request(
+        access,
+        request,
+        state.config_manager.max_request_body_bytes(),
+    )
+    .await
+}
+
+async fn preview_task_calendar_request(
+    access: Result<(), (StatusCode, Json<Value>)>,
+    request: Request,
+    configured_body_limit: usize,
+) -> CalendarResult {
+    use crate::plugin_package::task_calendar::{self, Refusal};
+    access?; // Authorize before holding any resources or reading the body.
+    let is_json = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        });
+    if !is_json {
+        return Err(error_response(
+            "Expected a JSON calendar query",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ));
+    }
+    let permit = CALENDAR_PREVIEW.try_acquire().map_err(|_| {
+        error_response(
+            "Task calendar preview is busy",
+            StatusCode::TOO_MANY_REQUESTS,
+        )
+    })?;
+    let limit = configured_body_limit.min(task_calendar::MAX_BODY_BYTES);
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        read_plugin_body(request.into_body(), limit),
+    )
+    .await
+    .map_err(|_| {
+        error_response(
+            "Task calendar request timed out",
+            StatusCode::REQUEST_TIMEOUT,
+        )
+    })??;
+    let query: task_calendar::Query = serde_json::from_slice(&bytes)
+        .map_err(|_| error_response("Invalid task calendar query", StatusCode::BAD_REQUEST))?;
+    let preview = tokio::task::spawn_blocking(move || {
+        // Keep the permit until the bounded worker exits, even on client disconnect.
+        let _permit = permit;
+        task_calendar::preview(query)
+    })
+    .await
+    .map_err(|_| {
+        error_response(
+            "Task calendar worker failed",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    })?
+    .map_err(|refusal| match refusal {
+        Refusal::Invalid => error_response("Invalid task calendar query", StatusCode::BAD_REQUEST),
+        Refusal::WindowOffsetChange => error_response(
+            "Calendar windows with an offset transition are not supported",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        Refusal::UnsupportedMatch => error_response(
+            "Calendar pattern could not be evaluated",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    })?;
+    Ok(Json(
+        json!({"success":true,"data":{"mode":"calendar_preview_only","scheduled":false,"preview":preview}}),
+    ))
+}
+
 // Only one administrator upload or inspection per process. Hold the permit
 // in the blocking task too, including if the client disconnects after upload.
 static PACKAGE_INSPECTION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -844,6 +933,68 @@ async fn read_plugin_body(body: Body, limit: usize) -> Result<Vec<u8>, (StatusCo
 mod tests {
     use super::*;
     use axum::body::Bytes;
+
+    #[tokio::test]
+    async fn task_calendar_denies_before_polling_body_and_requires_explicit_time() {
+        let reject = |status| Err(error_response("fixture auth denied", status));
+        let json_request = |body| {
+            Request::builder()
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body)
+                .unwrap()
+        };
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let never_read = futures::stream::poll_fn(
+                |_| -> std::task::Poll<Option<Result<Bytes, std::io::Error>>> {
+                    panic!("non-admin request body must not be polled")
+                },
+            );
+            let request = json_request(Body::from_stream(never_read));
+            assert_eq!(
+                preview_task_calendar_request(reject(status), request, 1024)
+                    .await
+                    .unwrap_err()
+                    .0,
+                status
+            );
+        }
+        let wrong_type = Request::new(Body::from("{}"));
+        assert_eq!(
+            preview_task_calendar_request(Ok(()), wrong_type, 1024)
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        let oversize = json_request(Body::from(vec![b' '; 1025]));
+        assert_eq!(
+            preview_task_calendar_request(Ok(()), oversize, 4096)
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let missing_time = json_request(Body::from(r#"{"cron":"0 * * * *"}"#));
+        assert_eq!(
+            preview_task_calendar_request(Ok(()), missing_time, 1024)
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let valid = json_request(Body::from(
+            r#"{"cron":"* * * * *","after_utc_ms":946684800000,"limit":1}"#,
+        ));
+        let Json(value) = preview_task_calendar_request(Ok(()), valid, 1024)
+            .await
+            .unwrap();
+        assert_eq!(value["data"]["mode"], "calendar_preview_only");
+        assert_eq!(value["data"]["scheduled"], false);
+        assert_eq!(
+            value["data"]["preview"]["occurrences_utc_ms"],
+            json!([946_684_860_000_i64])
+        );
+    }
 
     #[cfg(feature = "sqlite-kv")]
     #[test]

@@ -19,6 +19,7 @@ mod model_draft_fixture;
 pub(crate) mod receipts;
 mod scheduled_task;
 pub(crate) mod source_match;
+pub(crate) mod task_calendar;
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 

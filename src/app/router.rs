@@ -648,6 +648,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::handle_preview),
         )
         .route(
+            "/api/plugins/tasks/calendar/preview",
+            post(api::admin::plugin_catalog::handle_preview_task_calendar),
+        )
+        .route(
             "/api/plugins/script/manifest/preview",
             post(api::admin::plugin_catalog::handle_preview_script_manifest),
         )

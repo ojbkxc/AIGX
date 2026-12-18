@@ -1351,6 +1351,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/catalog/preview": {
             "post": op_body("插件", "预览目录声明（不联网、不执行）", "schemaVersion/schema: 1|2, plugins: array")
         },
+        "/api/plugins/tasks/calendar/preview": {
+            "post": op_body("插件", "预览任务日历（最多 14 天，不注册、不执行）", "cron: 5 fields, after_utc_ms, timezone?, horizon_hours?, limit?")
+        },
         "/api/plugins/script/manifest/preview": {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
         },
@@ -1805,6 +1808,7 @@ mod tests {
         add("/api/routing/errors", &["get", "put"]);
         add("/api/plugins/capacity", &["get", "patch"]);
         add("/api/plugins/catalog/preview", &["post"]);
+        add("/api/plugins/tasks/calendar/preview", &["post"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);
