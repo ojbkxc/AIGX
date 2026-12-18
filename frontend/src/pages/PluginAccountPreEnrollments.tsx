@@ -55,7 +55,19 @@ async function request(signal: AbortSignal, path = PATH, body?: object, method =
   return data;
 }
 
-type Catalog = { revision: number; ids: string[] };
+const PUBLICATION_BLOCKER_TEXT = {
+  runner_unavailable: '隔离执行器尚未就绪',
+  validation_missing: '缺少原包运行验收',
+  shared_authority_unavailable: '共享授权存储尚未接入',
+} as const;
+type PublicationBlocker = keyof typeof PUBLICATION_BLOCKER_TEXT;
+type Catalog = { revision: number; ids: string[]; blockers: PublicationBlocker[] };
+
+export function readPublicationBlockers(value: unknown): PublicationBlocker[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((reason): reason is PublicationBlocker =>
+    typeof reason === 'string' && Object.prototype.hasOwnProperty.call(PUBLICATION_BLOCKER_TEXT, reason)))];
+}
 const modelBytes = new TextEncoder();
 
 function validIds(ids: string[]): boolean {
@@ -83,7 +95,7 @@ function readCatalog(data: Record<string, unknown>, account: Account): Catalog {
       (row.catalog_revision === 0 && row.model_ids.length !== 0)) {
     throw new Error('Invalid manual catalog receipt');
   }
-  return { revision: row.catalog_revision, ids: row.model_ids };
+  return { revision: row.catalog_revision, ids: row.model_ids, blockers: readPublicationBlockers(row.publication_blockers) };
 }
 
 function AccountCatalogEditor({ account, disabled, onGone }: {
@@ -177,6 +189,9 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
     </Button>
     {open && <section className="plugin-account-catalog" aria-label={t('模型草稿')}>
       <p>{t('仅手工暂存，未发布，不会出现在客户模型列表或参与路由。')}</p>
+      {draft && draft.blockers.length > 0 && <ul aria-label={t('发布阻塞原因')} className="list-disc ps-5">
+        {draft.blockers.map(reason => <li key={reason}>{t(PUBLICATION_BLOCKER_TEXT[reason])}</li>)}
+      </ul>}
       <p role="status">{notice}</p>
       {busy && !draft && <SkeletonList rows={1} />}
       {failed && <>
