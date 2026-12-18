@@ -4,7 +4,11 @@
 //! The scheduler owns the durable daily ledger and shared admission; this
 //! adapter owns only mapping one admitted attempt into the version-pinned
 //! runner call:
-//! - acquire a lease for the exact plugin version and package digest;
+//! - acquire a lease for the exact plugin version and package digest. The
+//!   digest is the approved package archive SHA-256 (`archive_sha256`), so
+//!   the integration layer must construct `ProcessRunner` with
+//!   `with_package_digest(archive_sha256)`; otherwise the lease exposes the
+//!   inner module digest and this adapter correctly fails closed;
 //! - bridge timeout/cancellation into the runner's cancel handle;
 //! - send one `checkin.claim`; map Confirmed/Rejected/Indeterminate strictly;
 //! - never call `checkin.claim` from `verify` (read-only `claim.status` only);
