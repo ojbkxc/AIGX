@@ -1,0 +1,106 @@
+name: CodeArts operator Unix probe acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/codearts-operator-probe.yml
+      - tools/check_codearts_relay_probe.py
+      - tools/test_check_codearts_relay_probe.py
+      - tools/codearts_relay_kernel_fixture.py
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-probe:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the exact operator CLI with real Linux peer credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tools
+          python3 -B -m unittest -v test_check_codearts_relay_probe
+          # Only the disposable hosted runner provisions the test namespace.
+          # The real client and fixture never run as root or on the host network.
+          sudo /usr/bin/timeout --kill-after=2s 45s \
+            /usr/bin/unshare --mount --net --propagation private /bin/bash -s -- "$PWD" <<'SH'
+          set -euo pipefail
+          cd /
+          mount -t tmpfs -o mode=0755,size=1m,nosuid,nodev,noexec tmpfs /run
+          client=61010 relay=61011 wrong=61012 access=61013
+          # Ensure these synthetic identities do not correspond to user/group records.
+          for uid in "$client" "$relay" "$wrong"; do
+            if awk -F: -v uid="$uid" '$3 == uid { found=1 } END { exit !found }' /etc/passwd; then exit 1; fi
+          done
+          if awk -F: -v gid="$access" '$3 == gid { found=1 } END { exit !found }' /etc/group; then exit 1; fi
+          [[ "$(awk -F: 'NR > 2 { gsub(/ /, "", $1); print $1 }' /proc/self/net/dev)" == lo ]]
+          stage=/run/aigx-operator-probe-test
+          directory=/run/aigx-codearts-preview
+          endpoint="$directory/relay.sock"
+          install -d -m 0755 "$stage"
+          install -m 0444 "$1/check_codearts_relay_probe.py" "$1/codearts_relay_kernel_fixture.py" "$stage/"
+          job=
+          cleanup() {
+            if [[ -n "$job" ]]; then
+              kill "$job" 2>/dev/null || true
+              wait "$job" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+          as_uid() {
+            local uid=$1
+            shift
+            exec /usr/bin/timeout --kill-after=1s 15s /usr/bin/setpriv \
+              --reuid "$uid" --regid "$access" --clear-groups --no-new-privs \
+              /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C /usr/bin/python3 -B "$@"
+          }
+          bound() {
+            for _ in {1..60}; do
+              if grep -Fxq fixture-bound "$stage/relay.log"; then return; fi
+              kill -0 "$job" 2>/dev/null || break
+              sleep .08
+            done
+            cat "$stage/relay.log" >&2
+            return 1
+          }
+          finish() {
+            if ! wait "$job"; then cat "$stage/relay.log" >&2; return 1; fi
+            job=
+            grep -Fxq "$1" "$stage/relay.log"
+          }
+
+          # Negative: path checks will pass, but the listener was bound under the wrong UID.
+          install -d -m 2750 -o "$wrong" -g "$access" "$directory"
+          (as_uid "$wrong" "$stage/codearts_relay_kernel_fixture.py" wrong-listener) > "$stage/relay.log" 2>&1 &
+          job=$!
+          bound
+          chown "$relay:$access" "$directory" "$endpoint"
+          chmod 2750 "$directory"
+          chmod 0660 "$endpoint"
+          if (as_uid "$client" "$stage/check_codearts_relay_probe.py" --relay-uid "$relay" --socket-gid "$access") \
+              > "$stage/client.log" 2>&1; then
+            echo "wrong relay unexpectedly passed" >&2
+            exit 1
+          fi
+          grep -Fxq 'CodeArts inert local relay probe refused or unavailable' "$stage/client.log"
+          finish wrong-relay-no-request
+          rm "$endpoint"
+
+          # Positive: authenticate both real peers and exchange one inert nonce-bound frame.
+          (as_uid "$relay" "$stage/codearts_relay_kernel_fixture.py" right-listener) > "$stage/relay.log" 2>&1 &
+          job=$!
+          bound
+          (as_uid "$wrong" "$stage/codearts_relay_kernel_fixture.py" wrong-client)
+          (as_uid "$client" "$stage/check_codearts_relay_probe.py" --relay-uid "$relay" --socket-gid "$access") \
+            | grep -Fx 'codearts-local-inert-probe-protocol-match'
+          finish correct-relay-one-inert-request
+          echo codearts-operator-kernel-peer-probe-no-worker-verified
+          SH
