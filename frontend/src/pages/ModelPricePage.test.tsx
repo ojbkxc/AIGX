@@ -2429,3 +2429,29 @@ it('offers exact-model onboarding only for a supported chat model and copies the
     else Reflect.deleteProperty(navigator, 'clipboard');
   }
 });
+
+describe('单条销售定价影响预览', () => {
+  it('shows exact base terms without exchange/group conversion and never writes while previewing', async () => {
+    setAdmin();
+    localStorage.setItem('mpg:display', JSON.stringify({ currency: 'USD' }));
+    stubPricingApi({ ...PRICING_DATA, user_group_ratio: 4 });
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    fireEvent.click(within(rowOf('gpt-4o-mini')).getByRole('button', { name: '编辑价格' }));
+    const preview = within(screen.getByRole('region', { name: '保存前核对售价' }));
+    expect(preview.getByText(/未核实渠道与用户组范围。/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('模型倍率（缺省 1.0）'), { target: { value: '0' } });
+    expect(preview.getByText('暂无基础售价变更。')).toBeTruthy();
+    expect(preview.getByText(/未覆盖 → ×0/)).toBeTruthy();
+
+    const input = screen.getByLabelText('输入价格（元 / 百万 Token）');
+    fireEvent.change(input, { target: { value: '3' } });
+    expect(preview.getByText(/输入 CNY 2.5 \/ 百万 Token/)).toBeTruthy();
+    expect(preview.getByText(/输入 CNY 3 \/ 百万 Token/)).toBeTruthy();
+    expect(lastPriceUpsertBody()).toBeUndefined();
+    fireEvent.change(input, { target: { value: '-1' } });
+    expect(preview.getByText('填写有效价格后可预览。')).toBeTruthy();
+    expect(preview.queryByText('新值')).toBeNull();
+    expect(lastPriceUpsertBody()).toBeUndefined();
+  });
+});

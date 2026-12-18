@@ -873,6 +873,12 @@ test.describe('模型管理', () => {
     // 模型名含 `.`，不能用 CSS id 选择器（会按 class 解析失败）——用属性选择器。
     await expect(editRow).toContainText('官方输入价（元 / 百万 Token，可空）');
     await expect(editRow.locator('[id="mpg-official-input-glm-4.7-flash"]')).toHaveValue('10');
+    const preview = editRow.getByRole('region', { name: '保存前核对售价' });
+    const baseInput = editRow.getByRole('spinbutton', { name: '输入价格（元 / 百万 Token）', exact: true });
+    const originalPrice = await baseInput.inputValue();
+    await baseInput.fill('7.25');
+    await expect(preview.locator('dd').first()).toContainText(`按量计价 · 输入 CNY ${originalPrice} / 百万 Token`);
+    await expect(preview.locator('dd').nth(1)).toContainText('按量计价 · 输入 CNY 7.25 / 百万 Token');
     await editRow.getByRole('button', { name: '取消' }).click();
     await expect(table.locator('.mpg-edit-row')).toHaveCount(0);
 

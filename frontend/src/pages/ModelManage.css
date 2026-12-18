@@ -865,6 +865,22 @@
   flex-shrink: 0;
 }
 
+.mm-alias-price-link {
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 4px;
+  color: var(--text-muted);
+}
+
+.mm-alias-price-link:hover,
+.mm-alias-price-link:focus-visible {
+  color: var(--accent-color);
+  background: var(--accent-soft);
+}
+
 .mm-alias-x {
   border: none;
   background: transparent;

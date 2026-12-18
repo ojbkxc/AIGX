@@ -1687,6 +1687,62 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     </tr>
   );
 
+  const renderEditImpact = (row: PublicPricingModel) => {
+    const draft = serializePriceEdit(editDraft, isUnpriced(row)).payload;
+    const source = !catalogQuery.isFetching && catalogQuery.data?.truncated !== true
+      ? salesByName.get(pricingNameKey(row.model_name)) : undefined;
+    const priceType = (type: PriceType) =>
+      type === 'free' ? t('免费') : type === 'count' ? t('按次计价') : t('按量计价');
+    const amount = (value: number | null | undefined, perCall = false) => value == null
+      ? '—'
+      : `CNY ${formatPriceNumber(value)} / ${t(perCall ? '次' : '百万 Token')}`;
+    function terms(price: Pick<PublicPricingModel, 'price_type' | 'input_price' | 'output_price' | 'cache_price' | 'count_price'>, unpriced: boolean) {
+      if (unpriced) return [t('未定价')];
+      const kind = priceTypeOf(price.price_type);
+      const values = [priceType(kind)];
+      if (kind === 'token') values.push(
+        `${t('输入')} ${amount(price.input_price)}`,
+        `${t('输出')} ${amount(price.output_price)}`,
+        `${t('缓存')} ${amount(price.cache_price)}`,
+      );
+      if (kind === 'count') values.push(`${t('每次价格（元）')} ${amount(price.input_price, true)}`);
+      if (kind !== 'free' && price.count_price != null) values.push(`${t('按次价')} ${amount(price.count_price, true)}`);
+      return values;
+    }
+    const current = terms(row, isUnpriced(row));
+    const next = draft && terms(draft, false);
+    const ratio = draft?.price_type !== 'free' ? draft?.model_ratio : undefined;
+    const validCounts = source?.coverage === 'saved_declared_channels_only' &&
+      [source.channel_count, source.upstream_model_count].every(n => Number.isSafeInteger(n) && n >= 0);
+    return (
+      <section className="mpg-edit-impact" aria-label={t('保存前核对售价')}>
+        <h3>{t('保存前核对售价')}</h3>
+        <p>{`${t('对外模型 ID')}：${row.model_name}`}</p>
+        <p>{t('同一对外模型名共用该售价，不会修改上游采购价。')}</p>
+        {validCounts ? <><p>{t('已保存关联：{{channels}} 个渠道、{{models}} 个上游模型（不是实时路由）。', {
+          channels: source.channel_count, models: source.upstream_model_count,
+        })}</p><p>{t('未核实受影响的用户组。')}</p></> : (
+          <p>{t('未核实渠道与用户组范围。')} {!showAll && t('打开「显示未定价 / 已下架」可核对已保存的渠道关联。')}</p>
+        )}
+        <p>{t('这里只比较基础售价，不包含用户组倍率或官方参考价。')}</p>
+        {!next ? <p>{t('填写有效价格后可预览。')}</p> : (
+          <>
+            <dl>
+              <div><dt>{t('旧值')}</dt><dd>{current.join(' · ')}</dd></div>
+              <div><dt>{t('新值')}</dt><dd>{next.join(' · ')}</dd></div>
+            </dl>
+            {JSON.stringify(current) === JSON.stringify(next) && <p>{t('暂无基础售价变更。')}</p>}
+            {ratio !== undefined && ratio !== editingRatioBaseline.current && (
+              <p>{t('模型倍率（缺省 1.0）')}：{editingRatioBaseline.current === undefined ? t('未覆盖') : `×${formatPriceNumber(editingRatioBaseline.current)}`} → ×{formatPriceNumber(ratio)}</p>
+            )}
+            {draft?.listed && <p>{t('保存后将同时上架此模型。')}</p>}
+          </>
+        )}
+        <p>{t('保存成功后立即生效，不改写历史扣费。')}</p>
+      </section>
+    );
+  };
+
   /** 行内编辑区（管理员）：计价方式 / 价格 / 按次价 / 倍率 / 官方价 + 操作按钮。 */
   const renderEditRow = (row: PublicPricingModel, colSpan: number): ReactNode => (
     <tr className="mpg-edit-row">
@@ -1836,6 +1892,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               <small className="form-hint">{t('×1 不变，留空不修改。')}</small>
             </div>
           )}
+          {renderEditImpact(row)}
           <div className="mpg-edit-actions">
             <Button
               size="sm"

@@ -209,6 +209,24 @@ describe('ModelManage — mapping pricing impact', () => {
   });
 });
 
+it('opens exact sales pricing for each mapping, including a disabled alias', async () => {
+  const alias = 'sale/family+pro';
+  vi.mocked(api.listManageModels).mockResolvedValue({
+    success: true, data: { ...VIEW, models: [{ ...MODEL, default_enabled: true,
+      sources: [{ kind: 'channel', channel_id: 'ch-1', name: 'Channel One' }],
+      aliases: [alias], alias_entries: [{ alias, target: LONG_ID, enabled: false }],
+    }, { ...MODEL, id: 'unattached-default' }] },
+  } as never);
+  renderPage();
+  const defaultLink = await screen.findByRole('link', { name: `查看「${LONG_ID}」的销售定价` });
+  expect(defaultLink.getAttribute('href')).toBe(`/pricing?model=${encodeURIComponent(LONG_ID)}`);
+  expect(screen.getByRole('link', { name: `查看「${alias}」的销售定价` }).getAttribute('href'))
+    .toBe('/pricing?model=sale%2Ffamily%2Bpro');
+  expect(screen.getByTitle('查看「sale/family+pro」的销售定价').getAttribute('href'))
+    .toBe('/pricing?model=sale%2Ffamily%2Bpro');
+  expect(screen.queryByRole('link', { name: '查看「unattached-default」的销售定价' })).toBeNull();
+});
+
 it('does not describe explicitly disabled bindings as pass-through', async () => {
   vi.mocked(api.listManageModels).mockResolvedValue({
     success: true,

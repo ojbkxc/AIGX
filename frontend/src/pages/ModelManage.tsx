@@ -1792,6 +1792,16 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
         // 后端未落地新字段时回落到旧的 row.enabled，避免整列被误判为关闭。
         const defaultOn = row.default_enabled ?? row.enabled;
         const defaultBusy = pendingRow === key;
+        const salesPricingLink = (name: string) => {
+          const label = t('查看「{{model}}」的销售定价', { model: name });
+          return (
+            <Link className="mm-alias-price-link"
+              to={`/pricing?model=${encodeURIComponent(name)}`}
+              title={label} aria-label={label}>
+              <Tag size={12} aria-hidden="true" />
+            </Link>
+          );
+        };
         return (
           <td key={col} className={`mm-c-alias ta-${colAlign.alias}`}>
             <div className="mm-alias-cell">
@@ -1813,6 +1823,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   <span className="mm-alias-target">{row.id}</span>
                 </span>
                 <span className="mm-binding-default-tag">{t('默认')}</span>
+                {defaultOn && row.sources.length > 0 && salesPricingLink(row.id)}
               </span>
               {aliasEntries.map((entry) => (
                 <span
@@ -1852,6 +1863,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                       </span>
                     )}
                   </span>
+                  {salesPricingLink(entry.alias)}
                   <button
                     type="button"
                     className="mm-alias-x"

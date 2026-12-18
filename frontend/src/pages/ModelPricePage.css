@@ -1,3 +1,12 @@
+.mpg-edit-impact { grid-column: 1 / -1; min-width: 0; padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--surface-bg); overflow-wrap: anywhere; }
+.mpg-edit-impact h3 { margin: 0 0 8px; font-size: 14px; }
+.mpg-edit-impact p { margin: 5px 0; color: var(--text-muted); }
+.mpg-edit-impact dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
+.mpg-edit-impact dl div { min-width: 0; }
+.mpg-edit-impact dt { font-weight: 600; }
+.mpg-edit-impact dd { margin: 4px 0 0; }
+@media (max-width: 640px) { .mpg-edit-impact dl { grid-template-columns: 1fr; } }
+
 .mpg-model-access { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; margin-top: 4px; }
 .mpg-model-access a { text-decoration: none; }
 @media (max-width: 767px) {
