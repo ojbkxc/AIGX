@@ -18,6 +18,8 @@ use rustix::{
 
 use super::{retention, verify};
 
+pub(crate) mod check;
+
 const LEAF: &str = "aigx-plugin-custody";
 const DATABASE: &str = "originals.sqlite3";
 const PATH: &str = "/var/lib/aigx-plugin-custody/originals.sqlite3";
@@ -102,7 +104,24 @@ fn open_store(directory: &OwnedFd, path: &Path, uid: u32) -> Result<(OwnedFd, bo
         }
         Err(error) => return Err(error.into()),
     };
-    let stat = fs::fstat(&file)?;
+    checked_db_file(
+        directory,
+        path,
+        uid,
+        &file,
+        FlockOperation::NonBlockingLockExclusive,
+    )?;
+    Ok((file, created))
+}
+
+fn checked_db_file(
+    directory: &OwnedFd,
+    path: &Path,
+    uid: u32,
+    file: &OwnedFd,
+    lock: FlockOperation,
+) -> Result<()> {
+    let stat = fs::fstat(file)?;
     ensure!(
         FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
             && stat.st_uid == uid
@@ -110,11 +129,11 @@ fn open_store(directory: &OwnedFd, path: &Path, uid: u32) -> Result<(OwnedFd, bo
             && stat.st_nlink == 1
             && (0..=MAX_DB_BYTES).contains(&stat.st_size)
     );
-    fs::flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+    fs::flock(file, lock)?;
     absent_sidecars(directory)?;
     let named = fs::statat(fs::CWD, path, AtFlags::SYMLINK_NOFOLLOW)?;
     ensure!((named.st_dev, named.st_ino) == (stat.st_dev, stat.st_ino));
-    Ok((file, created))
+    Ok(())
 }
 
 fn retain_at(

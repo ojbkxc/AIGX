@@ -88,14 +88,17 @@ def verify_no_gateway(home):
 def acceptance(binary, home):
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LC_ALL": "C"}
 
-    def cli(input_bytes, pin, more=()):
+    def invoke(arguments, input_bytes):
         run = subprocess.run(
-            [str(binary), FLAG, ID, VERSION, pin, *more], input=input_bytes,
+            [str(binary), *arguments], input=input_bytes,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=home,
             user=UID, group=UID, extra_groups=(), umask=0o077, timeout=8,
         )
         verify_no_gateway(home)
         return run
+
+    def cli(input_bytes, pin, more=()):
+        return invoke([FLAG, ID, VERSION, pin, *more], input_bytes)
 
     def refuses(run, marker):
         require(run.returncode != 0 and run.stdout == b"" and marker in run.stderr,
@@ -108,7 +111,13 @@ def acceptance(binary, home):
     verify_no_gateway(home)
     catalog, original, framed = fixture()
     pin = sha(catalog).hex()
+    archive_pin = sha(original).hex()
+    module_pin = sha(b"\0asm\x01\0\0\0").hex()
+    check_args = ["--offline-check-plugin-original", ID, VERSION, pin, archive_pin, module_pin]
+    check_refusal = b"retained original, package or module pin unavailable or mismatched"
     require(not list(LEAF.iterdir()), "custody test leaf not initially empty")
+    refuses(invoke(check_args, catalog), check_refusal)
+    require(not list(LEAF.iterdir()), "read-only check created custody storage")
     refuses(cli(framed, pin, ("unexpected",)), b"usage: aigx --offline-import-plugin-original")
     require(not list(LEAF.iterdir()), "malformed CLI args touched custody storage")
     refuses(cli(framed[:-1], pin), b"invalid input framing")
@@ -117,6 +126,17 @@ def acceptance(binary, home):
     require(not list(LEAF.iterdir()), "mismatched pin touched custody storage")
     succeeds(cli(framed, pin), b"offline original retained")
     succeeds(cli(framed, pin), b"offline original already retained")
+    before = DB.read_bytes()
+    checked = invoke(check_args, catalog)
+    require(checked.returncode == 0 and checked.stderr == b"", "exact read-only check failed")
+    require(json.loads(checked.stdout) == {
+        "id": ID, "version": VERSION, "target": TARGET,
+        "catalog_sha256": pin, "archive_sha256": archive_pin, "archive_bytes": len(original),
+        "module_sha256": module_pin, "module_bytes": 8, "publisher_signature": "not_checked",
+        "wasm_engine_validation": "not_checked", "runtime_authorized": False,
+    }, "offline check returned unexpected metadata or runtime authority")
+    refuses(invoke([*check_args[:-1], "0" * 64], catalog), check_refusal)
+    require(DB.read_bytes() == before, "read-only checks rewrote custody bytes")
     changed_catalog, changed_original, changed = fixture(b"changed but inert ZIP comment")
     require(changed_original != original, "changed archive fixture was unchanged")
     refuses(cli(changed, sha(changed_catalog).hex()), b"different evidence already retained for release")

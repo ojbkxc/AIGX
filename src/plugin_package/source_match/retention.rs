@@ -43,6 +43,32 @@ pub(super) fn init(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn read_pinned(
+    conn: &Connection,
+    id: &str,
+    version: &str,
+    catalog: [u8; 32],
+    archive: [u8; 32],
+) -> Result<Vec<u8>> {
+    ensure!(
+        crate::plugin_package::valid_id(id) && crate::plugin_package::valid_version(version),
+        Refusal::Invalid
+    );
+    conn.query_row(
+        "SELECT original FROM originals_v1
+         WHERE id = ?1 AND version = ?2 AND target = ?3
+          AND typeof(catalog_sha) = 'blob' AND typeof(archive_sha) = 'blob'
+          AND catalog_sha = ?4 AND archive_sha = ?5
+          AND typeof(original) = 'blob' AND typeof(archive_size) = 'integer'
+          AND archive_size BETWEEN 1 AND ?6 AND length(original) = archive_size",
+        params![id, version, TARGET, &catalog[..], &archive[..], MAX_ZIP],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| Refusal::Invalid.into())
+}
+
 fn room(rows: i64, bytes: i64, next: i64) -> bool {
     (0..MAX_ROWS).contains(&rows)
         && (1..=MAX_ZIP).contains(&next)
