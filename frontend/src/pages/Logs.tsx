@@ -967,21 +967,23 @@ export default function Logs(): JSX.Element {
   };
 
   // ── 时间线聚合：当前页日志按小时分桶（成功/失败计数） ──
-  const timelineBuckets = (() => {
+  const timelineBuckets = useMemo<[number, { ok: number; fail: number; models: Set<string> }][]>(() => {
+    if (tab !== 'requests') return [];
     const map = new Map<number, { ok: number; fail: number; models: Set<string> }>();
     for (const l of logs) {
-      if (!isRequest(l) || !l.created_at) continue;
-      const hour = Math.floor(l.created_at / 3600) * 3600;
+      const requestLog = l as RequestLogItem;
+      if (!requestLog.created_at) continue;
+      const hour = Math.floor(requestLog.created_at / 3600) * 3600;
       const b = map.get(hour) || { ok: 0, fail: 0, models: new Set<string>() };
       // 无状态码（0/缺省）不计入成功也不计入失败，避免把「未记录」误报成成功
-      const kind = statusKind(l);
+      const kind = statusKind(requestLog);
       if (kind === 'ok') b.ok += 1;
       else if (kind === 'error') b.fail += 1;
-      if (l.model) b.models.add(l.model);
+      if (requestLog.model) b.models.add(requestLog.model);
       map.set(hour, b);
     }
     return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
-  })();
+  }, [logs, tab]);
 
   const renderTimeline = (): JSX.Element => {
     const buckets = timelineBuckets;

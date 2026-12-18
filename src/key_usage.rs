@@ -852,11 +852,17 @@ fn ensure_schema() {
 fn insert_event(event_id: &str, key_id: &str, ts: i64, tokens: i64, requests: i64) -> bool {
     if let Some(store) = current_store() {
         if let Some(result) = store.with_sqlite(|conn| {
-            conn.execute(
+            let mut stmt = conn.prepare_cached(
                 "INSERT OR IGNORE INTO api_key_usage_events (id, key_id, ts, tokens, requests) \
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![event_id, key_id, ts, tokens.max(0), requests.max(0)],
-            )
+            )?;
+            stmt.execute(rusqlite::params![
+                event_id,
+                key_id,
+                ts,
+                tokens.max(0),
+                requests.max(0)
+            ])
         }) {
             return result.map(|changed| changed == 1).unwrap_or(false);
         }
@@ -932,10 +938,9 @@ pub fn clear_key(key_id: &str) -> Result<(), String> {
     #[cfg(feature = "sqlite-kv")]
     {
         if let Some(result) = store.with_sqlite(|conn| {
-            conn.execute(
-                "DELETE FROM api_key_usage_events WHERE key_id = ?1",
-                rusqlite::params![key_id],
-            )
+            let mut stmt =
+                conn.prepare_cached("DELETE FROM api_key_usage_events WHERE key_id = ?1")?;
+            stmt.execute(rusqlite::params![key_id])
         }) {
             result.map_err(|error| format!("清零用量失败：{error}"))?;
             invalidate_key(key_id);
@@ -1002,7 +1007,7 @@ fn query_one_conn(
     key_id: &str,
     bounds: PeriodBounds,
 ) -> rusqlite::Result<KeyUsageSnapshot> {
-    conn.query_row(
+    let mut stmt = conn.prepare_cached(
         "SELECT \
            COALESCE(SUM(CASE WHEN ts >= ?1 AND ts < ?2 THEN tokens ELSE 0 END), 0), \
            COALESCE(SUM(CASE WHEN ts >= ?1 AND ts < ?2 THEN requests ELSE 0 END), 0), \
@@ -1013,6 +1018,8 @@ fn query_one_conn(
            COALESCE(SUM(tokens), 0), \
            COALESCE(SUM(requests), 0) \
          FROM api_key_usage_events WHERE key_id = ?7",
+    )?;
+    stmt.query_row(
         rusqlite::params![
             bounds.day_start,
             bounds.day_end,
@@ -1051,7 +1058,7 @@ fn query_all_conn(
     conn: &rusqlite::Connection,
     bounds: PeriodBounds,
 ) -> rusqlite::Result<HashMap<String, KeyUsageSnapshot>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT \
            key_id, \
            COALESCE(SUM(CASE WHEN ts >= ?1 AND ts < ?2 THEN tokens ELSE 0 END), 0), \

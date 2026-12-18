@@ -206,10 +206,8 @@ impl SqliteStore {
     /// 判断键是否存在
     pub fn contains(&self, key: &str) -> anyhow::Result<bool> {
         let conn = self.conn.lock();
-        let count: i64 =
-            conn.query_row("SELECT COUNT(*) FROM kv WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })?;
+        let mut stmt = conn.prepare_cached("SELECT COUNT(*) FROM kv WHERE key = ?1")?;
+        let count: i64 = stmt.query_row([key], |row| row.get(0))?;
         Ok(count > 0)
     }
 
@@ -217,7 +215,8 @@ impl SqliteStore {
     pub fn delete(&self, key: &str) -> anyhow::Result<bool> {
         run_blocking(|| -> anyhow::Result<bool> {
             let conn = self.conn.lock();
-            Ok(conn.execute("DELETE FROM kv WHERE key = ?1", [key])? > 0)
+            let mut stmt = conn.prepare_cached("DELETE FROM kv WHERE key = ?1")?;
+            Ok(stmt.execute([key])? > 0)
         })
     }
 
@@ -463,10 +462,10 @@ impl SqliteStore {
         };
         let new_value = f(existing)?;
         let content = serde_json::to_string(&new_value)?;
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())",
-            rusqlite::params![key, content],
         )?;
+        stmt.execute(rusqlite::params![key, content])?;
         Ok(new_value)
     }
 
@@ -477,21 +476,23 @@ impl SqliteStore {
     {
         run_blocking(|| {
             self.transaction(|conn| {
-                let previous = conn
-                    .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| {
-                        r.get::<_, String>(0)
-                    })
-                    .optional()?;
+                let previous: Option<String> = {
+                    let mut stmt = conn.prepare_cached("SELECT value FROM kv WHERE key = ?1")?;
+                    stmt.query_row([key], |r| r.get::<_, String>(0))
+                        .optional()?
+                };
                 let current = previous.as_deref().map(serde_json::from_str).transpose()?;
                 let (next, writes) = f(current)?;
                 Self::put_conn(conn, key, &serde_json::to_value(&next)?)?;
-                for (key, value) in writes {
-                    // Unexpected duplicate journal keys indicate a monotonically increasing
-                    // sequence failure; rollback instead of silently overwriting history.
-                    conn.execute(
+                if !writes.is_empty() {
+                    let mut stmt = conn.prepare_cached(
                         "INSERT INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())",
-                        rusqlite::params![key, serde_json::to_string(&value)?],
                     )?;
+                    for (key, value) in writes {
+                        // Unexpected duplicate journal keys indicate a monotonically increasing
+                        // sequence failure; rollback instead of silently overwriting history.
+                        stmt.execute(rusqlite::params![key, serde_json::to_string(&value)?])?;
+                    }
                 }
                 Ok(next)
             })

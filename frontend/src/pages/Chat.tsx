@@ -1775,15 +1775,25 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
       window.removeEventListener('storage', onChanged);
     };
   }, []);
+  // 流式期间 messages 每帧变化，但历史消息对象引用不变；按对象缓存 display 改写结果，
+  // 避免逐字重跑全量正则，也避免新建对象导致历史 MessageRow 的 memo 失效。
+  const displayCacheRef = useRef(
+    new WeakMap<DebugMessage, { tick: number; content: string; output: DebugMessage }>(),
+  );
   const displayMessages = useMemo(() => {
     const hasDisplay = getRegexPresets().some((p) => p.enabled && p.scope === 'display');
     if (!hasDisplay) return messages;
+    const cache = displayCacheRef.current;
     return messages.map((m, i) => {
       if (m.role !== 'assistant') return m;
       // 流式中的最后一条跳过：逐帧对半截文本跑正则无意义，收尾后再统一处理。
       if (i === messages.length - 1 && m.toolState === 'streaming') return m;
+      const cached = cache.get(m);
+      if (cached && cached.tick === regexTick && cached.content === m.content) return cached.output;
       const content = applyRegexPresets(m.content, 'display');
-      return content === m.content ? m : { ...m, content };
+      const output = content === m.content ? m : { ...m, content };
+      cache.set(m, { tick: regexTick, content: m.content, output });
+      return output;
     });
     // regexTick：预设变更后强制重算 display 改写
     // eslint-disable-next-line react-hooks/exhaustive-deps

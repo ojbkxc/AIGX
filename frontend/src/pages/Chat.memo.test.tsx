@@ -60,11 +60,13 @@ const apiMock = vi.hoisted(() => ({
 vi.mock('../api', () => ({ api: apiMock, testChannelChatStream: apiMock.testChannelChatStream }));
 
 import Chat from './Chat';
+import { invalidateRegexPresetsCache } from '../lib/regex-presets';
 
 beforeEach(() => {
   vi.resetAllMocks();
   renderCount.clear();
   localStorage.clear();
+  invalidateRegexPresetsCache();
   localStorage.setItem('token', 'fixture-token');
   apiMock.listModelMeta.mockResolvedValue({ data: {} });
   apiMock.getMe.mockResolvedValue({ success: true, data: { id: 'test-owner' } });
@@ -110,5 +112,23 @@ describe('/chat 历史消息 memo', () => {
     // 父级已因草稿状态重渲染；历史消息的 MessageViewer 计数必须保持不变。
     expect(renderCount.get('我的问题')).toBe(beforeQuestion);
     expect(renderCount.get('回复A')).toBe(beforeReply);
+  });
+
+  it('display 正则改写历史消息时输入草稿也不重渲染', async () => {
+    localStorage.setItem('aigx_dreamland_regex_presets', JSON.stringify([
+      { id: 'p1', name: 'display', find: '回复', replace: '答复', flags: 'g', scope: 'display', enabled: true },
+    ]));
+    invalidateRegexPresetsCache();
+    render(<MemoryRouter><Chat /></MemoryRouter>);
+    const input = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '聊天输入框' });
+    await screen.findByText('答复A');
+    await waitFor(() => expect(renderCount.get('答复A') ?? 0).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const beforeReply = renderCount.get('答复A');
+
+    fireEvent.change(input, { target: { value: '正在输入的草稿' } });
+    await waitFor(() => expect(input.value).toBe('正在输入的草稿'));
+    // 正则改写后的历史消息对象引用必须稳定，否则 MessageViewer 会逐键重跑。
+    expect(renderCount.get('答复A')).toBe(beforeReply);
   });
 });

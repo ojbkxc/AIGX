@@ -144,13 +144,16 @@ function AdminDashboard(): JSX.Element {
   // 而这正是运维要问的「这段是 1.2 亿还是 1200 万」。
   const tokenOf = (m: { input_tokens?: number; output_tokens?: number }): number =>
     (m.input_tokens ?? 0) + (m.output_tokens ?? 0);
-  const donutData = models.map((m) => ({
-    name: m.model ?? '—',
-    value: tokenOf(m),
-    labelValue: fmtTokens(tokenOf(m), lang),
-  }));
+  const donutData = useMemo(() => models.map((m) => {
+    const value = tokenOf(m);
+    return {
+      name: m.model ?? '—',
+      value,
+      labelValue: fmtTokens(value, lang),
+    };
+  }), [models, lang]);
   const donutColors = useMemo(() => nameColorMap(models, (m) => m.model ?? '', tokenOf), [models]);
-  const modelTotalTokens = models.reduce((s, m) => s + tokenOf(m), 0);
+  const modelTotalTokens = useMemo(() => models.reduce((s, m) => s + tokenOf(m), 0), [models]);
 
   // 供应商饼图（A2A 双饼图的第二张）：数据源就是 Top 供应商榜的 tokens。
   // 个人口径 tokens 恒为 null（后端不给个人 token 读数），此时这张图不该出现。
@@ -164,7 +167,10 @@ function AdminDashboard(): JSX.Element {
     () => nameColorMap(providerRows, (s) => s.name ?? '', (s) => s.tokens ?? 0),
     [providerRows],
   );
-  const providerTotalTokens = providerRows.reduce((s, r) => s + (r.tokens ?? 0), 0);
+  const providerTotalTokens = useMemo(
+    () => providerRows.reduce((s, r) => s + (r.tokens ?? 0), 0),
+    [providerRows],
+  );
 
   const monthlyUsed = lm?.monthly_used ?? 0;
   const monthlyLimit = lm?.monthly_limit ?? null;
