@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
+#[cfg(feature = "sqlite-kv")]
+pub(crate) mod codearts_preview;
 mod local_collector;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod receipts;

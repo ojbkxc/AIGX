@@ -19,6 +19,24 @@ pub(crate) struct Lock {
     archive_bytes: u64,
 }
 
+impl Lock {
+    pub(crate) fn matches_archive(
+        &self,
+        id: &str,
+        version: &str,
+        target: &str,
+        digest: &str,
+        bytes: u64,
+    ) -> bool {
+        self.id == id
+            && self.version == version
+            && self.target == target
+            && self.archive_sha256 == digest
+            && self.archive_bytes == bytes
+            && crate::plugin_package::parse_expected_digest(&self.catalog_sha256).is_some()
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Book {

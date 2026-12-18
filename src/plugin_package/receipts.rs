@@ -35,6 +35,17 @@ pub(crate) struct Receipt {
     state: State,
 }
 
+impl Receipt {
+    pub(crate) fn matches_pinned_provider(&self, id: &str, version: &str, digest: &str) -> bool {
+        self.kind == Kind::ProviderWasm
+            && self.state == State::InspectedPending
+            && self.id == id
+            && self.version == version
+            && self.sha256 == digest
+            && self.expected_digest_matched
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Book {

@@ -346,6 +346,38 @@ pub(crate) async fn handle_record_source_lock(
     }
 }
 
+pub(crate) async fn handle_codearts_preview_evidence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl axum::response::IntoResponse, SourceResponseError> {
+    verify_admin(&state, &headers).await?;
+    #[cfg(not(feature = "sqlite-kv"))]
+    let result: Result<
+        (
+            [(axum::http::header::HeaderName, &'static str); 1],
+            Json<Value>,
+        ),
+        SourceResponseError,
+    > = Err(source_storage_required());
+    #[cfg(feature = "sqlite-kv")]
+    let result = {
+        let permit = package_permit()?;
+        let store = state.alert_store.clone();
+        let evidence = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            plugin_package::codearts_preview::read(&store)
+        })
+        .await
+        .map_err(|_| source_storage_error())?
+        .map_err(|_| source_storage_error())?;
+        Ok((
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(json!({"success": true, "data": evidence})),
+        ))
+    };
+    result
+}
+
 pub(crate) async fn handle_list_source_locks(
     State(state): State<AppState>,
     headers: HeaderMap,

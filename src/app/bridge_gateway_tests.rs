@@ -979,6 +979,23 @@ async fn verify_source_match(
     use sha2::{Digest, Sha256};
     const URL: &str = "/api/plugins/package/source-match";
     const LOCKS: &str = "/api/plugins/package/source-locks";
+    const EVIDENCE: &str = "/api/plugins/previews/codearts/evidence";
+    receipt_request(
+        router,
+        ordinary,
+        "GET",
+        EVIDENCE,
+        None,
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
+    assert_eq!(
+        receipt_request(router, admin, "GET", EVIDENCE, None, StatusCode::OK).await?["data"],
+        json!({
+            "id": "agent2api-wasm-codearts", "version": "0.1.0-beta.1",
+            "status": "missing_source_lock"
+        })
+    );
     const CONTENT_TYPE: &str = "multipart/form-data; boundary=aigx-source-fixture";
     let request = |path: &str, auth: &str, pin: &str| {
         Request::post(path)

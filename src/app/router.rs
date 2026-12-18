@@ -670,6 +670,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
                 .post(api::admin::plugin_catalog::handle_record_source_lock),
         )
         .route(
+            "/api/plugins/previews/codearts/evidence",
+            get(api::admin::plugin_catalog::handle_codearts_preview_evidence),
+        )
+        .route(
             "/api/plugins/trials/builtin",
             post(api::admin::plugin_catalog::handle_builtin_plugin_trial),
         )
