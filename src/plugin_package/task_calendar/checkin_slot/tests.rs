@@ -86,7 +86,7 @@ async fn postgres_dispatch() {
         package_digest: &[17; 32],
         due_utc_ms: due,
     };
-    assert!(worker_a.set_schedule(slot, true).await.unwrap());
+    assert!(worker_a.set_schedule(slot, true, None).await.unwrap());
 
     let calls = AtomicUsize::new(0);
     let call_counter = &calls;
@@ -123,11 +123,14 @@ async fn postgres_dispatch() {
         package_digest: &[18; 32],
         ..fenced
     };
-    assert!(worker_a.set_schedule(fenced, true).await.unwrap());
+    assert!(worker_a.set_schedule(fenced, true, None).await.unwrap());
     assert_eq!(
         worker_a
             .dispatch(fenced, |_| async {
-                assert!(worker_b.set_schedule(changed, false).await.unwrap());
+                assert!(worker_b
+                    .set_schedule(changed, false, Some(fenced.revision))
+                    .await
+                    .unwrap());
                 UpstreamResult::Rejected
             })
             .await
@@ -138,13 +141,36 @@ async fn postgres_dispatch() {
         read_outcome(&pool_b, fenced).await.as_deref(),
         Some("indeterminate")
     );
-    assert!(!worker_b.set_schedule(fenced, true).await.unwrap());
+    let restored = Slot {
+        revision: 3,
+        ..changed
+    };
+    assert!(!worker_b
+        .set_schedule(restored, true, Some(fenced.revision))
+        .await
+        .unwrap());
+    assert!(!worker_b.set_schedule(restored, true, None).await.unwrap());
     assert_eq!(
         worker_b
             .dispatch(changed, |_| async { panic!("revoked schedule dispatched") })
             .await
             .unwrap(),
         Dispatch::Ineligible
+    );
+    assert!(worker_b
+        .set_schedule(restored, true, Some(changed.revision))
+        .await
+        .unwrap());
+    assert_eq!(
+        worker_a
+            .dispatch(restored, |_| async { panic!("restored slot replayed") })
+            .await
+            .unwrap(),
+        Dispatch::AlreadyClaimed
+    );
+    assert_eq!(
+        read_outcome(&pool_b, restored).await.as_deref(),
+        Some("indeterminate")
     );
 
     // Drive the handoff phases independently to deterministically order two pools.
@@ -162,7 +188,7 @@ async fn postgres_dispatch() {
         revision: 3,
         ..revoked
     };
-    assert!(worker_a.set_schedule(reserved, true).await.unwrap());
+    assert!(worker_a.set_schedule(reserved, true, None).await.unwrap());
     assert_eq!(
         worker_a.claim(reserved, "owner-a").await.unwrap(),
         "admitted"
@@ -175,9 +201,15 @@ async fn postgres_dispatch() {
         .complete(reserved, "owner-a", "confirmed")
         .await
         .unwrap());
-    assert!(worker_b.set_schedule(revoked, false).await.unwrap());
+    assert!(worker_b
+        .set_schedule(revoked, false, Some(reserved.revision))
+        .await
+        .unwrap());
     assert!(!worker_a.authorize_start(reserved, "owner-a").await.unwrap());
-    assert!(worker_b.set_schedule(reenabled, true).await.unwrap());
+    assert!(worker_b
+        .set_schedule(reenabled, true, Some(revoked.revision))
+        .await
+        .unwrap());
     assert!(!worker_a.authorize_start(reserved, "owner-a").await.unwrap());
     assert!(!worker_a
         .authorize_start(reenabled, "owner-a")
@@ -201,7 +233,7 @@ async fn postgres_dispatch() {
         account: "revoked-after-start",
         ..slot
     };
-    assert!(worker_a.set_schedule(started, true).await.unwrap());
+    assert!(worker_a.set_schedule(started, true, None).await.unwrap());
     assert_eq!(
         worker_a.claim(started, "owner-a").await.unwrap(),
         "admitted"
@@ -215,6 +247,7 @@ async fn postgres_dispatch() {
                 ..started
             },
             false,
+            Some(started.revision),
         )
         .await
         .unwrap());
@@ -232,7 +265,7 @@ async fn postgres_dispatch() {
         ..slot
     };
     let dispatched = Arc::new(Notify::new());
-    assert!(worker_a.set_schedule(abandoned, true).await.unwrap());
+    assert!(worker_a.set_schedule(abandoned, true, None).await.unwrap());
     let task = tokio::spawn({
         let worker = worker_a.clone();
         let dispatched = dispatched.clone();
@@ -268,7 +301,7 @@ async fn postgres_dispatch() {
         account: "indeterminate-account",
         ..slot
     };
-    assert!(worker_a.set_schedule(uncertain, true).await.unwrap());
+    assert!(worker_a.set_schedule(uncertain, true, None).await.unwrap());
     assert_eq!(
         worker_a
             .dispatch(uncertain, |_| async { UpstreamResult::Indeterminate })
@@ -290,7 +323,7 @@ async fn postgres_dispatch() {
         account: "rejected-account",
         ..slot
     };
-    assert!(worker_a.set_schedule(rejected, true).await.unwrap());
+    assert!(worker_a.set_schedule(rejected, true, None).await.unwrap());
     assert_eq!(
         worker_a
             .dispatch(rejected, |_| async { UpstreamResult::Rejected })
@@ -307,7 +340,10 @@ async fn postgres_dispatch() {
         account: "storage-unavailable",
         ..slot
     };
-    assert!(worker_a.set_schedule(unavailable, true).await.unwrap());
+    assert!(worker_a
+        .set_schedule(unavailable, true, None)
+        .await
+        .unwrap());
     pool_b.close().await;
     assert!(matches!(
         worker_b
