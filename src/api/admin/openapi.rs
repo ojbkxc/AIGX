@@ -152,12 +152,25 @@ fn plugin_account_catalog_stage_op() -> Value {
 fn plugin_account_catalog_change_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "审核、请求发布或撤销指定账号的模型审核",
-        "action: approve|publish|revoke, expected_account_revision, expected_catalog_revision; approve requires exact model_ids subset",
+        "审核、发布、下架或撤销指定账号的模型审核",
+        "action: approve|publish|unpublish|revoke, expected_account_revision, expected_catalog_revision; approve requires model_ids, aliases ([{alias, model_id}]) and account_id matching the path",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint["responses"]["409"] = json!({
-        "description": "代次或状态冲突；发布缺少运行器、验证或共享账号权威时，返回 publication_blockers 且不修改状态"
+        "description": "代次或状态冲突；发布前置条件未满足时返回 publication_blockers 且不修改状态"
+    });
+    endpoint
+}
+
+fn plugin_account_catalog_sync_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "按账号记录插件模型目录同步结果（成功写私有草稿，失败保留上次成功草稿并标记过期）",
+        "expected_account_revision, expected_catalog_revision, plugin_id, plugin_version, account_id, outcome: {state: synced, model_ids} | {state: failed, error_code}",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint["responses"]["409"] = json!({
+        "description": "账号、原包版本或草稿版本已变化，或账号不在预登记状态"
     });
     endpoint
 }
@@ -1399,9 +1412,12 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "按准确原包记录预登记供应账号，不接受凭据或授权运行", "id, version, target, catalog_sha256, archive_sha256, archive_bytes")
         },
         "/api/plugins/accounts/pre-enrollments/{id}/catalog": {
-            "get": op_params("插件", "读取预登记账号的精确模型标识、审核状态及逐模型路由预演（不会派发）", &[path_param("id")]),
+            "get": op_params("插件", "读取预登记账号的精确模型标识、同步状态、审核状态及逐模型路由预演（不会派发）", &[path_param("id")]),
             "put": plugin_account_catalog_stage_op(),
             "post": plugin_account_catalog_change_op()
+        },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync": {
+            "post": plugin_account_catalog_sync_op()
         },
         "/api/plugins/accounts/pre-enrollments/{id}/revoke": {
             "post": plugin_account_revoke_op()
@@ -1864,6 +1880,10 @@ mod tests {
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/catalog",
             &["get", "post", "put"],
+        );
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync",
+            &["post"],
         );
         add("/api/plugins/accounts/pre-enrollments", &["get", "post"]);
         add(

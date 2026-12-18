@@ -56,12 +56,67 @@ async function request(signal: AbortSignal, path = PATH, body?: object, method =
 }
 
 const PUBLICATION_BLOCKER_TEXT = {
+  not_staged: '尚未暂存模型',
+  model_not_approved: '模型尚未审核通过',
+  review_revoked: '审核已撤回',
+  alias_binding_missing: '缺少已审核的模型别名绑定',
+  account_binding_missing: '缺少账号绑定审核',
+  catalog_stale: '模型同步已过期，请重新同步或手工暂存',
   runner_unavailable: '隔离执行器尚未就绪',
   validation_missing: '缺少原包运行验收',
   shared_authority_unavailable: '共享授权存储尚未接入',
 } as const;
 type PublicationBlocker = keyof typeof PUBLICATION_BLOCKER_TEXT;
-type Catalog = { revision: number; ids: string[]; blockers: PublicationBlocker[] };
+
+const ROUTE_REASON_TEXT = {
+  eligible: '可参与路由',
+  account_revoked: '账号已撤销',
+  account_missing: '账号不存在',
+  not_staged: '尚未暂存模型',
+  model_not_approved: '模型未审核通过',
+  review_revoked: '审核已撤回',
+  alias_binding_missing: '缺少别名绑定',
+  account_binding_mismatch: '账号绑定不一致',
+  publication_blocked: '发布条件未就绪',
+  publication_stale: '发布快照已失效',
+} as const;
+type RouteReason = keyof typeof ROUTE_REASON_TEXT;
+
+const CATALOG_STATE_TEXT = {
+  not_staged: '尚未暂存',
+  draft: '草稿',
+  approved: '已审核',
+  revoked: '已撤回',
+} as const;
+type CatalogState = keyof typeof CATALOG_STATE_TEXT;
+
+const SYNC_STATE_TEXT = {
+  manual: '手工暂存',
+  fresh: '同步最新',
+  stale: '同步已过期',
+} as const;
+type SyncState = keyof typeof SYNC_STATE_TEXT;
+
+type AliasBinding = { alias: string; model_id: string };
+type Preflight = { model_id: string; route_eligible: boolean; reason: RouteReason };
+type PublishedModel = { public_model: string; model_id: string; account_id: string };
+type Catalog = {
+  revision: number;
+  ids: string[];
+  state: CatalogState;
+  approvedIds: string[];
+  approvedAliases: AliasBinding[];
+  origin: 'manual_staging' | 'plugin_sync';
+  syncState: SyncState;
+  syncError: string | null;
+  preflight: Preflight[];
+  blockers: PublicationBlocker[];
+  published: boolean;
+  customerVisible: boolean;
+  routeEligible: boolean;
+  routeVersion: number;
+  publishedModels: PublishedModel[];
+};
 
 export function readPublicationBlockers(value: unknown): PublicationBlocker[] {
   if (!Array.isArray(value)) return [];
@@ -84,18 +139,87 @@ function validIds(ids: string[]): boolean {
   });
 }
 
+function isAliasBinding(value: unknown): value is AliasBinding {
+  const row = object(value);
+  return !!row && typeof row.alias === 'string' && typeof row.model_id === 'string' &&
+    validIds([row.alias]) && validIds([row.model_id]);
+}
+
+function isPreflight(value: unknown): value is Preflight {
+  const row = object(value);
+  return !!row && typeof row.model_id === 'string' && typeof row.route_eligible === 'boolean' &&
+    typeof row.reason === 'string' && Object.prototype.hasOwnProperty.call(ROUTE_REASON_TEXT, row.reason);
+}
+
+function isPublishedModel(value: unknown): value is PublishedModel {
+  const row = object(value);
+  return !!row && typeof row.public_model === 'string' && typeof row.model_id === 'string' &&
+    typeof row.account_id === 'string';
+}
+
+function formatAliases(aliases: AliasBinding[]): string {
+  return aliases.map(binding => `${binding.alias} => ${binding.model_id}`).join('\n');
+}
+
+function parseAliasLines(input: string): { aliases: AliasBinding[]; valid: boolean } {
+  const lines = input.split('\n').map(line => line.trim()).filter(line => line !== '');
+  if (lines.length === 0) return { aliases: [], valid: false };
+  const aliases: AliasBinding[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const parts = line.split('=>');
+    if (parts.length !== 2) return { aliases: [], valid: false };
+    const alias = parts[0].trim();
+    const model_id = parts[1].trim();
+    if (!validIds([alias]) || !validIds([model_id])) return { aliases: [], valid: false };
+    const lower = alias.toLowerCase();
+    if (seen.has(lower)) return { aliases: [], valid: false };
+    seen.add(lower);
+    aliases.push({ alias, model_id });
+  }
+  return { aliases, valid: true };
+}
+
 function readCatalog(data: Record<string, unknown>, account: Account): Catalog {
   const row = object(data.catalog);
   if (!row || row.instance_id !== account.instance_id || row.account_id !== account.id ||
-      row.account_revision !== account.revision || row.origin !== 'manual_staging' || row.published !== false ||
+      row.account_revision !== account.revision ||
       !isSourceEvidence(row.source_lock) || !sameEvidence(row.source_lock, account.source_lock) ||
+      (row.origin !== 'manual_staging' && row.origin !== 'plugin_sync') ||
       typeof row.catalog_revision !== 'number' || !Number.isInteger(row.catalog_revision) ||
       row.catalog_revision < 0 || row.catalog_revision > 256 || !Array.isArray(row.model_ids) ||
       !row.model_ids.every((id): id is string => typeof id === 'string') || !validIds(row.model_ids) ||
-      (row.catalog_revision === 0 && row.model_ids.length !== 0)) {
+      (row.catalog_revision === 0 && row.model_ids.length !== 0) ||
+      typeof row.state !== 'string' || !Object.prototype.hasOwnProperty.call(CATALOG_STATE_TEXT, row.state) ||
+      typeof row.sync_state !== 'string' || !Object.prototype.hasOwnProperty.call(SYNC_STATE_TEXT, row.sync_state) ||
+      (row.sync_error !== null && (typeof row.sync_error !== 'string' || row.sync_error.length > 64)) ||
+      typeof row.published !== 'boolean' || typeof row.customer_visible !== 'boolean' ||
+      typeof row.route_eligible !== 'boolean' ||
+      typeof row.route_version !== 'number' || !Number.isInteger(row.route_version) || row.route_version < 0 ||
+      !Array.isArray(row.approved_model_ids) || !row.approved_model_ids.every((id): id is string => typeof id === 'string') ||
+      !Array.isArray(row.approved_aliases) || !row.approved_aliases.every(isAliasBinding) ||
+      !Array.isArray(row.route_preflight) || !row.route_preflight.every(isPreflight) ||
+      !Array.isArray(row.published_models) || !row.published_models.every(isPublishedModel) ||
+      !row.published_models.every(model => model.account_id === account.id)) {
     throw new Error('Invalid manual catalog receipt');
   }
-  return { revision: row.catalog_revision, ids: row.model_ids, blockers: readPublicationBlockers(row.publication_blockers) };
+  return {
+    revision: row.catalog_revision,
+    ids: row.model_ids,
+    state: row.state as CatalogState,
+    approvedIds: row.approved_model_ids,
+    approvedAliases: row.approved_aliases,
+    origin: row.origin,
+    syncState: row.sync_state as SyncState,
+    syncError: row.sync_error as string | null,
+    preflight: row.route_preflight,
+    blockers: readPublicationBlockers(row.publication_blockers),
+    published: row.published,
+    customerVisible: row.customer_visible,
+    routeEligible: row.route_eligible,
+    routeVersion: row.route_version,
+    publishedModels: row.published_models,
+  };
 }
 
 function AccountCatalogEditor({ account, disabled, onGone }: {
@@ -106,6 +230,9 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Catalog | null>(null);
   const [input, setInput] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+  const [aliasInput, setAliasInput] = useState('');
+  const [bindConfirmed, setBindConfirmed] = useState(false);
   const [notice, setNotice] = useState('');
   const [failed, setFailed] = useState(false);
   const inflight = useRef<AbortController | null>(null);
@@ -113,15 +240,21 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
 
   useEffect(() => () => inflight.current?.abort(), []);
 
+  const applyCatalog = (saved: Catalog) => {
+    setDraft(saved);
+    setInput(saved.ids.join('\n'));
+    setSelected(saved.approvedIds.length > 0 ? saved.approvedIds : saved.ids);
+    setAliasInput(formatAliases(saved.approvedAliases.length > 0 ? saved.approvedAliases
+      : saved.ids.map(id => ({ alias: id, model_id: id }))));
+    setBindConfirmed(false);
+  };
+
   const load = async (signal: AbortSignal) => {
     setDraft(null);
     setFailed(false);
     try {
       const found = readCatalog(await request(signal, path), account);
-      if (!signal.aborted) {
-        setDraft(found);
-        setInput(found.ids.join('\n'));
-      }
+      if (!signal.aborted) applyCatalog(found);
     } catch (error) {
       if (signal.aborted) return;
       if (status(error) === 404 || status(error) === 409 || status(error) === 503) onGone();
@@ -171,7 +304,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
         if (saved.revision !== draft.revision + 1 || !ids.every((id, i) => saved.ids[i] === id) ||
             saved.ids.length !== ids.length) throw new Error('Mismatched saved manual catalog');
         if (signal.aborted) return;
-        setDraft(saved);
+        applyCatalog(saved);
         setNotice(t('模型草稿已保存，仍未发布。'));
       } catch (error) {
         if (signal.aborted) return;
@@ -183,12 +316,84 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
     });
   };
 
+  const changeReview = (
+    action: 'approve' | 'publish' | 'unpublish' | 'revoke',
+    extra: Record<string, unknown>,
+    message: string,
+  ) => {
+    if (!draft || busy || disabled) return;
+    run(async signal => {
+      setNotice('');
+      try {
+        const saved = readCatalog(await request(signal, path, {
+          expected_account_revision: account.revision,
+          expected_catalog_revision: draft.revision,
+          action,
+          ...extra,
+        }), account);
+        if (signal.aborted) return;
+        applyCatalog(saved);
+        setNotice(t(message));
+      } catch (error) {
+        if (signal.aborted) return;
+        setNotice(status(error) === 409
+          ? t('草稿版本或状态已变化；本次未保存，请核对草稿。')
+          : t('无法确认操作结果，请先核对列表再试。'));
+        await load(signal);
+      }
+    });
+  };
+
+  const toggleSelected = (id: string, checked: boolean) => {
+    setSelected(previous => {
+      const next = new Set(previous);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return draft ? draft.ids.filter(item => next.has(item)) : [...next];
+    });
+  };
+  const orderedSelected = draft ? draft.ids.filter(id => selected.includes(id)) : [];
+  const parsedAliases = parseAliasLines(aliasInput);
+  const aliasesValid = parsedAliases.valid &&
+    parsedAliases.aliases.every(binding => orderedSelected.includes(binding.model_id));
+  const canApprove = !!draft && !busy && !disabled && orderedSelected.length > 0 && aliasesValid &&
+    bindConfirmed && draft.revision < 256;
+  const canPublish = !!draft && !busy && !disabled && draft.state === 'approved' &&
+    draft.blockers.length === 0 && !draft.published && draft.revision < 256;
+  const canUnpublish = !!draft && !busy && !disabled && draft.published;
+  const canRevoke = !!draft && !busy && !disabled && draft.state === 'approved';
+
+  const approve = () => {
+    if (!draft || !canApprove) return;
+    changeReview('approve', {
+      model_ids: orderedSelected,
+      aliases: parsedAliases.aliases,
+      account_id: account.id,
+    }, '审核已保存，仍需发布后才可路由。');
+  };
+  const publish = () => changeReview('publish', {}, '已发布路由快照，客户模型列表仍受定价与分组规则约束。');
+  const unpublish = () => changeReview('unpublish', {}, '已下架该账号的模型发布快照。');
+  const revokeReview = () => changeReview('revoke', {}, '已撤回审核。');
+
   return <>
     <Button variant="outline" size="sm" disabled={disabled} aria-expanded={open} onClick={toggle}>
       {open ? t('收起模型草稿') : t('模型草稿')}
     </Button>
     {open && <section className="plugin-account-catalog" aria-label={t('模型草稿')}>
-      <p>{t('仅手工暂存，未发布，不会出现在客户模型列表或参与路由。')}</p>
+      <p>{t('模型草稿只写入私有目录；管理员审核模型、别名与账号绑定并发布后，才会进入客户模型列表或路由。')}</p>
+      <p>{t('修改草稿、重新同步或重新审核都会使已有发布快照失效，需重新发布。')}</p>
+      {draft && <dl className="plugin-account-catalog-status">
+        <div><dt>{t('草稿审核状态')}</dt><dd>{t(CATALOG_STATE_TEXT[draft.state])}</dd></div>
+        <div><dt>{t('模型同步状态')}</dt><dd>{t(SYNC_STATE_TEXT[draft.syncState])}{draft.syncError ? ` (${draft.syncError})` : ''}</dd></div>
+        <div><dt>{t('路由快照版本')}</dt><dd>{draft.routeVersion}</dd></div>
+        <div><dt>{t('已发布模型')}</dt><dd>{draft.publishedModels.length === 0
+          ? t('无') : draft.publishedModels.map(model => model.public_model).join(', ')}</dd></div>
+      </dl>}
+      {draft && draft.preflight.length > 0 && <ul aria-label={t('逐模型路由预演')} className="plugin-account-preflight">
+        {draft.preflight.map(row => <li key={row.model_id}>
+          <code>{row.model_id}</code> — {row.route_eligible ? t('可参与路由') : t(ROUTE_REASON_TEXT[row.reason])}
+        </li>)}
+      </ul>}
       {draft && draft.blockers.length > 0 && <ul aria-label={t('发布阻塞原因')} className="list-disc ps-5">
         {draft.blockers.map(reason => <li key={reason}>{t(PUBLICATION_BLOCKER_TEXT[reason])}</li>)}
       </ul>}
@@ -215,6 +420,47 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
         <Button size="sm" loading={busy} disabled={disabled || !valid || !changed || draft.revision >= 256} onClick={save}>
           {t('保存模型草稿')}
         </Button>
+        {draft.ids.length > 0 && <fieldset className="plugin-account-review">
+          <legend>{t('审核模型、别名与账号绑定')}</legend>
+          <p>{t('选择允许的模型并填写公开别名（每行“公开别名 => 模型标识”）。')}</p>
+          <div className="plugin-account-model-choices">
+            {draft.ids.map(id => <label key={id} className="inline-flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={selected.includes(id)}
+                disabled={busy || disabled}
+                onChange={event => toggleSelected(id, event.target.checked)}
+              />
+              <code>{id}</code>
+            </label>)}
+          </div>
+          <Textarea
+            label={t('模型别名绑定（每行：公开别名 => 模型标识）')}
+            hint={t('公开别名区分大小写且不能重复；每个别名必须绑定到已选模型。')}
+            error={aliasInput.trim() !== '' && !aliasesValid
+              ? t('别名绑定无效：请检查格式、重复别名或未选中的模型。') : undefined}
+            value={aliasInput}
+            disabled={busy || disabled || draft.revision >= 256}
+            onChange={event => setAliasInput(event.target.value)}
+            rows={3}
+            spellCheck={false}
+          />
+          <label className="inline-flex items-start gap-1">
+            <input
+              type="checkbox"
+              checked={bindConfirmed}
+              disabled={busy || disabled}
+              onChange={event => setBindConfirmed(event.target.checked)}
+            />
+            <span>{t('我已审核模型、别名与此账号绑定：')}<code>{account.id}</code></span>
+          </label>
+          <div className="plugin-account-actions">
+            <Button size="sm" loading={busy} disabled={!canApprove} onClick={approve}>{t('保存审核')}</Button>
+            <Button size="sm" disabled={!canPublish} onClick={publish}>{t('发布模型')}</Button>
+            <Button variant="outline" size="sm" disabled={!canUnpublish} onClick={unpublish}>{t('下架模型')}</Button>
+            <Button variant="outline" size="sm" disabled={!canRevoke} onClick={revokeReview}>{t('撤回审核')}</Button>
+          </div>
+        </fieldset>}
       </>}
     </section>}
   </>;

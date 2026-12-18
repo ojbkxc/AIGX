@@ -1807,10 +1807,29 @@ try {
       base, 'PUT', draftPath(account),
       { expected_account_revision: account.revision, expected_catalog_revision: revision, model_ids: modelIds }, token,
     );
-    const changeCatalog = (account, revision, action, modelIds, token = adminToken) => api(
+    const changeCatalog = (account, revision, action, extra = {}, token = adminToken) => api(
       base, 'POST', draftPath(account),
-      { expected_account_revision: account.revision, expected_catalog_revision: revision, action, model_ids: modelIds }, token,
+      { expected_account_revision: account.revision, expected_catalog_revision: revision, action, ...extra }, token,
     );
+    const syncCatalog = (account, revision, outcome, extra = {}, token = adminToken) => api(
+      base, 'POST', `${draftPath(account)}/sync`,
+      {
+        expected_account_revision: account.revision,
+        expected_catalog_revision: revision,
+        plugin_id: account.source_lock.id,
+        plugin_version: account.source_lock.version,
+        account_id: account.id,
+        ...extra,
+        outcome,
+      }, token,
+    );
+    const identityAliases = (models) => models.map((model_id) => ({ alias: model_id, model_id }));
+    const approveCatalog = (account, revision, models, aliases = identityAliases(models), token = adminToken) =>
+      changeCatalog(account, revision, 'approve', { model_ids: models, aliases, account_id: account.id }, token);
+    const preflightOf = (catalog) => (catalog?.route_preflight ?? []).map(({ model_id, route_eligible, reason }) => ({
+      model_id, route_eligible, reason,
+    }));
+    const publicationBlockedReasons = ['runner_unavailable', 'validation_missing', 'shared_authority_unavailable'];
     const publicCatalog = async () => {
       const listings = await Promise.all([
         api(base, 'GET', '/v1/models', undefined, ordinary.key),
@@ -1834,38 +1853,49 @@ try {
     if (anonymousDraft.status !== 401 || !staged.ok || !sameDraft.ok || sameDraft.body?.data?.catalog?.catalog_revision !== 1 ||
         !storedDraft.ok || !otherDraft.ok || staleDraft.status !== 409 ||
         draft?.account_id !== row.id || draft.catalog_revision !== 1 || draft.origin !== 'manual_staging' ||
-        draft.published !== false || !draft.model_ids?.includes(onlyDraft) || !draft.model_ids?.includes('deepseek-chat') ||
+        draft.sync_state !== 'manual' || draft.sync_error !== null || draft.published !== false ||
+        draft.route_eligible !== false || !draft.model_ids?.includes(onlyDraft) || !draft.model_ids?.includes('deepseek-chat') ||
+        JSON.stringify(preflightOf(draft)) !== JSON.stringify([
+          { model_id: onlyDraft, route_eligible: false, reason: 'model_not_approved' },
+          { model_id: 'deepseek-chat', route_eligible: false, reason: 'model_not_approved' },
+        ]) ||
         separate?.account_id !== other.id || separate.catalog_revision !== 0 || separate.model_ids?.length !== 0) {
-      throw new Error('手动模型草稿必须按账号隔离、拒绝过时写入且不可发布');
+      throw new Error('手动模型草稿必须按账号隔离、带同步状态与逐模型预演、拒绝过时写入');
     }
-    const [anonymousReview, customerReview, stagedOther] = await Promise.all([
-      changeCatalog(row, 1, 'approve', [onlyDraft], ''),
-      changeCatalog(row, 1, 'approve', [onlyDraft], inviteeToken),
-      putDraft(other, 0, ['deepseek-chat']),
+    const stagedOther = await putDraft(other, 0, ['deepseek-chat']);
+    if (!stagedOther.ok) throw new Error('第二个账号的手工草稿应可保存');
+    const [anonymousReview, customerReview] = await Promise.all([
+      approveCatalog(row, 1, [onlyDraft], identityAliases([onlyDraft]), ''),
+      approveCatalog(row, 1, [onlyDraft], identityAliases([onlyDraft]), inviteeToken),
     ]);
-    const crossAccountReview = await changeCatalog(other, 1, 'approve', [onlyDraft]);
-    if (anonymousReview.status !== 401 || customerReview.status !== 403 || !stagedOther.ok || crossAccountReview.status !== 400) {
-      throw new Error('模型审核必须由管理员发起，而且只能审核该账号的草稿模型');
+    const crossAccountReview = await approveCatalog(other, 1, [onlyDraft]);
+    const wrongBinding = await changeCatalog(row, 1, 'approve', {
+      model_ids: [onlyDraft], aliases: identityAliases([onlyDraft]), account_id: other.id,
+    });
+    const missingAlias = await changeCatalog(row, 1, 'approve', {
+      model_ids: [onlyDraft], account_id: row.id,
+    });
+    const badAlias = await approveCatalog(row, 1, [onlyDraft], [{ alias: 'public', model_id: 'deepseek-chat' }]);
+    if (anonymousReview.status !== 401 || customerReview.status !== 403 ||
+        crossAccountReview.status !== 400 || wrongBinding.status !== 400 ||
+        missingAlias.status !== 400 || badAlias.status !== 400) {
+      throw new Error('模型审核必须由管理员发起，并明确审核本账号的模型、别名与账号绑定');
     }
     const [approved, approvedOther] = await Promise.all([
-      changeCatalog(row, 1, 'approve', [onlyDraft, 'deepseek-chat']),
-      changeCatalog(other, 1, 'approve', ['deepseek-chat']),
+      approveCatalog(row, 1, [onlyDraft, 'deepseek-chat']),
+      approveCatalog(other, 1, ['deepseek-chat']),
     ]);
     const review = approved.body?.data?.catalog;
-    const blockers = ['runner_unavailable', 'validation_missing', 'shared_authority_unavailable'];
     if (!approved.ok || !approvedOther.ok || review?.state !== 'approved' || review.catalog_revision !== 2 ||
         JSON.stringify(review.approved_model_ids) !== JSON.stringify([onlyDraft, 'deepseek-chat']) ||
-        JSON.stringify(review.publication_blockers) !== JSON.stringify(blockers) ||
-        review.published !== false || review.customer_visible !== false || review.route_eligible !== false) {
-      throw new Error('审核结果必须记录准确的账号模型、版本及发布阻塞原因');
-    }
-    const publish = await changeCatalog(row, 2, 'publish');
-    const afterPublish = await api(base, 'GET', draftPath(row), undefined, adminToken);
-    const customerDetail = await api(base, 'GET', `/v1/models/${encodeURIComponent(onlyDraft)}`, undefined, ordinary.key);
-    if (publish.status !== 409 || JSON.stringify(publish.body?.publication_blockers) !== JSON.stringify(blockers) ||
-        !afterPublish.ok || JSON.stringify(afterPublish.body?.data?.catalog) !== JSON.stringify(review) ||
-        customerDetail.status !== 404 || JSON.stringify(await publicCatalog()) !== JSON.stringify(previousCatalog)) {
-      throw new Error('发布被拒绝时须保留审核状态，且不得改变客户目录、详情或同名原生模型');
+        JSON.stringify(review.approved_aliases) !== JSON.stringify(identityAliases([onlyDraft, 'deepseek-chat'])) ||
+        JSON.stringify(review.publication_blockers) !== JSON.stringify(publicationBlockedReasons) ||
+        review.published !== false || review.customer_visible !== false || review.route_eligible !== false ||
+        JSON.stringify(preflightOf(review)) !== JSON.stringify([
+          { model_id: onlyDraft, route_eligible: false, reason: 'publication_blocked' },
+          { model_id: 'deepseek-chat', route_eligible: false, reason: 'publication_blocked' },
+        ])) {
+      throw new Error('审核结果必须记录准确的账号模型、别名、版本与等待发布条件就绪的预演原因');
     }
     const routeFixtureBody = {
       max_tokens: 16,
@@ -1892,9 +1922,7 @@ try {
     if (JSON.stringify(readPreflight.source_lock) !== JSON.stringify(row.source_lock)) {
       throw new Error(`管理员模型路由预演来源锁不符: actual=${JSON.stringify(readPreflight.source_lock)} expected=${JSON.stringify(row.source_lock)}`);
     }
-    const actualPreflight = Array.isArray(readPreflight?.route_preflight)
-      ? readPreflight.route_preflight.map(({ model_id, route_eligible, reason }) => ({ model_id, route_eligible, reason }))
-      : readPreflight?.route_preflight;
+    const actualPreflight = preflightOf(readPreflight);
     if (JSON.stringify(actualPreflight) !== JSON.stringify(expectedPreflight)) {
       throw new Error(`管理员模型路由预演结果不符: actual=${JSON.stringify(readPreflight?.route_preflight)} expected=${JSON.stringify(expectedPreflight)}`);
     }
@@ -1924,20 +1952,91 @@ try {
       throw new Error(`原生模型的真实上游对照未通过: HTTP ${nativeRoute.status}`);
     }
     log('PASS — 已审核但未发布的插件模型不可通过真实网关调用，回环上游零请求');
+
+    const blockedPublication = await changeCatalog(row, 2, 'publish');
+    const afterBlockedPublish = await api(base, 'GET', draftPath(row), undefined, adminToken);
+    const blockedCatalog = afterBlockedPublish.body?.data?.catalog;
+    const customerDetail = await api(base, 'GET', `/v1/models/${encodeURIComponent(onlyDraft)}`, undefined, ordinary.key);
+    if (blockedPublication.status !== 409 ||
+        JSON.stringify(blockedPublication.body?.publication_blockers) !== JSON.stringify(publicationBlockedReasons) ||
+        !afterBlockedPublish.ok || blockedCatalog?.state !== 'approved' || blockedCatalog.catalog_revision !== 2 ||
+        blockedCatalog.published !== false || blockedCatalog.customer_visible !== false || blockedCatalog.route_eligible !== false ||
+        blockedCatalog.route_version !== 0 || blockedCatalog.published_models?.length !== 0 ||
+        JSON.stringify(blockedCatalog.publication_blockers) !== JSON.stringify(publicationBlockedReasons) ||
+        JSON.stringify(preflightOf(blockedCatalog)) !== JSON.stringify([
+          { model_id: onlyDraft, route_eligible: false, reason: 'publication_blocked' },
+          { model_id: 'deepseek-chat', route_eligible: false, reason: 'publication_blocked' },
+        ]) ||
+        customerDetail.status !== 404 || JSON.stringify(await publicCatalog()) !== JSON.stringify(previousCatalog)) {
+      throw new Error('运行器/验收/共享授权未就绪时必须保持 publication_blocked，不得伪造发布成功或改客户目录');
+    }
+    const unpublishedAfterBlocked = await api(base, 'POST', '/v1/chat/completions', {
+      ...routeFixtureBody, model: onlyDraft,
+    }, ordinary.key);
+    if (unpublishedAfterBlocked.status !== 403 || await readRouteFixtureCount() !== afterDirectCall + 1) {
+      throw new Error(`发布被阻断的未定价插件模型不得发出上游请求: HTTP ${unpublishedAfterBlocked.status}`);
+    }
+    log('PASS — 发布条件未就绪时真实保持 publication_blocked，不伪造快照且客户目录保持不变');
+
+    const failedSync = await syncCatalog(other, 2, { state: 'failed', error_code: 'upstream_unreachable' });
+    const staleOther = failedSync.body?.data?.catalog;
+    const blockedPublish = await changeCatalog(other, 3, 'publish');
+    if (!failedSync.ok || staleOther?.catalog_revision !== 3 || staleOther.sync_state !== 'stale' ||
+        staleOther.sync_error !== 'upstream_unreachable' ||
+        JSON.stringify(staleOther.model_ids) !== JSON.stringify(['deepseek-chat']) ||
+        staleOther.state !== 'approved' ||
+        JSON.stringify(staleOther.publication_blockers) !== JSON.stringify(['catalog_stale']) ||
+        blockedPublish.status !== 409 ||
+        JSON.stringify(blockedPublish.body?.publication_blockers) !== JSON.stringify(['catalog_stale'])) {
+      throw new Error('同步失败必须保留上次成功草稿、标记过期并阻止发布');
+    }
+    const refreshedSync = await syncCatalog(other, 3, { state: 'synced', model_ids: ['deepseek-chat'] });
+    const refreshedOther = refreshedSync.body?.data?.catalog;
+    if (!refreshedSync.ok || refreshedOther?.catalog_revision !== 4 || refreshedOther.sync_state !== 'fresh' ||
+        refreshedOther.sync_error !== null || refreshedOther.state !== 'approved' ||
+        JSON.stringify(refreshedOther.publication_blockers) !== JSON.stringify(publicationBlockedReasons)) {
+      throw new Error('重新同步成功应清除过期并保留未变化模型的审核，同时真实报告发布条件未就绪');
+    }
+    const blockedOtherPublish = await changeCatalog(other, 4, 'publish');
+    if (blockedOtherPublish.status !== 409 ||
+        JSON.stringify(blockedOtherPublish.body?.publication_blockers) !== JSON.stringify(publicationBlockedReasons)) {
+      throw new Error('发布条件未就绪时第二个账号也不得伪造发布成功');
+    }
+    const lateSync = await syncCatalog(other, 2, { state: 'synced', model_ids: ['deepseek-chat'] });
+    const wrongVersionSync = await syncCatalog(other, 4, { state: 'synced', model_ids: ['deepseek-chat'] }, { plugin_version: '9.9.9' });
+    const wrongAccountSync = await syncCatalog(other, 4, { state: 'synced', model_ids: ['deepseek-chat'] }, { account_id: row.id });
+    const badCodeSync = await syncCatalog(other, 4, { state: 'failed', error_code: 'Bad Code!' });
+    if (lateSync.status !== 409 || wrongVersionSync.status !== 409 ||
+        wrongAccountSync.status !== 400 || badCodeSync.status !== 400) {
+      throw new Error('同步写入必须绑定账号、原包版本与最新草稿版本');
+    }
+    const changedSync = await syncCatalog(other, 4, { state: 'synced', model_ids: ['deepseek-chat', 'other-only'] });
+    const changedOther = changedSync.body?.data?.catalog;
+    if (!changedSync.ok || changedOther?.catalog_revision !== 5 || changedOther.state !== 'draft' ||
+        changedOther.published !== false || changedOther.published_models?.length !== 0 ||
+        JSON.stringify(preflightOf(changedOther)) !== JSON.stringify([
+          { model_id: 'deepseek-chat', route_eligible: false, reason: 'model_not_approved' },
+          { model_id: 'other-only', route_eligible: false, reason: 'model_not_approved' },
+        ])) {
+      throw new Error('模型列表变更须回到私有草稿并保持逐模型预演准确');
+    }
+    log('PASS — 模型同步成功/失败、过期标记、版本绑定与草稿隔离生效');
+
     const withdrawn = await changeCatalog(row, 2, 'revoke');
     const withdrawnReview = withdrawn.body?.data?.catalog;
-    const [stalePublish, otherReview] = await Promise.all([
-      changeCatalog(row, 2, 'publish'),
-      api(base, 'GET', draftPath(other), undefined, adminToken),
-    ]);
-    const otherReviewCatalog = otherReview.body?.data?.catalog;
+    const stalePublish = await changeCatalog(row, 3, 'publish');
     if (!withdrawn.ok || withdrawnReview?.state !== 'revoked' || withdrawnReview.catalog_revision !== 3 ||
-        withdrawnReview.approved_model_ids?.length !== 0 || stalePublish.status !== 409 ||
-        !otherReview.ok || otherReviewCatalog?.account_id !== other.id || otherReviewCatalog.state !== 'approved' ||
-        JSON.stringify(otherReviewCatalog.approved_model_ids) !== JSON.stringify(['deepseek-chat'])) {
-      throw new Error('撤回审核必须淘汰旧版本并保留其他账号对同名模型的审核');
+        withdrawnReview.approved_model_ids?.length !== 0 || withdrawnReview.published !== false ||
+        JSON.stringify(preflightOf(withdrawnReview)) !== JSON.stringify([
+          { model_id: onlyDraft, route_eligible: false, reason: 'review_revoked' },
+          { model_id: 'deepseek-chat', route_eligible: false, reason: 'review_revoked' },
+        ]) ||
+        stalePublish.status !== 409 ||
+        JSON.stringify(stalePublish.body?.publication_blockers) !== JSON.stringify(['review_revoked']) ||
+        JSON.stringify(await publicCatalog()) !== JSON.stringify(previousCatalog)) {
+      throw new Error('撤回审核必须淘汰审核并保持客户目录不变');
     }
-    log('PASS — 逐账号模型审核和撤回，发布缺少执行条件时拒绝且客户目录保持一致');
+    log('PASS — 撤回审核淘汰审核状态，客户目录保持一致');
     const revoke = () => api(base, 'POST', `${preEnrollPath}/${encodeURIComponent(row.id)}/revoke`, { expected_revision: 1 }, adminToken);
     const results = await Promise.all([revoke(), revoke()]);
     const stored = await api(base, 'GET', preEnrollPath, undefined, adminToken);
@@ -1959,7 +2058,7 @@ try {
     log('PASS — 插件供应账号可预登记及并发撤销，不授予运行权限');
     const retiredDraft = await api(base, 'GET', draftPath(row), undefined, adminToken);
     const [overlappingDraft, overlappingRevoke] = await Promise.all([
-      putDraft(other, 2, [onlyDraft]),
+      putDraft(other, 5, [onlyDraft]),
       api(base, 'POST', `${accountPath(other)}/revoke`, { expected_revision: other.revision }, adminToken),
     ]);
     const racedDraft = await api(base, 'GET', draftPath(other), undefined, adminToken);
@@ -1968,7 +2067,7 @@ try {
         racedDraft.status !== 409 || JSON.stringify(nextCatalog) !== JSON.stringify(previousCatalog)) {
       throw new Error('撤销须关闭并发草稿；账号草稿不得新增客户模型或改动同名原生模型');
     }
-    log('PASS — 手动模型草稿账号隔离、并发撤销后不可读，且不改变 API 与网页模型目录');
+    log('PASS — 插件模型草稿账号隔离、并发撤销后不可读，且不改变 API 与网页模型目录');
     await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
     const evidenceFixture = await renewalFixture.enable();
     await verifyWalletRenewalExpiry({

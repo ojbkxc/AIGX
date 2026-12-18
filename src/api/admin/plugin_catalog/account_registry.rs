@@ -143,6 +143,27 @@ pub(crate) async fn change_catalog(
     }
 }
 
+pub(crate) async fn sync_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input = read_json(request, 8 * 1024).await?;
+        run(state, move |registry| {
+            Ok(serde_json::json!({"catalog": registry.sync_catalog(id, input, actor)?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id);
+        Err(unavailable())
+    }
+}
+
 #[cfg(feature = "sqlite-kv")]
 async fn read_json<T: serde::de::DeserializeOwned>(
     request: Request,
@@ -206,7 +227,7 @@ async fn run(
 
 #[cfg(feature = "sqlite-kv")]
 fn registry_error(error: &anyhow::Error) -> (StatusCode, Json<Value>) {
-    use crate::plugin_package::account_registry::{Refusal, PUBLICATION_BLOCKERS};
+    use crate::plugin_package::account_registry::Refusal;
     let (message, status) = match error.downcast_ref::<Refusal>() {
         Some(Refusal::Storage) => return unavailable(),
         Some(Refusal::Input) => (
@@ -222,13 +243,13 @@ fn registry_error(error: &anyhow::Error) -> (StatusCode, Json<Value>) {
             "Account or catalog revision changed, or its state does not permit this operation",
             StatusCode::CONFLICT,
         ),
-        Some(Refusal::PublicationBlocked) => {
+        Some(Refusal::PublicationBlocked(blockers)) => {
             return (
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({
                     "success": false,
-                    "error": "Publication requires a runner, validation and a shared account authority",
-                    "publication_blockers": PUBLICATION_BLOCKERS,
+                    "error": "Plugin model publication is blocked",
+                    "publication_blockers": blockers,
                 })),
             );
         }
@@ -236,6 +257,7 @@ fn registry_error(error: &anyhow::Error) -> (StatusCode, Json<Value>) {
             "Plugin account metadata capacity reached",
             StatusCode::CONFLICT,
         ),
+        Some(Refusal::Exhausted) => ("Plugin catalog revision exhausted", StatusCode::CONFLICT),
         _ => (
             "Could not access plugin account metadata",
             StatusCode::INTERNAL_SERVER_ERROR,
