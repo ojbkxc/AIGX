@@ -336,6 +336,56 @@ async fn postgres_dispatch() {
         Some("rejected")
     );
 
+    // Observing the exact attempt on another backend cannot claim or replay it.
+    assert_eq!(
+        worker_b.status(slot).await.unwrap(),
+        Some(SlotStatus::Confirmed)
+    );
+    assert_eq!(
+        worker_b.status(reserved).await.unwrap(),
+        Some(SlotStatus::NoStartRecorded)
+    );
+    assert_eq!(
+        worker_b.status(started).await.unwrap(),
+        Some(SlotStatus::StartedUnconfirmed)
+    );
+    assert_eq!(
+        worker_b.status(rejected).await.unwrap(),
+        Some(SlotStatus::Rejected)
+    );
+    for mismatch in [
+        Slot {
+            tenant: "other-tenant",
+            ..slot
+        },
+        Slot {
+            account: "other-account",
+            ..slot
+        },
+        Slot {
+            task: "other-task",
+            ..slot
+        },
+        Slot {
+            due_utc_ms: due + MINUTE_MS,
+            ..slot
+        },
+        Slot {
+            revision: 2,
+            ..slot
+        },
+        Slot {
+            account_generation: 2,
+            ..slot
+        },
+        Slot {
+            package_digest: &[99; 32],
+            ..slot
+        },
+    ] {
+        assert_eq!(worker_b.status(mismatch).await.unwrap(), None);
+    }
+
     let unavailable = Slot {
         account: "storage-unavailable",
         ..slot
@@ -344,7 +394,9 @@ async fn postgres_dispatch() {
         .set_schedule(unavailable, true, None)
         .await
         .unwrap());
+    assert_eq!(worker_b.status(unavailable).await.unwrap(), None);
     pool_b.close().await;
+    assert!(worker_b.status(unavailable).await.is_err());
     assert!(matches!(
         worker_b
             .dispatch(unavailable, |_| async {

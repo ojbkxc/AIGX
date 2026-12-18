@@ -43,6 +43,15 @@ pub(crate) enum DispatchError {
     CompletionPersistence(#[source] sqlx::Error),
 }
 
+/// Historical evidence for this exact approved version, not a new dispatch grant.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SlotStatus {
+    NoStartRecorded,
+    StartedUnconfirmed,
+    Confirmed,
+    Rejected,
+}
+
 /// Every backend passes the same shared database. A failed pool or transaction
 /// propagates the error before dispatch. This type has no local storage path.
 pub(crate) struct CheckinSlots(PgPool);
@@ -87,6 +96,34 @@ impl CheckinSlots {
         .await?;
         tx.commit().await?;
         Ok(updated)
+    }
+
+    /// Read a spent slot without claiming it or exposing its private owner token.
+    /// None means no matching evidence, not permission to retry. In particular a
+    /// different generation may already have spent the same account/task/minute.
+    pub(crate) async fn status(&self, slot: Slot<'_>) -> Result<Option<SlotStatus>, sqlx::Error> {
+        let row: Option<(String, bool)> = sqlx::query_as(
+            "SELECT outcome, started_at IS NOT NULL FROM aigx_plugin_checkin.slots
+             WHERE tenant=$1 AND account=$2 AND task=$3 AND due=$4
+               AND revision=$5 AND account_generation=$6 AND pin=$7",
+        )
+        .bind(slot.tenant)
+        .bind(slot.account)
+        .bind(slot.task)
+        .bind(slot.due_utc_ms)
+        .bind(slot.revision)
+        .bind(slot.account_generation)
+        .bind(slot.package_digest.as_slice())
+        .fetch_optional(&self.0)
+        .await?;
+        match row.as_ref().map(|(s, started)| (s.as_str(), *started)) {
+            None => Ok(None),
+            Some(("indeterminate", false)) => Ok(Some(SlotStatus::NoStartRecorded)),
+            Some(("indeterminate", true)) => Ok(Some(SlotStatus::StartedUnconfirmed)),
+            Some(("confirmed", _)) => Ok(Some(SlotStatus::Confirmed)),
+            Some(("rejected", _)) => Ok(Some(SlotStatus::Rejected)),
+            _ => Err(sqlx::Error::Protocol("invalid check-in slot outcome".into())),
+        }
     }
 
     /// Both manual and scheduled triggers must call this boundary before any
