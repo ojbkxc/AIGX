@@ -232,13 +232,13 @@ jobs:
             --env HOME=/nonexistent --env AIGX_PINNED_DISCOVERY_OCI=1 \
             --mount "type=bind,source=$stage/discovery-test,target=/discovery-test,readonly" \
             --mount "type=bind,source=$stage/verified-codearts.wasm,target=/verified-codearts.wasm,readonly" \
-            --entrypoint /discovery-test "$OCI_IMAGE" --test-threads=1 --include-ignored --nocapture)"
+            --entrypoint /discovery-test "$OCI_IMAGE" --test-threads=1 --include-ignored --nocapture --skip atomcode::)"
           docker inspect "$id" | python3 -c '
           import json,sys
           [d]=json.load(sys.stdin)
           h,c=d["HostConfig"],d["Config"]
           assert c["User"]=="65534:65534" and c["Entrypoint"]==["/discovery-test"]
-          assert c["Cmd"]==["--test-threads=1","--include-ignored","--nocapture"]
+          assert c["Cmd"]==["--test-threads=1","--include-ignored","--nocapture","--skip","atomcode::"]
           assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
           assert h["ReadonlyRootfs"] and not h["Privileged"]
           assert h["CapDrop"]==["ALL"] and not h["CapAdd"]

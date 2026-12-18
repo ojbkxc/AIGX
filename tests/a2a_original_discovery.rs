@@ -125,3 +125,112 @@ fn original_codearts_provider_info_without_host_calls() -> Result<()> {
     println!("pinned-codearts-accountless-catalog-verified-with-zero-host-calls");
     Ok(())
 }
+
+mod atomcode {
+    use super::codearts::{compile_pinned_bytes, invoke_observed};
+    use super::{decode_result, ensure, invoke_discovery, isolated, Result};
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+    use std::{fs, io::Read};
+
+    const MODULE: &str = "/verified-atomcode.wasm";
+    const SIZE: usize = 528_977;
+    const SHA: &str = "69079d0b482cf43c3e5ec875edcfbd708d6397cd9e455c1276e3919335a26df1";
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Rejection {
+        error: Status,
+    }
+    #[derive(serde::Deserialize)]
+    struct Status {
+        status: u16,
+    }
+
+    fn rejection(bytes: &[u8]) -> Result<u16> {
+        let response: Rejection = serde_json::from_slice(bytes)
+            .map_err(|_| anyhow::anyhow!("invalid rejection shape"))?;
+        Ok(response.error.status)
+    }
+
+    fn request(method: &str, params: Value) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(
+            &json!({"method": method, "params": params}),
+        )?)
+    }
+
+    fn manual(inputs: Value) -> Result<Vec<u8>> {
+        request(
+            "account.normalize",
+            json!({
+                "source": {"kind": "manual", "payload": {"inputs": inputs}}
+            }),
+        )
+    }
+
+    #[test]
+    #[ignore = "exact official package, isolated offline fixture only"]
+    fn offline_manual_account() -> Result<()> {
+        isolated()?;
+        let meta = fs::symlink_metadata(MODULE)?;
+        ensure!(
+            meta.is_file() && meta.permissions().readonly() && meta.len() == SIZE as u64,
+            "expected read-only pinned AtomCode module"
+        );
+        let mut bytes = Vec::with_capacity(SIZE);
+        fs::File::open(MODULE)?
+            .take((SIZE + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() == SIZE && hex::encode(Sha256::digest(&bytes)) == SHA,
+            "wrong pinned AtomCode module"
+        );
+        let (engine, module) = compile_pinned_bytes(&bytes)?;
+
+        // The two synthetic credentials never leave this process. Each invocation
+        // gets a fresh Store; no host operations, persistence or routing are wired.
+        const A: &str = "AIGX_OFFLINE_NOT_A_REAL_TOKEN_ATOMCODE_01";
+        const B: &str = "AIGX_OFFLINE_NOT_A_REAL_TOKEN_ATOMCODE_02";
+        for (id, token) in [("aigx-fixture-01", A), ("aigx-fixture-02", B)] {
+            let input = manual(json!({"accessToken": token, "userId": id}))?;
+            let account: Value = invoke_discovery(&engine, &module, &input, decode_result)?;
+            let identity = format!("user-{id}");
+            ensure!(
+                account["identity"] == identity
+                    && account["secret"]["accountIdentity"] == identity
+                    && account["secret"]["accessToken"] == token
+                    && account["desktop"] == false
+                    && account["public"]["uid"] == id
+                    && account["public"]["hasSession"] == true
+                    && account["public"]["hasAccessToken"] == true
+                    && account["public"]["hasRefreshToken"] == false
+                    && account["public"]["canRefresh"] == false,
+                "unexpected offline AtomCode account shape"
+            );
+            let operation = request("account.identity", json!({"secret": account["secret"]}))?;
+            let returned: String = invoke_discovery(&engine, &module, &operation, decode_result)?;
+            ensure!(returned == identity, "AtomCode account identity changed");
+        }
+        for (input, expected) in [
+            (json!({"userId": "aigx-fixture-01"}), 502),
+            (json!({"credentialJson": "{"}), 400),
+        ] {
+            let status = invoke_discovery(&engine, &module, &manual(input)?, rejection)?;
+            ensure!(status == expected, "unexpected offline AtomCode rejection");
+        }
+        let (result, count) = invoke_observed(
+            &engine,
+            &module,
+            &manual(json!({"accessToken": A}))?,
+            decode_result::<Value>,
+        )?;
+        ensure!(
+            result.is_err() && count == 1,
+            "missing identity must stop on disabled host call"
+        );
+        println!(
+            "pinned-atomcode-offline-account-verified accounts=2 rejects=2 disabled_host_refusal=1"
+        );
+        Ok(())
+    }
+}

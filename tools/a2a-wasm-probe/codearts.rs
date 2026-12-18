@@ -130,6 +130,20 @@ pub(super) fn invoke_discovery<T>(
     request: &[u8],
     check: fn(&[u8]) -> Result<T>,
 ) -> Result<T> {
+    let (result, host_calls) = invoke_observed(engine, module, request, check)?;
+    ensure!(
+        host_calls == 0,
+        "original plugin attempted a disabled host call"
+    );
+    result
+}
+
+pub(super) fn invoke_observed<T>(
+    engine: &Engine,
+    module: &Module,
+    request: &[u8],
+    check: fn(&[u8]) -> Result<T>,
+) -> Result<(Result<T>, u8)> {
     let limits = StoreLimitsBuilder::new()
         .memory_size(64 * 1024 * 1024)
         .memories(1)
@@ -177,11 +191,10 @@ pub(super) fn invoke_discovery<T>(
             .context("metadata range outside memory")?;
         check(result)
     })();
-    ensure!(
-        store.data().attempted_host_calls == 0,
-        "original plugin attempted a disabled host call"
-    );
-    result.map_err(|_| anyhow!("pinned plugin metadata discovery failed"))
+    Ok((
+        result.map_err(|_| anyhow!("pinned offline plugin call failed")),
+        store.data().attempted_host_calls,
+    ))
 }
 
 pub(super) fn load_module() -> Result<(Engine, Module)> {
@@ -198,11 +211,15 @@ pub(super) fn load_module() -> Result<(Engine, Module)> {
         .take((MODULE_SIZE + 1) as u64)
         .read_to_end(&mut bytes)?;
     validate_artifact(&bytes)?;
+    compile_pinned_bytes(&bytes)
+}
+
+pub(super) fn compile_pinned_bytes(bytes: &[u8]) -> Result<(Engine, Module)> {
     let mut config = Config::new();
     config.consume_fuel(true);
     let engine = Engine::new(&config)?;
     let module =
-        Module::from_binary(&engine, &bytes).map_err(|_| anyhow!("module compilation failed"))?;
+        Module::from_binary(&engine, bytes).map_err(|_| anyhow!("module compilation failed"))?;
     verify_imports(&module)?;
     Ok((engine, module))
 }

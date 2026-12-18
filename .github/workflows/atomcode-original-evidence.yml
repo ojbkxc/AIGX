@@ -1,11 +1,18 @@
-name: Pinned AtomCode archive evidence
+name: Pinned AtomCode offline evidence
 
 on:
   workflow_dispatch:
+    inputs:
+      offline_account:
+        description: Run fixed synthetic account calls with no host access
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
       - .github/workflows/atomcode-original-evidence.yml
+      - tests/a2a_original_discovery.rs
+      - tools/a2a-wasm-probe/codearts.rs
 
 permissions:
   contents: read
@@ -15,9 +22,13 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-       contains(github.event.head_commit.message, '[atomcode-origin-evidence]'))
+       contains(github.event.head_commit.message, '[atomcode-origin-evidence]') ||
+       contains(github.event.head_commit.message, '[atomcode-offline-account]'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30
+    env:
+      AIGX_ATOMCODE_RUN_ACCOUNT: ${{ inputs.offline_account == true || contains(github.event.head_commit.message, '[atomcode-offline-account]') }}
+      OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,15 +41,17 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           stage="$(mktemp -d "$RUNNER_TEMP/aigx-atomcode-origin.XXXXXX")"
           trap 'rm -rf -- "$stage"' EXIT
+          echo "AIGX_ATOMCODE_STAGE=$stage" >> "$GITHUB_ENV"
           curl --silent --show-error --fail --location \
             --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
             --max-filesize 4194304 -o "$stage/original.zip" \
             'https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-atomcode-0.1.0-beta.2-wasm32-unknown-unknown.zip'
           printf '%s  %s\n' 3a507e30bc32df58335e904c961f57f08203fe48dd159f363b70b4ced781c3ce "$stage/original.zip" |
             sha256sum --check --strict
-          python3 - "$stage/original.zip" <<'PY'
+          python3 - "$stage" "$AIGX_ATOMCODE_RUN_ACCOUNT" <<'PY'
           import hashlib, json, re, stat, sys, zipfile
-          from pathlib import PurePosixPath
+          from pathlib import Path, PurePosixPath
+          stage = Path(sys.argv[1])
 
           manifest_limit = 32 * 1024
           module_limit = 16 * 1024 * 1024
@@ -50,7 +63,7 @@ jobs:
             accounts.identity.v1 catalog.accounts.v1 state.v1 login.interaction.v1 tasks.v1
           """.split())
 
-          with zipfile.ZipFile(sys.argv[1]) as archive:
+          with zipfile.ZipFile(stage / "original.zip") as archive:
               entries = archive.infolist()
               assert 1 <= len(entries) <= 128
               seen = set()
@@ -99,7 +112,88 @@ jobs:
                       count+=len(chunk)
                       assert count<=module_limit
                       digest.update(chunk)
-              assert count==module.file_size
-          # This run never extracts a file, compiles or executes a module.
+              assert count==module.file_size==528977
+              assert digest.hexdigest()=="69079d0b482cf43c3e5ec875edcfbd708d6397cd9e455c1276e3919335a26df1"
+              if sys.argv[2]=="true":
+                  # Extract only the fixed, bounded member, never package paths.
+                  pinned = stage / "verified-atomcode.wasm"
+                  pinned.write_bytes(archive.read(module))
+                  pinned.chmod(0o444)
           print(f"atomcode-original-static-evidence version=0.1.0-beta.2 wasm_bytes={count} wasm_sha256={digest.hexdigest()} declared_capabilities={len(expected)} verified=false")
           PY
+          rm -- "$stage/original.zip"
+          if [[ "$AIGX_ATOMCODE_RUN_ACCOUNT" == true ]]; then trap - EXIT; fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.AIGX_ATOMCODE_RUN_ACCOUNT == 'true'
+      - name: Build the exact account test from this commit
+        if: env.AIGX_ATOMCODE_RUN_ACCOUNT == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$AIGX_ATOMCODE_STAGE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export CARGO_TARGET_DIR="$stage/target"
+          cargo test --locked --features experimental-a2a-probe --test a2a_original_discovery \
+            --no-run --message-format=json-render-diagnostics > "$stage/cargo.jsonl"
+          python3 - "$stage" <<'PY'
+          import json, shutil, sys
+          from pathlib import Path
+          stage = Path(sys.argv[1]).resolve()
+          records = [json.loads(line) for line in (stage / "cargo.jsonl").read_text().splitlines()]
+          [match] = [r for r in records if r.get("reason") == "compiler-artifact"
+                     and r.get("target", {}).get("name") == "a2a_original_discovery"
+                     and r.get("executable")]
+          assert match["target"]["kind"] == ["test"] and match["profile"]["test"]
+          assert Path(match["target"]["src_path"]).resolve() == Path("tests/a2a_original_discovery.rs").resolve()
+          exe = Path(match["executable"]).resolve(strict=True)
+          assert exe.is_relative_to(stage / "target")
+          shutil.copyfile(exe, stage / "discovery-test")
+          (stage / "discovery-test").chmod(0o555)
+          PY
+          (cd "$stage"; sha256sum discovery-test verified-atomcode.wasm > offline.sha256)
+      - name: Run only the fixed synthetic account test with all host calls denied
+        if: env.AIGX_ATOMCODE_RUN_ACCOUNT == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$AIGX_ATOMCODE_STAGE"
+          (cd "$stage"; sha256sum --strict --check offline.sha256)
+          id=""
+          trap 'if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null; fi' EXIT
+          docker pull --platform linux/amd64 "$OCI_IMAGE"
+          id="$(docker create --platform linux/amd64 --pull never --network none --ipc none \
+            --cgroupns private --read-only --user 65534:65534 --cap-drop ALL \
+            --security-opt no-new-privileges=true --pids-limit 64 --cpus 1 \
+            --memory 384m --memory-swap 384m --no-healthcheck \
+            --env HOME=/nonexistent --env AIGX_PINNED_DISCOVERY_OCI=1 \
+            --mount "type=bind,source=$stage/discovery-test,target=/discovery-test,readonly" \
+            --mount "type=bind,source=$stage/verified-atomcode.wasm,target=/verified-atomcode.wasm,readonly" \
+            --entrypoint /discovery-test "$OCI_IMAGE" --test-threads=1 --ignored --nocapture --exact atomcode::offline_manual_account)"
+          docker inspect "$id" | python3 -c '
+          import json,sys
+          [d]=json.load(sys.stdin)
+          h,c=d["HostConfig"],d["Config"]
+          assert c["User"]=="65534:65534" and c["Entrypoint"]==["/discovery-test"]
+          assert c["Cmd"]==["--test-threads=1","--ignored","--nocapture","--exact","atomcode::offline_manual_account"]
+          assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
+          assert h["ReadonlyRootfs"] and not h["Privileged"]
+          assert h["CapDrop"]==["ALL"] and not h["CapAdd"]
+          assert set(h["SecurityOpt"])=={"no-new-privileges=true"}
+          assert h["PidsLimit"]==64 and h["NanoCpus"]==10**9
+          assert h["Memory"]==h["MemorySwap"]==384*1024**2
+          assert len(d["Mounts"])==2 and {m["Destination"] for m in d["Mounts"]}=={"/discovery-test","/verified-atomcode.wasm"}
+          assert all(m["Type"]=="bind" and not m["RW"] and m["Source"]==sys.argv[1]+m["Destination"] for m in d["Mounts"])
+          ' "$stage"
+          timeout --kill-after=5s 75s docker start --attach "$id" | tee "$stage/result.log"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
+          grep -Fx 'test atomcode::offline_manual_account ... pinned-atomcode-offline-account-verified accounts=2 rejects=2 disabled_host_refusal=1' "$stage/result.log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$stage/result.log"
+      - name: Remove fixture and original package bytes
+        if: always() && env.AIGX_ATOMCODE_STAGE != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$AIGX_ATOMCODE_STAGE" in
+            "$RUNNER_TEMP"/aigx-atomcode-origin.*) rm -rf -- "$AIGX_ATOMCODE_STAGE" ;;
+            *) exit 1 ;;
+          esac
