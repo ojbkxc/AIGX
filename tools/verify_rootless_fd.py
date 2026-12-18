@@ -18,6 +18,9 @@ runtime = shutil.which("runc")
 if not runtime:
     raise SystemExit("rootless OCI transport requires runc; no fallback")
 state_dir = bundle / "state"
+test_binary = bundle / "rootfs" / "test"
+if not test_binary.is_file():
+    raise SystemExit("rootless OCI fixture binary is missing")
 command = [runtime, "--root", str(state_dir), "--rootless", "true"]
 magic = b"\x00asm\x01\x00\x00\x00"
 required = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
@@ -53,7 +56,6 @@ config = {
         },
     },
 }
-(bundle / "config.json").write_text(json.dumps(config), encoding="utf-8")
 # Deliberately omit LISTEN_FDS/PID, credential variables, and loader settings.
 runtime_env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": str(bundle)}
 
@@ -108,6 +110,22 @@ def attest(pid):
 
 def exercise(case, expected, marker):
     label = "aigx-fd-" + uuid.uuid4().hex
+    # Each case gets a fresh bundle/rootfs. Reusing one rootfs across cases makes
+    # runc 1.5.3 resolve the /dev/stdin symlink left by the previous case through
+    # pathrs: /proc/self/fd/0 in the new PID namespace expands to a pipe target,
+    # so symlinkat fails on <rootfs>/proc/1/fd/pipe:[...]. A fresh rootfs only
+    # creates those device symlinks once and never resolves a stale one.
+    case_bundle = bundle / ("case-" + label)
+    case_rootfs = case_bundle / "rootfs"
+    case_bundle.mkdir(mode=0o700)
+    try:
+        case_rootfs.mkdir(mode=0o700)
+        shutil.copyfile(test_binary, case_rootfs / "test")
+        os.chmod(case_rootfs / "test", 0o555)
+        (case_bundle / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(case_bundle, ignore_errors=True)
+        raise
     writable = os.memfd_create("aigx-inert", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
     try:
         assert os.write(writable, b"XXXXXXXX" if case == "wrong" else magic) == len(magic)
@@ -122,7 +140,7 @@ def exercise(case, expected, marker):
     proc = None
     try:
         proc = subprocess.Popen(
-            command + ["run", "--bundle", str(bundle), "--preserve-fds", "1", label],
+            command + ["run", "--bundle", str(case_bundle), "--preserve-fds", "1", label],
             pass_fds=(3,), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=runtime_env, start_new_session=True,
         )
@@ -147,6 +165,7 @@ def exercise(case, expected, marker):
             subprocess.run(command + ["delete", "--force", label], env=runtime_env,
                            timeout=8, check=True)
         assert not container.exists(), "OCI state was not reaped"
+        shutil.rmtree(case_bundle, ignore_errors=True)
     print(f"verified synthetic OCI FD case: {case}", flush=True)
 
 
