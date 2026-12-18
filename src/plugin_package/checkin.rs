@@ -16,10 +16,13 @@
 //! reported as a successful check-in.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::plugin_package::task_calendar;
@@ -34,6 +37,10 @@ const MAX_TEXT_BYTES: usize = 128;
 const MINUTE_MS: i64 = 60_000;
 const MIN_DUE_MS: i64 = 946_684_800_000;
 const MAX_DUE_MS: i64 = 4_102_444_800_000;
+/// Runtime invocations reject zero timeouts and anything over 300s.
+const DEFAULT_CLAIM_TIMEOUT_MS: u64 = 45_000;
+const VERIFY_TIMEOUT_MS: u64 = 15_000;
+const MAX_HOST_TIMEOUT_MS: u64 = 300_000;
 
 const DEFAULT_CRON: &str = "0 8 * * *";
 const DEFAULT_TIMEZONE: &str = "Asia/Shanghai";
@@ -335,12 +342,65 @@ pub(crate) struct ScheduleInput {
     pub(crate) auto_enabled: bool,
 }
 
+/// Cooperative cancellation for one host invocation. Dropping the future that
+/// owns the invocation cancels the signal, so a runtime adapter can forward it
+/// to the runner's cancel handle and kill an in-flight worker. The signal is
+/// advisory only: a timed-out or cancelled claim is still treated as
+/// indeterminate and never automatically replayed.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct HostCancel {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl HostCancel {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+            if self.is_cancelled() {
+                return;
+            }
+        }
+    }
+}
+
+/// Cancels the shared host signal when the owning run/verify future ends or is
+/// dropped mid-await.
+struct CancelOnDrop(HostCancel);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct HostContext {
     pub(crate) account_id: String,
     pub(crate) plugin_id: String,
     pub(crate) plugin_version: String,
     pub(crate) package_digest: String,
+    /// Upper bound handed to the runner invocation (1..=300000 ms).
+    pub(crate) timeout_ms: u64,
+    /// Cancellation signal to bridge into the runner's cancel handle.
+    pub(crate) cancel: HostCancel,
 }
 
 /// Contract implemented by the approved plugin host. The default host is
@@ -993,6 +1053,7 @@ enum DispatchResult {
     NotCalled(&'static str),
     StaleCompletion,
     Uncertain,
+    TimedOut,
 }
 
 async fn dispatch_upstream(
@@ -1139,6 +1200,29 @@ pub(crate) async fn run_checkin(
     actor: Option<String>,
     now_ms: i64,
 ) -> anyhow::Result<RunResult> {
+    run_checkin_with_timeout(
+        store,
+        host,
+        authority,
+        trigger,
+        actor,
+        now_ms,
+        DEFAULT_CLAIM_TIMEOUT_MS,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_checkin_with_timeout(
+    store: Arc<FileStore>,
+    host: Arc<dyn CheckinHost>,
+    authority: AccountAuthority,
+    trigger: Trigger,
+    actor: Option<String>,
+    now_ms: i64,
+    timeout_ms: u64,
+) -> anyhow::Result<RunResult> {
+    let timeout_ms = timeout_ms.clamp(1, MAX_HOST_TIMEOUT_MS);
     let ledger = sync_authority(store.as_ref(), &authority, now_ms)?;
     let capability = capability_view(&authority.plugin_id, ledger.capability.as_ref());
     let allowed = authority.active && capability.state == "supported";
@@ -1276,13 +1360,28 @@ pub(crate) async fn run_checkin(
         ));
     }
 
+    let cancel = HostCancel::new();
+    let _cancel_guard = CancelOnDrop(cancel.clone());
     let context = HostContext {
         account_id: authority.account_id.clone(),
         plugin_id: ledger.plugin_id.clone(),
         plugin_version: ledger.plugin_version.clone(),
         package_digest: ledger.package_digest.clone(),
+        timeout_ms,
+        cancel: cancel.clone(),
     };
-    let dispatch = dispatch_upstream(host, &authority, &occurrence, &context).await;
+    let dispatch = match tokio::time::timeout(
+        Duration::from_millis(timeout_ms),
+        dispatch_upstream(host, &authority, &occurrence, &context),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            cancel.cancel();
+            DispatchResult::TimedOut
+        }
+    };
 
     let outcome = match dispatch {
         DispatchResult::Upstream(UpstreamOutcome::Confirmed) => {
@@ -1375,6 +1474,23 @@ pub(crate) async fn run_checkin(
                 ))
             })?;
             ("unconfirmed", Some("slot_uncertain"), false, updated)
+        }
+        DispatchResult::TimedOut => {
+            let actor_for_mark = actor.clone();
+            let day_for_mark = day.clone();
+            let owner_for_mark = owner.clone();
+            let updated = mutate_ledger(store.as_ref(), &authority.account_id, move |ledger| {
+                Ok(mark_indeterminate(
+                    ledger,
+                    &day_for_mark,
+                    &owner_for_mark,
+                    trigger,
+                    "upstream_timeout",
+                    now_ms,
+                    actor_for_mark.as_deref(),
+                ))
+            })?;
+            ("unconfirmed", Some("upstream_timeout"), false, updated)
         }
         DispatchResult::StaleCompletion => {
             let actor_for_mark = actor.clone();
@@ -1476,13 +1592,28 @@ pub(crate) async fn verify_checkin(
             slot_evidence,
         });
     }
+    let cancel = HostCancel::new();
+    let _cancel_guard = CancelOnDrop(cancel.clone());
     let context = HostContext {
         account_id: authority.account_id.clone(),
         plugin_id: ledger.plugin_id.clone(),
         plugin_version: ledger.plugin_version.clone(),
         package_digest: ledger.package_digest.clone(),
+        timeout_ms: VERIFY_TIMEOUT_MS,
+        cancel: cancel.clone(),
     };
-    let verification = host.verify(&context).await;
+    let verification = match tokio::time::timeout(
+        Duration::from_millis(VERIFY_TIMEOUT_MS),
+        host.verify(&context),
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            cancel.cancel();
+            VerificationOutcome::Unknown
+        }
+    };
     let day = target.occurrence_day.clone();
     let actor_day = day.clone();
     let verified = mutate_ledger(store.as_ref(), &authority.account_id, move |ledger| {
@@ -2393,5 +2524,86 @@ mod tests {
             completed.occurrence.unwrap().status,
             OccStatus::Indeterminate
         );
+    }
+
+    struct SlowCancelHost {
+        claim_started: Arc<AtomicBool>,
+        cancel_seen: Arc<AtomicBool>,
+        claims: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl CheckinHost for SlowCancelHost {
+        fn available(&self) -> bool {
+            true
+        }
+
+        async fn claim(&self, context: &HostContext) -> UpstreamOutcome {
+            self.claims.fetch_add(1, Ordering::SeqCst);
+            self.claim_started.store(true, Ordering::SeqCst);
+            let cancel = context.cancel.clone();
+            let seen = self.cancel_seen.clone();
+            tokio::spawn(async move {
+                cancel.cancelled().await;
+                seen.store(true, Ordering::SeqCst);
+            });
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            UpstreamOutcome::Confirmed
+        }
+
+        async fn verify(&self, _context: &HostContext) -> VerificationOutcome {
+            VerificationOutcome::Unknown
+        }
+    }
+
+    #[tokio::test]
+    async fn timed_out_claim_is_indeterminate_spent_and_cancels_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = authority();
+        let store = Arc::new(enabled_store(dir.path(), &authority));
+        let host = Arc::new(SlowCancelHost {
+            claim_started: Arc::new(AtomicBool::new(false)),
+            cancel_seen: Arc::new(AtomicBool::new(false)),
+            claims: Arc::new(AtomicUsize::new(0)),
+        });
+        let now = 1_800_000_000_000i64;
+        let timed = run_checkin_with_timeout(
+            store.clone(),
+            host.clone(),
+            authority.clone(),
+            Trigger::Manual,
+            Some("admin".to_owned()),
+            now,
+            25,
+        )
+        .await
+        .unwrap();
+        assert_eq!(timed.outcome, "unconfirmed");
+        assert_eq!(timed.reason, Some("upstream_timeout"));
+        assert!(!timed.checked_in);
+        assert!(host.claim_started.load(Ordering::SeqCst));
+        assert_eq!(host.claims.load(Ordering::SeqCst), 1);
+        for _ in 0..50 {
+            if host.cancel_seen.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(host.cancel_seen.load(Ordering::SeqCst));
+
+        // The timed-out day is spent and is never automatically replayed.
+        let retry = run_checkin(
+            store.clone(),
+            host.clone(),
+            authority.clone(),
+            Trigger::Manual,
+            Some("admin".to_owned()),
+            now + MINUTE_MS,
+        )
+        .await
+        .unwrap();
+        assert_eq!(retry.outcome, "already_claimed");
+        assert!(!retry.checked_in);
+        assert_eq!(host.claims.load(Ordering::SeqCst), 1);
     }
 }
