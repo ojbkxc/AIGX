@@ -262,6 +262,7 @@ impl ChannelRequest {
             cost_pricing: self.cost_pricing.clone(),
             last_error: None,
             last_used_at: None,
+            saved_manual_models: Vec::new(),
             discovered_models: Vec::new(),
             response_time: None,
             test_time: None,
@@ -596,6 +597,8 @@ pub fn mask_channel(ch: &Channel, seq: Option<u64>) -> Value {
         "weight": ch.weight,
         "status": ch.status,
         "models": ch.models,
+        "saved_manual_models": ch.saved_manual_models,
+        "can_edit_model_scope": ch.channel_type.has_runtime_dispatch(),
         "discovered_models": ch.discovered_models,
         "model_mapping": ch.model_mapping,
         "cost_pricing": ch.cost_pricing,
@@ -932,7 +935,8 @@ fn preserve_non_form_fields(ch: &mut Channel, prev: &Channel) {
     ch.balance = prev.balance;
     ch.credit = prev.credit;
     ch.balance_unit = prev.balance_unit.clone();
-    ch.discovered_models = prev.discovered_models.clone();
+    ch.discovered_models.clone_from(&prev.discovered_models);
+    ch.saved_manual_models.clone_from(&prev.saved_manual_models);
     ch.last_used_at = prev.last_used_at;
     ch.last_error = prev.last_error.clone();
     ch.created_at = prev.created_at;
@@ -1674,6 +1678,7 @@ mod tests {
         ch.balance = Some(3.5);
         ch.credit = Some(4.5);
         ch.discovered_models = vec!["discovered-1".to_string()];
+        ch.saved_manual_models = vec!["saved-manual-1".to_string()];
         ch.last_used_at = Some(333);
         ch.last_error = Some("sentinel-last-error".to_string());
         ch.created_at = 1;

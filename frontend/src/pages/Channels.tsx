@@ -44,6 +44,7 @@ import { modelBadgeColor } from '../lib/format';
 import ChannelPageBrowse from '../components/channels/ChannelPageBrowse';
 import ChannelSetupGuide, { channelSetupModelsLink } from '../components/channels/ChannelSetupGuide';
 import { KeyPoolDrawer } from '../components/channels/KeyPoolDrawer';
+import ChannelModelScope from '../components/channels/ChannelModelScope';
 import { buildApiKeysPayload, channelKeyRows, emptyKeyRow, LEGACY_KEY_ID, type ChannelKeyForm, type ChannelKeySnapshot } from '../lib/channelKeys';
 import { parseChannelPage, parseChannelSelection, type ChannelSelectionScope } from '../lib/channel-page-result';
 import { runChannelBatch, type ChannelBatchProgress } from '../lib/channel-batch-test';
@@ -80,6 +81,8 @@ interface ChannelItem extends ChannelKeySnapshot {
   status: string;
   models?: string[];
   discovered_models?: string[];
+  saved_manual_models?: string[];
+  can_edit_model_scope?: boolean;
   account_id?: string;
   model_mapping?: Record<string, string>;
   cost_pricing?: Record<string, { input_price?: number; output_price?: number; price_type?: string }>;
@@ -139,6 +142,8 @@ export function mapChannelItem(ch: ApiChannelItem): ChannelItem {
     status: ch.status || 'disabled',
     models: ch.models,
     discovered_models: ch.discovered_models,
+    saved_manual_models: ch.saved_manual_models,
+    can_edit_model_scope: ch.can_edit_model_scope,
     model_mapping: ch.model_mapping,
     cost_pricing: ch.cost_pricing || {},
     last_used_at: typeof ch.last_used_at === 'number' ? ch.last_used_at : null,
@@ -505,6 +510,7 @@ interface ChannelRowCallbacks {
   openRowMenu: (e: React.MouseEvent<HTMLButtonElement>, id: string | number) => void;
   /** 打开 Key 池管理 Drawer（点形态列的 API Key 徽章） */
   openKeyDrawer: (ch: ChannelItem) => void;
+  openModelScope: (ch: ChannelItem) => void;
   describeBalanceRefresh: (ch: ChannelItem) => { state: 'off' | 'ok' | 'error'; title: string };
   setActiveIndex: (i: number) => void;
   setEditingField: (f: { id: string | number; field: 'priority' | 'weight' } | null) => void;
@@ -726,8 +732,13 @@ export const ChannelRow = memo(function ChannelRow({
         </div>
       </td>
       <td className={`col-models${colCls('models')} ta-${colAlign.models}`}>
+        {ch.can_edit_model_scope && (
+          <button type="button" className="ch-scope-trigger" onClick={() => callbacks.current.openModelScope(ch)}>
+            {models.length ? t('手动名单') : t('自动发现')} · {models.length || ch.discovered_models?.length || 0}
+          </button>
+        )}
         {models.length === 0
-          ? <span className="ch-models-all">{t('全部')}</span>
+          ? (!ch.can_edit_model_scope && <span className="ch-models-all">{t('全部')}</span>)
           : (
             <div className="ch-models">
               {models.slice(0, 3).map((m) => (
@@ -1068,6 +1079,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
 
   // ── Key 池管理 Drawer（点行内「API Key ×N」徽章打开）──
   const [keyDrawerChannel, setKeyDrawerChannel] = useState<ChannelItem | null>(null);
+  const [modelScopeChannel, setModelScopeChannel] = useState<ChannelItem | null>(null);
   /** 单行刷新，不重置筛选、页码或跨页选中集合。 */
   const refreshChannelRow = useCallback(async (
     id: string | number,
@@ -2399,6 +2411,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
     openChat,
     openRowMenu,
     openKeyDrawer: (ch: ChannelItem) => setKeyDrawerChannel(ch),
+    openModelScope: setModelScopeChannel,
     describeBalanceRefresh,
     setActiveIndex,
     setEditingField,
@@ -3491,6 +3504,22 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       </Modal>
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
+
+      {modelScopeChannel && (
+        <ChannelModelScope
+          key={modelScopeChannel.id}
+          channel={modelScopeChannel}
+          onClose={() => setModelScopeChannel(null)}
+          onSaved={(row) => {
+            const fresh = mapChannelItem(row);
+            setChannels((current) => current.map((item) => String(item.id) === String(fresh.id)
+              ? { ...fresh, seq: fresh.seq || item.seq } : item));
+            setModelScopeChannel(null);
+            addToast(t('模型范围已保存'));
+            void refreshChannelRow(fresh.id);
+          }}
+        />
+      )}
 
       {/* ── Key 池管理 Drawer（右侧滑出；点行内「API Key ×N」徽章打开）── */}
       <Drawer

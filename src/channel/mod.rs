@@ -390,6 +390,9 @@ pub struct Channel {
     /// 支持的模型列表（逗号分隔或数组）
     #[serde(default)]
     pub models: Vec<String>,
+    /// Last manual selection, retained while routing uses automatic discovery.
+    #[serde(default)]
+    pub saved_manual_models: Vec<String>,
     /// 渠道级模型映射：用户请求的模型名 → 实际转发给上游的模型名。
     /// 优先级：渠道级映射 > 全局映射 > 原名透传。
     #[serde(default)]
@@ -4023,6 +4026,7 @@ mod tests {
             balance_last_error: None,
             last_error: None,
             last_used_at: None,
+            saved_manual_models: Vec::new(),
             discovered_models: Vec::new(),
             created_at: 1,
             updated_at: 1,

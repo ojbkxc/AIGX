@@ -440,6 +440,59 @@ try {
     if (!result.ok || !key || !id) die(`业务链 Key 创建失败: HTTP ${result.status}`);
     return { key, id };
   };
+  // Exercise the real admin scope write while customer requests use the sole
+  // eligible fixture channel, rather than allowing another channel to hide a gap.
+  {
+    const models = Array.from({ length: 7 }, (_, i) => `e2e-scope-${i}`);
+    const created = await api(base, 'POST', '/api/channels', {
+      name: 'model-scope-atomic-fixture', channel_type: 'openai_compatible',
+      base_url: `http://127.0.0.1:${mockInfo.port}/v1`,
+      api_key: 'sk-model-scope-fixture', status: 'enabled', models,
+    }, adminToken);
+    const id = created.body?.data?.id;
+    if (!created.ok || !id) die('模型范围夹具创建失败');
+    const route = `/api/channels/${id}`;
+    const pulled = await api(base, 'POST', '/api/channels/fetch_models', {
+      channel_id: id, cleanup: false,
+    }, adminToken);
+    const read = async () => (await api(base, 'GET',
+      `/api/channels?exact_id=${encodeURIComponent(id)}`, undefined, adminToken)).body?.data?.[0];
+    const before = await read();
+    if (!pulled.ok || before?.discovered_models?.length !== 53 ||
+        before?.can_edit_model_scope !== true || before.models.length !== 7) die('模型范围发现夹具不完整');
+    const price = await api(base, 'POST', '/api/pricing', {
+      model_name: models[0], input_price: 2, output_price: 2, price_type: 'token',
+    }, adminToken);
+    if (!price.ok || price.body?.success === false) die('模型范围夹具定价失败');
+    const key = await newKey('model-scope-atomic-key', [models[0]]);
+    const call = () => api(base, 'POST', '/v1/chat/completions', {
+      model: models[0], max_tokens: 16,
+      messages: [{ role: 'user', content: 'fixture: model scope remains callable' }],
+    }, key.key);
+    const callable = r => r.ok && Boolean(r.body?.choices?.[0]?.message?.content);
+    if (!callable(await call())) die('切换前的专属模型不可调用');
+    const patchScope = (previous, mode, values) => api(base, 'PATCH', route, { set_model_scope: {
+      mode, models: values, expected_models: previous.models,
+      expected_discovered: previous.discovered_models, expected_backup: previous.saved_manual_models,
+      expected_status: previous.status,
+    } }, adminToken);
+    const pendingChange = patchScope(before, 'automatic', []);
+    const [switched, ...calls] = await Promise.all([pendingChange, ...Array.from({ length: 4 }, call)]);
+    const after = await read();
+    if (!switched.ok || !calls.every(callable) || !callable(await call()) ||
+        after?.status !== 'enabled' || after?.models?.length !== 0 ||
+        JSON.stringify(after.saved_manual_models) !== JSON.stringify(models) || after.discovered_models.length !== 53) {
+      die('模型范围应一次保存，且保留旧名单与可调用模型');
+    }
+    if ((await patchScope(before, 'automatic', [])).status !== 409) die('过时的模型范围预览应被拒绝');
+    if (!(await patchScope(after, 'manual', models)).ok || JSON.stringify((await read())?.models) !== JSON.stringify(models)) {
+      die('恢复手动名单应一次提交');
+    }
+    const removed = await api(base, 'DELETE', route, { password: E2E_PASS }, adminToken);
+    const unprice = await api(base, 'DELETE', `/api/pricing/${models[0]}`, undefined, adminToken);
+    if (!removed.ok || !unprice.ok) die('模型范围夹具清理失败');
+    log('PASS — 模型范围 7→自动发现 53 一次切换，期间专用客户模型仍可调用');
+  }
   const restricted = await newKey('browser-e2e-model-scope', ['DEEPSEEK-CHAT']);
   const ordinary = await newKey('browser-e2e-unrestricted-catalog', []);
   const ids = (result) => (Array.isArray(result.body?.data) ? result.body.data.map((model) => model.id) : []);

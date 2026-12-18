@@ -9,7 +9,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::channel::{Channel, ChannelType};
 
@@ -162,6 +162,78 @@ fn remove_allowlist_model(
     Ok(true)
 }
 
+/// Explicit modes retain the legacy routing representation (empty models =
+/// automatic), so readers need neither a new lookup nor a compatibility branch.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ModelScopeMode {
+    Automatic,
+    Manual,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeModelScope {
+    mode: ModelScopeMode,
+    expected_models: Vec<String>,
+    expected_discovered: Vec<String>,
+    expected_backup: Vec<String>,
+    expected_status: String,
+    #[serde(default)]
+    models: Vec<String>,
+}
+
+fn change_model_scope(ch: &mut Channel, input: &ChangeModelScope) -> Result<bool, &'static str> {
+    if !ch.channel_type.has_runtime_dispatch() {
+        return Err("This channel does not support a model scope");
+    }
+    if ch.models != input.expected_models
+        || ch.discovered_models != input.expected_discovered
+        || ch.saved_manual_models != input.expected_backup
+        || ch.status != input.expected_status
+    {
+        return Err("Channel model scope changed; refresh and retry");
+    }
+    match input.mode {
+        ModelScopeMode::Automatic => {
+            if !input.models.is_empty() {
+                return Err("Automatic mode cannot contain an active manual list");
+            }
+            if ch.models.is_empty() {
+                return Ok(false);
+            }
+            if ch.discovered_models.is_empty() {
+                return Err("Discover upstream models before switching to automatic mode");
+            }
+            ch.saved_manual_models = std::mem::take(&mut ch.models);
+        }
+        ModelScopeMode::Manual => {
+            if input.models.is_empty() || input.models.len() > 8192 {
+                return Err("Manual mode requires a nonempty, bounded list");
+            }
+            let available = ch
+                .discovered_models
+                .iter()
+                .chain(&ch.models)
+                .chain(&ch.saved_manual_models)
+                .map(String::as_str)
+                .collect::<HashSet<_>>();
+            let mut unique = HashSet::new();
+            if input.models.iter().any(|id| {
+                !available.contains(id.as_str()) || !unique.insert(id.to_ascii_lowercase())
+            }) {
+                return Err("Manual mode contains unknown or duplicate model IDs");
+            }
+            if ch.models == input.models {
+                return Ok(false);
+            }
+            ch.models.clone_from(&input.models);
+            ch.saved_manual_models.clone_from(&input.models);
+        }
+    }
+    Ok(true)
+}
+
 fn allowlist_edit_error(
     id: &str,
     error: crate::channel::ModelAllowlistEditError,
@@ -190,6 +262,37 @@ pub async fn handle_patch_channel(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let config = verify_admin(&state, &headers).await?;
+    if let Some(scope) = body.get("set_model_scope") {
+        let scope: ChangeModelScope = serde_json::from_value(scope.clone())
+            .ok()
+            .filter(|_| body.as_object().is_some_and(|fields| fields.len() == 1))
+            .ok_or_else(|| {
+                error_response("Expected one model scope change", StatusCode::BAD_REQUEST)
+            })?;
+        let (ch, changed) = state
+            .channel_store
+            .edit_model_allowlist(&id, |ch| change_model_scope(ch, &scope))
+            .map_err(|error| allowlist_edit_error(&id, error, StatusCode::CONFLICT))?;
+        if changed {
+            let admin_id = admin_id_from_session(&state, &headers).await;
+            record_audit(
+                &state,
+                &admin_id,
+                "channel_model_scope_change",
+                &id,
+                None,
+                Some(serde_json::json!({
+                    "mode": if ch.models.is_empty() { "automatic" } else { "manual" },
+                    "previous_models": scope.expected_models.len(),
+                    "models": ch.models.len(),
+                    "status": ch.status,
+                })),
+            );
+        }
+        return Ok(Json(
+            serde_json::json!({ "success": true, "data": mask_channel(&ch, None) }),
+        ));
+    }
     // Single-field intents cannot overwrite other channel properties.
     if let Some(removal) = body.get("remove_allowlist_model") {
         let removal: RemoveAllowlistModel = serde_json::from_value(removal.clone())
@@ -1304,6 +1407,7 @@ mod tests {
             balance_last_error: None,
             last_error: None,
             last_used_at: None,
+            saved_manual_models: Vec::new(),
             discovered_models: Vec::new(),
             created_at: 1,
             updated_at: 1,
@@ -1428,6 +1532,92 @@ mod tests {
         assert!(!ch.is_enabled());
         assert!(ch.models.is_empty());
         assert_eq!(ch.discovered_models, ["first", "LAST", "not-whitelisted"]);
+    }
+
+    fn scope_request(ch: &Channel, mode: ModelScopeMode, models: Vec<String>) -> ChangeModelScope {
+        ChangeModelScope {
+            mode,
+            models,
+            expected_models: ch.models.clone(),
+            expected_discovered: ch.discovered_models.clone(),
+            expected_backup: ch.saved_manual_models.clone(),
+            expected_status: ch.status.clone(),
+        }
+    }
+
+    #[test]
+    fn model_scope_switches_once_and_preserves_live_candidates() {
+        use std::sync::Arc;
+
+        let directory = tempfile::tempdir().unwrap();
+        let files =
+            Arc::new(crate::storage::FileStore::open(directory.path().to_path_buf()).unwrap());
+        let store = Arc::new(crate::channel::ChannelStore::new(files.clone()));
+        let mut channel = test_channel(ChannelType::OpenaiCompatible, "https://example.com");
+        channel.models = (0..7).map(|n| format!("model-{n}")).collect();
+        channel.discovered_models = (0..53).map(|n| format!("model-{n}")).collect();
+        channel
+            .model_mapping
+            .insert("alias".into(), "model-0".into());
+        let channel = store.add(channel).unwrap();
+        let id = &channel.id;
+        let old = store.snapshot();
+        let change = scope_request(&channel, ModelScopeMode::Automatic, Vec::new());
+
+        let observer = {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                for _ in 0..256 {
+                    let snapshot = store.snapshot();
+                    let row = &snapshot[0];
+                    assert!(row.models.len() == 7 || row.models.is_empty());
+                    assert!(row.is_enabled());
+                    assert_eq!(row.effective_models().first().unwrap(), "model-0");
+                }
+            })
+        };
+        let (automatic, changed) = store
+            .edit_model_allowlist(id, |ch| change_model_scope(ch, &change))
+            .unwrap();
+        observer.join().unwrap();
+        assert!(changed);
+        assert_eq!(old[0].models, channel.models);
+        assert!(automatic.models.is_empty());
+        assert_eq!(automatic.saved_manual_models, channel.models);
+        assert_eq!(automatic.model_mapping, channel.model_mapping);
+        assert_eq!(automatic.discovered_models.len(), 53);
+        assert!(automatic.is_enabled());
+        assert!(store
+            .edit_model_allowlist(id, |ch| change_model_scope(ch, &change))
+            .is_err());
+
+        let recovered = crate::channel::ChannelStore::new(files);
+        let persisted = recovered.get(id).unwrap();
+        assert_eq!(persisted.saved_manual_models, channel.models);
+        let restore = scope_request(
+            &persisted,
+            ModelScopeMode::Manual,
+            persisted.saved_manual_models.clone(),
+        );
+        let (manual, changed) = recovered
+            .edit_model_allowlist(id, |ch| change_model_scope(ch, &restore))
+            .unwrap();
+        assert!(changed);
+        assert_eq!(manual.models, channel.models);
+    }
+
+    #[test]
+    fn model_scope_rejects_empty_discovery_stale_and_unknown_manual_selection() {
+        let mut ch = test_channel(ChannelType::OpenaiCompatible, "https://example.com");
+        ch.models = vec!["current".into()];
+        let automatic = scope_request(&ch, ModelScopeMode::Automatic, Vec::new());
+        assert!(change_model_scope(&mut ch, &automatic).is_err());
+        ch.discovered_models = vec!["new".into()];
+        assert!(change_model_scope(&mut ch, &automatic).is_err());
+        let wrong = scope_request(&ch, ModelScopeMode::Manual, vec!["invented".into()]);
+        assert!(change_model_scope(&mut ch, &wrong).is_err());
+        assert_eq!(ch.models, ["current"]);
+        assert!(ch.saved_manual_models.is_empty());
     }
 
     #[test]
