@@ -37,6 +37,7 @@ import ModelTestDialog from '../components/ModelTestDialog';
 import ModelCapabilityDialog from '../components/ModelCapabilityDialog';
 import ModelDrawer from '../components/ModelDrawer';
 import { fmtCompact, isAdmin } from '../lib/utils';
+import { adminHttpStatus } from '../lib/admin-api-message';
 import { modelManagementPriceCell } from '../lib/model-management-pricing';
 import { COL_DEFAULT_W, COL_DEFAULT_ALIGN, MM_COL_DEFS, type AnyCol, type Align } from '../lib/model-management-columns';
 import { createModelSearchMatcher } from '../lib/model-search';
@@ -478,7 +479,7 @@ export default function ModelManage(): JSX.Element {
   const [fetchListError, setFetchListError] = useState('');
   const [inspectedChannel, setInspectedChannel] = useState('');
   const [discoveredSelection, setDiscoveredSelection] = useState('');
-  const [addingDiscovered, setAddingDiscovered] = useState(false);
+  const [editingAllowlist, setEditingAllowlist] = useState(false);
   /** 单渠道失败标记（重试即清除），对照 Agent2API 获取弹窗的状态徽标 */
   const [fetchFailed, setFetchFailed] = useState<Record<string, string>>({});
   const [fetchAllRunning, setFetchAllRunning] = useState(false);
@@ -1009,8 +1010,8 @@ export default function ModelManage(): JSX.Element {
   };
 
   const addDiscovered = async (ch: ChannelItem, model: string) => {
-    if (addingDiscovered || fetchingId || fetchAllRunning || !model || !(ch.models ?? []).length) return;
-    setAddingDiscovered(true);
+    if (editingAllowlist || fetchingId || fetchAllRunning || !model || !(ch.models ?? []).length) return;
+    setEditingAllowlist(true);
     try {
       const res = await api.patchChannel(ch.id, { add_discovered_model: model });
       const updated = res?.data;
@@ -1024,8 +1025,50 @@ export default function ModelManage(): JSX.Element {
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
-      setAddingDiscovered(false);
+      setEditingAllowlist(false);
     }
+  };
+
+  const confirmAllowlistRemoval = (
+    ch: ChannelItem,
+    model: string,
+    onEmpty: 'refuse' | 'disable_channel' | 'allow_automatic' = 'refuse',
+  ) => {
+    const disabling = onEmpty === 'disable_channel';
+    const automatic = onEmpty === 'allow_automatic';
+    setConfirmState({
+      title: disabling ? t('清空白名单并停用渠道') : automatic ? t('改用自动发现') : t('移出渠道白名单'),
+      message: disabling
+        ? t('将清空「{{channel}}」的最后一项并停用渠道。以后重新启用时，请先检查白名单。', { channel: ch.name })
+        : automatic
+          ? t('将移除「{{channel}}」的最后一项。该渠道不再限制为白名单内模型，可能接收更多请求。', { channel: ch.name })
+          : t('仅从「{{channel}}」移除 {{model}}；不会删除发现记录、模型定价或其他渠道的配置。', { channel: ch.name, model }),
+      confirmText: disabling ? t('停用并清空') : automatic ? t('改用自动发现') : t('移除模型'),
+      danger: true,
+      onConfirm: async () => {
+        if (editingAllowlist || fetchingId || fetchAllRunning) return;
+        setEditingAllowlist(true);
+        try {
+          const res = await api.patchChannel(ch.id, { remove_allowlist_model: { model, on_empty: onEmpty } });
+          const updated = res?.data;
+          if (!updated || String(updated.id) !== String(ch.id) ||
+              (updated.models ?? []).some(id => id.toLowerCase() === model.toLowerCase()) ||
+              (disabling && (updated.status !== 'disabled' || (updated.models ?? []).length !== 0)) ||
+              (automatic && (updated.status !== 'enabled' || (updated.models ?? []).length !== 0))) {
+            throw new Error(t('未能确认渠道白名单已更新'));
+          }
+          setFetchChannels(list => list.map(item => String(item.id) === String(ch.id) ? updated : item));
+          setDiscoveredSelection('');
+          addToast(disabling ? t('已清空白名单并停用渠道') : automatic ? t('已改用自动发现') : t('已移出渠道白名单'));
+          await load();
+        } catch (err) {
+          if (adminHttpStatus(err) === 409) throw new Error(t('白名单状态已变化，请关闭并重新打开后再操作。'));
+          throw err;
+        } finally {
+          setEditingAllowlist(false);
+        }
+      },
+    });
   };
 
   const saveAddModel = async () => {
@@ -1084,7 +1127,7 @@ export default function ModelManage(): JSX.Element {
   };
 
   const fetchOneClick = async (ch: ChannelItem) => {
-    if (fetchingId || fetchAllRunning || addingDiscovered) return;
+    if (fetchingId || fetchAllRunning || editingAllowlist || ch.status !== 'enabled') return;
     if (await fetchOne(ch)) {
       setInspectedChannel(String(ch.id));
       addToast(t('已拉取') + '：' + ch.name);
@@ -1096,12 +1139,13 @@ export default function ModelManage(): JSX.Element {
 
   /** 全部拉取：串行逐渠道（避免同时打爆上游），完成后统一刷新并汇报成败数 */
   const fetchAll = async () => {
-    if (fetchAllRunning || fetchingId || addingDiscovered || fetchChannels.length === 0) return;
+    const active = fetchChannels.filter(ch => ch.status === 'enabled');
+    if (fetchAllRunning || fetchingId || editingAllowlist || active.length === 0) return;
     setFetchAllRunning(true);
     let ok = 0;
     let fail = 0;
     try {
-      for (const ch of fetchChannels) {
+      for (const ch of active) {
         const done = await fetchOne(ch);
         if (done) {
           ok += 1;
@@ -3014,10 +3058,10 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
       <Modal
         open={fetchModal}
         onClose={() => setFetchModal(false)}
-        disabledClose={fetchLoading || fetchingId !== null || fetchAllRunning || addingDiscovered}
+        disabledClose={fetchLoading || fetchingId !== null || fetchAllRunning || editingAllowlist}
         closeOnOverlayClick
         title={t('获取模型')}
-        footer={<Button variant="outline" disabled={fetchLoading || fetchingId !== null || fetchAllRunning || addingDiscovered} onClick={() => setFetchModal(false)}>{t('关闭')}</Button>}
+        footer={<Button variant="outline" disabled={fetchLoading || fetchingId !== null || fetchAllRunning || editingAllowlist} onClick={() => setFetchModal(false)}>{t('关闭')}</Button>}
       >
               <p className="mm-dialog-note">
                 {t('拉取只刷新发现记录，不会把模型加入白名单，也不会清理映射。')}
@@ -3041,7 +3085,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                     {!fetchScoped && <Button
                       variant="outline"
                       size="sm"
-                      disabled={fetchingId !== null || fetchAllRunning || addingDiscovered}
+                      disabled={fetchingId !== null || fetchAllRunning || editingAllowlist || !fetchChannels.some(ch => ch.status === 'enabled')}
                       onClick={() => void fetchAll()}
                     >
                       {fetchAllRunning || fetchingId !== null ? (
@@ -3058,13 +3102,14 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                       const cid = String(ch.id);
                       const configured = ch.models ?? [];
                       const discovered = ch.discovered_models ?? [];
-                      const configuredIds = new Set(configured.map((model) => model.toLowerCase()));
+                      const uniqueConfigured = Array.from(new Map(configured.map((model) => [model.toLowerCase(), model])).values());
+                      const configuredIds = new Set(uniqueConfigured.map((model) => model.toLowerCase()));
                       const candidates = configured.length
                         ? Array.from(new Map(discovered.filter((model) => !configuredIds.has(model.toLowerCase()))
                           .map((model) => [model.toLowerCase(), model])).values())
                         : [];
                       const inspected = inspectedChannel === cid;
-                      const disabled = fetchingId !== null || fetchAllRunning || addingDiscovered;
+                      const disabled = fetchingId !== null || fetchAllRunning || editingAllowlist || ch.status !== 'enabled';
                       const busy = fetchingId === cid || (fetchAllRunning && fetchingId === null && !fetchDone[cid] && !fetchFailed[cid]);
                       // 多 Key 健康度：非账号渠道且已配置多 Key 时展示「Key ×N · 可用 M」
                       // M = enabled 且不在冷却期的 Key 数；M=0 用警示色提示「全部 Key 不可用」。
@@ -3108,7 +3153,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                             <Button
                               variant="outline"
                               size="sm"
-                              disabled={fetchingId !== null || fetchAllRunning || addingDiscovered}
+                              disabled={disabled}
                               onClick={() => void fetchOneClick(ch)}
                             >
                               {busy ? (
@@ -3124,8 +3169,38 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                           </div>
                           {inspected && (
                             <div className="mm-fetch-review">
+                              {configured.length > 0 && (
+                                <section className="mm-channel-allowlist" aria-label={t('当前渠道白名单')}>
+                                  <h4>{t('当前渠道白名单')}</h4>
+                                  <ul>
+                                    {uniqueConfigured.map(model => (
+                                      <li key={model}>
+                                        <code>{model}</code>
+                                        {uniqueConfigured.length > 1 && (
+                                          <Button variant="outline" size="sm" disabled={disabled}
+                                            aria-label={t('移除 {{model}}', { model })}
+                                            onClick={() => confirmAllowlistRemoval(ch, model)}>{t('移除')}</Button>
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                  {uniqueConfigured.length === 1 && (
+                                    <>
+                                      <p>{t('移除最后一项前，请选择停用渠道或改用自动发现。')}</p>
+                                      <div className="mm-fetch-review-form">
+                                        <Button variant="outline" size="sm" disabled={disabled}
+                                          onClick={() => confirmAllowlistRemoval(ch, uniqueConfigured[0], 'disable_channel')}>{t('停用并清空')}</Button>
+                                        <Button variant="outline" size="sm" disabled={disabled}
+                                          onClick={() => confirmAllowlistRemoval(ch, uniqueConfigured[0], 'allow_automatic')}>{t('改用自动发现')}</Button>
+                                      </div>
+                                    </>
+                                  )}
+                                </section>
+                              )}
                               {configured.length === 0 ? (
-                                <p>{t('此渠道没有显式白名单，已发现的模型无需单独添加。')}</p>
+                                <p>{ch.status === 'disabled'
+                                  ? t('该渠道已停用，不会接收新请求。')
+                                  : t('此渠道没有显式白名单，已发现的模型无需单独添加。')}</p>
                               ) : candidates.length === 0 ? (
                                 <p>{t('没有发现待加入白名单的模型。')}</p>
                               ) : (

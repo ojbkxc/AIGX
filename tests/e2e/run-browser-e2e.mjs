@@ -365,6 +365,35 @@ try {
   }
   log('mock 渠道已注册 (deepseek-chat)');
 
+  // Exercise the channel allowlist against the real admin handler and store.
+  for (const mode of ['disable_channel', 'allow_automatic']) {
+    const created = await api(base, 'POST', '/api/channels', {
+      name: `allowlist-edit-fixture-${mode}`, channel_type: 'openai_compatible',
+      base_url: `http://127.0.0.1:${mockInfo.port}/v1`,
+      api_key: 'synthetic-allowlist-fixture', status: 'enabled', models: ['e2e-remove-a', 'e2e-remove-b'],
+    }, adminToken);
+    const id = created.body?.data?.id;
+    if (!created.ok || !id) die('白名单夹具创建失败');
+    const target = `/api/channels/${id}`;
+    const patch = (model, on_empty, extra = {}) =>
+      api(base, 'PATCH', target, { remove_allowlist_model: { model, on_empty }, ...extra }, adminToken);
+    const mixed = await patch('e2e-remove-a', 'refuse', { status: 'disabled' });
+    if (mixed.status !== 400) die('白名单移除不得夹带渠道属性更新');
+    const removed = await patch('e2e-remove-a', 'refuse');
+    if (!removed.ok || removed.body?.data?.status !== 'enabled' ||
+        JSON.stringify(removed.body?.data?.models) !== '["e2e-remove-b"]') die('应只移除选中的白名单项');
+    const refused = await patch('e2e-remove-b', 'refuse');
+    if (refused.status !== 409) die('移除最后一项不得默认改为全部');
+    const saved = (await api(base, 'GET', `/api/channels?exact_id=${encodeURIComponent(id)}`, undefined, adminToken)).body?.data?.[0];
+    if (saved?.status !== 'enabled' || JSON.stringify(saved?.models) !== '["e2e-remove-b"]') die('拒绝时白名单与渠道状态必须保持');
+    const final = await patch('e2e-remove-b', mode);
+    if (!final.ok || final.body?.data?.models?.length !== 0 ||
+        final.body?.data?.status !== (mode === 'disable_channel' ? 'disabled' : 'enabled')) die('最后一项须按明确选择保存');
+    const cleaned = await api(base, 'DELETE', target, { password: E2E_PASS }, adminToken);
+    if (!cleaned.ok) die('白名单夹具清理失败');
+  }
+  log('PASS — 逐项移除白名单，明确最后一项的渠道行为，不修改其他渠道属性');
+
   // Normal customer journey against this disposable gateway: admin publishes
   // models, creates a scoped Key, client obtains its catalog and calls a model.
   const modelNames = ['deepseek-chat', 'e2e-catalog-secondary'];

@@ -1381,6 +1381,16 @@ impl ChannelLastUseWrite {
 }
 
 #[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ModelAllowlistEditError {
+    #[error("Channel not found")]
+    NotFound,
+    #[error("{0}")]
+    Refused(&'static str),
+    #[error("Could not persist channel allowlist")]
+    Storage(#[source] anyhow::Error),
+}
+
 impl ChannelStore {
     pub fn new(store: Arc<FileStore>) -> Self {
         let s = Self {
@@ -1541,6 +1551,31 @@ impl ChannelStore {
         // 整条渠道被替换：清掉节流缓存（锁外），避免残留时间戳让后续 mark_used 误判。
         self.last_used_throttle.remove(id);
         Ok(ch)
+    }
+
+    /// Edit the latest whitelist without submitting unrelated channel fields.
+    /// Scope the lock to this low-frequency admin write; the dispatch snapshot
+    /// is published only after persistence succeeds.
+    pub(crate) fn edit_model_allowlist(
+        &self,
+        id: &str,
+        apply: impl FnOnce(&mut Channel) -> Result<bool, &'static str>,
+    ) -> Result<(Channel, bool), ModelAllowlistEditError> {
+        let mut channels = self.channels.write();
+        let row = channels
+            .iter_mut()
+            .find(|row| row.id == id)
+            .ok_or(ModelAllowlistEditError::NotFound)?;
+        let mut next = row.clone();
+        let changed = apply(&mut next).map_err(ModelAllowlistEditError::Refused)?;
+        if changed {
+            next.updated_at = chrono::Utc::now().timestamp();
+            self.persist(&next)
+                .map_err(ModelAllowlistEditError::Storage)?;
+            *row = next.clone();
+            self.publish_snapshot(&channels);
+        }
+        Ok((next, changed))
     }
 
     /// 删除渠道

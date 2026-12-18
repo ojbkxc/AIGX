@@ -373,6 +373,63 @@ test.describe('模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
+  for (const lastMode of ['disable_channel', 'allow_automatic'] as const) {
+    test(`渠道白名单支持移除，最后一项必须明确选择 ${lastMode}`, async ({ page, pageErrors }) => {
+      const channel = {
+        id: 'allowlist-fixture', name: 'allowlist-fixture', channel_type: 'openai_compatible',
+        status: 'enabled', models: ['first-model', 'last-model'], discovered_models: ['first-model', 'last-model', 'another-model'],
+      };
+      const edits: unknown[] = [];
+      await page.route('**/api/channels**', async route => {
+        const req = route.request();
+        const path = new URL(req.url()).pathname;
+        if (path === '/api/channels' && req.method() === 'GET') {
+          return route.fulfill({ json: { success: true, data: [channel] } });
+        }
+        if (path === '/api/channels/allowlist-fixture' && req.method() === 'PATCH') {
+          const body = req.postDataJSON();
+          edits.push(body);
+          if (body.remove_allowlist_model.on_empty === 'disable_channel') channel.status = 'disabled';
+          channel.models = channel.models.filter(id => id !== body.remove_allowlist_model.model);
+          return route.fulfill({ json: { success: true, data: channel } });
+        }
+        return route.fallback();
+      });
+
+      await page.getByRole('button', { name: '获取模型', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: '获取模型', exact: true });
+      const row = dialog.locator('.mm-fetch-row', { hasText: channel.name });
+      await row.getByRole('button', { name: '查看发现结果' }).click();
+      const list = row.getByRole('region', { name: '当前渠道白名单' });
+      await expect(list.getByText('first-model', { exact: true })).toBeVisible();
+      await list.getByRole('button', { name: '移除 first-model' }).click();
+      const confirmRemove = page.getByRole('dialog', { name: '移出渠道白名单' });
+      await expect(confirmRemove).toBeVisible();
+      expect(edits).toEqual([]);
+      await confirmRemove.getByRole('button', { name: '移除模型', exact: true }).click();
+      await expect(list.getByText('first-model', { exact: true })).toHaveCount(0);
+      await expect(list.getByText('last-model', { exact: true })).toBeVisible();
+      await expect(list.getByRole('button', { name: '移除 last-model' })).toHaveCount(0);
+      expect(edits).toEqual([{ remove_allowlist_model: { model: 'first-model', on_empty: 'refuse' } }]);
+
+      const label = lastMode === 'disable_channel' ? '停用并清空' : '改用自动发现';
+      const title = lastMode === 'disable_channel' ? '清空白名单并停用渠道' : '改用自动发现';
+      const lastAction = list.getByRole('button', { name: label, exact: true });
+      const confirmLast = page.getByRole('dialog', { name: title, exact: true });
+      await lastAction.click();
+      await confirmLast.getByRole('button', { name: '取消', exact: true }).click();
+      await expect(confirmLast).toHaveCount(0);
+      expect(edits).toHaveLength(1);
+      await lastAction.click();
+      await confirmLast.getByRole('button', { name: label, exact: true }).click();
+      await expect(list).toHaveCount(0);
+      await expect(row).toContainText(lastMode === 'disable_channel' ? '该渠道已停用' : '此渠道没有显式白名单');
+      expect(edits[1]).toEqual({ remove_allowlist_model: { model: 'last-model', on_empty: lastMode } });
+      expect(edits).toHaveLength(2);
+      expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+    });
+  }
+
   test('「获取模型」失败路径：4xx → 弹窗显示失败态（不静默）', async ({ page, pageErrors }) => {
     await page.route('**/api/channels/fetch_models', (r) =>
       r.fulfill({

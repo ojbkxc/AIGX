@@ -1231,6 +1231,18 @@ body.mm-colset-dragging {
   font-size: var(--font-size-sm);
 }
 
+.mm-channel-allowlist { margin-bottom: 14px; min-width: 0; }
+.mm-channel-allowlist h4 { margin: 0 0 8px; font-size: var(--font-size-sm); }
+.mm-channel-allowlist ul { margin: 0 0 8px; padding: 0; max-height: 220px; overflow: auto; list-style: none; }
+.mm-channel-allowlist li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+}
+.mm-channel-allowlist code { min-width: 0; overflow-wrap: anywhere; }
+
 .mm-fetch-review-form > .cb-wrap { flex: 1 1 200px; min-width: 0; }
 
 @media (max-width: 560px) {

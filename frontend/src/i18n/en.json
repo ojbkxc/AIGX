@@ -9415,5 +9415,22 @@
   "已识别任务声明": "Task declaration recognized",
   "任务声明未通过检查": "Task declaration did not pass inspection",
   "摘要不匹配。未检查脚本声明；请核对文件和预期摘要。": "Digest mismatch. The script declaration was not inspected. Check the file and expected digest.",
-  "只检查任务声明；不执行脚本、不登记任务或保存回执。": "Inspects the task declaration only. It does not run the script, register a task, or save a receipt."
+  "只检查任务声明；不执行脚本、不登记任务或保存回执。": "Inspects the task declaration only. It does not run the script, register a task, or save a receipt.",
+  "清空白名单并停用渠道": "Clear allowlist and disable channel",
+  "改用自动发现": "Switch to automatic discovery",
+  "移出渠道白名单": "Remove from channel allowlist",
+  "将清空「{{channel}}」的最后一项并停用渠道。以后重新启用时，请先检查白名单。": "This removes the last entry for {{channel}} and disables the channel. Review its allowlist before re-enabling it.",
+  "将移除「{{channel}}」的最后一项。该渠道不再限制为白名单内模型，可能接收更多请求。": "This removes the last entry for {{channel}}. The channel will no longer restrict requests to allowlisted models and may receive more traffic.",
+  "仅从「{{channel}}」移除 {{model}}；不会删除发现记录、模型定价或其他渠道的配置。": "Removes {{model}} only from {{channel}}. Discovery records, model prices, and other channel settings are unchanged.",
+  "停用并清空": "Disable and clear",
+  "移除模型": "Remove model",
+  "未能确认渠道白名单已更新": "Could not confirm the channel allowlist update",
+  "已清空白名单并停用渠道": "Allowlist cleared and channel disabled",
+  "已改用自动发现": "Switched to automatic discovery",
+  "已移出渠道白名单": "Removed from channel allowlist",
+  "白名单状态已变化，请关闭并重新打开后再操作。": "The allowlist has changed. Close and reopen this dialog before retrying.",
+  "当前渠道白名单": "Current channel allowlist",
+  "移除 {{model}}": "Remove {{model}}",
+  "移除最后一项前，请选择停用渠道或改用自动发现。": "Before removing the last entry, choose to disable the channel or switch to automatic discovery.",
+  "该渠道已停用，不会接收新请求。": "This channel is disabled and will not receive new requests."
 }

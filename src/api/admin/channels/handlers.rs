@@ -112,6 +112,77 @@ fn append_discovered_model(ch: &mut Channel, model: &str) -> Result<bool, &'stat
     Ok(true)
 }
 
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EmptyAllowlist {
+    #[default]
+    Refuse,
+    DisableChannel,
+    AllowAutomatic,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveAllowlistModel {
+    model: String,
+    #[serde(default)]
+    on_empty: EmptyAllowlist,
+}
+
+fn remove_allowlist_model(
+    ch: &mut Channel,
+    removal: &RemoveAllowlistModel,
+) -> Result<bool, &'static str> {
+    if !ch.channel_type.has_runtime_dispatch() {
+        return Err("This channel does not support a model allowlist");
+    }
+    if removal.model.trim().is_empty() {
+        return Err("Model ID is required");
+    }
+    let keep = |model: &String| !model.eq_ignore_ascii_case(&removal.model);
+    let remaining = ch.models.iter().filter(|model| keep(model)).count();
+    if remaining == ch.models.len() {
+        return match removal.on_empty {
+            EmptyAllowlist::Refuse => Ok(false),
+            _ => Err("Model allowlist changed; refresh and retry"),
+        };
+    }
+    match (remaining, removal.on_empty) {
+        (0, EmptyAllowlist::Refuse) => {
+            return Err("Removing the last model requires an explicit channel mode")
+        }
+        (0, EmptyAllowlist::DisableChannel) => ch.status = "disabled".into(),
+        (0, EmptyAllowlist::AllowAutomatic) if !ch.is_enabled() => {
+            return Err("Channel was disabled; refresh and retry")
+        }
+        (0, EmptyAllowlist::AllowAutomatic) | (_, EmptyAllowlist::Refuse) => {}
+        (_, _) => return Err("Model allowlist changed; refresh and retry"),
+    }
+    ch.models.retain(keep);
+    Ok(true)
+}
+
+fn allowlist_edit_error(
+    id: &str,
+    error: crate::channel::ModelAllowlistEditError,
+    refusal: StatusCode,
+) -> (StatusCode, Json<Value>) {
+    use crate::channel::ModelAllowlistEditError;
+    match error {
+        ModelAllowlistEditError::NotFound => {
+            error_response("Channel not found", StatusCode::NOT_FOUND)
+        }
+        ModelAllowlistEditError::Refused(reason) => error_response(reason, refusal),
+        ModelAllowlistEditError::Storage(error) => {
+            tracing::error!("Failed to persist model allowlist for channel {id}: {error}");
+            error_response(
+                "Failed to save model allowlist",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        }
+    }
+}
+
 pub async fn handle_patch_channel(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -119,31 +190,48 @@ pub async fn handle_patch_channel(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let config = verify_admin(&state, &headers).await?;
-    let mut ch = state
-        .channel_store
-        .get(&id)
-        .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
-    let previous_image_endpoint = (
-        ch.base_url.clone(),
-        ch.channel_type,
-        ch.quirks.url_suffix.clone(),
-    );
-    // Separate intent: do not combine an append with unrelated channel edits.
+    // Single-field intents cannot overwrite other channel properties.
+    if let Some(removal) = body.get("remove_allowlist_model") {
+        let removal: RemoveAllowlistModel = serde_json::from_value(removal.clone())
+            .ok()
+            .filter(|_| body.as_object().is_some_and(|fields| fields.len() == 1))
+            .ok_or_else(|| {
+                error_response(
+                    "Expected one model allowlist removal",
+                    StatusCode::BAD_REQUEST,
+                )
+            })?;
+        let (ch, changed) = state
+            .channel_store
+            .edit_model_allowlist(&id, |ch| remove_allowlist_model(ch, &removal))
+            .map_err(|error| allowlist_edit_error(&id, error, StatusCode::CONFLICT))?;
+        if changed {
+            let admin_id = admin_id_from_session(&state, &headers).await;
+            record_audit(
+                &state,
+                &admin_id,
+                "channel_model_allowlist_remove",
+                &id,
+                None,
+                Some(
+                    serde_json::json!({"model": removal.model, "status": ch.status, "remaining_models": ch.models.len()}),
+                ),
+            );
+        }
+        return Ok(Json(
+            serde_json::json!({ "success": true, "data": mask_channel(&ch, None) }),
+        ));
+    }
     if let Some(model) = body.get("add_discovered_model") {
         let model = model
             .as_str()
             .filter(|_| body.as_object().is_some_and(|fields| fields.len() == 1))
             .ok_or_else(|| error_response("Expected a single model ID", StatusCode::BAD_REQUEST))?;
-        if append_discovered_model(&mut ch, model)
-            .map_err(|message| error_response(message, StatusCode::BAD_REQUEST))?
-        {
-            ch = state.channel_store.update(&id, ch).map_err(|error| {
-                tracing::error!("Failed to persist model allowlist for channel {id}: {error}");
-                error_response(
-                    "Failed to save model allowlist",
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                )
-            })?;
+        let (ch, changed) = state
+            .channel_store
+            .edit_model_allowlist(&id, |ch| append_discovered_model(ch, model))
+            .map_err(|error| allowlist_edit_error(&id, error, StatusCode::BAD_REQUEST))?;
+        if changed {
             let admin_id = admin_id_from_session(&state, &headers).await;
             record_audit(
                 &state,
@@ -158,6 +246,15 @@ pub async fn handle_patch_channel(
             serde_json::json!({ "success": true, "data": mask_channel(&ch, None) }),
         ));
     }
+    let mut ch = state
+        .channel_store
+        .get(&id)
+        .ok_or_else(|| error_response("Channel not found", StatusCode::NOT_FOUND))?;
+    let previous_image_endpoint = (
+        ch.base_url.clone(),
+        ch.channel_type,
+        ch.quirks.url_suffix.clone(),
+    );
     // 多 Key 应用需要「已存渠道」作 prev（按 id 定位旧 Key、迁移 legacy）。
     let prev = ch.clone();
 
@@ -1274,6 +1371,63 @@ mod tests {
             ch.models,
             vec!["existing".to_string(), "gpt-example".to_string()]
         );
+    }
+
+    #[test]
+    fn removing_models_preserves_discovery_and_requires_an_explicit_last_model_policy() {
+        use super::{remove_allowlist_model, EmptyAllowlist, RemoveAllowlistModel};
+        let mut ch = test_channel(ChannelType::OpenaiCompatible, "https://example.com");
+        ch.status = "enabled".into();
+        ch.models = vec!["first".into(), "LAST".into()];
+        ch.discovered_models = vec!["first".into(), "LAST".into(), "not-whitelisted".into()];
+        let remove = |model: &str, on_empty| RemoveAllowlistModel {
+            model: model.into(),
+            on_empty,
+        };
+        assert!(
+            remove_allowlist_model(&mut ch, &remove("first", EmptyAllowlist::AllowAutomatic))
+                .is_err()
+        );
+        assert_eq!(
+            remove_allowlist_model(&mut ch, &remove("FIRST", EmptyAllowlist::Refuse)),
+            Ok(true)
+        );
+        assert_eq!(
+            remove_allowlist_model(&mut ch, &remove("first", EmptyAllowlist::Refuse)),
+            Ok(false)
+        );
+        assert!(!ch.supports_model("first"));
+        assert!(remove_allowlist_model(&mut ch, &remove("last", EmptyAllowlist::Refuse)).is_err());
+        assert_eq!(ch.models, ["LAST"]);
+        assert!(ch.is_enabled());
+        let mut automatic = ch.clone();
+        automatic.status = "disabled".into();
+        assert!(remove_allowlist_model(
+            &mut automatic,
+            &remove("last", EmptyAllowlist::AllowAutomatic)
+        )
+        .is_err());
+        assert_eq!(automatic.models, ["LAST"]);
+        automatic.status = "enabled".into();
+        assert_eq!(
+            remove_allowlist_model(
+                &mut automatic,
+                &remove("last", EmptyAllowlist::AllowAutomatic)
+            ),
+            Ok(true)
+        );
+        assert!(automatic.is_enabled());
+        assert_eq!(
+            automatic.effective_models(),
+            ["first", "LAST", "not-whitelisted"]
+        );
+        assert_eq!(
+            remove_allowlist_model(&mut ch, &remove("last", EmptyAllowlist::DisableChannel)),
+            Ok(true)
+        );
+        assert!(!ch.is_enabled());
+        assert!(ch.models.is_empty());
+        assert_eq!(ch.discovered_models, ["first", "LAST", "not-whitelisted"]);
     }
 
     #[test]
