@@ -1380,7 +1380,6 @@ impl ChannelLastUseWrite {
     }
 }
 
-#[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ModelAllowlistEditError {
     #[error("Channel not found")]
@@ -1391,6 +1390,7 @@ pub(crate) enum ModelAllowlistEditError {
     Storage(#[source] anyhow::Error),
 }
 
+#[allow(dead_code)] // 预留/未接线（见 main.rs 债务清单）
 impl ChannelStore {
     pub fn new(store: Arc<FileStore>) -> Self {
         let s = Self {
