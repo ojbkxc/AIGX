@@ -13,6 +13,7 @@ import {
   buildActiveSummary,
   batchDropNote,
   buildConfigExport,
+  buildPurgePreviewPayload,
   clampNumInput,
   configuredButOff,
   confirmSkillOverwrite,
@@ -21,6 +22,8 @@ import {
   capError,
   exportPreviewHistory,
   filterRules,
+  formatPreviewMessages,
+  hasStructuredContent,
   importOverwriteItems,
   disableRulesAt,
   findBodySnippet,
@@ -44,6 +47,7 @@ import {
   undoSnapshot,
   warningReportText,
   settingsEqual,
+  SIMPLE_STRUCTURED_DEFAULTS,
   summaryTextWithOff,
   STATS_CSV_HELP,
   swapRules,
@@ -2010,6 +2014,179 @@ describe('parseRulesCsv', () => {
 
   it('单元格trim：前后空白剔除', () => {
     expect(parseRulesCsv(' a , b \n')).toEqual([{ from: 'a', to: 'b' }]);
+  });
+});
+
+describe('buildPurgePreviewPayload · 文本 / 图片两种预览形态', () => {
+  const settings = {} as PurgeSettings; // 载荷只透传配置，不读字段
+
+  it('文本模式：走旧 messages 路径，不带 prompt / provider', () => {
+    const p = buildPurgePreviewPayload('text', 'user: 你好', settings, ' gpt-4o ');
+    expect(p).not.toBeNull();
+    expect(p!.messages).toEqual([{ role: 'user', content: '你好' }]);
+    expect(p!.model).toBe('gpt-4o');
+    expect('prompt' in p!).toBe(false);
+    expect('provider' in p!).toBe(false);
+  });
+
+  it('文本模式：多消息角色前缀照旧解析；空样例 → null', () => {
+    const p = buildPurgePreviewPayload('text', 'system: 规则\nuser: 问题', settings, '');
+    expect(p!.messages).toEqual([
+      { role: 'system', content: '规则' },
+      { role: 'user', content: '问题' },
+    ]);
+    expect('model' in p!).toBe(false);
+    expect(buildPurgePreviewPayload('text', '   \n', settings, '')).toBeNull();
+  });
+
+  it('图片模式：样例原文作为单条 prompt，不解析角色前缀，带 provider 与 model', () => {
+    const p = buildPurgePreviewPayload('image', 'a red apple', settings, 'dall-e-3', 'openai');
+    expect(p).toEqual({
+      settings,
+      prompt: 'a red apple',
+      model: 'dall-e-3',
+      provider: 'openai',
+    });
+    expect('messages' in p!).toBe(false);
+    // 角色前缀行在图片模式下不是消息分隔符：整段原文就是 prompt
+    const withPrefix = buildPurgePreviewPayload('image', 'user: a cat', settings, '', '');
+    expect(withPrefix!.prompt).toBe('user: a cat');
+    expect('messages' in withPrefix!).toBe(false);
+  });
+
+  it('图片模式：空白样例 → null；model / provider 空白不传字段', () => {
+    expect(buildPurgePreviewPayload('image', '  \n ', settings, '', '')).toBeNull();
+    const p = buildPurgePreviewPayload('image', 'x', settings, '  ', '  ');
+    expect('model' in p!).toBe(false);
+    expect('provider' in p!).toBe(false);
+  });
+
+  it('图片模式：不给 provider 时不凭空造字段', () => {
+    const p = buildPurgePreviewPayload('image', 'x', settings, 'flux', '');
+    expect(p!.prompt).toBe('x');
+    expect('provider' in p!).toBe(false);
+  });
+});
+
+describe('formatPreviewMessages（预览结果格式化）', () => {
+  it('单条 → 原文（不加 [role] 前缀，保持复制即用）', () => {
+    expect(formatPreviewMessages([{ role: 'user', content: '你好' }])).toBe('你好');
+  });
+
+  it('多条 → 逐条 [role] 标记 + 空行分隔；content 为 null 按空串', () => {
+    expect(
+      formatPreviewMessages([
+        { role: 'system', content: '规则' },
+        { role: 'user', content: null },
+      ]),
+    ).toBe('[system]\n规则\n\n[user]\n');
+  });
+});
+
+describe('恢复简洁默认（结构化提示补丁）', () => {
+  const base = {
+    structured_prompt: true,
+    active_template: 'tpl',
+    structured_suffix: '请给结论',
+  } as unknown as PurgeSettings;
+
+  it('补丁关闭结构化提示、清空模板选择与后缀', () => {
+    expect(SIMPLE_STRUCTURED_DEFAULTS).toEqual({
+      structured_prompt: false,
+      active_template: '',
+      structured_suffix: '',
+    });
+    expect(hasStructuredContent(base)).toBe(true);
+    expect(
+      hasStructuredContent({
+        ...base,
+        structured_prompt: false,
+        active_template: '',
+        structured_suffix: '',
+      }),
+    ).toBe(false);
+  });
+
+  it('只有空白后缀 / 模板名 → 不算可清内容（按钮禁用）', () => {
+    expect(
+      hasStructuredContent({
+        ...base,
+        structured_prompt: false,
+        active_template: '  ',
+        structured_suffix: ' \n',
+      }),
+    ).toBe(false);
+    expect(
+      hasStructuredContent({ ...base, structured_prompt: true, active_template: '', structured_suffix: '' }),
+    ).toBe(true);
+    expect(
+      hasStructuredContent({ ...base, structured_prompt: false, active_template: 'x', structured_suffix: '' }),
+    ).toBe(true);
+  });
+});
+
+describe('破甲控制台 UI 接线（源码判据）', () => {
+  const source = fs.readFileSync(path.resolve(__dirname, 'PurgeConsole.tsx'), 'utf8');
+  const settingsSource = fs.readFileSync(
+    path.resolve(__dirname, '..', 'components', 'purge-settings.tsx'),
+    'utf8',
+  );
+
+  it('固定套用预设 id 挂 datalist，候选来自预设库一页（limit 200），仍可手输', () => {
+    expect(source).toMatch(/list="purge-auto-preset-ids"/);
+    expect(source).toMatch(/<datalist id="purge-auto-preset-ids">/);
+    expect(source).toMatch(/listPurgePresets\(\{ limit: 200 \}\)/);
+    expect(source).toMatch(/<option key=\{item\.id\} value=\{item\.id\}>/);
+    // 候选不改变保存语义：输入框仍是直接 patch 草稿
+    expect(source).toMatch(/patch\(\{ auto_preset_id: event\.target\.value \}\)/);
+  });
+
+  it('预览区有文本 / 图片模式切换与图片模式说明', () => {
+    expect(source).toMatch(/data-testid="purge-preview-mode-text"/);
+    expect(source).toMatch(/data-testid="purge-preview-mode-image"/);
+    expect(source).toMatch(/data-testid="purge-preview-image-hint"/);
+  });
+
+  it('恢复简洁默认按钮只 patch 草稿，不直接 PUT', () => {
+    expect(source).toMatch(/data-testid="purge-structured-simple-default"/);
+    expect(source).toMatch(/patch\(SIMPLE_STRUCTURED_DEFAULTS\)/);
+    expect(source).toMatch(/onClick=\{restoreSimpleStructuredDefaults\}/);
+  });
+
+  it('开关区有「即时生效 / 表单需保存」统一说明', () => {
+    expect(settingsSource).toMatch(/data-testid="purge-switch-save-hint"/);
+    expect(settingsSource).toContain('开关改动即时生效；表单字段需点底部「保存」生效。');
+  });
+});
+
+describe('新增破甲 i18n key 三语齐全', () => {
+  const keys = [
+    '文本',
+    '预览模式',
+    '图片模式按 /v1/images/* 的同一治理链预演：网关提示词与按模型套用的预设（含通用兜底）都会前插到 prompt。',
+    '粘贴图片 prompt（按 /v1/images/* 同一治理链预演）',
+    '供应商（可选）',
+    '留空则不带供应商',
+    '去预设库配置',
+    '恢复简洁默认',
+    '已恢复简洁默认草稿：关闭结构化提示、清空模板选择与后缀，保存后生效',
+    '开关改动即时生效；表单字段需点底部「保存」生效。',
+    '图片模型命中通用兜底时会把通用预设正文（约 6 KB）前插到图片 prompt，增加 prompt token；建议给图片模型配更短的 exact/pinned 预设。',
+  ];
+
+  it('zh / en / zh-Hant 都有这些 key 且值非空', () => {
+    const bundles = ['zh', 'en', 'zh-Hant'].map(
+      (lang) =>
+        JSON.parse(
+          fs.readFileSync(path.resolve(__dirname, '..', 'i18n', `${lang}.json`), 'utf8'),
+        ) as Record<string, string>,
+    );
+    for (const bundle of bundles) {
+      for (const key of keys) {
+        expect(typeof bundle[key], key).toBe('string');
+        expect(bundle[key].trim(), key).not.toBe('');
+      }
+    }
   });
 });
 

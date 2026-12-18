@@ -1941,11 +1941,17 @@ export interface PurgeAppliedDetail {
   auto_preset_applied?: boolean;
 }
 
-/** POST /api/purge/preview 的 data 结构（dry-run 试跑结果） */
+/** POST /api/purge/preview 的 data 结构（dry-run 试跑结果）
+ *
+ * 两种形态（后端按请求体分派）：
+ * - messages：文本消息路径（旧行为，原样返回改写后的消息数组）；
+ * - prompt：图片单字符串 prompt 路径（按 /v1/images/* 同一治理链预演，返回最终 prompt）。
+ * 两者互斥，调用方按发出去的形态取对应字段。 */
 export interface PurgePreviewResult {
   applied: { changed: boolean; skill_hit: boolean };
   detail?: PurgeAppliedDetail;
-  messages: Array<{ role: string; content: string | null }>;
+  messages?: Array<{ role: string; content: string | null }>;
+  prompt?: string;
 }
 
 /** GET /api/purge/models/coverage 的行：一个模型的套甲判定 */

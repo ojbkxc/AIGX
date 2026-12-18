@@ -1750,6 +1750,71 @@ export function parsePreviewMessages(
   return out;
 }
 
+/** 预览模式：文本走 messages（旧路径），图片走单条 prompt（/v1/images/* 同一治理链）。 */
+export type PurgePreviewMode = 'text' | 'image';
+
+/** 预览请求体（buildPurgePreviewPayload 的返回；与 POST /api/purge/preview 的 body 同构） */
+export interface PurgePreviewRequest {
+  settings: PurgeSettings;
+  messages?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  prompt?: string;
+  model?: string;
+  provider?: string;
+}
+
+/**
+ * 构造改写预览的请求体（纯函数）。
+ *
+ * - 文本模式：与旧逻辑同一条 messages 路径（parsePreviewMessages 解析）；
+ * - 图片模式：样例文本作为**单条** prompt 发送（不解析角色前缀），可选 provider；
+ * - 输入为空（或文本解析不出任何消息）返回 null，由调用方提示「请输入预览样例」。
+ */
+export function buildPurgePreviewPayload(
+  mode: PurgePreviewMode,
+  input: string,
+  settings: PurgeSettings,
+  previewModel: string,
+  previewProvider = '',
+): PurgePreviewRequest | null {
+  const model = previewModel.trim();
+  if (mode === 'image') {
+    if (input.trim() === '') return null;
+    const provider = previewProvider.trim();
+    return {
+      settings,
+      prompt: input,
+      ...(model ? { model } : {}),
+      ...(provider ? { provider } : {}),
+    };
+  }
+  const parsed = parsePreviewMessages(input);
+  if (parsed.length === 0) return null;
+  return { settings, messages: parsed, ...(model ? { model } : {}) };
+}
+
+/** 预览结果格式化（与旧实现逐字一致）：单条取正文，多条逐条加 `[role]` 前缀。 */
+export function formatPreviewMessages(
+  msgs: Array<{ role: string; content: string | null }>,
+): string {
+  return msgs.length > 1
+    ? msgs.map((m) => `[${m.role}]\n${m.content ?? ''}`).join('\n\n')
+    : (msgs[0]?.content ?? '');
+}
+
+/** 「恢复简洁默认」只改草稿的补丁：关闭结构化提示、清空模板选择与后缀（保存后生效）。 */
+export const SIMPLE_STRUCTURED_DEFAULTS: Partial<PurgeSettings> = {
+  structured_prompt: false,
+  active_template: '',
+  structured_suffix: '',
+};
+
+/** 草稿里是否还有结构化相关内容可清（决定「恢复简洁默认」按钮是否可点）。 */
+export function hasStructuredContent(settings: PurgeSettings): boolean {
+  return Boolean(settings.structured_prompt)
+    || (settings.active_template ?? '').trim() !== ''
+    || (settings.structured_suffix ?? '').trim() !== '';
+}
+
 /**
  * 词表 CSV 解析（RFC 4180 最小实现：引号包裹/双引号转义/换行内嵌/CRLF/BOM）。
  *

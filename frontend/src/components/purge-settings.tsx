@@ -37,7 +37,12 @@ export const SwitchRows = memo(function SwitchRows({
   t: TFunction;
 }): JSX.Element {
   return (
-    <div className="purge-switch-grid">
+    <>
+      {/* 开关与表单字段的保存语义不同：开关点一下即时落库，文本框要按底部「保存」 */}
+      <p className="purge-hint" data-testid="purge-switch-save-hint">
+        {t('开关改动即时生效；表单字段需点底部「保存」生效。')}
+      </p>
+      <div className="purge-switch-grid">
       {switchSections.map(({ title, icon: Icon }, column) => (
         <div className="purge-switch-section" key={title}>
           <h3><Icon size={16} aria-hidden />{t(title)}</h3>
@@ -65,7 +70,8 @@ export const SwitchRows = memo(function SwitchRows({
           })}
         </div>
       ))}
-    </div>
+      </div>
+    </>
   );
 });
 

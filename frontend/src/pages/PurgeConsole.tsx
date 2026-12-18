@@ -86,6 +86,7 @@ import {
   PREVIEW_HISTORY_ITEM_MAX,
   REASONING_FLOORS,
   RULE_TABLE_CAP,
+  SIMPLE_STRUCTURED_DEFAULTS,
   STATS_CSV_HELP,
   SWITCHES,
   TEMPLATES_CAP,
@@ -93,6 +94,7 @@ import {
   batchDropNote,
   buildActiveSummary,
   buildConfigExport,
+  buildPurgePreviewPayload,
   capError,
   clampNumInput,
   collectCapOverflows,
@@ -106,8 +108,10 @@ import {
   filterRules,
   findBodySnippet,
   findDuplicates,
+  formatPreviewMessages,
   formatUptime,
   handoffStorage,
+  hasStructuredContent,
   importOverwriteItems,
   lastRunNote,
   lsRemoveStable,
@@ -118,7 +122,6 @@ import {
   numRawOf,
   parseBatchRules,
   parsePreviewHistoryJson,
-  parsePreviewMessages,
   parseRulesCsvDetailed,
   parseTemplateJson,
   persistPreviewHistory,
@@ -154,6 +157,7 @@ import type {
   BoolKey,
   DraftBackup,
   NumKey,
+  PurgePreviewMode,
   SettingsDiffItem,
 } from '../lib/purge-logic';
 
@@ -1184,6 +1188,15 @@ export default function PurgeConsole(): JSX.Element {
   const [previewSavedOnly, setPreviewSavedOnly] = useState(false);
   /** 预览时套用的模型（非空则一并预演「按模型自动套用」的预设前插） */
   const [previewModel, setPreviewModel] = useState('');
+  /**
+   * 预览模式：文本（messages，旧行为，默认）/ 图片（单条 prompt，按 /v1/images/* 同一治理链预演）。
+   * 默认 'text' —— 不开图片模式时整条链路与旧版一致。
+   */
+  const [previewMode, setPreviewMode] = useState<PurgePreviewMode>('text');
+  /** 图片预览的 provider（可选；留空则不传，后端按无提供商处理） */
+  const [previewProvider, setPreviewProvider] = useState('');
+  /** 「固定套用预设 id」的候选项（预设库一页 id/title；加载失败保持空表，不阻塞手输与保存） */
+  const [presetIdOptions, setPresetIdOptions] = useState<Array<{ id: string; title: string }>>([]);
   /** 通用确认弹窗（替代原生 window.confirm） */
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const savedForDiff = data?.settings;
@@ -1546,6 +1559,26 @@ export default function PurgeConsole(): JSX.Element {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 「固定套用预设 id」候选：拉预设库一页（id + title）做 datalist 候选项。
+  // 只拉一次；失败静默降级（候选项空表，输入框照常手输，不阻塞保存）。
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await api.listPurgePresets({ limit: 200 });
+        if (!alive) return;
+        const items = res?.data?.items;
+        if (!Array.isArray(items)) return;
+        setPresetIdOptions(items.map((item) => ({ id: item.id, title: item.title })));
+      } catch {
+        // 预设库不可用：候选项留空，手输照常
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   /** 底部保存：校验数字 → 夹取到合法区间 → PUT 整份草稿 */
   /** 编辑中把草稿写进本地备份（dirty 才写；保存成功后清掉） */
@@ -2126,13 +2159,15 @@ export default function PurgeConsole(): JSX.Element {
   /**
    * 改写预览：以当前草稿为配置试跑样例输入（dry-run，不写统计、不落库）。
    *
-   * 输入支持角色前缀行（`system:`/`user:`/`assistant:` 开头开新消息，
-   * 见 `parsePreviewMessages`）；裸文本仍视作单条 user。
-   * 多消息时输出整段对话（每条前带 `[role]` 标记），单条时保持原文
-   * 不加标记（老习惯：复制粘贴直接可用）。
+   * 两种模式（默认文本，旧行为不变）：
+   * - 文本：输入支持角色前缀行（`system:`/`user:`/`assistant:` 开头开新消息，
+   *   见 `parsePreviewMessages`）；裸文本仍视作单条 user。多消息时输出整段对话
+   *   （每条前带 `[role]` 标记），单条时保持原文不加标记。
+   * - 图片：样例文本作为**单条** `prompt` 发送，按 `/v1/images/*` 同一治理链预演
+   *   （网关提示词 + 按模型套用的预设含通用兜底），展示返回的最终 prompt。
    */
   const runPreview = useCallback(
-    async (inputOverride?: string): Promise<void> => {
+    async (inputOverride?: string, modeOverride?: PurgePreviewMode): Promise<void> => {
     const current = draftRef.current;
     // **用 ref 而不是 state 做并发判据**：`setPreviewing(true)` 是异步的，快速连点
     // 两次时第二次调用读到的还是旧的 `previewing=false`，会穿透判据发出两个请求；
@@ -2147,8 +2182,9 @@ export default function PurgeConsole(): JSX.Element {
     // 单条词表规则的「试」按钮传 override：setState 是异步的，直接用 state
     // 会拿到上一次的样例（跑出来的结果对不上点的那一行）。
     const input = inputOverride ?? previewInput;
-    const parsed = parsePreviewMessages(input);
-    if (parsed.length === 0) {
+    const mode = modeOverride ?? previewMode;
+    const request = buildPurgePreviewPayload(mode, input, settings, previewModel, previewProvider);
+    if (!request) {
       // P1-11（UI-AUDIT-2）：这个早退分支在锁**之后**、try/finally **之前** ——
       // 不复位的话，一次空样例输入就会让 previewingRef 永久为 true，
       // 本页生命周期内所有预览/「试」都会被并发判据静默拦掉。
@@ -2158,24 +2194,22 @@ export default function PurgeConsole(): JSX.Element {
     }
     setPreviewing(true);
     try {
-      const res = await api.previewPurge({
-        settings,
-        messages: parsed,
-        // 空串不传：后端按纯治理处理（旧行为）
-        model: previewModel.trim() || undefined,
-      });
+      const res = await api.previewPurge(request);
       if (!res.success || !res.data) throw new Error('preview failed');
-      const back = res.data.messages;
-      const fmt = (msgs: Array<{ role: string; content: string | null }>): string =>
-        msgs.length > 1
-          ? msgs
-              .map((m) => `[${m.role}]\n${m.content ?? ''}`)
-              .join('\n\n')
-          : (msgs[0]?.content ?? '');
-      // diff 基线：输入原样（角色标记与输出同构）；辅助消息（消息数变化时
-      // 逐条配对不可靠）退化为整红整绿。
-      setPreviewBase(fmt(parsed.map((m) => ({ role: m.role, content: m.content }))));
-      setPreviewOut(fmt(back));
+      if (mode === 'image') {
+        const out = res.data.prompt;
+        if (typeof out !== 'string') throw new Error('preview failed');
+        // 图片模式：输入样例即基线，返回的最终 prompt 与它做 diff
+        setPreviewBase(input);
+        setPreviewOut(out);
+      } else {
+        const back = res.data.messages;
+        if (!Array.isArray(back)) throw new Error('preview failed');
+        // diff 基线：输入原样（角色标记与输出同构）；辅助消息（消息数变化时
+        // 逐条配对不可靠）退化为整红整绿。
+        setPreviewBase(formatPreviewMessages(request.messages ?? []));
+        setPreviewOut(formatPreviewMessages(back));
+      }
       setPreviewMeta(res.data.applied);
       setPreviewDetail(res.data.detail ?? null);
       // 试跑成功才入历史（失败/校验不过的输入不记）；超长样例不入库
@@ -2198,8 +2232,27 @@ export default function PurgeConsole(): JSX.Element {
     }
     },
     // 不再依赖 `previewing`：判据已改用 ref，留着它会让 callback 每次预览都重建
-    [addToast, previewInput, previewModel, previewSavedOnly, t],
+    [addToast, previewInput, previewMode, previewModel, previewProvider, previewSavedOnly, t],
   );
+
+  /** 切换预览模式：清掉上一次结果，避免旧模式的 diff 挂在新模式下被误读 */
+  const changePreviewMode = useCallback(
+    (mode: PurgePreviewMode): void => {
+      if (previewMode === mode) return;
+      setPreviewMode(mode);
+      setPreviewOut(null);
+      setPreviewBase(null);
+      setPreviewMeta(null);
+      setPreviewDetail(null);
+    },
+    [previewMode],
+  );
+
+  /** 「恢复简洁默认」：只改草稿（关结构化提示、清模板选择与后缀），保存后生效 */
+  const restoreSimpleStructuredDefaults = useCallback((): void => {
+    patch(SIMPLE_STRUCTURED_DEFAULTS);
+    addToast(t('已恢复简洁默认草稿：关闭结构化提示、清空模板选择与后缀，保存后生效'), 'success');
+  }, [addToast, patch, t]);
 
   /**
    * 「试」单条词表规则：用它自己的原文做预览样例并立刻跑一次。
@@ -2207,14 +2260,16 @@ export default function PurgeConsole(): JSX.Element {
    * 为什么直接跑而不是只填样例：用户点「试」就是想立刻看到「这条到底命中没
    * 命中」（表序、停用、链式改写都会影响结果），再让他手动点一次预览是多余
    * 的一步。override 参数是为了避开 setState 异步——见 runPreview 的注释。
+   * 「试」永远走文本 messages 路径（规则正是文本改写链），不随预览模式变。
    */
   const probeRule = useCallback(
     (rule: PurgeRewriteRule): void => {
       const sample = skillKeywordSample(rule.from);
       if (!sample) return;
       setPreviewInput(sample);
+      setPreviewMode('text');
       focusFixTarget('preview');
-      void runPreview(sample);
+      void runPreview(sample, 'text');
     },
     [runPreview],
   );
@@ -3717,8 +3772,17 @@ export default function PurgeConsole(): JSX.Element {
               hint={t('留空 = 按模型自动匹配；名字对不上就不套，预设正文原样前插到 system 提示词')}
               value={draft.auto_preset_id ?? ''}
               onChange={(event) => patch({ auto_preset_id: event.target.value })}
+              list="purge-auto-preset-ids"
               data-purge-fix="auto-preset-id"
             />
+            {/* 候选项来自预设库一页（id/title）；输入框仍可手输任意 id */}
+            <datalist id="purge-auto-preset-ids">
+              {presetIdOptions.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title}
+                </option>
+              ))}
+            </datalist>
           </div>
         </Card>
 
@@ -3744,6 +3808,16 @@ export default function PurgeConsole(): JSX.Element {
         title={t('结构化模板')}
         actions={
           <>
+            {/* 一键回到「不留结构化内容」的草稿：关开关 + 清模板选择 + 清后缀（只改草稿，保存后生效） */}
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="purge-structured-simple-default"
+              disabled={!hasStructuredContent(draft)}
+              onClick={restoreSimpleStructuredDefaults}
+            >
+              {t('恢复简洁默认')}
+            </Button>
             <Button variant="outline" size="sm" onClick={addTemplate}>
               {t('添加模板')}
             </Button>
@@ -4305,6 +4379,8 @@ export default function PurgeConsole(): JSX.Element {
           /api/purge/models/coverage，旧后端 404 时也能看到 */}
       <p className="purge-hint" data-testid="purge-image-hint">
         {t('图片请求（/v1/images/*）与文本请求用同一套破甲规则：网关提示词与按模型套用的预设（含通用兜底）都会前插到 prompt。图片模型也可按需配置 exact/pinned 预设，或在「系统设置 → 网关 → 系统提示词 → 按模型覆盖」用 gateway_prompt.models["<图片模型>"] 覆盖。')}
+        {' '}
+        {t('图片模型命中通用兜底时会把通用预设正文（约 6 KB）前插到图片 prompt，增加 prompt token；建议给图片模型配更短的 exact/pinned 预设。')}
         <button
           type="button"
           className="purge-hint-link"
@@ -4419,10 +4495,43 @@ export default function PurgeConsole(): JSX.Element {
             />
           </div>
         )}
+        {/* 预览模式：文本走 messages（旧行为，默认）；图片把样例作为单条 prompt，
+            按 /v1/images/* 同一治理链预演（网关提示词 + 预设含通用兜底） */}
+        <div className="purge-rule-toggle" role="group" aria-label={t('预览模式')}>
+          <button
+            type="button"
+            className={`purge-preset-chip${previewMode === 'text' ? ' is-active' : ''}`}
+            aria-pressed={previewMode === 'text'}
+            data-testid="purge-preview-mode-text"
+            disabled={previewing}
+            onClick={() => changePreviewMode('text')}
+          >
+            {t('文本')}
+          </button>
+          <button
+            type="button"
+            className={`purge-preset-chip${previewMode === 'image' ? ' is-active' : ''}`}
+            aria-pressed={previewMode === 'image'}
+            data-testid="purge-preview-mode-image"
+            disabled={previewing}
+            onClick={() => changePreviewMode('image')}
+          >
+            {t('图片')}
+          </button>
+        </div>
+        {previewMode === 'image' ? (
+          <p className="purge-hint" data-testid="purge-preview-image-hint">
+            {t('图片模式按 /v1/images/* 的同一治理链预演：网关提示词与按模型套用的预设（含通用兜底）都会前插到 prompt。')}
+          </p>
+        ) : null}
         <Textarea
           label={t('样例输入')}
           rows={3}
-          placeholder={t('粘贴 user 消息试跑；或用 system:/user:/assistant: 行前缀粘贴整段对话（多消息参与归一化与改写）。dry-run，不发送请求、不写统计')}
+          placeholder={
+            previewMode === 'image'
+              ? t('粘贴图片 prompt（按 /v1/images/* 同一治理链预演）')
+              : t('粘贴 user 消息试跑；或用 system:/user:/assistant: 行前缀粘贴整段对话（多消息参与归一化与改写）。dry-run，不发送请求、不写统计')
+          }
           value={previewInput}
           onChange={(event) => setPreviewInput(event.target.value)}
         />
@@ -4453,6 +4562,21 @@ export default function PurgeConsole(): JSX.Element {
               onChange={(event) => setPreviewModel(event.target.value)}
             />
           </label>
+          {/* 图片模式可选 provider（留空不传；文本模式不需要） */}
+          {previewMode === 'image' ? (
+            <label className="purge-rule-toggle" title={t('留空则不带供应商')}>
+              <span className="purge-hint">{t('供应商（可选）')}</span>
+              <input
+                type="text"
+                className="form-input"
+                style={{ width: 160, marginLeft: 6 }}
+                placeholder={t('留空则不带供应商')}
+                value={previewProvider}
+                disabled={previewing}
+                onChange={(event) => setPreviewProvider(event.target.value)}
+              />
+            </label>
+          ) : null}
         </div>
         {previewOut !== null ? (
           <>
@@ -4651,6 +4775,7 @@ export {
   PREVIEW_HISTORY_ITEM_MAX,
   REASONING_FLOORS,
   RULE_TABLE_CAP,
+  SIMPLE_STRUCTURED_DEFAULTS,
   STATS_CSV_HELP,
   SWITCHES,
   TEMPLATES_CAP,
@@ -4658,6 +4783,7 @@ export {
   batchDropNote,
   buildActiveSummary,
   buildConfigExport,
+  buildPurgePreviewPayload,
   capError,
   clampNumInput,
   collectCapOverflows,
@@ -4672,8 +4798,10 @@ export {
   filterRules,
   findBodySnippet,
   findDuplicates,
+  formatPreviewMessages,
   formatUptime,
   handoffStorage,
+  hasStructuredContent,
   importOverwriteItems,
   lastRunNote,
   lsRemoveStable,
@@ -4730,6 +4858,8 @@ export type {
   PresetFilter,
   PreviewDiffRow,
   PurgeExportMeta,
+  PurgePreviewMode,
+  PurgePreviewRequest,
   RulesTidyResult,
   SettingsDiffItem,
 } from '../lib/purge-logic';

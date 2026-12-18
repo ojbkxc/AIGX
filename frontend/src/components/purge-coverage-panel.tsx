@@ -38,7 +38,7 @@ function metaOf(kind: PurgeCoverageRow['match_kind']): MatchBadge {
   return MATCH_META.find((m) => m.kind === kind) ?? MATCH_META[4];
 }
 
-type Filter = 'all' | 'covered' | 'uncovered' | 'weak';
+type Filter = 'all' | 'covered' | 'uncovered' | 'weak' | 'image';
 
 /** 弱匹配：只按厂商族或通用兜底套上的，效果不如同名命中。 */
 function isWeak(row: PurgeCoverageRow): boolean {
@@ -103,6 +103,8 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
       if (filter === 'covered' && !covered) return false;
       if (filter === 'uncovered' && covered) return false;
       if (filter === 'weak' && !isWeak(r)) return false;
+      // 只看图片模型：旧后端 image_model 缺省按文本模型处理，不误命中
+      if (filter === 'image' && r.image_model !== true) return false;
       if (!needle) return true;
       return (
         r.model.toLowerCase().includes(needle) ||
@@ -168,6 +170,11 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
           })}
         </p>
       ) : null}
+      {data.rows.some((r) => r.image_model === true) ? (
+        <p className="purge-coverage-hint" data-testid="purge-coverage-image-token-hint">
+          {t('图片模型命中通用兜底时会把通用预设正文（约 6 KB）前插到图片 prompt，增加 prompt token；建议给图片模型配更短的 exact/pinned 预设。')}
+        </p>
+      ) : null}
 
       {/* 总开关/自动套用没开时，先提示开（新手最常见的「配了但不生效」） */}
       {!data.flags.enabled || !data.flags.auto_preset ? (
@@ -197,6 +204,7 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
               ['covered', '已套甲'],
               ['uncovered', '未套甲'],
               ['weak', '弱匹配'],
+              ['image', '图片模型'],
             ] as Array<[Filter, string]>
           ).map(([key, label]) => (
             <button
@@ -246,6 +254,20 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
                 </span>
               ) : row.match_kind === 'none' ? (
                 <span className="purge-coverage-preset is-empty">{t('预设库没有这家的内容')}</span>
+              ) : null}
+              {row.match_kind === 'none' && onRowClick ? (
+                <button
+                  type="button"
+                  className="purge-coverage-link"
+                  data-testid="purge-coverage-row-configure"
+                  onClick={(event) => {
+                    // 阻止冒泡：li 自身也绑了 onRowClick，不拦会跳两次
+                    event.stopPropagation();
+                    onRowClick(row);
+                  }}
+                >
+                  {t('去预设库配置')}
+                </button>
               ) : null}
               {row.in_fallback ? (
                 <span className="purge-coverage-fallback" title={t('在异源递进列表里')}>

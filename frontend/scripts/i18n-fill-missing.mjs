@@ -26,11 +26,14 @@ const root = path.resolve(__dirname, '..');
 const srcDir = path.join(root, 'src');
 const zhPath = path.join(srcDir, 'i18n', 'zh.json');
 const enPath = path.join(srcDir, 'i18n', 'en.json');
+const hantPath = path.join(srcDir, 'i18n', 'zh-Hant.json');
+const hantBaselinePath = path.join(__dirname, 'i18n-zh-Hant.baseline.json');
 
 const args = new Set(process.argv.slice(2));
 const CHECK_ONLY = args.has('--check');
 const DRY_RUN = args.has('--dry-run');
 const CHECK_TODO = args.has('--check-todo');
+const WRITE_HANT_BASELINE = args.has('--write-hant-baseline');
 
 /** 只匹配「独立的」 t(...) 调用（排除 Element( / .t( 等误伤） */
 // 前置不能是单词字符 / $ / . —— 否则 `createElement(`、`foo.t(` 会被误当 i18n 调用。
@@ -70,6 +73,19 @@ function main() {
 
   const zh = JSON.parse(fs.readFileSync(zhPath, 'utf8'));
   const en = JSON.parse(fs.readFileSync(enPath, 'utf8'));
+  const hant = fs.existsSync(hantPath) ? JSON.parse(fs.readFileSync(hantPath, 'utf8')) : {};
+
+  // zh-Hant 是备用/参考语言包（不在 SUPPORTED_LANGS 中），历史缺口用基线冻结；
+  // `--write-hant-baseline` 刷新基线，`--check` 只拦「基线之外的新增缺失」。
+  const hantReferenceKeys = new Set([...keys, ...Object.keys(zh)]);
+  const missingInHant = [...hantReferenceKeys].filter(
+    (k) => !Object.prototype.hasOwnProperty.call(hant, k)
+  ).sort((a, b) => a.localeCompare(b));
+  if (WRITE_HANT_BASELINE) {
+    fs.writeFileSync(hantBaselinePath, JSON.stringify(missingInHant, null, 2) + '\n', 'utf8');
+    console.log(`[i18n] 已写入 zh-Hant 缺失基线：${missingInHant.length} 个 key`);
+    return;
+  }
 
   // --check-todo：只检查 en.json 里是否有 [TODO en] 占位值
   if (CHECK_TODO) {
@@ -141,6 +157,32 @@ function main() {
     console.log('[i18n] ✓ zh / en key 集合完全一致');
   }
 
+  // zh-Hant 缺失基线检查：基线内是已登记的历史缺口（只告警），基线外的新增缺失是回归。
+  const hantBaseline = fs.existsSync(hantBaselinePath)
+    ? new Set(JSON.parse(fs.readFileSync(hantBaselinePath, 'utf8')))
+    : null;
+  const missingHantBaselineWarn = hantBaseline === null;
+  const newHantMissing = hantBaseline === null
+    ? []
+    : missingInHant.filter((k) => !hantBaseline.has(k));
+  const staleHantBaseline = hantBaseline === null
+    ? []
+    : [...hantBaseline].filter((k) => !missingInHant.includes(k));
+  console.log(
+    `[i18n] zh-Hant.json=${Object.keys(hant).length}  缺失=${missingInHant.length}` +
+    (hantBaseline ? `  基线=${hantBaseline.size}  新增=${newHantMissing.length}` : '')
+  );
+  if (newHantMissing.length > 0) {
+    console.warn(`[i18n] ⚠ zh-Hant 新增缺失 ${newHantMissing.length} 个 key（基线外）：`);
+    newHantMissing.slice(0, 20).forEach((k) => console.warn(`  - (无繁体) ${k}`));
+  }
+  if (staleHantBaseline.length > 0) {
+    console.warn(`[i18n] ⚠ zh-Hant 基线有 ${staleHantBaseline.length} 个 key 已补齐，可重跑 --write-hant-baseline 更新`);
+  }
+  if (missingHantBaselineWarn) {
+    console.warn(`[i18n] ⚠ 缺少 zh-Hant 缺失基线文件：${path.basename(hantBaselinePath)}（新缺失不会被拦截）`);
+  }
+
   if (CHECK_ONLY) {
     const bad = missingInZh.length + missingInEn.length;
     if (bad > 0) {
@@ -155,6 +197,15 @@ function main() {
       console.error(`[i18n] 检查失败：${parts.join('，')}`);
       for (const k of missingInZh.slice(0, 10)) console.error(`  - (无中文) ${k}`);
       for (const k of missingInEn.slice(0, 10)) console.error(`  - (无英文) ${k}`);
+      process.exit(1);
+    }
+    if (missingHantBaselineWarn) {
+      console.error(`[i18n] 检查失败：缺少 zh-Hant 缺失基线文件 ${path.basename(hantBaselinePath)}`);
+      process.exit(1);
+    }
+    if (newHantMissing.length > 0) {
+      console.error(`[i18n] 检查失败：zh-Hant 新增缺失 ${newHantMissing.length} 个 key`);
+      newHantMissing.slice(0, 20).forEach((k) => console.error(`  - (无繁体) ${k}`));
       process.exit(1);
     }
     return;

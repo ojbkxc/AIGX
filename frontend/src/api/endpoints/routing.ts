@@ -177,11 +177,18 @@ export const endpoints = {
     );
   },
   // 破甲改写试跑（dry-run：不写统计、不落库）
+  // 两种请求形态（后端按 messages 优先分派）：
+  // - messages：文本消息路径（旧行为，逐字节不变）；
+  // - prompt：图片单字符串 prompt（按 /v1/images/* 同一治理链预演，可带 provider）。
   previewPurge: (payload: {
     settings?: PurgeSettings;
-    messages: Array<{ role: string; content: string }>;
+    messages?: Array<{ role: string; content: string }>;
+    /** 图片 prompt（与 messages 二选一；同时给时后端走 messages） */
+    prompt?: string;
     /** 可选：给了就一并预演「按模型自动套用」的预设前插（与数据面同链） */
     model?: string;
+    /** 可选（仅 prompt 形态有意义）：按提供商预演（pinned 等口径可能用到） */
+    provider?: string;
   }): Promise<ApiResponse<PurgePreviewResult>> =>
     request<ApiResponse<PurgePreviewResult>>('POST', `${API_BASE}/purge/preview`, payload),
   // 清零破甲统计（把此刻作为新的观察基线；只清计数，不动配置）

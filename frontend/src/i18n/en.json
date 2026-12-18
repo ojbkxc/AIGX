@@ -9472,5 +9472,16 @@
   "当前渠道白名单": "Current channel allowlist",
   "移除 {{model}}": "Remove {{model}}",
   "移除最后一项前，请选择停用渠道或改用自动发现。": "Before removing the last entry, choose to disable the channel or switch to automatic discovery.",
-  "该渠道已停用，不会接收新请求。": "This channel is disabled and will not receive new requests."
+  "该渠道已停用，不会接收新请求。": "This channel is disabled and will not receive new requests.",
+  "文本": "Text",
+  "预览模式": "Preview mode",
+  "图片模式按 /v1/images/* 的同一治理链预演：网关提示词与按模型套用的预设（含通用兜底）都会前插到 prompt。": "Image mode previews along the same governance chain as /v1/images/*: the gateway prompt and the per-model preset (including the universal fallback) are prepended to the prompt.",
+  "粘贴图片 prompt（按 /v1/images/* 同一治理链预演）": "Paste an image prompt (previewed along the same governance chain as /v1/images/*)",
+  "供应商（可选）": "Provider (optional)",
+  "留空则不带供应商": "Leave empty to omit provider",
+  "去预设库配置": "Configure in preset library",
+  "恢复简洁默认": "Restore simple defaults",
+  "已恢复简洁默认草稿：关闭结构化提示、清空模板选择与后缀，保存后生效": "Simple defaults restored in draft: structured prompt off, template and suffix cleared. Save to apply.",
+  "开关改动即时生效；表单字段需点底部「保存」生效。": "Switch changes apply immediately; form fields take effect after clicking Save at the bottom.",
+  "图片模型命中通用兜底时会把通用预设正文（约 6 KB）前插到图片 prompt，增加 prompt token；建议给图片模型配更短的 exact/pinned 预设。": "When an image model hits the universal fallback, the universal preset body (about 6 KB) is prepended to the image prompt, adding prompt tokens; prefer a shorter exact/pinned preset for image models."
 }

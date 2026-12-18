@@ -8,7 +8,7 @@
  * 3. 统计「已套甲 / 未套甲」仍用后端给的 covered / uncovered（不按 image_model 重算）。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import type { PurgeCoverageRow } from '../types';
 import { PurgeCoveragePanel } from './purge-coverage-panel';
@@ -119,5 +119,67 @@ describe('PurgeCoveragePanel image models', () => {
     const stats = view.getByTestId('purge-coverage-stats').textContent ?? '';
     expect(stats).toContain('已套甲：2');
     expect(stats).toContain('未套甲：1');
+  });
+
+  it('「图片模型」筛选只留下 image_model=true 的行（旧后端缺字段的行被滤掉）', async () => {
+    mocks.getPurgeCoverage.mockResolvedValue(
+      payload([
+        row({ model: 'gpt-4o', image_model: false }),
+        row({ model: 'flux', image_model: true, match_kind: 'none', preset_id: null, preset_title: null }),
+        row({ model: 'dall-e-3' }),
+      ]),
+    );
+    const view = renderPanel();
+    await waitFor(() => expect(view.getAllByTestId('purge-coverage-row')).toHaveLength(3));
+    fireEvent.click(view.getByTestId('purge-coverage-tab-image'));
+    await waitFor(() => expect(view.getAllByTestId('purge-coverage-row')).toHaveLength(1));
+    expect(view.getByTestId('purge-coverage-row').textContent ?? '').toContain('flux');
+    // 切回全部 → 三行都回来
+    fireEvent.click(view.getByTestId('purge-coverage-tab-all'));
+    await waitFor(() => expect(view.getAllByTestId('purge-coverage-row')).toHaveLength(3));
+  });
+
+  it('未套甲行有「去预设库配置」快捷按钮：点它只触发一次 onRowClick（不冒泡重复跳）', async () => {
+    const onRowClick = vi.fn();
+    mocks.getPurgeCoverage.mockResolvedValue(
+      payload([
+        row({ model: 'flux', image_model: true, match_kind: 'none', preset_id: null, preset_title: null }),
+        row({ model: 'gpt-4o', image_model: false, match_kind: 'exact' }),
+      ]),
+    );
+    const view = render(<PurgeCoveragePanel t={t} onRowClick={onRowClick} />);
+    await waitFor(() => expect(view.getAllByTestId('purge-coverage-row')).toHaveLength(2));
+    // 只有 match_kind=none 的行有配置按钮
+    expect(view.getAllByTestId('purge-coverage-row-configure')).toHaveLength(1);
+    fireEvent.click(view.getByTestId('purge-coverage-row-configure'));
+    expect(onRowClick).toHaveBeenCalledTimes(1);
+    expect(onRowClick.mock.calls[0][0]).toMatchObject({ model: 'flux' });
+  });
+
+  it('没有 onRowClick 时不渲染配置按钮（不可点的按钮比没有更糟）', async () => {
+    mocks.getPurgeCoverage.mockResolvedValue(
+      payload([row({ model: 'flux', image_model: true, match_kind: 'none', preset_id: null, preset_title: null })]),
+    );
+    const view = renderPanel();
+    await waitFor(() => expect(view.getByTestId('purge-coverage-row')).toBeTruthy());
+    expect(view.queryByTestId('purge-coverage-row-configure')).toBeNull();
+  });
+
+  it('存在图片模型时提示通用兜底的 token 代价（约 6 KB 通用预设正文前插）', async () => {
+    mocks.getPurgeCoverage.mockResolvedValue(
+      payload([row({ model: 'flux', image_model: true, match_kind: 'universal' })]),
+    );
+    const view = renderPanel();
+    await waitFor(() => expect(view.getByTestId('purge-coverage-row')).toBeTruthy());
+    const hint = view.getByTestId('purge-coverage-image-token-hint').textContent ?? '';
+    expect(hint).toContain('6 KB');
+    expect(hint).toContain('exact/pinned');
+  });
+
+  it('没有图片模型时不渲染 token 提示', async () => {
+    mocks.getPurgeCoverage.mockResolvedValue(payload([row({ model: 'gpt-4o', image_model: false })]));
+    const view = renderPanel();
+    await waitFor(() => expect(view.getByTestId('purge-coverage-row')).toBeTruthy());
+    expect(view.queryByTestId('purge-coverage-image-token-hint')).toBeNull();
   });
 });
