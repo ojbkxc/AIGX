@@ -25,6 +25,7 @@ import { verifyImageSizeDispatch } from './image-size-dispatch.mjs';
 import { verifyOriginalDeepSeekWebPreview } from './deepseek-web-original-preview.mjs';
 import { verifyRawTaskPreview } from './quickjs-raw-preview.mjs';
 import { usagePackPlanIds, verifyUsagePacks } from './usage-packs.mjs';
+import { verifyPricingGaAcceptance } from './pricing-ga-acceptance.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -264,6 +265,7 @@ try {
   }
   log('管理员改密完成，测试密码就绪');
   await verifyUsagePacks({ base, mockPort: mockInfo.port, api, login, adminToken, log });
+  await verifyPricingGaAcceptance({ base, mockPort: mockInfo.port, api, login, adminToken, log });
   await verifyRawTaskPreview({ base, adminToken });
   await verifyOriginalDeepSeekWebPreview({ base, adminToken });
   log('单文件定时脚本离线检查通过（没有执行或落回执）');

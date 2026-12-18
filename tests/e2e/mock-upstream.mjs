@@ -19,7 +19,39 @@ let releaseAliasThrottle = null;
 const requestOnlyCalls = new Map();
 const rejectedFixtures = new Map();
 const protectedRetryCalls = new Map();
+// P15 usage-pack acceptance fixtures: hold a chat response until explicitly
+// released, or fail upstream once, without touching any other model.
+const usagePackFixtureCounts = { hold: 0, fail: 0 };
+const usagePackHolds = [];
+function usagePackCompletion(res, model) {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({
+    id: 'chatcmpl-mock', object: 'chat.completion', created: 1700000000, model,
+    choices: [{ index: 0, message: { role: 'assistant', content: CONTENT }, finish_reason: 'stop' }],
+    usage: USAGE,
+  }));
+}
+function releaseUsagePackHolds() {
+  let released = 0;
+  while (usagePackHolds.length) {
+    const pending = usagePackHolds.shift();
+    if (!pending.res.writableEnded) {
+      usagePackCompletion(pending.res, pending.model);
+      released++;
+    }
+  }
+  return released;
+}
 const server = http.createServer((req, res) => {
+  if (req.url === '/test/usage-pack-fixture-counts') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ ...usagePackFixtureCounts, pending: usagePackHolds.length }));
+  }
+  if (req.url === '/test/release-usage-pack-holds' && req.method === 'POST') {
+    const released = releaseUsagePackHolds();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ released, pending: usagePackHolds.length }));
+  }
   if (req.url === '/test/plugin-draft-route-count') {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ count: pluginDraftRouteCalls }));
@@ -60,8 +92,14 @@ const server = http.createServer((req, res) => {
     let stream = false;
     let content = CONTENT;
     let holdAliasThrottle = false;
+    let usagePackFixture = '';
     try {
       const j = JSON.parse(body || '{}');
+      if (Array.isArray(j.messages)) {
+        const texts = j.messages.map((message) => typeof message?.content === 'string' ? message.content : '').join('\n');
+        if (texts.includes('fixture: usage-pack hold')) usagePackFixture = 'hold';
+        else if (texts.includes('fixture: usage-pack fail')) usagePackFixture = 'fail';
+      }
       if (req.url === '/v1/chat/completions' && Array.isArray(j.messages) &&
           j.messages.some((message) => message?.content === 'fixture: unpublished plugin route')) {
         pluginDraftRouteCalls++;
@@ -90,6 +128,17 @@ const server = http.createServer((req, res) => {
       }
     } catch {
       // 保持默认
+    }
+    if (usagePackFixture === 'fail' && req.url === '/v1/chat/completions') {
+      usagePackFixtureCounts.fail++;
+      res.writeHead(500, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: { message: 'fixture upstream failure', type: 'server_error' } }));
+    }
+    if (usagePackFixture === 'hold' && req.url === '/v1/chat/completions') {
+      usagePackFixtureCounts.hold++;
+      res.on('error', () => {});
+      usagePackHolds.push({ res, model });
+      return;
     }
     if (model === 'e2e-alias-revoked-target' && req.url === '/v1/chat/completions') aliasRevokedTargetCalls++;
     if (model === 'e2e-request-only-array') {
