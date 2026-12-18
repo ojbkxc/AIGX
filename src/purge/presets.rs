@@ -959,11 +959,6 @@ fn short_term_hits_segment(term: &str, segment: &str) -> bool {
     segment.starts_with(term)
 }
 
-/// 族词干是否命中某个模型名。
-///
-/// - `model`：请求里的原始模型名（`normalize_model_id` 之前，段判定要用它）；
-/// - `normalized`：`fold_for_match(model)` 或 `normalize_model_id(model)` 的结果
-///   （两者只差非 ASCII 字符，族词干全是 ASCII，判定等价）；双向包含用它。
 /// 族词干折叠（ASCII 小写，与 [`family_term_matches`] 内部口径一致）。
 fn fold_term(term: &str) -> String {
     term.chars()
@@ -972,6 +967,11 @@ fn fold_term(term: &str) -> String {
         .collect()
 }
 
+/// 族词干是否命中某个模型名。
+///
+/// - `model`：请求里的原始模型名（`normalize_model_id` 之前，段判定要用它）；
+/// - `normalized`：`fold_for_match(model)` 或 `normalize_model_id(model)` 的结果
+///   （两者只差非 ASCII 字符，族词干全是 ASCII，判定等价）；双向包含用它。
 fn family_term_matches(term: &str, model: &str, normalized: &str) -> bool {
     family_term_matches_folded(&fold_term(term), &model_segments(model), normalized)
 }
