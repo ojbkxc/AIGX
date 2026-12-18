@@ -33,12 +33,13 @@ jobs:
           sudo /usr/bin/timeout --kill-after=2s 100s \
             /usr/bin/unshare --mount --net --propagation private \
             /bin/bash -s -- "$source" "$mnt" "$net" <<'SH'
-          set -euo pipefail
+          set -Eeuo pipefail
+          trap 'status=$?; printf "isolated fixture setup failed at line %s (exit %s)\n" "$LINENO" "$status" >&2' ERR
           [[ $(readlink /proc/self/ns/mnt) != "$2" && $(readlink /proc/self/ns/net) != "$3" ]]
           awk '($5=="/" || $5=="/run"){ for (i=7;$i!="-";i++) if ($i ~ /^(shared:|master:|propagate_from:)/) exit 1; if ($5=="/") found=1 } END{if (!found) exit 1}' /proc/self/mountinfo
-          [[ $(awk -F: 'NR>2 {gsub(/ /,"",$1); print $1}' /proc/self/net/dev) == lo ]]
+          [[ $(awk -F: 'NR>2 {gsub(/[[:space:]]/,"",$1); print $1}' /proc/self/net/dev) == lo ]]
           mount -t tmpfs -o mode=0755,size=1m,nosuid,nodev,noexec tmpfs /run
-          [[ $(findmnt -rn -o TARGET,FSTYPE -T /run) == '/run tmpfs' ]]
+          [[ $(findmnt -rn -o FSTYPE -M /run) == tmpfs ]]
           for uid in 61020 61021 61022; do
             if getent passwd "$uid" >/dev/null; then exit 1; fi
           done
