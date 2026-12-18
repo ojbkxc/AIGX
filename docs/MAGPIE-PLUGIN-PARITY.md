@@ -1,5 +1,7 @@
 # Magpie 目录 × AIGX 脚本宿主兼容性审计
 
+> 2026-12-18 GA 复核：本文记录的是 v1.0.84 时代生产 `/api/plugins/scripts/*` 快照与单 Bun 宿主的历史审计；该宿主与端点在 `252b057e1` 已删除，当前 main 不可用。GA 首版（Agent2API v3.7.2）逐原包矩阵、四态结果与阻塞见 [PLUGIN-GA-COMPATIBILITY-MATRIX.md](./PLUGIN-GA-COMPATIBILITY-MATRIX.md)，其中 Magpie LiteLLM `0.1.5` 为「未验证（仅离线证据）」，Session Title `0.2.1` 为「不适用（上游不支持）」。
+
 > 审计日期：2026-11-22
 > 数据：生产 `GET /api/plugins/scripts/catalog` 快照 `D:\tmp\magpie_catalog.json`（264 条；`manifestAt`≈2026-11-20）
 > 上游参考：Agent2API `v3.5.0-beta.7` `core/plugin_host/script/runtime.rs:348-419`（`script.packages` 是 provider 身份的**唯一权威**）

@@ -84,6 +84,9 @@ const ModelPricePage = lazyPage(() => import('./pages/ModelPricePage'));
 // 订单：管理端统一视图（充值单 + 订阅单双 Tab）/ 用户端「我的订单」
 const Orders = lazyPage(() => import('./pages/Orders'));
 const MyOrders = lazyPage(() => import('./pages/MyOrders'));
+// 插件中心总览与兼容矩阵（P8）：统一状态与可行动下一步，独立于各模块操作页。
+const PluginOverview = lazyPage(() => import('./pages/PluginOverview'));
+const PluginCompatibilityMatrix = lazyPage(() => import('./pages/PluginCompatibilityMatrix'));
 
 /**
  * 带查询参数重定向的路由包装。
@@ -293,7 +296,10 @@ export default function App(): JSX.Element {
               两半——拿 key → 怎么填）。原 /docs 是管理员专属，并入后文档 Tab
               对全员可见（面板内部按角色分层）；旧路由重定向防书签失效 */}
           <Route path="/docs" element={<Navigate to="/keys?tab=docs" replace />} />
-          {/* 插件管理已下线（插件宿主删除） */}
+          {/* 插件管理已下线（插件宿主删除）；新总览与兼容矩阵由 P8 重新挂载。 */}
+          <Route path="/plugins" element={<Navigate to="/plugin-center" replace />} />
+          <Route path="/plugin-center" element={<AdminRoute><PluginOverview /></AdminRoute>} />
+          <Route path="/plugin-compatibility" element={<AdminRoute><PluginCompatibilityMatrix /></AdminRoute>} />
           <Route path="/tickets" element={<ProtectedLayout><Tickets /></ProtectedLayout>} />
           <Route path="/profile" element={<ProtectedLayout><Profile /></ProtectedLayout>} />
           <Route path="*" element={<RouteErrorPage status={404} />} />

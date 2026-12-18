@@ -4,6 +4,8 @@
 [Agent2API v3.7.2](https://github.com/aimod-cc/Agent2API/tree/d11b649bac0042cc5afbe8e0b36de5fedfd6f8db)。
 目标是原包可用、默认不启用。首版先验收与固定 A2A 基线的兼容和正确性；从设计阶段保护原生快路径，首版记录性能基线，提速和超越 A2A 放到后续版本。
 
+> 当前逐原包四态结果（通过 / 不适用 / 未验证 / 阻塞）、证据、阻塞与管理台端点见 [PLUGIN-GA-COMPATIBILITY-MATRIX.md](./PLUGIN-GA-COMPATIBILITY-MATRIX.md)；管理台 `/plugin-compatibility` 与 `/plugin-center` 渲染同一份数据。
+
 ## 0. 首个切片：目录元数据预览
 
 `POST /api/plugins/catalog/preview` 接受管理员直接提交的 JSON 文档（不接收外部源订阅请求），
