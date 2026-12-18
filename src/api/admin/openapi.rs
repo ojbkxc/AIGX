@@ -871,7 +871,7 @@ fn paths_payment() -> Value {
         },
         "/api/subscription/auto-renew": {
             "get": op("订阅", "查看本人余额续费状态和准确报价"),
-            "put": op_body("订阅", "开启或关闭本人余额续费（默认关闭）", "enabled / subscription_id / amount_quota / amount_cny / terms_revision")
+            "put": op_body("订阅", "开启或关闭本人余额续费（默认关闭）", "enabled / subscription_id / amount_quota / amount_cny / terms_revision；替换已开启的其他订阅时还需 replaces: {subscription_id, consent_revision}，否则返回 409")
         },
         "/api/subscription/balance/pay": {
             "post": op_body("订阅", "余额购买订阅（使用相同操作编号恢复）", "plan_id / operation_id")

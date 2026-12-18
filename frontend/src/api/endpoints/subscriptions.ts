@@ -32,11 +32,12 @@ export interface AutoRenewQuote {
 }
 export type AutoRenewConsent = Omit<AutoRenewQuote, 'terms_revision'> & {
   enabled: boolean;
+  consent_revision?: string;
   status: string;
 };
 export type AutoRenewResponse = ApiResponse<AutoRenewConsent | null> & { quotes: AutoRenewQuote[] };
 export type AutoRenewChoice = { enabled: false } | (
-  { enabled: true } & Pick<AutoRenewQuote, 'subscription_id' | 'amount_quota' | 'amount_cny' | 'terms_revision'>
+  { enabled: true; replaces?: { subscription_id: string; consent_revision: string } } & Pick<AutoRenewQuote, 'subscription_id' | 'amount_quota' | 'amount_cny' | 'terms_revision'>
 );
 
 export const endpoints = {

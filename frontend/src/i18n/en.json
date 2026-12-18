@@ -9082,6 +9082,7 @@
   "关闭自动续费": "Turn off auto-renew",
   "暂无可自动续费的有效套餐。": "No active plans are eligible for auto-renew.",
   "选择续费套餐": "Choose a plan to renew",
+  "更换后「{{name}}」不再自动续费。已购买的额度和到期日不变。": "{{name}} will no longer renew automatically. Purchased credits and expiry dates are unchanged.",
   "确认对「{{name}}」开启自动续费？到期每期扣 {{amount}} 钱包额度（套餐价 {{price}}）。": "Turn on auto-renew for {{name}}? Each renewal uses {{amount}} wallet credits (plan price: {{price}}).",
   "若额度不足、套餐变更或下架，将停止续费，不会补扣。": "Renewal stops if wallet credits are insufficient or the plan changes or is removed. No missed charges will be retried.",
   "确认开启": "Confirm auto-renew",

@@ -73,6 +73,24 @@ describe('wallet-funded renewal consent', () => {
     expect(screen.queryByRole('link', { name: '去充值' })).toBeNull();
   });
 
+  it('names the agreement being replaced and binds confirmation to that exact version', async () => {
+    const second = { ...q, subscription_id: 'sub-2', plan_id: 'pro', plan_name: 'Pro' };
+    const agreement = { ...enabled.data, consent_revision: '41' };
+    mock.subscriptionAutoRenew.mockResolvedValue({ ...enabled, data: agreement, quotes: [q, second] });
+    mock.setSubscriptionAutoRenew.mockResolvedValue({ success: true, data: { ...second, enabled: true } });
+    mount(false);
+    fireEvent.change(await screen.findByRole('combobox'), { target: { value: second.subscription_id } });
+    fireEvent.click(screen.getByRole('button', { name: '更换续费套餐' }));
+    expect(screen.getByText('更换后「Plus」不再自动续费。已购买的额度和到期日不变。')).toBeTruthy();
+    expect(mock.setSubscriptionAutoRenew).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
+    await waitFor(() => expect(mock.setSubscriptionAutoRenew).toHaveBeenCalledTimes(1));
+    expect(mock.setSubscriptionAutoRenew.mock.calls[0][0]).toMatchObject({
+      enabled: true, subscription_id: second.subscription_id,
+      replaces: { subscription_id: q.subscription_id, consent_revision: '41' },
+    });
+  });
+
   it('can disable future renewal without cancelling or refunding the current subscription', async () => {
     mock.subscriptionAutoRenew.mockResolvedValueOnce(enabled).mockResolvedValue(quoteResult);
     mock.setSubscriptionAutoRenew.mockResolvedValue(quoteResult);

@@ -32,6 +32,32 @@ pub struct AutoRenewRequest {
     amount_quota: Option<i64>,
     amount_cny: Option<f64>,
     terms_revision: Option<String>,
+    replaces: Option<Replacement>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replacement {
+    subscription_id: String,
+    consent_revision: String,
+}
+
+fn replacement_matches(
+    old: Option<&RenewalConsent>,
+    new_id: &str,
+    expected: Option<&Replacement>,
+) -> bool {
+    let replaced = old.filter(|consent| {
+        consent.status == RenewalStatus::Enabled && consent.subscription_id != new_id
+    });
+    match (replaced, expected) {
+        (None, None) => true,
+        (Some(old), Some(expected)) => {
+            old.subscription_id == expected.subscription_id
+                && old.revision.to_string() == expected.consent_revision
+        }
+        _ => false,
+    }
 }
 
 fn latest_same_plan(state: &AppState, sub: &UserSubscription) -> bool {
@@ -92,6 +118,7 @@ fn view(consent: RenewalConsent) -> Value {
         "plan_id": consent.plan_id, "plan_name": consent.plan_name,
         "subscription_id": consent.subscription_id, "next_due_at": consent.next_due_at,
         "amount_quota": consent.amount_quota, "amount_cny": consent.amount_cny,
+        "consent_revision": consent.revision.to_string(),
         "status": consent.status, "enabled": consent.status == RenewalStatus::Enabled,
     })
 }
@@ -145,6 +172,12 @@ pub async fn handle_auto_renew_put(
         {
             return Err(error_response(
                 "续费报价已变化，请重新确认",
+                StatusCode::CONFLICT,
+            ));
+        }
+        if !replacement_matches(old.as_ref(), id, body.replaces.as_ref()) {
+            return Err(error_response(
+                "当前自动续费设置已变化，请刷新后重新确认",
                 StatusCode::CONFLICT,
             ));
         }

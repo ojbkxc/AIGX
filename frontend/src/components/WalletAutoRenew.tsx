@@ -28,7 +28,7 @@ export default function WalletAutoRenew(
   const { t, i18n } = useTranslation();
   const heading = useId();
   const [selection, select] = useState('');
-  const [confirmation, confirm] = useState<AutoRenewQuote>();
+  const [confirmation, confirm] = useState<(AutoRenewQuote & { replacing?: AutoRenewConsent })>();
   const [saving, setSaving] = useState(false);
   const [uncertain, markUncertain] = useState(false);
   const [notice, setNotice] = useState('');
@@ -48,7 +48,9 @@ export default function WalletAutoRenew(
   const record = query.isSuccess ? query.data.data : null;
   const quotes = query.isSuccess ? query.data.quotes : [];
   const quote = quotes.find((q) => q.subscription_id === selection) ?? (quotes.length === 1 ? quotes[0] : undefined);
-  const eligible = quote && quote.next_due_at > Date.now() / 1000;
+  const replacing = record?.enabled && quote?.subscription_id !== record.subscription_id ? record : undefined;
+  const eligible = quote && quote.next_due_at > Date.now() / 1000
+    && (!replacing || (typeof replacing.consent_revision === 'string' && /^[0-9]+$/.test(replacing.consent_revision)));
   const chooseLabel = record?.enabled ? t('更换续费套餐') : t('开启自动续费');
   const statusDetail = (status: string) => {
     switch (status) {
@@ -118,18 +120,22 @@ export default function WalletAutoRenew(
           {quotes.map((q) => <option key={q.subscription_id} value={q.subscription_id}>{q.plan_name} · {currency(q.amount_cny)}</option>)}
         </Select>}
         {quote?.subscription_id !== record?.subscription_id || !record?.enabled
-          ? <Button type="button" size="sm" disabled={saving || !eligible} onClick={() => confirm(quote)}>{chooseLabel}</Button>
+          ? <Button type="button" size="sm" disabled={saving || !eligible} onClick={() => quote && confirm({ ...quote, replacing })}>{chooseLabel}</Button>
           : null}
       </div>}
       {confirmation && <div className="wallet-auto-renew-confirm">
         <p>{t('确认对「{{name}}」开启自动续费？到期每期扣 {{amount}} 钱包额度（套餐价 {{price}}）。', {
           name: confirmation.plan_name, amount: quota(confirmation.amount_quota), price: currency(confirmation.amount_cny),
         })}</p>
+        {confirmation.replacing && <p>{t('更换后「{{name}}」不再自动续费。已购买的额度和到期日不变。', { name: confirmation.replacing.plan_name })}</p>}
         <p>{t('若额度不足、套餐变更或下架，将停止续费，不会补扣。')}</p>
         <div className="wallet-auto-renew-row">
           <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => confirm(undefined)}>{t('取消')}</Button>
           <Button type="button" size="sm" disabled={saving} onClick={() => void save({
             enabled: true, subscription_id: confirmation.subscription_id,
+            ...(confirmation.replacing?.consent_revision && { replaces: {
+              subscription_id: confirmation.replacing.subscription_id, consent_revision: confirmation.replacing.consent_revision,
+            } }),
             amount_quota: confirmation.amount_quota, amount_cny: confirmation.amount_cny, terms_revision: confirmation.terms_revision,
           })}>{t('确认开启')}</Button>
         </div>

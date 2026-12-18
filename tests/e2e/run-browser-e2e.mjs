@@ -1713,6 +1713,35 @@ try {
         }
         const subscription = buyerPurchase.body.data;
         if (!subscription.id || !subscription.user_id) die('订阅诊断缺少隔离测试记录');
+        // Two independent paid entitlements must not silently replace the single renewal consent.
+        const alternate = await makePlan({ name: 'E2E 另一续费套餐', price: 0.01 });
+        if (!alternate.ok) die('无法建立第二个续费测试套餐');
+        const otherPurchase = await api(base, 'POST', '/api/subscription/balance/pay', {
+          plan_id: alternate.body.data.id, operation_id: 'wallet-consent-switch',
+        }, buyerToken);
+        if (!otherPurchase.ok) die('无法购买第二个续费测试套餐');
+        const renewalState = async () => (await api(base, 'GET', path, undefined, buyerToken)).body;
+        const beforeSwitch = await renewalState();
+        const optIn = (id) => {
+          const row = beforeSwitch.quotes.find((item) => item.subscription_id === id);
+          if (!row) die('两个独立周期都应有精确报价');
+          return { enabled: true, subscription_id: id, amount_quota: row.amount_quota,
+            amount_cny: row.amount_cny, terms_revision: row.terms_revision };
+        };
+        if (beforeSwitch.data !== null) die('手动购买不得启用续费');
+        const first = await api(base, 'PUT', path, optIn(subscription.id), buyerToken);
+        if (!first.ok || typeof first.body?.data?.consent_revision !== 'string') die('未返回续费设置版本');
+        const other = optIn(otherPurchase.body.data.id);
+        const replaces = { subscription_id: subscription.id, consent_revision: first.body.data.consent_revision };
+        for (const mismatch of [{}, { replaces: { ...replaces, consent_revision: 'stale' } },
+          { replaces: { ...replaces, subscription_id: other.subscription_id } }]) {
+          if ((await api(base, 'PUT', path, { ...other, ...mismatch }, buyerToken)).status !== 409 ||
+              (await renewalState()).data?.subscription_id !== subscription.id) die('未明确替换当前协议时不得换档');
+        }
+        const switched = await api(base, 'PUT', path, { ...other, replaces }, buyerToken);
+        if (!switched.ok || switched.body.data.subscription_id !== other.subscription_id ||
+            (await api(base, 'PUT', path, { ...other, replaces }, buyerToken)).status !== 409 ||
+            !(await api(base, 'PUT', path, { enabled: false }, buyerToken)).ok) die('仅明确确认后可切换续费套餐');
         return { subscriptionId: subscription.id, userId: subscription.user_id, adminToken, buyerToken };
       },
     };
