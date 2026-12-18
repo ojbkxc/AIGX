@@ -242,6 +242,21 @@ jobs:
             id=""
           done
           echo 'pinned-atomcode-real-offline-operator-probe-verified'
+      - name: Test the Rust receiver's sealed descriptor boundary
+        if: env.AIGX_ATOMCODE_RUN_ACCOUNT == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$AIGX_ATOMCODE_STAGE"
+          (cd "$stage"; sha256sum --strict --check offline.sha256)
+          export CARGO_TARGET_DIR="$stage/target"
+          export AIGX_ATOMCODE_FD_FIXTURE="$stage/verified-atomcode.wasm"
+          cargo test --locked --features experimental-a2a-probe,sqlite-kv \
+            --bin aigx-atomcode-offline-runner sealed_fd_boundary:: -- --include-ignored --test-threads=1 \
+            | tee "$stage/sealed-fd-receiver.log"
+          grep -Fx 'test sealed_fd_boundary::only_read_only_fully_sealed_pinned_bytes_pass ... ok' "$stage/sealed-fd-receiver.log"
+          grep -Fx 'test sealed_fd_boundary::publisher_module_pin_matches_sealed_input ... ok' "$stage/sealed-fd-receiver.log"
+          echo 'pinned-atomcode-rust-sealed-fd-receiver-verified'
       - name: Remove fixture and original package bytes
         if: always() && env.AIGX_ATOMCODE_STAGE != ''
         shell: bash

@@ -83,3 +83,97 @@ fn main() -> std::process::ExitCode {
         std::process::ExitCode::FAILURE
     }
 }
+
+#[cfg(all(test, target_os = "linux", feature = "sqlite-kv"))]
+mod sealed_fd_boundary {
+    use anyhow::{ensure, Result};
+    use rustix::fs::{self, FileType, MemfdFlags, Mode, OFlags, SealFlags};
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs::File,
+        io::{Seek, SeekFrom, Write},
+        os::{fd::AsRawFd, unix::fs::FileExt},
+    };
+
+    fn required_seals() -> SealFlags {
+        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL
+    }
+
+    // Receiver-side proof only. No CLI accepts a file descriptor until a trusted
+    // launcher can enforce peer identity, one-shot authorization and isolation.
+    fn read_verified(file: &File, len: usize, pin: [u8; 32]) -> Result<Vec<u8>> {
+        ensure!((8..=super::MODULE_BYTES).contains(&len));
+        ensure!(fs::fcntl_getfl(file)? & OFlags::ACCMODE == OFlags::RDONLY);
+        // Check irreversible seals before size or contents.
+        ensure!(fs::fcntl_get_seals(file)?.contains(required_seals()));
+        let stat = fs::fstat(file)?;
+        ensure!(FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile);
+        ensure!(u64::try_from(stat.st_size)? == len as u64);
+        let mut bytes = vec![0; len];
+        file.read_exact_at(&mut bytes, 0)?;
+        ensure!(<[u8; 32]>::from(Sha256::digest(&bytes)) == pin);
+        Ok(bytes)
+    }
+
+    fn descriptors(bytes: &[u8]) -> Result<(File, File)> {
+        let mut source = File::from(fs::memfd_create(
+            c"aigx-atomcode-fd-test",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )?);
+        source.write_all(bytes)?;
+        let path = format!("/proc/self/fd/{}", source.as_raw_fd());
+        let read_only = File::from(fs::open(
+            path.as_str(),
+            OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        Ok((source, read_only))
+    }
+
+    #[test]
+    fn only_read_only_fully_sealed_pinned_bytes_pass() -> Result<()> {
+        const INERT: &[u8] = b"\0asm\x01\0\0\0";
+        let pin = Sha256::digest(INERT).into();
+        let (source, mut read_only) = descriptors(INERT)?;
+        assert!(read_verified(&read_only, INERT.len(), pin).is_err());
+        fs::fcntl_add_seals(
+            &source,
+            SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK,
+        )?;
+        assert!(read_verified(&read_only, INERT.len(), pin).is_err());
+        fs::fcntl_add_seals(&source, SealFlags::SEAL)?;
+        read_only.seek(SeekFrom::End(0))?;
+        assert_eq!(
+            read_verified(&read_only, INERT.len(), pin)?.as_slice(),
+            INERT
+        );
+        assert!(read_verified(&source, INERT.len(), pin).is_err());
+        assert!(read_verified(&read_only, INERT.len(), [0; 32]).is_err());
+        assert!(read_verified(&read_only, INERT.len() + 1, pin).is_err());
+        assert!(read_verified(&read_only, super::MODULE_BYTES + 1, pin).is_err());
+        assert!(read_verified(&File::open("/dev/null")?, INERT.len(), pin).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the pinned AtomCode artifact prepared by hosted CI"]
+    fn publisher_module_pin_matches_sealed_input() -> Result<()> {
+        use std::io::Read;
+
+        let artifact = std::env::var_os("AIGX_ATOMCODE_FD_FIXTURE")
+            .ok_or_else(|| anyhow::anyhow!("missing fixed AtomCode fixture"))?;
+        let mut bytes = Vec::with_capacity(super::MODULE_BYTES + 1);
+        File::open(artifact)?
+            .take((super::MODULE_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        let pin = hex::decode(super::PIN)?;
+        let pin: [u8; 32] = pin
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("invalid fixed AtomCode digest length"))?;
+        let (source, read_only) = descriptors(&bytes)?;
+        fs::fcntl_add_seals(&source, required_seals())?;
+        drop(source);
+        assert_eq!(read_verified(&read_only, super::MODULE_BYTES, pin)?, bytes);
+        Ok(())
+    }
+}
