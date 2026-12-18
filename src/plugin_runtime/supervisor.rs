@@ -856,6 +856,25 @@ impl ProcessRunner {
         &self.limits
     }
 
+    /// Bind the runner to the approved package archive SHA-256 (the P2
+    /// `archive_sha256` / source-lock digest). Without this override the
+    /// runner exposes the SHA-256 of the wasm module or task script bytes.
+    pub fn with_package_digest(
+        mut self,
+        digest: impl Into<String>,
+    ) -> Result<Self, RuntimeFailure> {
+        let digest = digest.into();
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(RuntimeFailure::new(
+                failure_code::INVALID_REQUEST,
+                "package digest must be 64 hex characters",
+                false,
+            ));
+        }
+        self.digest = Some(digest);
+        Ok(self)
+    }
+
     async fn invoke_process(
         &self,
         request: InvocationRequest,
@@ -1316,10 +1335,18 @@ mod tests {
             b"\0asm\x01\0\0\0".to_vec(),
             Arc::new(DenyHost),
         )
+        .unwrap()
+        .with_package_digest("c".repeat(64))
         .unwrap();
         assert!(runner.isolated_process());
         assert!(runner.ready());
         assert_eq!(runner.family(), PluginFamily::AgentWasm);
+        let expected_archive = "c".repeat(64);
+        assert_eq!(
+            runner.package_digest().as_deref(),
+            Some(expected_archive.as_str())
+        );
+        assert!(runner.with_package_digest("not-a-digest").is_err());
     }
 
     #[test]

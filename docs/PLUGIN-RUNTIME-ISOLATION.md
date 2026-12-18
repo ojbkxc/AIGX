@@ -79,8 +79,9 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
 - 连续基础设施失败（`worker_crashed`/`timeout`/`protocol`/trap/fuel/memory/stack/
   host_call）达到阈值进入 `Failed` 冷却，拒绝新 lease 但不阻塞其他插件/原生请求；
   冷却后可半开探测，成功清零；
-- `PluginRunner::package_digest()` 暴露 pinned Wasm/脚本 SHA-256，供鉴权绑定核对
-  source lock。
+- `PluginRunner::package_digest()` 暴露 pinned 包 SHA-256：`ProcessRunner::new_wasm/new_task`
+  默认是 wasm 模块或脚本字节摘要；集成层用 `ProcessRunner::with_package_digest(archive_sha256)`
+  绑定到 P2 已批准版本的原始 ZIP `archive_sha256`（source lock），供鉴权/签到绑定核对。
 
 ## 5. P4 登录/续期与 P7 路由接口
 
