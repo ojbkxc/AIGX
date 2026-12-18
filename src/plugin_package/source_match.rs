@@ -10,6 +10,9 @@ use crate::plugin_catalog::selection;
 #[path = "source_locks.rs"]
 pub(crate) mod source_locks;
 
+#[cfg(all(test, feature = "sqlite-kv"))]
+mod retention;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     CatalogDigest,
