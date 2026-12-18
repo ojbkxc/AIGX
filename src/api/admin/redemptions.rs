@@ -383,8 +383,11 @@ pub async fn handle_redeem(
     let guard = super::subscriptions::purchase_lock(&user_id).lock().await;
     let result = tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        let wallet_pending = grant_state.user_store.has_pending_balance_purchase(&user_id);
-        let claim = redemption.claim_for_wallet_with_policy(&body.code, &user_id, wallet_pending)?;
+        let wallet_pending = grant_state
+            .user_store
+            .has_pending_balance_purchase(&user_id);
+        let claim =
+            redemption.claim_for_wallet_with_policy(&body.code, &user_id, wallet_pending)?;
         let already_posted = crate::redemption::RedemptionStore::wallet_claim_posted(&claim);
         let replayed = if !already_posted {
             if claim.plan_id.is_some() {

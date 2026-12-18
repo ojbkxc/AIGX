@@ -168,7 +168,10 @@ pub async fn handle_subscription_balance_pay(
             StatusCode::CONFLICT,
         ));
     }
-    if state.redemption_store.has_pending_subscription_claim(&user.id) {
+    if state
+        .redemption_store
+        .has_pending_subscription_claim(&user.id)
+    {
         return Err(error_response(
             "还有未完成的订阅兑换，请先重试原兑换码",
             StatusCode::CONFLICT,
@@ -417,7 +420,9 @@ pub async fn handle_subscription_admin_bind(
     let _purchase = purchase_lock(&user.id).lock().await;
     let pending = || {
         state.user_store.has_pending_balance_purchase(&user.id)
-            || state.redemption_store.has_pending_subscription_claim(&user.id)
+            || state
+                .redemption_store
+                .has_pending_subscription_claim(&user.id)
     };
     if let Some(operation) = body.operation_id {
         let uuid = uuid::Uuid::parse_str(&operation)

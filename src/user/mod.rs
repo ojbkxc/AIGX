@@ -1087,7 +1087,9 @@ impl UserStore {
 
     pub(crate) fn has_pending_balance_purchase(&self, id: &str) -> bool {
         self.by_id.read().get(id).is_some_and(|user| {
-            user.balance_purchases.values().any(|entry| !entry.completed)
+            user.balance_purchases
+                .values()
+                .any(|entry| !entry.completed)
         })
     }
 

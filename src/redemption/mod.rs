@@ -578,7 +578,10 @@ impl RedemptionStore {
             && candidate.status == STATUS_UNUSED
             && candidate.archived_at.is_none()
             && !candidate.is_expired()
-            && candidate.recipient_id.as_deref().is_none_or(|id| id == user_id)
+            && candidate
+                .recipient_id
+                .as_deref()
+                .is_none_or(|id| id == user_id)
             && !wallet_purchase_pending
             && !has_other_claim
         {
@@ -865,7 +868,10 @@ mod tests {
         assert!(conflict.is::<SubscriptionClaimConflict>());
         assert!(store.complete_wallet_claim(&winner.id, "owner").unwrap());
         assert_eq!(
-            store.claim_for_wallet(&unconsumed.code, "owner").unwrap().id,
+            store
+                .claim_for_wallet(&unconsumed.code, "owner")
+                .unwrap()
+                .id,
             unconsumed.id
         );
     }
