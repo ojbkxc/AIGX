@@ -27,19 +27,28 @@ CREATE TABLE IF NOT EXISTS aigx_plugin_checkin.slots (
 );
 
 -- Schedule changes are authoritative in this database. Revisions fence changes
--- to time, package and permission. An account generation cannot be rolled back.
+-- to time, package and permission. A write based on stale state cannot undo a revocation.
+DROP FUNCTION IF EXISTS aigx_plugin_checkin.set_schedule(
+    text, text, text, bigint, bigint, bytea, bigint, boolean
+);
+
 CREATE OR REPLACE FUNCTION aigx_plugin_checkin.set_schedule(
-    t text, a text, k text, r bigint, g bigint, p bytea, d bigint, e boolean
-) RETURNS boolean LANGUAGE plpgsql STRICT SET search_path = pg_catalog AS $$
+    t text, a text, k text, r bigint, g bigint, p bytea, d bigint, e boolean,
+    expected_revision bigint
+) RETURNS boolean LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
-    INSERT INTO aigx_plugin_checkin.schedules AS stored
-        (tenant, account, task, revision, account_generation, pin, due, enabled)
-        VALUES (t, a, k, r, g, p, d, e)
-        ON CONFLICT (tenant, account, task) DO UPDATE SET
-            revision = excluded.revision, account_generation = excluded.account_generation,
-            pin = excluded.pin, due = excluded.due, enabled = excluded.enabled
-        WHERE stored.revision < excluded.revision
-          AND stored.account_generation <= excluded.account_generation;
+    IF expected_revision IS NULL THEN
+        INSERT INTO aigx_plugin_checkin.schedules
+            (tenant, account, task, revision, account_generation, pin, due, enabled)
+            VALUES (t, a, k, r, g, p, d, e)
+            ON CONFLICT (tenant, account, task) DO NOTHING;
+    ELSE
+        UPDATE aigx_plugin_checkin.schedules
+            SET revision = r, account_generation = g, pin = p, due = d, enabled = e
+            WHERE tenant = t AND account = a AND task = k
+              AND revision = expected_revision AND revision < r
+              AND account_generation <= g;
+    END IF;
     RETURN FOUND;
 END;
 $$;

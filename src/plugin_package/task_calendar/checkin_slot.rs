@@ -61,24 +61,30 @@ impl CheckinSlots {
     }
 
     /// Publish or revoke a schedule using the host's trusted configuration path.
+    /// `None` creates a missing schedule. For an existing schedule, pass the
+    /// revision on which the change was authorized. `false` requires rechecking
+    /// the current state and authorization before a new change is attempted.
     pub(crate) async fn set_schedule(
         &self,
         slot: Slot<'_>,
         enabled: bool,
+        expected_revision: Option<i64>,
     ) -> Result<bool, sqlx::Error> {
         let mut tx = self.durable_transaction().await?;
-        let updated =
-            sqlx::query_scalar("SELECT aigx_plugin_checkin.set_schedule($1,$2,$3,$4,$5,$6,$7,$8)")
-                .bind(slot.tenant)
-                .bind(slot.account)
-                .bind(slot.task)
-                .bind(slot.revision)
-                .bind(slot.account_generation)
-                .bind(slot.package_digest.as_slice())
-                .bind(slot.due_utc_ms)
-                .bind(enabled)
-                .fetch_one(&mut *tx)
-                .await?;
+        let updated = sqlx::query_scalar(
+            "SELECT aigx_plugin_checkin.set_schedule($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        )
+        .bind(slot.tenant)
+        .bind(slot.account)
+        .bind(slot.task)
+        .bind(slot.revision)
+        .bind(slot.account_generation)
+        .bind(slot.package_digest.as_slice())
+        .bind(slot.due_utc_ms)
+        .bind(enabled)
+        .bind(expected_revision)
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(updated)
     }

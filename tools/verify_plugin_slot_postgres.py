@@ -39,7 +39,7 @@ def wait_for(predicate, message, timeout=10, interval=0.05):
         time.sleep(interval)
 
 
-def scenario(client, env):
+def scenario(client, env, restart):
     def sql(query):
         return subprocess.run(
             [*client, "-c", query], env=env, text=True, check=True,
@@ -49,8 +49,9 @@ def scenario(client, env):
     def slot_args(revision, pin, due, *, generation=1, account="acct"):
         return f"'t','{account}','checkin',{revision},{generation},decode(repeat('{pin}',32),'hex'),{due}"
 
-    def schedule(args, enabled=True):
-        return f"SELECT {CONTRACT}.set_schedule({args},{str(enabled).lower()})"
+    def schedule(args, enabled=True, *, expected_revision=None):
+        expected = "NULL" if expected_revision is None else str(expected_revision)
+        return f"SELECT {CONTRACT}.set_schedule({args},{str(enabled).lower()},{expected})"
 
     def claim(args, owner="original"):
         return f"SELECT {CONTRACT}.claim_slot({args},'{owner}')"
@@ -66,6 +67,7 @@ def scenario(client, env):
     next_due = due + MINUTE_MS
     old = slot_args(1, "11", due)
     current = slot_args(2, "22", due, generation=2)
+    expect(sql(schedule(current, expected_revision=1)), "f")
     expect(sql(schedule(old)), "t")
     winner_ready = """SELECT EXISTS (SELECT 1 FROM pg_stat_activity
         WHERE application_name = 'aigx-slot-winner' AND state = 'idle in transaction'
@@ -109,9 +111,10 @@ def scenario(client, env):
     expect(sql(claim(old)), "already_claimed")
     expect(sql(complete(old, "contender")), "f")
     expect(sql(f"SELECT outcome FROM {CONTRACT}.slots"), "indeterminate")
-    expect(sql(schedule(current)), "t")
-    expect(sql(schedule(old)), "f")
-    expect(sql(schedule(slot_args(3, "22", due, generation=1))), "f")
+    expect(sql(schedule(current)), "f")
+    expect(sql(schedule(current, expected_revision=1)), "t")
+    expect(sql(schedule(old, expected_revision=2)), "f")
+    expect(sql(schedule(slot_args(3, "22", due, generation=1), expected_revision=2)), "f")
     expect(sql(complete(old)), "f")
     expect(sql(complete(current)), "f")
     expect(sql(f"SELECT outcome FROM {CONTRACT}.slots"), "indeterminate")
@@ -122,15 +125,36 @@ def scenario(client, env):
     expect(sql(claim(slot_args(2, "22", due + 1, generation=2))), "ineligible")
     expect(sql(claim(current)), "already_claimed")
 
-    future = slot_args(3, "22", next_due, generation=2)
-    revocation = slot_args(4, "22", next_due, generation=2)
-    restored = slot_args(5, "22", next_due, generation=2)
-    expect(sql(schedule(future)), "t")
+    revoked = slot_args(3, "22", due, generation=2)
+    reenabled = slot_args(4, "22", due, generation=2)
+    # Both writers read revision 2. The second writer's higher proposed revision
+    # must not silently reactivate the schedule after the revocation commits.
+    race(schedule(revoked, False, expected_revision=2),
+         schedule(reenabled, expected_revision=2), "COMMIT", "t", "f")
+
+    # Simulate the obsolete overload in an existing database. Reinstallation
+    # must remove the old write entry point while preserving the stored ledger.
+    legacy_signature = f"{CONTRACT}.set_schedule(text,text,text,bigint,bigint,bytea,bigint,boolean)"
+    sql(f"CREATE FUNCTION {legacy_signature} RETURNS boolean LANGUAGE sql AS $$ SELECT false $$")
+    sql(SCHEMA.read_text(encoding="utf-8"))
+    expect(sql(f"SELECT to_regprocedure('{legacy_signature}') IS NULL"), "t")
+
+    restart()
+    expect(sql(f"SELECT revision, enabled FROM {CONTRACT}.schedules"), "3|f")
+    expect(sql(f"SELECT outcome FROM {CONTRACT}.slots"), "indeterminate")
+    expect(sql(claim(revoked)), "ineligible")
+    expect(sql(schedule(reenabled, expected_revision=3)), "t")
+    expect(sql(claim(reenabled)), "already_claimed")
+
+    future = slot_args(5, "22", next_due, generation=2)
+    revocation = slot_args(6, "22", next_due, generation=2)
+    restored = slot_args(7, "22", next_due, generation=2)
+    expect(sql(schedule(future, expected_revision=4)), "t")
     expect(sql(claim(future)), "ineligible")
     wait_for(lambda: int(sql(CLOCK)) >= next_due, "next UTC slot did not start", timeout=65, interval=0.5)
-    race(schedule(revocation, False), claim(future), "COMMIT", "t", "ineligible")
+    race(schedule(revocation, False, expected_revision=5), claim(future), "COMMIT", "t", "ineligible")
     expect(sql(claim(revocation)), "ineligible")
-    expect(sql(schedule(restored)), "t")
+    expect(sql(schedule(restored, expected_revision=6)), "t")
     expect(sql(claim(restored)), "admitted")
     expect(sql(claim(restored)), "already_claimed")
     expect(sql(complete(restored, outcome="indeterminate")), "f")
@@ -187,14 +211,17 @@ def main():
         )
         client = [psql, "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1",
                   "-h", str(sock), "-p", "5432", "-U", user, "-d", "postgres"]
-        with (work / "postgres.log").open("w+") as log, subprocess.Popen(
-            [postgres, "-D", str(data), "-c", "listen_addresses=",
-             "-c", f"unix_socket_directories={sock}", "-c", "unix_socket_permissions=0700",
-             "-c", "port=5432", "-c", "statement_timeout=16000",
-             "-c", "idle_in_transaction_session_timeout=20000"],
-            env=env, stdout=log, stderr=log,
-        ) as server:
-            try:
+        server_args = [postgres, "-D", str(data), "-c", "listen_addresses=",
+                       "-c", f"unix_socket_directories={sock}", "-c", "unix_socket_permissions=0700",
+                       "-c", "port=5432", "-c", "statement_timeout=16000",
+                       "-c", "idle_in_transaction_session_timeout=20000"]
+        with (work / "postgres.log").open("w+") as log:
+            server = None
+
+            def start():
+                nonlocal server
+                server = subprocess.Popen(server_args, env=env, stdout=log, stderr=log)
+
                 def ready():
                     return server.poll() is None and subprocess.run(
                         [*client, "-c", "SELECT 1"], env=env, timeout=2,
@@ -202,7 +229,15 @@ def main():
                     ).returncode == 0
 
                 wait_for(ready, "isolated PostgreSQL did not start")
-                scenario(client, env)
+
+            def restart():
+                stop(server)
+                expect(server.returncode, 0)
+                start()
+
+            try:
+                start()
+                scenario(client, env, restart)
                 if args.run_rust:
                     rust_acceptance(client, env, sock, user)
             except Exception:
@@ -210,8 +245,9 @@ def main():
                 print(log.read()[-4000:], end="")
                 raise
             finally:
-                stop(server)
-    print("postgres plugin slot contract: contention, fencing, completion, and no replay verified")
+                if server is not None:
+                    stop(server)
+    print("postgres plugin slot contract: revision fencing, restart, completion, and no replay verified")
 
 
 if __name__ == "__main__":
