@@ -3787,9 +3787,7 @@ export default function PurgeConsole(): JSX.Element {
             {/* 候选项来自预设库一页（id/title）；输入框仍可手输任意 id */}
             <datalist id="purge-auto-preset-ids">
               {presetIdOptions.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.title}
-                </option>
+                <option key={item.id} value={item.id} label={item.title} />
               ))}
             </datalist>
           </div>

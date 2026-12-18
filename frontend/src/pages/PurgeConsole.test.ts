@@ -2136,7 +2136,12 @@ describe('破甲控制台 UI 接线（源码判据）', () => {
     expect(source).toMatch(/list="purge-auto-preset-ids"/);
     expect(source).toMatch(/<datalist id="purge-auto-preset-ids">/);
     expect(source).toMatch(/listPurgePresets\(\{ limit: 200 \}\)/);
-    expect(source).toMatch(/<option key=\{item\.id\} value=\{item\.id\}>/);
+    // 标题放 label 属性而不是子节点：子节点文本会被 getByText 命中隐藏 option，
+    // 与预设库列表里可见的同名条目冲突（e2e 曾因此点击超时）。
+    expect(source).toMatch(
+      /<option key=\{item\.id\} value=\{item\.id\} label=\{item\.title\} \/>/,
+    );
+    expect(source).not.toMatch(/<option key=\{item\.id\} value=\{item\.id\}>\s*\{item\.title\}/);
     // 候选不改变保存语义：输入框仍是直接 patch 草稿
     expect(source).toMatch(/patch\(\{ auto_preset_id: event\.target\.value \}\)/);
   });
