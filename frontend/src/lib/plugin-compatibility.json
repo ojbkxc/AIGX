@@ -126,6 +126,20 @@
       "url": "https://github.com/ojbkxc/AIGX/actions/runs/50236310181/job/154938061963",
       "check": "pinned-atomcode-offline-login-cancel-verified cases=4 flows=2"
     },
+    "atomcode-offline-operator-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "2f0056790f20c23a1e0c536c9de5faca0e9bdc09",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50250406217/job/154984132096",
+      "check": "The fixed offline worker read provider.info in a networkless OCI container without granting runtime authority; the input was stdin, not a custody handoff."
+    },
+    "atomcode-sealed-receiver-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "2f0056790f20c23a1e0c536c9de5faca0e9bdc09",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50250406217/job/154984132096",
+      "check": "The Rust receiver accepted the independently pinned original module in a fully sealed read-only file descriptor. This test did not cross the OCI boundary."
+    },
     "codearts-archive-ci": {
       "kind": "ci",
       "scope": "original",
@@ -215,7 +229,9 @@
           "status": "partial",
           "evidence": [
             "atomcode-account-ci",
-            "atomcode-cancel-ci"
+            "atomcode-cancel-ci",
+            "atomcode-offline-operator-ci",
+            "atomcode-sealed-receiver-ci"
           ]
         },
         "upgrade": {
