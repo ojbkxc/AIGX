@@ -111,7 +111,7 @@
 | QuickJS synthetic inert 任务 | 合成测试 | `quickjs-inert-oci.yml` success（`50296319366`） | 只跑内置常量脚本；不是任务运行时 |
 | Rootless OCI synthetic descriptor | 合成测试 | 最新运行 `50299929344`（`eacad9663`）**failure** | 非插件核心但当前 CI 红项之一，需复核 |
 
-### 2.3 当前 CI 状态（`origin/main` `074403d5c`，2026-12-18 查询）
+### 2.3 当前 CI 状态（`origin/main` `074403d5c` 快照，2026-12-18 查询；后续复核见 §2.4）
 
 | 工作流/任务 | 结果 | 链接 |
 |---|---|---|
@@ -133,6 +133,34 @@
 | OpenCode synthetic init OCI acceptance | success | https://github.com/ojbkxc/AIGX/actions/runs/50139865654 |
 
 > 阻塞：`build frontend` i18n 已本地复现，可直接修；`e2e-browser` 连续失败会阻塞任何“真实页面/接口链路”验收结论，需先定位（无管理员日志权限，只能从代码/本地回环或后续推送日志确认）。
+
+### 2.4 P1b 复核（`origin/main` `97e76e13e` 含 `b2be6df2b`，2026-12-18 21:57 本地时间 / 13:57Z）
+
+复核对象：`b2be6df2b`（补齐账号预登记 6 个 i18n key，并细分 route_preflight e2e 诊断）与 `97e76e13e`（e2e 改为按语义字段比对 route_preflight，修复 JSON 键序 `model_id/reason/route_eligible` 导致的字符串比对失败）。复核时 `origin/main` 最新提交为 `97e76e13e`。
+
+| 任务 | commit | 结果 | 证据与说明 |
+|---|---|---|---|
+| `e2e-browser` | `b2be6df2b` | failure | https://github.com/ojbkxc/AIGX/actions/runs/50307036958 （route_preflight 对象键序仍导致比对失败） |
+| `e2e-browser` | `97e76e13e` | **success** | https://github.com/ojbkxc/AIGX/actions/runs/50308422153 （job `155180121118`，13:54:56Z 完成）。真后端 `Run browser E2E` 重新通过：预登记、草稿隔离、route_preflight 语义比对、零上游调用等段落均已跑通 |
+| `CI` → `lint (fmt + clippy)` / `cargo audit` / 6 组 `cargo check` / `route inventory gate` | `97e76e13e` | success | https://github.com/ojbkxc/AIGX/actions/runs/50308422225 |
+| `CI` → `build frontend` | `97e76e13e` | **failure（新红，第 13 步 `Verify static/ matches source`）** | 同 run：步骤 9 `i18n key consistency check`、步骤 10 插值检查、步骤 11 构建、步骤 12 产物校验均 **success**，说明 i18n 修复生效；失败在 `static/` 与前端源码不一致。原因：`b2be6df2b` 改了 `frontend/src/i18n/{zh,en,zh-Hant}.json`，但提交未包含重新生成的 `static/`（该提交只改 4 个文件；CI 日志显示 `static/assets/*` 大面积 D/新增漂移）。需按 AGENTS.md 在 `frontend` 执行 `npm run sync:static` 并将 `static/` 与源码放入同一提交 |
+| `CI` → `e2e (playwright)`、`cargo test` | `97e76e13e` | 查询时仍 in_progress | 同 run；完成后需再确认 |
+| `alerts-lint` / `Gateway benchmark binary` | `97e76e13e` | success / skipped | 见 `head_sha=97e76e13e` 的 runs 列表 |
+
+**rootless-oci-fd 合成测试失败原因（已定位）**
+
+- 失败运行：https://github.com/ojbkxc/AIGX/actions/runs/50299929344 （job `155151095583`，提交 `eacad9663`，`runc version 1.5.3`，步骤 `Pass only a tiny inert descriptor to a rootless OCI guest` exit 1）。同一 workflow 的 4 次运行（`ce247ec50`、`e2b23ee3e`、`4a1bd4353`、`eacad9663`）全部失败；该 workflow 仅由这 3 个文件路径变更触发，不在普通 push 上运行。
+- 日志实证：第一个用例 `ro` 输出 `verified synthetic OCI FD case: ro`；第二个用例 `rw` 在容器启动阶段失败：
+  `RuntimeError: OCI guest did not start: b'time="..." level=error msg="runc run failed: unable to start container process: error during container init: configuring container /dev: error setting up /dev symlinks: symlinkat <tmp>/aigx-fd-oci.3dHQmW/rootfs/proc/1/fd/pipe:[16141]: no such file or directory"'`
+- 根因（对照 runc v1.5.3 源码）：`tools/verify_rootless_fd.py` 的 4 个用例**复用同一个 `rootfs`**。首个 `ro` 用例由 runc `setupDevSymlinks` 在 `rootfs/dev` 下创建了 `/dev/stdin -> /proc/self/fd/0`、`/dev/stdout -> /proc/self/fd/1` 等符号链接。第二个用例启动时，`runc` 1.5.3 的 `internal/pathrs/mkdirall.go::hallucinateUnsafePath` 会解析 rootfs 内既有 `/dev/stdin` 符号链接；此时新挂载的 procfs 中 `/proc/self` 指向容器 PID 1（runc init），`/proc/1/fd/0` 的 magiclink 目标是管道 `pipe:[16141]`；路径解析把 `<rootfs>/proc/1/fd/pipe:[16141]` 当作路径，`symlinkat` 因父目录不存在返回 ENOENT（见 `libcontainer/rootfs_linux.go::setupDevSymlinks` 与 `internal/pathrs/root_pathrslite.go::SymlinkInRoot` 的 `dirFd.Name()+"/"+filename` 错误路径）。与 fd 3 的密封内容、`rw` 场景断言本身无关——第二个用例尚未进入客体程序。
+- 判断：这是**合成 OCI 传输验收脚本自身复用 rootfs 的缺陷**（runc 1.5.3 + procfs 环境），不是插件 GA 业务代码缺陷，也不是生产启动器/运行器；不阻塞插件 GA 的 P2–P8 主链路。但如果要保留该合成证据为绿色，建议在 `tools/verify_rootless_fd.py` 为每个用例创建独立的 bundle/rootfs（复制 `/test` 并写各自 config），或至少在每次 `runc run` 前清理 `rootfs/dev`；随后用 `workflow_dispatch` 重跑验证。本次任务按范围只记录，不改业务/测试代码。
+- 备注：修复该复用问题后，`rw`/`unsealed`/`wrong` 三个用例的真实断言（客体检测 O_RDONLY 与密封位）才首次真正被执行；当前它们仍**未验证**。
+
+**P1b 结论**
+
+1. `97e76e13e` 的 `e2e-browser` 已恢复绿色，i18n 检查也已通过，route_preflight 的语义比对修复有效。
+2. 当前 `origin/main` 唯一已确认的新红是 `build frontend` 的 `static/` 漂移（`b2be6df2b` 未重建 `static/`）；需 lead 在合入批次里执行 `npm run sync:static` 并提交 `static/`。`cargo test` 与 `e2e (playwright)` 复核时仍在进行。
+3. `rootless-oci-fd` 失败是独立合成测试脚本复用 rootfs 与 runc 1.5.3 pathrs 的兼容问题，建议单独修测试脚本；与插件 GA 业务无直接关系。
 
 ## 3. 六大交付线缺口矩阵
 
@@ -209,17 +237,17 @@
 
 | 门禁项 | 负责人 | 当前状态 | 证据/阻塞 |
 |---|---|---|---|
-| 未改动原包、隔离账号、完整真实管理页面/接口链路 | verifier-release | 未开始（只有离线片段） | 无运行器/账号/发布/路由，原包本地缺失；e2e-browser 红 |
+| 未改动原包、隔离账号、完整真实管理页面/接口链路 | verifier-release | 未开始（只有离线片段） | 无运行器/账号/发布/路由，原包本地缺失；e2e-browser 已在 `97e76e13e` 恢复绿（见 §2.4） |
 | 不同插件族、两账号隔离、草稿零上游、双实例去重、取消、断流、计费、回滚 | verifier-release | 部分前置证据（草稿零上游、PG 去重、离线取消/账本） | 多数为离线/合成；无完整链路；需要在隔离环境真实运行 |
 | 迁移升级回滚、插件关闭原生路由无额外调用/查库 | verifier-release | 未验证 | 依赖安装与运行器；需要专门回归与计数测试 |
-| 正式 GitHub Release（不部署生产、不覆盖旧版本） | verifier-release | 未开始 | 必须先满足 P9 与 main CI 绿；`origin/main` 当前 `build frontend` 与 `e2e-browser` 失败 |
+| 正式 GitHub Release（不部署生产、不覆盖旧版本） | verifier-release | 未开始 | 必须先满足 P9 与 main CI 绿；`97e76e13e` 上 `build frontend` 因 `static/` 漂移失败（见 §2.4） |
 
 ## 4. 近期可执行的下一步（按阻塞优先级）
 
-1. **先修 `origin/main` 红灯**（否则所有验收结论失效）：
-   - `build frontend`：已在本地用 Node22 复现 `i18n key consistency check` 失败，补齐 `074403d5c` 新增 6 个 key 的 zh/en/zh-Hant（或调整基线），并同步 `static/` 的既有流程；
-   - `e2e-browser`：定位 `52f5623c0` 起 `Run browser E2E` exit 1（优先核对新增 `route_preflight` 断言与真实响应字段；无管理员日志权限）；
-   - 复核 `rootless-oci-fd` 最新失败是否与插件 GA 相关（合成传输测试）。
+1. **先修 `origin/main` 红灯**（否则所有验收结论失效；P1b 复核结果见 §2.4）：
+   - `build frontend`：`i18n key consistency check` 已在 `b2be6df2b` 修复并绿；但该提交未重建 `static/`，`97e76e13e` 现失败在 `Verify static/ matches source`。需在 `frontend` 运行 `npm run sync:static` 并把 `static/` 与源码放进同一提交；
+   - `e2e-browser`：`97e76e13e` 按语义字段比较 `route_preflight` 后已 success（run `50308422153`）；
+   - `rootless-oci-fd`：已定位为合成测试脚本复用同一 rootfs 触发 runc 1.5.3 pathrs 解析已存在 `/dev/stdin` 链接的问题（非插件 GA 业务）；建议改为每用例独立 rootfs 后重跑，其余三个用例目前仍未验证。
 2. **冻结首版范围与状态字典**：按 §0.2 守住「客户自带账号/客户自动签到不进首版」「自动签到后续仅高级设置默认关闭」「首版只管理员上游账号」；由 plugin-center 与 admin-ui-matrix 共用同一状态原因集合。
 3. **运行器与插件中心先做最小闭环**：原包（先 AtomCode 或 Magpie LiteLLM 二选一，按能否获得本地/CI 固定字节）→ 安装审批 → 启停/回滚 → 账号登录 → 只读状态 → 手动签到 → 模型同步/审核 → 路由预演 → 真实转发；每步用独立隔离账号与模拟上游，不以预览/合成替代。
 4. **持久化与 fencing 统一**：把预登记的 revision/代次语义推广到插件安装、账号登录/续期/撤销与签到槽；继续由 PostgreSQL 契约承担多实例验收，SQLite 仅单实例元数据。
