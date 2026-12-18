@@ -504,6 +504,15 @@ fn paths_pricing() -> Value {
         "/api/pricing/{id}": {
             "delete": op_params("定价", "删除定价条目", &[path_param("id")])
         },
+        "/api/pricing/conflicts": {
+            "get": op("定价", "列出大小写同名重复定价冲突组（classification/diff_fields/snapshot_sha256 与完整原始行，只读不猜价）")
+        },
+        "/api/pricing/conflicts/resolve": {
+            "post": op_body("定价", "按快照 SHA 与精确 keep_model_name 解析冲突，只精确删除同组其余物理记录并写审计（审计失败不删除）", "model: string, keep_model_name: string, expected_snapshot_sha256: string, reason?: string")
+        },
+        "/api/pricing/conflicts/rollback": {
+            "post": op_body("定价", "按解析审计 audit_id 与当前快照 SHA 恢复被删记录并写回退审计（不匹配 409 不写）", "audit_id: string, expected_snapshot_sha256: string, reason?: string")
+        },
         "/api/pricing/estimate": { "post": estimate },
         "/api/pricing/exchange-rates": {
             "get": op("定价", "查询多币种汇率（顶层 configured 区分显式配置与兜底值）"),
@@ -2210,6 +2219,9 @@ mod tests {
         add("/api/prices/{model}", &["delete", "put"]);
         add("/api/pricing", &["get", "post"]);
         add("/api/pricing/{id}", &["delete"]);
+        add("/api/pricing/conflicts", &["get"]);
+        add("/api/pricing/conflicts/resolve", &["post"]);
+        add("/api/pricing/conflicts/rollback", &["post"]);
         add("/api/pricing/estimate", &["post"]);
         add("/api/pricing/exchange-rates", &["get", "put"]);
         add("/api/pricing/missing-models", &["get"]);

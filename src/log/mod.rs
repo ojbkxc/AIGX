@@ -2545,6 +2545,19 @@ impl AuditLogStore {
         logs
     }
 
+    /// 按审计 ID 精确读取单条审计日志（不存在返回 None；存储错误向上传递）。
+    pub fn find_by_id(&self, id: &str) -> anyhow::Result<Option<AuditLog>> {
+        if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+            return Ok(None);
+        }
+        let suffix = format!(":{id}");
+        let keys = self.store.list("auditlog:")?;
+        let Some(key) = keys.into_iter().find(|key| key.ends_with(&suffix)) else {
+            return Ok(None);
+        };
+        self.store.get::<AuditLog>(&key)
+    }
+
     /// 按 ID 删除单条审计日志。
     ///
     /// 防篡改最简方案（P0 安全加固）：删除动作本身追加一条**自审计**，

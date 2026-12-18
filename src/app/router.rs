@@ -331,6 +331,18 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route("/api/pricing", get(api::admin::handle_list_pricing))
         .route("/api/pricing", post(api::admin::handle_pricing_command))
         .route(
+            "/api/pricing/conflicts",
+            get(api::admin::handle_list_pricing_conflicts),
+        )
+        .route(
+            "/api/pricing/conflicts/resolve",
+            post(api::admin::handle_resolve_pricing_conflict),
+        )
+        .route(
+            "/api/pricing/conflicts/rollback",
+            post(api::admin::handle_rollback_pricing_conflict),
+        )
+        .route(
             "/api/pricing/:id",
             delete(api::admin::handle_delete_pricing),
         )

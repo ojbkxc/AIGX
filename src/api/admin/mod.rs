@@ -101,8 +101,9 @@ pub use tokens::{
 
 pub use pricing::{
     handle_add_pricing, handle_cost_estimate, handle_delete_pricing, handle_list_pricing,
-    handle_missing_pricing_models, handle_model_meta_delete, handle_model_meta_list,
-    handle_model_meta_set, handle_pricing_command, handle_public_pricing,
+    handle_list_pricing_conflicts, handle_missing_pricing_models, handle_model_meta_delete,
+    handle_model_meta_list, handle_model_meta_set, handle_pricing_command, handle_public_pricing,
+    handle_resolve_pricing_conflict, handle_rollback_pricing_conflict,
 };
 
 // 统一模型管理（渠道模型聚合视图，参照 Agent2API 模型管理）

@@ -20,6 +20,10 @@ use super::common::{
 // 定价目录 / 倍率 / 汇率 / 元信息（公开定价聚合用）
 use crate::api::openai::customer_visible_from_flags;
 use crate::model::metadata::ModelMetadataRegistry;
+use crate::pricing::conflicts::{
+    parse_resolve_audit, valid_snapshot_sha256, write_conflict_audit, PriceConflictError,
+    ResolvePriceConflictRequest, RollbackPriceConflictRequest,
+};
 use crate::pricing::exchange_rate::{Currency, ExchangeRateService, SUPPORTED_CURRENCIES};
 use crate::pricing::listing_batch::{
     validate_base_price_changes, validate_listing_changes, validate_model_ratio_changes,
@@ -983,6 +987,115 @@ pub async fn handle_delete_pricing(
             price_write_status(&e),
         )),
     }
+}
+
+// ── 冲突售价解析 / 回退 ──────────────────────────────────────────────
+
+fn conflict_error_response(error: PriceConflictError) -> (StatusCode, Json<Value>) {
+    match error {
+        PriceConflictError::Invalid(message) => error_response(&message, StatusCode::BAD_REQUEST),
+        PriceConflictError::Conflict(message) => error_response(&message, StatusCode::CONFLICT),
+        PriceConflictError::Internal(error) => {
+            tracing::error!(%error, "Price conflict operation failed");
+            error_response(
+                &format!("处理冲突定价失败：{error}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        }
+    }
+}
+
+/// GET /api/pricing/conflicts（admin）
+///
+/// 按前端 `pricingNameKey`（trim + ASCII 小写）分组返回所有重复定价记录，
+/// 只读展示分类、差异字段、完整原始行与 CAS 快照；不猜价、不自动删除。
+pub async fn handle_list_pricing_conflicts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let conflicts = state
+        .pricing_store
+        .list_price_conflicts()
+        .map_err(|error| {
+            tracing::error!(%error, "Failed to list pricing conflicts");
+            error_response(
+                &format!("读取冲突定价失败：{error}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?;
+    Ok(Json(json!({
+        "success": true,
+        "data": { "conflicts": conflicts },
+    })))
+}
+
+/// POST /api/pricing/conflicts/resolve（admin）
+///
+/// 写锁内校验完整原始行快照 SHA 与精确 `keep_model_name`，只精确删除同组
+/// 其余物理 key；审计在任何删除生效前必须落盘，否则回滚（fail closed）。
+pub async fn handle_resolve_pricing_conflict(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ResolvePriceConflictRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let admin_id = admin_id_from_session(&state, &headers).await;
+    let log_store = state.log_store.clone();
+    let view = state
+        .pricing_store
+        .resolve_price_conflict(request, move |audit| {
+            write_conflict_audit(&log_store.audits, &admin_id, audit)
+        })
+        .map_err(conflict_error_response)?;
+    Ok(Json(json!({ "success": true, "data": view })))
+}
+
+/// POST /api/pricing/conflicts/rollback（admin）
+///
+/// 依据指定的 `price.conflict.resolve` 审计恢复已删除的物理记录；当前同名
+/// 组必须严格等于解析后的 kept 行且快照 SHA 匹配，否则 409 且不写。
+pub async fn handle_rollback_pricing_conflict(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<RollbackPriceConflictRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    if request.audit_id.trim().is_empty()
+        || request.audit_id.len() > 128
+        || request.audit_id.chars().any(char::is_control)
+    {
+        return Err(error_response("无效的 audit_id", StatusCode::BAD_REQUEST));
+    }
+    if !valid_snapshot_sha256(&request.expected_snapshot_sha256) {
+        return Err(error_response(
+            "expected_snapshot_sha256 必须是 64 位十六进制 SHA-256",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let audit = state
+        .log_store
+        .audits
+        .find_by_id(&request.audit_id)
+        .map_err(|error| {
+            tracing::error!(%error, "Failed to read pricing conflict audit");
+            error_response(
+                &format!("读取审计记录失败：{error}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?
+        .ok_or_else(|| error_response("未找到对应的冲突解析审计记录", StatusCode::NOT_FOUND))?;
+    let record = parse_resolve_audit(&audit.action, &audit.target, audit.after.as_deref())
+        .map_err(conflict_error_response)?;
+    let admin_id = admin_id_from_session(&state, &headers).await;
+    let log_store = state.log_store.clone();
+    let view = state
+        .pricing_store
+        .rollback_price_conflict(request, record, move |audit| {
+            write_conflict_audit(&log_store.audits, &admin_id, audit)
+        })
+        .map_err(conflict_error_response)?;
+    Ok(Json(json!({ "success": true, "data": view })))
 }
 
 // ── 成本预估器（P1）─────────────────────────────────────────────────

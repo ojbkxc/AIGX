@@ -27,6 +27,7 @@ use tracing::error;
 // 参照 burncloud `crates/router/src/` 对应文件，在 AIGX 单 crate 内以子模块形式实现。
 // 各模块自包含、可独立测试，由调用方按需集成。
 pub(crate) mod bulk_read;
+pub(crate) mod conflicts;
 pub mod exchange_rate;
 pub(crate) mod listing_batch;
 pub mod peak;
