@@ -15,6 +15,7 @@ on:
       - tests/a2a_original_discovery.rs
       - tests/fixtures/atomcode_login_cancel.rs
       - tools/a2a-wasm-probe/codearts.rs
+      - tools/a2a-wasm-probe/atomcode_operator.rs
 
 permissions:
   contents: read
@@ -191,6 +192,56 @@ jobs:
           grep -Fx 'test atomcode::offline_manual_account ... pinned-atomcode-offline-account-verified accounts=2 rejects=2 disabled_host_refusal=1 provider_info_zero_host_calls=1' "$stage/result.log"
           grep -Fx 'test atomcode::cancel_fixture::original_atomcode_login_cancel ... pinned-atomcode-offline-login-cancel-verified cases=4 flows=2' "$stage/result.log"
           grep -F 'test result: ok. 2 passed; 0 failed;' "$stage/result.log"
+      - name: Run the fixed operator executable with no provider or host capabilities
+        if: env.AIGX_ATOMCODE_RUN_ACCOUNT == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$AIGX_ATOMCODE_STAGE"
+          (cd "$stage"; sha256sum --strict --check offline.sha256)
+          CARGO_TARGET_DIR="$stage/target" cargo build --locked --features experimental-a2a-probe --bin aigx-atomcode-offline-runner
+          install -m 0555 "$stage/target/debug/aigx-atomcode-offline-runner" "$stage/atomcode-offline-runner"
+          id=""
+          trap 'if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null; fi' EXIT
+          for case in fixed empty; do
+            id="$(docker create -i --platform linux/amd64 --pull never --network none --ipc none \
+              --cgroupns private --read-only --user 65534:65534 --cap-drop ALL \
+              --security-opt no-new-privileges=true --pids-limit 64 --cpus 1 \
+              --memory 384m --memory-swap 384m --no-healthcheck \
+              --env HOME=/nonexistent --env AIGX_PINNED_DISCOVERY_OCI=1 \
+              --mount "type=bind,source=$stage/atomcode-offline-runner,target=/atomcode-offline-runner,readonly" \
+              --entrypoint /atomcode-offline-runner "$OCI_IMAGE" --provider-info)"
+            docker inspect "$id" | python3 -c '
+          import json,sys
+          [d]=json.load(sys.stdin)
+          h,c=d["HostConfig"],d["Config"]
+          assert c["User"]=="65534:65534" and c["Entrypoint"]==["/atomcode-offline-runner"]
+          assert c["Cmd"]==["--provider-info"] and c["OpenStdin"] and not c["Tty"]
+          assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
+          assert h["ReadonlyRootfs"] and not h["Privileged"]
+          assert h["CapDrop"]==["ALL"] and not h["CapAdd"]
+          assert set(h["SecurityOpt"])=={"no-new-privileges=true"}
+          assert h["PidsLimit"]==64 and h["NanoCpus"]==10**9
+          assert h["Memory"]==h["MemorySwap"]==384*1024**2
+          [m]=d["Mounts"]
+          assert m["Type"]=="bind" and not m["RW"] and m["Destination"]=="/atomcode-offline-runner"
+          assert m["Source"]==sys.argv[1]+m["Destination"]
+          ' "$stage"
+            if [[ "$case" == fixed ]]; then
+              timeout --kill-after=5s 75s docker start --attach --interactive "$id" < "$stage/verified-atomcode.wasm" > "$stage/operator.out" 2>"$stage/operator.err"
+              test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
+              printf '%s\n' '{"provider":"atomcode","operation":"provider.info","runtime_authorized":false}' | cmp - "$stage/operator.out"
+              test ! -s "$stage/operator.err"
+            else
+              if timeout --kill-after=5s 75s docker start --attach --interactive "$id" < /dev/null > "$stage/operator.out" 2>"$stage/operator.err"; then exit 1; fi
+              test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 1"
+              test ! -s "$stage/operator.out"
+              grep -Fx 'fixed AtomCode offline probe refused' "$stage/operator.err"
+            fi
+            timeout 20s docker rm --force "$id" >/dev/null
+            id=""
+          done
+          echo 'pinned-atomcode-real-offline-operator-probe-verified'
       - name: Remove fixture and original package bytes
         if: always() && env.AIGX_ATOMCODE_STAGE != ''
         shell: bash

@@ -46,6 +46,11 @@ name = "aigx-codearts-preview-relay"
 path = "tools/a2a-codearts-preview-relay/main.rs"
 required-features = ["experimental-a2a-probe"]
 
+[[bin]]
+name = "aigx-atomcode-offline-runner"
+path = "tools/a2a-wasm-probe/atomcode_operator.rs"
+required-features = ["experimental-a2a-probe"]
+
 [features]
 experimental-a2a-probe = []
 experimental-plugin-trial = []
