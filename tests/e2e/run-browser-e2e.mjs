@@ -1851,8 +1851,16 @@ try {
       ...routeFixtureBody, model: onlyDraft,
     }, ordinary.key);
     const afterDirectCall = await readRouteFixtureCount();
-    if (![400, 404, 503].includes(unpublishedRoute.status) || afterDirectCall !== beforeDirectCall) {
-      throw new Error(`已审核但未发布的插件模型不得发出上游请求: HTTP ${unpublishedRoute.status}, calls=${afterDirectCall - beforeDirectCall}`);
+    const routeError = unpublishedRoute.body?.error;
+    // Group policy can reject the draft model before its missing sale price is checked.
+    const isModelPreflightError = routeError?.type === 'invalid_request_error' && (
+      (routeError.code === 'model_not_allowed' &&
+        routeError.message?.startsWith(`Model '${onlyDraft}' is not allowed for group '`)) ||
+      (routeError.code === 'model_not_priced' &&
+        routeError.message === `Model '${onlyDraft}' has no price configured, contact admin`)
+    );
+    if (unpublishedRoute.status !== 403 || !isModelPreflightError || afterDirectCall !== beforeDirectCall) {
+      throw new Error(`已审核但未发布的插件模型不得发出上游请求: HTTP ${unpublishedRoute.status}, code=${routeError?.code}, calls=${afterDirectCall - beforeDirectCall}`);
     }
     // Positive control: the same key/body must reach the counter on a native model.
     const nativeRoute = await api(base, 'POST', '/v1/chat/completions', {
