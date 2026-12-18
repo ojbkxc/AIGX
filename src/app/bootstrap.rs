@@ -650,6 +650,20 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         alert_evaluator,
         alert_store: store.clone(),
         plugin_account_registry_local,
+        #[cfg(feature = "sqlite-kv")]
+        plugin_transport: {
+            let transport: std::sync::Arc<dyn crate::bridge::plugin::PluginTransport> =
+                match std::env::var("AIGX_PLUGIN_ROUTE_UPSTREAM") {
+                    Ok(url) if !url.trim().is_empty() => {
+                        std::sync::Arc::new(crate::bridge::plugin::HttpPluginTransport::new(
+                            url,
+                            http_client.as_ref().clone(),
+                        ))
+                    }
+                    _ => std::sync::Arc::new(crate::bridge::plugin::UnavailablePluginTransport),
+                };
+            transport
+        },
         ip_filter,
         price_sync,
         exchange_rate,

@@ -1,10 +1,11 @@
 //! Admin-only offline account metadata. Never a source of runtime permission.
 use axum::{
-    extract::{Path, Request, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
 use serde_json::Value;
+use std::collections::HashMap;
 
 use super::super::common::{error_response, verify_admin_principal};
 use crate::api::openai::AppState;
@@ -164,6 +165,119 @@ pub(crate) async fn sync_catalog(
     }
 }
 
+pub(crate) async fn validate_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::bridge::plugin::PluginValidationCall;
+        use crate::plugin_package::account_registry::{Registry, ValidationInput};
+        let input: ValidationInput = read_json(request, 4 * 1024).await?;
+        let runtime_ready = state.plugin_transport.ready();
+        let target = {
+            let store = state.alert_store.clone();
+            let account_id = id.clone();
+            let input = input.clone();
+            tokio::task::spawn_blocking(move || {
+                Registry::with_runtime(&store, runtime_ready)?
+                    .validation_target(&account_id, &input)
+            })
+            .await
+            .map_err(|_| registry_error(&anyhow::anyhow!("account metadata task failed")))?
+            .map_err(|error| registry_error(&error))?
+        };
+        let call = PluginValidationCall {
+            account_id: target.account_id.clone(),
+            plugin_id: target.plugin_id.clone(),
+            plugin_version: target.plugin_version.clone(),
+            target: target.target.clone(),
+            model_ids: target.model_ids.clone(),
+            catalog_revision: target.catalog_revision,
+        };
+        if let Err(error) = state.plugin_transport.validate(&call).await {
+            let status = if state.plugin_transport.ready() {
+                StatusCode::BAD_GATEWAY
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            return Err(error_response(
+                &format!("Plugin route validation failed: {}", error.message),
+                status,
+            ));
+        }
+        run(state, move |registry| {
+            Ok(serde_json::json!({"catalog": registry.record_validation(id, input, actor)?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn route_network(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        run(state, |registry| {
+            Ok(serde_json::json!({"network": registry.route_network()?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    Err(unavailable())
+}
+
+pub(crate) async fn route_preview(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let model = query
+            .get("model")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty() && value.len() <= 256);
+        run(state, move |registry| {
+            Ok(serde_json::json!({"plan": registry.route_dispatch_plan(model.as_deref())?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = query;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn configure_route_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input = read_json(request, 16 * 1024).await?;
+        run(state, move |registry| {
+            Ok(serde_json::json!({"network": registry.configure_channel(id, input, actor)?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id);
+        Err(unavailable())
+    }
+}
+
 #[cfg(feature = "sqlite-kv")]
 async fn read_json<T: serde::de::DeserializeOwned>(
     request: Request,
@@ -212,9 +326,10 @@ async fn run(
             StatusCode::TOO_MANY_REQUESTS,
         )
     })?;
+    let runtime_ready = state.plugin_transport.ready();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        operation(Registry::new(&state.alert_store)?)
+        operation(Registry::with_runtime(&state.alert_store, runtime_ready)?)
     })
     .await
     .map_err(|_| registry_error(&anyhow::anyhow!("account metadata task failed")))?;

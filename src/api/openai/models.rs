@@ -121,6 +121,13 @@ pub(crate) async fn collect_available_models(
             }
         }
     }
+    // Approved plugin routes share the same eligibility predicate as dispatch
+    // and preflight; pricing/listing/group gates still apply afterwards.
+    for model in super::resolve::plugin_route_public_models(state) {
+        if seen.insert(model.to_ascii_lowercase()) {
+            model_list.push((model.to_ascii_lowercase(), Some("plugin")));
+        }
+    }
     // 别名映射的对外名也暴露（供客户端按别名调用；别名无渠道归属，纯名字推断）。
     // 用 active_mappings：关掉的别名不参与改名，列出来会让客户端「看得到调不通」。
     let global_aliases: std::collections::HashSet<_> = state
@@ -714,7 +721,8 @@ pub(crate) async fn handle_get_model(
     let channels = state.channel_store.snapshot();
     let (_, direct) =
         collect_saved_channel_models(&state.channel_store, &state.model_rules, &channels);
-    let in_channels = direct.contains(&model.to_ascii_lowercase());
+    let in_channels = direct.contains(&model.to_ascii_lowercase())
+        || super::resolve::plugin_route_eligible_model(&state, &model);
     // Keep the global compatibility path separate: provider-scoped entries
     // need saved route evidence and must not activate the Hub fallback.
     let bindings = state.model_mapper.enabled_routing_bindings(&model);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::bridge::plugin::{PluginRouteMode, PluginRouteRole};
 use serde_json::Value;
 use std::{sync::Barrier, thread};
 
@@ -579,6 +580,375 @@ fn concurrent_review_writers_use_the_same_catalog_revision() {
     assert_eq!(current.catalog_revision, 2);
     assert_eq!(current.approved_model_ids, winner.approved_model_ids);
     assert_eq!(current.approved_aliases, winner.approved_aliases);
+}
+
+fn route_account(
+    account_id: &str,
+    role: PluginRouteRole,
+    priority: i64,
+    weight: u32,
+    available: bool,
+) -> RouteChannelAccount {
+    RouteChannelAccount {
+        account_id: account_id.to_string(),
+        role,
+        priority,
+        weight,
+        available,
+    }
+}
+
+fn configure_channel(
+    registry: &Registry<'_>,
+    channel_id: &str,
+    expected_revision: u64,
+    mode: PluginRouteMode,
+    accounts: Vec<RouteChannelAccount>,
+) -> anyhow::Result<RouteNetworkView> {
+    registry.configure_channel(
+        channel_id.to_string(),
+        RouteChannelInput {
+            expected_revision,
+            name: format!("Route {channel_id}"),
+            mode,
+            accounts,
+        },
+        ACTOR.into(),
+    )
+}
+
+fn validate_catalog(registry: &Registry<'_>, account_id: &str, revision: u16) -> Catalog {
+    let input = ValidationInput {
+        expected_account_revision: 1,
+        expected_catalog_revision: revision,
+    };
+    let target = registry.validation_target(account_id, &input).unwrap();
+    assert_eq!(target.account_id, account_id);
+    assert_eq!(target.plugin_id, PLUGIN_ID);
+    assert_eq!(target.plugin_version, PLUGIN_VERSION);
+    assert_eq!(target.target, "wasm32-unknown-unknown");
+    assert_eq!(target.catalog_revision, revision);
+    assert_eq!(target.model_ids, vec!["shared".to_string()]);
+    registry
+        .record_validation(account_id.to_string(), input, ACTOR.into())
+        .unwrap()
+}
+
+fn shared_approval(registry: &Registry<'_>, id: &str, revision: u16) -> Catalog {
+    change(
+        registry,
+        id,
+        revision,
+        "approve",
+        json!({
+            "model_ids": ["shared"],
+            "aliases": [{"alias": "shared-public", "model_id": "shared"}],
+            "account_id": id,
+        }),
+    )
+    .unwrap()
+}
+
+#[test]
+fn published_routes_bind_exact_account_model_plugin_and_route_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let a = enroll(&store);
+    let b = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    stage(&registry, &a.id, 0, &["shared"]);
+    stage(&registry, &b.id, 0, &["shared"]);
+    shared_approval(&registry, &a.id, 1);
+    shared_approval(&registry, &b.id, 1);
+
+    // Runtime transport and isolated validation are separate prerequisites.
+    let blocked = change(&registry, &a.id, 2, "publish", json!({})).unwrap_err();
+    assert!(matches!(
+        blocked.downcast_ref::<Refusal>(),
+        Some(Refusal::PublicationBlocked(blockers))
+            if blockers == &["validation_missing", "shared_authority_unavailable"]
+    ));
+    configure_channel(
+        &registry,
+        "route-main",
+        0,
+        PluginRouteMode::Ordinary,
+        vec![
+            route_account(&a.id, PluginRouteRole::Primary, 10, 2, true),
+            route_account(&b.id, PluginRouteRole::Backup, 1, 1, true),
+        ],
+    )
+    .unwrap();
+    let need_validation = change(&registry, &a.id, 2, "publish", json!({})).unwrap_err();
+    assert!(matches!(
+        need_validation.downcast_ref::<Refusal>(),
+        Some(Refusal::PublicationBlocked(blockers)) if blockers == &["validation_missing"]
+    ));
+    validate_catalog(&registry, &a.id, 2);
+    validate_catalog(&registry, &b.id, 2);
+
+    // Without a runner, validation and channel configuration still cannot fake
+    // a publication.
+    let no_runner = Registry::new(&store).unwrap();
+    assert_eq!(
+        no_runner.catalog(&a.id).unwrap().publication_blockers,
+        ["runner_unavailable"]
+    );
+
+    let published_a = change(&registry, &a.id, 2, "publish", json!({})).unwrap();
+    assert!(published_a.published && published_a.route_eligible && published_a.customer_visible);
+    assert_eq!(published_a.catalog_revision, 3);
+    assert_eq!(published_a.route_version, 2);
+    assert!(published_a.publication_blockers.is_empty());
+    assert_eq!(
+        published_a.route_preflight,
+        vec![ModelRoutePreflight {
+            model_id: "shared".into(),
+            route_eligible: true,
+            reason: "eligible",
+        }]
+    );
+    assert_eq!(published_a.published_models.len(), 1);
+    assert_eq!(
+        published_a.published_models[0].public_model,
+        "shared-public"
+    );
+
+    let published_b = change(&registry, &b.id, 2, "publish", json!({})).unwrap();
+    assert_eq!(published_b.route_version, 3);
+    assert!(published_b.route_eligible);
+
+    let bindings = registry.eligible_bindings().unwrap();
+    assert_eq!(bindings.len(), 2);
+    let primary = &bindings[0];
+    assert_eq!(primary.account_id, a.id);
+    assert_eq!(primary.public_model, "shared-public");
+    assert_eq!(primary.model_id, "shared");
+    assert_eq!(primary.plugin_id, PLUGIN_ID);
+    assert_eq!(primary.plugin_version, PLUGIN_VERSION);
+    assert_eq!(primary.target, "wasm32-unknown-unknown");
+    assert_eq!(primary.catalog_revision, 3);
+    assert_eq!(primary.route_version, 3);
+    assert_eq!(primary.channel_id, "route-main");
+    assert_eq!(primary.channel_name, "Route route-main");
+    assert_eq!(primary.mode, PluginRouteMode::Ordinary);
+    assert_eq!(primary.role, PluginRouteRole::Primary);
+    assert_eq!(primary.priority, 10);
+    assert_eq!(primary.weight, 2);
+    assert_eq!(bindings[1].account_id, b.id);
+    assert_eq!(bindings[1].role, PluginRouteRole::Backup);
+    assert_eq!(
+        registry
+            .published_bindings_for("SHARED-PUBLIC")
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(registry.published_bindings_for("other").unwrap().len(), 0);
+
+    let plan = registry.route_dispatch_plan(Some("shared-public")).unwrap();
+    assert_eq!(plan.route_version, 3);
+    assert_eq!(plan.candidates.len(), 2);
+    assert!(plan.candidates.iter().all(|candidate| candidate.eligible));
+    assert_eq!(plan.candidates[0].role, Some("primary"));
+    assert_eq!(plan.candidates[1].role, Some("backup"));
+    let network = registry.route_network().unwrap();
+    assert_eq!(network.channels.len(), 1);
+    assert_eq!(network.channels[0].accounts.len(), 2);
+    assert_eq!(network.channels[0].accounts[0].reason, None);
+    assert_eq!(network.models.len(), 1);
+    assert_eq!(network.models[0].candidates.len(), 2);
+
+    // Disabling an account immediately excludes it and invalidates old route
+    // version bindings before any new dispatch.
+    configure_channel(
+        &registry,
+        "route-main",
+        1,
+        PluginRouteMode::Ordinary,
+        vec![
+            route_account(&a.id, PluginRouteRole::Primary, 10, 2, false),
+            route_account(&b.id, PluginRouteRole::Backup, 1, 1, true),
+        ],
+    )
+    .unwrap();
+    let bindings = registry.eligible_bindings().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].account_id, b.id);
+    assert_eq!(bindings[0].route_version, 4);
+    assert_eq!(
+        registry.recheck_binding(primary).unwrap_err(),
+        "route_version_changed"
+    );
+    assert!(registry.recheck_binding(&bindings[0]).is_ok());
+    let network = registry.route_network().unwrap();
+    let candidates = &network.models[0].candidates;
+    let disabled = candidates
+        .iter()
+        .find(|candidate| candidate.account_id == a.id)
+        .unwrap();
+    assert!(!disabled.eligible);
+    assert_eq!(disabled.reason, "channel_account_disabled");
+    let backup = candidates
+        .iter()
+        .find(|candidate| candidate.account_id == b.id)
+        .unwrap();
+    assert!(backup.eligible);
+    assert_eq!(backup.reason, "eligible");
+
+    // Unpublish excludes the account immediately; republish binds a new route
+    // version, and revoke leaves an evidence-backed exclusion reason.
+    let unpublished = change(&registry, &b.id, 3, "unpublish", json!({})).unwrap();
+    assert_eq!(unpublished.route_version, 5);
+    assert!(!unpublished.published && !unpublished.route_eligible);
+    assert!(registry.eligible_bindings().unwrap().is_empty());
+    let network = registry.route_network().unwrap();
+    assert!(network
+        .models
+        .iter()
+        .flat_map(|model| model.candidates.iter())
+        .find(|candidate| candidate.account_id == b.id)
+        .is_some_and(|candidate| !candidate.eligible && candidate.reason == "publication_blocked"));
+    let republished = change(&registry, &b.id, 4, "publish", json!({})).unwrap();
+    assert_eq!(republished.route_version, 6);
+    assert!(republished.route_eligible);
+    let before_revoke = registry.eligible_bindings().unwrap();
+    assert_eq!(before_revoke.len(), 1);
+    assert_eq!(before_revoke[0].account_id, b.id);
+    assert_eq!(before_revoke[0].route_version, 6);
+
+    registry
+        .revoke(
+            a.id.clone(),
+            RevokeInput {
+                expected_revision: 1,
+            },
+            ACTOR.into(),
+        )
+        .unwrap();
+    let network = registry.route_network().unwrap();
+    let revoked = network.channels[0]
+        .accounts
+        .iter()
+        .find(|account| account.account_id == a.id)
+        .unwrap();
+    assert_eq!(revoked.account_status, "revoked");
+    assert_eq!(revoked.reason, Some("account_revoked"));
+    let bindings = registry.eligible_bindings().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].account_id, b.id);
+    assert_eq!(bindings[0].route_version, 7);
+    assert!(registry.recheck_binding(&bindings[0]).is_ok());
+    assert_eq!(
+        registry.recheck_binding(&before_revoke[0]).unwrap_err(),
+        "route_version_changed"
+    );
+}
+
+#[test]
+fn route_configuration_is_versioned_and_rejects_false_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let a = enroll(&store);
+    let b = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    stage(&registry, &a.id, 0, &["shared"]);
+    shared_approval(&registry, &a.id, 1);
+
+    let invalid = configure_channel(
+        &registry,
+        "bad:channel",
+        0,
+        PluginRouteMode::Ordinary,
+        vec![route_account(&a.id, PluginRouteRole::Primary, 0, 1, true)],
+    );
+    assert!(matches!(
+        invalid,
+        Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Input))
+    ));
+    let unknown_account = configure_channel(
+        &registry,
+        "route-a",
+        0,
+        PluginRouteMode::Ordinary,
+        vec![route_account(
+            "00000000-0000-4000-8000-000000000099",
+            PluginRouteRole::Primary,
+            0,
+            1,
+            true,
+        )],
+    );
+    assert!(matches!(
+        unknown_account,
+        Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Input))
+    ));
+
+    configure_channel(
+        &registry,
+        "route-single",
+        0,
+        PluginRouteMode::SingleKey,
+        vec![route_account(&a.id, PluginRouteRole::Primary, 0, 1, true)],
+    )
+    .unwrap();
+    let stale = configure_channel(
+        &registry,
+        "route-single",
+        0,
+        PluginRouteMode::SingleKey,
+        vec![route_account(&a.id, PluginRouteRole::Primary, 0, 1, true)],
+    );
+    assert!(matches!(
+        stale,
+        Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Conflict))
+    ));
+    let network = configure_channel(
+        &registry,
+        "route-dedicated",
+        0,
+        PluginRouteMode::UpstreamManaged,
+        vec![
+            route_account(&a.id, PluginRouteRole::Primary, 0, 1, true),
+            route_account(&b.id, PluginRouteRole::Backup, 0, 1, true),
+        ],
+    )
+    .unwrap();
+    assert_eq!(network.route_version, 2);
+    assert_eq!(network.channels.len(), 2);
+    let single = network
+        .channels
+        .iter()
+        .find(|channel| channel.channel_id == "route-single")
+        .unwrap();
+    assert_eq!(single.mode, "single_key");
+    let dedicated = network
+        .channels
+        .iter()
+        .find(|channel| channel.channel_id == "route-dedicated")
+        .unwrap();
+    assert_eq!(dedicated.mode, "upstream_managed");
+    assert_eq!(dedicated.accounts.len(), 2);
+
+    // Validation requires the exact approved revision; stale or unknown
+    // revisions cannot be recorded as ready.
+    let wrong_revision = registry.validation_target(
+        &a.id,
+        &ValidationInput {
+            expected_account_revision: 1,
+            expected_catalog_revision: 1,
+        },
+    );
+    assert!(matches!(
+        wrong_revision,
+        Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Conflict))
+    ));
+    validate_catalog(&registry, &a.id, 2);
+    let validated = registry.catalog(&a.id).unwrap();
+    assert_eq!(validated.publication_blockers, Vec::<&str>::new());
+    let published = change(&registry, &a.id, 2, "publish", json!({})).unwrap();
+    assert!(published.published && published.route_eligible);
+    assert_eq!(published.route_version, 3);
 }
 
 #[test]

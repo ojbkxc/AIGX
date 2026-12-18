@@ -175,6 +175,27 @@ fn plugin_account_catalog_sync_op() -> Value {
     endpoint
 }
 
+fn plugin_account_catalog_validate_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "调用隔离插件传输校验当前已审核目录并记录路线验证结果（未配置运行器时拒绝）",
+        "expected_account_revision, expected_catalog_revision",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
+fn plugin_route_channel_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "按账号配置插件路由渠道：普通多账号/单键原地重试/上游托管模式及主备、优先级、权重与可用状态",
+        "expected_revision, name, mode: ordinary|single_key|upstream_managed, accounts: [{account_id, role: primary|backup, priority, weight, available}]",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint["responses"]["409"] = json!({"description": "渠道配置版本已变化"});
+    endpoint
+}
+
 fn plugin_account_revoke_op() -> Value {
     let mut endpoint = op_body(
         "插件",
@@ -1419,8 +1440,22 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync": {
             "post": plugin_account_catalog_sync_op()
         },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/validate": {
+            "post": plugin_account_catalog_validate_op()
+        },
         "/api/plugins/accounts/pre-enrollments/{id}/revoke": {
             "post": plugin_account_revoke_op()
+        },
+        "/api/plugins/route-network": {
+            "get": op("插件", "读取插件路由渠道配置、账号主备/优先级/权重/可用状态与逐模型排除原因")
+        },
+        "/api/plugins/route-preview": {
+            "get": op_params("插件", "按模型预览插件路由候选资格与排除原因（可选 model 参数）", &[
+                query_param("model", "string", "对外模型别名（省略返回全部已审核模型）"),
+            ])
+        },
+        "/api/plugins/route-channels/{id}": {
+            "put": plugin_route_channel_op()
         },
         "/api/plugins/script/manifest/preview": {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
@@ -1885,11 +1920,18 @@ mod tests {
             "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync",
             &["post"],
         );
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/validate",
+            &["post"],
+        );
         add("/api/plugins/accounts/pre-enrollments", &["get", "post"]);
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/revoke",
             &["post"],
         );
+        add("/api/plugins/route-network", &["get"]);
+        add("/api/plugins/route-preview", &["get"]);
+        add("/api/plugins/route-channels/{id}", &["put"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);

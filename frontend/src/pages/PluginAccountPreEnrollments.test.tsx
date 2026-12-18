@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import PluginAccountPreEnrollments, { readPublicationBlockers } from './PluginAccountPreEnrollments';
+import PluginAccountPreEnrollments, { readPublicationBlockers, routeReasonText } from './PluginAccountPreEnrollments';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -22,6 +22,69 @@ describe('plugin catalog publication blockers', () => {
   it('accepts older responses with no reasons without implying readiness', () => {
     expect(readPublicationBlockers(undefined)).toEqual([]);
     expect(readPublicationBlockers('runner_unavailable')).toEqual([]);
+    expect(routeReasonText('channel_account_disabled')).toBe('路由渠道中的账号已停用');
+    expect(routeReasonText('validation_missing')).toBe('缺少原包运行验收');
+    expect(routeReasonText('unknown')).toBe('不可用');
+  });
+});
+
+describe('plugin route network', () => {
+  it('shows channel ordering and exclusion reasons and saves versioned channel config', async () => {
+    const accountId = '00000000-0000-4000-8000-000000000001';
+    const network = (routeVersion: number, revision: number, available: boolean) => ({
+      route_version: routeVersion, runner_ready: true,
+      channels: [{
+        channel_id: 'route-e2e', name: 'Route E2E', mode: 'ordinary', revision,
+        accounts: [{
+          account_id: accountId, role: 'primary', priority: 10, weight: 2, available,
+          account_status: 'pre_enrolled', reason: available ? null : 'channel_account_disabled',
+        }],
+      }],
+      models: [{
+        public_model: 'plugin-route-public',
+        candidates: [{
+          public_model: 'plugin-route-public', model_id: 'fixture-model', account_id: accountId,
+          plugin_id: 'fixture', plugin_version: '1.0.0', target: 'wasm32-unknown-unknown',
+          catalog_revision: 3, route_version: routeVersion, channel_id: 'route-e2e',
+          channel_name: 'Route E2E', mode: 'ordinary', role: 'primary', priority: 10,
+          weight: 2, eligible: available, reason: available ? 'eligible' : 'channel_account_disabled',
+        }],
+      }],
+    });
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const data = (value: unknown) => ({ success: true, data: value });
+      if (url === '/api/plugins/accounts/pre-enrollments') {
+        return { ok: true, status: 200, json: async () => data({ accounts: [] }) };
+      }
+      if (url === '/api/plugins/route-network') {
+        return { ok: true, status: 200, json: async () => data({ network: network(4, 2, false) }) };
+      }
+      if (url === '/api/plugins/route-channels/route-e2e' && init?.method === 'PUT') {
+        return { ok: true, status: 200, json: async () => data({ network: network(5, 3, true) }) };
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginAccountPreEnrollments />);
+    await screen.findByText('暂无账号预登记。');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '路由网络' }));
+    await screen.findByText('Route E2E');
+    expect(screen.getAllByText(/路由渠道中的账号已停用/).length).toBeGreaterThan(0);
+    expect(screen.getByText('路由快照版本').nextSibling?.textContent).toBe('4');
+    fireEvent.click(screen.getByRole('button', { name: '编辑该渠道' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存路由渠道' }));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/plugins/route-channels/route-e2e',
+      expect.objectContaining({ method: 'PUT' }),
+    ));
+    const call = fetch.mock.calls.find(([url]) => url === '/api/plugins/route-channels/route-e2e')!;
+    const body = JSON.parse(String(call[1]?.body));
+    expect(body).toEqual({
+      expected_revision: 2, name: 'Route E2E', mode: 'ordinary',
+      accounts: [{ account_id: accountId, role: 'primary', priority: 10, weight: 2, available: false }],
+    });
+    await screen.findByText('路由渠道已保存。');
   });
 });
 

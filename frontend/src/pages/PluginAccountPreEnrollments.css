@@ -22,3 +22,11 @@
 .plugin-account-pre-enrollments .plugin-account-review { margin: 10px 0 0; padding: 8px; border: 1px solid var(--border-color); border-radius: 6px; }
 .plugin-account-pre-enrollments .plugin-account-model-choices { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0; }
 .plugin-account-pre-enrollments .plugin-account-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.plugin-account-pre-enrollments .plugin-route-network { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border-color); }
+.plugin-account-pre-enrollments .plugin-route-network h3 { margin: 12px 0 4px; font-size: 14px; }
+.plugin-account-pre-enrollments .plugin-route-list { margin: 6px 0; padding: 0; list-style: none; font-size: 12px; overflow-wrap: anywhere; }
+.plugin-account-pre-enrollments .plugin-route-list ul { margin: 4px 0 8px; padding-inline-start: 16px; }
+.plugin-account-pre-enrollments .plugin-route-list code { font-size: 11px; color: var(--text-muted); }
+.plugin-account-pre-enrollments .plugin-route-editor { margin: 10px 0 0; padding: 8px; border: 1px solid var(--border-color); border-radius: 6px; display: grid; gap: 8px; }
+.plugin-account-pre-enrollments .plugin-route-editor label { display: grid; gap: 4px; font-size: 12px; }
+.plugin-account-pre-enrollments .plugin-route-editor input { padding: 4px 6px; border: 1px solid var(--border-color); border-radius: 4px; background: transparent; color: inherit; }

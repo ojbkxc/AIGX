@@ -1383,6 +1383,183 @@ pub(crate) fn resolve_bridges_needs(
     resolve_scoped_bridges(state, model, allowed_providers, capture, needs, None)
 }
 
+#[cfg(feature = "sqlite-kv")]
+fn plugin_registry(
+    state: &AppState,
+) -> Option<crate::plugin_package::account_registry::Registry<'_>> {
+    if !state.plugin_account_registry_local {
+        return None;
+    }
+    crate::plugin_package::account_registry::Registry::with_runtime(
+        &state.alert_store,
+        state.plugin_transport.ready(),
+    )
+    .ok()
+}
+
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn plugin_route_public_models(state: &AppState) -> Vec<String> {
+    let Some(registry) = plugin_registry(state) else {
+        return Vec::new();
+    };
+    let Ok(bindings) = registry.eligible_bindings() else {
+        return Vec::new();
+    };
+    let mut models: Vec<String> = bindings
+        .into_iter()
+        .map(|binding| binding.public_model)
+        .collect();
+    models.sort_by_key(|model| model.to_ascii_lowercase());
+    models.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    models
+}
+
+#[cfg(not(feature = "sqlite-kv"))]
+pub(crate) fn plugin_route_public_models(_state: &AppState) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn plugin_route_eligible_model(state: &AppState, model: &str) -> bool {
+    let Some(registry) = plugin_registry(state) else {
+        return false;
+    };
+    registry
+        .published_bindings_for(model)
+        .is_ok_and(|bindings| !bindings.is_empty())
+}
+
+#[cfg(not(feature = "sqlite-kv"))]
+pub(crate) fn plugin_route_eligible_model(_state: &AppState, _model: &str) -> bool {
+    false
+}
+
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn plugin_route_channel_id(
+    binding: &crate::bridge::plugin::PluginRouteBinding,
+) -> String {
+    format!(
+        "{}{}:{}",
+        crate::bridge::plugin::PLUGIN_ROUTE_CHANNEL_PREFIX,
+        binding.route_version,
+        binding.account_id
+    )
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn build_plugin_candidates(
+    state: &AppState,
+    model: &str,
+    allowed_providers: Option<&[String]>,
+) -> Vec<BridgeCandidate> {
+    let Some(registry) = plugin_registry(state) else {
+        return Vec::new();
+    };
+    let Ok(bindings) = registry.published_bindings_for(model) else {
+        return Vec::new();
+    };
+    bindings
+        .into_iter()
+        .filter_map(|binding| {
+            if allowed_providers.is_some_and(|allowed| {
+                !allowed
+                    .iter()
+                    .any(|provider| provider == &binding.plugin_id)
+            }) {
+                return None;
+            }
+            let channel_id = plugin_route_channel_id(&binding);
+            let failure_policy = match binding.mode {
+                crate::bridge::plugin::PluginRouteMode::Ordinary => "inherit",
+                crate::bridge::plugin::PluginRouteMode::SingleKey => "request_only",
+                crate::bridge::plugin::PluginRouteMode::UpstreamManaged => "upstream_managed",
+            };
+            let mut mapping = serde_json::Map::new();
+            mapping.insert(
+                binding.public_model.clone(),
+                Value::String(binding.model_id.clone()),
+            );
+            let channel: crate::channel::Channel = serde_json::from_value(serde_json::json!({
+                "id": channel_id,
+                "name": binding.channel_name,
+                "channel_type": "plugin",
+                "plugin_provider": binding.plugin_id,
+                "priority": binding.priority,
+                "weight": binding.weight,
+                "status": "enabled",
+                "models": [binding.model_id.clone(), binding.public_model.clone()],
+                "model_mapping": Value::Object(mapping),
+                "failure_policy": failure_policy,
+            }))
+            .ok()?;
+            let bridge: Arc<dyn Bridge> = Arc::new(crate::bridge::plugin::PluginBridge::new(
+                state.plugin_transport.clone(),
+                binding.clone(),
+            ));
+            Some((
+                bridge,
+                Some(channel_id),
+                Some(channel),
+                Some(binding.model_id),
+            ))
+        })
+        .collect()
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn plugin_route_exclusion(
+    state: &AppState,
+    planned: &crate::channel::Channel,
+    requested: &str,
+    hit_target: Option<&str>,
+) -> Option<&'static str> {
+    let Some(registry) = plugin_registry(state) else {
+        return Some("runner_unavailable");
+    };
+    let Some(rest) = planned
+        .id
+        .strip_prefix(crate::bridge::plugin::PLUGIN_ROUTE_CHANNEL_PREFIX)
+    else {
+        return Some("route_changed");
+    };
+    let Some((version, account_id)) = rest.split_once(':') else {
+        return Some("route_changed");
+    };
+    if account_id.is_empty() || account_id.contains(':') {
+        return Some("route_changed");
+    }
+    let Ok(route_version) = version.parse::<u64>() else {
+        return Some("route_changed");
+    };
+    let Some(model_id) = hit_target
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| planned.resolve_channel_mapping(requested))
+    else {
+        return Some("route_binding_changed");
+    };
+    registry
+        .recheck_route_channel(
+            account_id,
+            route_version,
+            requested,
+            &model_id,
+            &planned.plugin_provider,
+        )
+        .err()
+}
+
+#[cfg(not(feature = "sqlite-kv"))]
+#[allow(dead_code)]
+fn plugin_route_exclusion(
+    _state: &AppState,
+    _planned: &crate::channel::Channel,
+    _requested: &str,
+    _hit_target: Option<&str>,
+) -> Option<&'static str> {
+    Some("runner_unavailable")
+}
+
 fn resolve_scoped_bridges(
     state: &AppState,
     model: &str,
@@ -1546,6 +1723,13 @@ fn resolve_scoped_bridges(
     // 3. Key 的 provider 白名单 + 统一模型管理必须放行 cloudflare。
     // 4. **Hub 后端必须可用**：兜底 Worker 配了凭证（或显式允许匿名）。
     //    空 key 的匿名调用会把 401 掩盖真实错误。
+    // Approved plugin routes append after native candidates and before any Hub
+    // fallback; their binding carries the exact account/model/plugin/route version.
+    #[cfg(feature = "sqlite-kv")]
+    if provider.is_none() {
+        result.extend(build_plugin_candidates(state, model, allowed_providers));
+    }
+
     if result.is_empty() {
         // 可解释性：候选为空时把「为什么没进候选」的过滤原因并入回放
         //（§1：每个 target 分别归因，渠道×模型隔离按 target 语义）。
@@ -2254,6 +2438,13 @@ pub(crate) fn formal_route_exclusion(
     hit_target: Option<&str>,
     provider_pinned: bool,
 ) -> Option<&'static str> {
+    #[cfg(feature = "sqlite-kv")]
+    if planned
+        .id
+        .starts_with(crate::bridge::plugin::PLUGIN_ROUTE_CHANNEL_PREFIX)
+    {
+        return plugin_route_exclusion(state, planned, requested, hit_target);
+    }
     let snapshot = state.channel_store.snapshot();
     let Some(current) = current_chat_key_channel(&snapshot, planned) else {
         return Some("channel_route_changed");
