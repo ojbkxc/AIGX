@@ -3,7 +3,8 @@
 > 类型：独立验收（隔离环境）— 不使用真实客户账户、不扣真实费用、不写生产、不 push、不本地 `cargo`
 > 验收分支：`feat/pricing-ga-acceptance`（worktree `D:/tmp/aigx-team-pricing/accept`）
 > 验收基线：`main @ be1f4d03c`（含 P12 `45bdfc8b0`、P13 `38cb5732f`、P14b `a816820aa` 及合入提交）；最终验证提交：`main @ 5b4755b31c`（含 UI #15 合入后的验收脚本与两次 CI 修正）
-> 生产只读状态：`v1.0.231`，`block_same_plan_overlap=false`，Plus 分组 ratio=1.0，Pro=0.7225（本次验收不修改生产开关）
+> 发布提交：`main @ 5239e4f90`（`v1.0.234`，2026-12-19 01:37 +08 发布 16 资产，01:38 +08 生产升级完成）；发布后生产 `v1.0.234`、Plus/Pro `block_same_plan_overlap=true`、月卡/日卡保持 `false`（详见 §6）
+> 生产只读基线（验收时）：`v1.0.231`，`block_same_plan_overlap=false`，Plus 分组 ratio=1.0，Pro=0.7225（验收本身不修改生产开关）
 > 测试入口：`tests/e2e/pricing-ga-acceptance.mjs`（由 `tests/e2e/run-browser-e2e.mjs` 在全新 bootstrap admin 后调用）
 
 ## 1. 验收方法与隔离性
@@ -72,4 +73,17 @@
 
 - 无本地 Rust 编译能力（环境约定）：本机只做 `node --check` 与文档/脚本改动；真实后端与 Rust 单测均由 CI 执行，最终验证见 §4（全部 success）。
 - UI #15 已合入 main `7474b8ca6`；本模块断言 `/api/subscription/plans` 后端字段与 API 行为，未重复做页面级 UI 交互断言；如发布前 UI 再有改动，建议补页面级验证。
-- 验收已通过；后续由发布任务按发布门禁将线上 Plus/Pro `block_same_plan_overlap` 置 true 并发布 `v1.0.232+`。本次未改生产开关或生产数据。
+- 验收已通过；后续由发布任务按发布门禁将线上 Plus/Pro `block_same_plan_overlap` 置 true 并发布 `v1.0.232+`。本次验收脚本执行阶段未改生产开关或生产数据（发布与线上生效记录见 §6）。
+
+## 6. 发布与线上生效记录（2026-12-19，发布任务执行）
+
+- **发布提交与版本**：`main @ 5239e4f90`（`chore(release): v1.0.234`，六处版本一致 + Node22 重建 static）；附注 tag `v1.0.234`；Release `v1.0.234` 已公开发布，**16 资产**（含 `AIGX-1.0.234-server-linux-amd64.upd` 与 `CHANGELOG-1.0.234.md`）。`Multi-platform Build` run `50345433423` 全部 success（5 平台构建 + Create Release + publish 闸门）。
+- **发布前 CI**：`5239e4f90` 的 CI 全绿（cargo test、6 组 check、lint/clippy、build frontend、route inventory gate、e2e browser、e2e playwright、cargo audit、alerts-lint）；e2e browser 含 `usage-packs` 与 P15 `pricing-ga-acceptance` 全部 10 条 PASS。
+- **生产升级**：`POST /api/update/check` → `apply {}` 后 `/api/update/status`：`currentVersion=staticVersion=appliedVersion=1.0.234`、`versionMismatch=false`、`applying=false`、`pendingRestart=false`、`lastError=null`；`version.json=1.0.234`；`/health=200`。
+- **线上配置（写入后复核）**：
+  - `/api/plans`：Plus `dfc49572-2e3b-4d9f-a675-f26d7737739b` 与 Pro `fc31c292-c7bc-4190-bad6-7cd8aaf17a9d` 均 `block_same_plan_overlap=true`，描述已更新为实际口径（Plus ×0.85、Pro 72.25%=0.85×0.85、独立 30 天、旧包保留不合并/清空/延长、同档用完或到期才可续购、跨档不受限、钱包自动续费需主动开通且换目标需再确认）；价格/额度/分组/`allow_wallet_overflow=false` 未变；月卡/日卡/周卡 `block_same_plan_overlap` 保持 false、字段与描述未变。
+  - `/api/subscription/plans`（启用项）：Plus `usage_pack_ratio=0.85`、Pro `0.7225`、`duration_unit=day`/`duration_value=30`；月卡/日卡无 `usage_pack_ratio`。
+  - `/api/groups`：Plus ratio=1.0 / Pro=0.7225，仅 Plus/Pro 的 17 项 `allowed_models` 含 `gpt-6.3-astra`；default/svip/vip 16 项不含。
+  - `/api/pricing/conflicts`（新 API）：线上返回 16 组（6 `same` / 10 `different`，各 2 条原始候选）；**未执行任何冲突清理/解析/回退**，待负责人逐组确认保留项。
+- **桌面/手机界面验收**：Playwright 生产只读巡检（管理员登录、不改数据）桌面 1440×900 与手机 390×844 均 PASS：套餐管理显示「同套餐续购限制/额度实际用完或到期后才可续购」、Plus ×0.85/Pro 72.25% 描述与自动续费文案；计费设置→用户组编辑弹窗模型下拉搜索 `gpt-6.3-astra` 正常、连续勾选两项下拉保持展开不关闭（随后取消不保存）；钱包页显示「当前套餐额度包」及过期不入当前额度说明；无页面 console/page 错误。截图：`D:/tmp/ui_{desktop,mobile}_{plans,groups_multiselect,wallet}.png`。
+- **未解决/待确认**：16 组冲突售价清理需运营/负责人逐组确认保留哪条（`docs/PRICING-GA-AUDIT.md` §2 与线上 `GET /api/pricing/conflicts` 可核对；不自动猜价）；本周期未使用真实客户账户做扣费测试。
