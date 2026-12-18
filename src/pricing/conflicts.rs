@@ -591,13 +591,13 @@ impl PricingStore {
             prices.insert(candidate.storage_key.clone(), candidate.price.clone());
         }
 
-        let audit = write_audit(ConflictAudit {
+        let written = write_audit(ConflictAudit {
             action: ACTION_ROLLBACK,
             target: audit.model_key.clone(),
             before: audit_before,
             after: audit_after,
         });
-        let audit_id = match audit {
+        let audit_id = match written {
             Ok(audit_id) => audit_id,
             Err(error) => {
                 let mut revert_error: Option<anyhow::Error> = None;
