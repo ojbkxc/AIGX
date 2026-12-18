@@ -31,6 +31,28 @@ fn default_true() -> bool {
     true
 }
 
+/// A rejected new entitlement is not evidence that a purchase was made.
+/// Keep recovery/insufficient-data situations distinguishable from a policy
+/// rejection so automated renewal can defer without mutating the consent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanAdmissionBlocked {
+    InUse,
+    Unsettled,
+    Unavailable,
+}
+
+impl std::fmt::Display for PlanAdmissionBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InUse => "同一套餐仍有未到期且可用的额度，请在用尽或到期后再购买",
+            Self::Unsettled => "同一套餐仍有待结算的请求，暂时不能确认额度已用尽",
+            Self::Unavailable => "暂时无法核实订阅额度，请稍后重试",
+        })
+    }
+}
+
+impl std::error::Error for PlanAdmissionBlocked {}
+
 /// 用户订阅实例（对齐 new-api UserSubscription）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserSubscription {
@@ -83,9 +105,9 @@ pub struct UserSubscription {
 }
 
 impl UserSubscription {
-    /// 动态活跃判断（status 与到期时间双重条件，cron 落库前的过渡态安全）
+    /// A paid period is half-open: neither future nor expired quota is usable.
     pub fn is_active_at(&self, now: i64) -> bool {
-        self.status == "active" && self.end_time > now
+        self.status == "active" && self.start_time <= now && now < self.end_time
     }
 
     /// 订阅是否按次计费
@@ -107,7 +129,7 @@ impl UserSubscription {
 pub(crate) fn effective_membership(subscriptions: &[UserSubscription], now: i64) -> MembershipTier {
     subscriptions
         .iter()
-        .filter(|sub| sub.start_time <= now && sub.is_active_at(now) && sub.has_available_pool())
+        .filter(|sub| sub.is_active_at(now) && sub.has_available_pool())
         .filter_map(|sub| sub.membership_tier)
         .max()
         .unwrap_or_default()
@@ -515,6 +537,67 @@ impl SubscriptionStore {
         (subscriptions, reserved)
     }
 
+    /// Checks only a fresh grant, under the caller's per-account admission
+    /// lock. Replays must recover their original receipt instead. Existing
+    /// overlaps are never cancelled or modified by this read.
+    pub(crate) fn ensure_new_plan_admissible(
+        &self,
+        user_id: &str,
+        plan: &Plan,
+        now: i64,
+    ) -> Result<()> {
+        if !plan.block_same_plan_overlap {
+            return Ok(());
+        }
+        if plan.id.is_empty() || plan.validate_overlap_policy().is_err() {
+            return Err(PlanAdmissionBlocked::Unavailable.into());
+        }
+        let index = self.index.read();
+        if !index.load_complete {
+            return Err(PlanAdmissionBlocked::Unavailable.into());
+        }
+        let mut in_use = false;
+        let mut unsettled = false;
+        for sub in index.for_user(user_id).filter(|sub| sub.plan_id == plan.id) {
+            if sub.status == "cancelled" || sub.status == "expired" || sub.end_time <= now {
+                continue;
+            }
+            if sub.status != "active"
+                || sub.start_time >= sub.end_time
+                || sub.amount_total < 0
+                || sub.amount_used < 0
+                || (sub.amount_total > 0 && sub.amount_used > sub.amount_total)
+            {
+                return Err(PlanAdmissionBlocked::Unavailable.into());
+            }
+            // Future entitlements, unlimited pools, and a historical reset or
+            // count plan with the same ID cannot prove final token depletion.
+            if sub.start_time > now
+                || sub.amount_total == 0
+                || sub.amount_used < sub.amount_total
+                || sub.next_reset_time != 0
+                || !matches!(sub.billing_mode.as_str(), "" | "token")
+            {
+                in_use = true;
+            } else if index
+                .holds
+                .get(&sub.id)
+                .is_some_and(|holds| !holds.is_empty())
+            {
+                unsettled = true;
+            }
+        }
+        // Stable decisions even when several overlapping historical rows have
+        // identical end times and the backing hash index has no defined order.
+        if in_use {
+            return Err(PlanAdmissionBlocked::InUse.into());
+        }
+        if unsettled {
+            return Err(PlanAdmissionBlocked::Unsettled.into());
+        }
+        Ok(())
+    }
+
     /// 用户的活跃订阅（动态判断过期，end_time 升序——优先消耗快到期的）
     pub fn find_active(&self, user_id: &str, now: i64) -> Vec<UserSubscription> {
         let mut subs: Vec<UserSubscription> = self
@@ -524,7 +607,9 @@ impl SubscriptionStore {
             .filter(|s| s.is_active_at(now))
             .cloned()
             .collect();
-        subs.sort_by(|a, b| a.end_time.cmp(&b.end_time).then(a.id.cmp(&b.id)));
+        subs.sort_by(|a, b| {
+            (a.end_time, a.start_time, &a.id).cmp(&(b.end_time, b.start_time, &b.id))
+        });
         subs
     }
 
@@ -1061,6 +1146,7 @@ mod tests {
             allow_balance_pay: true,
             allow_wallet_overflow: true,
             max_purchase_per_user: 0,
+            block_same_plan_overlap: false,
             upgrade_group: String::new(),
             downgrade_group: String::new(),
             sort_order: 0,
@@ -1156,6 +1242,79 @@ mod tests {
         let (rows, reserved) = store.list_with_reserved_quota("u1");
         assert_eq!(rows.len(), 1);
         assert!(reserved.is_empty());
+    }
+
+    #[test]
+    fn admission_only_after_every_matching_entitlement_expires_or_settles() {
+        use PlanAdmissionBlocked::{InUse, Unavailable, Unsettled};
+        let store = sub_store();
+        let mut guarded = plan("day", 30, 0);
+        guarded.block_same_plan_overlap = true;
+        let mut legacy = guarded.clone();
+        legacy.block_same_plan_overlap = false;
+        let first = active_sub(&store, 100, 3600);
+        let now = first.start_time;
+        let admit = |uid: &str, plan: &Plan, at| {
+            store
+                .ensure_new_plan_admissible(uid, plan, at)
+                .map_err(|error| *error.downcast_ref::<PlanAdmissionBlocked>().unwrap())
+        };
+        assert_eq!(admit("u1", &guarded, now), Err(InUse));
+        assert_eq!(admit("u1", &legacy, now), Ok(()));
+        assert_eq!(admit("u2", &guarded, now), Ok(()));
+        let mut other = guarded.clone();
+        other.id = "pro".into();
+        assert_eq!(admit("u1", &other, now), Ok(()));
+
+        // Historical same-ID ties and different expiries must all be evaluated.
+        let mut same = first.clone();
+        same.id = "same-expiry".into();
+        store.create(same.clone()).unwrap();
+        let mut later = first.clone();
+        later.id = "later-expiry".into();
+        later.end_time += 86_400;
+        store.create(later.clone()).unwrap();
+        assert!(store.try_charge(&first.id, 100));
+        let hold = store.try_reserve(&same.id, 100).unwrap().unwrap();
+        assert_eq!(admit("u1", &guarded, now), Err(InUse));
+        assert_eq!(admit("u1", &guarded, first.end_time), Err(InUse));
+        assert_eq!(admit("u1", &guarded, later.end_time), Ok(()));
+        assert!(store.try_charge(&later.id, 100));
+        assert_eq!(admit("u1", &guarded, now), Err(Unsettled));
+        store.release(&same.id, &hold);
+        assert_eq!(admit("u1", &guarded, now), Err(InUse));
+        let hold = store.try_reserve(&same.id, 100).unwrap().unwrap();
+        store.settle(&same.id, &hold, 100);
+        assert_eq!(admit("u1", &guarded, now), Ok(()));
+
+        store.index.write().load_complete = false;
+        assert_eq!(admit("u1", &guarded, now), Err(Unavailable));
+        assert_eq!(admit("u1", &legacy, now), Ok(()));
+    }
+
+    #[test]
+    fn admission_does_not_treat_future_or_resettable_quota_as_spent() {
+        let store = sub_store();
+        let mut guarded = plan("day", 30, 0);
+        guarded.block_same_plan_overlap = true;
+        let mut prev = active_sub(&store, 100, 3600);
+        let now = prev.start_time;
+        prev.amount_used = prev.amount_total;
+        prev.start_time += 60;
+        store.create(prev.clone()).unwrap();
+        assert!(store
+            .ensure_new_plan_admissible("u1", &guarded, now)
+            .is_err());
+        prev.start_time = now;
+        prev.next_reset_time = now + 60;
+        store.create(prev.clone()).unwrap();
+        assert!(store
+            .ensure_new_plan_admissible("u1", &guarded, now)
+            .is_err());
+        store.cancel(&prev.id, now).unwrap();
+        assert!(store
+            .ensure_new_plan_admissible("u1", &guarded, now)
+            .is_ok());
     }
 
     #[test]
@@ -1604,9 +1763,9 @@ mod tests {
     #[test]
     fn find_active_orders_by_end_time() {
         let s = sub_store();
-        let now = chrono::Utc::now().timestamp();
         let early = active_sub(&s, 0, 600);
         let late = active_sub(&s, 0, 3600);
+        let now = early.start_time.max(late.start_time);
         let list = s.find_active("u1", now);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].id, early.id, "最早到期的排前面");
@@ -1617,6 +1776,82 @@ mod tests {
         e.status = "expired".into();
         s.create(e).unwrap();
         assert_eq!(s.find_active("u1", now).len(), 1);
+    }
+
+    #[test]
+    fn same_and_different_plans_use_period_then_stable_purchase_order() {
+        let store = sub_store();
+        let template = active_sub(&store, 10, 3600);
+        // The template's original period is not active at these synthetic times.
+        // Insertion order and ID order intentionally disagree with start order.
+        for (id, plan, start, end) in [
+            ("a-new", "p1", 120, 200),
+            ("z-old", "p1", 100, 200),
+            ("b-tie", "p2", 120, 200),
+            ("short", "p2", 145, 151),
+            ("next", "p1", 151, 400),
+        ] {
+            let mut sub = template.clone();
+            sub.id = id.into();
+            sub.plan_id = plan.into();
+            sub.start_time = start;
+            sub.end_time = end;
+            store.create(sub).unwrap();
+        }
+        let ids = |now| {
+            store
+                .find_active("u1", now)
+                .into_iter()
+                .map(|sub| sub.id)
+                .collect::<Vec<_>>()
+        };
+        assert!(ids(99).is_empty());
+        assert_eq!(ids(100), ["z-old"]);
+        assert_eq!(ids(150), ["short", "z-old", "a-new", "b-tie"]);
+        assert_eq!(ids(151), ["z-old", "a-new", "b-tie", "next"]);
+        assert_eq!(ids(200), ["next"]);
+        assert!(ids(400).is_empty());
+    }
+
+    #[test]
+    fn future_count_card_does_not_change_current_billing_or_fund_requests() {
+        let store = sub_store();
+        let mut sub = active_sub(&store, 30, 3600);
+        let now = sub.start_time;
+        sub.start_time = now + 86_400;
+        sub.end_time = sub.start_time + 86_400;
+        sub.billing_mode = "count".into();
+        sub.allow_wallet_overflow = false;
+        store.create(sub.clone()).unwrap();
+        assert!(!store.has_active_count_billing("u1", now));
+        assert!(!store.has_active_available_pool("u1", now));
+        assert!(store.wallet_overflow_allowed("u1", now));
+        assert!(!store.try_charge(&sub.id, 1));
+        assert!(store.try_reserve(&sub.id, 1).unwrap().is_none());
+        assert_eq!(store.get(&sub.id).unwrap().amount_used, 0);
+        assert!(store.has_active_count_billing("u1", sub.start_time));
+        assert!(!store.wallet_overflow_allowed("u1", sub.start_time));
+        assert!(!store.has_active_count_billing("u1", sub.end_time));
+        assert!(store.wallet_overflow_allowed("u1", sub.end_time));
+    }
+
+    #[test]
+    fn admitted_hold_settles_on_original_pack_after_expiry_not_on_renewal() {
+        let store = sub_store();
+        let old = active_sub(&store, 100, 3600);
+        let hold = store.try_reserve(&old.id, 100).unwrap().unwrap();
+        let mut expired = store.get(&old.id).unwrap();
+        expired.end_time = chrono::Utc::now().timestamp();
+        store.create(expired).unwrap();
+        let renewal = active_sub(&store, 100, 3600);
+        let now = renewal.start_time;
+        let selected = store.find_active("u1", now);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, renewal.id);
+        assert_eq!(store.settle_with_receipt(&old.id, &hold, 65), Some(65));
+        assert_eq!(store.settle_with_receipt(&old.id, &hold, 65), None);
+        assert_eq!(store.get(&old.id).unwrap().amount_used, 65);
+        assert_eq!(store.get(&renewal.id).unwrap().amount_used, 0);
     }
 
     #[test]
@@ -1801,6 +2036,7 @@ mod tests {
         let now = chrono::Utc::now().timestamp();
         assert!(s.wallet_overflow_allowed("u1", now), "无订阅时允许钱包");
         let mut strict = active_sub(&s, 100, 3600);
+        let now = strict.start_time;
         strict.allow_wallet_overflow = false;
         s.create(strict).unwrap();
         assert!(!s.wallet_overflow_allowed("u1", now));
@@ -1850,6 +2086,7 @@ mod tests {
         let created_a = ss.create(a).unwrap();
         // 仍活跃的订阅 B（也升级到 vip）
         let mut b = active_sub(&ss, 0, 3600);
+        b.start_time = now;
         b.user_id = user.id.clone();
         b.upgrade_group = "vip".into();
         b.prev_user_group = "default".into();

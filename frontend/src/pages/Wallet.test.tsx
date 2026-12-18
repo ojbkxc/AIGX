@@ -448,14 +448,18 @@ describe('Wallet subscription purchase operation', () => {
     expect(toastAdd).not.toHaveBeenCalledWith('订阅购买成功');
   });
 
-  it('only clears a rejected pre-debit operation, allowing a newly confirmed purchase', async () => {
+  it.each([
+    '余额不足',
+    '同一套餐仍有未到期且可用的额度，请在用尽或到期后再购买',
+    '同一套餐仍有待结算的请求，暂时不能确认额度已用尽',
+  ])('clears a rejected pre-debit operation, allowing a newly confirmed purchase (%s)', async (message) => {
     primePurchase();
     apiMock.subscriptionBalancePay.mockRejectedValueOnce(
-      Object.assign(new Error('余额不足'), { status: 400 }),
+      Object.assign(new Error(message), { status: 400 }),
     );
     render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
     await startFirstPlan();
-    await screen.findByText('余额不足');
+    await screen.findByText(message);
     expect(localStorage.getItem(operationKey)).toBeNull();
     expect(toastAdd).not.toHaveBeenCalledWith('订阅购买成功');
     await waitFor(() => expect((screen.getAllByRole('button', { name: '余额购买' })[0] as HTMLButtonElement).disabled).toBe(false));
@@ -672,6 +676,22 @@ describe('Wallet workspace navigation and plan terms', () => {
     } else {
       await screen.findByText('当前账户');
     }
+  });
+
+  it.each([true, false, undefined])('only advertises the same-plan rule when explicitly enabled (%s)', async (flag) => {
+    primeAllSuccess();
+    apiMock.subscriptionPlans.mockReturnValue(ok([
+      { id: 'monthly', name: '月度方案', price: 10, block_same_plan_overlap: flag },
+    ]));
+    render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
+    const buy = await screen.findByRole<HTMLButtonElement>('button', { name: '余额购买' });
+    await waitFor(() => expect(buy.disabled).toBe(false));
+    const rule = /同一个套餐须等额度实际用完或到期才可续购/;
+    expect(Boolean(screen.queryByText(rule))).toBe(flag === true);
+    fireEvent.click(buy);
+    const dialog = await screen.findByRole('dialog', { name: '确认购买订阅' });
+    expect(rule.test(dialog.textContent ?? '')).toBe(flag === true);
+    expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
   });
 
   it.each([

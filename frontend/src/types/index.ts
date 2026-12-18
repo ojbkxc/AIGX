@@ -499,6 +499,8 @@ export interface PlanItem {
   allow_wallet_overflow?: boolean;
   /** 每用户最多购买次数（0 = 不限） */
   max_purchase_per_user?: number;
+  /** 是否阻止同一套餐在仍有未用完额度时重复购买 */
+  block_same_plan_overlap?: boolean;
   /** 购买后升级到的用户分组（空 = 不变） */
   upgrade_group?: string;
   /** 到期后回退到的分组（空 = 回退购买前分组） */

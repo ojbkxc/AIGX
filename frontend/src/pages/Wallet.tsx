@@ -90,6 +90,7 @@ interface SubPlan {
   quota_reset_period?: string;
   allow_balance_pay?: boolean;
   allow_wallet_overflow?: boolean;
+  block_same_plan_overlap?: boolean;
   upgrade_group?: string;
   sort_order?: number;
   [key: string]: unknown;
@@ -593,6 +594,7 @@ export default function Wallet(): JSX.Element {
     }
   };
 
+  const samePlanRenewalRule = t('同一个套餐须等额度实际用完或到期才可续购。预占额度不算用完；不同套餐各自计时。');
   const handleBuySubscription = (p: SubPlan) => {
     if (subscriptionRead !== 'ready' || !accountId || !currentSubscriptionStorage || currentSubscriptionStorage.unavailable || pendingSubscription) return;
     const rate = epay?.price;
@@ -609,6 +611,7 @@ export default function Wallet(): JSX.Element {
           {p.description && <><br />{p.description}</>}
           <br />{t('本次有效期')}：{fmtSubDuration(p)}
           <br />{t('每次购买单独计时，不会延长已有套餐的到期时间。')}
+          {p.block_same_plan_overlap === true && <><br />{samePlanRenewalRule}</>}
           {p.upgrade_group && <><br />{t('购买后用户组')}：{p.upgrade_group}</>}
           {p.total_amount ? <><br />{t('订阅总配额')}：{fmtQuotaBoth(p.total_amount)}</> : null}
           <br />{t(walletOverflowPolicy(p.allow_wallet_overflow))}
@@ -1098,6 +1101,7 @@ export default function Wallet(): JSX.Element {
                   )}
                 </div>
                 <p className="wallet-plan-policy">{t('每次购买单独计时，不会延长已有套餐的到期时间。')}</p>
+                {p.block_same_plan_overlap === true && <p className="wallet-plan-policy">{samePlanRenewalRule}</p>}
                 <p className="wallet-plan-policy">{t(walletOverflowPolicy(p.allow_wallet_overflow))}</p>
                 {p.description && (
                   <p className="wallet-plan-desc">{p.description}</p>

@@ -386,8 +386,24 @@ pub async fn handle_redeem(
         let wallet_pending = grant_state
             .user_store
             .has_pending_balance_purchase(&user_id);
-        let claim =
-            redemption.claim_for_wallet_with_policy(&body.code, &user_id, wallet_pending)?;
+        let claim = redemption.claim_for_wallet_with_policy(
+            &body.code,
+            &user_id,
+            wallet_pending,
+            |issued_plan| {
+                let now = chrono::Utc::now().timestamp();
+                let subscriptions = &grant_state.subscription_store;
+                subscriptions.ensure_new_plan_admissible(&user_id, issued_plan, now)?;
+                // A code retains issued benefits; current policy for the same
+                // package may also restrict starting a fresh subscription.
+                if !issued_plan.block_same_plan_overlap {
+                    if let Some(current_plan) = grant_state.plan_store.get(&issued_plan.id) {
+                        subscriptions.ensure_new_plan_admissible(&user_id, &current_plan, now)?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
         let already_posted = crate::redemption::RedemptionStore::wallet_claim_posted(&claim);
         let replayed = if !already_posted {
             if claim.plan_id.is_some() {
@@ -438,6 +454,9 @@ pub async fn handle_redeem(
             error_response(&error.to_string(), StatusCode::BAD_REQUEST).into_response()
         }
         Ok(Err(error)) if error.is::<crate::redemption::SubscriptionClaimConflict>() => {
+            error_response(&error.to_string(), StatusCode::CONFLICT).into_response()
+        }
+        Ok(Err(error)) if error.is::<crate::plan::subscription::PlanAdmissionBlocked>() => {
             error_response(&error.to_string(), StatusCode::CONFLICT).into_response()
         }
         _ => {

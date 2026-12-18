@@ -518,7 +518,7 @@ impl RedemptionStore {
 
     #[cfg(test)]
     pub(crate) fn claim_for_wallet(&self, code: &str, user_id: &str) -> anyhow::Result<Redemption> {
-        self.claim_for_wallet_with_policy(code, user_id, false)
+        self.claim_for_wallet_with_policy(code, user_id, false, |_| Ok(()))
     }
 
     pub(crate) fn has_pending_subscription_claim(&self, user_id: &str) -> bool {
@@ -553,6 +553,7 @@ impl RedemptionStore {
         code: &str,
         user_id: &str,
         wallet_purchase_pending: bool,
+        check_new_plan: impl FnOnce(&crate::plan::Plan) -> anyhow::Result<()>,
     ) -> anyhow::Result<Redemption> {
         let mut by_id = self.by_id.write();
         let id = self
@@ -587,7 +588,8 @@ impl RedemptionStore {
         {
             // Validate the immutable issuance receipt outside the store mutation
             // (which can hold a database write lock). Pin the same linkage below.
-            self.plan_for_claim(candidate)?;
+            let plan = self.plan_for_claim(candidate)?;
+            check_new_plan(&plan)?;
         }
         let saved = self.store.mutate::<Redemption, _>(&key, move |current| {
             let mut claim = current.ok_or(InvalidRedemption("invalid redemption code"))?;
@@ -824,9 +826,16 @@ mod tests {
         let second = &codes[1];
         let third = &pro_codes[0];
         let error = store
-            .claim_for_wallet_with_policy(&first.code, "owner", true)
+            .claim_for_wallet_with_policy(&first.code, "owner", true, |_| Ok(()))
             .unwrap_err();
         assert!(error.is::<SubscriptionClaimConflict>());
+        assert!(!store.has_pending_subscription_claim("owner"));
+        let blocked = store
+            .claim_for_wallet_with_policy(&first.code, "owner", false, |_| {
+                Err(crate::plan::subscription::PlanAdmissionBlocked::InUse.into())
+            })
+            .unwrap_err();
+        assert!(blocked.is::<crate::plan::subscription::PlanAdmissionBlocked>());
         assert!(!store.has_pending_subscription_claim("owner"));
         store.claim_for_wallet(&first.code, "owner").unwrap();
         assert!(store.has_pending_subscription_claim("owner"));
@@ -834,7 +843,7 @@ mod tests {
 
         let wallet_only = store.batch_generate(1, 10, "wallet", 0).unwrap().remove(0);
         assert!(store
-            .claim_for_wallet_with_policy(&wallet_only.code, "owner", true)
+            .claim_for_wallet_with_policy(&wallet_only.code, "owner", true, |_| Ok(()))
             .is_ok());
         drop(store);
         let store = RedemptionStore::new(db);
@@ -843,7 +852,9 @@ mod tests {
         let error = store.claim_for_wallet(&second.code, "owner").unwrap_err();
         assert!(error.is::<SubscriptionClaimConflict>());
         let replay = store
-            .claim_for_wallet_with_policy(&first.code, "owner", true)
+            .claim_for_wallet_with_policy(&first.code, "owner", false, |_| {
+                panic!("recovery must not use the current admission policy")
+            })
             .unwrap();
         assert_eq!(replay.id, first.id);
         assert!(store.complete_wallet_claim(&first.id, "owner").unwrap());

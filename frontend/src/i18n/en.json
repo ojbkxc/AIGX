@@ -1,4 +1,9 @@
 {
+  "同套餐续购限制": "Repeat purchase limit for this package",
+  "额度实际用完或到期后才可续购": "Repurchase only after quota is used up or expires",
+  "仅支持有售价、固定按量额度、不周期重置且无终身限购的订阅。": "Only available for paid usage subscriptions with a fixed quota, no periodic quota reset, and no lifetime purchase limit.",
+  "开启后，同一个套餐须等额度实际用完或到期才可续购。不同套餐不受此限制。": "When enabled, customers can repurchase this package only after using up its quota or when it expires. Other packages are not affected.",
+  "同一个套餐须等额度实际用完或到期才可续购。预占额度不算用完；不同套餐各自计时。": "You can repurchase this package only after using up its quota or when it expires. Reserved quota does not count as used. Other packages keep their own expiry dates.",
   "暂无可用额度": "No quota currently available",
   "本次有效期": "Validity of this purchase",
   "每次购买单独计时，不会延长已有套餐的到期时间。": "Each purchase has its own term. It does not extend existing packages.",
