@@ -1,0 +1,693 @@
+//! Admin-only plugin center endpoints.
+//!
+//! Every handler verifies the administrator session before reading input and
+//! requires local SQLite transactional metadata storage. Source refresh and
+//! package verification acquire a single-process permit, enforce size limits and
+//! timeouts, and never touch the native model request path.
+#[cfg(feature = "sqlite-kv")]
+use std::sync::Arc;
+use std::{sync::LazyLock, time::Duration};
+
+use axum::{
+    extract::{Path, Request, State},
+    http::{header, HeaderMap, StatusCode},
+    Json,
+};
+use futures::StreamExt;
+use serde_json::{json, Value};
+
+use super::super::common::{error_response, verify_admin_principal};
+use crate::api::openai::AppState;
+
+type ReplyError = (StatusCode, Json<Value>);
+type Reply = Result<([(axum::http::HeaderName, &'static str); 1], Json<Value>), ReplyError>;
+
+const JSON_LIMIT: usize = 16 * 1024;
+const VERIFY_LIMIT: usize = 8 * 1024;
+const CATALOG_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+const PACKAGE_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(feature = "sqlite-kv")]
+static WORK: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));
+#[cfg(feature = "sqlite-kv")]
+static SOURCE_FETCH: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
+#[cfg(feature = "sqlite-kv")]
+static PACKAGE_VERIFY: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
+
+fn available(state: &AppState, config: &crate::config::AppConfig) -> bool {
+    #[cfg(feature = "sqlite-kv")]
+    {
+        !config.database.is_enabled() && state.alert_store.is_local_sqlite()
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, config);
+        false
+    }
+}
+
+fn unavailable() -> ReplyError {
+    error_response(
+        "Plugin center requires local SQLite transactional storage",
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+}
+
+async fn authorized(state: &AppState, headers: &HeaderMap) -> Result<String, ReplyError> {
+    let (config, actor, _, _) = verify_admin_principal(state, headers).await?;
+    if !available(state, &config) {
+        return Err(unavailable());
+    }
+    Ok(actor)
+}
+
+fn reply(data: Value) -> ([(axum::http::HeaderName, &'static str); 1], Json<Value>) {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"success": true, "data": data})),
+    )
+}
+
+fn internal_error() -> ReplyError {
+    error_response(
+        "Could not complete plugin center operation",
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+}
+
+async fn read_json<T: serde::de::DeserializeOwned>(
+    request: Request,
+    limit: usize,
+) -> Result<T, ReplyError> {
+    let is_json = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"));
+    if !is_json {
+        return Err(error_response(
+            "Expected JSON",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ));
+    }
+    let body = tokio::time::timeout(
+        Duration::from_secs(2),
+        axum::body::to_bytes(request.into_body(), limit),
+    )
+    .await
+    .map_err(|_| error_response("Request body timed out", StatusCode::REQUEST_TIMEOUT))?
+    .map_err(|_| error_response("Invalid or oversized request body", StatusCode::BAD_REQUEST))?;
+    serde_json::from_slice(&body)
+        .map_err(|_| error_response("Invalid plugin center input", StatusCode::BAD_REQUEST))
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn acquire(
+    semaphore: &LazyLock<Arc<tokio::sync::Semaphore>>,
+    message: &'static str,
+) -> Result<tokio::sync::OwnedSemaphorePermit, ReplyError> {
+    semaphore
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| error_response(message, StatusCode::TOO_MANY_REQUESTS))
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn call_registry<T: Send + 'static>(
+    state: &AppState,
+    held: Option<tokio::sync::OwnedSemaphorePermit>,
+    operation: impl FnOnce(crate::plugin_package::center::Registry<'_>) -> anyhow::Result<T>
+        + Send
+        + 'static,
+) -> Result<T, ReplyError> {
+    let permit = WORK
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| error_response("Plugin center is busy", StatusCode::TOO_MANY_REQUESTS))?;
+    let store = state.alert_store.clone();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let _held = held;
+        operation(crate::plugin_package::center::Registry::new(
+            store.as_ref(),
+        )?)
+    })
+    .await
+    .map_err(|_| internal_error())?
+    .map_err(|error| center_error(&error))
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn center_error(error: &anyhow::Error) -> ReplyError {
+    use crate::plugin_package::center::Refusal;
+    match error.downcast_ref::<Refusal>() {
+        Some(Refusal::Storage) => unavailable(),
+        Some(Refusal::Input) => {
+            error_response("Invalid plugin center input", StatusCode::BAD_REQUEST)
+        }
+        Some(Refusal::InvalidUrl) => error_response(
+            "Plugin source URL must be an HTTPS domain URL",
+            StatusCode::BAD_REQUEST,
+        ),
+        Some(Refusal::InvalidCatalog) => error_response(
+            "Plugin catalog is invalid or exceeds limits",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        Some(Refusal::NotFound) => {
+            error_response("Plugin source or record not found", StatusCode::NOT_FOUND)
+        }
+        Some(Refusal::Conflict) => error_response(
+            "Plugin source, snapshot or approval revision changed",
+            StatusCode::CONFLICT,
+        ),
+        Some(Refusal::SnapshotMissing) => error_response(
+            "Plugin catalog snapshot is missing or stale",
+            StatusCode::CONFLICT,
+        ),
+        Some(Refusal::PreviewMissing) => error_response(
+            "Verify the exact plugin version before approving installation",
+            StatusCode::CONFLICT,
+        ),
+        Some(Refusal::ReleaseNotFound) => error_response(
+            "Exact plugin version not found or disabled",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        Some(Refusal::NotInstallable) => error_response(
+            "Plugin package did not pass verification",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        Some(Refusal::UnsignedNotAcknowledged) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "success": false,
+                "error": "Unsigned plugin package requires explicit acknowledgement",
+                "code": "unsigned_acknowledgement_required"
+            })),
+        ),
+        Some(Refusal::PermissionChangeRequiresApproval) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "success": false,
+                "error": "Plugin permissions changed; explicit re-approval is required",
+                "code": "permission_change_requires_approval"
+            })),
+        ),
+        Some(Refusal::VersionEvidenceConflict) => error_response(
+            "This plugin version is already approved with different evidence",
+            StatusCode::CONFLICT,
+        ),
+        Some(Refusal::ApprovalStale) => error_response(
+            "Plugin approval is stale; re-approval is required",
+            StatusCode::CONFLICT,
+        ),
+        Some(Refusal::InvalidState) => error_response(
+            "Plugin state does not permit this operation",
+            StatusCode::CONFLICT,
+        ),
+        Some(Refusal::Capacity) => error_response(
+            "Plugin center capacity reached",
+            StatusCode::INSUFFICIENT_STORAGE,
+        ),
+        Some(Refusal::PackageTooLarge) => error_response(
+            "Plugin package exceeds size limits",
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        _ => internal_error(),
+    }
+}
+
+fn plugin_client() -> &'static reqwest::Client {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
+            .user_agent("AIGX-PluginCenter/1.0")
+            .build()
+            .expect("plugin center HTTPS client")
+    });
+    LazyLock::force(&CLIENT)
+}
+
+async fn fetch_https_bounded(
+    url: String,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, ReplyError> {
+    let parsed = url::Url::parse(&url)
+        .map_err(|_| error_response("Plugin source URL is invalid", StatusCode::BAD_REQUEST))?;
+    if parsed.scheme() != "https"
+        || !matches!(parsed.host(), Some(url::Host::Domain(_)))
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(error_response(
+            "Plugin source URL must be an HTTPS domain URL",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let check_url = url.clone();
+    tokio::task::spawn_blocking(move || crate::net_guard::validate_outbound_url(&check_url, false))
+        .await
+        .map_err(|_| internal_error())?
+        .map_err(|_| {
+            error_response(
+                "Plugin source address is not allowed",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+        })?;
+    let client = plugin_client();
+    tokio::time::timeout(timeout, async {
+        let response = client
+            .get(&url)
+            .header(
+                header::ACCEPT,
+                "application/json, application/zip, application/octet-stream;q=0.9, */*;q=0.1",
+            )
+            .send()
+            .await
+            .map_err(|_| error_response("Plugin source request failed", StatusCode::BAD_GATEWAY))?;
+        let status = response.status();
+        if status.is_redirection() {
+            return Err(error_response(
+                "Plugin source redirects are not allowed",
+                StatusCode::BAD_GATEWAY,
+            ));
+        }
+        if !status.is_success() {
+            return Err(error_response(
+                "Plugin source responded with an error",
+                StatusCode::BAD_GATEWAY,
+            ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > max_bytes as u64)
+        {
+            return Err(error_response(
+                "Plugin source response is too large",
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ));
+        }
+        let mut stream = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| {
+                error_response("Plugin source response failed", StatusCode::BAD_GATEWAY)
+            })?;
+            if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
+                return Err(error_response(
+                    "Plugin source response is too large",
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| {
+        error_response(
+            "Plugin source request timed out",
+            StatusCode::GATEWAY_TIMEOUT,
+        )
+    })?
+}
+
+pub(crate) async fn list_sources(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let sources = call_registry(&state, None, |registry| registry.list_sources()).await?;
+        Ok(reply(json!({
+            "mode": "plugin_source_configuration",
+            "install_approved": false,
+            "runtime_authorized": false,
+            "sources": sources,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn save_source(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: crate::plugin_package::center::SourceInput =
+            read_json(request, JSON_LIMIT).await?;
+        let source = call_registry(&state, None, move |registry| {
+            registry.save_source(id, input, actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "plugin_source_configuration",
+            "install_approved": false,
+            "runtime_authorized": false,
+            "source": source,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn refresh_source(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: crate::plugin_package::center::RefreshInput =
+            read_json(request, JSON_LIMIT).await?;
+        let permit = acquire(
+            &SOURCE_FETCH,
+            "Another plugin source refresh is in progress",
+        )?;
+        let prepare_id = id.clone();
+        let target = call_registry(&state, None, move |registry| {
+            registry.prepare_refresh(&prepare_id, input)
+        })
+        .await?;
+        let url = target.source_url().to_owned();
+        let bytes = fetch_https_bounded(
+            url,
+            crate::plugin_package::center::MAX_CATALOG_BYTES,
+            CATALOG_FETCH_TIMEOUT,
+        )
+        .await?;
+        let source = call_registry(&state, Some(permit), move |registry| {
+            registry.record_refresh(target, &bytes, actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "plugin_source_catalog_snapshot",
+            "install_approved": false,
+            "runtime_authorized": false,
+            "source": source,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn verify_release(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: crate::plugin_package::center::VerifyInput =
+            read_json(request, VERIFY_LIMIT).await?;
+        let permit = acquire(
+            &PACKAGE_VERIFY,
+            "Another plugin package verification is in progress",
+        )?;
+        let prepare_id = id.clone();
+        let target = call_registry(&state, None, move |registry| {
+            registry.prepare_verify(prepare_id, input)
+        })
+        .await?;
+        let url = target.asset_url().to_owned();
+        let max_bytes = target.max_download_bytes();
+        let bytes = fetch_https_bounded(url, max_bytes, PACKAGE_FETCH_TIMEOUT).await?;
+        let preview = call_registry(&state, Some(permit), move |registry| {
+            registry.record_verify(target, &bytes, actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "package_verification_preview",
+            "install_approved": false,
+            "runtime_authorized": false,
+            "preview": preview,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn list_installs(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let installs = call_registry(&state, None, |registry| registry.list_installs()).await?;
+        Ok(reply(json!({
+            "mode": "plugin_install_state",
+            "runner_attached": false,
+            "runtime_authorized": false,
+            "installs": installs,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn approve_install(
+    State(state): State<AppState>,
+    Path(plugin_id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: crate::plugin_package::center::ApproveInput =
+            read_json(request, VERIFY_LIMIT).await?;
+        let install = call_registry(&state, None, move |registry| {
+            registry.approve(plugin_id, input, actor)
+        })
+        .await?;
+        let enabled = install.enabled();
+        Ok(reply(json!({
+            "mode": "plugin_install_approval",
+            "install_approved": true,
+            "enabled": enabled,
+            "runner_attached": false,
+            "runtime_authorized": false,
+            "install": install,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, plugin_id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn enable_install(
+    State(state): State<AppState>,
+    Path(plugin_id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: crate::plugin_package::center::VersionActionInput =
+            read_json(request, VERIFY_LIMIT).await?;
+        let install = call_registry(&state, None, move |registry| {
+            registry.enable(plugin_id, input, actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "plugin_install_lifecycle",
+            "runner_attached": false,
+            "runtime_authorized": false,
+            "install": install,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, plugin_id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn disable_install(
+    State(state): State<AppState>,
+    Path(plugin_id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: crate::plugin_package::center::RevisionInput =
+            read_json(request, VERIFY_LIMIT).await?;
+        let install = call_registry(&state, None, move |registry| {
+            registry.disable(plugin_id, input, actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "plugin_install_lifecycle",
+            "runner_attached": false,
+            "runtime_authorized": false,
+            "install": install,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, plugin_id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn upgrade_install(
+    State(state): State<AppState>,
+    Path(plugin_id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: crate::plugin_package::center::VersionActionInput =
+            read_json(request, VERIFY_LIMIT).await?;
+        let install = call_registry(&state, None, move |registry| {
+            registry.upgrade(plugin_id, input, actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "plugin_install_lifecycle",
+            "runner_attached": false,
+            "runtime_authorized": false,
+            "install": install,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, plugin_id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn rollback_install(
+    State(state): State<AppState>,
+    Path(plugin_id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: crate::plugin_package::center::VersionActionInput =
+            read_json(request, VERIFY_LIMIT).await?;
+        let install = call_registry(&state, None, move |registry| {
+            registry.rollback(plugin_id, input, actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "plugin_install_lifecycle",
+            "runner_attached": false,
+            "runtime_authorized": false,
+            "install": install,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, plugin_id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn uninstall_plugin(
+    State(state): State<AppState>,
+    Path(plugin_id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: crate::plugin_package::center::RevisionInput =
+            read_json(request, VERIFY_LIMIT).await?;
+        let install = call_registry(&state, None, move |registry| {
+            registry.uninstall(plugin_id, input, actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "plugin_install_lifecycle",
+            "runner_attached": false,
+            "runtime_authorized": false,
+            "install": install,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, plugin_id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn list_audit(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let events = call_registry(&state, None, |registry| registry.audit()).await?;
+        Ok(reply(json!({
+            "mode": "plugin_center_audit",
+            "events": events,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(unavailable())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fetch_requires_https_domain_and_net_guard_rejects_loopback() {
+        for url in [
+            "http://plugins.example.test/catalog.json",
+            "https://127.0.0.1/catalog.json",
+            "https://user:secret@plugins.example.test/catalog.json",
+        ] {
+            let error = fetch_https_bounded(url.into(), 64, Duration::from_secs(1))
+                .await
+                .unwrap_err();
+            assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        }
+        let error = fetch_https_bounded(
+            "https://localhost/catalog.json".into(),
+            64,
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::UNPROCESSABLE_ENTITY);
+        let (_, Json(body)) = error;
+        assert_eq!(body["success"], false);
+        assert!(!body.to_string().contains("localhost"));
+    }
+
+    #[test]
+    fn internal_error_does_not_leak_storage_details() {
+        let (status, Json(body)) = internal_error();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["success"], false);
+        assert!(!body.to_string().contains("private"));
+    }
+}

@@ -1,0 +1,221 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import PluginCenter from './PluginCenter';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string, values?: Record<string, unknown>) => {
+  if (!values) return value;
+  return Object.entries(values).reduce((text, [key, value]) => text.replace(`{{${key}}}`, String(value)), value);
+} }) }));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+const digest = (value: string) => value.repeat(64);
+const permissions = (requires: string[]) => ({
+  requires, origins: [], helpers: [], domains: [], notify: false, captcha: false,
+  additional_fields: [], roots: {}, uninspected_permission_fields: 0,
+});
+const release = (versionValue: string) => ({
+  version: versionValue, enabled: true, prerelease: false, target: 'wasm32-unknown-unknown',
+  asset_url: 'https://plugins.example.test/package.zip', size: 10, sha256: digest('c'),
+  signature: { state: 'absent' },
+});
+const source = {
+  id: 'custom', url: 'https://plugins.example.test/catalog.json', revision: 1,
+  trusted_keys: [{ key_id: 'release-key', public_key: 'a'.repeat(64) }],
+  snapshot: {
+    revision: 1, source_revision: 1, catalog_sha256: digest('b'), fetched_at_utc_ms: 1,
+    schema_version: 2, omitted_entries: 0,
+    entries: [{
+      id: 'fixture', name: 'Fixture', category: 'agent', enabled: true, omitted_releases: 0,
+      releases: [release('1.0.0')],
+    }],
+  },
+};
+const preview = {
+  source_id: 'custom', plugin_id: 'fixture', version: '1.0.0', preview_revision: 1,
+  source_revision: 1, snapshot_revision: 1, catalog_sha256: digest('b'),
+  package_kind: 'provider_wasm', category: 'agent', target: 'wasm32-unknown-unknown',
+  archive_sha256: digest('c'), archive_bytes: 10, declared_sha256: digest('c'), declared_bytes: 10,
+  module_sha256: digest('d'), module_bytes: 8, digest_state: 'matched',
+  module_digest_state: 'matched_catalog', signature_state: 'unsigned',
+  signature_detail: 'not_declared', verification_state: 'unsigned',
+  permissions: permissions(['clock.v1']), permissions_digest: digest('e'),
+  layout_findings: [], verified_at_utc_ms: 1,
+};
+const version = (permissionsDigest: string) => ({
+  version: '1.0.0', package_kind: 'provider_wasm', category: 'agent', source_id: 'custom',
+  source_revision: 1, snapshot_revision: 1, catalog_sha256: digest('b'),
+  archive_sha256: digest('c'), archive_bytes: 10, module_sha256: digest('d'), module_bytes: 8,
+  signature_state: 'unsigned', signature_detail: 'not_declared', verification_state: 'unsigned',
+  permissions: permissions(['clock.v1']), permissions_digest: permissionsDigest,
+  approval: {
+    approved_by: 'admin', approved_at_utc_ms: 1, revision: 1, permissions_digest: permissionsDigest,
+    archive_sha256: digest('c'), module_sha256: digest('d'), signature_state: 'unsigned',
+    permission_change_confirmed: false,
+  },
+  installed: false, installed_at_utc_ms: null, last_activated_at_utc_ms: null,
+});
+const approvedInstall = {
+  plugin_id: 'fixture', revision: 1, state: 'approved', active_version: null,
+  versions: { '1.0.0': version(digest('e')) },
+};
+const enabledInstall = {
+  plugin_id: 'fixture', revision: 2, state: 'enabled', active_version: '1.0.0',
+  versions: { '1.0.0': { ...version(digest('e')), installed: true, installed_at_utc_ms: 2 } },
+};
+const auditEvent = (action: string, revision: number) => ({
+  seq: revision, at_utc_ms: revision, actor_id: 'admin', action,
+  plugin_id: 'fixture', version: '1.0.0', revision, detail: {},
+});
+
+function envelope(data: Record<string, unknown>) {
+  return Response.json({ success: true, data });
+}
+
+function buttonOf(text: string): HTMLButtonElement {
+  const node = screen.getByText(text).closest('button');
+  if (!node) throw new Error(`Button not found: ${text}`);
+  return node;
+}
+
+describe('plugin center lifecycle UI', () => {
+  it('separates verification preview, explicit approval and enable actions', async () => {
+    let installs: unknown[] = [];
+    const events: unknown[] = [];
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (url === '/api/plugins/sources') return envelope({
+        mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source],
+      });
+      if (url === '/api/plugins/installs') return envelope({
+        mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs,
+      });
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events });
+      if (url === '/api/plugins/sources/custom/verify') return envelope({
+        mode: 'package_verification_preview', install_approved: false, runtime_authorized: false, preview,
+      });
+      if (url === '/api/plugins/installs/fixture/approve') {
+        installs = [approvedInstall];
+        events.unshift(auditEvent('install_approved', 1));
+        return envelope({
+          mode: 'plugin_install_approval', install_approved: true, enabled: false,
+          runner_attached: false, runtime_authorized: false, install: approvedInstall,
+        });
+      }
+      if (url === '/api/plugins/installs/fixture/enable') {
+        installs = [enabledInstall];
+        events.unshift(auditEvent('install_enabled', 2));
+        return envelope({
+          mode: 'plugin_install_lifecycle', runner_attached: false, runtime_authorized: false, install: enabledInstall,
+        });
+      }
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter />);
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('打开插件中心'));
+    await screen.findByText('custom');
+    expect(screen.getByText('fixture')).toBeTruthy();
+    expect(screen.queryByText('批准安装此版本')).toBeNull();
+
+    fireEvent.click(buttonOf('校验版本'));
+    await screen.findByRole('region', { name: '校验结果' });
+    expect(screen.getByText('未签名（需显式确认）')).toBeTruthy();
+    expect(screen.getByText('摘要匹配')).toBeTruthy();
+    expect(screen.getByText('模块摘要匹配目录')).toBeTruthy();
+    expect(buttonOf('批准安装此版本').disabled).toBe(true);
+    expect(screen.queryByText('启用此版本')).toBeNull();
+    const verifyCall = calls.find(call => call.url === '/api/plugins/sources/custom/verify');
+    expect(verifyCall?.body).toEqual({
+      plugin_id: 'fixture', version: '1.0.0', expected_source_revision: 1, expected_snapshot_revision: 1,
+    });
+
+    fireEvent.click(screen.getByLabelText('我确认安装未签名的插件包'));
+    expect(buttonOf('批准安装此版本').disabled).toBe(false);
+    fireEvent.click(buttonOf('批准安装此版本'));
+    await screen.findByText('已批准安装（尚未启用）。');
+    expect(calls.find(call => call.url === '/api/plugins/installs/fixture/approve')?.body).toEqual({
+      source_id: 'custom', version: '1.0.0', expected_install_revision: 0,
+      expected_preview_revision: 1, acknowledge_unsigned: true, confirm_permission_change: false,
+    });
+    await screen.findByText('启用此版本');
+    expect(screen.getByText('已批准')).toBeTruthy();
+
+    fireEvent.click(buttonOf('启用此版本'));
+    await screen.findByText('已启用');
+    expect(calls.find(call => call.url === '/api/plugins/installs/fixture/enable')?.body).toEqual({
+      expected_revision: 1, version: '1.0.0',
+    });
+    expect(screen.getByText('禁用插件')).toBeTruthy();
+    expect(screen.getByText('卸载插件')).toBeTruthy();
+    expect(screen.getByText('install_enabled')).toBeTruthy();
+  });
+
+  it('requires explicit confirmation before approving a permission change', async () => {
+    const v2Version = { ...version(digest('f')), version: '1.0.1' };
+    const active = {
+      plugin_id: 'fixture', revision: 2, state: 'enabled', active_version: '1.0.0',
+      versions: { '1.0.0': { ...version(digest('e')), installed: true } },
+    };
+    const nextPreview = {
+      ...preview, version: '1.0.1', preview_revision: 1,
+      permissions: permissions(['http.v1']), permissions_digest: digest('f'),
+    };
+    const updated = {
+      plugin_id: 'fixture', revision: 3, state: 'enabled', active_version: '1.0.0',
+      versions: { '1.0.0': active.versions['1.0.0'], '1.0.1': v2Version },
+    };
+    let installs: unknown[] = [active];
+    const sourceV2 = {
+      ...source,
+      snapshot: {
+        ...source.snapshot,
+        entries: [{ ...source.snapshot.entries[0], releases: [...source.snapshot.entries[0].releases, release('1.0.1')] }],
+      },
+    };
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/plugins/sources') return envelope({
+        mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [sourceV2],
+      });
+      if (url === '/api/plugins/installs') return envelope({
+        mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs,
+      });
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/sources/custom/verify') return envelope({
+        mode: 'package_verification_preview', install_approved: false, runtime_authorized: false, preview: nextPreview,
+      });
+      if (url === '/api/plugins/installs/fixture/approve' && method === 'POST') {
+        installs = [updated];
+        return envelope({
+          mode: 'plugin_install_approval', install_approved: true, enabled: true,
+          runner_attached: false, runtime_authorized: false, install: updated,
+        });
+      }
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter />);
+    fireEvent.click(screen.getByText('打开插件中心'));
+    await screen.findByText('1.0.1');
+    fireEvent.click(screen.getAllByText('校验版本')[1]);
+    await screen.findByRole('region', { name: '校验结果' });
+    expect(screen.getByText('权限较此版本发生变化，需要重新批准：1.0.0')).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('我确认安装未签名的插件包'));
+    expect(buttonOf('批准安装此版本').disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('权限较此版本发生变化，需要重新批准：1.0.0'));
+    expect(buttonOf('批准安装此版本').disabled).toBe(false);
+    fireEvent.click(buttonOf('批准安装此版本'));
+    await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/approve'))).toBe(true));
+    const approveCall = fetch.mock.calls.find(([url]) => String(url).endsWith('/approve'))!;
+    expect(JSON.parse(String(approveCall[1]?.body))).toEqual({
+      source_id: 'custom', version: '1.0.1', expected_install_revision: 2,
+      expected_preview_revision: 1, acknowledge_unsigned: true, confirm_permission_change: true,
+    });
+    await screen.findByText('升级到此版本');
+  });
+});

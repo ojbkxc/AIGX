@@ -1,0 +1,2561 @@
+//! Administrator-managed plugin center metadata.
+//!
+//! This module owns sources, catalog snapshots, package verification previews,
+//! explicit install approvals and the enable/disable/upgrade/rollback lifecycle.
+//! It is only reachable from admin routes: native model routing never consults
+//! this store, never starts a runner and never opens a synchronous database read
+//! because of an installed plugin. All state transitions are validated against
+//! an exact revision and share one transactional book. Audit entries are bounded
+//! to the most recent events.
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt,
+    io::Read,
+};
+
+use base64::engine::general_purpose;
+use serde::{
+    de::{self, MapAccess, SeqAccess, Visitor},
+    Deserialize, Deserializer, Serialize,
+};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::{Finding, Inspection, PackageKind};
+use crate::storage::FileStore;
+
+const KEY: &str = "plugin_center:v1";
+const MAX_SOURCES: usize = 32;
+const MAX_TRUSTED_KEYS: usize = 8;
+const MAX_INSTALLS: usize = 64;
+const MAX_VERSIONS_PER_PLUGIN: usize = 16;
+const MAX_PREVIEWS: usize = 128;
+const MAX_AUDIT: usize = 256;
+const MAX_BOOK_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ENTRIES: usize = 200;
+const MAX_RELEASES: usize = 32;
+const MAX_URL_BYTES: usize = 2048;
+const MAX_KEY_ID_BYTES: usize = 64;
+pub(crate) const MAX_CATALOG_BYTES: usize = crate::plugin_catalog::MAX_CATALOG_BYTES;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SignatureDeclarationState {
+    Absent,
+    Malformed,
+    Present,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DeclaredSignature {
+    state: SignatureDeclarationState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    algorithm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value: Option<String>,
+}
+
+impl DeclaredSignature {
+    fn absent() -> Self {
+        Self {
+            state: SignatureDeclarationState::Absent,
+            algorithm: None,
+            key_id: None,
+            value: None,
+        }
+    }
+
+    fn malformed() -> Self {
+        Self {
+            state: SignatureDeclarationState::Malformed,
+            algorithm: None,
+            key_id: None,
+            value: None,
+        }
+    }
+
+    fn present(algorithm: String, key_id: String, value: String) -> Self {
+        Self {
+            state: SignatureDeclarationState::Present,
+            algorithm: Some(algorithm),
+            key_id: Some(key_id),
+            value: Some(value),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SignatureState {
+    NotChecked,
+    Unsigned,
+    SignatureInvalid,
+    Verified,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DigestState {
+    NotChecked,
+    Matched,
+    Mismatch,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ModuleDigestState {
+    NotChecked,
+    MatchedCatalog,
+    ComputedBinding,
+    Mismatch,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum VerificationState {
+    Verified,
+    Unsigned,
+    SignatureInvalid,
+    DigestMismatch,
+    LayoutRejected,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PluginState {
+    Approved,
+    Enabled,
+    Disabled,
+    Uninstalled,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Category {
+    Agent,
+    Web,
+    ScheduledTask,
+    LocalCollector,
+}
+
+impl Category {
+    fn read(value: Option<&Value>) -> Option<Self> {
+        match value {
+            None => Some(Self::Agent),
+            Some(value) => match value.as_str()?.trim() {
+                "" | "agent" | "provider" => Some(Self::Agent),
+                "web" => Some(Self::Web),
+                "scheduled_task" => Some(Self::ScheduledTask),
+                "local_collector" => Some(Self::LocalCollector),
+                _ => None,
+            },
+        }
+    }
+
+    fn max_bytes(self) -> u64 {
+        match self {
+            Self::ScheduledTask => 2 * 1024 * 1024,
+            Self::LocalCollector => 16 * 1024 * 1024,
+            Self::Agent | Self::Web => 24 * 1024 * 1024,
+        }
+    }
+
+    fn target(self) -> &'static str {
+        match self {
+            Self::ScheduledTask => "task-script",
+            Self::LocalCollector | Self::Agent | Self::Web => "wasm32-unknown-unknown",
+        }
+    }
+
+    fn package_kind(self) -> PackageKind {
+        match self {
+            Self::ScheduledTask => PackageKind::ScheduledTask,
+            Self::LocalCollector => PackageKind::LocalCollector,
+            Self::Agent | Self::Web => PackageKind::ProviderWasm,
+        }
+    }
+
+    fn package_kind_name(self) -> &'static str {
+        match self {
+            Self::ScheduledTask => "scheduled_task",
+            Self::LocalCollector => "local_collector",
+            Self::Agent | Self::Web => "provider_wasm",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TrustedKey {
+    key_id: String,
+    public_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TrustedKeyInput {
+    key_id: String,
+    public_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceInput {
+    url: String,
+    #[serde(default)]
+    trusted_keys: Vec<TrustedKeyInput>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RevisionInput {
+    expected_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RefreshInput {
+    expected_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VerifyInput {
+    plugin_id: String,
+    version: String,
+    expected_source_revision: u64,
+    expected_snapshot_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApproveInput {
+    source_id: String,
+    version: String,
+    expected_install_revision: u64,
+    expected_preview_revision: u64,
+    #[serde(default)]
+    acknowledge_unsigned: bool,
+    #[serde(default)]
+    confirm_permission_change: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VersionActionInput {
+    version: String,
+    expected_revision: u64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SourceConfig {
+    id: String,
+    url: String,
+    revision: u64,
+    trusted_keys: Vec<TrustedKey>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogRelease {
+    version: String,
+    enabled: bool,
+    prerelease: bool,
+    target: String,
+    asset_url: String,
+    size: u64,
+    sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    module_sha256: Option<String>,
+    signature: DeclaredSignature,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogEntry {
+    id: String,
+    name: Option<String>,
+    category: Category,
+    enabled: bool,
+    releases: Vec<CatalogRelease>,
+    #[serde(default)]
+    omitted_releases: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    revision: u64,
+    source_revision: u64,
+    catalog_sha256: String,
+    fetched_at_utc_ms: i64,
+    schema_version: u8,
+    entries: Vec<CatalogEntry>,
+    omitted_entries: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PermissionSet {
+    #[serde(default)]
+    requires: Vec<String>,
+    #[serde(default)]
+    origins: Vec<String>,
+    #[serde(default)]
+    helpers: Vec<String>,
+    #[serde(default)]
+    domains: Vec<String>,
+    #[serde(default)]
+    notify: bool,
+    #[serde(default)]
+    captcha: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    memory_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    concurrency: Option<u64>,
+    #[serde(default)]
+    additional_fields: Vec<String>,
+    #[serde(default)]
+    roots: BTreeMap<String, u64>,
+    #[serde(default)]
+    uninspected_permission_fields: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreviewRecord {
+    source_id: String,
+    plugin_id: String,
+    version: String,
+    preview_revision: u64,
+    source_revision: u64,
+    snapshot_revision: u64,
+    catalog_sha256: String,
+    package_kind: String,
+    category: Category,
+    target: String,
+    archive_sha256: Option<String>,
+    archive_bytes: Option<u64>,
+    declared_sha256: String,
+    declared_bytes: u64,
+    module_sha256: Option<String>,
+    module_bytes: Option<u64>,
+    digest_state: DigestState,
+    module_digest_state: ModuleDigestState,
+    signature_state: SignatureState,
+    signature_detail: String,
+    verification_state: VerificationState,
+    permissions: Option<PermissionSet>,
+    permissions_digest: Option<String>,
+    layout_findings: Vec<String>,
+    verified_at_utc_ms: i64,
+}
+
+impl PreviewRecord {
+    pub(crate) fn installable(&self) -> bool {
+        matches!(
+            self.verification_state,
+            VerificationState::Verified | VerificationState::Unsigned
+        )
+    }
+
+    fn unsigned(&self) -> bool {
+        self.verification_state == VerificationState::Unsigned
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalRecord {
+    approved_by: String,
+    approved_at_utc_ms: i64,
+    revision: u64,
+    permissions_digest: String,
+    archive_sha256: String,
+    module_sha256: String,
+    signature_state: SignatureState,
+    permission_change_confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permission_change_from: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct VersionRecord {
+    version: String,
+    package_kind: String,
+    category: Category,
+    source_id: String,
+    source_revision: u64,
+    snapshot_revision: u64,
+    catalog_sha256: String,
+    archive_sha256: String,
+    archive_bytes: u64,
+    module_sha256: String,
+    module_bytes: u64,
+    signature_state: SignatureState,
+    signature_detail: String,
+    verification_state: VerificationState,
+    permissions: PermissionSet,
+    permissions_digest: String,
+    approval: ApprovalRecord,
+    installed: bool,
+    installed_at_utc_ms: Option<i64>,
+    last_activated_at_utc_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InstallRecord {
+    plugin_id: String,
+    revision: u64,
+    state: PluginState,
+    active_version: Option<String>,
+    versions: BTreeMap<String, VersionRecord>,
+}
+
+impl InstallRecord {
+    pub(crate) fn enabled(&self) -> bool {
+        self.state == PluginState::Enabled
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AuditEvent {
+    seq: u64,
+    at_utc_ms: i64,
+    actor_id: String,
+    action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plugin_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<u64>,
+    #[serde(default)]
+    detail: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Book {
+    schema: u8,
+    instance_id: String,
+    sources: BTreeMap<String, SourceConfig>,
+    snapshots: BTreeMap<String, Snapshot>,
+    previews: BTreeMap<String, PreviewRecord>,
+    installs: BTreeMap<String, InstallRecord>,
+    audit_seq: u64,
+    audit: Vec<AuditEvent>,
+}
+
+impl Book {
+    fn new() -> Self {
+        Self {
+            schema: 1,
+            instance_id: Uuid::new_v4().to_string(),
+            sources: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
+            previews: BTreeMap::new(),
+            installs: BTreeMap::new(),
+            audit_seq: 0,
+            audit: Vec::new(),
+        }
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.schema == 1
+                && canonical_uuid(&self.instance_id)
+                && self.sources.len() <= MAX_SOURCES
+                && self.snapshots.len() <= MAX_SOURCES
+                && self.previews.len() <= MAX_PREVIEWS
+                && self.installs.len() <= MAX_INSTALLS
+                && self.audit.len() <= MAX_AUDIT,
+            Refusal::Corrupt
+        );
+        let mut previous_seq = 0;
+        for event in &self.audit {
+            anyhow::ensure!(
+                event.seq > previous_seq
+                    && event.seq <= self.audit_seq
+                    && actor_valid(&event.actor_id)
+                    && action_valid(&event.action)
+                    && event.detail.len() <= 16
+                    && event
+                        .detail
+                        .iter()
+                        .all(|(k, v)| k.len() <= 64 && v.len() <= 256),
+                Refusal::Corrupt
+            );
+            previous_seq = event.seq;
+        }
+        for (id, source) in &self.sources {
+            anyhow::ensure!(
+                id == &source.id
+                    && valid_slug_id(id)
+                    && source.revision >= 1
+                    && validate_https_url(&source.url).is_ok()
+                    && trusted_keys_valid(&source.trusted_keys),
+                Refusal::Corrupt
+            );
+        }
+        for (source_id, snapshot) in &self.snapshots {
+            anyhow::ensure!(
+                self.sources.contains_key(source_id)
+                    && snapshot.revision >= 1
+                    && snapshot.source_revision >= 1
+                    && is_digest(&snapshot.catalog_sha256)
+                    && matches!(snapshot.schema_version, 1 | 2)
+                    && snapshot.entries.len() <= MAX_ENTRIES
+                    && snapshot.omitted_entries <= MAX_ENTRIES
+                    && snapshot.entries.iter().all(entry_valid),
+                Refusal::Corrupt
+            );
+        }
+        for (key, preview) in &self.previews {
+            anyhow::ensure!(
+                self.sources.contains_key(&preview.source_id)
+                    && key
+                        == &preview_key(&preview.source_id, &preview.plugin_id, &preview.version)
+                    && valid_id_like(&preview.plugin_id)
+                    && super::valid_version(&preview.version)
+                    && preview.preview_revision >= 1
+                    && is_digest(&preview.catalog_sha256)
+                    && is_digest(&preview.declared_sha256)
+                    && preview.declared_bytes > 0
+                    && preview.archive_sha256.as_deref().is_none_or(is_digest)
+                    && preview.module_sha256.as_deref().is_none_or(is_digest)
+                    && preview.permissions_digest.as_deref().is_none_or(is_digest),
+                Refusal::Corrupt
+            );
+        }
+        for (plugin_id, install) in &self.installs {
+            anyhow::ensure!(
+                plugin_id == &install.plugin_id
+                    && valid_id_like(plugin_id)
+                    && install.revision >= 1
+                    && install.versions.len() <= MAX_VERSIONS_PER_PLUGIN,
+                Refusal::Corrupt
+            );
+            match install.state {
+                PluginState::Uninstalled => anyhow::ensure!(
+                    install.active_version.is_none() && install.versions.is_empty(),
+                    Refusal::Corrupt
+                ),
+                PluginState::Approved => {
+                    anyhow::ensure!(install.active_version.is_none(), Refusal::Corrupt)
+                }
+                PluginState::Enabled | PluginState::Disabled => {
+                    let active = install
+                        .active_version
+                        .as_ref()
+                        .and_then(|version| install.versions.get(version))
+                        .ok_or(Refusal::Corrupt)?;
+                    anyhow::ensure!(active.installed, Refusal::Corrupt);
+                }
+            }
+            for (version, record) in &install.versions {
+                anyhow::ensure!(
+                    version == &record.version
+                        && super::valid_version(version)
+                        && is_digest(&record.catalog_sha256)
+                        && is_digest(&record.archive_sha256)
+                        && record.archive_bytes > 0
+                        && is_digest(&record.module_sha256)
+                        && record.module_bytes > 0
+                        && is_digest(&record.permissions_digest)
+                        && is_digest(&record.approval.permissions_digest)
+                        && is_digest(&record.approval.archive_sha256)
+                        && is_digest(&record.approval.module_sha256)
+                        && valid_actor_id(&record.approval.approved_by)
+                        && record.approval.revision >= 1,
+                    Refusal::Corrupt
+                );
+            }
+        }
+        anyhow::ensure!(
+            serde_json::to_vec(self)?.len() <= MAX_BOOK_BYTES,
+            Refusal::Corrupt
+        );
+        Ok(())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Refusal {
+    #[error("plugin center requires local SQLite storage")]
+    Storage,
+    #[error("invalid plugin center input")]
+    Input,
+    #[error("plugin source URL is invalid")]
+    InvalidUrl,
+    #[error("plugin catalog is invalid")]
+    InvalidCatalog,
+    #[error("plugin source or install record not found")]
+    NotFound,
+    #[error("plugin source or snapshot revision changed")]
+    Conflict,
+    #[error("plugin catalog snapshot is missing or stale")]
+    SnapshotMissing,
+    #[error("plugin preview is missing or stale")]
+    PreviewMissing,
+    #[error("exact plugin version not found or disabled")]
+    ReleaseNotFound,
+    #[error("plugin package did not pass verification")]
+    NotInstallable,
+    #[error("unsigned plugin package requires explicit acknowledgement")]
+    UnsignedNotAcknowledged,
+    #[error("plugin permissions changed; explicit re-approval is required")]
+    PermissionChangeRequiresApproval,
+    #[error("this plugin version is already approved with different evidence")]
+    VersionEvidenceConflict,
+    #[error("plugin approval is stale; re-approval is required")]
+    ApprovalStale,
+    #[error("plugin state does not permit this operation")]
+    InvalidState,
+    #[error("plugin center capacity reached")]
+    Capacity,
+    #[error("plugin package exceeds size limits")]
+    PackageTooLarge,
+    #[error("plugin center metadata integrity error")]
+    Corrupt,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct SourceView {
+    id: String,
+    url: String,
+    revision: u64,
+    trusted_keys: Vec<TrustedKey>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<Snapshot>,
+}
+
+impl SourceView {
+    fn from_book(book: &Book, source: &SourceConfig) -> Self {
+        Self {
+            id: source.id.clone(),
+            url: source.url.clone(),
+            revision: source.revision,
+            trusted_keys: source.trusted_keys.clone(),
+            snapshot: book.snapshots.get(&source.id).cloned(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RefreshTarget {
+    source_id: String,
+    url: String,
+    revision: u64,
+}
+
+impl RefreshTarget {
+    pub(crate) fn source_url(&self) -> &str {
+        &self.url
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct PackageTarget {
+    source_id: String,
+    source_revision: u64,
+    snapshot_revision: u64,
+    catalog_sha256: String,
+    trusted_keys: Vec<TrustedKey>,
+    plugin_id: String,
+    version: String,
+    category: Category,
+    kind: PackageKind,
+    asset_url: String,
+    declared_bytes: u64,
+    declared_sha256: String,
+    declared_module_sha256: Option<String>,
+    declared_signature: DeclaredSignature,
+}
+
+impl PackageTarget {
+    pub(crate) fn asset_url(&self) -> &str {
+        &self.asset_url
+    }
+
+    pub(crate) fn max_download_bytes(&self) -> usize {
+        self.kind.max_bytes()
+    }
+}
+
+pub(crate) struct Registry<'a> {
+    store: &'a FileStore,
+}
+
+impl<'a> Registry<'a> {
+    pub(crate) fn new(store: &'a FileStore) -> anyhow::Result<Self> {
+        anyhow::ensure!(store.is_local_sqlite(), Refusal::Storage);
+        Ok(Self { store })
+    }
+
+    fn load_book(&self) -> anyhow::Result<Option<Book>> {
+        let Some(book) = self.store.get::<Book>(KEY)? else {
+            return Ok(None);
+        };
+        book.validate()?;
+        Ok(Some(book))
+    }
+
+    pub(crate) fn list_sources(&self) -> anyhow::Result<Vec<SourceView>> {
+        let Some(book) = self.load_book()? else {
+            return Ok(Vec::new());
+        };
+        Ok(book
+            .sources
+            .values()
+            .map(|source| SourceView::from_book(&book, source))
+            .collect())
+    }
+
+    pub(crate) fn save_source(
+        &self,
+        id: String,
+        input: SourceInput,
+        actor: String,
+    ) -> anyhow::Result<SourceView> {
+        anyhow::ensure!(valid_slug_id(&id) && valid_actor_id(&actor), Refusal::Input);
+        validate_https_url(&input.url)?;
+        anyhow::ensure!(input.trusted_keys.len() <= MAX_TRUSTED_KEYS, Refusal::Input);
+        let mut trusted_keys = input
+            .trusted_keys
+            .iter()
+            .map(|key| {
+                anyhow::ensure!(valid_key_id(&key.key_id), Refusal::Input);
+                let public_key =
+                    normalize_public_key(&key.public_key).map_err(|_| Refusal::Input)?;
+                Ok(TrustedKey {
+                    key_id: key.key_id.clone(),
+                    public_key,
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        trusted_keys.sort_by(|a, b| a.key_id.cmp(&b.key_id));
+        anyhow::ensure!(
+            trusted_keys
+                .windows(2)
+                .all(|pair| pair[0].key_id != pair[1].key_id),
+            Refusal::Input
+        );
+        let return_id = id.clone();
+        let url = input.url;
+        let expected_revision = input.expected_revision;
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.unwrap_or_else(Book::new);
+                book.validate()?;
+                let now = now_utc_ms();
+                let existing = book.sources.get(&id).cloned();
+                let changed_url = existing.as_ref().is_some_and(|source| source.url != url);
+                match existing {
+                    Some(mut source) => {
+                        anyhow::ensure!(
+                            source.revision == expected_revision && expected_revision >= 1,
+                            Refusal::Conflict
+                        );
+                        source.revision =
+                            source.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                        source.url = url;
+                        source.trusted_keys = trusted_keys;
+                        let revision = source.revision;
+                        book.sources.insert(id.clone(), source);
+                        if changed_url {
+                            book.snapshots.remove(&id);
+                            book.previews.retain(|_, preview| preview.source_id != id);
+                        }
+                        let key_count = book
+                            .sources
+                            .get(&id)
+                            .map(|source| source.trusted_keys.len())
+                            .unwrap_or(0);
+                        push_audit(
+                            &mut book,
+                            &actor,
+                            "source_updated",
+                            Some(&id),
+                            None,
+                            None,
+                            Some(revision),
+                            detail([
+                                ("changed_url", changed_url.to_string()),
+                                ("trusted_key_count", key_count.to_string()),
+                            ])?,
+                            now,
+                        )?;
+                    }
+                    None => {
+                        anyhow::ensure!(expected_revision == 0, Refusal::Conflict);
+                        anyhow::ensure!(book.sources.len() < MAX_SOURCES, Refusal::Capacity);
+                        let source = SourceConfig {
+                            id: id.clone(),
+                            url,
+                            revision: 1,
+                            trusted_keys,
+                        };
+                        let revision = source.revision;
+                        let key_count = source.trusted_keys.len();
+                        book.sources.insert(id.clone(), source);
+                        push_audit(
+                            &mut book,
+                            &actor,
+                            "source_configured",
+                            Some(&id),
+                            None,
+                            None,
+                            Some(revision),
+                            detail([
+                                ("changed_url", "true".to_owned()),
+                                ("trusted_key_count", key_count.to_string()),
+                            ])?,
+                            now,
+                        )?;
+                    }
+                }
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        book.sources
+            .get(&return_id)
+            .map(|source| SourceView::from_book(&book, source))
+            .ok_or_else(|| Refusal::Corrupt.into())
+    }
+
+    pub(crate) fn prepare_refresh(
+        &self,
+        source_id: &str,
+        input: RefreshInput,
+    ) -> anyhow::Result<RefreshTarget> {
+        anyhow::ensure!(
+            valid_slug_id(source_id) && input.expected_revision >= 1,
+            Refusal::Input
+        );
+        let book = self.load_book()?.ok_or(Refusal::NotFound)?;
+        let source = book.sources.get(source_id).ok_or(Refusal::NotFound)?;
+        anyhow::ensure!(
+            source.revision == input.expected_revision,
+            Refusal::Conflict
+        );
+        Ok(RefreshTarget {
+            source_id: source.id.clone(),
+            url: source.url.clone(),
+            revision: source.revision,
+        })
+    }
+
+    pub(crate) fn record_refresh(
+        &self,
+        target: RefreshTarget,
+        catalog_bytes: &[u8],
+        actor: String,
+    ) -> anyhow::Result<SourceView> {
+        anyhow::ensure!(valid_actor_id(&actor), Refusal::Input);
+        let parsed = parse_catalog(catalog_bytes)?;
+        let return_id = target.source_id.clone();
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let source_revision = book
+                    .sources
+                    .get(&target.source_id)
+                    .map(|source| source.revision)
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    source_revision == target.revision && target.revision >= 1,
+                    Refusal::Conflict
+                );
+                let previous_revision = book
+                    .snapshots
+                    .get(&target.source_id)
+                    .map(|snapshot| snapshot.revision)
+                    .unwrap_or(0);
+                let revision = previous_revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                let now = now_utc_ms();
+                let entry_count = parsed.entries.len();
+                let snapshot = Snapshot {
+                    revision,
+                    source_revision,
+                    catalog_sha256: parsed.catalog_sha256.clone(),
+                    fetched_at_utc_ms: now,
+                    schema_version: parsed.schema_version,
+                    entries: parsed.entries,
+                    omitted_entries: parsed.omitted_entries,
+                };
+                book.snapshots.insert(target.source_id.clone(), snapshot);
+                push_audit(
+                    &mut book,
+                    &actor,
+                    "source_catalog_refreshed",
+                    Some(&target.source_id),
+                    None,
+                    None,
+                    Some(revision),
+                    detail([
+                        ("catalog_sha256", parsed.catalog_sha256),
+                        ("entry_count", entry_count.to_string()),
+                        ("source_revision", source_revision.to_string()),
+                    ])?,
+                    now,
+                )?;
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        book.sources
+            .get(&return_id)
+            .map(|source| SourceView::from_book(&book, source))
+            .ok_or_else(|| Refusal::Corrupt.into())
+    }
+
+    pub(crate) fn prepare_verify(
+        &self,
+        source_id: String,
+        input: VerifyInput,
+    ) -> anyhow::Result<PackageTarget> {
+        anyhow::ensure!(
+            valid_slug_id(&source_id)
+                && valid_id_like(&input.plugin_id)
+                && super::valid_version(&input.version)
+                && input.expected_source_revision >= 1
+                && input.expected_snapshot_revision >= 1,
+            Refusal::Input
+        );
+        let book = self.load_book()?.ok_or(Refusal::NotFound)?;
+        lookup_package_target(&book, &source_id, &input)
+    }
+
+    pub(crate) fn record_verify(
+        &self,
+        target: PackageTarget,
+        package_bytes: &[u8],
+        actor: String,
+    ) -> anyhow::Result<PreviewRecord> {
+        anyhow::ensure!(valid_actor_id(&actor), Refusal::Input);
+        let mut draft = verify_package_bytes(&target, package_bytes)?;
+        let key = preview_key(&target.source_id, &target.plugin_id, &target.version);
+        let return_key = key.clone();
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let source = book
+                    .sources
+                    .get(&target.source_id)
+                    .cloned()
+                    .ok_or(Refusal::NotFound)?;
+                let snapshot = book
+                    .snapshots
+                    .get(&target.source_id)
+                    .ok_or(Refusal::SnapshotMissing)?;
+                anyhow::ensure!(
+                    source.revision == target.source_revision
+                        && snapshot.revision == target.snapshot_revision
+                        && snapshot.catalog_sha256 == target.catalog_sha256,
+                    Refusal::Conflict
+                );
+                // The exact release must still identify the same declared evidence.
+                let current = lookup_release_from_snapshot(
+                    &target.source_id,
+                    &source,
+                    snapshot,
+                    &target.plugin_id,
+                    &target.version,
+                    target.source_revision,
+                    target.snapshot_revision,
+                )?;
+                anyhow::ensure!(
+                    current.declared_sha256 == target.declared_sha256
+                        && current.declared_bytes == target.declared_bytes
+                        && current.declared_module_sha256 == target.declared_module_sha256
+                        && current.asset_url == target.asset_url,
+                    Refusal::Conflict
+                );
+                let previous_revision = book
+                    .previews
+                    .get(&key)
+                    .map(|preview| preview.preview_revision)
+                    .unwrap_or(0);
+                if !book.previews.contains_key(&key) {
+                    anyhow::ensure!(book.previews.len() < MAX_PREVIEWS, Refusal::Capacity);
+                }
+                let preview_revision = previous_revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                let now = now_utc_ms();
+                draft.preview_revision = preview_revision;
+                draft.verified_at_utc_ms = now;
+                let verification_state = draft.verification_state;
+                let digest_state = draft.digest_state;
+                let module_digest_state = draft.module_digest_state;
+                let signature_state = draft.signature_state;
+                book.previews.insert(key.clone(), draft.clone());
+                push_audit(
+                    &mut book,
+                    &actor,
+                    "package_previewed",
+                    Some(&target.source_id),
+                    Some(&target.plugin_id),
+                    Some(&target.version),
+                    None,
+                    detail([
+                        ("preview_revision", preview_revision.to_string()),
+                        ("verification_state", serialized_name(verification_state)),
+                        ("digest_state", serialized_name(digest_state)),
+                        ("module_digest_state", serialized_name(module_digest_state)),
+                        ("signature_state", serialized_name(signature_state)),
+                    ])?,
+                    now,
+                )?;
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        book.previews
+            .get(&return_key)
+            .cloned()
+            .ok_or_else(|| Refusal::Corrupt.into())
+    }
+
+    pub(crate) fn list_installs(&self) -> anyhow::Result<Vec<InstallRecord>> {
+        let Some(book) = self.load_book()? else {
+            return Ok(Vec::new());
+        };
+        Ok(book.installs.values().cloned().collect())
+    }
+
+    pub(crate) fn approve(
+        &self,
+        plugin_id: String,
+        input: ApproveInput,
+        actor: String,
+    ) -> anyhow::Result<InstallRecord> {
+        anyhow::ensure!(
+            valid_id_like(&plugin_id)
+                && valid_slug_id(&input.source_id)
+                && super::valid_version(&input.version)
+                && valid_actor_id(&actor)
+                && input.expected_preview_revision >= 1,
+            Refusal::Input
+        );
+        let return_id = plugin_id.clone();
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let source = book
+                    .sources
+                    .get(&input.source_id)
+                    .cloned()
+                    .ok_or(Refusal::NotFound)?;
+                let snapshot = book
+                    .snapshots
+                    .get(&input.source_id)
+                    .cloned()
+                    .ok_or(Refusal::SnapshotMissing)?;
+                let key = preview_key(&input.source_id, &plugin_id, &input.version);
+                let preview = book
+                    .previews
+                    .get(&key)
+                    .cloned()
+                    .ok_or(Refusal::PreviewMissing)?;
+                anyhow::ensure!(
+                    preview.source_revision == source.revision
+                        && preview.snapshot_revision == snapshot.revision
+                        && preview.catalog_sha256 == snapshot.catalog_sha256,
+                    Refusal::Conflict
+                );
+                anyhow::ensure!(
+                    preview.preview_revision == input.expected_preview_revision,
+                    Refusal::Conflict
+                );
+                anyhow::ensure!(
+                    preview.verification_state != VerificationState::SignatureInvalid
+                        && preview.verification_state != VerificationState::DigestMismatch
+                        && preview.verification_state != VerificationState::LayoutRejected
+                        && preview.installable(),
+                    Refusal::NotInstallable
+                );
+                anyhow::ensure!(
+                    preview.digest_state == DigestState::Matched
+                        && matches!(
+                            preview.module_digest_state,
+                            ModuleDigestState::MatchedCatalog | ModuleDigestState::ComputedBinding
+                        )
+                        && matches!(
+                            preview.signature_state,
+                            SignatureState::Verified | SignatureState::Unsigned
+                        ),
+                    Refusal::NotInstallable
+                );
+                if preview.unsigned() {
+                    anyhow::ensure!(input.acknowledge_unsigned, Refusal::UnsignedNotAcknowledged);
+                }
+                let archive_sha256 = preview
+                    .archive_sha256
+                    .clone()
+                    .ok_or(Refusal::NotInstallable)?;
+                let archive_bytes = preview.archive_bytes.ok_or(Refusal::NotInstallable)?;
+                let module_sha256 = preview
+                    .module_sha256
+                    .clone()
+                    .ok_or(Refusal::NotInstallable)?;
+                let module_bytes = preview.module_bytes.ok_or(Refusal::NotInstallable)?;
+                let permissions = preview.permissions.clone().ok_or(Refusal::NotInstallable)?;
+                let permissions_digest = preview
+                    .permissions_digest
+                    .clone()
+                    .ok_or(Refusal::NotInstallable)?;
+
+                let existing = book.installs.get(&plugin_id).cloned();
+                if let Some(record) = &existing {
+                    anyhow::ensure!(
+                        record.revision == input.expected_install_revision,
+                        Refusal::Conflict
+                    );
+                    if let Some(version) = record.versions.get(&input.version) {
+                        let same_evidence = version.archive_sha256 == archive_sha256
+                            && version.module_sha256 == module_sha256
+                            && version.permissions_digest == permissions_digest
+                            && version.signature_state == preview.signature_state
+                            && version.verification_state == preview.verification_state;
+                        if same_evidence && approval_valid(version).is_ok() {
+                            return Ok((book, Vec::new()));
+                        }
+                        return Err(Refusal::VersionEvidenceConflict.into());
+                    }
+                    anyhow::ensure!(
+                        record.versions.len() < MAX_VERSIONS_PER_PLUGIN,
+                        Refusal::Capacity
+                    );
+                } else {
+                    anyhow::ensure!(input.expected_install_revision == 0, Refusal::Conflict);
+                    anyhow::ensure!(book.installs.len() < MAX_INSTALLS, Refusal::Capacity);
+                }
+                let permission_change_from = existing.as_ref().and_then(|record| {
+                    record
+                        .active_version
+                        .as_ref()
+                        .and_then(|active| record.versions.get(active))
+                        .filter(|version| version.permissions_digest != permissions_digest)
+                        .map(|version| version.version.clone())
+                        .or_else(|| {
+                            record
+                                .versions
+                                .values()
+                                .find(|version| version.permissions_digest != permissions_digest)
+                                .map(|version| version.version.clone())
+                        })
+                });
+                let permission_change = permission_change_from.is_some();
+                anyhow::ensure!(
+                    !permission_change || input.confirm_permission_change,
+                    Refusal::PermissionChangeRequiresApproval
+                );
+                let now = now_utc_ms();
+                let (previous_revision, mut record) = match existing {
+                    Some(record) => (record.revision, record),
+                    None => (
+                        0,
+                        InstallRecord {
+                            plugin_id: plugin_id.clone(),
+                            revision: 0,
+                            state: PluginState::Approved,
+                            active_version: None,
+                            versions: BTreeMap::new(),
+                        },
+                    ),
+                };
+                let revision = previous_revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                let version_record = VersionRecord {
+                    version: input.version.clone(),
+                    package_kind: preview.package_kind.clone(),
+                    category: preview.category,
+                    source_id: input.source_id.clone(),
+                    source_revision: preview.source_revision,
+                    snapshot_revision: preview.snapshot_revision,
+                    catalog_sha256: preview.catalog_sha256.clone(),
+                    archive_sha256: archive_sha256.clone(),
+                    archive_bytes,
+                    module_sha256: module_sha256.clone(),
+                    module_bytes,
+                    signature_state: preview.signature_state,
+                    signature_detail: preview.signature_detail.clone(),
+                    verification_state: preview.verification_state,
+                    permissions,
+                    permissions_digest: permissions_digest.clone(),
+                    approval: ApprovalRecord {
+                        approved_by: actor.clone(),
+                        approved_at_utc_ms: now,
+                        revision,
+                        permissions_digest: permissions_digest.clone(),
+                        archive_sha256,
+                        module_sha256,
+                        signature_state: preview.signature_state,
+                        permission_change_confirmed: permission_change,
+                        permission_change_from: permission_change_from.clone(),
+                    },
+                    installed: false,
+                    installed_at_utc_ms: None,
+                    last_activated_at_utc_ms: None,
+                };
+                record.revision = revision;
+                if record.state == PluginState::Uninstalled {
+                    record.state = PluginState::Approved;
+                    record.active_version = None;
+                }
+                record
+                    .versions
+                    .insert(input.version.clone(), version_record);
+                book.installs.insert(plugin_id.clone(), record);
+                push_audit(
+                    &mut book,
+                    &actor,
+                    "install_approved",
+                    Some(&input.source_id),
+                    Some(&plugin_id),
+                    Some(&input.version),
+                    Some(revision),
+                    detail([
+                        ("permissions_digest", permissions_digest),
+                        ("signature_state", serialized_name(preview.signature_state)),
+                        (
+                            "verification_state",
+                            serialized_name(preview.verification_state),
+                        ),
+                        ("permission_change_confirmed", permission_change.to_string()),
+                        (
+                            "permission_change_from",
+                            permission_change_from.unwrap_or_default(),
+                        ),
+                    ])?,
+                    now,
+                )?;
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        book.installs
+            .get(&return_id)
+            .cloned()
+            .ok_or_else(|| Refusal::Corrupt.into())
+    }
+
+    pub(crate) fn enable(
+        &self,
+        plugin_id: String,
+        input: VersionActionInput,
+        actor: String,
+    ) -> anyhow::Result<InstallRecord> {
+        self.activate_version(plugin_id, input, actor, "install_enabled", false)
+    }
+
+    pub(crate) fn upgrade(
+        &self,
+        plugin_id: String,
+        input: VersionActionInput,
+        actor: String,
+    ) -> anyhow::Result<InstallRecord> {
+        self.activate_version(plugin_id, input, actor, "install_upgraded", true)
+    }
+
+    pub(crate) fn rollback(
+        &self,
+        plugin_id: String,
+        input: VersionActionInput,
+        actor: String,
+    ) -> anyhow::Result<InstallRecord> {
+        let return_id = plugin_id.clone();
+        anyhow::ensure!(
+            valid_id_like(&plugin_id)
+                && super::valid_version(&input.version)
+                && valid_actor_id(&actor),
+            Refusal::Input
+        );
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let record = book.installs.get_mut(&plugin_id).ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    record.revision == input.expected_revision && record.revision >= 1,
+                    Refusal::Conflict
+                );
+                anyhow::ensure!(
+                    matches!(record.state, PluginState::Enabled | PluginState::Disabled),
+                    Refusal::InvalidState
+                );
+                let from_version = record.active_version.clone().ok_or(Refusal::InvalidState)?;
+                let target = record
+                    .versions
+                    .get(&input.version)
+                    .ok_or(Refusal::InvalidState)?;
+                anyhow::ensure!(target.version != from_version, Refusal::InvalidState);
+                anyhow::ensure!(target.installed, Refusal::InvalidState);
+                check_approval(target)?;
+                let source_id = target.source_id.clone();
+                let now = now_utc_ms();
+                let revision = record.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                record.revision = revision;
+                record.active_version = Some(input.version.clone());
+                let state = record.state;
+                let target = record
+                    .versions
+                    .get_mut(&input.version)
+                    .ok_or(Refusal::Corrupt)?;
+                target.last_activated_at_utc_ms = Some(now);
+                push_audit(
+                    &mut book,
+                    &actor,
+                    "install_rolled_back",
+                    Some(&source_id),
+                    Some(&plugin_id),
+                    Some(&input.version),
+                    Some(revision),
+                    detail([
+                        ("from_version", from_version),
+                        ("to_version", input.version.clone()),
+                        (
+                            "state",
+                            if state == PluginState::Disabled {
+                                "disabled"
+                            } else {
+                                "enabled"
+                            }
+                            .to_owned(),
+                        ),
+                    ])?,
+                    now,
+                )?;
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        book.installs
+            .get(&return_id)
+            .cloned()
+            .ok_or_else(|| Refusal::Corrupt.into())
+    }
+
+    fn activate_version(
+        &self,
+        plugin_id: String,
+        input: VersionActionInput,
+        actor: String,
+        action: &'static str,
+        is_upgrade: bool,
+    ) -> anyhow::Result<InstallRecord> {
+        let return_id = plugin_id.clone();
+        anyhow::ensure!(
+            valid_id_like(&plugin_id)
+                && super::valid_version(&input.version)
+                && valid_actor_id(&actor),
+            Refusal::Input
+        );
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let record = book.installs.get_mut(&plugin_id).ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    record.revision == input.expected_revision && record.revision >= 1,
+                    Refusal::Conflict
+                );
+                if !is_upgrade
+                    && record.state == PluginState::Enabled
+                    && record.active_version.as_deref() == Some(input.version.as_str())
+                {
+                    return Ok((book, Vec::new()));
+                }
+                if is_upgrade {
+                    anyhow::ensure!(
+                        matches!(record.state, PluginState::Enabled | PluginState::Disabled),
+                        Refusal::InvalidState
+                    );
+                    anyhow::ensure!(
+                        record.active_version.as_deref() != Some(input.version.as_str()),
+                        Refusal::InvalidState
+                    );
+                } else {
+                    anyhow::ensure!(
+                        matches!(record.state, PluginState::Approved | PluginState::Disabled),
+                        Refusal::InvalidState
+                    );
+                    if let Some(active) = record.active_version.as_deref() {
+                        anyhow::ensure!(active == input.version, Refusal::InvalidState);
+                    }
+                }
+                let from_version = record
+                    .active_version
+                    .clone()
+                    .filter(|from| from != &input.version);
+                let prior_state = record.state;
+                let (source_id, already_installed) = {
+                    let target = record
+                        .versions
+                        .get(&input.version)
+                        .ok_or(Refusal::InvalidState)?;
+                    check_approval(target)?;
+                    (target.source_id.clone(), target.installed)
+                };
+                let now = now_utc_ms();
+                let revision = record.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                record.revision = revision;
+                record.active_version = Some(input.version.clone());
+                record.state = if prior_state == PluginState::Disabled && is_upgrade {
+                    PluginState::Disabled
+                } else {
+                    PluginState::Enabled
+                };
+                let state = record.state;
+                let target = record
+                    .versions
+                    .get_mut(&input.version)
+                    .ok_or(Refusal::Corrupt)?;
+                if !already_installed {
+                    target.installed = true;
+                    target.installed_at_utc_ms = Some(now);
+                }
+                target.last_activated_at_utc_ms = Some(now);
+                push_audit(
+                    &mut book,
+                    &actor,
+                    action,
+                    Some(&source_id),
+                    Some(&plugin_id),
+                    Some(&input.version),
+                    Some(revision),
+                    detail([
+                        ("from_version", from_version.unwrap_or_default()),
+                        ("to_version", input.version.clone()),
+                        (
+                            "state",
+                            if state == PluginState::Enabled {
+                                "enabled"
+                            } else {
+                                "disabled"
+                            }
+                            .to_owned(),
+                        ),
+                    ])?,
+                    now,
+                )?;
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        book.installs
+            .get(&return_id)
+            .cloned()
+            .ok_or_else(|| Refusal::Corrupt.into())
+    }
+
+    pub(crate) fn disable(
+        &self,
+        plugin_id: String,
+        input: RevisionInput,
+        actor: String,
+    ) -> anyhow::Result<InstallRecord> {
+        let return_id = plugin_id.clone();
+        anyhow::ensure!(
+            valid_id_like(&plugin_id) && valid_actor_id(&actor) && input.expected_revision >= 1,
+            Refusal::Input
+        );
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let record = book.installs.get_mut(&plugin_id).ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    record.revision == input.expected_revision,
+                    Refusal::Conflict
+                );
+                if record.state == PluginState::Disabled {
+                    return Ok((book, Vec::new()));
+                }
+                anyhow::ensure!(record.state == PluginState::Enabled, Refusal::InvalidState);
+                let active = record.active_version.clone().ok_or(Refusal::InvalidState)?;
+                let source_id = record
+                    .versions
+                    .get(&active)
+                    .map(|version| version.source_id.clone())
+                    .ok_or(Refusal::Corrupt)?;
+                let now = now_utc_ms();
+                let revision = record.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                record.revision = revision;
+                record.state = PluginState::Disabled;
+                push_audit(
+                    &mut book,
+                    &actor,
+                    "install_disabled",
+                    Some(&source_id),
+                    Some(&plugin_id),
+                    Some(&active),
+                    Some(revision),
+                    detail([("active_version", active.clone())])?,
+                    now,
+                )?;
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        book.installs
+            .get(&return_id)
+            .cloned()
+            .ok_or_else(|| Refusal::Corrupt.into())
+    }
+
+    pub(crate) fn uninstall(
+        &self,
+        plugin_id: String,
+        input: RevisionInput,
+        actor: String,
+    ) -> anyhow::Result<InstallRecord> {
+        let return_id = plugin_id.clone();
+        anyhow::ensure!(
+            valid_id_like(&plugin_id) && valid_actor_id(&actor) && input.expected_revision >= 1,
+            Refusal::Input
+        );
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let record = book.installs.get_mut(&plugin_id).ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    record.revision == input.expected_revision,
+                    Refusal::Conflict
+                );
+                if record.state == PluginState::Uninstalled {
+                    return Ok((book, Vec::new()));
+                }
+                let active = record.active_version.clone().unwrap_or_default();
+                let version_count = record.versions.len();
+                let source_id = record
+                    .active_version
+                    .as_ref()
+                    .and_then(|version| record.versions.get(version))
+                    .or_else(|| record.versions.values().next())
+                    .map(|version| version.source_id.clone());
+                let now = now_utc_ms();
+                let revision = record.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                record.revision = revision;
+                record.state = PluginState::Uninstalled;
+                record.active_version = None;
+                record.versions.clear();
+                push_audit(
+                    &mut book,
+                    &actor,
+                    "install_uninstalled",
+                    source_id.as_deref(),
+                    Some(&plugin_id),
+                    None,
+                    Some(revision),
+                    detail([
+                        ("previous_active_version", active),
+                        ("removed_version_count", version_count.to_string()),
+                    ])?,
+                    now,
+                )?;
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        book.installs
+            .get(&return_id)
+            .cloned()
+            .ok_or_else(|| Refusal::Corrupt.into())
+    }
+
+    pub(crate) fn audit(&self) -> anyhow::Result<Vec<AuditEvent>> {
+        let Some(book) = self.load_book()? else {
+            return Ok(Vec::new());
+        };
+        let mut events = book.audit;
+        events.reverse();
+        Ok(events)
+    }
+}
+
+fn check_approval(version: &VersionRecord) -> anyhow::Result<()> {
+    if !matches!(
+        version.verification_state,
+        VerificationState::Verified | VerificationState::Unsigned
+    ) || !matches!(
+        version.signature_state,
+        SignatureState::Verified | SignatureState::Unsigned
+    ) {
+        return Err(Refusal::ApprovalStale.into());
+    }
+    if version.approval.permissions_digest != version.permissions_digest {
+        return Err(Refusal::PermissionChangeRequiresApproval.into());
+    }
+    anyhow::ensure!(
+        version.approval.archive_sha256 == version.archive_sha256
+            && version.approval.module_sha256 == version.module_sha256
+            && version.approval.signature_state == version.signature_state,
+        Refusal::ApprovalStale
+    );
+    Ok(())
+}
+
+fn approval_valid(version: &VersionRecord) -> anyhow::Result<()> {
+    check_approval(version)
+}
+
+fn lookup_package_target(
+    book: &Book,
+    source_id: &str,
+    input: &VerifyInput,
+) -> anyhow::Result<PackageTarget> {
+    let source = book.sources.get(source_id).ok_or(Refusal::NotFound)?;
+    let snapshot = book
+        .snapshots
+        .get(source_id)
+        .ok_or(Refusal::SnapshotMissing)?;
+    anyhow::ensure!(
+        source.revision == input.expected_source_revision
+            && snapshot.revision == input.expected_snapshot_revision,
+        Refusal::Conflict
+    );
+    lookup_release_from_snapshot(
+        source_id,
+        source,
+        snapshot,
+        &input.plugin_id,
+        &input.version,
+        input.expected_source_revision,
+        input.expected_snapshot_revision,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_release_from_snapshot(
+    source_id: &str,
+    source: &SourceConfig,
+    snapshot: &Snapshot,
+    plugin_id: &str,
+    version: &str,
+    expected_source_revision: u64,
+    expected_snapshot_revision: u64,
+) -> anyhow::Result<PackageTarget> {
+    anyhow::ensure!(
+        source.revision == expected_source_revision
+            && snapshot.revision == expected_snapshot_revision,
+        Refusal::Conflict
+    );
+    let entry = snapshot
+        .entries
+        .iter()
+        .find(|entry| entry.id == plugin_id)
+        .ok_or(Refusal::ReleaseNotFound)?;
+    anyhow::ensure!(entry.enabled, Refusal::ReleaseNotFound);
+    let release = entry
+        .releases
+        .iter()
+        .find(|release| release.version == version)
+        .ok_or(Refusal::ReleaseNotFound)?;
+    anyhow::ensure!(release.enabled, Refusal::ReleaseNotFound);
+    Ok(PackageTarget {
+        source_id: source_id.to_owned(),
+        source_revision: source.revision,
+        snapshot_revision: snapshot.revision,
+        catalog_sha256: snapshot.catalog_sha256.clone(),
+        trusted_keys: source.trusted_keys.clone(),
+        plugin_id: plugin_id.to_owned(),
+        version: version.to_owned(),
+        category: entry.category,
+        kind: entry.category.package_kind(),
+        asset_url: release.asset_url.clone(),
+        declared_bytes: release.size,
+        declared_sha256: release.sha256.clone(),
+        declared_module_sha256: release.module_sha256.clone(),
+        declared_signature: release.signature.clone(),
+    })
+}
+
+#[derive(Debug)]
+struct ParsedCatalog {
+    catalog_sha256: String,
+    schema_version: u8,
+    entries: Vec<CatalogEntry>,
+    omitted_entries: usize,
+}
+
+fn parse_catalog(bytes: &[u8]) -> Result<ParsedCatalog, Refusal> {
+    if bytes.is_empty() || bytes.len() > MAX_CATALOG_BYTES {
+        return Err(Refusal::InvalidCatalog);
+    }
+    let catalog_sha256 = hex::encode(Sha256::digest(bytes));
+    let root = parse_unique_json(bytes).map_err(|_| Refusal::InvalidCatalog)?;
+    let object = root.as_object().ok_or(Refusal::InvalidCatalog)?;
+    let schema_version = (match (object.get("schemaVersion"), object.get("schema")) {
+        (Some(value), None) | (None, Some(value)) => value.as_u64(),
+        _ => return Err(Refusal::InvalidCatalog),
+    })
+    .filter(|version| matches!(*version, 1 | 2))
+    .ok_or(Refusal::InvalidCatalog)? as u8;
+    match object.get("enabled") {
+        None | Some(Value::Bool(true)) => {}
+        _ => return Err(Refusal::InvalidCatalog),
+    }
+    let rows = object
+        .get("plugins")
+        .and_then(Value::as_array)
+        .ok_or(Refusal::InvalidCatalog)?;
+    if rows.len() > MAX_ENTRIES {
+        return Err(Refusal::InvalidCatalog);
+    }
+    let mut entries = Vec::new();
+    let mut omitted_entries = 0;
+    let mut seen = HashSet::new();
+    for row in rows {
+        match parse_catalog_entry(row, schema_version) {
+            Some(entry) => {
+                if !seen.insert(entry.id.clone()) {
+                    return Err(Refusal::InvalidCatalog);
+                }
+                entries.push(entry);
+            }
+            None => omitted_entries += 1,
+        }
+    }
+    Ok(ParsedCatalog {
+        catalog_sha256,
+        schema_version,
+        entries,
+        omitted_entries,
+    })
+}
+
+fn parse_catalog_entry(row: &Value, _schema_version: u8) -> Option<CatalogEntry> {
+    let object = row.as_object()?;
+    let enabled = match object.get("enabled") {
+        None => true,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return None,
+    };
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| id.trim() == *id && valid_id_like(id))?;
+    let category = Category::read(object.get("category"))?;
+    if interface_version(object, "protocol") != Some(1)
+        || interface_version(object, "abi") != Some(1)
+    {
+        return None;
+    }
+    let name = Some(
+        object
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| name.chars().take(128).collect::<String>())
+            .unwrap_or_else(|| id.to_owned()),
+    );
+    let has_releases = object.contains_key("releases");
+    let has_top_level = object.contains_key("version") || object.contains_key("asset");
+    if has_releases && has_top_level {
+        return None;
+    }
+    let mut releases = Vec::new();
+    let mut omitted_releases = 0;
+    if let Some(list) = object.get("releases") {
+        let list = list.as_array()?;
+        if list.len() > MAX_RELEASES {
+            return None;
+        }
+        for release in list {
+            match parse_catalog_release(release, category) {
+                Some(release) => releases.push(release),
+                None => omitted_releases += 1,
+            }
+        }
+    } else if has_top_level {
+        match parse_catalog_release(row, category) {
+            Some(release) => releases.push(release),
+            None => omitted_releases += 1,
+        }
+    }
+    Some(CatalogEntry {
+        id: id.to_owned(),
+        name,
+        category,
+        enabled,
+        releases,
+        omitted_releases,
+    })
+}
+
+fn parse_catalog_release(item: &Value, category: Category) -> Option<CatalogRelease> {
+    let object = item.as_object()?;
+    let enabled = match object.get("enabled") {
+        None => true,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return None,
+    };
+    let version = object
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|version| super::valid_version(version))?;
+    let prerelease = object.get("prerelease").and_then(Value::as_bool) == Some(true)
+        || version
+            .split('+')
+            .next()
+            .is_some_and(|part| part.contains('-'));
+    let asset = object.get("asset")?.as_object()?;
+    let expected_target = category.target();
+    let target = match asset.get("target") {
+        None => expected_target,
+        Some(value) => value.as_str()?,
+    };
+    if target != expected_target {
+        return None;
+    }
+    let asset_url = asset.get("url").and_then(Value::as_str)?;
+    validate_https_url(asset_url).ok()?;
+    let size = asset
+        .get("size")
+        .and_then(Value::as_u64)
+        .filter(|size| *size > 0 && *size <= category.max_bytes())?;
+    let sha256 = normalize_digest(asset.get("sha256").and_then(Value::as_str)?)?;
+    let module_sha256 = match asset.get("module_sha256") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(normalize_digest(value.as_str()?)?),
+    };
+    let signature = parse_declared_signature(object.get("signature"));
+    Some(CatalogRelease {
+        version: version.to_owned(),
+        enabled,
+        prerelease,
+        target: target.to_owned(),
+        asset_url: asset_url.to_owned(),
+        size,
+        sha256,
+        module_sha256,
+        signature,
+    })
+}
+
+fn parse_declared_signature(value: Option<&Value>) -> DeclaredSignature {
+    let Some(value) = value else {
+        return DeclaredSignature::absent();
+    };
+    if value.is_null() {
+        return DeclaredSignature::absent();
+    }
+    let Some(object) = value.as_object() else {
+        return DeclaredSignature::malformed();
+    };
+    let Some(algorithm) = object.get("algorithm").and_then(Value::as_str) else {
+        return DeclaredSignature::malformed();
+    };
+    if algorithm != "ed25519" {
+        return DeclaredSignature::malformed();
+    }
+    let Some(key_id) = object
+        .get("key_id")
+        .and_then(Value::as_str)
+        .filter(|key_id| valid_key_id(key_id))
+    else {
+        return DeclaredSignature::malformed();
+    };
+    let raw = object
+        .get("signature")
+        .and_then(Value::as_str)
+        .or_else(|| object.get("value").and_then(Value::as_str));
+    let Some(raw) = raw else {
+        return DeclaredSignature::malformed();
+    };
+    let Some(bytes) = decode_material(raw, 64) else {
+        return DeclaredSignature::malformed();
+    };
+    DeclaredSignature::present(algorithm.to_owned(), key_id.to_owned(), hex::encode(bytes))
+}
+
+fn interface_version(object: &Map<String, Value>, field: &str) -> Option<u64> {
+    match object.get(field) {
+        None => Some(1),
+        Some(value) => value.as_u64(),
+    }
+}
+
+fn verify_package_bytes(target: &PackageTarget, bytes: &[u8]) -> Result<PreviewRecord, Refusal> {
+    if bytes.len() > target.kind.max_bytes() {
+        return Err(Refusal::PackageTooLarge);
+    }
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    let digest_hex = hex::encode(digest);
+    let digest_state =
+        if bytes.len() as u64 == target.declared_bytes && digest_hex == target.declared_sha256 {
+            DigestState::Matched
+        } else {
+            DigestState::Mismatch
+        };
+    let mut preview = PreviewRecord {
+        source_id: target.source_id.clone(),
+        plugin_id: target.plugin_id.clone(),
+        version: target.version.clone(),
+        preview_revision: 0,
+        source_revision: target.source_revision,
+        snapshot_revision: target.snapshot_revision,
+        catalog_sha256: target.catalog_sha256.clone(),
+        package_kind: target.category.package_kind_name().to_owned(),
+        category: target.category,
+        target: target.category.target().to_owned(),
+        archive_sha256: None,
+        archive_bytes: None,
+        declared_sha256: target.declared_sha256.clone(),
+        declared_bytes: target.declared_bytes,
+        module_sha256: None,
+        module_bytes: None,
+        digest_state,
+        module_digest_state: ModuleDigestState::NotChecked,
+        signature_state: SignatureState::NotChecked,
+        signature_detail: String::new(),
+        verification_state: VerificationState::DigestMismatch,
+        permissions: None,
+        permissions_digest: None,
+        layout_findings: Vec::new(),
+        verified_at_utc_ms: 0,
+    };
+    if digest_state != DigestState::Matched {
+        preview.signature_detail = "not_checked_digest_mismatch".to_owned();
+        return Ok(preview);
+    }
+    preview.archive_sha256 = Some(digest_hex);
+    preview.archive_bytes = Some(bytes.len() as u64);
+    let inspection =
+        super::inspect(bytes, Some(digest), target.kind).ok_or(Refusal::PackageTooLarge)?;
+    let findings = finding_names(&inspection.findings);
+    if !matches!(inspection.layout, super::Layout::Recognized) || !inspection.findings.is_empty() {
+        preview.layout_findings = findings;
+        preview.verification_state = VerificationState::LayoutRejected;
+        preview.signature_state = SignatureState::NotChecked;
+        preview.signature_detail = "not_checked_layout_rejected".to_owned();
+        return Ok(preview);
+    }
+    if !identity_matches(&inspection, target) {
+        preview.layout_findings = vec!["package_identity_mismatch".to_owned()];
+        preview.verification_state = VerificationState::LayoutRejected;
+        preview.signature_state = SignatureState::NotChecked;
+        preview.signature_detail = "not_checked_identity_mismatch".to_owned();
+        return Ok(preview);
+    }
+    let (module_sha256, module_bytes) =
+        module_digest(bytes, target.kind, &inspection).map_err(|_| Refusal::NotInstallable)?;
+    preview.module_sha256 = Some(module_sha256.clone());
+    preview.module_bytes = Some(module_bytes);
+    preview.module_digest_state = match &target.declared_module_sha256 {
+        Some(expected) if expected == &module_sha256 => ModuleDigestState::MatchedCatalog,
+        Some(_) => ModuleDigestState::Mismatch,
+        None => ModuleDigestState::ComputedBinding,
+    };
+    if preview.module_digest_state == ModuleDigestState::Mismatch {
+        preview.verification_state = VerificationState::DigestMismatch;
+        preview.signature_state = SignatureState::NotChecked;
+        preview.signature_detail = "not_checked_module_digest_mismatch".to_owned();
+        return Ok(preview);
+    }
+    let permissions = permission_set(target.kind, &inspection)?;
+    let permissions_digest = permission_digest(&permissions)?;
+    preview.permissions_digest = Some(permissions_digest);
+    preview.permissions = Some(permissions);
+    let package_signed = package_signature_present(bytes, target.kind);
+    let (signature_state, signature_detail) = classify_signature(
+        &target.declared_signature,
+        package_signed,
+        &target.trusted_keys,
+        &digest,
+    );
+    preview.signature_state = signature_state;
+    preview.signature_detail = signature_detail;
+    preview.verification_state = match signature_state {
+        SignatureState::Verified => VerificationState::Verified,
+        SignatureState::Unsigned => VerificationState::Unsigned,
+        SignatureState::SignatureInvalid | SignatureState::NotChecked => {
+            VerificationState::SignatureInvalid
+        }
+    };
+    Ok(preview)
+}
+
+fn identity_matches(inspection: &Inspection, target: &PackageTarget) -> bool {
+    match target.kind {
+        PackageKind::ProviderWasm => inspection.pack.as_ref().is_some_and(|pack| {
+            pack.id == target.plugin_id
+                && pack.version == target.version
+                && match target.category {
+                    Category::Agent => {
+                        matches!(pack.provider_category.as_deref(), None | Some("agent"))
+                    }
+                    Category::Web => pack.provider_category.as_deref() == Some("web"),
+                    _ => false,
+                }
+        }),
+        PackageKind::ScheduledTask => inspection
+            .scheduled_task
+            .as_ref()
+            .is_some_and(|task| task.id == target.plugin_id && task.version == target.version),
+        PackageKind::LocalCollector => {
+            inspection
+                .local_collector
+                .as_ref()
+                .is_some_and(|collector| {
+                    collector.id == target.plugin_id && collector.version == target.version
+                })
+        }
+    }
+}
+
+fn module_digest(
+    bytes: &[u8],
+    kind: PackageKind,
+    inspection: &Inspection,
+) -> Result<(String, u64), Refusal> {
+    match kind {
+        PackageKind::ProviderWasm => {
+            let pack = inspection.pack.as_ref().ok_or(Refusal::NotInstallable)?;
+            let path = pack
+                .entry
+                .get(super::TARGET)
+                .ok_or(Refusal::NotInstallable)?;
+            let mut archive = super::open_checked_archive(bytes, kind.max_declared_bytes())
+                .map_err(|_| Refusal::NotInstallable)?;
+            hash_archive_entry(&mut archive, path, super::MAX_WASM_BYTES)
+        }
+        PackageKind::LocalCollector => {
+            #[derive(Deserialize)]
+            struct Manifest {
+                entry: BTreeMap<String, String>,
+            }
+            let mut archive = super::open_checked_archive(bytes, kind.max_declared_bytes())
+                .map_err(|_| Refusal::NotInstallable)?;
+            let pack: Manifest = super::read_manifest(
+                &mut archive,
+                "pack.json",
+                Finding::MissingPack,
+                Finding::InvalidPack,
+            )
+            .map_err(|_| Refusal::NotInstallable)?;
+            let path = pack
+                .entry
+                .get(super::TARGET)
+                .ok_or(Refusal::NotInstallable)?;
+            hash_archive_entry(&mut archive, path, super::MAX_WASM_BYTES)
+        }
+        PackageKind::ScheduledTask => {
+            let mut archive = super::open_checked_archive(bytes, kind.max_declared_bytes())
+                .map_err(|_| Refusal::NotInstallable)?;
+            let mut path = None;
+            for name in ["script.js", "plugin.js"] {
+                if archive.by_name(name).is_ok() {
+                    path = Some(name);
+                    break;
+                }
+            }
+            let path = path.ok_or(Refusal::NotInstallable)?;
+            hash_archive_entry(&mut archive, path, super::TASK_SCRIPT_MAX_BYTES as u64)
+        }
+    }
+}
+
+fn hash_archive_entry(
+    archive: &mut super::Archive<'_>,
+    name: &str,
+    max_bytes: u64,
+) -> Result<(String, u64), Refusal> {
+    let mut entry = archive.by_name(name).map_err(|_| Refusal::NotInstallable)?;
+    if entry.is_dir() {
+        return Err(Refusal::NotInstallable);
+    }
+    let declared = entry.size();
+    if declared == 0 || declared > max_bytes {
+        return Err(Refusal::NotInstallable);
+    }
+    let mut limited = entry.take(max_bytes + 1);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 16 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let read = limited
+            .read(&mut buffer)
+            .map_err(|_| Refusal::NotInstallable)?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        if total > declared || total > max_bytes {
+            return Err(Refusal::NotInstallable);
+        }
+        hasher.update(&buffer[..read]);
+    }
+    if total != declared || total == 0 {
+        return Err(Refusal::NotInstallable);
+    }
+    Ok((hex::encode(hasher.finalize()), total))
+}
+
+fn permission_set(kind: PackageKind, inspection: &Inspection) -> Result<PermissionSet, Refusal> {
+    match kind {
+        PackageKind::ProviderWasm => {
+            let permissions = inspection
+                .permissions
+                .as_ref()
+                .ok_or(Refusal::NotInstallable)?;
+            Ok(PermissionSet {
+                requires: permissions.requires.clone(),
+                origins: permissions.origins.clone(),
+                helpers: permissions.helpers.clone(),
+                domains: Vec::new(),
+                notify: false,
+                captcha: false,
+                memory_mib: permissions.memory_mib,
+                concurrency: permissions.concurrency,
+                additional_fields: permissions.additional_fields.clone(),
+                roots: BTreeMap::new(),
+                uninspected_permission_fields: 0,
+            })
+        }
+        PackageKind::ScheduledTask => {
+            let task = inspection
+                .scheduled_task
+                .as_ref()
+                .ok_or(Refusal::NotInstallable)?;
+            let value = serde_json::to_value(task).map_err(|_| Refusal::NotInstallable)?;
+            let permissions = value
+                .get("permissions")
+                .and_then(Value::as_object)
+                .ok_or(Refusal::NotInstallable)?;
+            let additional_fields = string_array(permissions.get("additional_fields"));
+            Ok(PermissionSet {
+                requires: Vec::new(),
+                origins: Vec::new(),
+                helpers: Vec::new(),
+                domains: string_array(permissions.get("domains")),
+                notify: permissions
+                    .get("notify")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                captcha: permissions
+                    .get("captcha")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                memory_mib: None,
+                concurrency: None,
+                additional_fields,
+                roots: BTreeMap::new(),
+                uninspected_permission_fields: 0,
+            })
+        }
+        PackageKind::LocalCollector => {
+            let collector = inspection
+                .local_collector
+                .as_ref()
+                .ok_or(Refusal::NotInstallable)?;
+            let value = serde_json::to_value(collector).map_err(|_| Refusal::NotInstallable)?;
+            let requires = string_array(value.get("declaredCapabilities"));
+            let mut roots = BTreeMap::new();
+            if let Some(counts) = value.get("rootCategoryCounts").and_then(Value::as_object) {
+                for (key, count) in counts {
+                    let count = count.as_u64().ok_or(Refusal::NotInstallable)?;
+                    roots.insert(key.clone(), count);
+                }
+            }
+            let uninspected_permission_fields = value
+                .get("uninspectedPermissionFields")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            Ok(PermissionSet {
+                requires,
+                origins: Vec::new(),
+                helpers: Vec::new(),
+                domains: Vec::new(),
+                notify: false,
+                captcha: false,
+                memory_mib: None,
+                concurrency: None,
+                additional_fields: Vec::new(),
+                roots,
+                uninspected_permission_fields,
+            })
+        }
+    }
+}
+
+fn permission_digest(permissions: &PermissionSet) -> Result<String, Refusal> {
+    let bytes = serde_json::to_vec(permissions).map_err(|_| Refusal::NotInstallable)?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+fn package_signature_present(bytes: &[u8], kind: PackageKind) -> bool {
+    let Ok(mut archive) = super::open_checked_archive(bytes, kind.max_declared_bytes()) else {
+        return false;
+    };
+    let has_pack = { archive.by_name("pack.json").is_ok() };
+    if !has_pack {
+        return false;
+    }
+    #[derive(Deserialize)]
+    struct SignaturePack {
+        #[serde(default)]
+        signature: Option<Value>,
+    }
+    match super::read_manifest::<SignaturePack>(
+        &mut archive,
+        "pack.json",
+        Finding::MissingPack,
+        Finding::InvalidPack,
+    ) {
+        Ok(pack) => matches!(pack.signature, Some(value) if !value.is_null()),
+        Err(_) => false,
+    }
+}
+
+fn classify_signature(
+    declared: &DeclaredSignature,
+    package_signed: bool,
+    trusted_keys: &[TrustedKey],
+    digest: &[u8; 32],
+) -> (SignatureState, String) {
+    match declared.state {
+        SignatureDeclarationState::Malformed => {
+            return (SignatureState::SignatureInvalid, "malformed".to_owned())
+        }
+        SignatureDeclarationState::Absent => {
+            return if package_signed {
+                (
+                    SignatureState::SignatureInvalid,
+                    "package_signature_requires_catalog_detached_signature".to_owned(),
+                )
+            } else {
+                (SignatureState::Unsigned, "not_declared".to_owned())
+            };
+        }
+        SignatureDeclarationState::Present => {}
+    }
+    if declared.algorithm.as_deref() != Some("ed25519") {
+        return (SignatureState::SignatureInvalid, "malformed".to_owned());
+    }
+    let Some(key_id) = declared.key_id.as_deref() else {
+        return (SignatureState::SignatureInvalid, "malformed".to_owned());
+    };
+    let Some(value) = declared.value.as_deref() else {
+        return (SignatureState::SignatureInvalid, "malformed".to_owned());
+    };
+    let Some(key) = trusted_keys.iter().find(|key| key.key_id == key_id) else {
+        return (SignatureState::SignatureInvalid, "unknown_key".to_owned());
+    };
+    let Ok(public_key) = hex::decode(&key.public_key) else {
+        return (
+            SignatureState::SignatureInvalid,
+            "invalid_trusted_key".to_owned(),
+        );
+    };
+    let Ok(signature) = hex::decode(value) else {
+        return (SignatureState::SignatureInvalid, "malformed".to_owned());
+    };
+    if public_key.len() != 32 || signature.len() != 64 {
+        return (SignatureState::SignatureInvalid, "malformed".to_owned());
+    }
+    let verifier = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key);
+    match verifier.verify(digest, &signature) {
+        Ok(()) => (SignatureState::Verified, "verified".to_owned()),
+        Err(_) => (SignatureState::SignatureInvalid, "bad_signature".to_owned()),
+    }
+}
+
+fn finding_names(findings: &[Finding]) -> Vec<String> {
+    serde_json::to_value(findings)
+        .ok()
+        .and_then(|value| value.as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn string_array(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn preview_key(source_id: &str, plugin_id: &str, version: &str) -> String {
+    format!("{source_id}:{plugin_id}:{version}")
+}
+
+fn entry_valid(entry: &CatalogEntry) -> bool {
+    valid_id_like(&entry.id)
+        && entry.releases.len() <= MAX_RELEASES
+        && entry.omitted_releases <= MAX_RELEASES
+        && entry.releases.iter().all(|release| {
+            super::valid_version(&release.version)
+                && release.target == entry.category.target()
+                && validate_https_url(&release.asset_url).is_ok()
+                && release.size > 0
+                && release.size <= entry.category.max_bytes()
+                && is_digest(&release.sha256)
+                && release.module_sha256.as_deref().is_none_or(is_digest)
+                && signature_valid(&release.signature)
+        })
+}
+
+fn signature_valid(signature: &DeclaredSignature) -> bool {
+    match signature.state {
+        SignatureDeclarationState::Absent | SignatureDeclarationState::Malformed => true,
+        SignatureDeclarationState::Present => {
+            signature.algorithm.as_deref() == Some("ed25519")
+                && signature.key_id.as_deref().is_some_and(valid_key_id)
+                && signature
+                    .value
+                    .as_deref()
+                    .is_some_and(|value| value.len() == 128 && is_hex(value))
+        }
+    }
+}
+
+fn trusted_keys_valid(keys: &[TrustedKey]) -> bool {
+    keys.len() <= MAX_TRUSTED_KEYS
+        && keys.iter().all(|key| {
+            valid_key_id(&key.key_id) && key.public_key.len() == 64 && is_hex(&key.public_key)
+        })
+        && keys
+            .iter()
+            .enumerate()
+            .all(|(index, key)| keys[..index].iter().all(|prior| prior.key_id != key.key_id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_audit(
+    book: &mut Book,
+    actor: &str,
+    action: &str,
+    source_id: Option<&str>,
+    plugin_id: Option<&str>,
+    version: Option<&str>,
+    revision: Option<u64>,
+    detail: BTreeMap<String, String>,
+    now: i64,
+) -> anyhow::Result<()> {
+    let seq = book.audit_seq.checked_add(1).ok_or(Refusal::Capacity)?;
+    book.audit_seq = seq;
+    book.audit.push(AuditEvent {
+        seq,
+        at_utc_ms: now,
+        actor_id: actor.to_owned(),
+        action: action.to_owned(),
+        source_id: source_id.map(str::to_owned),
+        plugin_id: plugin_id.map(str::to_owned),
+        version: version.map(str::to_owned),
+        revision,
+        detail,
+    });
+    if book.audit.len() > MAX_AUDIT {
+        let excess = book.audit.len() - MAX_AUDIT;
+        book.audit.drain(0..excess);
+    }
+    Ok(())
+}
+
+fn detail<const N: usize>(pairs: [(&str, String); N]) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut map = BTreeMap::new();
+    for (key, value) in pairs {
+        anyhow::ensure!(key.len() <= 64 && value.len() <= 256, Refusal::Capacity);
+        map.insert(key.to_owned(), value);
+    }
+    Ok(map)
+}
+
+fn serialized_name<T: Serialize>(value: T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn now_utc_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn canonical_uuid(value: &str) -> bool {
+    Uuid::parse_str(value)
+        .is_ok_and(|uuid| uuid.get_version_num() == 4 && uuid.to_string() == value)
+}
+
+fn valid_id_like(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn valid_slug_id(id: &str) -> bool {
+    valid_id_like(id)
+}
+
+fn valid_key_id(key_id: &str) -> bool {
+    !key_id.is_empty()
+        && key_id.len() <= MAX_KEY_ID_BYTES
+        && key_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn actor_valid(actor: &str) -> bool {
+    !actor.is_empty() && actor.len() <= 128 && !actor.chars().any(char::is_control)
+}
+
+fn valid_actor_id(actor: &str) -> bool {
+    actor_valid(actor)
+}
+
+fn action_valid(action: &str) -> bool {
+    !action.is_empty() && action.len() <= 64 && !action.chars().any(char::is_control)
+}
+
+fn is_hex(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn normalize_digest(value: &str) -> Option<String> {
+    if !is_digest(value) {
+        return None;
+    }
+    Some(value.to_ascii_lowercase())
+}
+
+fn decode_material(raw: &str, expected_len: usize) -> Option<Vec<u8>> {
+    let raw = raw.trim();
+    if raw.len() == expected_len * 2 && is_hex(raw) {
+        if let Ok(bytes) = hex::decode(raw) {
+            if bytes.len() == expected_len {
+                return Some(bytes);
+            }
+        }
+    }
+    fn decode_with<E: base64::Engine>(
+        engine: &E,
+        raw: &str,
+        expected_len: usize,
+    ) -> Option<Vec<u8>> {
+        let bytes = engine.decode(raw).ok()?;
+        (bytes.len() == expected_len).then_some(bytes)
+    }
+    decode_with(&general_purpose::STANDARD, raw, expected_len)
+        .or_else(|| decode_with(&general_purpose::URL_SAFE_NO_PAD, raw, expected_len))
+        .or_else(|| decode_with(&general_purpose::URL_SAFE, raw, expected_len))
+}
+
+fn normalize_public_key(raw: &str) -> Result<String, Refusal> {
+    let bytes = decode_material(raw, 32).ok_or(Refusal::Input)?;
+    Ok(hex::encode(bytes))
+}
+
+fn validate_https_url(raw: &str) -> Result<(), Refusal> {
+    if raw.is_empty()
+        || raw.len() > MAX_URL_BYTES
+        || raw.trim() != raw
+        || raw.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(Refusal::InvalidUrl);
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| Refusal::InvalidUrl)?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+        || !matches!(parsed.host(), Some(url::Host::Domain(domain)) if !domain.is_empty())
+    {
+        return Err(Refusal::InvalidUrl);
+    }
+    Ok(())
+}
+
+fn parse_unique_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    struct UniqueValue(Value);
+
+    impl<'de> Deserialize<'de> for UniqueValue {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Unique;
+            impl<'de> Visitor<'de> for Unique {
+                type Value = UniqueValue;
+                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.write_str("JSON with unique object keys")
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut input: A,
+                ) -> Result<Self::Value, A::Error> {
+                    let mut object = Map::new();
+                    while let Some(key) = input.next_key::<String>()? {
+                        if object.contains_key(&key) {
+                            return Err(de::Error::custom("duplicate JSON field"));
+                        }
+                        object.insert(key, input.next_value::<UniqueValue>()?.0);
+                    }
+                    Ok(UniqueValue(Value::Object(object)))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(
+                    self,
+                    mut input: A,
+                ) -> Result<Self::Value, A::Error> {
+                    let mut array = Vec::new();
+                    while let Some(item) = input.next_element::<UniqueValue>()? {
+                        array.push(item.0);
+                    }
+                    Ok(UniqueValue(Value::Array(array)))
+                }
+                fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                    Ok(UniqueValue(Value::Bool(value)))
+                }
+                fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                    Ok(UniqueValue(Value::from(value)))
+                }
+                fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                    Ok(UniqueValue(Value::from(value)))
+                }
+                fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                    Ok(UniqueValue(Value::from(value)))
+                }
+                fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                    Ok(UniqueValue(Value::String(value.to_owned())))
+                }
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(UniqueValue(Value::Null))
+                }
+            }
+            deserializer.deserialize_any(Unique)
+        }
+    }
+    let unique: UniqueValue = serde_json::from_slice(bytes)?;
+    Ok(unique.0)
+}
+
+#[cfg(test)]
+mod tests;

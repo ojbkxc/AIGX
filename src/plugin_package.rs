@@ -13,6 +13,8 @@ pub(crate) mod account_registry;
 pub(crate) mod checkin;
 pub(crate) mod checkin_runtime;
 #[cfg(feature = "sqlite-kv")]
+pub(crate) mod center;
+#[cfg(feature = "sqlite-kv")]
 pub(crate) mod codearts_preview;
 mod local_collector;
 #[cfg(all(test, feature = "sqlite-kv"))]

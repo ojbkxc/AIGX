@@ -1,0 +1,871 @@
+use std::io::{Cursor, Write};
+
+use base64::engine::general_purpose;
+use base64::Engine as _;
+use ring::signature::KeyPair as _;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use super::*;
+
+const SEED: [u8; 32] = [7_u8; 32];
+const MODULE: &[u8] = b"\0asm\x01\0\0\0";
+const SOURCE_URL: &str = "https://plugins.example.test/catalog.json";
+const ASSET_URL: &str = "https://plugins.example.test/package.zip";
+
+fn key_pair() -> ring::signature::Ed25519KeyPair {
+    ring::signature::Ed25519KeyPair::from_seed_unchecked(&SEED).unwrap()
+}
+
+fn public_key_input(key_id: &str) -> TrustedKeyInput {
+    TrustedKeyInput {
+        key_id: key_id.to_owned(),
+        public_key: hex::encode(key_pair().public_key().as_ref()),
+    }
+}
+
+fn perform_zip(id: &str, version: &str, requires: &[&str], origins: &[&str]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("pack.json", options).unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({
+            "id": id,
+            "version": version,
+            "protocol": 1,
+            "providers": [{"id": "fixture"}],
+            "entry": {"wasm32-unknown-unknown": "fixture.wasm"}
+        }),
+    )
+    .unwrap();
+    zip.start_file("wasm.json", options).unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({"abi": 1, "requires": requires, "origins": origins}),
+    )
+    .unwrap();
+    zip.start_file("fixture.wasm", options).unwrap();
+    zip.write_all(MODULE).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+fn module_sha256() -> String {
+    hex::encode(Sha256::digest(MODULE))
+}
+
+fn signature_for(zip: &[u8], key_id: &str, pair: &ring::signature::Ed25519KeyPair) -> Value {
+    let digest: [u8; 32] = Sha256::digest(zip).into();
+    let signature = pair.sign(&digest);
+    json!({
+        "algorithm": "ed25519",
+        "key_id": key_id,
+        "signature": hex::encode(signature.as_ref())
+    })
+}
+
+fn release(version: &str, zip: &[u8], module_sha: Option<&str>, signature: Option<Value>) -> Value {
+    let mut asset = json!({
+        "url": ASSET_URL,
+        "size": zip.len(),
+        "target": "wasm32-unknown-unknown",
+        "sha256": hex::encode(Sha256::digest(zip))
+    });
+    if let Some(module_sha) = module_sha {
+        asset["module_sha256"] = json!(module_sha);
+    }
+    let mut release = json!({"version": version, "asset": asset});
+    if let Some(signature) = signature {
+        release["signature"] = signature;
+    }
+    release
+}
+
+fn catalog(plugins: Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({"schemaVersion": 2, "plugins": plugins})).unwrap()
+}
+
+fn install_source(
+    store: &FileStore,
+    source_id: &str,
+    trusted_keys: Vec<TrustedKeyInput>,
+    catalog_bytes: &[u8],
+) -> SourceView {
+    let registry = Registry::new(store).unwrap();
+    let source = registry
+        .save_source(
+            source_id.to_owned(),
+            SourceInput {
+                url: SOURCE_URL.to_owned(),
+                trusted_keys,
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let target = registry
+        .prepare_refresh(
+            source_id,
+            RefreshInput {
+                expected_revision: source.revision,
+            },
+        )
+        .unwrap();
+    registry
+        .record_refresh(target, catalog_bytes, "admin-a".to_owned())
+        .unwrap()
+}
+
+fn verify_release(
+    registry: &Registry<'_>,
+    source_id: &str,
+    plugin_id: &str,
+    version: &str,
+    zip: &[u8],
+) -> anyhow::Result<PreviewRecord> {
+    let source = registry
+        .list_sources()?
+        .into_iter()
+        .find(|source| source.id == source_id)
+        .ok_or_else(|| anyhow::anyhow!("fixture source missing"))?;
+    let snapshot = source
+        .snapshot
+        .ok_or_else(|| anyhow::anyhow!("fixture snapshot missing"))?;
+    let target = registry.prepare_verify(
+        source_id.to_owned(),
+        VerifyInput {
+            plugin_id: plugin_id.to_owned(),
+            version: version.to_owned(),
+            expected_source_revision: source.revision,
+            expected_snapshot_revision: snapshot.revision,
+        },
+    )?;
+    registry.record_verify(target, zip, "admin-a".to_owned())
+}
+
+fn approve_input(version: &str, preview: &PreviewRecord) -> ApproveInput {
+    ApproveInput {
+        source_id: preview.source_id.clone(),
+        version: version.to_owned(),
+        expected_install_revision: 0,
+        expected_preview_revision: preview.preview_revision,
+        acknowledge_unsigned: true,
+        confirm_permission_change: false,
+    }
+}
+
+#[test]
+fn source_configuration_enforces_https_domain_revision_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    let store = FileStore::open(path.clone()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    for url in [
+        "http://plugins.example.test/catalog.json",
+        "https://127.0.0.1/catalog.json",
+        "https://user:secret@plugins.example.test/catalog.json",
+        "https://plugins.example.test/catalog.json#fragment",
+        "not a url",
+    ] {
+        assert!(matches!(
+            registry
+                .save_source(
+                    "custom".to_owned(),
+                    SourceInput {
+                        url: url.to_owned(),
+                        trusted_keys: vec![],
+                        expected_revision: 0,
+                    },
+                    "admin-a".to_owned(),
+                )
+                .unwrap_err()
+                .downcast::<Refusal>(),
+            Ok(Refusal::InvalidUrl)
+        ));
+    }
+    let source = registry
+        .save_source(
+            "custom".to_owned(),
+            SourceInput {
+                url: SOURCE_URL.to_owned(),
+                trusted_keys: vec![public_key_input("release-key")],
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(source.revision, 1);
+    assert_eq!(source.trusted_keys.len(), 1);
+    assert!(source.snapshot.is_none());
+    assert!(matches!(
+        registry
+            .save_source(
+                "custom".to_owned(),
+                SourceInput {
+                    url: SOURCE_URL.to_owned(),
+                    trusted_keys: vec![],
+                    expected_revision: 0,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    let updated = registry
+        .save_source(
+            "custom".to_owned(),
+            SourceInput {
+                url: "https://plugins.example.test/v2/catalog.json".to_owned(),
+                trusted_keys: vec![
+                    public_key_input("second-key"),
+                    public_key_input("first-key"),
+                ],
+                expected_revision: 1,
+            },
+            "admin-b".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(updated.revision, 2);
+    assert_eq!(
+        updated
+            .trusted_keys
+            .iter()
+            .map(|key| key.key_id.as_str())
+            .collect::<Vec<_>>(),
+        ["first-key", "second-key"]
+    );
+    assert!(matches!(
+        registry
+            .save_source(
+                "custom".to_owned(),
+                SourceInput {
+                    url: SOURCE_URL.to_owned(),
+                    trusted_keys: vec![],
+                    expected_revision: 1,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    let events = registry.audit().unwrap();
+    assert_eq!(events[0].action, "source_updated");
+    assert_eq!(events[0].actor_id, "admin-b");
+    assert_eq!(events[1].action, "source_configured");
+    drop(registry);
+    drop(store);
+    let reopened = FileStore::open(path).unwrap();
+    let registry = Registry::new(&reopened).unwrap();
+    let sources = registry.list_sources().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].revision, 2);
+    assert_eq!(
+        sources[0].url,
+        "https://plugins.example.test/v2/catalog.json"
+    );
+}
+
+#[test]
+fn catalog_snapshot_keeps_exact_releases_and_rejects_ambiguity() {
+    let zip = perform_zip("fixture", "1.0.0", &["clock.v1"], &[]);
+    let signed = release(
+        "1.0.0",
+        &zip,
+        Some(&module_sha256()),
+        Some(signature_for(&zip, "release-key", &key_pair())),
+    );
+    let mut other = release("1.1.0", &zip, None, None);
+    other["asset"]["size"] = json!(0);
+    let bytes = catalog(json!([
+        {"id": "fixture", "category": "agent", "name": "Fixture", "releases": [signed, other]},
+        {"id": "unsupported", "category": "middleware"},
+    ]));
+    let parsed = parse_catalog(&bytes).unwrap();
+    assert_eq!(parsed.schema_version, 2);
+    assert_eq!(parsed.omitted_entries, 1);
+    assert_eq!(parsed.entries.len(), 1);
+    let entry = &parsed.entries[0];
+    assert_eq!(entry.id, "fixture");
+    assert_eq!(entry.releases.len(), 1);
+    assert_eq!(entry.omitted_releases, 1);
+    assert_eq!(entry.releases[0].version, "1.0.0");
+    assert_eq!(entry.releases[0].target, "wasm32-unknown-unknown");
+    assert_eq!(
+        entry.releases[0].module_sha256.as_deref(),
+        Some(module_sha256().as_str())
+    );
+    assert_eq!(
+        entry.releases[0].signature.state,
+        SignatureDeclarationState::Present
+    );
+    assert_eq!(
+        entry.releases[0].signature.key_id.as_deref(),
+        Some("release-key")
+    );
+
+    let duplicate = catalog(json!([
+        {"id": "fixture", "category": "agent", "version": "1.0.0", "asset": release("1.0.0", &zip, None, None)["asset"]},
+        {"id": "fixture", "category": "agent", "version": "1.1.0", "asset": release("1.1.0", &zip, None, None)["asset"]}
+    ]));
+    assert!(matches!(
+        parse_catalog(&duplicate).unwrap_err(),
+        Refusal::InvalidCatalog
+    ));
+    let disabled =
+        serde_json::to_vec(&json!({"schemaVersion": 2, "enabled": false, "plugins": []})).unwrap();
+    assert!(matches!(
+        parse_catalog(&disabled).unwrap_err(),
+        Refusal::InvalidCatalog
+    ));
+    assert!(matches!(
+        parse_catalog(&vec![b' '; MAX_CATALOG_BYTES + 1]).unwrap_err(),
+        Refusal::InvalidCatalog
+    ));
+    let malformed_signature = catalog(json!([
+        {"id": "fixture", "category": "agent", "version": "1.0.0", "signature": "not-an-object",
+         "asset": release("1.0.0", &zip, None, None)["asset"]}
+    ]));
+    let parsed = parse_catalog(&malformed_signature).unwrap();
+    assert_eq!(
+        parsed.entries[0].releases[0].signature.state,
+        SignatureDeclarationState::Malformed
+    );
+    let mixed = catalog(json!([
+        {"id": "fixture", "category": "agent", "version": "1.0.0",
+         "asset": release("1.0.0", &zip, None, None)["asset"],
+         "releases": [release("1.0.0", &zip, None, None)]}
+    ]));
+    let parsed = parse_catalog(&mixed).unwrap();
+    assert_eq!(parsed.omitted_entries, 1);
+    assert!(parsed.entries.is_empty());
+}
+
+#[test]
+fn verification_distinguishes_unsigned_signature_invalid_and_digest_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let unsigned_zip = perform_zip("fixture", "1.0.0", &["clock.v1"], &[]);
+    let signed_zip = perform_zip("fixture", "1.0.1", &["clock.v1"], &[]);
+    let bad_sig_zip = perform_zip("fixture", "1.0.2", &["clock.v1"], &[]);
+    let digest_zip = perform_zip("fixture", "2.0.0", &["clock.v1"], &[]);
+    let module_zip = perform_zip("fixture", "2.0.1", &["clock.v1"], &[]);
+    let unknown_key_zip = perform_zip("fixture", "2.0.2", &["clock.v1"], &[]);
+    let pair = key_pair();
+    let wrong_signature = json!({
+        "algorithm": "ed25519",
+        "key_id": "release-key",
+        "signature": "00".repeat(64)
+    });
+    let mut digest_release = release("2.0.0", &digest_zip, Some(&module_sha256()), None);
+    digest_release["asset"]["sha256"] = json!("00".repeat(32));
+    let catalog_bytes = catalog(json!([{
+        "id": "fixture",
+        "category": "agent",
+        "releases": [
+            release("1.0.0", &unsigned_zip, Some(&module_sha256()), None),
+            release(
+                "1.0.1",
+                &signed_zip,
+                Some(&module_sha256()),
+                Some(signature_for(&signed_zip, "release-key", &pair))
+            ),
+            release("1.0.2", &bad_sig_zip, Some(&module_sha256()), Some(wrong_signature)),
+            digest_release,
+            release(
+                "2.0.1",
+                &module_zip,
+                Some(&"ab".repeat(32)),
+                Some(signature_for(&module_zip, "release-key", &pair))
+            ),
+            release(
+                "2.0.2",
+                &unknown_key_zip,
+                Some(&module_sha256()),
+                Some(signature_for(&unknown_key_zip, "unknown-key", &pair))
+            ),
+        ]
+    }]));
+    install_source(
+        &store,
+        "custom",
+        vec![public_key_input("release-key")],
+        &catalog_bytes,
+    );
+    let unsigned = verify_release(&registry, "custom", "fixture", "1.0.0", &unsigned_zip).unwrap();
+    assert_eq!(unsigned.verification_state, VerificationState::Unsigned);
+    assert_eq!(unsigned.signature_state, SignatureState::Unsigned);
+    assert_eq!(unsigned.digest_state, DigestState::Matched);
+    assert_eq!(
+        unsigned.module_digest_state,
+        ModuleDigestState::MatchedCatalog
+    );
+    assert_eq!(
+        unsigned.permissions.as_ref().unwrap().requires,
+        vec!["clock.v1".to_owned()]
+    );
+    assert!(unsigned.installable());
+    assert_eq!(unsigned.preview_revision, 1);
+
+    let verified = verify_release(&registry, "custom", "fixture", "1.0.1", &signed_zip).unwrap();
+    assert_eq!(verified.verification_state, VerificationState::Verified);
+    assert_eq!(verified.signature_state, SignatureState::Verified);
+    assert_eq!(verified.signature_detail, "verified");
+    assert!(verified.installable());
+
+    let invalid = verify_release(&registry, "custom", "fixture", "1.0.2", &bad_sig_zip).unwrap();
+    assert_eq!(
+        invalid.verification_state,
+        VerificationState::SignatureInvalid
+    );
+    assert_eq!(invalid.signature_state, SignatureState::SignatureInvalid);
+    assert_eq!(invalid.signature_detail, "bad_signature");
+    assert!(!invalid.installable());
+
+    let digest = verify_release(&registry, "custom", "fixture", "2.0.0", &digest_zip).unwrap();
+    assert_eq!(digest.verification_state, VerificationState::DigestMismatch);
+    assert_eq!(digest.digest_state, DigestState::Mismatch);
+    assert_eq!(digest.signature_state, SignatureState::NotChecked);
+    assert!(digest.permissions.is_none());
+    assert!(!digest.installable());
+
+    let module = verify_release(&registry, "custom", "fixture", "2.0.1", &module_zip).unwrap();
+    assert_eq!(module.verification_state, VerificationState::DigestMismatch);
+    assert_eq!(module.digest_state, DigestState::Matched);
+    assert_eq!(module.module_digest_state, ModuleDigestState::Mismatch);
+    assert!(!module.installable());
+
+    let unknown =
+        verify_release(&registry, "custom", "fixture", "2.0.2", &unknown_key_zip).unwrap();
+    assert_eq!(
+        unknown.verification_state,
+        VerificationState::SignatureInvalid
+    );
+    assert_eq!(unknown.signature_detail, "unknown_key");
+
+    let again = verify_release(&registry, "custom", "fixture", "1.0.0", &unsigned_zip).unwrap();
+    assert_eq!(again.preview_revision, 2);
+    assert_eq!(again.verification_state, VerificationState::Unsigned);
+
+    assert!(matches!(
+        verify_release(&registry, "custom", "fixture", "9.9.9", &unsigned_zip)
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::ReleaseNotFound)
+    ));
+}
+
+#[test]
+fn approval_permission_change_and_lifecycle_rollback_are_revision_protected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    let store = FileStore::open(path.clone()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let v1_zip = perform_zip("fixture", "1.0.0", &["clock.v1"], &[]);
+    let v2_zip = perform_zip(
+        "fixture",
+        "1.0.1",
+        &["http.v1"],
+        &["https://api.example.test"],
+    );
+    let catalog_bytes = catalog(json!([{
+        "id": "fixture",
+        "category": "agent",
+        "releases": [
+            release("1.0.0", &v1_zip, Some(&module_sha256()), None),
+            release("1.0.1", &v2_zip, Some(&module_sha256()), None),
+        ]
+    }]));
+    install_source(&store, "custom", vec![], &catalog_bytes);
+    let v1 = verify_release(&registry, "custom", "fixture", "1.0.0", &v1_zip).unwrap();
+    let mut input = approve_input("1.0.0", &v1);
+    input.acknowledge_unsigned = false;
+    assert!(matches!(
+        registry
+            .approve("fixture".to_owned(), input, "admin-a".to_owned())
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::UnsignedNotAcknowledged)
+    ));
+    let approved = registry
+        .approve(
+            "fixture".to_owned(),
+            approve_input("1.0.0", &v1),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(approved.revision, 1);
+    assert_eq!(approved.state, PluginState::Approved);
+    assert_eq!(approved.active_version, None);
+    assert!(!approved.versions["1.0.0"].installed);
+    assert!(
+        !approved.versions["1.0.0"]
+            .approval
+            .permission_change_confirmed
+    );
+    let mut stale_preview = approve_input("1.0.0", &v1);
+    stale_preview.expected_preview_revision += 1;
+    stale_preview.expected_install_revision = 1;
+    assert!(matches!(
+        registry
+            .approve("fixture".to_owned(), stale_preview, "admin-a".to_owned())
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    let mut stale_install = approve_input("1.0.0", &v1);
+    stale_install.expected_install_revision = 9;
+    assert!(matches!(
+        registry
+            .approve("fixture".to_owned(), stale_install, "admin-a".to_owned())
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    let mut same = approve_input("1.0.0", &v1);
+    same.expected_install_revision = 1;
+    let idempotent = registry
+        .approve("fixture".to_owned(), same, "admin-a".to_owned())
+        .unwrap();
+    assert_eq!(idempotent.revision, 1);
+
+    let enabled = registry
+        .enable(
+            "fixture".to_owned(),
+            VersionActionInput {
+                version: "1.0.0".to_owned(),
+                expected_revision: 1,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(enabled.revision, 2);
+    assert_eq!(enabled.state, PluginState::Enabled);
+    assert_eq!(enabled.active_version.as_deref(), Some("1.0.0"));
+    assert!(enabled.versions["1.0.0"].installed);
+    let enabled_again = registry
+        .enable(
+            "fixture".to_owned(),
+            VersionActionInput {
+                version: "1.0.0".to_owned(),
+                expected_revision: 2,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(enabled_again.revision, 2);
+    assert!(matches!(
+        registry
+            .enable(
+                "fixture".to_owned(),
+                VersionActionInput {
+                    version: "1.0.0".to_owned(),
+                    expected_revision: 1,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+
+    let v2 = verify_release(&registry, "custom", "fixture", "1.0.1", &v2_zip).unwrap();
+    let mut v2_input = approve_input("1.0.1", &v2);
+    v2_input.expected_install_revision = 2;
+    assert!(matches!(
+        registry
+            .approve("fixture".to_owned(), v2_input, "admin-a".to_owned())
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::PermissionChangeRequiresApproval)
+    ));
+    let mut v2_input = approve_input("1.0.1", &v2);
+    v2_input.expected_install_revision = 2;
+    v2_input.confirm_permission_change = true;
+    let with_v2 = registry
+        .approve("fixture".to_owned(), v2_input, "admin-b".to_owned())
+        .unwrap();
+    assert_eq!(with_v2.revision, 3);
+    assert_eq!(with_v2.state, PluginState::Enabled);
+    assert_eq!(with_v2.active_version.as_deref(), Some("1.0.0"));
+    let v2_record = &with_v2.versions["1.0.1"];
+    assert!(v2_record.approval.permission_change_confirmed);
+    assert_eq!(
+        v2_record.approval.permission_change_from.as_deref(),
+        Some("1.0.0")
+    );
+    assert!(!v2_record.installed);
+    assert!(matches!(
+        registry
+            .upgrade(
+                "fixture".to_owned(),
+                VersionActionInput {
+                    version: "1.0.1".to_owned(),
+                    expected_revision: 2,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    let upgraded = registry
+        .upgrade(
+            "fixture".to_owned(),
+            VersionActionInput {
+                version: "1.0.1".to_owned(),
+                expected_revision: 3,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(upgraded.revision, 4);
+    assert_eq!(upgraded.state, PluginState::Enabled);
+    assert_eq!(upgraded.active_version.as_deref(), Some("1.0.1"));
+    assert!(upgraded.versions["1.0.1"].installed);
+    assert!(upgraded.versions["1.0.0"].installed);
+
+    let rolled_back = registry
+        .rollback(
+            "fixture".to_owned(),
+            VersionActionInput {
+                version: "1.0.0".to_owned(),
+                expected_revision: 4,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(rolled_back.revision, 5);
+    assert_eq!(rolled_back.state, PluginState::Enabled);
+    assert_eq!(rolled_back.active_version.as_deref(), Some("1.0.0"));
+    assert_eq!(rolled_back.versions.len(), 2);
+    let disabled = registry
+        .disable(
+            "fixture".to_owned(),
+            RevisionInput {
+                expected_revision: 5,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(disabled.revision, 6);
+    assert_eq!(disabled.state, PluginState::Disabled);
+    assert_eq!(disabled.active_version.as_deref(), Some("1.0.0"));
+    assert_eq!(disabled.versions.len(), 2);
+    let reenabled = registry
+        .enable(
+            "fixture".to_owned(),
+            VersionActionInput {
+                version: "1.0.0".to_owned(),
+                expected_revision: 6,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(reenabled.revision, 7);
+    assert_eq!(reenabled.state, PluginState::Enabled);
+    let actions = registry
+        .audit()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.action)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actions.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "install_enabled",
+            "install_disabled",
+            "install_rolled_back",
+            "install_upgraded",
+            "install_approved",
+            "install_enabled",
+            "install_approved",
+            "package_previewed",
+            "package_previewed",
+            "source_catalog_refreshed",
+            "source_configured"
+        ]
+    );
+    drop(registry);
+    drop(store);
+    let reopened = FileStore::open(path).unwrap();
+    let registry = Registry::new(&reopened).unwrap();
+    let installs = registry.list_installs().unwrap();
+    assert_eq!(installs.len(), 1);
+    assert_eq!(installs[0].revision, 7);
+    assert_eq!(installs[0].state, PluginState::Enabled);
+    assert_eq!(installs[0].active_version.as_deref(), Some("1.0.0"));
+    assert_eq!(installs[0].versions.len(), 2);
+    assert_eq!(registry.audit().unwrap().len(), 11);
+}
+
+#[test]
+fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let a_zip = perform_zip("alpha", "1.0.0", &["clock.v1"], &[]);
+    let b_zip = perform_zip("beta", "2.0.0", &["clock.v1"], &[]);
+    let bytes = catalog(json!([
+        {"id": "alpha", "category": "agent", "version": "1.0.0",
+         "asset": release("1.0.0", &a_zip, Some(&module_sha256()), None)["asset"]},
+        {"id": "beta", "category": "agent", "version": "2.0.0",
+         "asset": release("2.0.0", &b_zip, Some(&module_sha256()), None)["asset"]}
+    ]));
+    install_source(&store, "custom", vec![], &bytes);
+    let alpha = verify_release(&registry, "custom", "alpha", "1.0.0", &a_zip).unwrap();
+    let beta = verify_release(&registry, "custom", "beta", "2.0.0", &b_zip).unwrap();
+    let approved_alpha = registry
+        .approve(
+            "alpha".to_owned(),
+            approve_input("1.0.0", &alpha),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let approved_beta = registry
+        .approve(
+            "beta".to_owned(),
+            approve_input("2.0.0", &beta),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    registry
+        .enable(
+            "alpha".to_owned(),
+            VersionActionInput {
+                version: "1.0.0".to_owned(),
+                expected_revision: approved_alpha.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let beta_json_before = serde_json::to_value(
+        registry
+            .enable(
+                "beta".to_owned(),
+                VersionActionInput {
+                    version: "2.0.0".to_owned(),
+                    expected_revision: approved_beta.revision,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    let alpha_enabled = registry
+        .list_installs()
+        .unwrap()
+        .into_iter()
+        .find(|install| install.plugin_id == "alpha")
+        .unwrap();
+    let disabled = registry
+        .disable(
+            "alpha".to_owned(),
+            RevisionInput {
+                expected_revision: alpha_enabled.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(disabled.state, PluginState::Disabled);
+    let uninstalled = registry
+        .uninstall(
+            "alpha".to_owned(),
+            RevisionInput {
+                expected_revision: disabled.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(uninstalled.state, PluginState::Uninstalled);
+    assert!(uninstalled.versions.is_empty());
+    assert_eq!(uninstalled.active_version, None);
+    let beta_json_after = serde_json::to_value(
+        registry
+            .list_installs()
+            .unwrap()
+            .into_iter()
+            .find(|install| install.plugin_id == "beta")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(beta_json_before, beta_json_after);
+
+    // A fresh preview after a catalog refresh invalidates the old preview revision.
+    let mut sources = registry.list_sources().unwrap();
+    let source = sources.remove(0);
+    let target = registry
+        .prepare_refresh(
+            "custom",
+            RefreshInput {
+                expected_revision: source.revision,
+            },
+        )
+        .unwrap();
+    registry
+        .record_refresh(target, &bytes, "admin-a".to_owned())
+        .unwrap();
+    let mut sources = registry.list_sources().unwrap();
+    let refreshed = sources.remove(0).snapshot.unwrap();
+    assert_eq!(refreshed.revision, 2);
+    let new_preview = verify_release(&registry, "custom", "beta", "2.0.0", &b_zip).unwrap();
+    assert_eq!(new_preview.preview_revision, 2);
+    let beta_revision = registry
+        .list_installs()
+        .unwrap()
+        .into_iter()
+        .find(|install| install.plugin_id == "beta")
+        .unwrap()
+        .revision;
+    let mut stale = approve_input("2.0.0", &new_preview);
+    stale.expected_install_revision = beta_revision;
+    stale.expected_preview_revision = 1;
+    assert!(matches!(
+        registry
+            .approve("beta".to_owned(), stale, "admin-a".to_owned())
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::Conflict) | Ok(Refusal::VersionEvidenceConflict)
+    ));
+
+    // Only the plugin-center book exists; no native data-plane keys were touched.
+    assert_eq!(store.list("").unwrap(), vec![KEY.to_owned()]);
+}
+
+#[test]
+fn package_signature_base64_accepts_base64_key_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let zip = perform_zip("fixture", "1.0.0", &[], &[]);
+    let pair = key_pair();
+    let key_base64 = general_purpose::STANDARD.encode(pair.public_key().as_ref());
+    let digest: [u8; 32] = Sha256::digest(&zip).into();
+    let signature_base64 = general_purpose::STANDARD.encode(pair.sign(&digest).as_ref());
+    let signed = release("1.0.0", &zip, Some(&module_sha256()), None);
+    let bytes = catalog(json!([{
+        "id": "fixture",
+        "category": "agent",
+        "version": "1.0.0",
+        "asset": signed["asset"].clone(),
+        "signature": {
+            "algorithm": "ed25519",
+            "key_id": "release-key",
+            "value": signature_base64
+        }
+    }]));
+    install_source(
+        &store,
+        "custom",
+        vec![TrustedKeyInput {
+            key_id: "release-key".to_owned(),
+            public_key: key_base64,
+        }],
+        &bytes,
+    );
+    let verified = verify_release(&registry, "custom", "fixture", "1.0.0", &zip).unwrap();
+    assert_eq!(verified.verification_state, VerificationState::Verified);
+    assert_eq!(verified.signature_state, SignatureState::Verified);
+}

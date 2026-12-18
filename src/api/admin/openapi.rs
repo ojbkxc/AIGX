@@ -1568,6 +1568,42 @@ fn paths_settings_ops() -> Value {
             "post": op("插件", "显式允许同一管理员会话执行一次内置试跑，最长 30 秒"),
             "delete": op("插件", "撤销尚未开始的一次性内置试跑，不终止已开始的试跑")
         },
+        "/api/plugins/sources": {
+            "get": op("插件", "列出管理员配置的 HTTPS 插件源、可信公钥与目录快照（不批准安装）")
+        },
+        "/api/plugins/sources/{id}": {
+            "put": op_body("插件", "创建或修订 HTTPS 插件源配置（需 expected_revision）", "url, trusted_keys[], expected_revision")
+        },
+        "/api/plugins/sources/{id}/refresh": {
+            "post": op_body("插件", "服务端拉取并保存源目录快照（单进程配额、大小上限与超时）", "expected_revision")
+        },
+        "/api/plugins/sources/{id}/verify": {
+            "post": op_body("插件", "下载并校验指定版本的包/模块摘要与签名状态，仅预览不安装", "plugin_id, version, expected_source_revision, expected_snapshot_revision")
+        },
+        "/api/plugins/installs": {
+            "get": op("插件", "列出插件已批准版本、启用状态与修订号（不表示运行器已接入）")
+        },
+        "/api/plugins/installs/audit": {
+            "get": op("插件", "列出插件中心最近的操作审计记录")
+        },
+        "/api/plugins/installs/{plugin_id}/approve": {
+            "post": op_body("插件", "按已校验预览明确批准某个版本安装（权限变更需重新批准）", "source_id, version, expected_install_revision, expected_preview_revision, acknowledge_unsigned?, confirm_permission_change?")
+        },
+        "/api/plugins/installs/{plugin_id}/enable": {
+            "post": op_body("插件", "启用已批准版本（需 expected_revision）", "version, expected_revision")
+        },
+        "/api/plugins/installs/{plugin_id}/disable": {
+            "post": op_body("插件", "禁用插件但保留已批准版本（不影响原生请求）", "expected_revision")
+        },
+        "/api/plugins/installs/{plugin_id}/upgrade": {
+            "post": op_body("插件", "切换到已批准的新版本（保留原版本用于回滚）", "version, expected_revision")
+        },
+        "/api/plugins/installs/{plugin_id}/rollback": {
+            "post": op_body("插件", "回滚到此前已安装的版本（需 expected_revision）", "version, expected_revision")
+        },
+        "/api/plugins/installs/{plugin_id}/uninstall": {
+            "post": op_body("插件", "卸载插件并清除其已批准版本（不影响其他插件与原生请求）", "expected_revision")
+        },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
             "patch": op_body("插件", "更新运行容量设置（热生效）", "capacity 配置字段")
@@ -2046,6 +2082,18 @@ mod tests {
         add("/api/plugins/previews/codearts/evidence", &["get"]);
         add("/api/plugins/trials/builtin", &["post"]);
         add("/api/plugins/trials/builtin/grant", &["delete", "post"]);
+        add("/api/plugins/sources", &["get"]);
+        add("/api/plugins/sources/{id}", &["put"]);
+        add("/api/plugins/sources/{id}/refresh", &["post"]);
+        add("/api/plugins/sources/{id}/verify", &["post"]);
+        add("/api/plugins/installs", &["get"]);
+        add("/api/plugins/installs/audit", &["get"]);
+        add("/api/plugins/installs/{plugin_id}/approve", &["post"]);
+        add("/api/plugins/installs/{plugin_id}/enable", &["post"]);
+        add("/api/plugins/installs/{plugin_id}/disable", &["post"]);
+        add("/api/plugins/installs/{plugin_id}/upgrade", &["post"]);
+        add("/api/plugins/installs/{plugin_id}/rollback", &["post"]);
+        add("/api/plugins/installs/{plugin_id}/uninstall", &["post"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);

@@ -1,0 +1,619 @@
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
+import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
+import { Badge, Button } from '../components/ui';
+import {
+  approvePluginInstall,
+  listPluginAudit,
+  listPluginInstalls,
+  listPluginSources,
+  permissionChangeRequired,
+  pluginInstallAction,
+  pluginPreviewInstallable,
+  refreshPluginSource,
+  savePluginSource,
+  verifyPluginRelease,
+  type InstallAction,
+  type PluginAuditEvent,
+  type PluginInstall,
+  type PluginPreview,
+  type PluginSource,
+  type TrustedKey,
+} from '../api/pluginCenter';
+import './PluginCenter.css';
+
+type LoadState = 'closed' | 'loading' | 'ready' | 'disabled' | 'error';
+type Lists = [PluginSource[], PluginInstall[], PluginAuditEvent[]];
+type SourceForm = { id: string; url: string; keys: string; expected_revision: number };
+type PreviewState = { preview: PluginPreview; key: string } | null;
+
+const SLUG = /^[a-z0-9-]{1,64}$/;
+const KEY_ID = /^[A-Za-z0-9._-]{1,64}$/;
+
+function statusOf(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return undefined;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' && Number.isInteger(status) ? status : undefined;
+}
+
+function parseTrustedKeys(text: string): TrustedKey[] | null {
+  const keys: TrustedKey[] = [];
+  for (const line of text.split('\n')) {
+    const value = line.trim();
+    if (!value) continue;
+    const split = value.indexOf('=');
+    if (split <= 0) return null;
+    const key_id = value.slice(0, split).trim();
+    const public_key = value.slice(split + 1).trim();
+    if (!KEY_ID.test(key_id) || public_key.length < 32 || public_key.length > 128) return null;
+    keys.push({ key_id, public_key });
+  }
+  return keys.length <= 8 ? keys : null;
+}
+
+function formatTrustedKeys(keys: TrustedKey[]): string {
+  return keys.map(key => `${key.key_id}=${key.public_key}`).join('\n');
+}
+
+async function fetchLists(signal: AbortSignal): Promise<Lists> {
+  return Promise.all([listPluginSources(signal), listPluginInstalls(signal), listPluginAudit(signal)]);
+}
+
+export default function PluginCenter(): JSX.Element {
+  const { t } = useTranslation();
+  const prefix = useId();
+  const [state, setState] = useState<LoadState>('closed');
+  const [sources, setSources] = useState<PluginSource[]>([]);
+  const [installs, setInstalls] = useState<PluginInstall[]>([]);
+  const [events, setEvents] = useState<PluginAuditEvent[]>([]);
+  const [selectedSourceId, setSelectedSourceId] = useState('');
+  const [form, setForm] = useState<SourceForm>({ id: '', url: '', keys: '', expected_revision: 0 });
+  const [preview, setPreview] = useState<PreviewState>(null);
+  const [ackUnsigned, setAckUnsigned] = useState(false);
+  const [confirmPermission, setConfirmPermission] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  const inFlight = useRef<AbortController | null>(null);
+  const loader = useRef<AbortController | null>(null);
+
+  const applyLists = useCallback(([nextSources, nextInstalls, nextEvents]: Lists) => {
+    setSources(nextSources);
+    setInstalls(nextInstalls);
+    setEvents(nextEvents);
+  }, []);
+
+  const load = useCallback(async (signal: AbortSignal, showLoading: boolean) => {
+    if (showLoading) setState('loading');
+    try {
+      const lists = await fetchLists(signal);
+      if (signal.aborted) return;
+      applyLists(lists);
+      setState('ready');
+    } catch (failure) {
+      if (signal.aborted) return;
+      setState(statusOf(failure) === 503 ? 'disabled' : 'error');
+    }
+  }, [applyLists]);
+
+  useEffect(() => () => {
+    loader.current?.abort();
+    inFlight.current?.abort();
+  }, []);
+
+  const openPanel = (): void => {
+    loader.current?.abort();
+    const controller = new AbortController();
+    loader.current = controller;
+    void load(controller.signal, true);
+  };
+
+  function describeError(failure: unknown): string {
+    switch (statusOf(failure)) {
+      case 400: return t('插件源 URL 必须是 HTTPS 域名地址。');
+      case 409: return t('修订号或预览已变化，或需要重新确认权限变更。');
+      case 413: return t('插件包超过大小限制。');
+      case 422: return t('插件目录、精确版本或包校验未通过。');
+      case 429: return t('请求过于频繁，请稍后重试。');
+      case 503: return t('当前部署未启用插件中心。');
+      default: return t('无法完成插件中心操作。');
+    }
+  }
+
+  async function perform(label: string, task: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    if (inFlight.current) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setBusy(label);
+    setError('');
+    setNotice('');
+    try {
+      await task(controller.signal);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(describeError(failure));
+    } finally {
+      if (inFlight.current === controller) {
+        inFlight.current = null;
+        setBusy('');
+      }
+    }
+  }
+
+  const reloadAfter = async (signal: AbortSignal): Promise<void> => {
+    const lists = await fetchLists(signal);
+    if (!signal.aborted) applyLists(lists);
+  };
+
+  const editSource = (source: PluginSource): void => {
+    setForm({
+      id: source.id,
+      url: source.url,
+      keys: formatTrustedKeys(source.trusted_keys),
+      expected_revision: source.revision,
+    });
+    setError('');
+    setNotice('');
+  };
+
+  const resetSourceForm = (): void => {
+    setForm({ id: '', url: '', keys: '', expected_revision: 0 });
+    setError('');
+    setNotice('');
+  };
+
+  const saveSource = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    const id = form.id.trim();
+    const url = form.url.trim();
+    if (!SLUG.test(id)) {
+      setError(t('请输入有效的插件源标识。'));
+      return;
+    }
+    const keys = parseTrustedKeys(form.keys);
+    if (!keys) {
+      setError(t('可信公钥格式无效。'));
+      return;
+    }
+    void perform('source', async signal => {
+      const source = await savePluginSource(id, {
+        url,
+        trusted_keys: keys,
+        expected_revision: form.expected_revision,
+      }, signal);
+      if (signal.aborted) return;
+      await reloadAfter(signal);
+      if (signal.aborted) return;
+      setSelectedSourceId(source.id);
+      setForm({
+        id: source.id,
+        url: source.url,
+        keys: formatTrustedKeys(source.trusted_keys),
+        expected_revision: source.revision,
+      });
+      setPreview(null);
+      setNotice(t('已保存插件源配置。'));
+    });
+  };
+
+  const refreshSource = (source: PluginSource): void => {
+    void perform(`refresh:${source.id}`, async signal => {
+      const refreshed = await refreshPluginSource(source.id, source.revision, signal);
+      if (signal.aborted) return;
+      await reloadAfter(signal);
+      if (signal.aborted) return;
+      setSelectedSourceId(refreshed.id);
+      setPreview(null);
+      setNotice(t('目录快照已刷新。'));
+    });
+  };
+
+  const verifyRelease = (source: PluginSource, pluginId: string, version: string): void => {
+    const snapshotRevision = source.snapshot?.revision;
+    if (!snapshotRevision) return;
+    const label = `verify:${pluginId}:${version}`;
+    void perform(label, async signal => {
+      const verified = await verifyPluginRelease(source.id, {
+        plugin_id: pluginId,
+        version,
+        expected_source_revision: source.revision,
+        expected_snapshot_revision: snapshotRevision,
+      }, signal);
+      if (signal.aborted) return;
+      setPreview({ preview: verified, key: `${source.id}:${pluginId}:${version}` });
+      setAckUnsigned(false);
+      setConfirmPermission(false);
+    });
+  };
+
+  const activePreview = preview?.preview ?? null;
+  const previewInstall = activePreview
+    ? installs.find(install => install.plugin_id === activePreview.plugin_id)
+    : undefined;
+  const permissionFrom = activePreview?.permissions_digest
+    ? permissionChangeRequired(previewInstall, activePreview.permissions_digest)
+    : null;
+  const previewInstallable = activePreview ? pluginPreviewInstallable(activePreview) : false;
+  const needsUnsignedAck = activePreview?.verification_state === 'unsigned';
+  const approveDisabled = !!busy || !activePreview || !previewInstallable
+    || (needsUnsignedAck && !ackUnsigned)
+    || (permissionFrom !== null && !confirmPermission);
+
+  const approve = (): void => {
+    if (!activePreview || approveDisabled) return;
+    const snapshot = activePreview;
+    void perform('approve', async signal => {
+      await approvePluginInstall(snapshot.plugin_id, {
+        source_id: snapshot.source_id,
+        version: snapshot.version,
+        expected_install_revision: previewInstall?.revision ?? 0,
+        expected_preview_revision: snapshot.preview_revision,
+        acknowledge_unsigned: ackUnsigned,
+        confirm_permission_change: confirmPermission,
+      }, signal);
+      if (signal.aborted) return;
+      await reloadAfter(signal);
+      if (signal.aborted) return;
+      setPreview(null);
+      setAckUnsigned(false);
+      setConfirmPermission(false);
+      setNotice(t('已批准安装（尚未启用）。'));
+    });
+  };
+
+  const runLifecycle = (pluginId: string, action: InstallAction, expectedRevision: number, version?: string): Promise<void> => {
+    const label = `${action}:${pluginId}:${version ?? ''}`;
+    return perform(label, async signal => {
+      await pluginInstallAction(pluginId, action, {
+        expected_revision: expectedRevision,
+        ...(version ? { version } : {}),
+      }, signal);
+      if (signal.aborted) return;
+      await reloadAfter(signal);
+      if (signal.aborted) return;
+      if (action === 'uninstall' && preview?.preview.plugin_id === pluginId) setPreview(null);
+      setNotice(t('已更新插件状态。'));
+    });
+  };
+
+  const confirmUninstall = (install: PluginInstall): void => {
+    const pluginId = install.plugin_id;
+    const expectedRevision = install.revision;
+    setConfirm({
+      title: t('卸载插件'),
+      message: (
+        <>
+          <p>{t('将卸载该插件并清除其已批准版本；不影响原生请求和其他插件。')}</p>
+          <strong>{pluginId}</strong>
+        </>
+      ),
+      confirmText: t('确认卸载'),
+      danger: true,
+      onConfirm: () => runLifecycle(pluginId, 'uninstall', expectedRevision),
+    });
+  };
+
+  const activeSource = sources.find(source => source.id === selectedSourceId) ?? sources[0];
+  const snapshot = activeSource?.snapshot ?? null;
+  const pending = !!busy;
+
+  const stateLabel = (stateValue: PluginInstall['state']): string => {
+    switch (stateValue) {
+      case 'enabled': return t('已启用');
+      case 'approved': return t('已批准');
+      case 'disabled': return t('已禁用');
+      default: return t('已卸载');
+    }
+  };
+
+  return (
+    <section className="card plugin-center" aria-labelledby={`${prefix}-title`}>
+      <div className="card-header"><h3 id={`${prefix}-title`}>{t('插件中心')}</h3></div>
+      <div className="card-body">
+        <p className="form-hint">
+          {t('管理员配置 HTTPS 插件源、目录快照、包校验预览与安装生命周期。校验只是预览，批准安装与启用分开；不改变原生请求。')}
+        </p>
+        {state === 'closed' && (
+          <>
+            <p className="form-hint">{t('插件中心默认收起；打开后才会读取插件源、校验预览与安装状态。')}</p>
+            <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('打开插件中心')}</Button>
+          </>
+        )}
+        {state === 'loading' && <p role="status">{t('正在加载插件中心…')}</p>}
+        {state === 'disabled' && (
+          <>
+            <p>{t('当前部署未启用插件中心。需要本机 SQLite 事务存储。')}</p>
+            <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('重新加载')}</Button>
+          </>
+        )}
+        {state === 'error' && (
+          <>
+            <p role="alert">{t('无法读取插件中心。')}</p>
+            <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('重新加载')}</Button>
+          </>
+        )}
+        {state === 'ready' && (
+          <>
+            <div role="status" aria-live="polite" className="form-hint">{notice}</div>
+            {error && <p role="alert" className="plugin-center-alert">{error}</p>}
+            <section className="plugin-center-section" aria-labelledby={`${prefix}-sources`}>
+              <div className="plugin-center-heading">
+                <h4 id={`${prefix}-sources`}>{t('插件源')}</h4>
+                <Button variant="outline" size="sm" disabled={pending} onClick={resetSourceForm}>{t('新建源')}</Button>
+              </div>
+              <form className="plugin-center-form" onSubmit={saveSource}>
+                <div className="form-group">
+                  <label htmlFor={`${prefix}-source-id`}>{t('插件源标识')}</label>
+                  <input id={`${prefix}-source-id`} type="text" value={form.id} disabled={pending || form.expected_revision > 0}
+                    autoComplete="off" spellCheck={false}
+                    onChange={event => setForm({ ...form, id: event.currentTarget.value })} />
+                </div>
+                <div className="form-group">
+                  <label htmlFor={`${prefix}-source-url`}>{t('HTTPS 目录地址')}</label>
+                  <input id={`${prefix}-source-url`} type="url" value={form.url} disabled={pending}
+                    autoComplete="off" spellCheck={false} placeholder="https://plugins.example.com/catalog.json"
+                    onChange={event => setForm({ ...form, url: event.currentTarget.value })} />
+                </div>
+                <div className="form-group">
+                  <label htmlFor={`${prefix}-source-keys`}>{t('可信公钥（每行 key_id=公钥，十六进制或 Base64）')}</label>
+                  <textarea id={`${prefix}-source-keys`} value={form.keys} disabled={pending} rows={2}
+                    autoComplete="off" spellCheck={false}
+                    onChange={event => setForm({ ...form, keys: event.currentTarget.value })} />
+                </div>
+                <Button type="submit" size="sm" loading={busy === 'source'} disabled={pending}>
+                  {t('保存插件源')}
+                </Button>
+              </form>
+              <p className="form-hint">{t('来源配置仅表示目录声明；不授予安装或运行权限。')}</p>
+              {sources.length === 0 ? <p>{t('没有已配置的插件源。请先添加 HTTPS 插件源。')}</p> : (
+                <ul className="plugin-center-list">
+                  {sources.map(source => (
+                    <li key={source.id} className="plugin-center-row">
+                      <div className="plugin-center-row-main">
+                        <strong>{source.id}</strong> <span className="form-hint">{t('修订 {{revision}}', { revision: source.revision })}</span>
+                        <br /><code>{source.url}</code>
+                        <br /><span className="form-hint">
+                          {source.snapshot
+                            ? t('目录修订 {{revision}} · 条目 {{count}}', { revision: source.snapshot.revision, count: source.snapshot.entries.length })
+                            : t('尚无目录快照')}
+                        </span>
+                        {source.snapshot && <><br /><code className="plugin-center-digest">{source.snapshot.catalog_sha256}</code></>}
+                      </div>
+                      <div className="plugin-center-actions">
+                        <Button variant="outline" size="sm" disabled={pending} onClick={() => editSource(source)}>{t('编辑')}</Button>
+                        <Button variant="outline" size="sm" disabled={pending} loading={busy === `refresh:${source.id}`}
+                          onClick={() => refreshSource(source)}>{t('刷新目录')}</Button>
+                        <Button variant={activeSource?.id === source.id ? 'primary' : 'outline'} size="sm" disabled={pending}
+                          onClick={() => { setSelectedSourceId(source.id); setPreview(null); }}>{t('查看目录')}</Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {activeSource && (
+              <section className="plugin-center-section" aria-labelledby={`${prefix}-catalog`}>
+                <h4 id={`${prefix}-catalog`}>{t('目录条目')} · {activeSource.id}</h4>
+                {!snapshot ? <p>{t('尚无目录快照，请先刷新目录。')}</p> : (
+                  <>
+                    <p className="form-hint">
+                      {t('目录快照 {{revision}} · {{count}} 项 · 只按明确选择的版本校验，不自动挑选版本。', {
+                        revision: snapshot.revision, count: snapshot.entries.length,
+                      })}
+                    </p>
+                    {snapshot.omitted_entries > 0 && <p className="form-hint">{t('部分目录条目未通过校验，已省略。')}</p>}
+                    {snapshot.entries.length === 0 ? <p>{t('暂无目录条目。')}</p> : (
+                      <div className="plugin-center-entries">
+                        {snapshot.entries.map(entry => (
+                          <details key={entry.id} className="plugin-center-entry">
+                            <summary>
+                              <strong>{entry.id}</strong>
+                              {entry.name && entry.name !== entry.id && <> · {entry.name}</>}
+                              {' '}<code>{entry.category}</code>
+                              {!entry.enabled && <> <Badge tone="warning">{t('已禁用')}</Badge></>}
+                            </summary>
+                            {entry.omitted_releases > 0 && <p className="form-hint">{t('部分版本声明未通过目录校验，已省略。')}</p>}
+                            {entry.releases.length === 0 ? <p>{t('没有可校验的版本声明。')}</p> : (
+                              <ul className="plugin-center-list">
+                                {entry.releases.map(release => (
+                                  <li key={release.version} className="plugin-center-row">
+                                    <div className="plugin-center-row-main">
+                                      <code>{release.version}</code>
+                                      {release.prerelease && <> <Badge tone="neutral">{t('预发布')}</Badge></>}
+                                      {!release.enabled && <> <Badge tone="warning">{t('已禁用')}</Badge></>}
+                                      <br /><span className="form-hint">{release.target} · {release.size} B · {release.sha256.slice(0, 16)}…</span>
+                                    </div>
+                                    <div className="plugin-center-actions">
+                                      <Button variant="outline" size="sm"
+                                        loading={busy === `verify:${entry.id}:${release.version}`}
+                                        disabled={pending || !entry.enabled || !release.enabled}
+                                        onClick={() => verifyRelease(activeSource, entry.id, release.version)}>
+                                        {t('校验版本')}
+                                      </Button>
+                                    </div>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </details>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </section>
+            )}
+
+            {activePreview && (
+              <section className="plugin-center-preview" aria-label={t('校验结果')}>
+                <h4>{t('校验结果')} · <code>{activePreview.plugin_id}</code> <code>{activePreview.version}</code></h4>
+                <div className="plugin-center-badges">
+                  {activePreview.verification_state === 'verified' && <Badge tone="success">{t('签名已验证')}</Badge>}
+                  {activePreview.verification_state === 'unsigned' && <Badge tone="warning">{t('未签名（需显式确认）')}</Badge>}
+                  {activePreview.verification_state === 'signature_invalid' && <Badge tone="danger">{t('签名无效')}</Badge>}
+                  {activePreview.verification_state === 'digest_mismatch' && <Badge tone="danger">{t('摘要不符')}</Badge>}
+                  {activePreview.verification_state === 'layout_rejected' && <Badge tone="danger">{t('包布局未通过')}</Badge>}
+                  {activePreview.digest_state === 'matched' && <Badge tone="neutral">{t('摘要匹配')}</Badge>}
+                  {activePreview.digest_state === 'mismatch' && <Badge tone="danger">{t('摘要不符')}</Badge>}
+                  {activePreview.module_digest_state === 'matched_catalog' && <Badge tone="success">{t('模块摘要匹配目录')}</Badge>}
+                  {activePreview.module_digest_state === 'computed_binding' && <Badge tone="neutral">{t('模块摘要从包计算并绑定')}</Badge>}
+                  {activePreview.module_digest_state === 'mismatch' && <Badge tone="danger">{t('模块摘要不符')}</Badge>}
+                </div>
+                <dl className="plugin-center-meta">
+                  <dt>{t('包摘要')}</dt>
+                  <dd><code>{activePreview.archive_sha256 ?? activePreview.declared_sha256}</code></dd>
+                  <dt>{t('模块摘要')}</dt>
+                  <dd><code>{activePreview.module_sha256 ?? '—'}</code></dd>
+                  <dt>{t('签名状态')}</dt>
+                  <dd><code>{activePreview.signature_state}</code> · <code>{activePreview.signature_detail}</code></dd>
+                </dl>
+                {activePreview.layout_findings.length > 0 && (
+                  <>
+                    <p className="form-hint">{t('诊断代码')}</p>
+                    <ul className="plugin-center-list">
+                      {activePreview.layout_findings.map(finding => <li key={finding}><code>{finding}</code></li>)}
+                    </ul>
+                  </>
+                )}
+                <h5>{t('权限声明')}</h5>
+                {activePreview.permissions ? (
+                  <ul className="plugin-center-list">
+                    {[
+                      ...activePreview.permissions.requires,
+                      ...activePreview.permissions.origins,
+                      ...activePreview.permissions.helpers,
+                      ...activePreview.permissions.domains,
+                    ].map((item, index) => <li key={`${index}:${item}`}><code>{item}</code></li>)}
+                    {Object.entries(activePreview.permissions.roots).map(([key, count]) => (
+                      <li key={key}><code>{key}</code>: {count}</li>
+                    ))}
+                    <li>{activePreview.permissions.notify ? t('声明通知') : t('未声明通知')}</li>
+                    <li>{activePreview.permissions.captcha ? t('声明人机验证') : t('未声明人机验证')}</li>
+                  </ul>
+                ) : <p>{t('无权限声明')}</p>}
+                <p className="form-hint">{t('仅预览：未批准安装，也未启用。')}</p>
+                {!previewInstallable && <p role="alert" className="plugin-center-alert">{t('未通过校验：不能批准安装。')}</p>}
+                {needsUnsignedAck && previewInstallable && (
+                  <label className="plugin-center-check">
+                    <input type="checkbox" checked={ackUnsigned} disabled={pending}
+                      onChange={event => setAckUnsigned(event.currentTarget.checked)} />
+                    {t('我确认安装未签名的插件包')}
+                  </label>
+                )}
+                {permissionFrom !== null && previewInstallable && (
+                  <label className="plugin-center-check">
+                    <input type="checkbox" checked={confirmPermission} disabled={pending}
+                      onChange={event => setConfirmPermission(event.currentTarget.checked)} />
+                    {t('权限较此版本发生变化，需要重新批准：{{version}}', { version: permissionFrom })}
+                  </label>
+                )}
+                <Button size="sm" loading={busy === 'approve'} disabled={approveDisabled} onClick={approve}>
+                  {t('批准安装此版本')}
+                </Button>
+              </section>
+            )}
+
+            <section className="plugin-center-section" aria-labelledby={`${prefix}-installs`}>
+              <h4 id={`${prefix}-installs`}>{t('已安装插件与版本')}</h4>
+              <p className="form-hint">{t('运行器尚未接入；启用只记录生命周期状态，不影响原生请求。')}</p>
+              {installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : (
+                <div className="plugin-center-installs">
+                  {installs.map(install => (
+                    <article key={install.plugin_id} className="plugin-center-install">
+                      <header className="plugin-center-heading">
+                        <div>
+                          <strong>{install.plugin_id}</strong>{' '}
+                          <Badge tone={install.state === 'enabled' ? 'success' : install.state === 'disabled' ? 'warning' : 'neutral'}>
+                            {stateLabel(install.state)}
+                          </Badge>
+                          <span className="form-hint"> · {t('修订 {{revision}}', { revision: install.revision })}</span>
+                        </div>
+                        <div className="plugin-center-actions">
+                          {install.state === 'enabled' && (
+                            <Button variant="outline" size="sm" disabled={pending}
+                              loading={busy === `disable:${install.plugin_id}:`}
+                              onClick={() => void runLifecycle(install.plugin_id, 'disable', install.revision)}>
+                              {t('禁用插件')}
+                            </Button>
+                          )}
+                          {install.state !== 'uninstalled' && (
+                            <Button variant="danger" size="sm" disabled={pending} onClick={() => confirmUninstall(install)}>
+                              {t('卸载插件')}
+                            </Button>
+                          )}
+                        </div>
+                      </header>
+                      <p>{install.active_version
+                        ? t('当前启用版本：{{version}}', { version: install.active_version })
+                        : t('未启用')}</p>
+                      {Object.values(install.versions).map(record => {
+                        const canEnable = (install.state === 'approved' && install.active_version === null)
+                          || (install.state === 'disabled' && install.active_version === record.version);
+                        const canUpgrade = (install.state === 'enabled' || install.state === 'disabled')
+                          && install.active_version !== record.version && !record.installed;
+                        const canRollback = (install.state === 'enabled' || install.state === 'disabled')
+                          && install.active_version !== record.version && record.installed;
+                        return (
+                          <div key={record.version} className="plugin-center-row">
+                            <div className="plugin-center-row-main">
+                              <code>{record.version}</code>{' '}<Badge tone="neutral">{record.installed ? t('已安装') : t('未安装')}</Badge>
+                              <br /><span className="form-hint">
+                                {t('签名状态')}: <code>{record.signature_state}</code> · <code>{record.permissions_digest.slice(0, 16)}…</code>
+                              </span>
+                            </div>
+                            <div className="plugin-center-actions">
+                              {canEnable && (
+                                <Button size="sm" disabled={pending}
+                                  loading={busy === `enable:${install.plugin_id}:${record.version}`}
+                                  onClick={() => void runLifecycle(install.plugin_id, 'enable', install.revision, record.version)}>
+                                  {t('启用此版本')}
+                                </Button>
+                              )}
+                              {canUpgrade && (
+                                <Button size="sm" disabled={pending}
+                                  loading={busy === `upgrade:${install.plugin_id}:${record.version}`}
+                                  onClick={() => void runLifecycle(install.plugin_id, 'upgrade', install.revision, record.version)}>
+                                  {t('升级到此版本')}
+                                </Button>
+                              )}
+                              {canRollback && (
+                                <Button size="sm" variant="outline" disabled={pending}
+                                  loading={busy === `rollback:${install.plugin_id}:${record.version}`}
+                                  onClick={() => void runLifecycle(install.plugin_id, 'rollback', install.revision, record.version)}>
+                                  {t('回滚到此版本')}
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <details className="plugin-center-section">
+              <summary>{t('操作记录')}</summary>
+              {events.length === 0 ? <p>{t('暂无操作记录。')}</p> : (
+                <ol className="plugin-center-audit">
+                  {events.map(event => (
+                    <li key={event.seq}>
+                      <code>{event.action}</code>
+                      {event.plugin_id && <> · <strong>{event.plugin_id}</strong></>}
+                      {event.version && <> · <code>{event.version}</code></>}
+                      {event.revision !== undefined && <> · {t('修订 {{revision}}', { revision: event.revision })}</>}
+                      <span className="form-hint"> · {event.actor_id}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </details>
+          </>
+        )}
+      </div>
+      <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+    </section>
+  );
+}
