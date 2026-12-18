@@ -39,7 +39,7 @@ jobs:
           awk '($5=="/" || $5=="/run"){ for (i=7;$i!="-";i++) if ($i ~ /^(shared:|master:|propagate_from:)/) exit 1; if ($5=="/") found=1 } END{if (!found) exit 1}' /proc/self/mountinfo
           [[ $(awk -F: 'NR>2 {gsub(/[[:space:]]/,"",$1); print $1}' /proc/self/net/dev) == lo ]]
           mount -t tmpfs -o mode=0755,size=1m,nosuid,nodev,noexec tmpfs /run
-          [[ $(findmnt -rn -o FSTYPE -M /run) == tmpfs ]]
+          awk '$5=="/run"{ for (i=7;i<=NF && $i!="-";i++) if ($i ~ /^(shared:|master:|propagate_from:)/) exit 1; if ($(i+1)=="tmpfs") found=1 } END{if (!found) exit 1}' /proc/self/mountinfo
           for uid in 61020 61021 61022; do
             if getent passwd "$uid" >/dev/null; then exit 1; fi
           done
