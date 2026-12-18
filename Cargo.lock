@@ -113,6 +113,7 @@ dependencies = [
  "ring",
  "rquickjs",
  "rusqlite",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "sea-orm",

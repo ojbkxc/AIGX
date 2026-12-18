@@ -125,6 +125,13 @@ fn parse_tokio_global_queue_interval(raw: Option<&str>) -> Option<u32> {
 }
 
 fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--offline-import-plugin-original")) {
+        #[cfg(all(target_os = "linux", feature = "sqlite-kv"))]
+        return plugin_package::source_match::offline_import::run(args);
+        #[cfg(not(all(target_os = "linux", feature = "sqlite-kv")))]
+        anyhow::bail!("offline plugin original import is unavailable in this build");
+    }
     #[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
     if plugin_trial::worker_mode() {
         return plugin_trial::run_worker();

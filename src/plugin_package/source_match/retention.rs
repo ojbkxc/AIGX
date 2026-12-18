@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
 const TARGET: &str = "wasm32-unknown-unknown";
-const MAX_ZIP: i64 = 8 * 1024 * 1024;
+pub(super) const MAX_ZIP: i64 = 8 * 1024 * 1024;
 const MAX_ROWS: i64 = 16;
 const MAX_BYTES: i64 = 32 * 1024 * 1024;
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS originals_v1 (

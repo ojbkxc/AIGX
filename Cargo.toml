@@ -51,7 +51,7 @@ experimental-a2a-probe = []
 experimental-plugin-trial = []
 default = ["sqlite-kv"]
 # rusqlite KV 存储（SqliteStore）— 默认启用，提供 SQLite KV 后端
-sqlite-kv = ["dep:rusqlite"]
+sqlite-kv = ["dep:rusqlite", "dep:rustix"]
 # 启用 SeaORM 后端（与 FileStore 共存，由 config.database.url 决定实际使用哪个）
 sea-orm = ["dep:sea-orm", "dep:sea-orm-migration"]
 # SeaORM PostgreSQL 驱动
@@ -184,6 +184,9 @@ rquickjs = { version = "0.14", features = ["futures"] }
 croner = { version = "5", default-features = false, features = ["std", "chrono"] }
 chrono-tz = "0.10"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", features = ["fs", "process"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

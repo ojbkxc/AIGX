@@ -10,7 +10,9 @@ use crate::plugin_catalog::selection;
 #[path = "source_locks.rs"]
 pub(crate) mod source_locks;
 
-#[cfg(all(test, feature = "sqlite-kv"))]
+#[cfg(all(target_os = "linux", feature = "sqlite-kv"))]
+pub(crate) mod offline_import;
+#[cfg(all(feature = "sqlite-kv", any(test, target_os = "linux")))]
 mod retention;
 
 #[derive(Debug, PartialEq, Eq)]
