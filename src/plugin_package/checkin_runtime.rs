@@ -217,7 +217,10 @@ impl CheckinHost for RuntimeCheckinHost {
 /// Server-side account lookup for the runtime's `account.get` host call.
 /// Implementations own the sealed credential store and must return a record
 /// only when the account is active and still matches `account_generation`;
-/// revoked/stale/missing accounts return `None` (fail closed).
+/// revoked/stale/missing accounts return `None` (fail closed). The normalized
+/// record should carry `{id, provider, identity, secret, public}` (with
+/// provider/public fields such as `public.userAgent`) as expected by A2A
+/// `store_get` consumers.
 #[allow(dead_code)] // Installed by the provider-runner/account-store integration.
 pub(crate) trait CheckinAccountRecords: Send + Sync {
     fn resolve_account(&self, context: &InvocationContext) -> Option<Value>;
@@ -226,8 +229,10 @@ pub(crate) trait CheckinAccountRecords: Send + Sync {
 /// Dynamic host bridge for provider runners: resolves `account.get` from the
 /// per-invocation context instead of a runner-wide fixed account, and
 /// delegates every other host call (clock/http/stream/log) to the inner
-/// [`ProviderHost`]. Credentials stay in the parent process and never enter
-/// worker params or logs.
+/// [`ProviderHost`]. `account.update` and `state.*` stay unimplemented so the
+/// plugin cannot bypass the host account-store CAS/generation fences.
+/// Credentials stay in the parent process and never enter worker params or
+/// logs.
 #[allow(dead_code)] // Installed by the provider-runner/account-store integration.
 pub(crate) struct AccountResolvingHostBridge {
     inner: Arc<dyn HostBridge>,
@@ -554,8 +559,15 @@ mod tests {
 
     impl CheckinAccountRecords for StaticRecords {
         fn resolve_account(&self, context: &InvocationContext) -> Option<Value> {
-            (context.account_id == "account-1" && context.account_generation == 5)
-                .then(|| json!({"secret": "s", "public": "p", "identity": "account-1"}))
+            (context.account_id == "account-1" && context.account_generation == 5).then(|| {
+                json!({
+                    "id": "account-1",
+                    "provider": "demo-provider",
+                    "identity": "account-1",
+                    "secret": "s",
+                    "public": {"name": "demo", "userAgent": "agent"},
+                })
+            })
         }
     }
 
