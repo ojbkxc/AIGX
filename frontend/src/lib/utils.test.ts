@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { cn, fmtCompact, fmtQuota, isAdmin } from './utils';
+import { cn, fmtCompact, fmtQuota, isAdmin, statusOf, toMillis} from './utils';
 import { setQuotaPerYuan } from './quotaRate';
 
 describe('cn', () => {
@@ -93,5 +93,20 @@ describe('isAdmin', () => {
       throw new Error('denied');
     });
     expect(isAdmin()).toBe(false);
+  });
+});
+
+describe('toMillis / statusOf', () => {
+  it('treats values below 1e11 as seconds and keeps millis', () => {
+    expect(toMillis(1700000000)).toBe(1700000000000);
+    expect(toMillis(1700000000000)).toBe(1700000000000);
+    expect(toMillis(undefined)).toBeNull();
+    expect(toMillis(Number.NaN)).toBeNull();
+  });
+
+  it('reads status from error-like objects only', () => {
+    expect(statusOf({ status: 409 })).toBe(409);
+    expect(statusOf({})).toBeUndefined();
+    expect(statusOf(null)).toBeUndefined();
   });
 });

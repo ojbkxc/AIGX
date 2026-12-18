@@ -379,3 +379,21 @@ export function toCsv(rows: Array<Record<string, unknown>>): string {
   };
   return [heads.join(','), ...rows.map((r) => heads.map((h) => esc(r[h])).join(','))].join('\n');
 }
+
+/** 模型徽章颜色：对名称做稳定字符串哈希后映射到 hsl 色相。 */
+export function modelBadgeColor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i += 1) {
+    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  }
+  const hue = hash % 360;
+  return `hsl(${hue} 65% 45%)`;
+}
+
+/** 附件大小（B/KB/MB，一位小数且省去 .0）。 */
+export function formatSize(bytes: number): string {
+  const value = Math.max(0, Math.round(Number(bytes) || 0));
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1).replace(/\.0$/, '')} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MB`;
+}

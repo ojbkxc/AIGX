@@ -48,20 +48,7 @@ fn parse_object(body: &Bytes) -> Result<serde_json::Map<String, Value>, (StatusC
 }
 
 /// 网关基址：优先取请求 Host（客户端看到的就是它要填的地址），没有则回环。
-fn base_url(headers: &HeaderMap) -> String {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| *value == "https")
-        .unwrap_or("http");
-    format!("{scheme}://{host}")
-}
+use crate::api::common::base_url;
 
 fn services(state: &AppState) -> &ToolServices {
     state.tool_services.as_ref()

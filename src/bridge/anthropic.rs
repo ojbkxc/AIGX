@@ -15,6 +15,7 @@
 
 use async_trait::async_trait;
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::{
@@ -1310,14 +1311,13 @@ impl AnthropicBridge {
                 },
                 id,
                 model,
-                Vec::<std::result::Result<ChatChunk, BridgeError>>::new(),
+                VecDeque::<std::result::Result<ChatChunk, BridgeError>>::new(),
             ),
             |(mut byte_stream, mut decoder, mut state, id, model, mut pending)| async move {
                 use futures::StreamExt;
                 loop {
                     // 优先吐出上一批积压的 chunk
-                    if !pending.is_empty() {
-                        let first = pending.remove(0);
+                    if let Some(first) = pending.pop_front() {
                         return Some((first, (byte_stream, decoder, state, id, model, pending)));
                     }
                     match byte_stream.next().await {
@@ -1329,7 +1329,7 @@ impl AnthropicBridge {
                                         if let Some(chunk) =
                                             parse_stream_event(&payload, &id, &model, &mut state)
                                         {
-                                            pending.push(chunk);
+                                            pending.push_back(chunk);
                                         }
                                     }
                                     // Anthropic 不用 [DONE] 标记，SseDecoder 的 Done

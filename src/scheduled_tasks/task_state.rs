@@ -63,9 +63,7 @@ static STORE: OnceLock<Option<Arc<FileStore>>> = OnceLock::new();
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// 毫秒时间戳（与 Agent2API `logging::now_ms` 同口径）。
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+use crate::clock::now_ms;
 
 /// 注入 `FileStore`（`main.rs` 启动段调用一次；重复调用忽略）。
 ///

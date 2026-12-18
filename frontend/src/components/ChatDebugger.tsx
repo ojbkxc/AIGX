@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { api, testChannelChatStream, directChannelChatStream } from '../api';
 import { fmtCompact } from '../lib/utils';
+import { copyText } from '../lib/clipboard';
 import { type ToolCallWireMode } from '../lib/toolCallAdapter';
 import type { ChatStreamDelta } from '../types';
 import type { DebugMessage } from './chat/types';
@@ -258,40 +259,13 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
     return n + cjk + Math.ceil(other / 4);
   }, 0) + input.length;
 
-  const copyMessage = (text: string, idx: number): boolean => {
-    const fallbackCopy = (): boolean => {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        const ok = document.execCommand('copy');
-        document.body.removeChild(ta);
-        return ok;
-      } catch {
-        return false;
-      }
-    };
-    if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(text).then(() => {
+  const copyMessage = (text: string, idx: number): void => {
+    void copyText(text).then((ok) => {
+      if (ok) {
         setCopiedIdx(idx);
         setTimeout(() => setCopiedIdx(null), 1500);
-      }).catch(() => {
-        const ok = fallbackCopy();
-        if (ok) setCopiedIdx(idx);
-        setTimeout(() => setCopiedIdx(null), 1500);
-        return ok;
-      });
-      return true;
-    } else if (fallbackCopy()) {
-      setCopiedIdx(idx);
-      setTimeout(() => setCopiedIdx(null), 1500);
-      return true;
-    }
-    return false;
+      }
+    });
   };
 
   // 合并模型：渠道模型优先，网关映射模型兜底（去重）

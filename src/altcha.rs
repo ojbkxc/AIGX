@@ -30,7 +30,6 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use hmac::{Hmac, Mac};
@@ -62,12 +61,7 @@ fn store() -> &'static Mutex<HashMap<String, i64>> {
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use crate::clock::now_ms;
 
 fn sha256_hex(value: &str) -> String {
     let mut hasher = Sha256::new();

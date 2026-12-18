@@ -12,6 +12,7 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { isAdmin } from '../lib/utils';
 import { formatDateTime, formatNumber } from '../lib/format';
+import { modelBadgeColor } from '../lib/format';
 import {
   applyTableColumns,
   readTableColumns,
@@ -219,14 +220,6 @@ function stringListOf(value: string[] | string | null | undefined): string[] {
 }
 
 /** 模型名 → 稳定颜色（与渠道页 autoColor 同思路：字符串 hash → HSL 色相） */
-function modelBadgeColor(name: string): string {
-  let hash = 0;
-  for (let i = 0; i < name.length; i += 1) {
-    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-  }
-  const hue = hash % 360;
-  return `hsl(${hue} 65% 45%)`;
-}
 
 /**
  * 轮换后一次性密钥弹窗（P0 数据丢失防护）。

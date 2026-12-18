@@ -42,9 +42,7 @@ const HEARTBEAT_MS: u64 = 30_000;
 
 static STORAGE_LOCK: Mutex<()> = Mutex::new(());
 
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+use crate::clock::now_ms;
 
 fn items_key(run_id: &str) -> String {
     format!("{ITEMS_PREFIX}{run_id}")

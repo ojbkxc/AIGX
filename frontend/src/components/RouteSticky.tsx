@@ -22,17 +22,13 @@ import type { TFunction } from 'i18next';
 import { RefreshCw, Search } from 'lucide-react';
 import { api } from '../api';
 import { formatDateTime } from '../lib/format';
+import { toMillis } from '../lib/utils';
 import { useToast } from './Toast';
 import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
 import { Badge, EmptyState, Loading } from './ui';
 import type { RouteStickyList } from '../types/routing-replay';
 
 /** 秒/毫秒自适应（<1e11 视为秒，对齐账号页口径） */
-function toMillis(v: number | undefined): number | null {
-  if (v == null || !Number.isFinite(v)) return null;
-  return v < 1e11 ? v * 1000 : v;
-}
-
 /** 后端 id 的内部编码分隔符（src/api/admin/routing.rs ROUTE_STICKY_ID_SEP） */
 const ID_SEP = '\u001f';
 

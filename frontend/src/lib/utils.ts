@@ -76,6 +76,20 @@ export function friendlyErrorMessage(err: unknown, fallback: string): string {
 }
 
 /**
+ * 秒/毫秒自适应时间戳（<1e11 视为秒），与导流回放/路由页同一口径。
+ * 非法值或无值返回 null。
+ */
+export function toMillis(v: number | undefined): number | null {
+  if (v == null || !Number.isFinite(v)) return null;
+  return v < 1e11 ? v * 1000 : v;
+}
+
+/** 从异常对象上取 HTTP status（无则 undefined）。 */
+export function statusOf(err: unknown): number | undefined {
+  return (err as { status?: number } | null)?.status;
+}
+
+/**
  * P2-5：数组形状归一 + 开发态告警。
  *
  * `Array.isArray(x) ? x : []` 会把「后端信封/裸形状变更」变成静默空白页，

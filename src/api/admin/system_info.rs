@@ -33,7 +33,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
     extract::{Query, State},
@@ -208,12 +207,7 @@ pub fn mask_text(text: &str, home: &str) -> String {
     }
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
-}
+use crate::clock::now_ms;
 
 #[cfg(target_os = "linux")]
 fn linux_version() -> String {

@@ -40,6 +40,7 @@ import { useColumnResize } from '../components/ui/useColumnResize';
 import { usePageSize, TablePaginationFooter } from '../components/ui/TableShell';
 import { Button, Input, ListPage, Select, SkeletonTable, Modal, Drawer, Badge } from '../components/ui';
 import { formatDateTime } from '../lib/format';
+import { modelBadgeColor } from '../lib/format';
 import ChannelPageBrowse from '../components/channels/ChannelPageBrowse';
 import ChannelSetupGuide, { channelSetupModelsLink } from '../components/channels/ChannelSetupGuide';
 import { KeyPoolDrawer } from '../components/channels/KeyPoolDrawer';
@@ -317,14 +318,6 @@ const TYPE_ICONS: Record<string, typeof Cloud> = {
 };
 
 // 模型名 → 稳定颜色（new-api autoColor 同思路：字符串 hash → HSL 色相）
-function modelBadgeColor(name: string): string {
-  let hash = 0;
-  for (let i = 0; i < name.length; i += 1) {
-    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-  }
-  const hue = hash % 360;
-  return `hsl(${hue} 65% 45%)`;
-}
 
 /** 余额展示：按单位渲染（USD/CNY 加符号，% 加百分号，quota 原样） */
 function formatBalance(value: number, unit?: string): string {

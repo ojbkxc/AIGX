@@ -215,12 +215,7 @@ impl DreamlandStore {
     }
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use crate::clock::now_ms;
 
 // ── HTTP API（全部 verify_user + 归属校验；管理员也不例外——这是私人资产）──
 

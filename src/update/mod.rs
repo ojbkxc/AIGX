@@ -1302,14 +1302,10 @@ fn update_check_raw(
     })
 }
 
-fn now_ts() -> i64 {
-    chrono::Utc::now().timestamp()
-}
+use crate::clock::now_ts;
 
 /// 毫秒时间戳（与 `scheduled_tasks::task_state` 同一口径）。
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+use crate::clock::now_ms;
 
 fn repo_of(config: &UpdateConfig) -> String {
     let trimmed = config.repo.trim();

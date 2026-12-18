@@ -527,12 +527,7 @@ impl ChatSessionStore {
     }
 }
 
-fn now_ts() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use crate::clock::now_ts;
 
 fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

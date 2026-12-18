@@ -438,9 +438,7 @@ fn entry_at(models: Vec<Value>, refreshed_at: i64, default_now: bool) -> Option<
     }))
 }
 
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+use crate::clock::now_ms;
 
 /// 写入一个 provider 的目录（测试夹具用；生产写入方已随账号/插件功能移除）。
 ///

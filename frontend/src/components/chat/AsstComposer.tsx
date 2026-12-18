@@ -37,6 +37,7 @@ import {
 } from '../../pages/chat-icons';
 import { AsstFileChips } from './AsstMessages';
 import { MAX_IMAGE_BYTES, MAX_IMAGES, MAX_VIDEOS, MAX_VIDEO_BYTES } from './asst-attach';
+import { formatSize } from '../../lib/format';
 
 /** 附件上限从 `asst-attach` 再导出：判据只有一份（那边同时有文本附件上限）。
  *  此前 composer 自带一份 `6 / 10MB`，与 `planAttachmentAdd` 的两个常量并存 ——
@@ -44,12 +45,6 @@ import { MAX_IMAGE_BYTES, MAX_IMAGES, MAX_VIDEOS, MAX_VIDEO_BYTES } from './asst
 export { MAX_IMAGE_BYTES, MAX_IMAGES, MAX_VIDEOS, MAX_VIDEO_BYTES };
 
 /** 字节数 → 人性化尺寸（composer 底部的附件合计用；纯展示，自带实现） */
-function formatSize(bytes: number): string {
-  const value = Math.max(0, Math.round(Number(bytes) || 0));
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1).replace(/\.0$/, '')} KB`;
-  return `${(value / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MB`;
-}
 
 export type PermissionMode = 'confirm' | 'full';
 

@@ -55,6 +55,7 @@ mod bridge;
 mod cache;
 mod channel;
 mod chat_session;
+mod clock;
 mod config;
 mod continuation;
 mod credential_version;

@@ -19,10 +19,7 @@ import { PROFILE_FIELDS, type Layer } from '../../types/routing-profile';
 import type { RoutingWorkspaceView } from '../../types/routing-workspace';
 import { LayerChip } from './TriStateField';
 import { PROFILE_FIELD_LABELS, profileFieldText } from './profileSummary';
-
-function statusOf(err: unknown): number | undefined {
-  return (err as { status?: number } | null)?.status;
-}
+import { statusOf } from '../../lib/utils';
 
 export default function RoutingWorkspace({ active }: { active: boolean }): JSX.Element {
   const { t } = useTranslation();

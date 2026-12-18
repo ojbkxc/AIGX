@@ -26,14 +26,9 @@ import { ChatFileIcon } from '../../pages/chat-icons';
 import { messageActions } from './asst-message-ops';
 import type { DebugMessage } from './types';
 import './asst-messages.css';
+import { formatSize } from '../../lib/format';
 
 /** 字节数 → 人性化尺寸（1 位小数，与 A2A `formatFileSize` 同口径）。 */
-function formatSize(bytes: number): string {
-  const value = Math.max(0, Math.round(Number(bytes) || 0));
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1).replace(/\.0$/, '')} KB`;
-  return `${(value / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MB`;
-}
 
 export interface AsstMessagesProps {
   messages: DebugMessage[];

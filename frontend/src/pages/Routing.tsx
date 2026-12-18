@@ -29,6 +29,7 @@ import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { copyText } from '../lib/clipboard';
+import { statusOf, toMillis } from '../lib/utils';
 import { ROUTING_BASE_STRATEGY_ANCHOR } from '../lib/config-index';
 import { useTranslation } from 'react-i18next';
 import {
@@ -143,16 +144,7 @@ function emptyProfiles(): RoutingProfiles {
 /** 稳定的空组列表引用（useMemo 依赖不能每次新建数组，否则每渲染都重算） */
 const EMPTY_GROUPS: RoutingGroup[] = [];
 
-function statusOf(err: unknown): number | undefined {
-  return (err as { status?: number } | null)?.status;
-}
-
 /** 秒/毫秒自适应（<1e11 视为秒，与账号页 / 回放页同一口径） */
-function toMillis(v: number | undefined): number | null {
-  if (v == null || !Number.isFinite(v)) return null;
-  return v < 1e11 ? v * 1000 : v;
-}
-
 /** 只认有限数字（日志/在途表的字段是 unknown，不做隐式转换） */
 function replayNum(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;

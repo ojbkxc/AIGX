@@ -19,6 +19,26 @@
 
 use axum::http::HeaderMap;
 
+/// 由请求头推导对外可访问的基址（`scheme://host`）。
+///
+/// 原在 `api::tool_runtime`、`api::admin::tools`、`api::admin::tool_image_admin`
+/// 各有一份逐字相同的实现：`Host` 为空/缺失时回落 `127.0.0.1`，
+/// `X-Forwarded-Proto: https` 才用 `https`，否则 `http`。合并为单一实现。
+pub(crate) fn base_url(headers: &HeaderMap) -> String {
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| *value == "https")
+        .unwrap_or("http");
+    format!("{scheme}://{host}")
+}
+
 /// 从请求中提取 API Key（OpenAI 优先顺序：`Authorization: Bearer` 优先，再 `x-api-key`）。
 ///
 /// 抽取自 `openai.rs`，签名与行为保持不变。

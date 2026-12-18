@@ -23,6 +23,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { formatDateTime } from '../lib/format';
+import { toMillis } from '../lib/utils';
 import { loggedChannelAttribution, type AdminRouteAttribution } from '../lib/request-log-channel';
 import { EmptyState, Loading } from './ui';
 import type {
@@ -57,11 +58,6 @@ export interface RouteReplaySnapshotExt extends RouteReplaySnapshot {
 }
 
 /** 秒/毫秒自适应（对齐账号页 expiryMillis 口径：<1e11 视为秒） */
-function toMillis(v: number | undefined): number | null {
-  if (v == null || !Number.isFinite(v)) return null;
-  return v < 1e11 ? v * 1000 : v;
-}
-
 /** 耗时收短：ms → 「820ms / 1.2s / 1m04s」（#32 逐次明细落库后时间线恢复使用）
  *
  * 秒档固定 1 位小数：上游 `routing-ui.tsx:56-61 formatDuration` 也是

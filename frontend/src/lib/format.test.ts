@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from 'vitest';
-import { fmtCost, formatCurrency, formatDateTime, formatNumber, toCsv } from './format';
+import { fmtCost, formatCurrency, formatDateTime, formatNumber, formatSize, modelBadgeColor, toCsv } from './format';
 import { setQuotaPerYuan } from './quotaRate';
 
 describe('fmtCost（分 → 元，统一两位小数）', () => {
@@ -127,4 +127,20 @@ describe('toCsv 转义（RFC 4180）', () => {  it('裸 CR 进引号分支（否
 beforeEach(() => {
   // 这些用例模拟接口已经返回有效倍率。
   setQuotaPerYuan(200);
+});
+
+describe('formatSize', () => {
+  it('renders B / KB / MB with trimmed trailing zero', () => {
+    expect(formatSize(0)).toBe('0 B');
+    expect(formatSize(1024)).toBe('1 KB');
+    expect(formatSize(1536)).toBe('1.5 KB');
+    expect(formatSize(1048576)).toBe('1 MB');
+  });
+});
+
+describe('modelBadgeColor', () => {
+  it('is deterministic per name and stays an hsl color', () => {
+    expect(modelBadgeColor('gpt-4o')).toBe(modelBadgeColor('gpt-4o'));
+    expect(modelBadgeColor('gpt-4o')).toMatch(/^hsl\(\d+ 65% 45%\)$/);
+  });
 });

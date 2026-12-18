@@ -19,6 +19,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApiResponse } from '../../../types';
+import { statusOf } from '../../../lib/utils';
 
 export interface SpecialEditorState<T, V extends { config?: Partial<T> | null; revision?: string }> {
   /** 服务端最新视图（revision 的来源；保存成功前不随草稿变化） */
@@ -42,10 +43,6 @@ export interface SpecialEditorState<T, V extends { config?: Partial<T> | null; r
 interface EditorApi<V> {
   load(): Promise<ApiResponse<V>>;
   save(payload: { config: unknown; revision: string }): Promise<ApiResponse<V>>;
-}
-
-function statusOf(err: unknown): number | undefined {
-  return (err as { status?: number } | null)?.status;
 }
 
 function messageOf(err: unknown): string {

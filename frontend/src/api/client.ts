@@ -6,18 +6,12 @@
  * 错误壳提取（`error` / `message` 两键并存的兼容）。
  */
 
-import { handleUnauthorized, getToken } from './auth-session';
+import { authHeaders, handleUnauthorized, getToken } from './auth-session';
 
 export const API_BASE = '/api';
 
 // getToken 统一从 auth-session 取（走 storage 封装，无 AUTH 键字面量）。
-export { getToken };
-
-export function authHeaders(): Record<string, string> {
-  const token = getToken();
-  if (!token) return {};
-  return { Authorization: `Bearer ${token}` };
-}
+export { authHeaders, getToken };
 
 /** 把分页/筛选参数安全转成查询串（数字自动字符串化） */
 export function buildQuery(params: Record<string, string | number>): string {

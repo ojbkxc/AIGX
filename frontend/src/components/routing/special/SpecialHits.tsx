@@ -18,6 +18,7 @@ import { Button } from '../../ui';
 import type { RoutingTraceRow } from '../../../types/routing-workspace';
 import { requestRewrite, type Rewrite, type RewriteKind } from '../trace-rewrite';
 import './SpecialHits.css';
+import { toMillis } from '../../../lib/utils';
 
 export type SpecialHitsKind = RewriteKind;
 
@@ -28,11 +29,6 @@ const SHOWN = 6;
 const REFRESH_MS = 15_000;
 
 /** 秒/毫秒自适应（<1e11 视为秒，与账号页/回放页同口径） */
-function toMillis(v: number | undefined): number | null {
-  if (v == null || !Number.isFinite(v)) return null;
-  return v < 1e11 ? v * 1000 : v;
-}
-
 export default function SpecialHits({
   kind,
   active,

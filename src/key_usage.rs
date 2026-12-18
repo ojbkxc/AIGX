@@ -529,7 +529,7 @@ fn format_local_reset(ms: i64) -> Option<String> {
 
 /// 当前毫秒时间戳（本地时区窗口计算用）。
 pub fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    crate::clock::now_ms()
 }
 
 // ─── 存储句柄与内存缓存 ──────────────────────────────────────

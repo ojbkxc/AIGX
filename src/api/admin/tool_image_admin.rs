@@ -29,20 +29,7 @@ fn services(state: &AppState) -> &tool_services::ToolServices {
 }
 
 /// 网关基址（管理面结果里的下载 URL 前缀）。
-fn base_url(headers: &HeaderMap) -> String {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| *value == "https")
-        .unwrap_or("http");
-    format!("{scheme}://{host}")
-}
+use crate::api::common::base_url;
 
 fn tool_error(error: tool_services::image_jobs::ImageToolError) -> (StatusCode, Json<Value>) {
     tool_services::image_runtime::admin_error(error)

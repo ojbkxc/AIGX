@@ -10,6 +10,7 @@ import { Button, Card, Input, EmptyState, Select, SkeletonTable, FormDialog, Mod
 import PageHeader from '../components/PageHeader';
 import { isMembershipTier } from '../lib/membership-tier';
 import type { MembershipTier } from '../types';
+import { copyText } from '../lib/clipboard';
 import './Plans.css';
 
 interface PlanItem {
@@ -301,38 +302,15 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
   };
 
   const copyToClipboard = (text: string) => {
-    const fallbackCopy = (): boolean => {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        const ok = document.execCommand('copy');
-        document.body.removeChild(ta);
-        return ok;
-      } catch {
-        return false;
-      }
-    };
-    if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(text).then(() => {
+    void copyText(text).then((ok) => {
+      if (ok) {
         addToast(t('已复制到剪贴板'));
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1500);
-      }).catch(() => {
-        if (!fallbackCopy()) addToast(t('复制失败，请手动选择复制'), 'error');
-        else { addToast(t('已复制到剪贴板')); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }
-      });
-    } else if (fallbackCopy()) {
-      addToast(t('已复制到剪贴板'));
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } else {
-      addToast(t('复制失败，请手动选择复制'), 'error');
-    }
+      } else {
+        addToast(t('复制失败，请手动选择复制'), 'error');
+      }
+    });
   };
 
   const fmtDuration = (d: number | undefined): string => {

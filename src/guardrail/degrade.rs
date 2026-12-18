@@ -97,9 +97,7 @@ impl DegradeState {
 static DEGRADE: DegradeState = DegradeState::new();
 
 /// 当前时刻（UTC 毫秒）。
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+use crate::clock::now_ms;
 
 /// 当前是否处于降级期（数据面每请求读一次）。
 pub fn active() -> bool {

@@ -108,12 +108,7 @@ pub struct PgStore {
     tx: SyncSender<Cmd>,
 }
 
-fn now_ts() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
+use crate::clock::now_ts;
 
 impl PgStore {
     /// 连接 PostgreSQL 并启动后台工作线程。

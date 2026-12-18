@@ -85,9 +85,7 @@ fn storage(error: impl std::fmt::Display) -> ImageToolError {
     ImageToolError::storage(error)
 }
 
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+use crate::clock::now_ms;
 
 /// 32 字节随机 id（64 位十六进制），与上游 `random_id` 同形。
 pub fn random_id() -> Result<String, ImageToolError> {
