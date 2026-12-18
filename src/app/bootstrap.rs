@@ -1229,7 +1229,9 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     tracing::info!("scheduled task loop started (model refresh / update check)");
 
     // 上游插件签到计划循环：只处理已显式开启自动签到且能力已确认的
-    // 管理员上游账号；默认主机不可用时不占用当日去重槽位。
+    // 管理员上游账号；宿主接到隔离运行器的 pinned lease/凭据上下文，
+    // 未安装可用 provider runner 时仍返回不可用且不占用当日去重槽位。
+    crate::plugin_package::checkin_runtime::install_runtime_host();
     crate::plugin_package::checkin::spawn_worker(state.clone());
     tracing::info!("plugin check-in scheduler loop started (auto check-in default off)");
 

@@ -412,6 +412,8 @@ pub(crate) struct HostContext {
     pub(crate) plugin_id: String,
     pub(crate) plugin_version: String,
     pub(crate) package_digest: String,
+    pub(crate) account_generation: u64,
+    pub(crate) account_active: bool,
     /// Upper bound handed to the runner invocation (1..=300000 ms).
     pub(crate) timeout_ms: u64,
     /// Cancellation signal to bridge into the runner's cancel handle.
@@ -424,6 +426,14 @@ pub(crate) struct HostContext {
 pub(crate) trait CheckinHost: Send + Sync {
     fn available(&self) -> bool {
         false
+    }
+
+    /// Whether this exact plugin version/digest can be invoked right now.
+    /// Checked before a daily occurrence is claimed so a missing/outdated
+    /// runner never spends the day's dedup slot.
+    fn ready_for(&self, plugin_id: &str, plugin_version: &str, package_digest: &str) -> bool {
+        let _ = (plugin_id, plugin_version, package_digest);
+        self.available()
     }
 
     async fn claim(&self, context: &HostContext) -> UpstreamOutcome {
@@ -1309,7 +1319,11 @@ async fn run_checkin_with_timeout(
         }
     };
 
-    if !host.available() {
+    if !host.ready_for(
+        &authority.plugin_id,
+        &authority.plugin_version,
+        &authority.package_digest,
+    ) {
         return Ok(run_result_from(
             &authority.account_id,
             "runtime_unavailable",
@@ -1382,6 +1396,8 @@ async fn run_checkin_with_timeout(
         plugin_id: ledger.plugin_id.clone(),
         plugin_version: ledger.plugin_version.clone(),
         package_digest: ledger.package_digest.clone(),
+        account_generation: ledger.account_generation,
+        account_active: authority.active,
         timeout_ms,
         cancel: cancel.clone(),
     };
@@ -1594,7 +1610,11 @@ pub(crate) async fn verify_checkin(
         Refusal::Conflict
     );
     let slot_evidence = slot_evidence_for(&target, &authority).await;
-    if !host.available() {
+    if !host.ready_for(
+        &authority.plugin_id,
+        &authority.plugin_version,
+        &authority.package_digest,
+    ) {
         return Ok(VerifyResult {
             account_id: authority.account_id,
             outcome: "runtime_unavailable",
@@ -1614,6 +1634,8 @@ pub(crate) async fn verify_checkin(
         plugin_id: ledger.plugin_id.clone(),
         plugin_version: ledger.plugin_version.clone(),
         package_digest: ledger.package_digest.clone(),
+        account_generation: ledger.account_generation,
+        account_active: authority.active,
         timeout_ms: VERIFY_TIMEOUT_MS,
         cancel: cancel.clone(),
     };
