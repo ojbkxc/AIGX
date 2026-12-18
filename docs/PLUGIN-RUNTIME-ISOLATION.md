@@ -138,7 +138,75 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
   `claim.status`/`usage.query`，验证路径绝不发 `checkin.claim`。超时/取消/worker
   崩溃返回 `RuntimeFailure`，调用方必须映射为 Indeterminate 且不得自动重放副作用。
 
-## 6. 本地验证与需要 CI 验证的项
+## 6. P3b 装配层、排空/卸载与账号解析适配器
+
+`src/plugin_runtime/assembly.rs` 公开装配入口（不自动加载任何包）：
+
+- `ApprovedRunnerInstall { plugin_id, version, generation, family, archive_sha256,
+  module_sha256, policy, archive, module, bridge }` 与
+  `install_approved_runner(&registry, install, activate)` /
+  `install_approved_runner_global(install, activate)`：
+  - 先校验 id/version/generation、`policy.family == family`；Magpie 无固定 Bun
+    宿主，直接返回 `blocked`；
+  - `archive_sha256`/`module_sha256` 归一化为小写 64 位 hex；读取包/制品字节
+    （`ArtifactSource::Bytes` 或 `ArtifactSource::Path`，按家族封顶 24/16/2 MiB，
+    拒绝符号链接、空文件、超限，读取采用有界 `take(limit+1)`）并重新计算
+    SHA-256，与批准元数据不符返回 `blocked`，不修改 registry；无原包字节/路径
+    同样 `blocked`，绝不激活或伪造包；
+  - Wasm Provider 用 `ResourceLimits::provider(policy.memory_mib)`，Collector 用
+    `ResourceLimits::collector(policy.memory_mib)`；QuickJS 任务校验 `TaskSpec`
+    header 的 id/version/permissions 与批准元数据一致后使用
+    `ResourceLimits::quickjs_task(default_timeout)`；
+  - 通过后 `ProcessRunner::new_wasm/new_task(...).with_package_digest(archive_sha256)`
+    绑定 P2 批准的 `archive_sha256`，再执行
+    `RunnerRegistry::install_and_activate`（原子；失败不留半注册状态）或
+    `install`（保持未激活，`acquire` 返回 `not_ready`）；返回
+    `InstalledRunner{plugin_id,version,generation,family,package_digest,
+    module_digest,isolated_process,activated}`。
+  - QuickJS/Wasm 的所有 digest、header、policy 校验均在读取后、注册前完成；任何
+    失败都不创建/激活 runner。
+- 注册表生命周期入口（`RunnerRegistry` + 装配层包装
+  `activate_runner/drain_runner/remove_runner/uninstall_runner`）：
+  - `install_and_activate`：单锁内安装并激活；
+  - `activate`：激活已安装版本并清除显式排空状态；旧当前版本有 lease 时标记
+    Draining，空闲后回收；
+  - `drain`：拒绝所有新 `acquire`，现有 lease 继续固定旧版本；返回
+    `DrainOutcome::{Drained,Draining{active_leases}}`；显式排空在最后 lease 释放
+    后**保留**已安装槽位，供 `activate` 恢复；`enable` 在排空期间恢复为
+    Draining 状态；
+  - `remove`：仍有活跃 lease 时返回 `conflict`（retryable），空闲时立即删除
+    条目，不存在返回 `false`；
+  - `uninstall`：阻止新租约/重装/重激活/重启用，全部版本标记 Draining；空闲时
+    立即删除，否则返回 `UninstallOutcome{removed:false,active_leases}`，最后一条
+    lease drop 时自动删除整个插件条目，随后可重新安装。`is_installed` 可查询。
+- 服务端账号解析适配器：
+  - `RuntimeAccountResolver::resolve_account(&InvocationContext) -> Option<Value>`；
+  - `SealedProviderAccountBook` 约定：`eligible_provider(tenant_id, account_id,
+    account_generation, source_lock)` 对应 P4 `bound_dispatch`（active +
+    generation + 过期/来源资格）返回 provider；`sealed_credential_material(...)`
+    对应 P4 `reveal_credential` 解封后的规范化账号 JSON（secret + public +
+    identity）；任一失败/错误都 fail closed（返回 `None`），错误文本不得含凭据；
+  - `SealedAccountResolver<B>` / `sealed_account_resolver`：要求 tenant_id、
+    account_id 非空且 generation>=1；`build_runtime_account_record` 要求
+    `secret` 非空、`id`/`provider`（若存在）与验证后的调用上下文/资格一致，生成
+    `{id,provider,identity,secret,public[,desktop]}`；非 JSON 原始 token、缺失
+    secret、不匹配 id/provider、非对象 public、超 32 KiB 等一律拒绝，错误信息
+    不包含凭据材料；
+  - `AccountResolvingHostBridge` / `provider_host_bridge(policy, accounts)`：
+    只对声明 `accounts.cas.v1` 的 provider 家族、且携带 InvocationContext 的
+    `account.get` 调用 resolver；缺失上下文/未声明能力/解析失败返回 `forbidden`；
+    `account.update`、`state.get`、`state.compare_exchange` 固定返回
+    `unimplemented`（不绕过 P4 账号库 CAS/generation 围栏）；其余 `clock.*`、
+    `http.*`、`stream.*`、`log.write` 等委托 `ProviderHost`。
+- 凭据边界（如实说明）：凭据不会进入 invocation params、worker 环境变量、日志
+  或浏览器响应；P4 sealed store 与解封密钥只存在于父进程。由于 A2A provider ABI
+  规定 `account.get` 必须向插件返回账号记录（含 `secret`）才能让原始插件构造
+  上游鉴权头/刷新令牌，该宿主回包（仅限已声明 `accounts.cas.v1`、账号 active、
+  tenant/account/generation 匹配）会把记录送入隔离 worker。若要求明文凭据连
+  worker 内存也绝不出现，只能按插件做宿主侧 HTTP 凭据注入，通用 A2A ABI 不
+  支持，作为后续阻塞项单列。
+
+## 7. 本地验证与需要 CI 验证的项
 
 本地已执行（禁止本地 cargo 编译，按约定）：
 
@@ -151,7 +219,8 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
 
 - `cargo test`（默认 features 与 `--no-default-features`/sea-orm 组合）：
   `src/plugin_runtime/*` 单测（wasmtime 合成模块、QuickJS 沙箱、collector
-  `PathGuard`/SQLite、IPC 状态机、registry 版本固定/故障隔离、auth 绑定）与
+  `PathGuard`/SQLite、IPC 状态机、registry 版本固定/故障隔离/排空/卸载、
+  assembly 批准制品摘要校验与 resolver 适配器、auth 绑定）与
   `tests/plugin_runtime_worker_process.rs` 真实子进程测试；
 - `cargo clippy --workspace --all-targets -- -D warnings`；首轮可能需处理 lint；
 - 浏览器 e2e 不在本 P3 改动范围（未改前端）；现有 `tests/e2e/plugin-*.mjs`
@@ -160,10 +229,27 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
   Agent2LocalCollectors 与 Magpie 包 ZIP 摘要后，再补真实登录/续期/模型/路由/
   取消/回滚验收；Magpie 需另行确定固定 Bun 进程宿主。
 
-## 7. 已知阻塞
+## 8. 已知阻塞
 
 1. A2A v3.7.2 原始包字节不在本仓库/本机（仅离线证据/源码预览），无法声明原包兼容。
 2. 真实账号登录/续期/模型同步/路由与取消验收尚未对原包执行。
 3. 喜鹊提供商脚本缺少固定 Bun 脚本宿主，保持 `blocked`。
 4. 本地无 Rust 编译环境，全部 Rust 验证依赖 CI；`tests/plugin_runtime_worker_process.rs`
    依赖 CI 的 `CARGO_BIN_EXE_aigx`。
+5. **装配接线仍需集成层调用**：P2 插件中心不保存原包/模块字节（仅审批元数据），
+   bootstrap/安装完成后必须把已批准版本的 `archive_sha256`/`module_sha256`/
+   `permissions_policy` 与真实包字节（或受控路径）交给
+   `install_approved_runner(_global)`；无字节时保持未安装/`blocked`，不得激活。
+   真实原包接入后还需在 CI/验收环境做端到端验证。
+6. **P4 适配器实现**：`SealedProviderAccountBook` 需由 `provider_accounts` 侧实现
+   （活跃/过期/来源锁 + `reveal_credential`）并注入 `provider_host_bridge`；
+   当前主分支尚未落地该胶水，未注入时不返回任何账号记录（fail closed）。
+   `account.update`/`state.*` 仍为 `unimplemented`：若原包在 `token.refresh` 中
+   依赖 `account.update` 写回新凭据，需要在 P4 账号库 CAS 接口上补齐宿主侧
+   update 适配（并保持 generation/revision 围栏），否则续期插件链路可能失败。
+7. **P5 统一**：`checkin_runtime.rs` 目前有私有的 `CheckinAccountRecords`/
+   `AccountResolvingHostBridge`/`provider_host_bridge` 实现；合并后应改为复用
+   `plugin_runtime::assembly` 的 `RuntimeAccountResolver` 与
+   `provider_host_bridge`（带 `accounts.cas.v1` 能力检查），避免两套解析语义。
+8. **凭据送 worker 的 ABI 取舍**：见第 6 节末尾；如需“明文凭据绝不进入 worker
+   内存”则必须改为宿主侧按插件注入上游凭据，超出通用 A2A 插件 ABI。
