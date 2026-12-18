@@ -67,7 +67,7 @@ pub(crate) enum Refusal {
     UnsupportedMatch,
 }
 
-pub(super) fn parse_cron(cron: &str) -> Result<Cron, Refusal> {
+pub(crate) fn parse_cron(cron: &str) -> Result<Cron, Refusal> {
     if cron.len() > 160 || !cron.is_ascii() || cron.split_ascii_whitespace().count() != 5 {
         return Err(Refusal::Invalid);
     }
@@ -75,7 +75,7 @@ pub(super) fn parse_cron(cron: &str) -> Result<Cron, Refusal> {
     normalized.parse().map_err(|_| Refusal::Invalid)
 }
 
-pub(super) fn parse_timezone(timezone: &str) -> Result<Tz, Refusal> {
+pub(crate) fn parse_timezone(timezone: &str) -> Result<Tz, Refusal> {
     if timezone.len() > 64 {
         return Err(Refusal::Invalid);
     }

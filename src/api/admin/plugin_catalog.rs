@@ -18,6 +18,7 @@ use crate::{
 
 pub(crate) mod account_registry;
 pub(crate) mod provider_accounts;
+pub(crate) mod checkin;
 mod script_manifest;
 
 pub(crate) async fn handle_preview_script_manifest(

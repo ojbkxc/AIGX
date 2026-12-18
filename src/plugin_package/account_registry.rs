@@ -48,7 +48,7 @@ pub(crate) enum Refusal {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Status {
+pub(crate) enum Status {
     PreEnrolled,
     Revoked,
 }
@@ -56,12 +56,12 @@ enum Status {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Account {
-    id: String,
-    instance_id: String,
-    revision: u64,
-    status: Status,
-    source_lock: Lock,
-    runtime_authorized: bool,
+    pub(crate) id: String,
+    pub(crate) instance_id: String,
+    pub(crate) revision: u64,
+    pub(crate) status: Status,
+    pub(crate) source_lock: Lock,
+    pub(crate) runtime_authorized: bool,
 }
 
 #[derive(Deserialize)]
@@ -366,6 +366,16 @@ impl<'a> Registry<'a> {
         Ok(book.accounts)
     }
 
+    pub(crate) fn get(&self, account_id: &str) -> anyhow::Result<Account> {
+        anyhow::ensure!(canonical_uuid(account_id), Refusal::Input);
+        let book = self.store.get::<Book>(KEY)?.ok_or(Refusal::NotFound)?;
+        book.validate()?;
+        book.accounts
+            .into_iter()
+            .find(|account| account.id == account_id)
+            .ok_or_else(|| Refusal::NotFound.into())
+    }
+
     pub(crate) fn create(&self, source_lock: Lock, actor: String) -> anyhow::Result<Account> {
         anyhow::ensure!(actor_valid(&actor), Refusal::Input);
         // The source book is append-only in live operations, including restore.
@@ -563,6 +573,15 @@ impl<'a> Registry<'a> {
                 book.catalogs.remove(&account_id);
                 Ok((book, vec![event]))
             })?;
+        if let Err(error) = crate::plugin_package::checkin::on_account_revoked(
+            self.store,
+            &expected_id,
+            chrono::Utc::now().timestamp_millis(),
+        ) {
+            tracing::warn!(
+                "plugin check-in ledger could not be disabled after revocation: {error}"
+            );
+        }
         book.accounts
             .into_iter()
             .find(|account| account.id == expected_id)

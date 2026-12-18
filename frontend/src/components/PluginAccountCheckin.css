@@ -1,0 +1,5 @@
+.plugin-account-checkin { flex: 1 0 100%; min-width: 0; padding-top: 4px; }
+.plugin-account-checkin p { margin: 6px 0; }
+.plugin-account-checkin .plugin-account-checkin-advanced,
+.plugin-account-checkin .plugin-account-checkin-history { margin-top: 8px; }
+.plugin-account-checkin .form-group { max-width: 320px; }

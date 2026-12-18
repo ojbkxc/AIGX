@@ -716,6 +716,34 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::provider_accounts::step),
         )
         .route(
+            "/api/plugins/checkins",
+            get(api::admin::plugin_catalog::checkin::list),
+        )
+        .route(
+            "/api/plugins/checkins/accounts/:id",
+            get(api::admin::plugin_catalog::checkin::detail),
+        )
+        .route(
+            "/api/plugins/checkins/accounts/:id/run",
+            post(api::admin::plugin_catalog::checkin::run),
+        )
+        .route(
+            "/api/plugins/checkins/accounts/:id/schedule",
+            put(api::admin::plugin_catalog::checkin::schedule),
+        )
+        .route(
+            "/api/plugins/checkins/accounts/:id/capability",
+            put(api::admin::plugin_catalog::checkin::capability),
+        )
+        .route(
+            "/api/plugins/checkins/accounts/:id/verify",
+            post(api::admin::plugin_catalog::checkin::verify),
+        )
+        .route(
+            "/api/plugins/checkins/accounts/:id/history",
+            get(api::admin::plugin_catalog::checkin::history),
+        )
+        .route(
             "/api/plugins/script/manifest/preview",
             post(api::admin::plugin_catalog::handle_preview_script_manifest),
         )

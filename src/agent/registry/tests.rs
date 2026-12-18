@@ -440,6 +440,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "插件供应账号预登记、模型审核和撤销仅供人工管理员，不开放给 AI 运维",
         ),
         (
+            "/api/plugins/checkins",
+            "上游供应账号签到、计划与核对仅供人工管理员，不触及客户钱包签到，不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/catalog/preview",
             "由管理员上传外部目录 JSON 的静态预览，不联网、不执行；不开放给 AI 运维",
         ),
