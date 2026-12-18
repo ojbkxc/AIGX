@@ -16,13 +16,12 @@
 //! reported as a successful check-in.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Notify;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::plugin_package::task_calendar;
@@ -347,34 +346,50 @@ pub(crate) struct ScheduleInput {
 /// to the runner's cancel handle and kill an in-flight worker. The signal is
 /// advisory only: a timed-out or cancelled claim is still treated as
 /// indeterminate and never automatically replayed.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone)]
 pub(crate) struct HostCancel {
-    cancelled: Arc<AtomicBool>,
-    notify: Arc<Notify>,
+    tx: Arc<watch::Sender<bool>>,
+    rx: watch::Receiver<bool>,
+}
+
+impl Default for HostCancel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for HostCancel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostCancel")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
 }
 
 impl HostCancel {
     pub(crate) fn new() -> Self {
-        Self::default()
+        let (tx, rx) = watch::channel(false);
+        Self {
+            tx: Arc::new(tx),
+            rx,
+        }
     }
 
     pub(crate) fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
+        self.tx.send_replace(true);
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
+        *self.rx.borrow()
     }
 
     pub(crate) async fn cancelled(&self) {
+        let mut rx = self.rx.clone();
         loop {
-            let notified = self.notify.notified();
-            if self.is_cancelled() {
+            if *rx.borrow() {
                 return;
             }
-            notified.await;
-            if self.is_cancelled() {
+            if rx.changed().await.is_err() {
                 return;
             }
         }
@@ -1930,7 +1945,7 @@ pub(crate) fn spawn_worker(state: crate::api::openai::AppState) {
 #[cfg(all(test, feature = "sqlite-kv"))]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     struct FakeHost {
