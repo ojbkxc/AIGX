@@ -461,7 +461,6 @@ fn source_refusal(reason: &plugin_package::source_match::Refusal) -> SourceRespo
 async fn source_upload<T, F>(
     state: &AppState,
     request: Request,
-    kind: PackageUploadKind,
     finish: F,
 ) -> Result<T, SourceResponseError>
 where
@@ -617,6 +616,7 @@ impl PackageUploadKind {
 async fn inspect_package_upload<T, F>(
     state: &AppState,
     request: Request,
+    kind: PackageUploadKind,
     finish: F,
 ) -> Result<T, (StatusCode, Json<Value>)>
 where
