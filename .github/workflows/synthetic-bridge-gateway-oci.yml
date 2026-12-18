@@ -35,6 +35,7 @@ on:
       - src/app/bridge_gateway_paced_tests.rs
       - src/plugin_package/receipts.rs
       - src/hub.rs
+      - src/runtime_capacity.rs
       - src/plugin_trial/mod.rs
 
 permissions:

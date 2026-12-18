@@ -634,7 +634,7 @@ fn enter(
 
 /// 非阻塞准入：容量足够立即返回票据，否则返回 `Err(())`。
 pub fn try_acquire(class: Class, provider: &str) -> Result<Ticket, ()> {
-    let manager = manager().clone();
+    let manager = manager();
     let (limits, provider_limits) = runtime_limits();
     let caller = caller_label();
     let mut state = manager
@@ -791,10 +791,21 @@ pub fn snapshot() -> Value {
     let revision = revision_of(&configured);
     let resources = sample();
     let limits = effective(&configured, resources);
-    let state = manager()
-        .state
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    // Copy one consistent set of counters under the admission lock. Do not
+    // serialize settings/maps or build the response while holding that lock.
+    let (active, memory, queued, queue_bytes, rejected) = {
+        let state = manager()
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        (
+            state.active,
+            state.memory,
+            state.waiters.len(),
+            state.queue_bytes,
+            state.rejected,
+        )
+    };
     json!({
         "settings": configured,
         "revision": revision,
@@ -802,18 +813,18 @@ pub fn snapshot() -> Value {
         "effective": limits,
         "resources": resources,
         "usage": {
-            "conversations": state.active[0],
-            "interactive": state.active[1],
-            "background": state.active[2],
-            "images": state.active[3],
-            "connections": state.active[4],
-            "memoryBytes": state.memory,
-            "queued": state.waiters.len(),
-            "queueBytes": state.queue_bytes,
-            "requests": state.active[5],
-            "imageRequests": state.active[6],
+            "conversations": active[0],
+            "interactive": active[1],
+            "background": active[2],
+            "images": active[3],
+            "connections": active[4],
+            "memoryBytes": memory,
+            "queued": queued,
+            "queueBytes": queue_bytes,
+            "requests": active[5],
+            "imageRequests": active[6],
         },
-        "rejected": state.rejected,
+        "rejected": rejected,
     })
 }
 
