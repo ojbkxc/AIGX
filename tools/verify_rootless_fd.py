@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import subprocess
@@ -45,7 +46,7 @@ config = {
             "defaultAction": "SCMP_ACT_ERRNO",
             "syscalls": [{"action": "SCMP_ACT_ALLOW", "names": (
                 "read write close fstat newfstatat fcntl pread64 execve brk mmap mprotect munmap "
-                "fstatfs openat openat2 statx "
+                "fstatfs openat openat2 statx getdents64 "
                 "arch_prctl set_tid_address set_robust_list rseq prlimit64 getrandom readlink "
                 "readlinkat exit exit_group"
             ).split()}],
@@ -72,6 +73,23 @@ def running_pid(proc, label):
                 return pid
         time.sleep(.05)
     raise TimeoutError("OCI process never reached the synchronization point")
+
+
+def wait_guest_ready(proc):
+    expected = b"READY\n"
+    actual = bytearray()
+    deadline = time.monotonic() + 8
+    while len(actual) < len(expected):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+            raise TimeoutError("OCI guest did not announce readiness")
+        chunk = os.read(proc.stdout.fileno(), len(expected) - len(actual))
+        if not chunk:
+            _, err = proc.communicate(timeout=2)
+            raise RuntimeError(f"OCI guest did not start: {err[-2048:]!r}")
+        actual.extend(chunk)
+        if not expected.startswith(actual):
+            raise RuntimeError("unexpected OCI guest readiness frame")
 
 
 def attest(pid):
@@ -108,6 +126,7 @@ def exercise(case, expected, marker):
             pass_fds=(3,), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=runtime_env, start_new_session=True,
         )
+        wait_guest_ready(proc)
         attest(running_pid(proc, label))
         out, err = proc.communicate(input=b"G", timeout=15)
         if (proc.returncode, out) != (expected, marker) or err:

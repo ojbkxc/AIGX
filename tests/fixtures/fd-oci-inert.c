@@ -10,6 +10,7 @@ int main(void) {
     unsigned char bytes[8];
     char gate;
     struct stat st;
+    if (write(STDOUT_FILENO, "READY\n", 6) != 6) return 44;
     if (read(STDIN_FILENO, &gate, 1) != 1 || gate != 'G') return 43;
     int mode = fcntl(3, F_GETFL);
     int seals = fcntl(3, F_GET_SEALS);
