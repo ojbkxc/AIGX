@@ -184,3 +184,47 @@ fn concurrent_review_writers_use_the_same_catalog_revision() {
     assert_eq!(current.catalog_revision, 2);
     assert_eq!(current.approved_model_ids, winner.approved_model_ids);
 }
+
+#[test]
+fn route_preflight_is_exact_and_tracks_review_with_no_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let a = enroll(&store);
+    let b = enroll(&store);
+    let registry = Registry::new(&store).unwrap();
+    let snapshot = |id: &str| serde_json::to_value(registry.catalog(id).unwrap()).unwrap();
+    assert_eq!(snapshot(&a.id)["route_preflight"], json!([]));
+    stage(&registry, &a.id, 0, &["Model", "model"]);
+    stage(&registry, &b.id, 0, &["Model"]);
+    action(&registry, &a.id, 1, "approve", Some(&["Model"])).unwrap();
+
+    let before = store.get::<Value>(KEY).unwrap();
+    let preview = snapshot(&a.id);
+    let other = snapshot(&b.id);
+    assert_eq!(preview["account_id"], a.id);
+    assert_eq!(preview["account_revision"], 1);
+    assert_eq!(preview["catalog_revision"], 2);
+    assert_eq!(preview["source_lock"], json!(a.source_lock));
+    assert_eq!(preview["customer_visible"], false);
+    assert_eq!(
+        preview["route_preflight"],
+        json!([
+            {"model_id": "Model", "route_eligible": false, "reason": "publication_blocked"},
+            {"model_id": "model", "route_eligible": false, "reason": "model_not_approved"}
+        ])
+    );
+    assert_eq!(
+        other["route_preflight"],
+        json!([{"model_id": "Model", "route_eligible": false, "reason": "model_not_approved"}])
+    );
+    assert_eq!(before, store.get::<Value>(KEY).unwrap());
+
+    action(&registry, &a.id, 2, "revoke", None).unwrap();
+    assert_eq!(
+        snapshot(&a.id)["route_preflight"],
+        json!([
+            {"model_id": "Model", "route_eligible": false, "reason": "review_revoked"},
+            {"model_id": "model", "route_eligible": false, "reason": "review_revoked"}
+        ])
+    );
+}

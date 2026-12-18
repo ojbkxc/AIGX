@@ -1878,6 +1878,17 @@ try {
       return count;
     };
     const beforeDirectCall = await readRouteFixtureCount();
+    const adminPreflight = await api(base, 'GET', draftPath(row), undefined, adminToken);
+    const readPreflight = adminPreflight.body?.data?.catalog;
+    const expectedPreflight = [onlyDraft, 'deepseek-chat'].map((model_id) => ({
+      model_id, route_eligible: false, reason: 'publication_blocked',
+    }));
+    if (!adminPreflight.ok || readPreflight?.catalog_revision !== 2 ||
+        JSON.stringify(readPreflight.source_lock) !== JSON.stringify(row.source_lock) ||
+        JSON.stringify(readPreflight.route_preflight) !== JSON.stringify(expectedPreflight) ||
+        await readRouteFixtureCount() !== beforeDirectCall) {
+      throw new Error('管理员模型路由预演必须按已审核的账号版本返回且不调用上游');
+    }
     const unpublishedRoute = await api(base, 'POST', '/v1/chat/completions', {
       ...routeFixtureBody, model: onlyDraft,
     }, ordinary.key);

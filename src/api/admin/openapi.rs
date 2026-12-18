@@ -1399,7 +1399,7 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "按准确原包记录预登记供应账号，不接受凭据或授权运行", "id, version, target, catalog_sha256, archive_sha256, archive_bytes")
         },
         "/api/plugins/accounts/pre-enrollments/{id}/catalog": {
-            "get": op_params("插件", "读取预登记账号的模型草稿、审核状态及发布阻塞原因", &[path_param("id")]),
+            "get": op_params("插件", "读取预登记账号的精确模型标识、审核状态及逐模型路由预演（不会派发）", &[path_param("id")]),
             "put": plugin_account_catalog_stage_op(),
             "post": plugin_account_catalog_change_op()
         },

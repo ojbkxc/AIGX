@@ -122,6 +122,13 @@ struct CatalogDraft {
 }
 
 #[derive(Serialize)]
+struct ModelRoutePreflight {
+    model_id: String,
+    route_eligible: bool,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
 pub(crate) struct Catalog {
     instance_id: String,
     account_id: String,
@@ -132,6 +139,9 @@ pub(crate) struct Catalog {
     origin: &'static str,
     state: &'static str,
     approved_model_ids: Vec<String>,
+    // Administrative explanation for this exact account, source lock and
+    // catalog revision; not an authorization or customer-visible route.
+    route_preflight: Vec<ModelRoutePreflight>,
     publication_blockers: [&'static str; 3],
     published: bool,
     customer_visible: bool,
@@ -151,6 +161,20 @@ impl Catalog {
                 (record.catalog_revision, record.model_ids, state, approved)
             }
         };
+        let route_preflight = model_ids
+            .iter()
+            .map(|id| ModelRoutePreflight {
+                model_id: id.clone(),
+                route_eligible: false,
+                reason: if state == "revoked" {
+                    "review_revoked"
+                } else if approved_model_ids.contains(id) {
+                    "publication_blocked"
+                } else {
+                    "model_not_approved"
+                },
+            })
+            .collect();
         Self {
             instance_id: account.instance_id.clone(),
             account_id: account.id.clone(),
@@ -161,6 +185,7 @@ impl Catalog {
             origin: "manual_staging",
             state,
             approved_model_ids,
+            route_preflight,
             publication_blockers: PUBLICATION_BLOCKERS,
             published: false,
             customer_visible: false,
