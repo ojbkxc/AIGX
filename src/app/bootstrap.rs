@@ -1291,6 +1291,10 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     // 管理员上游账号；宿主接到隔离运行器的 pinned lease/凭据上下文，
     // 未安装可用 provider runner 时仍返回不可用且不占用当日去重槽位。
     crate::plugin_package::checkin_runtime::install_runtime_host();
+    // 插件供应账号登录/续期运行时驱动：无条件安装；无可用 pinned provider
+    // runner 时各入口 fail-closed（not_ready/forbidden），不伪造授权成功。
+    #[cfg(feature = "sqlite-kv")]
+    crate::plugin_package::login_runtime::install_runtime_login_driver();
     crate::plugin_package::checkin::spawn_worker(state.clone());
     tracing::info!("plugin check-in scheduler loop started (auto check-in default off)");
 

@@ -2184,11 +2184,12 @@ try {
       expected_revision: 1, action: 'poll',
     }, adminToken);
     const anonymousLogin = await api(base, 'POST', `${providerAccountsPath}/${providerRowA.id}/login`, { expected_revision: 1 }, '');
-    if (anonymousLogin.status !== 401 || loginBlocker.status !== 409 || stepBlocker.status !== 409 ||
-        JSON.stringify(loginBlocker.body?.blockers) !== JSON.stringify(['runner_unavailable']) ||
-        JSON.stringify(stepBlocker.body?.blockers) !== JSON.stringify(['runner_unavailable']) ||
+    if (anonymousLogin.status !== 401 || loginBlocker.status !== 409 || stepBlocker.status !== 404 ||
+        JSON.stringify(loginBlocker.body?.blockers) !== JSON.stringify(['plugin_login_failed']) ||
+        loginBlocker.body?.plugin_error_code !== 'not_ready' ||
+        JSON.stringify(stepBlocker.body).includes('runner_unavailable') ||
         loginBlocker.text.includes('enc1:') || JSON.stringify(stepBlocker.body).includes('context')) {
-      throw new Error('插件授权登录/步骤在运行器未接入时须返回明确的 runner_unavailable 阻塞');
+      throw new Error('插件授权登录在运行器未就绪时须返回 plugin_login_failed/not_ready，未知会话步骤须返回 404');
     }
     const providerRevoke = () => api(base, 'POST', `${providerAccountsPath}/${providerRowA.id}/revoke`, { expected_revision: 1 }, adminToken);
     const providerRevokes = await Promise.all([providerRevoke(), providerRevoke()]);
@@ -2204,7 +2205,7 @@ try {
     if (!cleanupProviderB.ok || !cleanupProviderChannel.ok) {
       throw new Error('插件供应账号验收清理失败');
     }
-    log('PASS — 插件供应账号双租户隔离、运行器阻塞诚实返回、并发撤销与迟到登录围栏');
+    log('PASS — 插件供应账号双租户隔离、未就绪运行器诚实失败、并发撤销与迟到登录围栏');
     log('PASS — 插件模型草稿账号隔离、并发撤销后不可读，且不改变 API 与网页模型目录');
 
     // P7: approved plugin route network with authoritative validation,
