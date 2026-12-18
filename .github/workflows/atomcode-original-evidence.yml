@@ -1,0 +1,105 @@
+name: Pinned AtomCode archive evidence
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/atomcode-original-evidence.yml
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-original:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(github.event.head_commit.message, '[atomcode-origin-evidence]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Inspect fixed publisher archive as bounded data only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-atomcode-origin.XXXXXX")"
+          trap 'rm -rf -- "$stage"' EXIT
+          curl --silent --show-error --fail --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
+            --max-filesize 4194304 -o "$stage/original.zip" \
+            'https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-atomcode-0.1.0-beta.2-wasm32-unknown-unknown.zip'
+          printf '%s  %s\n' 3a507e30bc32df58335e904c961f57f08203fe48dd159f363b70b4ced781c3ce "$stage/original.zip" |
+            sha256sum --check --strict
+          python3 - "$stage/original.zip" <<'PY'
+          import hashlib, json, re, stat, sys, zipfile
+          from pathlib import PurePosixPath
+
+          manifest_limit = 32 * 1024
+          module_limit = 16 * 1024 * 1024
+          # Known manifest at publisher source 694d5d95, individually checked
+          # against A2A v3.7.2 d11b649's static capability table. Not permission.
+          expected = set("""
+            http.v1 http.timeout.v1 accounts.cas.v1 settings.v1 sessions.v1 clock.v1 random.v1
+            locks.v1 catalog.v1 chat.stream.v1 login.forms.v1 checkin.rolling.v1 errors.v1
+            accounts.identity.v1 catalog.accounts.v1 state.v1 login.interaction.v1 tasks.v1
+          """.split())
+
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              entries = archive.infolist()
+              assert 1 <= len(entries) <= 128
+              seen = set()
+              for entry in entries:
+                  path = PurePosixPath(entry.filename)
+                  actual = entry.filename[:-1] if entry.is_dir() else entry.filename
+                  assert not path.is_absolute() and path.as_posix() == actual
+                  assert path.parts and len(path.parts) <= 16
+                  assert all(re.fullmatch(r"[A-Za-z0-9._@+-]{1,128}", part) and part not in (".", "..")
+                             for part in path.parts)
+                  assert path not in seen
+                  seen.add(path)
+                  assert not entry.flag_bits & 1  # no encrypted members
+                  assert stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG, stat.S_IFDIR)
+              assert sum(entry.file_size for entry in entries) <= 24 * 1024 * 1024
+              def manifest(name):
+                  member = archive.getinfo(name)
+                  assert not member.is_dir() and 0 < member.file_size <= manifest_limit
+                  with archive.open(member) as stream:
+                      content=stream.read(manifest_limit+1)
+                  assert len(content)==member.file_size
+                  def unique(pairs):
+                      d=dict(pairs)
+                      assert len(d)==len(pairs)
+                      return d
+                  return json.loads(content,object_pairs_hook=unique)
+              package=manifest("pack.json")
+              assert (package["id"],package["version"],package["protocol"])==("agent2api-wasm-atomcode","0.1.0-beta.2",1)
+              assert [p["id"] for p in package["providers"]]==["atomcode"]
+              assert package["entry"]=={"wasm32-unknown-unknown":"atomcode.wasm"}
+              permissions=manifest("wasm.json")
+              assert permissions["abi"]==1 and permissions["verified"] is False
+              assert permissions["memory_mib"]==64 and permissions["concurrency"]==8
+              actual=permissions["requires"]
+              assert isinstance(actual,list) and all(isinstance(x,str) for x in actual)
+              assert len(actual)==len(expected) and set(actual)==expected
+              assert len(permissions["origins"])==4
+              module=archive.getinfo("atomcode.wasm")
+              assert not module.is_dir() and 8 <= module.file_size <= module_limit
+              with archive.open(module) as stream:
+                  prefix=stream.read(8)
+                  assert prefix==b"\0asm\x01\0\0\0"
+                  digest=hashlib.sha256(prefix)
+                  count=len(prefix)
+                  while chunk:=stream.read(65536):
+                      count+=len(chunk)
+                      assert count<=module_limit
+                      digest.update(chunk)
+              assert count==module.file_size
+          # This run never extracts a file, compiles or executes a module.
+          print(f"atomcode-original-static-evidence version=0.1.0-beta.2 wasm_bytes={count} wasm_sha256={digest.hexdigest()} declared_capabilities={len(expected)} verified=false")
+          PY
