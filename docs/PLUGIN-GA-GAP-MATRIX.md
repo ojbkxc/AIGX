@@ -162,6 +162,35 @@
 2. 当前 `origin/main` 唯一已确认的新红是 `build frontend` 的 `static/` 漂移（`b2be6df2b` 未重建 `static/`）；需 lead 在合入批次里执行 `npm run sync:static` 并提交 `static/`。`cargo test` 与 `e2e (playwright)` 复核时仍在进行。
 3. `rootless-oci-fd` 失败是独立合成测试脚本复用 rootfs 与 runc 1.5.3 pathrs 的兼容问题，建议单独修测试脚本；与插件 GA 业务无直接关系。
 
+### 2.5 P1c 基线更新（`origin/main` `d8e2af1df`）与 rootless-oci-fd 脚本修复
+
+基线变动：lead 在 `97e76e13e` 之后推送 `d8e2af1df`（`chore(static): 重建前端产物以匹配 i18n 与 e2e 修复`），只重建 `static/`（`static/assets/*` 资源哈希变化，无源码变化；`VERSION` 仍为 1.0.231）。复核时 `origin/main` 最新提交为 `d8e2af1df`。
+
+| 任务 | 结果 | 证据与说明 |
+|---|---|---|
+| `alerts-lint` | success | https://github.com/ojbkxc/AIGX/actions/runs/50310188443 |
+| `Gateway benchmark binary` | skipped | 同 `head_sha=d8e2af1df` |
+| `e2e-browser` | **success**（14:05:58Z 完成） | https://github.com/ojbkxc/AIGX/actions/runs/50310188594 |
+| `CI` → `build frontend` | **success** | https://github.com/ojbkxc/AIGX/actions/runs/50310188746 （job `155186355057`）。`static/` 漂移已消除，i18n/lint/tsc/vitest/构建/产物校验/static 一致性全部通过 |
+| `CI` → `lint` / `cargo audit` / 6 组 `cargo check` / `route inventory gate` | success | 同 run |
+| `CI` → `cargo test`、`e2e (playwright)` | 14:06Z 查询时仍 in_progress | 同 run；需完成后确认最终结论 |
+
+**rootless-oci-fd 测试脚本修复（P1c，未 push，仅测试脚本）**
+
+- 提交：`e91e67d1e` `test(plugin): 为 rootless OCI 交接用例隔离独立 rootfs`（分支 `feat/plugin-ga-baseline`；只改 `tools/verify_rootless_fd.py`，不改生产代码）。
+- 改动：
+  1. 启动时显式检查输入 `rootfs/test` 存在；
+  2. 不再在模块加载时写 `bundle/config.json`；改为 `exercise()` 内为每个用例创建独立 `bundle/case-<label>/`：`0700` 的 `case-<label>` 与 `case-<label>/rootfs`，复制 `/test` 并 `chmod 0555`，在同一目录写入各自 `config.json`（`root.path="rootfs"`）；
+  3. `runc run --bundle` 改为指向该用例的 `case_bundle`；`state_dir` 仍由 `--root` 共享，容器标签仍唯一；结束后 `runc delete --force` 并断言 state 回收，随后删除该用例的 `case_bundle`。
+- 为何适配 runc 1.5.3（pathrs）：原脚本复用同一 rootfs，首个用例创建的 `/dev/stdin -> /proc/self/fd/0` 等符号链接会被下一用例的 `MkdirAllParentInRoot`/`hallucinateUnsafePath` 解析；新 PID 命名空间下 procfs 的 `/proc/1/fd/0` magiclink 目标是 `pipe:[...]`，runc 拼出 `<rootfs>/proc/1/fd/pipe:[...]` 并 `symlinkat` ENOENT（§2.4 已给日志与源码依据）。每个用例使用全新 rootfs 后，不存在上一用例留下的 `/dev/*` 链接，四个用例都走首次创建路径；同时避免了跨用例残留 `/dev`、`/proc` 挂载点目录的任何交互。
+- 验证状态：本机无 Linux user namespace / runc / Docker，**未在本机实跑**；仅做 Python 语法编译检查通过（`compile(...)`）。修复需要 lead 集成到 main 后由 `Rootless OCI synthetic descriptor handoff` workflow（其 `paths` 已包含 `tools/verify_rootless_fd.py`，推送时会自动触发；也可 `workflow_dispatch`）实跑确认。在 CI 变绿前，`rw`/`unsealed`/`wrong` 三个用例的客体断言仍记为**未验证**，不得宣称 rootless 验收通过。
+- 记录：`origin/main` 上 `rootless-oci-fd` 工作流最新记录仍为 `eacad9663` 的 failure（`50299929344`）；修复提交未合入前无需重复触发。
+
+**P1c 结论**
+
+1. 当前基线 `d8e2af1df` 上，`build frontend`（含 static 一致性）与 `e2e-browser` 均已转绿，`97e76e13e` 的 i18n/e2e 修复由 `static/` 重建补齐；仅剩 `cargo test`、`e2e (playwright)` 待完成（查询时 in_progress）。
+2. `rootless-oci-fd` 的根因已实证并给出仅测试脚本的最小修复（独立 rootfs/用例），提交 `e91e67d1e` 留在 baseline 分支等 lead 集成与 CI 实跑；不阻塞插件 GA 主链路。
+
 ## 3. 六大交付线缺口矩阵
 
 > 负责人为团队成员名（对应任务 P2–P8）。状态口径：未实现 / 仅预览 / 仅离线证据 / 合成测试 / 部分 / 阻塞。
