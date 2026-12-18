@@ -145,7 +145,7 @@ tokio-stream = "0.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # Wasm 插件沙箱：与 Agent2API v3.5.0-beta.1 同版本同特性集
 # （cranelift JIT + async + 仅 runtime/std，不带 wasi/wat 等额外面）。
-wasmtime = { version = "36.0.24", default-features = false, features = ["async", "cranelift", "runtime", "std"] }
+wasmtime = { version = "36.0.25", default-features = false, features = ["async", "cranelift", "runtime", "std"] }
 
 # Async
 async-trait = "0.1"
