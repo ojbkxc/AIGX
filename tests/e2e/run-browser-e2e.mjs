@@ -1767,6 +1767,40 @@ try {
     if (!created.ok || !row?.id || row.revision !== 1 || row.status !== 'pre_enrolled' || row.runtime_authorized !== false) {
       die('预登记不可授予运行资格');
     }
+    const second = await api(base, 'POST', preEnrollPath, source, adminToken);
+    const other = second.body?.data?.account;
+    if (!second.ok || !other?.id || other.id === row.id) throw new Error('草稿隔离验收需要第二个独立账号');
+    const accountPath = (account) => `${preEnrollPath}/${encodeURIComponent(account.id)}`;
+    const draftPath = (account) => `${accountPath(account)}/catalog`;
+    const putDraft = (account, revision, modelIds, token = adminToken) => api(
+      base, 'PUT', draftPath(account),
+      { expected_account_revision: account.revision, expected_catalog_revision: revision, model_ids: modelIds }, token,
+    );
+    const publicCatalog = async () => {
+      const listings = await Promise.all([
+        api(base, 'GET', '/v1/models', undefined, ordinary.key),
+        api(base, 'GET', '/api/models/available', undefined, adminToken),
+      ]);
+      if (listings.some((result) => !result.ok || ids(result).filter((id) => id === 'deepseek-chat').length !== 1)) {
+        throw new Error('草稿验收需要真实原生目录对照');
+      }
+      return listings.map((result) => ids(result).sort());
+    };
+    const previousCatalog = await publicCatalog();
+    const onlyDraft = 'Fixture-Plugin-Draft-Only';
+    const anonymousDraft = await putDraft(row, 0, [onlyDraft], '');
+    const staged = await putDraft(row, 0, [onlyDraft, 'deepseek-chat']);
+    const storedDraft = await api(base, 'GET', draftPath(row), undefined, adminToken);
+    const otherDraft = await api(base, 'GET', draftPath(other), undefined, adminToken);
+    const staleDraft = await putDraft(row, 0, ['must-not-replace']);
+    const draft = storedDraft.body?.data?.catalog;
+    const separate = otherDraft.body?.data?.catalog;
+    if (anonymousDraft.status !== 401 || !staged.ok || !storedDraft.ok || !otherDraft.ok || staleDraft.status !== 409 ||
+        draft?.account_id !== row.id || draft.catalog_revision !== 1 || draft.origin !== 'manual_staging' ||
+        draft.published !== false || !draft.model_ids?.includes(onlyDraft) || !draft.model_ids?.includes('deepseek-chat') ||
+        separate?.account_id !== other.id || separate.catalog_revision !== 0 || separate.model_ids?.length !== 0) {
+      throw new Error('手动模型草稿必须按账号隔离、拒绝过时写入且不可发布');
+    }
     const revoke = () => api(base, 'POST', `${preEnrollPath}/${encodeURIComponent(row.id)}/revoke`, { expected_revision: 1 }, adminToken);
     const results = await Promise.all([revoke(), revoke()]);
     const stored = await api(base, 'GET', preEnrollPath, undefined, adminToken);
@@ -1786,6 +1820,18 @@ try {
       }));
     }
     log('PASS — 插件供应账号可预登记及并发撤销，不授予运行权限');
+    const retiredDraft = await api(base, 'GET', draftPath(row), undefined, adminToken);
+    const [overlappingDraft, overlappingRevoke] = await Promise.all([
+      putDraft(other, 0, [onlyDraft]),
+      api(base, 'POST', `${accountPath(other)}/revoke`, { expected_revision: other.revision }, adminToken),
+    ]);
+    const racedDraft = await api(base, 'GET', draftPath(other), undefined, adminToken);
+    const nextCatalog = await publicCatalog();
+    if (retiredDraft.status !== 409 || ![200, 409].includes(overlappingDraft.status) || !overlappingRevoke.ok ||
+        racedDraft.status !== 409 || JSON.stringify(nextCatalog) !== JSON.stringify(previousCatalog)) {
+      throw new Error('撤销须关闭并发草稿；账号草稿不得新增客户模型或改动同名原生模型');
+    }
+    log('PASS — 手动模型草稿账号隔离、并发撤销后不可读，且不改变 API 与网页模型目录');
     await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
     const evidenceFixture = await renewalFixture.enable();
     await verifyWalletRenewalExpiry({

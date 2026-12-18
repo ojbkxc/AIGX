@@ -1,12 +1,15 @@
 //! Read only the declared metadata from an Agent2API QuickJS task archive.
 //! The JS body, icons, field defaults and signing material are never returned
 //! or interpreted, and no task is registered.
-use std::{collections::BTreeMap, io::Read};
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::Read,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{valid_id, valid_version, Archive, Finding};
+use super::{task_calendar, valid_id, valid_version, Archive, Finding};
 
 pub(super) const MAX_SCRIPT_BYTES: u64 = 256 * 1024;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
@@ -30,6 +33,34 @@ pub(super) struct TaskPreview {
     additional_fields: Vec<String>,
     manifest_supplied: bool,
     signature_declared: bool,
+    registration_review: RegistrationReview,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RegistrationReview {
+    scope: &'static str,
+    required_field_count: usize,
+    secret_field_count: usize,
+    findings: Vec<ReviewFinding>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewFinding {
+    InvalidDefaultCron,
+    InvalidDefaultTimezone,
+    InvalidDefaultTimeout,
+    InvalidFieldIdentifier,
+    DuplicateFieldIdentifier,
+    UnsupportedFieldType,
+    InvalidFieldFlags,
+    UnknownFieldConditionReference,
+    InvalidActionIdentifier,
+    DuplicateActionIdentifier,
+    UnknownInlineActionTarget,
+    InvalidStatusIdentifier,
+    DuplicateStatusIdentifier,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -194,9 +225,160 @@ fn validate_header(header: &Header) -> Result<(), Finding> {
     Ok(())
 }
 
+fn declaration_id<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    let id = value.get(key)?.as_str()?.trim();
+    let starts_valid = id
+        .as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_');
+    if !starts_valid
+        || id.len() > 64
+        || matches!(id, "__proto__" | "prototype" | "constructor" | "signal")
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return None;
+    }
+    Some(id)
+}
+
+fn identifiers<'a>(
+    rows: &'a [Value],
+    key: &str,
+    findings: &mut Vec<ReviewFinding>,
+    invalid: ReviewFinding,
+    duplicate: ReviewFinding,
+) -> HashSet<&'a str> {
+    let mut identifiers = HashSet::with_capacity(rows.len());
+    let mut invalid_found = false;
+    let mut duplicate_found = false;
+    for row in rows {
+        match declaration_id(row, key) {
+            Some(id) => duplicate_found |= !identifiers.insert(id),
+            None => invalid_found = true,
+        }
+    }
+    if invalid_found {
+        findings.push(invalid);
+    }
+    if duplicate_found {
+        findings.push(duplicate);
+    }
+    identifiers
+}
+
+fn review(header: &Header) -> RegistrationReview {
+    use ReviewFinding::*;
+    let mut findings = Vec::new();
+    if header
+        .default_cron
+        .as_deref()
+        .is_some_and(|cron| task_calendar::parse_cron(cron).is_err())
+    {
+        findings.push(InvalidDefaultCron);
+    }
+    if header
+        .default_timezone
+        .as_deref()
+        .is_some_and(|zone| task_calendar::parse_timezone(zone).is_err())
+    {
+        findings.push(InvalidDefaultTimezone);
+    }
+    if header
+        .default_timeout
+        .is_some_and(|seconds| !(1..=300).contains(&seconds))
+    {
+        findings.push(InvalidDefaultTimeout);
+    }
+    let fields = identifiers(
+        &header.fields,
+        "key",
+        &mut findings,
+        InvalidFieldIdentifier,
+        DuplicateFieldIdentifier,
+    );
+    identifiers(
+        &header.actions,
+        "id",
+        &mut findings,
+        InvalidActionIdentifier,
+        DuplicateActionIdentifier,
+    );
+    identifiers(
+        &header.status_fields,
+        "key",
+        &mut findings,
+        InvalidStatusIdentifier,
+        DuplicateStatusIdentifier,
+    );
+    if header.fields.iter().any(|field| {
+        !matches!(
+            field.get("type").and_then(Value::as_str),
+            Some(
+                "text"
+                    | "password"
+                    | "textarea"
+                    | "number"
+                    | "switch"
+                    | "select"
+                    | "segmented"
+                    | "multiselect"
+            )
+        )
+    }) {
+        findings.push(UnsupportedFieldType);
+    }
+    if header.fields.iter().any(|field| {
+        ["required", "secret"]
+            .iter()
+            .any(|key| field.get(*key).is_some_and(|value| !value.is_boolean()))
+    }) {
+        findings.push(InvalidFieldFlags);
+    }
+    if header.fields.iter().any(|field| {
+        field.get("when").is_some_and(|condition| {
+            !condition.is_null()
+                && !condition
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .is_some_and(|key| fields.contains(key))
+        })
+    }) {
+        findings.push(UnknownFieldConditionReference);
+    }
+    if header.actions.iter().any(|action| {
+        action.get("placement").and_then(Value::as_str) == Some("inline")
+            && !action
+                .get("attachToField")
+                .and_then(Value::as_str)
+                .is_some_and(|key| fields.contains(key))
+    }) {
+        findings.push(UnknownInlineActionTarget);
+    }
+    RegistrationReview {
+        scope: "declared_identifiers_fields_and_schedule_defaults_only",
+        required_field_count: header
+            .fields
+            .iter()
+            .filter(|field| field.get("required").and_then(Value::as_bool) == Some(true))
+            .count(),
+        secret_field_count: header
+            .fields
+            .iter()
+            .filter(|field| {
+                field.get("secret").and_then(Value::as_bool) == Some(true)
+                    || field.get("type").and_then(Value::as_str) == Some("password")
+            })
+            .count(),
+        findings,
+    }
+}
+
 fn preview(mut header: Header, manifest_pack: Option<Pack>) -> Result<TaskPreview, Finding> {
     header.permissions.additional_fields = unhandled_keys(&header.permissions.unknown)?;
     header.permissions.unknown.clear();
+    let registration_review = review(&header);
     Ok(TaskPreview {
         additional_fields: unhandled_keys(&header.additional)?,
         id: header.id,
@@ -211,6 +393,7 @@ fn preview(mut header: Header, manifest_pack: Option<Pack>) -> Result<TaskPrevie
         status_field_count: header.status_fields.len(),
         manifest_supplied: manifest_pack.is_some(),
         signature_declared: manifest_pack.is_some_and(|pack| pack.signature.is_some()),
+        registration_review,
     })
 }
 

@@ -47,7 +47,7 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let input = read_json(request).await?;
+        let input = read_json(request, 4 * 1024).await?;
         run(state, move |registry| {
             Ok(serde_json::json!({"account": registry.create(input, actor)?}))
         })
@@ -68,9 +68,50 @@ pub(crate) async fn revoke(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let input = read_json(request).await?;
+        let input = read_json(request, 4 * 1024).await?;
         run(state, move |registry| {
             Ok(serde_json::json!({"account": registry.revoke(id, input, actor)?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        run(state, move |registry| {
+            Ok(serde_json::json!({"catalog": registry.catalog(&id)?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = id;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn stage_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input = read_json(request, 8 * 1024).await?;
+        run(state, move |registry| {
+            Ok(serde_json::json!({"catalog": registry.stage_catalog(id, input, actor)?}))
         })
         .await
     }
@@ -84,6 +125,7 @@ pub(crate) async fn revoke(
 #[cfg(feature = "sqlite-kv")]
 async fn read_json<T: serde::de::DeserializeOwned>(
     request: Request,
+    limit: usize,
 ) -> Result<T, (StatusCode, Json<Value>)> {
     let is_json = request
         .headers()
@@ -99,7 +141,7 @@ async fn read_json<T: serde::de::DeserializeOwned>(
     }
     let body = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        axum::body::to_bytes(request.into_body(), 4 * 1024),
+        axum::body::to_bytes(request.into_body(), limit),
     )
     .await
     .map_err(|_| error_response("Request body timed out", StatusCode::REQUEST_TIMEOUT))?

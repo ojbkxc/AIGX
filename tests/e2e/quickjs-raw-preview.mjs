@@ -11,14 +11,19 @@ export async function verifyRawTaskPreview({ base, adminToken }) {
   const receipts = '/api/plugins/package/receipts';
   const rawKind = 'scheduled_task_script';
   const cap = 256 * 1024;
-  const head = JSON.stringify({
+  const head = {
     id: 'raw-e2e-task', name: 'Inert E2E task', version: '1.0.0',
     defaultCron: '0 12 * * *', defaultTimezone: 'UTC',
     permissions: { domains: [], notify: false, captcha: false },
-    fields: [{ key: 'fixture', defaultValue: 'raw-e2e-hidden-default-391' }],
-    actions: [], statusFields: [],
-  });
-  const script = Buffer.from(`/* @agent2api-task-plugin\n${head}\n*/\n// raw-e2e-hidden-body-784\n`);
+    fields: [{
+      key: 'fixture', label: 'raw-e2e-hidden-label-177', type: 'password', required: true,
+      defaultValue: 'raw-e2e-hidden-default-391',
+    }],
+    actions: [{ id: 'check', label: 'raw-e2e-hidden-label-177', placement: 'inline', attachToField: 'fixture' }],
+    statusFields: [{ key: 'lastResult', label: 'raw-e2e-hidden-label-177' }],
+  };
+  const scriptFor = header => Buffer.from(`/* @agent2api-task-plugin\n${JSON.stringify(header)}\n*/\n// raw-e2e-hidden-body-784\n`);
+  const script = scriptFor(head);
   const sha = createHash('sha256').update(script).digest('hex');
   const admin = { authorization: `Bearer ${adminToken}` };
   const post = async (path, body, { kind, mime = 'text/javascript', authenticated = true, digest } = {}) => {
@@ -26,7 +31,8 @@ export async function verifyRawTaskPreview({ base, adminToken }) {
       headers: { 'content-type': mime, ...(authenticated ? admin : {}),
         ...(kind ? { 'x-plugin-package-kind': kind } : {}), ...(digest ? { 'x-plugin-sha256': digest } : {}) }, body });
     const text = await response.text();
-    assert.ok(!text.includes('raw-e2e-hidden-default-391') && !text.includes('raw-e2e-hidden-body-784'),
+    assert.ok(!text.includes('raw-e2e-hidden-default-391') && !text.includes('raw-e2e-hidden-body-784') &&
+      !text.includes('raw-e2e-hidden-label-177') && !text.includes('raw-e2e-hidden-reference-196'),
       'task source and field defaults must never be echoed');
     return { status: response.status, json: JSON.parse(text) };
   };
@@ -50,6 +56,24 @@ export async function verifyRawTaskPreview({ base, adminToken }) {
   assert.equal(data.inspection.layout, 'recognized');
   assert.deepEqual([data.inspection.scheduledTask.id, data.inspection.scheduledTask.version,
     data.inspection.scheduledTask.fieldCount], ['raw-e2e-task', '1.0.0', 1]);
+  assert.deepEqual(data.inspection.scheduledTask.registrationReview, {
+    scope: 'declared_identifiers_fields_and_schedule_defaults_only',
+    requiredFieldCount: 1, secretFieldCount: 1, findings: [],
+  });
+  const invalid = await post(inspect, scriptFor({
+    ...head, defaultCron: '* * * * * *', defaultTimezone: '+08:00', defaultTimeout: 301,
+    fields: [...head.fields, { key: 'fixture', type: 'opaque', when: { key: 'raw-e2e-hidden-reference-196' } }],
+    actions: [{ ...head.actions[0], attachToField: 'raw-e2e-hidden-reference-196' }],
+    statusFields: [{ key: '__proto__', label: 'raw-e2e-hidden-label-177' }],
+  }), { kind: rawKind });
+  assert.equal(invalid.status, 200);
+  assert.equal(invalid.json.data.inspection.layout, 'recognized', 'declaration findings do not change inspection acceptance');
+  assert.equal(invalid.json.data.authorization, 'not_granted');
+  assert.deepEqual(invalid.json.data.inspection.scheduledTask.registrationReview.findings, [
+    'invalid_default_cron', 'invalid_default_timezone', 'invalid_default_timeout',
+    'duplicate_field_identifier', 'invalid_status_identifier', 'unsupported_field_type',
+    'unknown_field_condition_reference', 'unknown_inline_action_target',
+  ]);
   const mismatch = await post(inspect, script, { kind: rawKind, digest: '0'.repeat(64) });
   assert.equal(mismatch.status, 200);
   assert.equal(mismatch.json.data.inspection.expectedDigest, 'mismatch');

@@ -58,6 +58,21 @@ pub(crate) enum Refusal {
     UnsupportedMatch,
 }
 
+pub(super) fn parse_cron(cron: &str) -> Result<Cron, Refusal> {
+    if cron.len() > 160 || !cron.is_ascii() || cron.split_ascii_whitespace().count() != 5 {
+        return Err(Refusal::Invalid);
+    }
+    let normalized = cron.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    normalized.parse().map_err(|_| Refusal::Invalid)
+}
+
+pub(super) fn parse_timezone(timezone: &str) -> Result<Tz, Refusal> {
+    if timezone.len() > 64 {
+        return Err(Refusal::Invalid);
+    }
+    timezone.parse().map_err(|_| Refusal::Invalid)
+}
+
 pub(crate) fn preview(query: Query) -> Result<Preview, Refusal> {
     let Query {
         cron,
@@ -66,19 +81,14 @@ pub(crate) fn preview(query: Query) -> Result<Preview, Refusal> {
         horizon_hours,
         limit,
     } = query;
-    if cron.len() > 160
-        || !cron.is_ascii()
-        || cron.split_ascii_whitespace().count() != 5
-        || timezone.len() > 64
-        || !(1..=MAX_HOURS).contains(&horizon_hours)
+    if !(1..=MAX_HOURS).contains(&horizon_hours)
         || !(1..=MAX_ITEMS).contains(&limit)
         || !(MIN_MS..MAX_MS).contains(&after_utc_ms)
     {
         return Err(Refusal::Invalid);
     }
-    let normalized = cron.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-    let cron: Cron = normalized.parse().map_err(|_| Refusal::Invalid)?;
-    let tz: Tz = timezone.parse().map_err(|_| Refusal::Invalid)?;
+    let cron = parse_cron(&cron)?;
+    let tz = parse_timezone(&timezone)?;
     let horizon_utc_ms = after_utc_ms
         .checked_add(i64::from(horizon_hours) * 60 * MINUTE_MS)
         .filter(|end| *end < MAX_MS)

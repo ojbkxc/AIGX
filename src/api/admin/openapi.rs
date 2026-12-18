@@ -139,6 +139,16 @@ fn op_body(tag: &str, summary: &str, body: &str) -> Value {
     v
 }
 
+fn plugin_account_catalog_stage_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "按账号及草稿版本替换精确模型标识，不执行发现、不发布",
+        "expected_account_revision, expected_catalog_revision, model_ids: exact string[] (max 32, 128 bytes each, 2048 total; [] clears; <= 256 revisions)",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
 fn plugin_account_revoke_op() -> Value {
     let mut endpoint = op_body(
         "插件",
@@ -1375,6 +1385,10 @@ fn paths_settings_ops() -> Value {
             "get": op("插件", "列出本地未启用的供应账号及撤销记录（默认禁用）"),
             "post": op_body("插件", "按准确原包记录预登记供应账号，不接受凭据或授权运行", "id, version, target, catalog_sha256, archive_sha256, archive_bytes")
         },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog": {
+            "get": op_params("插件", "读取预登记账号的手工模型草稿（未发布、不参与路由）", &[path_param("id")]),
+            "put": plugin_account_catalog_stage_op()
+        },
         "/api/plugins/accounts/pre-enrollments/{id}/revoke": {
             "post": plugin_account_revoke_op()
         },
@@ -1833,6 +1847,10 @@ mod tests {
         add("/api/plugins/capacity", &["get", "patch"]);
         add("/api/plugins/catalog/preview", &["post"]);
         add("/api/plugins/tasks/calendar/preview", &["post"]);
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog",
+            &["get", "put"],
+        );
         add("/api/plugins/accounts/pre-enrollments", &["get", "post"]);
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/revoke",

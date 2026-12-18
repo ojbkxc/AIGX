@@ -213,6 +213,119 @@ mod tests {
     }
 
     #[test]
+    fn manual_catalog_preserves_exact_ids_and_revocation_removes_it() {
+        use crate::plugin_package::account_registry::{
+            CatalogInput, Refusal as RegistryRefusal, Registry, RevokeInput,
+        };
+        use serde_json::{json, Value};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let store = FileStore::open(path.clone()).unwrap();
+        let zip = super::super::tests::package("fixture", "1.0.0");
+        let doc = super::super::tests::catalog(&zip, zip.len());
+        let lock = record(
+            &store,
+            &doc,
+            &zip,
+            Sha256::digest(&doc).into(),
+            "fixture",
+            "1.0.0",
+        )
+        .unwrap();
+        let registry = Registry::new(&store).unwrap();
+        let make_account = || {
+            serde_json::to_value(
+                registry
+                    .create(lock.clone(), "fixture-admin".into())
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let enrollment = make_account();
+        let other = make_account();
+        let id = enrollment["id"].as_str().unwrap();
+        let other_id = other["id"].as_str().unwrap();
+        let instance = enrollment["instance_id"].as_str().unwrap();
+        let make_request = |rev, ids: Value| -> CatalogInput {
+            serde_json::from_value(json!({
+                "expected_account_revision": 1,
+                "expected_catalog_revision": rev,
+                "model_ids": ids,
+            }))
+            .unwrap()
+        };
+
+        let empty = serde_json::to_value(registry.catalog(id).unwrap()).unwrap();
+        assert_eq!(empty["catalog_revision"], 0);
+        assert_eq!(empty["model_ids"], json!([]));
+        let draft = serde_json::to_value(
+            registry
+                .stage_catalog(
+                    id.into(),
+                    make_request(0, json!(["Vendor/Alpha", "vendor/Alpha"])),
+                    "fixture-admin".into(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(draft["model_ids"], json!(["Vendor/Alpha", "vendor/Alpha"]));
+        assert_eq!(draft["origin"], "manual_staging");
+        assert_eq!(draft["published"], false);
+        assert_eq!(draft["source_lock"], enrollment["source_lock"]);
+        assert_eq!(
+            serde_json::to_value(registry.catalog(other_id).unwrap()).unwrap()["model_ids"],
+            json!([])
+        );
+        assert!(matches!(
+            registry.stage_catalog(id.into(), make_request(0, json!([])), "fixture-admin".into()),
+            Err(error) if matches!(error.downcast_ref::<RegistryRefusal>(), Some(RegistryRefusal::Conflict))
+        ));
+        assert!(matches!(
+            registry.stage_catalog(id.into(), make_request(1, json!(["same", "same"])), "fixture-admin".into()),
+            Err(error) if matches!(error.downcast_ref::<RegistryRefusal>(), Some(RegistryRefusal::Input))
+        ));
+        let journal: Value = store
+            .get(&format!(
+                "plugin_account_pre_enrollment_audit:v1:{instance}:{id}:1:catalog:1"
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(journal["model_count"], 2);
+        assert!(journal.get("model_ids").is_none());
+
+        drop(store);
+        let reopened = FileStore::open(path.clone()).unwrap();
+        let registry = Registry::new(&reopened).unwrap();
+        assert_eq!(
+            serde_json::to_value(registry.catalog(id).unwrap()).unwrap(),
+            draft
+        );
+        let concurrent = FileStore::open(path).unwrap();
+        let second = Registry::new(&concurrent).unwrap();
+        registry
+            .revoke(
+                id.into(),
+                serde_json::from_value::<RevokeInput>(json!({"expected_revision": 1})).unwrap(),
+                "fixture-admin".into(),
+            )
+            .unwrap();
+        assert!(matches!(
+            second.stage_catalog(id.into(), make_request(1, json!(["Late/Model"])), "fixture-admin".into()),
+            Err(error) if matches!(error.downcast_ref::<RegistryRefusal>(), Some(RegistryRefusal::Conflict))
+        ));
+        assert!(matches!(
+            second.catalog(id),
+            Err(error) if matches!(error.downcast_ref::<RegistryRefusal>(), Some(RegistryRefusal::Conflict))
+        ));
+        let stored: Value = reopened
+            .get("plugin_account_pre_enrollments:v1")
+            .unwrap()
+            .unwrap();
+        assert!(stored.get("catalogs").is_none());
+    }
+
+    #[test]
     fn reverify_before_writing_then_pin_first_evidence_across_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileStore::open(dir.path().to_owned()).unwrap();
