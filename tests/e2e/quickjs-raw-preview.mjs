@@ -45,6 +45,7 @@ export async function verifyRawTaskPreview({ base, adminToken }) {
     return body.data.receipts;
   };
   const before = await list();
+  await verifyCollectorPreview({ inspect, post, list, before });
   const accepted = await post(inspect, script, { kind: rawKind, digest: sha });
   assert.equal(accepted.status, 200);
   assert.equal(accepted.json.success, true);
@@ -141,4 +142,44 @@ export async function verifyRawTaskPreview({ base, adminToken }) {
   if (process.env.AIGX_E2E_ORIGINAL_QUICKJS === 'true') {
     console.log('pinned-original-ai-status-watch-raw-preview-verified');
   }
+}
+
+// Synthetic Claude Code manifest shape. The module contains only the WASM header.
+async function verifyCollectorPreview({ inspect, post, list, before }) {
+  const zip = Buffer.from(
+    'UEsDBBQAAAAIAAAAIQANDSfFlgAAANcAAAAJAAAAcGFjay5qc29uVY7BCoMwEET/Zc8qam9eS0EvXppLT7LEYEPTrMS1UkL+' +
+    'vSulQk8Lb2ZnJoIdoQGcjOcaZ5trcs5oppBrh+toBIwGMniZsFjy4i2LqiiFaGQzUXgLcqTRDceriHMgJgHQVOI8hCZ++/6z' +
+    'Z+R7az2LcL31qr2o7jy0Xa8gZSDD9o4IGy7PU52v/uFp8797hA17WLGbIKUPUEsDBBQAAAAIAAAAIQB08w3RtQAAAPcAAAAJ' +
+    'AAAAd2FzbS5qc29uXY/NCsIwEITfZc+hUE/Sm/+KoqBFFJGQplsMTVzdphWRvrsRRdDb7uzMx+wDVGYgiQU0yKYwmEPiuUYB' +
+    'jNfaMFaQHECTtag9cVRUURODAG1Jl++R67M3DqOLVb4gdi/1KEBZSzfMJRP5F+QBmaoQEsBzI4nliRyGdNiCttkv0+konQ3k' +
+    'erVK5Wi5DaciIDKlyzXaH8u4t1j0e4M5tOIL/dD4z7obTqANZRw64rt0Jgu/drrtE1BLAwQUAAAACAAAACEAzjNLHAoAAAAI' +
+    'AAAAEAAAAGNsYXVkZV9jb2RlLndhc21jSCzOZWRgYAAAUEsBAhQDFAAAAAgAAAAhAA0NJ8WWAAAA1wAAAAkAAAAAAAAAAAAA' +
+    'AIABAAAAAHBhY2suanNvblBLAQIUAxQAAAAIAAAAIQB08w3RtQAAAPcAAAAJAAAAAAAAAAAAAACAAb0AAAB3YXNtLmpzb25Q' +
+    'SwECFAMUAAAACAAAACEAzjNLHAoAAAAIAAAAEAAAAAAAAAAAAAAAgAGZAQAAY2xhdWRlX2NvZGUud2FzbVBLBQYAAAAAAwAD' +
+    'AKwAAADRAQAAAAA=',
+    'base64',
+  );
+  const digest = '19e7a0dfd8f062c638f844cc385e2809e1abdb67f7e4f462c26321dcf36fe3b6';
+  assert.equal(createHash('sha256').update(zip).digest('hex'), digest);
+  const options = { kind: 'local_collector', mime: 'application/zip', digest };
+  assert.equal((await post(inspect, zip, { ...options, authenticated: false })).status, 401);
+  const response = await post(inspect, zip, options);
+  assert.equal(response.status, 200);
+  assert.equal(response.json.success, true);
+  const { data } = response.json;
+  assert.equal(data.mode, 'offline_archive_inspection');
+  assert.equal(data.runtime_compatibility, 'not_checked');
+  assert.equal(data.publisher_signature, 'not_checked');
+  assert.equal(data.authorization, 'not_granted');
+  assert.equal(data.inspection.expectedDigest, 'matched');
+  assert.equal(data.inspection.sha256, digest);
+  assert.equal(data.inspection.layout, 'recognized');
+  const collector = data.inspection.localCollector;
+  assert.deepEqual([collector.id, collector.collectorId, collector.version, collector.wasmHeaderPresent],
+    ['agent2api-collector-claude-code', 'claude-code', '0.1.0', true]);
+  assert.deepEqual(collector.rootCategoryCounts, { env_or_home: 1, home: 1 });
+  assert.deepEqual(collector.declaredCapabilities, ['collector.fs.v1', 'clock.v1', 'runtime.platform.v1']);
+  assert.ok(!JSON.stringify(response.json).includes('SYNTHETIC_'));
+  assert.deepEqual(await list(), before, 'collector preview never changes receipt storage');
+  console.log('synthetic-local-collector-static-preview-verified');
 }
