@@ -16,7 +16,11 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 # Cargo 声明显式实验目标；仅构建上下文需要源码，镜像仍只构建/带上 aigx。
-COPY tools/a2a-wasm-probe/main.rs ./tools/a2a-wasm-probe/main.rs
+# Cargo manifest paths for feature-gated probes; production still builds only aigx.
+COPY tools/a2a-wasm-probe/main.rs tools/a2a-wasm-probe/codearts.rs ./tools/a2a-wasm-probe/
+COPY tools/a2a-codearts-preview-worker/main.rs ./tools/a2a-codearts-preview-worker/main.rs
+COPY tools/a2a-codearts-preview-relay/main.rs ./tools/a2a-codearts-preview-relay/main.rs
+COPY tests/a2a_original_discovery.rs ./tests/a2a_original_discovery.rs
 # 编译期内联的外部资源：purge 预设正文（include_str! assets/purge-presets/**）
 # 与 plugin_theme 的宿主设计令牌（include_str! frontend/src/App.css）
 COPY assets ./assets

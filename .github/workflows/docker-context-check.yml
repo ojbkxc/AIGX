@@ -1,0 +1,65 @@
+name: Docker build context check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .dockerignore
+      - Dockerfile
+      - Cargo.toml
+      - .github/workflows/docker-context-check.yml
+  pull_request:
+    paths:
+      - .dockerignore
+      - Dockerfile
+      - Cargo.toml
+      - .github/workflows/docker-context-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  context-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check exact experimental Cargo source allowlist without builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import shlex, tomllib
+          from pathlib import Path
+
+          manifest = tomllib.loads(Path("Cargo.toml").read_text())
+          required = {
+              item["path"]
+              for kind in ("bin", "test")
+              for item in manifest.get(kind, [])
+              if "experimental-a2a-probe" in item.get("required-features", [])
+          }
+          assert "tools/a2a-wasm-probe/main.rs" in required
+          required.add("tools/a2a-wasm-probe/codearts.rs")
+          ignore = Path(".dockerignore").read_text().splitlines()
+          excluded = ignore.index("tools/")
+          expected_exceptions = {"!" + p for p in required if p.startswith("tools/")}
+          assert {x for x in ignore if x.startswith("!tools")} == expected_exceptions
+          assert all(ignore.index(x) > excluded for x in expected_exceptions)
+          dockerfile = Path("Dockerfile").read_text().splitlines()
+          copies = {
+              source for line in dockerfile if line.startswith("COPY ") and not line.startswith("COPY --")
+              for source in shlex.split(line)[1:-1]
+          }
+          assert required <= copies, sorted(required - copies)
+          assert all(Path(p).is_file() and not Path(p).is_symlink() for p in required)
+          build = 'RUN cargo build --release --locked --bin aigx --features "sqlite-kv,postgres"'
+          assert build in dockerfile
+          final_stage = dockerfile[max(i for i,line in enumerate(dockerfile) if line.startswith("FROM ")): ]
+          assert all("tools/" not in line for line in final_stage if line.startswith("COPY "))
+          print("Experimental source paths are available; runtime image still selects only aigx")
+          PY
+      - name: Run BuildKit copy-context check without building or publishing
+        run: docker buildx build --check --build-arg 'BUILDKIT_DOCKERFILE_CHECK=experimental=CopyIgnoredFile;error=true' .
