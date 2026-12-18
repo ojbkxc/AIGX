@@ -93,6 +93,8 @@ interface SubPlan {
   block_same_plan_overlap?: boolean;
   upgrade_group?: string;
   sort_order?: number;
+  /** 后端按精确套餐 ID 匹配后下发；缺失时不得宣传倍率/固定 30 天 */
+  usage_pack_ratio?: number | null;
   [key: string]: unknown;
 }
 
@@ -119,6 +121,11 @@ function walletAccountId(user: Pick<WalletUser, 'id'> | null | undefined): strin
   const id = user?.id;
   return typeof id === 'string' && id.trim() ? id
     : typeof id === 'number' && Number.isSafeInteger(id) ? String(id) : null;
+}
+
+/** Only show a usage multiplier when the server explicitly matched the exact plan ID. */
+function usagePackRatioText(ratio: unknown): string | null {
+  return typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0 ? String(ratio) : null;
 }
 
 const WALLET_SECTION_LABELS: Record<WalletSection, string> = {
@@ -603,6 +610,13 @@ export default function Wallet(): JSX.Element {
     // Same rounding as the current wallet endpoint, but the administrator can
     // change the conversion rate; the server still authorizes the purchase.
     const estimatedDebit = Math.trunc(raw > 0 ? raw + 0.999999 : raw);
+    const usageRatio = usagePackRatioText(p.usage_pack_ratio);
+    const existingPacks = mySubs
+      .filter((sub) => (sub.user_id == null || sub.user_id === accountId)
+        && sub.status === 'active'
+        && Number.isSafeInteger(sub.start_time) && Number.isSafeInteger(sub.end_time)
+        && sub.start_time <= subscriptionClock && subscriptionClock < sub.end_time)
+      .sort((a, b) => a.end_time - b.end_time || a.start_time - b.start_time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     setConfirmState({
       title: t('确认购买订阅'),
       message: (
@@ -611,10 +625,26 @@ export default function Wallet(): JSX.Element {
           {p.description && <><br />{p.description}</>}
           <br />{t('本次有效期')}：{fmtSubDuration(p)}
           <br />{t('每次购买单独计时，不会延长已有套餐的到期时间。')}
+          {usageRatio !== null && <><br />{t('用量计费倍率：×{{ratio}}', { ratio: usageRatio })}</>}
+          {usageRatio !== null && <><br />{t('本套餐每次购买为独立额度包，自购买生效起 30 天有效。')}</>}
+          <br />{t('已有额度包保留至原到期时间，不合并、不清空、不延长。')}
+          {existingPacks.map((pack) => {
+            const valid = typeof pack.amount_total === 'number' && Number.isSafeInteger(pack.amount_total) && pack.amount_total >= 0
+              && typeof pack.amount_used === 'number' && Number.isSafeInteger(pack.amount_used) && pack.amount_used >= 0;
+            const packRemaining = !valid ? '—'
+              : pack.amount_total === 0 ? t('不限')
+                : fmtQuotaUnit(Math.max(0, pack.amount_total - pack.amount_used));
+            return <span key={pack.id}><br />{t('现有额度包：{{name}} · 剩余 {{remaining}}，到期 {{expiry}}', {
+              name: pack.plan_name || pack.plan_id,
+              remaining: packRemaining,
+              expiry: formatDateTime(pack.end_time, i18n.language),
+            })}</span>;
+          })}
           {p.block_same_plan_overlap === true && <><br />{samePlanRenewalRule}</>}
           {p.upgrade_group && <><br />{t('购买后用户组')}：{p.upgrade_group}</>}
           {p.total_amount ? <><br />{t('订阅总配额')}：{fmtQuotaBoth(p.total_amount)}</> : null}
           <br />{t(walletOverflowPolicy(p.allow_wallet_overflow))}
+          <br />{t('购买不会自动续费。如需续费，请在「自动续费」中主动确认；自动续费仅从钱包扣款，不会自动充值。')}
           <br />{t('售价')}：{fmtYuan(Number(p.price || 0))}
           {Number.isSafeInteger(estimatedDebit) && <>
             <br />{t('预计扣除钱包额度：{{amount}}（以提交时为准）', {
@@ -930,7 +960,7 @@ export default function Wallet(): JSX.Element {
 
       {(section === 'overview' || section === 'subscriptions') && accountId && (
         <Card title={t('当前套餐额度包')}>
-          <p className="wallet-note">{t('每笔额度单独列出，按到期时间排列，不计入钱包余额。')}</p>
+          <p className="wallet-note">{t('每笔额度单独列出，按到期时间排列，不计入钱包余额；已过期额度包不计入当前可用额度，也不显示为当前额度包。')}</p>
           {subscriptionRead === 'loading' ? <p role="status">{t('加载中…')}</p> : null}
           {subscriptionRead === 'error' && !currentPacks.length ? <p role="alert">{t('部分数据加载失败，请刷新重试')}</p> : null}
           {subscriptionRead === 'ready' && !currentPacks.length ? <p>{t('当前没有有效套餐额度包。')}</p> : null}
@@ -955,7 +985,7 @@ export default function Wallet(): JSX.Element {
                     <td data-label={t('剩余额度')}>{!valid ? '—' : sub.amount_total === 0 ? t('不限') : fmtQuotaUnit(Math.max(0, sub.amount_total - sub.amount_used))}</td>
                     <td data-label={t('用量明细')}>{valid ? <>
                       <span>{split ? t('已结算用量') : t('已用（含预占）')}：{fmtQuotaUnit(split ? sub.amount_used - reserved : sub.amount_used)}</span>
-                      {split && reserved > 0 && <small className="wallet-unit-sub">{t('预占额度')}：{fmtQuotaUnit(reserved)}</small>}
+                      {split && <small className="wallet-unit-sub">{t('预占额度')}：{fmtQuotaUnit(reserved)}</small>}
                       <small className="wallet-unit-sub">{t('订阅总配额')}：{sub.amount_total === 0 ? t('不限') : fmtQuotaUnit(sub.amount_total)}</small>
                     </> : '—'}</td>
                     <td data-label={t('到期时间')}>
@@ -968,6 +998,11 @@ export default function Wallet(): JSX.Element {
               })}</tbody>
             </table>
           </div>}
+          {currentPacks.some((sub) => {
+            const valid = quotaValue(sub.amount_total) && quotaValue(sub.amount_used);
+            const reserved = sub.amount_reserved;
+            return valid && !(reserved !== undefined && quotaValue(reserved) && reserved <= sub.amount_used);
+          }) && <p className="wallet-note">{t('部分旧额度包未提供预占拆分，其中的「已用（含预占）」可能包含在途预占。')}</p>}
         </Card>
       )}
 
@@ -1074,7 +1109,9 @@ export default function Wallet(): JSX.Element {
             </div>
           )}
           <div className={`plans-grid${mySubs.length ? ' wallet-plans-grid--spaced' : ''}`}>
-            {subPlans.map((p) => (
+            {subPlans.map((p) => {
+              const usageRatio = usagePackRatioText(p.usage_pack_ratio);
+              return (
               <div key={p.id} className="plan-card wallet-plan-card">
                 <div className="plan-card-head wallet-plan-card-head">
                   <strong className="wallet-plan-name">{p.name}</strong>
@@ -1093,6 +1130,12 @@ export default function Wallet(): JSX.Element {
                     <span className="wallet-plan-meta-label">{t('周期重置')}</span>
                     <span>{fmtResetPeriod(p.quota_reset_period)}</span>
                   </div>
+                  {usageRatio !== null && (
+                    <div className="wallet-plan-meta">
+                      <span className="wallet-plan-meta-label">{t('用量倍率')}</span>
+                      <span>×{usageRatio}</span>
+                    </div>
+                  )}
                   {p.upgrade_group && (
                     <div className="wallet-plan-meta">
                       <span className="wallet-plan-meta-label">{t('专属分组')}</span>
@@ -1101,6 +1144,9 @@ export default function Wallet(): JSX.Element {
                   )}
                 </div>
                 <p className="wallet-plan-policy">{t('每次购买单独计时，不会延长已有套餐的到期时间。')}</p>
+                {usageRatio !== null && <p className="wallet-plan-policy">{t('本套餐每次购买为独立额度包，自购买生效起 30 天有效。')}</p>}
+                <p className="wallet-plan-policy">{t('已有额度包保留至原到期时间，不合并、不清空、不延长。')}</p>
+                <p className="wallet-plan-policy">{t('购买不会自动续费。如需续费，请在「自动续费」中主动确认；自动续费仅从钱包扣款，不会自动充值。')}</p>
                 {p.block_same_plan_overlap === true && <p className="wallet-plan-policy">{samePlanRenewalRule}</p>}
                 <p className="wallet-plan-policy">{t(walletOverflowPolicy(p.allow_wallet_overflow))}</p>
                 {p.description && (
@@ -1118,7 +1164,8 @@ export default function Wallet(): JSX.Element {
                     : buyingSubId === p.id ? t('购买中...') : t('余额购买')}
                 </Button>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           {otherPacks.length > 0 && <button type="button" aria-expanded={showOtherSubs}

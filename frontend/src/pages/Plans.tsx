@@ -42,6 +42,7 @@ interface PlanItem {
   downgrade_group?: string;
   sort_order?: number;
   billing_mode?: string;
+  usage_pack_ratio?: number | null;
   [key: string]: unknown;
 }
 
@@ -507,6 +508,9 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
       >
               <Select
                 label={t('套餐类型')}
+                hint={form.plan_type === 'subscription'
+                  ? t('固定用量包（如 Plus/Pro）需由后端按精确套餐 ID 匹配：匹配后购买页显示独立 30 天有效期与用量倍率（Plus ×0.85、Pro ×0.7225），并要求按量计费、有限额度、不重置。名称和会员档位标签本身不决定倍率。')
+                  : undefined}
                 value={form.plan_type}
                 onChange={(e) => setForm({ ...form, plan_type: e.target.value as 'once' | 'subscription' })}
               >
@@ -516,7 +520,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
               {form.plan_type === 'subscription' && (
                 <Select
                   label={t('会员档位')}
-                  hint={t('仅用于个人中心，不改变计费倍率或模型权限。新购和新绑定生效，既有订阅及自动续费不变。')}
+                  hint={t('仅用于个人中心展示，不决定用量倍率或模型权限；用量倍率由后端按精确套餐 ID 匹配（Plus ×0.85、Pro ×0.7225）。新购和新绑定生效，既有订阅及自动续费不变。')}
                   value={form.membership_tier}
                   onChange={(e) => setForm({ ...form, membership_tier: isMembershipTier(e.target.value) ? e.target.value : '' })}
                 >
@@ -710,6 +714,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
               <Input
                 label={t('描述')}
                 placeholder={t('可选')}
+                hint={t('用户钱包购买页与购买确认会显示价格、倍率、独立有效期、旧额度包保留与续费方式；此处描述作为补充说明。')}
                 value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })}
               />

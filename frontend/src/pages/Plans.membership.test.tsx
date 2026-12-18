@@ -54,6 +54,15 @@ describe('Plan membership edit form', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(api.upsertPlan).toHaveBeenCalledWith(expect.objectContaining({ membership_tier: null, plan_type: 'once' })));
   });
+
+  it('explains display-only membership labels and server-matched usage multipliers', async () => {
+    renderPlans();
+    fireEvent.click(await screen.findByRole('button', { name: '创建套餐' }));
+    fireEvent.change(screen.getByRole('combobox', { name: '套餐类型' }), { target: { value: 'subscription' } });
+    expect(screen.getByText(/固定用量包（如 Plus\/Pro）需由后端按精确套餐 ID 匹配/)).toBeTruthy();
+    expect(screen.getByText(/仅用于个人中心展示，不决定用量倍率或模型权限/)).toBeTruthy();
+    expect(screen.getByText(/用户钱包购买页与购买确认会显示价格、倍率/)).toBeTruthy();
+  });
 });
 
 describe('Plan repeat purchase setting', () => {
