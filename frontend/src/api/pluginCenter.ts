@@ -1,0 +1,511 @@
+import { authHeaders, handleUnauthorized } from './auth-session';
+
+const SOURCES_PATH = '/api/plugins/sources';
+const INSTALLS_PATH = '/api/plugins/installs';
+const SLUG = /^[a-z0-9-]{1,64}$/;
+const VERSION = /^[A-Za-z0-9.+-]{1,128}$/;
+const DIGEST = /^[0-9a-f]{64}$/;
+const KEY_ID = /^[A-Za-z0-9._-]{1,64}$/;
+
+const CATEGORIES = ['agent', 'web', 'scheduled_task', 'local_collector'] as const;
+const VERIFICATION_STATES = ['verified', 'unsigned', 'signature_invalid', 'digest_mismatch', 'layout_rejected'] as const;
+const SIGNATURE_STATES = ['not_checked', 'unsigned', 'signature_invalid', 'verified'] as const;
+const DIGEST_STATES = ['not_checked', 'matched', 'mismatch'] as const;
+const MODULE_DIGEST_STATES = ['not_checked', 'matched_catalog', 'computed_binding', 'mismatch'] as const;
+const PLUGIN_STATES = ['approved', 'enabled', 'disabled', 'uninstalled'] as const;
+
+export type Category = typeof CATEGORIES[number];
+export type VerificationState = typeof VERIFICATION_STATES[number];
+export type SignatureState = typeof SIGNATURE_STATES[number];
+export type DigestState = typeof DIGEST_STATES[number];
+export type ModuleDigestState = typeof MODULE_DIGEST_STATES[number];
+export type PluginState = typeof PLUGIN_STATES[number];
+
+export type TrustedKey = { key_id: string; public_key: string };
+export type DeclaredSignature = {
+  state: 'absent' | 'malformed' | 'present';
+  algorithm?: string;
+  key_id?: string;
+  value?: string;
+};
+export type CatalogRelease = {
+  version: string;
+  enabled: boolean;
+  prerelease: boolean;
+  target: string;
+  asset_url: string;
+  size: number;
+  sha256: string;
+  module_sha256?: string;
+  signature: DeclaredSignature;
+};
+export type CatalogEntry = {
+  id: string;
+  name: string | null;
+  category: Category;
+  enabled: boolean;
+  releases: CatalogRelease[];
+  omitted_releases: number;
+};
+export type PluginSnapshot = {
+  revision: number;
+  source_revision: number;
+  catalog_sha256: string;
+  fetched_at_utc_ms: number;
+  schema_version: 1 | 2;
+  entries: CatalogEntry[];
+  omitted_entries: number;
+};
+export type PluginSource = {
+  id: string;
+  url: string;
+  revision: number;
+  trusted_keys: TrustedKey[];
+  snapshot: PluginSnapshot | null;
+};
+
+export type PermissionSet = {
+  requires: string[];
+  origins: string[];
+  helpers: string[];
+  domains: string[];
+  notify: boolean;
+  captcha: boolean;
+  memory_mib?: number;
+  concurrency?: number;
+  additional_fields: string[];
+  roots: Record<string, number>;
+  uninspected_permission_fields: number;
+};
+
+export type PluginPreview = {
+  source_id: string;
+  plugin_id: string;
+  version: string;
+  preview_revision: number;
+  source_revision: number;
+  snapshot_revision: number;
+  catalog_sha256: string;
+  package_kind: string;
+  category: Category;
+  target: string;
+  archive_sha256: string | null;
+  archive_bytes: number | null;
+  declared_sha256: string;
+  declared_bytes: number;
+  module_sha256: string | null;
+  module_bytes: number | null;
+  digest_state: DigestState;
+  module_digest_state: ModuleDigestState;
+  signature_state: SignatureState;
+  signature_detail: string;
+  verification_state: VerificationState;
+  permissions: PermissionSet | null;
+  permissions_digest: string | null;
+  layout_findings: string[];
+  verified_at_utc_ms: number;
+};
+
+export type Approval = {
+  approved_by: string;
+  approved_at_utc_ms: number;
+  revision: number;
+  permissions_digest: string;
+  archive_sha256: string;
+  module_sha256: string;
+  signature_state: SignatureState;
+  permission_change_confirmed: boolean;
+  permission_change_from?: string;
+};
+
+export type VersionRecord = {
+  version: string;
+  package_kind: string;
+  category: Category;
+  source_id: string;
+  source_revision: number;
+  snapshot_revision: number;
+  catalog_sha256: string;
+  archive_sha256: string;
+  archive_bytes: number;
+  module_sha256: string;
+  module_bytes: number;
+  signature_state: SignatureState;
+  signature_detail: string;
+  verification_state: VerificationState;
+  permissions: PermissionSet;
+  permissions_digest: string;
+  approval: Approval;
+  installed: boolean;
+  installed_at_utc_ms: number | null;
+  last_activated_at_utc_ms: number | null;
+};
+
+export type PluginInstall = {
+  plugin_id: string;
+  revision: number;
+  state: PluginState;
+  active_version: string | null;
+  versions: Record<string, VersionRecord>;
+};
+
+export type PluginAuditEvent = {
+  seq: number;
+  at_utc_ms: number;
+  actor_id: string;
+  action: string;
+  source_id?: string;
+  plugin_id?: string;
+  version?: string;
+  revision?: number;
+  detail: Record<string, string>;
+};
+
+function objectOf(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function oneOf<T extends string>(values: readonly T[], value: unknown): value is T {
+  return typeof value === 'string' && (values as readonly string[]).includes(value);
+}
+
+function positiveInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
+function nonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function stringArray(value: unknown, max = 128): value is string[] {
+  return Array.isArray(value) && value.length <= max && value.every(item => typeof item === 'string' && item.length <= 1024);
+}
+
+function isDigest(value: unknown): value is string {
+  return typeof value === 'string' && DIGEST.test(value);
+}
+
+function isTimestamp(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isSafeInteger(value));
+}
+
+function isTrustedKey(value: unknown): value is TrustedKey {
+  const row = objectOf(value);
+  return !!row && typeof row.key_id === 'string' && KEY_ID.test(row.key_id)
+    && typeof row.public_key === 'string' && /^[0-9a-f]{64}$/.test(row.public_key);
+}
+
+function isDeclaredSignature(value: unknown): value is DeclaredSignature {
+  const row = objectOf(value);
+  if (!row || !oneOf(['absent', 'malformed', 'present'] as const, row.state)) return false;
+  if (row.state !== 'present') return row.algorithm === undefined && row.key_id === undefined && row.value === undefined;
+  return row.algorithm === 'ed25519' && typeof row.key_id === 'string' && KEY_ID.test(row.key_id)
+    && typeof row.value === 'string' && /^[0-9a-f]{128}$/.test(row.value);
+}
+
+function isCatalogRelease(value: unknown): value is CatalogRelease {
+  const row = objectOf(value);
+  return !!row && typeof row.version === 'string' && VERSION.test(row.version)
+    && typeof row.enabled === 'boolean' && typeof row.prerelease === 'boolean'
+    && typeof row.target === 'string' && row.target.length <= 64
+    && typeof row.asset_url === 'string' && row.asset_url.startsWith('https://') && row.asset_url.length <= 2048
+    && positiveInt(row.size) && isDigest(row.sha256)
+    && (row.module_sha256 === undefined || isDigest(row.module_sha256))
+    && isDeclaredSignature(row.signature);
+}
+
+function isCatalogEntry(value: unknown): value is CatalogEntry {
+  const row = objectOf(value);
+  return !!row && typeof row.id === 'string' && SLUG.test(row.id)
+    && (row.name === null || typeof row.name === 'string')
+    && oneOf(CATEGORIES, row.category) && typeof row.enabled === 'boolean'
+    && Array.isArray(row.releases) && row.releases.length <= 32 && row.releases.every(isCatalogRelease)
+    && nonNegativeInt(row.omitted_releases);
+}
+
+function isSnapshot(value: unknown): value is PluginSnapshot {
+  const row = objectOf(value);
+  return !!row && positiveInt(row.revision) && positiveInt(row.source_revision)
+    && isDigest(row.catalog_sha256) && typeof row.fetched_at_utc_ms === 'number'
+    && (row.schema_version === 1 || row.schema_version === 2)
+    && Array.isArray(row.entries) && row.entries.length <= 200 && row.entries.every(isCatalogEntry)
+    && nonNegativeInt(row.omitted_entries);
+}
+
+function isSource(value: unknown): value is PluginSource {
+  const row = objectOf(value);
+  return !!row && typeof row.id === 'string' && SLUG.test(row.id)
+    && typeof row.url === 'string' && row.url.startsWith('https://') && row.url.length <= 2048
+    && positiveInt(row.revision)
+    && Array.isArray(row.trusted_keys) && row.trusted_keys.length <= 8 && row.trusted_keys.every(isTrustedKey)
+    && (row.snapshot === undefined || row.snapshot === null || isSnapshot(row.snapshot));
+}
+
+function isPermissionSet(value: unknown): value is PermissionSet {
+  const row = objectOf(value);
+  if (!row || !stringArray(row.requires) || !stringArray(row.origins) || !stringArray(row.helpers)
+      || !stringArray(row.domains) || !stringArray(row.additional_fields)
+      || typeof row.notify !== 'boolean' || typeof row.captcha !== 'boolean'
+      || !nonNegativeInt(row.uninspected_permission_fields)) return false;
+  if (row.memory_mib !== undefined && !positiveInt(row.memory_mib)) return false;
+  if (row.concurrency !== undefined && !positiveInt(row.concurrency)) return false;
+  const roots = objectOf(row.roots);
+  return !!roots && Object.values(roots).every(nonNegativeInt);
+}
+
+function isPreview(value: unknown): value is PluginPreview {
+  const row = objectOf(value);
+  return !!row && typeof row.source_id === 'string' && SLUG.test(row.source_id)
+    && typeof row.plugin_id === 'string' && SLUG.test(row.plugin_id)
+    && typeof row.version === 'string' && VERSION.test(row.version)
+    && positiveInt(row.preview_revision) && positiveInt(row.source_revision) && positiveInt(row.snapshot_revision)
+    && isDigest(row.catalog_sha256) && typeof row.package_kind === 'string' && row.package_kind.length <= 32
+    && oneOf(CATEGORIES, row.category) && typeof row.target === 'string' && row.target.length <= 64
+    && (row.archive_sha256 === null || isDigest(row.archive_sha256))
+    && (row.archive_bytes === null || positiveInt(row.archive_bytes))
+    && isDigest(row.declared_sha256) && positiveInt(row.declared_bytes)
+    && (row.module_sha256 === null || isDigest(row.module_sha256))
+    && (row.module_bytes === null || positiveInt(row.module_bytes))
+    && oneOf(DIGEST_STATES, row.digest_state) && oneOf(MODULE_DIGEST_STATES, row.module_digest_state)
+    && oneOf(SIGNATURE_STATES, row.signature_state) && typeof row.signature_detail === 'string' && row.signature_detail.length <= 128
+    && oneOf(VERIFICATION_STATES, row.verification_state)
+    && (row.permissions === null || isPermissionSet(row.permissions))
+    && (row.permissions_digest === null || isDigest(row.permissions_digest))
+    && Array.isArray(row.layout_findings) && row.layout_findings.every(item => typeof item === 'string')
+    && typeof row.verified_at_utc_ms === 'number';
+}
+
+function isApproval(value: unknown): value is Approval {
+  const row = objectOf(value);
+  return !!row && typeof row.approved_by === 'string' && row.approved_by.length <= 128
+    && typeof row.approved_at_utc_ms === 'number' && positiveInt(row.revision)
+    && isDigest(row.permissions_digest) && isDigest(row.archive_sha256) && isDigest(row.module_sha256)
+    && oneOf(SIGNATURE_STATES, row.signature_state) && typeof row.permission_change_confirmed === 'boolean'
+    && (row.permission_change_from === undefined || (typeof row.permission_change_from === 'string' && VERSION.test(row.permission_change_from)));
+}
+
+function isVersionRecord(value: unknown): value is VersionRecord {
+  const row = objectOf(value);
+  return !!row && typeof row.version === 'string' && VERSION.test(row.version)
+    && typeof row.package_kind === 'string' && oneOf(CATEGORIES, row.category)
+    && typeof row.source_id === 'string' && SLUG.test(row.source_id)
+    && positiveInt(row.source_revision) && positiveInt(row.snapshot_revision)
+    && isDigest(row.catalog_sha256) && isDigest(row.archive_sha256) && positiveInt(row.archive_bytes)
+    && isDigest(row.module_sha256) && positiveInt(row.module_bytes)
+    && oneOf(SIGNATURE_STATES, row.signature_state) && typeof row.signature_detail === 'string'
+    && oneOf(VERIFICATION_STATES, row.verification_state) && isPermissionSet(row.permissions)
+    && isDigest(row.permissions_digest) && isApproval(row.approval)
+    && typeof row.installed === 'boolean' && isTimestamp(row.installed_at_utc_ms)
+    && isTimestamp(row.last_activated_at_utc_ms);
+}
+
+function isInstall(value: unknown): value is PluginInstall {
+  const row = objectOf(value);
+  if (!row || typeof row.plugin_id !== 'string' || !SLUG.test(row.plugin_id)
+      || !positiveInt(row.revision) || !oneOf(PLUGIN_STATES, row.state)) return false;
+  const versions = objectOf(row.versions);
+  if (!versions || Object.keys(versions).length > 16) return false;
+  if (!Object.entries(versions).every(([version, record]) => VERSION.test(version) && isVersionRecord(record)
+      && record.version === version)) return false;
+  if (row.state === 'uninstalled') return row.active_version === null && Object.keys(versions).length === 0;
+  if (row.state === 'approved') return row.active_version === null;
+  const active = typeof row.active_version === 'string' ? versions[row.active_version] as VersionRecord | undefined : undefined;
+  return !!active && active.installed;
+}
+
+function isAuditEvent(value: unknown): value is PluginAuditEvent {
+  const row = objectOf(value);
+  if (!row || !positiveInt(row.seq) || typeof row.at_utc_ms !== 'number'
+      || typeof row.actor_id !== 'string' || typeof row.action !== 'string') return false;
+  const detail = objectOf(row.detail);
+  if (!detail || Object.keys(detail).length > 16
+      || !Object.values(detail).every(item => typeof item === 'string')) return false;
+  return (row.source_id === undefined || typeof row.source_id === 'string')
+    && (row.plugin_id === undefined || typeof row.plugin_id === 'string')
+    && (row.version === undefined || typeof row.version === 'string')
+    && (row.revision === undefined || positiveInt(row.revision));
+}
+
+async function request(path: string, init: RequestInit): Promise<Record<string, unknown>> {
+  const response = await fetch(path, {
+    ...init, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+  });
+  if (response.status === 401) handleUnauthorized();
+  if (!response.ok) throw Object.assign(new Error('Plugin center request failed'), { status: response.status });
+  const payload = objectOf(await response.json());
+  const data = objectOf(payload?.data);
+  if (payload?.success !== true || !data) throw new Error('Invalid plugin center response');
+  return data;
+}
+
+function jsonInit(method: 'POST' | 'PUT', body: unknown): RequestInit {
+  return {
+    method, body: JSON.stringify(body),
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+  };
+}
+
+export function pluginPreviewInstallable(preview: PluginPreview): boolean {
+  return (preview.verification_state === 'verified' || preview.verification_state === 'unsigned')
+    && preview.digest_state === 'matched'
+    && (preview.module_digest_state === 'matched_catalog' || preview.module_digest_state === 'computed_binding')
+    && (preview.signature_state === 'verified' || preview.signature_state === 'unsigned')
+    && preview.permissions !== null && preview.permissions_digest !== null
+    && preview.archive_sha256 !== null && preview.archive_bytes !== null
+    && preview.module_sha256 !== null && preview.module_bytes !== null;
+}
+
+export async function listPluginSources(signal: AbortSignal): Promise<PluginSource[]> {
+  const data = await request(SOURCES_PATH, { method: 'GET', headers: authHeaders(), signal });
+  if (data.mode !== 'plugin_source_configuration' || data.install_approved !== false
+      || data.runtime_authorized !== false || !Array.isArray(data.sources)
+      || data.sources.length > 32 || !data.sources.every(isSource)) {
+    throw new Error('Invalid plugin source list');
+  }
+  return data.sources.map(source => ({ ...source, snapshot: source.snapshot ?? null }));
+}
+
+export async function savePluginSource(
+  id: string,
+  input: { url: string; trusted_keys: TrustedKey[]; expected_revision: number },
+  signal: AbortSignal,
+): Promise<PluginSource> {
+  if (!SLUG.test(id) || !nonNegativeInt(input.expected_revision)) throw new Error('Invalid plugin source input');
+  const data = await request(`${SOURCES_PATH}/${encodeURIComponent(id)}`, {
+    ...jsonInit('PUT', input), signal,
+  });
+  if (data.mode !== 'plugin_source_configuration' || data.install_approved !== false
+      || data.runtime_authorized !== false || !isSource(data.source) || data.source.id !== id) {
+    throw new Error('Invalid plugin source response');
+  }
+  return { ...data.source, snapshot: data.source.snapshot ?? null };
+}
+
+export async function refreshPluginSource(
+  id: string, expectedRevision: number, signal: AbortSignal,
+): Promise<PluginSource> {
+  if (!SLUG.test(id) || !positiveInt(expectedRevision)) throw new Error('Invalid plugin source refresh input');
+  const data = await request(`${SOURCES_PATH}/${encodeURIComponent(id)}/refresh`, {
+    ...jsonInit('POST', { expected_revision: expectedRevision }), signal,
+  });
+  if (data.mode !== 'plugin_source_catalog_snapshot' || data.install_approved !== false
+      || data.runtime_authorized !== false || !isSource(data.source) || data.source.id !== id
+      || !data.source.snapshot) {
+    throw new Error('Invalid plugin catalog snapshot response');
+  }
+  return { ...data.source, snapshot: data.source.snapshot };
+}
+
+export async function verifyPluginRelease(
+  id: string,
+  input: {
+    plugin_id: string;
+    version: string;
+    expected_source_revision: number;
+    expected_snapshot_revision: number;
+  },
+  signal: AbortSignal,
+): Promise<PluginPreview> {
+  if (!SLUG.test(id) || !SLUG.test(input.plugin_id) || !VERSION.test(input.version)
+      || !positiveInt(input.expected_source_revision) || !positiveInt(input.expected_snapshot_revision)) {
+    throw new Error('Invalid plugin verification input');
+  }
+  const data = await request(`${SOURCES_PATH}/${encodeURIComponent(id)}/verify`, {
+    ...jsonInit('POST', input), signal,
+  });
+  if (data.mode !== 'package_verification_preview' || data.install_approved !== false
+      || data.runtime_authorized !== false || !isPreview(data.preview)
+      || data.preview.source_id !== id || data.preview.plugin_id !== input.plugin_id
+      || data.preview.version !== input.version
+      || data.preview.source_revision !== input.expected_source_revision
+      || data.preview.snapshot_revision !== input.expected_snapshot_revision) {
+    throw new Error('Invalid plugin verification preview response');
+  }
+  return data.preview;
+}
+
+export async function listPluginInstalls(signal: AbortSignal): Promise<PluginInstall[]> {
+  const data = await request(INSTALLS_PATH, { method: 'GET', headers: authHeaders(), signal });
+  if (data.mode !== 'plugin_install_state' || data.runner_attached !== false
+      || data.runtime_authorized !== false || !Array.isArray(data.installs)
+      || data.installs.length > 64 || !data.installs.every(isInstall)) {
+    throw new Error('Invalid plugin install list');
+  }
+  return data.installs;
+}
+
+export async function approvePluginInstall(
+  pluginId: string,
+  input: {
+    source_id: string;
+    version: string;
+    expected_install_revision: number;
+    expected_preview_revision: number;
+    acknowledge_unsigned: boolean;
+    confirm_permission_change: boolean;
+  },
+  signal: AbortSignal,
+): Promise<PluginInstall> {
+  if (!SLUG.test(pluginId) || !SLUG.test(input.source_id) || !VERSION.test(input.version)
+      || !nonNegativeInt(input.expected_install_revision) || !positiveInt(input.expected_preview_revision)) {
+    throw new Error('Invalid plugin approval input');
+  }
+  const data = await request(`${INSTALLS_PATH}/${encodeURIComponent(pluginId)}/approve`, {
+    ...jsonInit('POST', input), signal,
+  });
+  if (data.mode !== 'plugin_install_approval' || data.install_approved !== true
+      || typeof data.enabled !== 'boolean' || data.runner_attached !== false
+      || data.runtime_authorized !== false || !isInstall(data.install)
+      || data.install.plugin_id !== pluginId) {
+    throw new Error('Invalid plugin approval response');
+  }
+  return data.install;
+}
+
+export type InstallAction = 'enable' | 'disable' | 'upgrade' | 'rollback' | 'uninstall';
+
+export async function pluginInstallAction(
+  pluginId: string,
+  action: InstallAction,
+  input: { expected_revision: number; version?: string },
+  signal: AbortSignal,
+): Promise<PluginInstall> {
+  if (!SLUG.test(pluginId) || !positiveInt(input.expected_revision)
+      || ((action === 'enable' || action === 'upgrade' || action === 'rollback')
+        ? !input.version || !VERSION.test(input.version) : input.version !== undefined)) {
+    throw new Error('Invalid plugin install action input');
+  }
+  const body = input.version === undefined
+    ? { expected_revision: input.expected_revision }
+    : { expected_revision: input.expected_revision, version: input.version };
+  const data = await request(`${INSTALLS_PATH}/${encodeURIComponent(pluginId)}/${action}`, {
+    ...jsonInit('POST', body), signal,
+  });
+  if (data.mode !== 'plugin_install_lifecycle' || data.runner_attached !== false
+      || data.runtime_authorized !== false || !isInstall(data.install)
+      || data.install.plugin_id !== pluginId) {
+    throw new Error('Invalid plugin install lifecycle response');
+  }
+  return data.install;
+}
+
+export async function listPluginAudit(signal: AbortSignal): Promise<PluginAuditEvent[]> {
+  const data = await request(`${INSTALLS_PATH}/audit`, { method: 'GET', headers: authHeaders(), signal });
+  if (data.mode !== 'plugin_center_audit' || !Array.isArray(data.events)
+      || data.events.length > 256 || !data.events.every(isAuditEvent)) {
+    throw new Error('Invalid plugin center audit response');
+  }
+  return data.events;
+}
+
+export function permissionChangeRequired(install: PluginInstall | undefined, permissionsDigest: string): string | null {
+  if (!install) return null;
+  if (install.active_version) {
+    const active = install.versions[install.active_version];
+    if (active && active.permissions_digest !== permissionsDigest) return active.version;
+  }
+  const other = Object.values(install.versions).find(version => version.permissions_digest !== permissionsDigest);
+  return other ? other.version : null;
+}

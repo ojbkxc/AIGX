@@ -17,6 +17,7 @@ use crate::{
 };
 
 pub(crate) mod account_registry;
+pub(crate) mod center;
 mod script_manifest;
 
 pub(crate) async fn handle_preview_script_manifest(

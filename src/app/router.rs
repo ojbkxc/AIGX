@@ -701,6 +701,55 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::handle_issue_builtin_trial_grant)
                 .delete(api::admin::plugin_catalog::handle_revoke_builtin_trial_grant),
         )
+        // 插件中心：管理员配置的 HTTPS 源、目录快照、包校验预览与安装生命周期
+        .route(
+            "/api/plugins/sources",
+            get(api::admin::plugin_catalog::center::list_sources),
+        )
+        .route(
+            "/api/plugins/sources/:id",
+            put(api::admin::plugin_catalog::center::save_source),
+        )
+        .route(
+            "/api/plugins/sources/:id/refresh",
+            post(api::admin::plugin_catalog::center::refresh_source),
+        )
+        .route(
+            "/api/plugins/sources/:id/verify",
+            post(api::admin::plugin_catalog::center::verify_release),
+        )
+        .route(
+            "/api/plugins/installs",
+            get(api::admin::plugin_catalog::center::list_installs),
+        )
+        .route(
+            "/api/plugins/installs/audit",
+            get(api::admin::plugin_catalog::center::list_audit),
+        )
+        .route(
+            "/api/plugins/installs/:plugin_id/approve",
+            post(api::admin::plugin_catalog::center::approve_install),
+        )
+        .route(
+            "/api/plugins/installs/:plugin_id/enable",
+            post(api::admin::plugin_catalog::center::enable_install),
+        )
+        .route(
+            "/api/plugins/installs/:plugin_id/disable",
+            post(api::admin::plugin_catalog::center::disable_install),
+        )
+        .route(
+            "/api/plugins/installs/:plugin_id/upgrade",
+            post(api::admin::plugin_catalog::center::upgrade_install),
+        )
+        .route(
+            "/api/plugins/installs/:plugin_id/rollback",
+            post(api::admin::plugin_catalog::center::rollback_install),
+        )
+        .route(
+            "/api/plugins/installs/:plugin_id/uninstall",
+            post(api::admin::plugin_catalog::center::uninstall_plugin),
+        )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(
             "/api/web-tool-emulation",
