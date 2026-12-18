@@ -1,0 +1,639 @@
+{
+  "schemaVersion": 1,
+  "baselines": {
+    "aigx": {
+      "version": "1.0.226",
+      "commit": "8acbf58affa847702ed5927908cda6893a4d4524"
+    },
+    "agent2api": {
+      "version": "3.7.2",
+      "commit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db"
+    },
+    "magpie": {
+      "commit": "2cf5f35ef09add4d86eb5d5bdf613897b12688be",
+      "communityCommit": "020ecc61a5e47439c06957cbaba7ebad77ab86c6"
+    }
+  },
+  "evidence": {
+    "a2a-provider-format": {
+      "kind": "source",
+      "commit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+      "url": "https://github.com/aimod-cc/Agent2API/blob/d11b649bac0042cc5afbe8e0b36de5fedfd6f8db/docs/provider-plugins.md",
+      "check": "WASM provider archive and host ABI format."
+    },
+    "a2a-task-import": {
+      "kind": "source",
+      "commit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+      "url": "https://github.com/aimod-cc/Agent2API/blob/d11b649bac0042cc5afbe8e0b36de5fedfd6f8db/desktop-tauri/src-tauri/server/src/server/api/task_plugins.rs",
+      "check": "The task import handler accepts raw JavaScript and task ZIPs."
+    },
+    "a2a-collector-format": {
+      "kind": "source",
+      "commit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+      "url": "https://github.com/aimod-cc/Agent2API/blob/d11b649bac0042cc5afbe8e0b36de5fedfd6f8db/docs/collector-plugins.md",
+      "check": "Collector format and offline read-only host capabilities."
+    },
+    "a2a-wasm-manifest": {
+      "kind": "source",
+      "commit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+      "url": "https://github.com/aimod-cc/Agent2API/blob/d11b649bac0042cc5afbe8e0b36de5fedfd6f8db/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs",
+      "check": "WASM manifest validation rejects the retired credential.codearts-refresh.v1 capability."
+    },
+    "a2a-script-provider-loader": {
+      "kind": "source",
+      "commit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+      "url": "https://github.com/aimod-cc/Agent2API/blob/d11b649bac0042cc5afbe8e0b36de5fedfd6f8db/desktop-tauri/src-tauri/server/src/server/core/plugin_host/script/host/loader.mjs#L48-L134",
+      "check": "The script host invokes provider configuration and header hooks and requires a provider; Magpie middleware and page entries alone cannot register one."
+    },
+    "magpie-provider-contract": {
+      "kind": "source",
+      "commit": "2cf5f35ef09add4d86eb5d5bdf613897b12688be",
+      "url": "https://github.com/yetone/magpie/blob/2cf5f35ef09add4d86eb5d5bdf613897b12688be/docs/subsystems/provider-plugins.md",
+      "check": "Provider hooks serve configuration, sign-in, discovery and gateway integration in Magpie."
+    },
+    "magpie-litellm-listing": {
+      "kind": "source",
+      "commit": "020ecc61a5e47439c06957cbaba7ebad77ab86c6",
+      "url": "https://github.com/magpie-community/plugins/blob/020ecc61a5e47439c06957cbaba7ebad77ab86c6/README.md#L48",
+      "check": "LiteLLM is listed as a provider and maintained in its own repository."
+    },
+    "magpie-session-title-source": {
+      "kind": "source",
+      "commit": "020ecc61a5e47439c06957cbaba7ebad77ab86c6",
+      "url": "https://github.com/magpie-community/plugins/blob/020ecc61a5e47439c06957cbaba7ebad77ab86c6/packages/session-title/package.json",
+      "check": "The 0.2.1 manifest declares Magpie middleware, a page and options."
+    },
+    "atomcode-manifest": {
+      "kind": "source",
+      "commit": "694d5d95e2ad721dc0980bf114997d507e5997fa",
+      "url": "https://github.com/ProvidersPlugin/Agent2Providers/blob/694d5d95e2ad721dc0980bf114997d507e5997fa/wasm/atomcode/pack.json",
+      "check": "AtomCode 0.1.0-beta.2 publisher manifest."
+    },
+    "codearts-manifest": {
+      "kind": "source",
+      "commit": "694d5d95e2ad721dc0980bf114997d507e5997fa",
+      "url": "https://github.com/ProvidersPlugin/Agent2Providers/blob/694d5d95e2ad721dc0980bf114997d507e5997fa/wasm/codearts/wasm.json",
+      "check": "CodeArts declares credential.codearts-refresh.v1."
+    },
+    "deepseek-web-manifest": {
+      "kind": "source",
+      "commit": "2577b08a2de3deba399c2a2fe5e27a572f7dadd2",
+      "url": "https://github.com/ProvidersPlugin/Agent2WebProviders/blob/2577b08a2de3deba399c2a2fe5e27a572f7dadd2/wasm/deepseek-web/pack.json",
+      "check": "DeepSeek Web 0.1.0-beta.1 publisher manifest."
+    },
+    "ai-status-watch-script": {
+      "kind": "source",
+      "commit": "3881fba01295a57310d7f296cceab4412d757f68",
+      "url": "https://github.com/ProvidersPlugin/Agent2TaskPlugins/blob/3881fba01295a57310d7f296cceab4412d757f68/plugins/ai-status-watch/script.js",
+      "check": "31,048 exact Git blob bytes; SHA-1 blob e729a132b6a51976fca99fe898a49c6b15e20c6c and SHA-256 calculated from the same bytes."
+    },
+    "ai-status-watch-manifest": {
+      "kind": "source",
+      "commit": "3881fba01295a57310d7f296cceab4412d757f68",
+      "url": "https://github.com/ProvidersPlugin/Agent2TaskPlugins/blob/3881fba01295a57310d7f296cceab4412d757f68/plugins/ai-status-watch/pack.json",
+      "check": "Task ZIP source manifest declares 1.0.0 and script.js."
+    },
+    "claude-code-manifest": {
+      "kind": "source",
+      "commit": "3f4b10766fae208e469af950cc5ef555af6883d1",
+      "url": "https://github.com/ProvidersPlugin/Agent2LocalCollectors/blob/3f4b10766fae208e469af950cc5ef555af6883d1/collectors/claude-code/pack.json",
+      "check": "Claude Code collector 0.1.0 source manifest declares a WASM archive."
+    },
+    "claude-code-permissions": {
+      "kind": "source",
+      "commit": "3f4b10766fae208e469af950cc5ef555af6883d1",
+      "url": "https://github.com/ProvidersPlugin/Agent2LocalCollectors/blob/3f4b10766fae208e469af950cc5ef555af6883d1/collectors/claude-code/wasm.json",
+      "check": "The collector source requires filesystem reads, clock and platform metadata."
+    },
+    "atomcode-archive-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "11e0844eadf532b0da4a675bb8eda740c162650d",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50236310181/job/154938061963",
+      "check": "Publisher ZIP digest, manifest and WASM digest verified."
+    },
+    "atomcode-account-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "11e0844eadf532b0da4a675bb8eda740c162650d",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50236310181/job/154938061963",
+      "check": "pinned-atomcode-offline-account-verified accounts=2 rejects=2 disabled_host_refusal=1 provider_info_zero_host_calls=1"
+    },
+    "atomcode-cancel-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "11e0844eadf532b0da4a675bb8eda740c162650d",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50236310181/job/154938061963",
+      "check": "pinned-atomcode-offline-login-cancel-verified cases=4 flows=2"
+    },
+    "codearts-archive-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "eff9efe12b525970f4131749629f6c5f134c83a1",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50209321672/job/154849625596",
+      "check": "Publisher ZIP and WASM digests verified."
+    },
+    "codearts-discovery-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "eff9efe12b525970f4131749629f6c5f134c83a1",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50209321672/job/154849625596",
+      "check": "pinned-codearts-init-metadata-verified-with-zero-host-calls; pinned-codearts-accountless-catalog-verified-with-zero-host-calls"
+    },
+    "deepseek-web-archive-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "9ff3e15e478877bf3132f66408f16f70d6fc79ee",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50204205845/job/154832593597",
+      "check": "deepseek-web-original-static-evidence; 17 declared capabilities; runtime_supported=false."
+    },
+    "quickjs-raw-synthetic-ci": {
+      "kind": "ci",
+      "scope": "synthetic",
+      "commit": "eff9efe12b525970f4131749629f6c5f134c83a1",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50209321616/job/154849625240",
+      "check": "Disposable backend accepted and rejected inert raw-script fixtures without guest execution or receipt writes."
+    },
+    "magpie-litellm-offline-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "0d69d7949e584cb6f16713e574b08d9eb54ce960",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50215652088/job/154870616151",
+      "check": "Original LiteLLM and Zod tarballs verified; original LiteLLM configuration metadata, one in-memory chat hook, abort and late-body handling checked offline."
+    },
+    "magpie-litellm-gateway-ci": {
+      "kind": "ci",
+      "scope": "original",
+      "commit": "cd2013e5c44e445c34845ef85fb4e25317ecb859",
+      "url": "https://github.com/ojbkxc/AIGX/actions/runs/50196752703/job/154807629465",
+      "check": "original-magpie-offline-gateway-sse-wallet-verified; original-magpie-offline-gateway-truncated-zero-wallet-verified"
+    }
+  },
+  "rows": [
+    {
+      "id": "atomcode",
+      "family": "agent_wasm",
+      "sample": {
+        "name": "AtomCode",
+        "package": "agent2api-wasm-atomcode",
+        "version": "0.1.0-beta.2"
+      },
+      "artifact": {
+        "kind": "release_zip",
+        "status": "release_bytes_verified",
+        "url": "https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-atomcode-0.1.0-beta.2-wasm32-unknown-unknown.zip",
+        "sha256": "3a507e30bc32df58335e904c961f57f08203fe48dd159f363b70b4ced781c3ce",
+        "wasmSha256": "69079d0b482cf43c3e5ec875edcfbd708d6397cd9e455c1276e3919335a26df1",
+        "evidence": [
+          "atomcode-archive-ci"
+        ]
+      },
+      "upstream": {
+        "status": "format_supported",
+        "evidence": [
+          "a2a-provider-format",
+          "atomcode-manifest"
+        ]
+      },
+      "inspection": {
+        "scope": "original_archive",
+        "evidence": [
+          "atomcode-archive-ci"
+        ]
+      },
+      "lifecycle": {
+        "install": {
+          "status": "untested"
+        },
+        "configure": {
+          "status": "partial",
+          "evidence": [
+            "atomcode-account-ci"
+          ]
+        },
+        "run": {
+          "status": "partial",
+          "evidence": [
+            "atomcode-account-ci",
+            "atomcode-cancel-ci"
+          ]
+        },
+        "upgrade": {
+          "status": "untested"
+        },
+        "disable": {
+          "status": "untested"
+        },
+        "uninstall": {
+          "status": "untested"
+        },
+        "rollback": {
+          "status": "untested"
+        }
+      }
+    },
+    {
+      "id": "codearts",
+      "family": "agent_wasm",
+      "sample": {
+        "name": "CodeArts",
+        "package": "agent2api-wasm-codearts",
+        "version": "0.1.0-beta.1"
+      },
+      "artifact": {
+        "kind": "release_zip",
+        "status": "release_bytes_verified",
+        "url": "https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-codearts-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "sha256": "ba0df16bd0a579ef0ea6d71408dd07d4cccb39e2d65357d784d045cd0194f5c1",
+        "wasmSha256": "fbc3af1c45cabebe910e405ba301262b73aac5bbc7fa0c65775d843190b08760",
+        "evidence": [
+          "codearts-archive-ci"
+        ]
+      },
+      "upstream": {
+        "status": "rejected",
+        "evidence": [
+          "a2a-wasm-manifest",
+          "codearts-manifest"
+        ]
+      },
+      "inspection": {
+        "scope": "original_archive",
+        "evidence": [
+          "codearts-archive-ci"
+        ]
+      },
+      "lifecycle": {
+        "install": {
+          "status": "untested"
+        },
+        "configure": {
+          "status": "untested"
+        },
+        "run": {
+          "status": "partial",
+          "evidence": [
+            "codearts-discovery-ci"
+          ]
+        },
+        "upgrade": {
+          "status": "untested"
+        },
+        "disable": {
+          "status": "untested"
+        },
+        "uninstall": {
+          "status": "untested"
+        },
+        "rollback": {
+          "status": "untested"
+        }
+      }
+    },
+    {
+      "id": "deepseek-web",
+      "family": "web_wasm",
+      "sample": {
+        "name": "DeepSeek Web",
+        "package": "agent2api-wasm-deepseek-web",
+        "version": "0.1.0-beta.1"
+      },
+      "artifact": {
+        "kind": "release_zip",
+        "status": "release_bytes_verified",
+        "url": "https://github.com/ProvidersPlugin/Agent2WebProviders/releases/download/v3.5.0-beta.2/agent2api-wasm-deepseek-web-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "sha256": "ebe80068c3632246e61cf68a16322bbd57b9f0090ad06acf155ee60578392b3b",
+        "wasmSha256": "52790e34061db7fb61f37a095a3066a942b23d9dc00b91a96a94c5cfe28e1ee2",
+        "evidence": [
+          "deepseek-web-archive-ci"
+        ]
+      },
+      "upstream": {
+        "status": "format_supported",
+        "evidence": [
+          "a2a-provider-format",
+          "deepseek-web-manifest"
+        ]
+      },
+      "inspection": {
+        "scope": "original_archive",
+        "evidence": [
+          "deepseek-web-archive-ci"
+        ]
+      },
+      "lifecycle": {
+        "install": {
+          "status": "untested"
+        },
+        "configure": {
+          "status": "untested"
+        },
+        "run": {
+          "status": "untested"
+        },
+        "upgrade": {
+          "status": "untested"
+        },
+        "disable": {
+          "status": "untested"
+        },
+        "uninstall": {
+          "status": "untested"
+        },
+        "rollback": {
+          "status": "untested"
+        }
+      }
+    },
+    {
+      "id": "ai-status-watch-js",
+      "family": "quickjs_script",
+      "sample": {
+        "name": "AI Status Watch",
+        "package": "agent2api-task-ai-status-watch",
+        "version": "1.0.0"
+      },
+      "artifact": {
+        "kind": "source_script",
+        "status": "source_bytes_verified",
+        "sha256": "a40a225d578f8d2f79c7e747ae374c0b059ad3eaee491447b2a5c3ae9690c5c8",
+        "bytes": 31048,
+        "evidence": [
+          "ai-status-watch-script"
+        ]
+      },
+      "upstream": {
+        "status": "format_supported",
+        "evidence": [
+          "a2a-task-import",
+          "ai-status-watch-script"
+        ]
+      },
+      "inspection": {
+        "scope": "synthetic_fixture",
+        "evidence": [
+          "quickjs-raw-synthetic-ci"
+        ]
+      },
+      "lifecycle": {
+        "install": {
+          "status": "untested"
+        },
+        "configure": {
+          "status": "untested"
+        },
+        "run": {
+          "status": "untested"
+        },
+        "upgrade": {
+          "status": "untested"
+        },
+        "disable": {
+          "status": "untested"
+        },
+        "uninstall": {
+          "status": "untested"
+        },
+        "rollback": {
+          "status": "untested"
+        }
+      }
+    },
+    {
+      "id": "ai-status-watch-zip",
+      "family": "quickjs_zip",
+      "sample": {
+        "name": "AI Status Watch",
+        "package": "agent2api-task-ai-status-watch",
+        "version": "1.0.0"
+      },
+      "artifact": {
+        "kind": "release_zip",
+        "status": "manifest_only",
+        "sha256": null,
+        "evidence": [
+          "ai-status-watch-manifest"
+        ]
+      },
+      "upstream": {
+        "status": "format_supported",
+        "evidence": [
+          "a2a-task-import",
+          "ai-status-watch-manifest"
+        ]
+      },
+      "inspection": null,
+      "lifecycle": {
+        "install": {
+          "status": "untested"
+        },
+        "configure": {
+          "status": "untested"
+        },
+        "run": {
+          "status": "untested"
+        },
+        "upgrade": {
+          "status": "untested"
+        },
+        "disable": {
+          "status": "untested"
+        },
+        "uninstall": {
+          "status": "untested"
+        },
+        "rollback": {
+          "status": "untested"
+        }
+      }
+    },
+    {
+      "id": "claude-code",
+      "family": "local_collector",
+      "sample": {
+        "name": "Claude Code",
+        "package": "agent2api-collector-claude-code",
+        "version": "0.1.0"
+      },
+      "artifact": {
+        "kind": "release_zip",
+        "status": "manifest_only",
+        "sha256": null,
+        "evidence": [
+          "claude-code-manifest"
+        ]
+      },
+      "upstream": {
+        "status": "format_supported",
+        "evidence": [
+          "a2a-collector-format",
+          "claude-code-permissions"
+        ]
+      },
+      "inspection": null,
+      "lifecycle": {
+        "install": {
+          "status": "untested"
+        },
+        "configure": {
+          "status": "untested"
+        },
+        "run": {
+          "status": "untested"
+        },
+        "upgrade": {
+          "status": "untested"
+        },
+        "disable": {
+          "status": "untested"
+        },
+        "uninstall": {
+          "status": "untested"
+        },
+        "rollback": {
+          "status": "untested"
+        }
+      }
+    },
+    {
+      "id": "magpie-litellm",
+      "family": "magpie_provider",
+      "sample": {
+        "name": "LiteLLM",
+        "package": "magpie-provider-litellm",
+        "version": "0.1.5"
+      },
+      "artifact": {
+        "kind": "npm_tarball",
+        "status": "release_bytes_verified",
+        "url": "https://registry.npmjs.org/magpie-provider-litellm/-/magpie-provider-litellm-0.1.5.tgz",
+        "sha256": "2cf8727c87077ff93c76e294c8bb76501bf89c39c52b3dd06409107779aa11f7",
+        "dependencies": [
+          {
+            "name": "zod",
+            "version": "4.6.7",
+            "sha256": "84efd155bed93270286e793fc951be270b536cbd5b0eeb111f0fa3967201d698"
+          }
+        ],
+        "evidence": [
+          "magpie-litellm-offline-ci"
+        ]
+      },
+      "upstream": {
+        "status": "format_supported",
+        "evidence": [
+          "a2a-script-provider-loader",
+          "magpie-provider-contract",
+          "magpie-litellm-listing"
+        ]
+      },
+      "inspection": null,
+      "lifecycle": {
+        "install": {
+          "status": "untested"
+        },
+        "configure": {
+          "status": "partial",
+          "evidence": [
+            "magpie-litellm-offline-ci"
+          ]
+        },
+        "run": {
+          "status": "partial",
+          "evidence": [
+            "magpie-litellm-offline-ci",
+            "magpie-litellm-gateway-ci"
+          ]
+        },
+        "upgrade": {
+          "status": "untested"
+        },
+        "disable": {
+          "status": "untested"
+        },
+        "uninstall": {
+          "status": "untested"
+        },
+        "rollback": {
+          "status": "untested"
+        }
+      }
+    },
+    {
+      "id": "magpie-session-title",
+      "family": "magpie_non_provider",
+      "sample": {
+        "name": "Session Title",
+        "package": "@magpie-community/middleware-session-title",
+        "version": "0.2.1"
+      },
+      "artifact": {
+        "kind": "npm_tarball",
+        "status": "manifest_only",
+        "sha256": null,
+        "evidence": [
+          "magpie-session-title-source"
+        ]
+      },
+      "upstream": {
+        "status": "unsupported",
+        "evidence": [
+          "a2a-script-provider-loader",
+          "magpie-session-title-source"
+        ]
+      },
+      "inspection": null,
+      "lifecycle": {
+        "install": {
+          "status": "unsupported",
+          "evidence": [
+            "a2a-script-provider-loader",
+            "magpie-session-title-source"
+          ]
+        },
+        "configure": {
+          "status": "unsupported",
+          "evidence": [
+            "a2a-script-provider-loader",
+            "magpie-session-title-source"
+          ]
+        },
+        "run": {
+          "status": "unsupported",
+          "evidence": [
+            "a2a-script-provider-loader",
+            "magpie-session-title-source"
+          ]
+        },
+        "upgrade": {
+          "status": "unsupported",
+          "evidence": [
+            "a2a-script-provider-loader",
+            "magpie-session-title-source"
+          ]
+        },
+        "disable": {
+          "status": "unsupported",
+          "evidence": [
+            "a2a-script-provider-loader",
+            "magpie-session-title-source"
+          ]
+        },
+        "uninstall": {
+          "status": "unsupported",
+          "evidence": [
+            "a2a-script-provider-loader",
+            "magpie-session-title-source"
+          ]
+        },
+        "rollback": {
+          "status": "unsupported",
+          "evidence": [
+            "a2a-script-provider-loader",
+            "magpie-session-title-source"
+          ]
+        }
+      }
+    }
+  ]
+}
