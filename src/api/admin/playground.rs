@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 
 use super::super::openai::AppState;
 use super::common::{error_response, verify_user};
+use crate::channel::Channel;
+use crate::model::{manage::ModelRules, ModelMapper};
 use crate::plan::DirectChargeOutcome;
 
 /// The exact sale quote chosen before dispatch; test admins are never charged.
@@ -23,15 +25,19 @@ struct AudioSaleQuote {
     wallet_overflow_allowed: bool,
 }
 
-type AudioRoute = (crate::channel::Channel, String, String);
+type AudioRoute = (Channel, String, String);
 
 /// 销售名保留给用户组检查及报价，只有出站请求使用上游名。
-fn audio_route(state: &AppState, requested: &str) -> Result<AudioRoute, (StatusCode, Json<Value>)> {
-    let channels = state.channel_store.list();
+fn audio_route(
+    channels: &[Channel],
+    mapper: &ModelMapper,
+    rules: &ModelRules,
+    requested: &str,
+) -> Result<AudioRoute, (StatusCode, Json<Value>)> {
     let model = if requested.is_empty() {
         channels
             .iter()
-            .filter(|ch| ch.is_enabled())
+            .filter(|ch| ch.is_enabled() && ch.channel_type.has_runtime_dispatch())
             .find_map(|ch| ch.effective_models().first())
             .cloned()
             .unwrap_or_default()
@@ -41,24 +47,15 @@ fn audio_route(state: &AppState, requested: &str) -> Result<AudioRoute, (StatusC
     if model.is_empty() {
         return Err(error_response("model is required", StatusCode::BAD_REQUEST));
     }
-    let (ch, target) = crate::api::openai::pick_direct_target(
-        &state.model_mapper,
-        &state.model_rules,
-        &channels,
-        &model,
-    )
-    .ok_or_else(|| {
-        error_response(
-            &format!("No enabled channel provides model '{model}'"),
-            StatusCode::BAD_REQUEST,
-        )
-    })?;
-    let upstream = crate::api::openai::resolve_upstream_model_for(
-        &model,
-        Some(&ch),
-        &state.model_mapper,
-        Some(&target),
-    );
+    let (ch, target) = crate::api::openai::pick_direct_target(mapper, rules, channels, &model)
+        .ok_or_else(|| {
+            error_response(
+                &format!("No enabled channel provides model '{model}'"),
+                StatusCode::BAD_REQUEST,
+            )
+        })?;
+    let upstream =
+        crate::api::openai::resolve_upstream_model_for(&model, Some(&ch), mapper, Some(&target));
     Ok((ch, model, upstream))
 }
 
@@ -431,7 +428,12 @@ pub async fn handle_playground_tts(
 
     // 按 model 路由到声明该模型的启用渠道（与 playground/chat 同口径）
     let requested_model = body.model.trim().to_string();
-    let (ch, model, upstream) = match audio_route(&state, &requested_model) {
+    let (ch, model, upstream) = match audio_route(
+        &state.channel_store.snapshot(),
+        &state.model_mapper,
+        &state.model_rules,
+        &requested_model,
+    ) {
         Ok(route) => route,
         Err(response) => return response.into_response(),
     };
@@ -600,7 +602,12 @@ pub async fn handle_playground_transcriptions(
         return resp;
     }
 
-    let (ch, model, upstream) = match audio_route(&state, &requested_model) {
+    let (ch, model, upstream) = match audio_route(
+        &state.channel_store.snapshot(),
+        &state.model_mapper,
+        &state.model_rules,
+        &requested_model,
+    ) {
         Ok(route) => route,
         Err(response) => return response.into_response(),
     };
@@ -706,6 +713,52 @@ pub async fn handle_playground_transcriptions(
 #[cfg(test)]
 mod tests {
     use super::{collect_wallet_remainder, DirectChargeOutcome::*};
+
+    #[test]
+    fn audio_routes_skip_legacy_channels_for_default_and_explicit_models() {
+        use super::{audio_route, Channel, ModelMapper, ModelRules, StatusCode};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(crate::storage::FileStore::new(dir.path().to_path_buf()));
+        let mapper = ModelMapper::new(Arc::clone(&store));
+        let rules = ModelRules::new(store);
+        let channels: [Channel; 2] = serde_json::from_value(json!([
+            {
+                "id": "legacy", "name": "legacy", "channel_type": "plugin",
+                "plugin_provider": "openai_compatible", "priority": 100,
+                "base_url": "https://legacy.example.test/v1", "models": ["legacy-only", "shared"]
+            },
+            {
+                "id": "native", "name": "native", "channel_type": "openai_compatible",
+                "priority": 1, "base_url": "https://native.example.test/v1", "models": ["Shared"]
+            }
+        ]))
+        .unwrap();
+
+        for (requested, expected_model) in [("", "Shared"), ("shared", "shared")] {
+            let (channel, model, upstream) =
+                audio_route(&channels, &mapper, &rules, requested).unwrap();
+            assert_eq!(channel.id, "native");
+            assert_eq!(model, expected_model);
+            assert_eq!(upstream, "Shared");
+        }
+        assert_eq!(
+            audio_route(&channels, &mapper, &rules, "legacy-only")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        for requested in ["", "shared"] {
+            assert_eq!(
+                audio_route(&channels[..1], &mapper, &rules, requested)
+                    .unwrap_err()
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
 
     #[test]
     fn usage_log_keeps_charge_and_channel_evidence_separate() {

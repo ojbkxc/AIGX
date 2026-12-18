@@ -37,9 +37,11 @@ pub(super) fn declared_image_sizes<'a>(channel: &'a Channel, model: &str) -> &'a
 
 // A superset of possible routes; no health, priority, truncation, or key rotation.
 fn unique_size_channel<'a>(channels: &'a [Channel], model: &str) -> Option<&'a Channel> {
-    let mut eligible = channels
-        .iter()
-        .filter(|channel| channel.is_enabled() && channel.supports_model(model));
+    let mut eligible = channels.iter().filter(|channel| {
+        channel.channel_type.has_runtime_dispatch()
+            && channel.is_enabled()
+            && channel.supports_model(model)
+    });
     let channel = eligible.next()?;
     if eligible.next().is_some()
         || channel.channel_type != ChannelType::OpenaiCompatible
@@ -185,6 +187,18 @@ mod tests {
         );
         assert!(unique_size_channel(std::slice::from_ref(&direct), "exact-v1").is_some());
         assert!(unique_size_channel(std::slice::from_ref(&direct), "Exact-v1").is_none());
+
+        let mut legacy = direct.clone();
+        legacy.id = "legacy".to_owned();
+        legacy.priority = 100;
+        legacy.channel_type = ChannelType::Plugin;
+        legacy.plugin_provider = "openai_compatible".to_owned();
+        let channels = [legacy, direct.clone()];
+        assert_eq!(
+            unique_size_channel(&channels, "exact-v1").unwrap().id,
+            "one"
+        );
+        assert!(unique_size_channel(&channels[..1], "exact-v1").is_none());
 
         let mut wildcard = direct.clone();
         wildcard.id = "other".to_owned();

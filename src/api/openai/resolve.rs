@@ -158,7 +158,11 @@ pub(crate) fn pick_direct_target(
         let target = &binding.0;
         let selected = channels
             .iter()
-            .filter(|ch| ch.is_enabled() && ch.auto_pick_supports(target))
+            .filter(|ch| {
+                ch.channel_type.has_runtime_dispatch()
+                    && ch.is_enabled()
+                    && ch.auto_pick_supports(target)
+            })
             .filter(|ch| {
                 model_binding_exclusion(
                     rules,
@@ -3556,6 +3560,24 @@ mod tests {
             .unwrap();
         assert!(pick("real").is_none());
         assert!(pick("sale").is_some());
+    }
+
+    #[test]
+    fn direct_routes_never_select_a_legacy_channel() {
+        let mapper = test_mapper("direct-native");
+        let rules = crate::model::manage::ModelRules::new(temp_store("direct-native-rules"));
+        let mut legacy = channel_with("legacy", 100, &["shared", "legacy-only"]);
+        legacy.channel_type = crate::channel::ChannelType::Plugin;
+        legacy.plugin_provider = "openai_compatible".into();
+        let mut disabled = channel_with("disabled", 50, &["shared", "legacy-only"]);
+        disabled.status = "disabled".into();
+        let channels = [legacy, disabled, channel_with("native", 1, &["shared"])];
+        let (chosen, target) =
+            super::pick_direct_target(&mapper, &rules, &channels, "shared").unwrap();
+        assert_eq!(chosen.id, "native");
+        assert_eq!(target, "shared");
+        assert!(super::pick_direct_target(&mapper, &rules, &channels, "legacy-only").is_none());
+        assert!(super::pick_direct_target(&mapper, &rules, &channels[..1], "shared").is_none());
     }
 
     #[test]

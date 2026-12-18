@@ -21,6 +21,7 @@ use super::common::{error_response, verify_user};
 
 // 这里需要引用主 crate 的 ApiKey 相关类型
 use crate::api::auth::{ApiKey, CreateApiKeyOptions};
+use crate::channel::Channel;
 
 /// 最后一把启用 Key 的保护提示（删除 / 停用共用同一口径）。
 ///
@@ -291,7 +292,7 @@ pub async fn handle_list_tokens(
     let mut tokens = tokens;
     // 用量限额 + 当前用量：单次聚合（零 N+1）。
     with_usage_batch(&mut tokens);
-    let (providers, models_by_provider) = provider_candidates(&state);
+    let (providers, models_by_provider) = provider_candidates(&state.channel_store.snapshot());
     Ok(Json(json!({
         "success": true,
         "data": tokens,
@@ -302,42 +303,22 @@ pub async fn handle_list_tokens(
     })))
 }
 
-/// 渠道型渠道在「provider 候选表」里的 provider 键。
-///
-/// 与数据面 Key 白名单同口径（`resolve::channel_matches_allowed_providers`）：
-/// - 插件渠道的真实 provider 在 `plugin_provider`，`channel_type.as_str()` 恒为
-///   `"plugin"` —— 候选表若给 `"plugin"`，运维选了它对插件渠道会全被拦；
-/// - 空 `plugin_provider` 的插件渠道本身不可路由（resolve 里跳过），不进候选表；
-/// - 账号型渠道（老库兼容枚举，已无执行路径）无单一 provider，返回 None。
-fn channel_provider_key(ch: &crate::channel::Channel) -> Option<String> {
-    use crate::channel::ChannelType;
-    match ch.channel_type {
-        ChannelType::Account => None,
-        ChannelType::Plugin => {
-            let p = ch.plugin_provider.trim();
-            (!p.is_empty()).then(|| p.to_string())
-        }
-        other => Some(other.as_str().to_string()),
-    }
-}
-
 /// 候选表聚合（07 D 章：providers + modelsByProvider，上游 `keys_api.rs:60-80`）。
 ///
-/// - **providers**：渠道型渠道的 provider 键，即数据面白名单可填的全部合法值
-///   （与 `ApiKey::allows_provider` / `resolve::channel_matches_allowed_providers`
-///   同口径——插件渠道按 `plugin_provider` 计，不是字面量 `"plugin"`）；
-/// - **modelsByProvider**：每家下实际可用的模型集合——取该类型全部渠道的
+/// - **providers**：具备运行时派发能力的渠道类型，供数据面 Key 白名单选择；
+/// - **modelsByProvider**：取该类型全部渠道的
 ///   `models ∪ discovered_models`。
 ///
 /// 返回 `(providers, modelsByProvider)`；都用 BTree 排序保证响应稳定。
-pub(crate) fn provider_candidates(state: &AppState) -> (Vec<String>, Value) {
+fn provider_candidates(channels: &[Channel]) -> (Vec<String>, Value) {
     let mut models_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // 按 provider 键聚合（插件渠道 = plugin_provider）
-    for ch in state.channel_store.list() {
-        let Some(key) = channel_provider_key(&ch) else {
-            continue;
-        };
-        let entry = models_by.entry(key).or_default();
+    for ch in channels
+        .iter()
+        .filter(|ch| ch.channel_type.has_runtime_dispatch())
+    {
+        let entry = models_by
+            .entry(ch.channel_type.as_str().to_owned())
+            .or_default();
         for m in ch.models.iter().chain(ch.discovered_models.iter()) {
             entry.insert(m.clone());
         }
@@ -722,8 +703,7 @@ pub async fn handle_reset_token_usage(
 
 #[cfg(test)]
 mod tests {
-    use super::channel_provider_key;
-    use crate::channel::{Channel, ChannelType};
+    use super::{provider_candidates, Channel};
     use axum::http::StatusCode;
 
     fn channel(value: serde_json::Value) -> Channel {
@@ -781,41 +761,36 @@ mod tests {
         assert_eq!(key.used_quota, 100);
     }
 
-    /// 候选表的 provider 键必须与数据面 Key 白名单同口径：
-    /// 插件渠道按 `plugin_provider`（字面量 "plugin" 会与
-    /// `resolve::channel_matches_allowed_providers` 的拦截规则打架）。
     #[test]
-    fn provider_key_matches_data_plane_allowlist() {
-        let plugin = channel(serde_json::json!({
-            "id": "c1", "name": "插件渠道", "channel_type": "plugin",
-            "plugin_provider": "kiro"
-        }));
-        assert_eq!(plugin.channel_type, ChannelType::Plugin);
-        assert_eq!(channel_provider_key(&plugin).as_deref(), Some("kiro"));
+    fn provider_candidates_ignore_legacy_channels_even_with_a_native_provider_name() {
+        use serde_json::json;
 
-        // 空 plugin_provider：渠道本身不可路由，不进候选表
-        let empty = channel(serde_json::json!({
-            "id": "c2", "name": "空", "channel_type": "plugin", "plugin_provider": " "
-        }));
-        assert!(
-            channel_provider_key(&empty).is_none(),
-            "空白 provider 不应成为候选"
-        );
+        let channels = [
+            channel(json!({
+                "id": "legacy-shared", "name": "legacy", "channel_type": "plugin",
+                "plugin_provider": "anthropic", "priority": 100,
+                "models": ["shared", "legacy-only"], "discovered_models": ["legacy-found"]
+            })),
+            channel(json!({
+                "id": "legacy-unique", "name": "legacy", "channel_type": "plugin",
+                "plugin_provider": "kiro", "models": ["shared"]
+            })),
+            channel(json!({
+                "id": "account", "name": "legacy", "channel_type": "account",
+                "models": ["shared"]
+            })),
+            channel(json!({
+                "id": "native", "name": "native", "channel_type": "anthropic",
+                "models": ["shared"], "discovered_models": ["native-found"]
+            })),
+        ];
+        let (providers, models) = provider_candidates(&channels);
+        assert_eq!(providers, ["anthropic"]);
+        assert_eq!(models, json!({"anthropic": ["native-found", "shared"]}));
 
-        // 普通渠道型仍按 channel_type
-        let anthropic = channel(serde_json::json!({
-            "id": "c3", "name": "a", "channel_type": "anthropic"
-        }));
-        assert_eq!(
-            channel_provider_key(&anthropic).as_deref(),
-            Some("anthropic")
-        );
-
-        // 账号型无单一 provider（由账号池聚合）
-        let account = channel(serde_json::json!({
-            "id": "c4", "name": "acct", "channel_type": "account"
-        }));
-        assert!(channel_provider_key(&account).is_none());
+        let (providers, models) = provider_candidates(&channels[..3]);
+        assert!(providers.is_empty());
+        assert_eq!(models, json!({}));
     }
 
     /// 最大并发校验：0/None = 不限；≤ 上限通过；超上限 400。

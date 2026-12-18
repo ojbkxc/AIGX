@@ -1705,6 +1705,7 @@ impl ChannelStore {
         self.channels
             .read()
             .iter()
+            .filter(|c| c.channel_type.has_runtime_dispatch())
             .filter(|c| {
                 // Non-scoped routing keeps its original order. Reject an explicit
                 // scope before stateful gates can claim a recovery probe.
@@ -1751,7 +1752,7 @@ impl ChannelStore {
     pub fn explain_filtered(&self, model: &str) -> Vec<(String, &'static str)> {
         let mut out = Vec::new();
         for c in self.channels.read().iter() {
-            if !c.auto_pick_supports(model) {
+            if !c.channel_type.has_runtime_dispatch() || !c.auto_pick_supports(model) {
                 continue;
             }
             if !c.is_enabled() {
@@ -5028,6 +5029,46 @@ mod tests {
                 .preview_model_candidates("missing", routing_policy::RouteStrategy::Order, &pricing)
                 .has_model_match
         );
+    }
+
+    #[test]
+    fn live_selection_and_preview_skip_legacy_channels_before_dispatch_gates() {
+        use routing_policy::RouteStrategy;
+
+        let dir = TempDir::new().unwrap();
+        let storage = Arc::new(FileStore::new(dir.path().to_path_buf()));
+        let channels = ChannelStore::new(Arc::clone(&storage));
+        let pricing = crate::pricing::PricingStore::new(storage);
+        let mut legacy = sample("legacy", 100, vec!["shared", "legacy-only"]);
+        legacy.channel_type = ChannelType::Plugin;
+        legacy.plugin_provider = "openai_compatible".into();
+        channels
+            .channels
+            .write()
+            .extend([legacy, sample("native", 1, vec!["shared"])]);
+        channels.cooldowns.insert("legacy".into(), Instant::now());
+
+        let live = channels.select_for_model_order_arc("shared", None);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, "native");
+        assert!(channels
+            .select_for_model_order_arc("legacy-only", None)
+            .is_empty());
+
+        let preview = channels.preview_model_candidates("shared", RouteStrategy::Order, &pricing);
+        assert!(preview.has_model_match);
+        assert_eq!(preview.candidates.len(), 1);
+        assert_eq!(preview.candidates[0].id, "native");
+        assert!(preview.excluded.is_empty());
+
+        let preview =
+            channels.preview_model_candidates("legacy-only", RouteStrategy::Order, &pricing);
+        assert!(!preview.has_model_match);
+        assert!(preview.candidates.is_empty());
+        assert_eq!(preview.excluded.len(), 1);
+        assert_eq!(preview.excluded[0].0.id, "native");
+        assert!(channels.explain_filtered("legacy-only").is_empty());
+        assert!(!channels.half_open_inflight.contains_key("legacy"));
     }
 
     #[test]
