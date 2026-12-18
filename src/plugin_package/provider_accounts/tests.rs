@@ -31,7 +31,7 @@ fn open(dir: &std::path::Path) -> FileStore {
     store
 }
 
-fn accounts(store: &FileStore, dir: &std::path::Path) -> ProviderAccounts<'_> {
+fn accounts<'a>(store: &'a FileStore, dir: &std::path::Path) -> ProviderAccounts<'a> {
     ProviderAccounts::new(store, dir.to_path_buf()).unwrap()
 }
 

@@ -894,6 +894,32 @@ impl FileStore {
         }
     }
 
+    /// Like [`Self::mutate_with_writes`], but the auxiliary writes may replace
+    /// existing keys (credential tombstones). Journal-style callers should use
+    /// the insert-only method above.
+    pub(crate) fn mutate_with_replace_writes<T, F>(&self, key: &str, f: F) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize + Clone + 'static,
+        F: FnOnce(Option<T>) -> anyhow::Result<(T, AtomicKvWrites)> + Send + 'static,
+    {
+        match &self.inner {
+            FileStoreInner::Sqlite(s) => s.mutate_with_replace_writes(key, f),
+            #[cfg(feature = "postgres")]
+            FileStoreInner::Postgres(p) => {
+                let raw = p.mutate_raw_with_replace_writes(key, move |previous| {
+                    let current = previous.as_deref().map(serde_json::from_str).transpose()?;
+                    let (next, entries) = f(current)?;
+                    let writes = entries
+                        .into_iter()
+                        .map(|(key, value)| Ok((key, serde_json::to_string(&value)?)))
+                        .collect::<anyhow::Result<Vec<_>>>()?;
+                    Ok((serde_json::to_string(&next)?, writes))
+                })?;
+                Ok(serde_json::from_str(&raw)?)
+            }
+        }
+    }
+
     /// 写入原始 JSON 字符串（`put_async` 内部用；SQLite/PG 走 `put_raw`，JSON 后端直接写文件）。
     ///
     /// 调用点在 `put_async` 里按后端各取所需，这里保留一个统一的便捷实现；

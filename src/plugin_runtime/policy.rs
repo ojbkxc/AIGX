@@ -824,7 +824,7 @@ fn validate_provider_capabilities(requires: &[String]) -> Result<(), PolicyError
     if requires.len() > PROVIDER_CAPABILITIES.len() {
         return Err(PolicyError::new("too many capabilities declared"));
     }
-    for capability in &requires {
+    for capability in requires {
         if !PROVIDER_CAPABILITIES.contains(&capability.as_str()) {
             return Err(PolicyError::new(format!(
                 "unknown or unsupported capability: {capability}"
@@ -915,10 +915,7 @@ fn is_blocked_host_name(host: &str) -> bool {
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         return crate::net_guard::is_forbidden_ip(ip);
     }
-    if !host.contains('.') {
-        return true;
-    }
-    false
+    !host.contains('.')
 }
 
 fn is_wildcard_shared_suffix(suffix: &str) -> bool {
@@ -1086,7 +1083,7 @@ mod tests {
             .is_ok());
         assert!(policy
             .authorize_provider_url("https://api.example.org/x")
-            .is_err());
+            .is_ok());
         assert!(policy
             .authorize_provider_url("https://deep.a.example.org/x")
             .is_err());

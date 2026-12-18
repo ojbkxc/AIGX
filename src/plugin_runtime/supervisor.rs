@@ -39,7 +39,11 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const HEARTBEAT_WINDOW: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const REAP_TIMEOUT: Duration = Duration::from_millis(500);
-const MAX_FRAME_PAYLOAD: usize = PROVIDER_MAX_MESSAGE_BYTES.max(MAX_MODULE_BYTES);
+const MAX_FRAME_PAYLOAD: usize = if PROVIDER_MAX_MESSAGE_BYTES > MAX_MODULE_BYTES {
+    PROVIDER_MAX_MESSAGE_BYTES
+} else {
+    MAX_MODULE_BYTES
+};
 
 pub(crate) fn worker_mode() -> bool {
     let mut args = std::env::args_os().skip(1);
@@ -422,12 +426,10 @@ where
     write_result
 }
 
-fn child_cancel_future(cancel: Option<CancelHandle>) -> impl std::future::Future<Output = ()> {
-    async move {
-        match cancel {
-            Some(cancel) => cancel.cancelled().await,
-            None => std::future::pending::<()>().await,
-        }
+async fn child_cancel_future(cancel: Option<CancelHandle>) {
+    match cancel {
+        Some(cancel) => cancel.cancelled().await,
+        None => std::future::pending::<()>().await,
     }
 }
 
@@ -1018,7 +1020,7 @@ mod tests {
     }
 
     async fn spawn_worker(
-        job: RunJob,
+        _job: RunJob,
     ) -> (
         tokio::io::DuplexStream,
         tokio::io::DuplexStream,

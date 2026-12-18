@@ -995,6 +995,7 @@ mod tests {
         assert_eq!(registry.versions("demo-task").len(), 1);
     }
 
+    #[allow(clippy::type_complexity)]
     struct FakeBook {
         provider: Result<String, String>,
         material: Result<String, String>,

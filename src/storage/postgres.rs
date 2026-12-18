@@ -100,6 +100,7 @@ enum Cmd {
         key: String,
         f: RawMutationWithWrites,
         reply: SyncSender<anyhow::Result<String>>,
+        replace: bool,
     },
 }
 
@@ -334,6 +335,23 @@ impl PgStore {
             key: key.to_owned(),
             f: Box::new(f),
             reply,
+            replace: false,
+        })?;
+        rx.recv()?
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    pub(crate) fn mutate_raw_with_replace_writes(
+        &self,
+        key: &str,
+        f: impl FnOnce(Option<String>) -> anyhow::Result<(String, RawWrites)> + Send + 'static,
+    ) -> anyhow::Result<String> {
+        let (reply, rx) = sync_channel(1);
+        self.send(Cmd::MutateWithWrites {
+            key: key.to_owned(),
+            f: Box::new(f),
+            reply,
+            replace: true,
         })?;
         rx.recv()?
     }
@@ -550,7 +568,12 @@ fn pg_worker(rx: Receiver<Cmd>, url: &str, max_conn: u32) -> anyhow::Result<()> 
                     let _ = reply.send(r);
                 }
                 #[cfg(feature = "sqlite-kv")]
-                Cmd::MutateWithWrites { key, f, reply } => {
+                Cmd::MutateWithWrites {
+                    key,
+                    f,
+                    reply,
+                    replace,
+                } => {
                     let r = async {
                         let mut tx = pool.begin().await?;
                         let row = sqlx::query("SELECT value FROM kv WHERE key = $1 FOR UPDATE")
@@ -569,7 +592,13 @@ fn pg_worker(rx: Receiver<Cmd>, url: &str, max_conn: u32) -> anyhow::Result<()> 
                             .await?;
                         anyhow::ensure!(changed.rows_affected() == 1, "journal primary record vanished");
                         for (key, value) in writes {
-                            sqlx::query("INSERT INTO kv (key, value, updated_at) VALUES ($1, $2, $3)")
+                            let sql = if replace {
+                                "INSERT INTO kv (key, value, updated_at) VALUES ($1, $2, $3) \
+                                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at"
+                            } else {
+                                "INSERT INTO kv (key, value, updated_at) VALUES ($1, $2, $3)"
+                            };
+                            sqlx::query(sql)
                                 .bind(&key)
                                 .bind(&value)
                                 .bind(now_ts())
