@@ -134,6 +134,7 @@ mod tests {
         fs::{symlink, PermissionsExt},
         net::UnixListener,
     };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn identity_refuses_root_or_shared_runtime() {
@@ -177,5 +178,102 @@ mod tests {
         // Unwrapping a boundary object itself does not attest liveness or readiness.
         drop(VerifiedPeer(a).into_stream());
         Ok(())
+    }
+
+    const CI_RELAY_UID: u32 = 65533;
+    const CI_RELAY_GID: u32 = 65534;
+    const CI_PEER_BUDGET: Duration = Duration::from_secs(4);
+    const CI_PROBE: &str = "codearts.provider.info";
+    const CI_MAX_RESPONSE: usize = 1024;
+
+    fn assert_ci_client(uid: u32) -> io::Result<()> {
+        assert_eq!(
+            std::env::var("AIGX_CODEARTS_PEER_CLIENT_FIXTURE_OCI").as_deref(),
+            Ok("1")
+        );
+        let (a, _b) = UnixStream::pair()?;
+        let own = a.peer_cred()?;
+        assert_eq!((own.uid(), own.gid()), (uid, CI_RELAY_GID));
+        let mut interfaces = fs::read_dir("/sys/class/net")?;
+        assert_eq!(
+            interfaces
+                .next()
+                .transpose()?
+                .map(|entry| entry.file_name()),
+            Some("lo".into())
+        );
+        assert!(interfaces.next().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated cross-UID CodeArts CI listener fixture"]
+    async fn peer_wrong_uid_separate_process() -> io::Result<()> {
+        assert_ci_client(65532)?;
+        tokio::time::timeout(CI_PEER_BUDGET, async {
+            // DAC permits this test connect, but caller identity must not pass.
+            let mut stream = UnixStream::connect(SOCKET).await?;
+            let peer = stream.peer_cred()?;
+            assert_eq!(peer.uid(), CI_RELAY_UID);
+            assert!(peer.pid().is_some_and(|pid| pid > 0));
+            // Do not send bytes or half-close. Require the listener to refuse before read.
+            match stream.read(&mut [0; 1]).await {
+                Ok(0) => Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => Ok(()),
+                Err(error) => Err(error),
+                Ok(_) => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "fixture replied to the wrong UID",
+                )),
+            }
+        })
+        .await
+        .expect("wrong-UID fixture did not close promptly")
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CiProbeReply {
+        v: u8,
+        probe: String,
+        nonce: String,
+        fixture: String,
+        worker_started: bool,
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated cross-UID CodeArts CI listener fixture"]
+    async fn peer_verified_uid_separate_process() -> io::Result<()> {
+        assert_ci_client(65534)?;
+        tokio::time::timeout(CI_PEER_BUDGET, async {
+            let mut stream = connect_verified(CI_RELAY_UID, CI_RELAY_GID)
+                .await?
+                .into_stream();
+            let nonce = hex::encode(rand::random::<[u8; 16]>());
+            let request = format!(r#"{{"v":1,"probe":"{CI_PROBE}","nonce":"{nonce}"}}"#);
+            stream
+                .write_all(&(request.len() as u32).to_be_bytes())
+                .await?;
+            stream.write_all(request.as_bytes()).await?;
+            stream.shutdown().await?;
+            let mut response = Vec::new();
+            stream
+                .take((4 + CI_MAX_RESPONSE + 1) as u64)
+                .read_to_end(&mut response)
+                .await?;
+            assert!((5..=4 + CI_MAX_RESPONSE).contains(&response.len()));
+            let advertised = u32::from_be_bytes(response[..4].try_into().unwrap()) as usize;
+            assert_eq!(advertised, response.len() - 4);
+            let reply: CiProbeReply =
+                serde_json::from_slice(&response[4..]).expect("invalid fixture reply schema");
+            assert_eq!(reply.v, 1);
+            assert_eq!(reply.probe, CI_PROBE);
+            assert_eq!(reply.nonce, nonce);
+            assert_eq!(reply.fixture, "separate-uid-no-worker-v1");
+            assert!(!reply.worker_started);
+            Ok(())
+        })
+        .await
+        .expect("verified-UID fixture did not complete promptly")
     }
 }

@@ -1,5 +1,8 @@
 //! Experimental test-only supervisor relay. No AIGX routes or grants.
 #[cfg(target_os = "linux")]
+mod peer_fixture;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use anyhow::{ensure, Context, Result};
     use serde::Deserialize;
@@ -166,6 +169,9 @@ mod linux {
 
 #[cfg(target_os = "linux")]
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(peer_fixture::ARG)) {
+        peer_fixture::run_and_exit();
+    }
     linux::run_and_exit();
 }
 

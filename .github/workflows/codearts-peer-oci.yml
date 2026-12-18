@@ -1,0 +1,135 @@
+name: CodeArts isolated Unix peer acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/codearts-peer-oci.yml
+      - src/plugin_trial/codearts_peer.rs
+      - tools/a2a-codearts-preview-relay/**
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(github.event.head_commit.message, '[codearts-peer-fixture]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Stage exact feature-gated app test and relay fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-codearts-peer.XXXXXX")"
+          echo "AIGX_PEER_STAGE=$stage" >> "$GITHUB_ENV"
+          export CARGO_TARGET_DIR="$stage/target"
+          features=experimental-plugin-trial,experimental-a2a-probe
+          cargo test --locked --features "$features" --bin aigx --no-run --message-format=json-render-diagnostics > "$stage/app.jsonl"
+          cargo build --locked --features "$features" --bin aigx-codearts-preview-relay --message-format=json-render-diagnostics > "$stage/relay.jsonl"
+          python3 - "$stage" <<'PY'
+          import json, shutil, sys
+          from pathlib import Path
+          stage = Path(sys.argv[1]).resolve()
+          for log,name,source,test,out in (
+              ("app.jsonl","aigx","src/main.rs",True,"app-peer-tests"),
+              ("relay.jsonl","aigx-codearts-preview-relay","tools/a2a-codearts-preview-relay/main.rs",False,"relay-peer-fixture"),
+          ):
+              records = [json.loads(line) for line in (stage/log).read_text().splitlines()]
+              [artifact] = [r for r in records if r.get("reason")=="compiler-artifact"
+                            and r.get("target",{}).get("kind")==["bin"]
+                            and r["target"].get("name")==name and r.get("executable")
+                            and r.get("profile",{}).get("test")==test]
+              assert {"experimental-plugin-trial","experimental-a2a-probe"} <= set(artifact["features"])
+              assert Path(artifact["target"]["src_path"]).resolve()==Path(source).resolve()
+              exe=Path(artifact["executable"]).resolve(strict=True)
+              assert exe.is_relative_to(stage/"target")
+              shutil.copyfile(exe,stage/out)
+              (stage/out).chmod(0o555)
+          PY
+          (cd "$stage"; sha256sum app-peer-tests relay-peer-fixture > SHA256SUMS)
+      - name: Verify real kernel peer credentials in a shared isolated PID namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$AIGX_PEER_STAGE"
+          (cd "$stage"; sha256sum --strict --check SHA256SUMS)
+          docker pull --platform linux/amd64 "$OCI_IMAGE"
+          id=""
+          relay_job=""
+          cleanup() {
+            if [[ -n "$id" ]]; then timeout 10s docker rm --force "$id" >/dev/null || true; fi
+            if [[ -n "$relay_job" ]]; then wait "$relay_job" || true; fi
+          }
+          trap cleanup EXIT
+          id="$(docker create --platform linux/amd64 --pull never --network none --ipc none \
+            --cgroupns private --read-only --user 65534:65534 --cap-drop ALL \
+            --security-opt no-new-privileges=true --pids-limit 64 --cpus 1 \
+            --memory 384m --memory-swap 384m --no-healthcheck \
+            --mount "type=bind,source=$stage/app-peer-tests,target=/app-peer-tests,readonly" \
+            --mount "type=bind,source=$stage/relay-peer-fixture,target=/relay-peer-fixture,readonly" \
+            --tmpfs /run/aigx-codearts-preview:rw,nosuid,nodev,noexec,uid=65533,gid=65534,mode=0700,size=64k \
+            --env HOME=/nonexistent --entrypoint /bin/sleep "$OCI_IMAGE" 60)"
+          docker inspect "$id" | python3 -c '
+          import json,sys
+          [d]=json.load(sys.stdin)
+          h,c=d["HostConfig"],d["Config"]
+          assert c["Entrypoint"]==["/bin/sleep"] and c["Cmd"]==["60"] and c["User"]=="65534:65534"
+          assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
+          assert h["PidMode"] in ("","private") and not h["PortBindings"]
+          assert h["ReadonlyRootfs"] and not h["Privileged"] and h["CapDrop"]==["ALL"] and not h["CapAdd"]
+          assert set(h["SecurityOpt"])=={"no-new-privileges=true"}
+          assert h["PidsLimit"]==64 and h["NanoCpus"]==10**9
+          assert h["Memory"]==h["MemorySwap"]==384*1024**2
+          assert h["Tmpfs"]=={"/run/aigx-codearts-preview":"rw,nosuid,nodev,noexec,uid=65533,gid=65534,mode=0700,size=64k"}
+          mounts=[m for m in d["Mounts"] if m["Type"]!="tmpfs"]
+          assert len(mounts)==2 and {m["Destination"] for m in mounts}=={"/app-peer-tests","/relay-peer-fixture"}
+          assert all(m["Type"]=="bind" and not m["RW"] and m["Source"]==sys.argv[1]+m["Destination"] for m in mounts)
+          ' "$stage"
+          timeout 10s docker start "$id" >/dev/null
+          timeout --kill-after=2s 28s docker exec --user 65533:65534 \
+            -e AIGX_CODEARTS_RELAY_PEER_FIXTURE_OCI=1 "$id" /relay-peer-fixture --ci-probe-peer-v1 \
+            > "$stage/relay-probe.log" 2>&1 &
+          relay_job=$!
+          deadline=$((SECONDS + 10))
+          until grep -Fxq 'codearts-peer-probe-fixture-bound' "$stage/relay-probe.log"; do
+            if (( SECONDS >= deadline )) || ! kill -0 "$relay_job" 2>/dev/null; then
+              cat "$stage/relay-probe.log"
+              exit 1
+            fi
+            sleep .05
+          done
+          wrong=plugin_trial::codearts_peer::tests::peer_wrong_uid_separate_process
+          right=plugin_trial::codearts_peer::tests::peer_verified_uid_separate_process
+          for flavor in wrong right; do
+            if [[ "$flavor" == wrong ]]; then uid=65532; target="$wrong"; else uid=65534; target="$right"; fi
+            timeout 8s docker exec --user "$uid:65534" -e AIGX_CODEARTS_PEER_CLIENT_FIXTURE_OCI=1 \
+              "$id" /app-peer-tests --ignored --exact "$target" --nocapture | tee "$stage/$flavor.log"
+            grep -Fx "test $target ... ok" "$stage/$flavor.log"
+            grep -F '1 passed; 0 failed' "$stage/$flavor.log"
+          done
+          wait "$relay_job"
+          relay_job=""
+          grep -Fx 'codearts-peer-probe-fixture-verified wrong_uid_refusals=1 probe_frames=1 child_start_attempts=0' "$stage/relay-probe.log"
+          printf '%s\n' 'codearts-isolated-cross-uid-probe-no-worker-verified'
+      - name: Remove local fixture staging
+        if: always()
+        shell: bash
+        run: |
+          case "${AIGX_PEER_STAGE:-}" in
+            "$RUNNER_TEMP"/aigx-codearts-peer.*) rm -rf -- "$AIGX_PEER_STAGE" ;;
+            "") ;;
+            *) exit 1 ;;
+          esac
