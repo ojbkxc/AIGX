@@ -194,11 +194,18 @@ jobs:
               assert pack["version"] == "0.1.0-beta.1" and pack["protocol"] == 1
               assert [p["id"] for p in pack["providers"]] == ["codearts"]
               assert pack["entry"]["wasm32-unknown-unknown"] == "codearts.wasm"
+              wasm_manifest = archive.getinfo("wasm.json")
+              assert 0 < wasm_manifest.file_size <= 32 * 1024
+              requires = json.loads(archive.read(wasm_manifest))["requires"]
+              assert isinstance(requires, list) and all(isinstance(item, str) for item in requires)
+              # A2A v3.7.2 (d11b649) rejects this retired capability at manifest validation.
+              assert "credential.codearts-refresh.v1" in requires
               info = archive.getinfo("codearts.wasm")
               assert info.file_size == 606258
               data = archive.read(info)
           assert len(data) == 606258
           assert hashlib.sha256(data).hexdigest() == "fbc3af1c45cabebe910e405ba301262b73aac5bbc7fa0c65775d843190b08760"
+          print("pinned-codearts-refresh-not-compatible-with-a2a-v3.7.2: retired credential.codearts-refresh.v1 required")
           (stage / "verified-codearts.wasm").write_bytes(data)
           (stage / "verified-codearts.wasm").chmod(0o444)
           if (stage / "source-match-test").is_file():
