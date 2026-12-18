@@ -1,0 +1,537 @@
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Button, Input, SkeletonList, Switch } from './ui';
+import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import './PluginAccountCheckin.css';
+
+const BASE = '/api/plugins/checkins';
+const CAPABILITY_STATES = ['supported', 'unsupported', 'unknown'] as const;
+const TRIGGERS = ['manual', 'scheduled'] as const;
+const STATUSES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected'] as const;
+const VERIFICATIONS = ['checked_in', 'not_checked_in', 'unknown'] as const;
+
+type Capability = {
+  state: typeof CAPABILITY_STATES[number];
+  reason: string;
+  method: string | null;
+  declared?: { checkin: boolean; claims: boolean } | null;
+};
+type Verification = { outcome: typeof VERIFICATIONS[number]; at_utc_ms: number };
+type Occurrence = {
+  occurrence_day: string;
+  due_utc_ms: number;
+  trigger: typeof TRIGGERS[number];
+  status: typeof STATUSES[number];
+  claimed_utc_ms: number;
+  started_utc_ms: number | null;
+  finished_utc_ms: number | null;
+  verification: Verification | null;
+};
+type Plan = {
+  cron: string;
+  timezone: string;
+  auto_enabled: boolean;
+  revision: number;
+  exists: boolean;
+  updated_utc_ms: number | null;
+};
+type AccountView = {
+  account_id: string;
+  plugin_id: string;
+  plugin_version: string;
+  package_digest: string;
+  account_revision: number;
+  account_active: boolean;
+  capability: Capability;
+  plan: Plan;
+  latest: Occurrence | null;
+  history_count: number;
+};
+type HistoryEvent = {
+  seq: number;
+  at_utc_ms: number;
+  trigger: typeof TRIGGERS[number] | null;
+  occurrence_day: string | null;
+  outcome: string;
+  detail: string | null;
+  actor: string | null;
+};
+type RunResult = {
+  account_id: string;
+  outcome: string;
+  checked_in: boolean;
+  reason: string | null;
+  capability: Capability;
+  plan: Plan;
+  occurrence: Occurrence | null;
+};
+type VerifyResult = {
+  account_id: string;
+  outcome: string;
+  verification: typeof VERIFICATIONS[number] | null;
+  checked_in: boolean;
+  reason: string | null;
+  capability: Capability;
+  plan: Plan;
+  occurrence: Occurrence | null;
+};
+type Detail = { account: AccountView; history: HistoryEvent[] };
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function isCapability(value: unknown): value is Capability {
+  const row = object(value);
+  if (!row || !CAPABILITY_STATES.some(state => state === row.state) || typeof row.reason !== 'string' ||
+      (row.method !== null && typeof row.method !== 'string') || row.reason.length > 128 || row.reason.length === 0) return false;
+  if (row.declared === undefined || row.declared === null) return true;
+  const declared = object(row.declared);
+  return !!declared && typeof declared.checkin === 'boolean' && typeof declared.claims === 'boolean';
+}
+
+function isPlan(value: unknown): value is Plan {
+  const row = object(value);
+  return !!row && typeof row.cron === 'string' && typeof row.timezone === 'string' &&
+    typeof row.auto_enabled === 'boolean' && typeof row.revision === 'number' &&
+    Number.isInteger(row.revision) && row.revision >= 0 && typeof row.exists === 'boolean' &&
+    (row.updated_utc_ms === null || typeof row.updated_utc_ms === 'number');
+}
+
+function isOccurrence(value: unknown): value is Occurrence {
+  const row = object(value);
+  if (!row || typeof row.occurrence_day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.occurrence_day) ||
+      typeof row.due_utc_ms !== 'number' || !TRIGGERS.some(trigger => trigger === row.trigger) ||
+      !STATUSES.some(status => status === row.status) || typeof row.claimed_utc_ms !== 'number' ||
+      (row.started_utc_ms !== null && typeof row.started_utc_ms !== 'number') ||
+      (row.finished_utc_ms !== null && typeof row.finished_utc_ms !== 'number')) return false;
+  if (row.verification === null) return true;
+  const verification = object(row.verification);
+  return !!verification && VERIFICATIONS.some(outcome => outcome === verification.outcome) &&
+    typeof verification.at_utc_ms === 'number';
+}
+
+function isAccountView(value: unknown): value is AccountView {
+  const row = object(value);
+  return !!row && typeof row.account_id === 'string' && typeof row.plugin_id === 'string' &&
+    typeof row.plugin_version === 'string' && typeof row.package_digest === 'string' &&
+    typeof row.account_revision === 'number' && Number.isInteger(row.account_revision) &&
+    row.account_revision > 0 && typeof row.account_active === 'boolean' &&
+    isCapability(row.capability) && isPlan(row.plan) &&
+    (row.latest === null || isOccurrence(row.latest)) &&
+    typeof row.history_count === 'number';
+}
+
+function isHistoryEvent(value: unknown): value is HistoryEvent {
+  const row = object(value);
+  return !!row && typeof row.seq === 'number' && typeof row.at_utc_ms === 'number' &&
+    (row.trigger === null || TRIGGERS.some(trigger => trigger === row.trigger)) &&
+    (row.occurrence_day === null || typeof row.occurrence_day === 'string') &&
+    typeof row.outcome === 'string' &&
+    (row.detail === null || typeof row.detail === 'string') &&
+    (row.actor === null || typeof row.actor === 'string');
+}
+
+function readDetail(value: Record<string, unknown>): Detail {
+  const account = object(value.account);
+  const history = value.history;
+  if (!account || !isAccountView(account) || !Array.isArray(history) || history.length > 200 ||
+      !history.every(isHistoryEvent)) throw new Error('Invalid plugin check-in detail');
+  return { account, history };
+}
+
+function readAccount(value: unknown): AccountView {
+  const account = object(value);
+  if (!account || !isAccountView(account)) throw new Error('Invalid plugin check-in account');
+  return account;
+}
+
+function readRun(value: Record<string, unknown>): RunResult {
+  const capability = value.capability;
+  const plan = value.plan;
+  if (typeof value.outcome !== 'string' || typeof value.checked_in !== 'boolean' ||
+      (value.reason !== null && typeof value.reason !== 'string') ||
+      !isCapability(capability) || !isPlan(plan) ||
+      (value.occurrence !== null && !isOccurrence(value.occurrence))) {
+    throw new Error('Invalid plugin check-in result');
+  }
+  return value as unknown as RunResult;
+}
+
+function readVerify(value: Record<string, unknown>): VerifyResult {
+  const verification = value.verification;
+  if (typeof value.outcome !== 'string' || value.checked_in !== false ||
+      (value.reason !== null && typeof value.reason !== 'string') ||
+      (verification !== null && !VERIFICATIONS.some(outcome => outcome === verification)) ||
+      !isCapability(value.capability) || !isPlan(value.plan) ||
+      (value.occurrence !== null && !isOccurrence(value.occurrence))) {
+    throw new Error('Invalid plugin check-in verification');
+  }
+  return value as unknown as VerifyResult;
+}
+
+function errorStatus(error: unknown): number | undefined {
+  const value = object(error)?.status;
+  return typeof value === 'number' ? value : undefined;
+}
+
+async function request(signal: AbortSignal, path: string, body?: object, method = body ? 'POST' : 'GET') {
+  const response = await fetch(path, {
+    method,
+    body: body && JSON.stringify(body),
+    headers: body ? { ...authHeaders(), 'Content-Type': 'application/json' } : authHeaders(),
+    signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+  });
+  if (response.status === 401) handleUnauthorized();
+  const payload: unknown = await response.json().catch(() => null);
+  const envelope = object(payload);
+  if (!response.ok) {
+    const message = typeof envelope?.error === 'string' ? envelope.error : 'Plugin check-in request failed';
+    throw Object.assign(new Error(message), { status: response.status });
+  }
+  const data = object(envelope?.data);
+  if (envelope?.success !== true || !data) throw new Error('Invalid plugin check-in response');
+  return data;
+}
+
+function runMessage(result: RunResult, t: (key: string) => string): string {
+  switch (result.outcome) {
+    case 'confirmed':
+      return result.checked_in ? t('已确认签到成功。') : t('结果未确认（不会自动补签）。');
+    case 'already_claimed':
+      return result.checked_in ? t('今日已确认签到（本次未重复发起）。') : t('今日已有记录（本次未重复发起）。');
+    case 'rejected':
+      return t('上游拒绝本次签到。');
+    case 'unconfirmed':
+      return t('结果待核对（不会自动补签）。');
+    case 'unsupported':
+      return t('此插件不支持签到。');
+    case 'runtime_unavailable':
+      return t('运行器未就绪，未发起签到（不视为成功）。');
+    case 'ineligible':
+      return t('当前状态不允许签到。');
+    default:
+      return t('无法确认操作结果，请核对状态。');
+  }
+}
+
+function verifyMessage(result: VerifyResult, t: (key: string) => string): string {
+  if (result.outcome === 'runtime_unavailable') return t('运行器未就绪，未查询状态。');
+  switch (result.verification) {
+    case 'checked_in':
+      return t('状态查询：上游显示今日已签到（仅核对记录，未重新派发，不计为新签到成功）。');
+    case 'not_checked_in':
+      return t('状态查询：上游未显示今日已签到（未自动补签）。');
+    default:
+      return t('状态查询无明确结果，仍待人工核对（未自动补签）。');
+  }
+}
+
+export function capabilityReasonText(reason: string, t: (key: string) => string): string {
+  switch (reason) {
+    case 'claims_only_not_checkin':
+      return t('插件仅声明积分/奖励领取，不提供每日签到。');
+    case 'provider_declares_no_checkin':
+      return t('插件声明不提供签到。');
+    case 'not_provider_checkin_contract':
+      return t('此插件类型不提供上游签到。');
+    case 'upstream_rejected':
+      return t('上游版本已拒绝此插件，不支持签到。');
+    default:
+      return t('尚未确认插件是否支持签到。');
+  }
+}
+
+function occurrenceStatusText(status: Occurrence['status'], t: (key: string) => string): string {
+  switch (status) {
+    case 'claimed':
+      return t('已占用，尚未发起');
+    case 'started':
+      return t('已发起，结果待核对');
+    case 'indeterminate':
+      return t('结果待核对（不会自动补签）');
+    case 'confirmed':
+      return t('已确认签到成功');
+    case 'rejected':
+      return t('上游拒绝');
+    default:
+      return t('未知状态');
+  }
+}
+
+function verificationText(verification: Verification, t: (key: string) => string): string {
+  switch (verification.outcome) {
+    case 'checked_in':
+      return t('状态查询：上游显示今日已签到（仅核对，未重派）');
+    case 'not_checked_in':
+      return t('状态查询：未显示已签到（未自动补签）');
+    default:
+      return t('状态查询无明确结果');
+  }
+}
+
+function historyOutcomeText(outcome: string, t: (key: string) => string): string {
+  switch (outcome) {
+    case 'claimed':
+      return t('已占用当日签到名额');
+    case 'dispatched':
+      return t('已发起一次签到');
+    case 'confirmed':
+      return t('已确认签到成功');
+    case 'rejected':
+      return t('上游拒绝');
+    case 'unconfirmed':
+      return t('结果待核对（不会自动补签）');
+    case 'already_claimed':
+      return t('当日已有记录（未重复发起）');
+    case 'start_denied':
+      return t('未允许发起');
+    case 'stale_completion':
+      return t('完成记录已过期');
+    case 'verified':
+      return t('已核对上游状态');
+    case 'authority_updated':
+      return t('账号授权状态已更新');
+    case 'capability_recorded':
+      return t('已记录能力声明');
+    case 'schedule_updated':
+      return t('签到计划已更新');
+    case 'revoked':
+      return t('账号已撤销');
+    default:
+      return t('其他记录');
+  }
+}
+
+export default function PluginAccountCheckin({ accountId, disabled = false }: {
+  accountId: string; disabled?: boolean;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [view, setView] = useState<AccountView | null>(null);
+  const [history, setHistory] = useState<HistoryEvent[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [cron, setCron] = useState('0 8 * * *');
+  const [timezone, setTimezone] = useState('Asia/Shanghai');
+  const [autoEnabled, setAutoEnabled] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  const working = useRef(false);
+  const path = `${BASE}/accounts/${encodeURIComponent(accountId)}`;
+
+  useEffect(() => () => controller.current?.abort(), []);
+
+  const applyDetail = (detail: Detail) => {
+    setView(detail.account);
+    setHistory(detail.history);
+    setCron(detail.account.plan.cron);
+    setTimezone(detail.account.plan.timezone);
+    setAutoEnabled(detail.account.plan.auto_enabled);
+  };
+
+  const fetchDetail = async (signal: AbortSignal): Promise<Detail> =>
+    readDetail(await request(signal, path));
+
+  const load = async (signal: AbortSignal) => {
+    setLoading(true);
+    setFailed(false);
+    try {
+      const detail = await fetchDetail(signal);
+      if (!signal.aborted) applyDetail(detail);
+    } catch {
+      if (!signal.aborted) setFailed(true);
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
+  };
+
+  const toggle = () => {
+    if (open) {
+      controller.current?.abort();
+      controller.current = null;
+      working.current = false;
+      setBusy(false);
+      setOpen(false);
+      return;
+    }
+    setNotice('');
+    setOpen(true);
+    const active = new AbortController();
+    controller.current = active;
+    void load(active.signal);
+  };
+
+  const perform = async (action: (signal: AbortSignal) => Promise<void>) => {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted || working.current) return;
+    working.current = true;
+    setBusy(true);
+    setNotice('');
+    try {
+      await action(signal);
+    } catch (error) {
+      if (!signal.aborted) {
+        setNotice(errorStatus(error) === 409
+          ? t('账号或状态已变化，请重新读取后再试。')
+          : t('无法确认操作结果，请重新读取状态后再试。'));
+        try {
+          const detail = await fetchDetail(signal);
+          if (!signal.aborted) applyDetail(detail);
+        } catch {
+          // Keep the outcome notice; the next explicit refresh retries the read.
+        }
+      }
+    } finally {
+      working.current = false;
+      if (!signal.aborted) setBusy(false);
+    }
+  };
+
+  const runNow = () => {
+    if (!view || !view.account_active || view.capability.state !== 'supported') return;
+    const revision = view.account_revision;
+    void perform(async signal => {
+      const result = readRun(await request(signal, `${path}/run`, {
+        expected_account_revision: revision,
+      }));
+      if (signal.aborted) return;
+      setNotice(runMessage(result, t));
+      const detail = await fetchDetail(signal);
+      if (!signal.aborted) applyDetail(detail);
+    });
+  };
+
+  const verifyNow = () => {
+    if (!view || !view.latest) return;
+    const revision = view.account_revision;
+    const day = view.latest.occurrence_day;
+    void perform(async signal => {
+      const result = readVerify(await request(signal, `${path}/verify`, {
+        expected_account_revision: revision,
+        occurrence_day: day,
+      }));
+      if (signal.aborted) return;
+      setNotice(verifyMessage(result, t));
+      const detail = await fetchDetail(signal);
+      if (!signal.aborted) applyDetail(detail);
+    });
+  };
+
+  const saveSchedule = () => {
+    if (!view || !view.account_active || view.capability.state !== 'supported') return;
+    const revision = view.account_revision;
+    const planRevision = view.plan.revision;
+    void perform(async signal => {
+      const data = await request(signal, `${path}/schedule`, {
+        expected_account_revision: revision,
+        expected_plan_revision: planRevision,
+        cron,
+        timezone,
+        auto_enabled: autoEnabled,
+      }, 'PUT');
+      const next = readAccount(data.account);
+      if (signal.aborted) return;
+      setView(next);
+      setCron(next.plan.cron);
+      setTimezone(next.plan.timezone);
+      setAutoEnabled(next.plan.auto_enabled);
+      setNotice(t('签到计划已保存。'));
+      const detail = await fetchDetail(signal);
+      if (!signal.aborted) applyDetail(detail);
+    });
+  };
+
+  const supported = view?.capability.state === 'supported';
+  const active = view?.account_active === true;
+  const unconfirmed = view?.latest?.status === 'started' || view?.latest?.status === 'indeterminate';
+  const controlsDisabled = disabled || busy || loading;
+
+  return <>
+    <Button variant="outline" size="sm" disabled={disabled} aria-expanded={open} onClick={toggle}>
+      {open ? t('收起上游签到') : t('上游签到')}
+    </Button>
+    {open && <section className="plugin-account-checkin basis-full" aria-label={t('上游签到')}>
+      <p>{t('仅管理员管理上游账号的签到，与客户每日领额度签到完全分离。')}</p>
+      {loading && !view && <SkeletonList rows={1} />}
+      {failed && <p role="alert">{t('无法读取上游签到状态。')}</p>}
+      <p role="status" aria-live="polite">{notice}</p>
+      {view && <>
+        <p>
+          {view.capability.state === 'supported'
+            ? t('插件声明支持签到（checkin.claim）。')
+            : t('不支持签到') + '：' + capabilityReasonText(view.capability.reason, t)}
+        </p>
+        {!view.account_active && <p>{t('账号已撤销，不能签到。')}</p>}
+        {view.latest && <div>
+          <p>
+            {view.latest.occurrence_day} · {view.latest.trigger === 'scheduled' ? t('定时计划') : t('手动签到')} · {occurrenceStatusText(view.latest.status, t)}
+          </p>
+          {view.latest.verification && <p>{verificationText(view.latest.verification, t)}</p>}
+        </div>}
+        <div className="flex flex-wrap items-center gap-2">
+          {view.account_active && supported && <Button size="sm" loading={busy} disabled={controlsDisabled} onClick={runNow}>
+            {t('手动签到')}
+          </Button>}
+          {unconfirmed && <Button variant="outline" size="sm" disabled={controlsDisabled} onClick={verifyNow}>
+            {t('核对上游状态（不补签）')}
+          </Button>}
+        </div>
+        <details className="plugin-account-checkin-advanced">
+          <summary>{t('高级设置')}</summary>
+          <p>{t('自动签到只对已确认支持签到的管理员上游账号开放，且默认关闭。')}</p>
+          <div className="flex items-center gap-2">
+            <Switch
+              checked={autoEnabled}
+              onChange={setAutoEnabled}
+              disabled={!supported || !active || controlsDisabled}
+              ariaLabel={t('自动签到')}
+            />
+            <span>{t('自动签到')}</span>
+          </div>
+          <Input
+            label={t('签到计划（Cron）')}
+            value={cron}
+            disabled={!supported || !active || controlsDisabled}
+            onChange={event => setCron(event.target.value)}
+            spellCheck={false}
+          />
+          <Input
+            label={t('计划时区')}
+            value={timezone}
+            disabled={!supported || !active || controlsDisabled}
+            onChange={event => setTimezone(event.target.value)}
+            spellCheck={false}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            loading={busy}
+            disabled={!supported || !active || controlsDisabled}
+            onClick={saveSchedule}
+          >
+            {t('保存签到计划')}
+          </Button>
+        </details>
+        <details className="plugin-account-checkin-history">
+          <summary>{t('签到历史')}（{history.length}）</summary>
+          {history.length === 0 ? <p>{t('暂无签到历史。')}</p> : (
+            <ul className="list-disc ps-5">
+              {history.map(event => <li key={event.seq}>
+                {event.occurrence_day ?? '-'} · {historyOutcomeText(event.outcome, t)}
+                {event.detail ? ` · ${event.detail}` : ''}
+              </li>)}
+            </ul>
+          )}
+        </details>
+      </>}
+      {failed && !view && <Button variant="outline" size="sm" disabled={disabled} onClick={() => {
+        const activeController = controller.current;
+        if (activeController) void load(activeController.signal);
+      }}>{t('重新读取签到状态')}</Button>}
+    </section>}
+  </>;
+}

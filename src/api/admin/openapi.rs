@@ -1406,6 +1406,27 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/accounts/pre-enrollments/{id}/revoke": {
             "post": plugin_account_revoke_op()
         },
+        "/api/plugins/checkins": {
+            "get": op("插件", "列出管理员管理上游账号的签到状态与能力（与客户钱包签到分离）")
+        },
+        "/api/plugins/checkins/accounts/{id}": {
+            "get": op_params("插件", "读取上游账号签到能力、计划、最近状态与历史（不会派发）", &[path_param("id")])
+        },
+        "/api/plugins/checkins/accounts/{id}/run": {
+            "post": op_body("插件", "手动触发一次上游账号签到；与定时计划共用当日去重与租约", "{expected_account_revision}")
+        },
+        "/api/plugins/checkins/accounts/{id}/schedule": {
+            "put": op_body("插件", "保存上游账号签到计划；自动签到默认关闭，仅支持签到的账号可开启", "{expected_account_revision, expected_plan_revision, cron, timezone, auto_enabled}")
+        },
+        "/api/plugins/checkins/accounts/{id}/capability": {
+            "put": op_body("插件", "记录观察到的 provider.info 签到能力声明（不是运行授权）", "{expected_account_revision, declared_checkin, declared_claims}")
+        },
+        "/api/plugins/checkins/accounts/{id}/verify": {
+            "post": op_body("插件", "对未确认结果只查询上游状态并记录核对，不重派、不计为签到成功", "{expected_account_revision, occurrence_day?}")
+        },
+        "/api/plugins/checkins/accounts/{id}/history": {
+            "get": op_params("插件", "读取上游账号签到历史（最新在前，最多 200 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限")])
+        },
         "/api/plugins/script/manifest/preview": {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
         },
@@ -1870,6 +1891,13 @@ mod tests {
             "/api/plugins/accounts/pre-enrollments/{id}/revoke",
             &["post"],
         );
+        add("/api/plugins/checkins", &["get"]);
+        add("/api/plugins/checkins/accounts/{id}", &["get"]);
+        add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
+        add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
+        add("/api/plugins/checkins/accounts/{id}/capability", &["put"]);
+        add("/api/plugins/checkins/accounts/{id}/verify", &["post"]);
+        add("/api/plugins/checkins/accounts/{id}/history", &["get"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);

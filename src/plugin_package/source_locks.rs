@@ -20,6 +20,18 @@ pub(crate) struct Lock {
 }
 
 impl Lock {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn version(&self) -> &str {
+        &self.version
+    }
+
+    pub(crate) fn archive_sha256(&self) -> &str {
+        &self.archive_sha256
+    }
+
     pub(crate) fn has_release_key(&self, id: &str, version: &str, target: &str) -> bool {
         self.id == id && self.version == version && self.target == target
     }

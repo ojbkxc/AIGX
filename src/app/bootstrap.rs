@@ -155,6 +155,30 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     #[cfg(not(feature = "sqlite-kv"))]
     let plugin_account_registry_local = false;
 
+    // 上游插件签到：PostgreSQL 配置存在时安装共享时段契约，供手动/定时
+    // 派发前的第二道共享准入使用；失败只告警，管理员接口仍返回真实不可用，
+    // 不会伪造签到成功。
+    #[cfg(feature = "postgres")]
+    if config.database.is_enabled() {
+        let url = config.database.url.trim();
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
+            match crate::plugin_package::checkin::install_postgres_slots(
+                url,
+                config.database.max_connections,
+            )
+            .await
+            {
+                Ok(()) => tracing::info!("plugin check-in PostgreSQL slot authority initialized"),
+                Err(error) => {
+                    tracing::error!(
+                        "plugin check-in PostgreSQL slot authority unavailable: {error}"
+                    )
+                }
+            }
+        }
+    }
+
     // 调试报文持久化：注入 FileStore + 从上次运行恢复最近报文
     crate::debug_traffic::set_store(store.clone());
     crate::debug_traffic::load_persisted();
@@ -1203,6 +1227,11 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     // 配置的开关与间隔执行，排期跨重启保留。前端三条自动刷新任务只存配置，由界面读。
     crate::scheduled_tasks::spawn(state.clone());
     tracing::info!("scheduled task loop started (model refresh / update check)");
+
+    // 上游插件签到计划循环：只处理已显式开启自动签到且能力已确认的
+    // 管理员上游账号；默认主机不可用时不占用当日去重槽位。
+    crate::plugin_package::checkin::spawn_worker(state.clone());
+    tracing::info!("plugin check-in scheduler loop started (auto check-in default off)");
 
     // 云同步调度循环（WebDAV / S3）：开关与间隔在 SyncConfig（KV）里，排期状态
     // 复用 scheduled_tasks::task_state（键 cloudSync），失败退避跨重启保留。
