@@ -8,13 +8,11 @@
 //! - cancellation and wall-clock timeout drop the instance and its call future;
 //! - guest replies/envelopes are length-checked and range-checked.
 
-use std::collections::HashSet;
-use std::sync::Arc;
-use std::time::Duration;
-
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::sync::Arc;
 use wasmtime::{
     Caller, Config, Engine, ExternType, InstancePre, Linker, Memory, Module, ResourceLimiter,
     Store, StoreLimits, StoreLimitsBuilder, Trap, ValType,
@@ -782,6 +780,7 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::time::Duration;
 
     #[derive(Default)]
     struct RecordingHost {

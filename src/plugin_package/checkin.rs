@@ -939,7 +939,7 @@ fn authorize_start(
     true
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CompleteKind {
     Recorded(OccStatus),
     Stale,
@@ -1091,7 +1091,7 @@ async fn dispatch_upstream(
     if let Some(slots) = postgres_slots() {
         return dispatch_with_postgres_slots(slots, host, authority, occurrence, context).await;
     }
-    let _ = authority;
+    let _ = (authority, occurrence);
     DispatchResult::Upstream(host.claim(context).await)
 }
 

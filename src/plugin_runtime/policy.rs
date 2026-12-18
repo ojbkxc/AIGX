@@ -824,7 +824,7 @@ fn validate_provider_capabilities(requires: &[String]) -> Result<(), PolicyError
     if requires.len() > PROVIDER_CAPABILITIES.len() {
         return Err(PolicyError::new("too many capabilities declared"));
     }
-    for capability in &requires {
+    for capability in requires {
         if !PROVIDER_CAPABILITIES.contains(&capability.as_str()) {
             return Err(PolicyError::new(format!(
                 "unknown or unsupported capability: {capability}"

@@ -240,7 +240,7 @@ pub(crate) struct RouteDispatchPlanView {
     candidates: Vec<RouteNetworkCandidateView>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 enum SyncOutcome {
     Synced { model_ids: Vec<String> },
@@ -1134,7 +1134,7 @@ fn route_network_from_book(book: &Book, runtime_ready: bool) -> RouteNetworkView
                     Some(account) if account.status != Status::PreEnrolled => {
                         Some("account_revoked")
                     }
-                    Some(account) if !member.available => Some("channel_account_disabled"),
+                    Some(_) if !member.available => Some("channel_account_disabled"),
                     Some(account) => match book.catalogs.get(&member.account_id) {
                         None => Some("not_staged"),
                         Some(draft) => {

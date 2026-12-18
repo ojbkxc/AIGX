@@ -39,29 +39,38 @@ pub mod supervisor;
 pub mod task;
 pub mod wasm;
 
+#[allow(unused_imports)]
 pub use assembly::{
     activate_runner, build_runtime_account_record, drain_runner, install_approved_runner,
     install_approved_runner_global, provider_host_bridge, remove_runner, sealed_account_resolver,
     uninstall_runner, AccountResolvingHostBridge, ApprovedRunnerInstall, ArtifactSource,
     InstalledRunner, RuntimeAccountResolver, SealedAccountResolver, SealedProviderAccountBook,
 };
+#[allow(unused_imports)]
 pub use auth::{
     invoke_provider_auth, invoke_provider_checkin, invoke_provider_checkin_readonly,
     parse_checkin_report, parse_login_poll, parse_login_start, renewal_token_from_result,
     CheckinClaimDecision, ProviderAuthBinding, ProviderAuthCall, ProviderAuthOutcome,
     ProviderCheckinOutcome, ProviderCheckinReport, ProviderLoginPoll, ProviderLoginStart,
 };
+#[allow(unused_imports)]
 pub use collector::{CollectorHost, PathGuard};
+#[allow(unused_imports)]
 pub use host::{
     CtxLog, DenyHost, HostBridge, HostCallRequest, HostFailure, ProviderHost, TaskHost,
 };
+#[allow(unused_imports)]
 pub use ipc::{FrameLimits, IpcFrame};
+#[allow(unused_imports)]
 pub use limits::ResourceLimits;
+#[allow(unused_imports)]
 pub use policy::{OriginRule, PermissionPolicy, PolicyError, RootRule};
+#[allow(unused_imports)]
 pub use registry::{
     global_registry, DrainOutcome, PinnedLease, PluginRunner, RunnerDescriptor, RunnerHealth,
     RunnerRegistry, RunnerState, UninstallOutcome,
 };
+#[allow(unused_imports)]
 pub use supervisor::ProcessRunner;
 pub(crate) use supervisor::{run_worker, worker_mode};
 
@@ -171,7 +180,7 @@ impl std::error::Error for RuntimeFailure {}
 
 /// Cooperative cancellation handle. Dropping it does not cancel; calling
 /// [`CancelHandle::cancel`] wakes waits and the supervisor kills the worker.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CancelHandle {
     flag: Arc<AtomicBool>,
     notify: Arc<Notify>,

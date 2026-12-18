@@ -293,6 +293,7 @@ impl QuickJsTaskRunner {
         let logs: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let script = self.spec.script.clone();
         let limits = self.limits.clone();
+        let max_output_bytes = self.limits.max_output_bytes;
         let deadline = Instant::now() + timeout;
         let bridge_for_thread = bridge.clone();
         let combined_for_thread = combined.clone();
@@ -374,7 +375,7 @@ impl QuickJsTaskRunner {
                 ))
             }
         };
-        if text.len() > limits.max_output_bytes {
+        if text.len() > max_output_bytes {
             return Err(RuntimeFailure::new(
                 failure_code::PROTOCOL,
                 "task result exceeds output limit",

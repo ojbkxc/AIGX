@@ -481,7 +481,7 @@ impl Book {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct CredentialStatus {
     present: bool,
     version: Option<u64>,
@@ -500,7 +500,7 @@ pub(crate) struct DispatchEligibility {
     pub(crate) generation: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct SessionView {
     id: String,
     kind: SessionKind,
@@ -529,7 +529,7 @@ impl SessionView {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct AccountView {
     id: String,
     tenant_id: String,
@@ -1441,7 +1441,7 @@ impl<'a> ProviderAccounts<'a> {
                     .is_some_and(|credential| credential.generation == expected_generation),
             Refusal::Conflict
         );
-        let stored: Option<StoredCredential> = self
+        let stored: StoredCredential = self
             .store
             .get(&credential_key(tenant_id, account_id, expected_generation))?
             .ok_or(Refusal::Conflict)?;
@@ -2054,18 +2054,15 @@ impl ProviderAccounts<'_> {
         let account = book
             .find_tenant_account(tenant_id, account_id)
             .map_err(flow_error)?;
-        anyhow::ensure!(
-            expected_revision != 0
-                && account.revision == expected_revision
-                && account.status != Status::Revoked,
-            Refusal::Conflict
-        )
-        .map_err(flow_error)?;
-        anyhow::ensure!(
-            pending_session(&book, account_id, now_ms).is_none(),
-            Refusal::Conflict
-        )
-        .map_err(flow_error)?;
+        if !(expected_revision != 0
+            && account.revision == expected_revision
+            && account.status != Status::Revoked)
+        {
+            return Err(FlowError::Refusal(Refusal::Conflict));
+        }
+        if !(pending_session(&book, account_id, now_ms).is_none()) {
+            return Err(FlowError::Refusal(Refusal::Conflict));
+        }
         Ok(flow_account_of(account))
     }
 
@@ -2081,14 +2078,13 @@ impl ProviderAccounts<'_> {
         driver: Arc<dyn ProviderLoginDriver>,
         options: FlowOptions,
     ) -> Result<LoginFlowResult, FlowError> {
-        anyhow::ensure!(
-            valid_tenant(tenant_id)
-                && canonical_uuid(account_id)
-                && input.expected_revision != 0
-                && actor_valid(&input.actor),
-            Refusal::Input
-        )
-        .map_err(flow_error)?;
+        if !(valid_tenant(tenant_id)
+            && canonical_uuid(account_id)
+            && input.expected_revision != 0
+            && actor_valid(&input.actor))
+        {
+            return Err(FlowError::Refusal(Refusal::Input));
+        }
         let flow_account = self.flow_account_for_login(
             tenant_id,
             account_id,
@@ -2166,15 +2162,14 @@ impl ProviderAccounts<'_> {
         driver: Arc<dyn ProviderLoginDriver>,
         options: FlowOptions,
     ) -> Result<LoginFlowResult, FlowError> {
-        anyhow::ensure!(
-            valid_tenant(tenant_id)
-                && canonical_uuid(account_id)
-                && canonical_uuid(session_id)
-                && input.expected_revision != 0
-                && actor_valid(&input.actor),
-            Refusal::Input
-        )
-        .map_err(flow_error)?;
+        if !(valid_tenant(tenant_id)
+            && canonical_uuid(account_id)
+            && canonical_uuid(session_id)
+            && input.expected_revision != 0
+            && actor_valid(&input.actor))
+        {
+            return Err(FlowError::Refusal(Refusal::Input));
+        }
         let StepInput {
             expected_revision,
             actor,
@@ -2186,31 +2181,27 @@ impl ProviderAccounts<'_> {
             let account = book
                 .find_tenant_account(tenant_id, account_id)
                 .map_err(flow_error)?;
-            anyhow::ensure!(
-                account.revision == expected_revision && account.status != Status::Revoked,
-                Refusal::Conflict
-            )
-            .map_err(flow_error)?;
+            if !(account.revision == expected_revision && account.status != Status::Revoked) {
+                return Err(FlowError::Refusal(Refusal::Conflict));
+            }
             let session = book
                 .sessions
                 .get(session_id)
                 .ok_or(Refusal::NotFound)
-                .map_err(flow_error)?;
-            anyhow::ensure!(
-                session.account_id == account_id
-                    && session.tenant_id == tenant_id
-                    && session.kind == SessionKind::Login,
-                Refusal::NotFound
-            )
-            .map_err(flow_error)?;
-            anyhow::ensure!(
-                session.phase == SessionPhase::Pending
-                    && options.now_ms < session.expires_at_ms
-                    && session.expected_revision == account.revision
-                    && session.expected_generation == account.generation,
-                Refusal::Conflict
-            )
-            .map_err(flow_error)?;
+                .map_err(FlowError::Refusal)?;
+            if !(session.account_id == account_id
+                && session.tenant_id == tenant_id
+                && session.kind == SessionKind::Login)
+            {
+                return Err(FlowError::Refusal(Refusal::NotFound));
+            }
+            if !(session.phase == SessionPhase::Pending
+                && options.now_ms < session.expires_at_ms
+                && session.expected_revision == account.revision
+                && session.expected_generation == account.generation)
+            {
+                return Err(FlowError::Refusal(Refusal::Conflict));
+            }
             validate_step(action, &session.challenge, &form_values).map_err(flow_error)?;
             flow_account_of(account)
         };
@@ -2301,27 +2292,25 @@ impl ProviderAccounts<'_> {
         driver: Arc<dyn ProviderLoginDriver>,
         options: FlowOptions,
     ) -> Result<AccountView, FlowError> {
-        anyhow::ensure!(
-            valid_tenant(tenant_id)
-                && canonical_uuid(account_id)
-                && input.expected_revision != 0
-                && actor_valid(&input.actor),
-            Refusal::Input
-        )
-        .map_err(flow_error)?;
+        if !(valid_tenant(tenant_id)
+            && canonical_uuid(account_id)
+            && input.expected_revision != 0
+            && actor_valid(&input.actor))
+        {
+            return Err(FlowError::Refusal(Refusal::Input));
+        }
         let flow_account = {
             let book = self.read_book().map_err(flow_error)?;
             let account = book
                 .find_tenant_account(tenant_id, account_id)
                 .map_err(flow_error)?;
-            anyhow::ensure!(
-                account.revision == input.expected_revision
-                    && account.status == Status::Active
-                    && account.credential.is_some()
-                    && pending_session(&book, account_id, options.now_ms).is_none(),
-                Refusal::Conflict
-            )
-            .map_err(flow_error)?;
+            if !(account.revision == input.expected_revision
+                && account.status == Status::Active
+                && account.credential.is_some()
+                && pending_session(&book, account_id, options.now_ms).is_none())
+            {
+                return Err(FlowError::Refusal(Refusal::Conflict));
+            }
             flow_account_of(account)
         };
         let pin = RevisionPin {

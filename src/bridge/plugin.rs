@@ -791,8 +791,8 @@ impl Bridge for PluginBridge {
                             }
                             PluginStreamEvent::Usage { usage } => {
                                 let chunk = ChatChunk {
-                                    id,
-                                    model,
+                                    id: id.clone(),
+                                    model: model.clone(),
                                     delta: ChatDelta::default(),
                                     finish_reason: None,
                                     usage: Some(usage.into_stats()),
@@ -801,8 +801,8 @@ impl Bridge for PluginBridge {
                             }
                             PluginStreamEvent::Finish { finish_reason } => {
                                 let chunk = ChatChunk {
-                                    id,
-                                    model,
+                                    id: id.clone(),
+                                    model: model.clone(),
                                     delta: ChatDelta::default(),
                                     finish_reason: Some(plugin_finish_reason(
                                         Some(&finish_reason),
@@ -824,8 +824,8 @@ impl Bridge for PluginBridge {
                                         .collect::<Vec<_>>()
                                 });
                                 let chunk = ChatChunk {
-                                    id,
-                                    model,
+                                    id: id.clone(),
+                                    model: model.clone(),
                                     delta: ChatDelta {
                                         content,
                                         reasoning,
@@ -977,7 +977,7 @@ mod tests {
                 PluginStreamEvent::Error {
                     code: Some("stream_failed".into()),
                     message: "upstream interrupted".into(),
-                    retryable: false,
+                    retryable: Some(false),
                     status: Some(502),
                 },
             ]),
