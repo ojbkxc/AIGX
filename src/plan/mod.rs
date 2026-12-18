@@ -16,6 +16,7 @@
 
 pub(crate) mod auto_renew;
 pub mod subscription;
+pub(crate) mod usage_pack;
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};

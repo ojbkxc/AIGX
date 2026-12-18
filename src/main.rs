@@ -162,6 +162,7 @@ async fn main_default_runtime() -> anyhow::Result<()> {
 }
 
 async fn run_gateway() -> anyhow::Result<()> {
+    plan::usage_pack::initialize()?;
     // reqwest 0.13 选了 `rustls-no-provider`（不捆绑 crypto provider），
     // 构建任何 reqwest::Client 前必须安装一次全局默认 provider；
     // 缺失会在 Client 构建时 panic。此处放 main 入口最早期，只调用一次。

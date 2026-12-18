@@ -2,6 +2,7 @@ use axum::{http::StatusCode, Json};
 
 use super::*;
 use crate::bridge::ChatFormat;
+use crate::plan::{subscription::UserSubscription, usage_pack};
 use serde_json::Value;
 use std::sync::{atomic::AtomicBool, Arc};
 
@@ -39,10 +40,9 @@ pub(crate) fn charge_usage(
     completion_tokens: u64,
     cached_tokens: u64,
 ) -> i64 {
-    let cost =
-        compute_cost_from_snapshot_pure(quote, prompt_tokens, completion_tokens, cached_tokens);
-    record_assessed_sales(cost, quote.quota_rate);
-    collect_unreserved_usage(state, api_key, cost)
+    collect_unreserved_usage(state, api_key, quote, |price| {
+        compute_cost_from_snapshot_pure(price, prompt_tokens, completion_tokens, cached_tokens)
+    })
 }
 /// 订阅按次计费：用户任一活跃订阅为 `billing_mode=count` 模式即整体按次。
 pub(crate) fn is_count_billing(state: &AppState, api_key: &crate::api::auth::ApiKey) -> bool {
@@ -215,28 +215,72 @@ pub(crate) fn charge_usage_with_tools(
     cached_tokens: u64,
     tool_calls: Option<&crate::pricing::ToolCallCounts>,
 ) -> i64 {
-    // 计费额度裁决：按次订阅固定扣额度 / 按 token 量计费
-    let rate = crate::pricing::quota_per_yuan();
-    let cost = resolve_billing_quota(
-        state,
-        api_key,
-        requested_model,
-        model,
-        group,
-        prompt_tokens,
-        completion_tokens,
-        cached_tokens,
-        tool_calls,
-    );
-    record_assessed_sales(cost, rate);
-    collect_unreserved_usage(state, api_key, cost)
+    let Some(row) = state.pricing_store.get_price(requested_model) else {
+        return 0;
+    };
+    let snapshot = capture_price_snapshot(state, api_key, &row, group);
+    collect_unreserved_usage(state, api_key, &snapshot, |price| {
+        compute_cost_from_snapshot(
+            price,
+            model,
+            prompt_tokens,
+            completion_tokens,
+            cached_tokens,
+            tool_calls,
+        )
+    })
+}
+
+// Reprice before rounding. The store checks the full amount again under the
+// ledger lock. A competing debit can only make us try the next whole pack.
+fn pack_candidates<'a>(
+    subs: &'a [UserSubscription],
+    snapshot: &'a PriceSnapshot,
+    cost: impl Fn(&PriceSnapshot) -> i64 + 'a,
+) -> impl Iterator<Item = (&'a UserSubscription, PriceSnapshot, i64)> + 'a {
+    subs.iter().filter_map(move |sub| {
+        if snapshot_is_count_mode(snapshot) {
+            return None;
+        }
+        let ratio = usage_pack::ratio(sub)?;
+        let mut terms = snapshot.clone();
+        terms.group_ratio = ratio;
+        let amount = cost(&terms);
+        (amount > 0 && sub.amount_total.saturating_sub(sub.amount_used.max(0)) >= amount)
+            .then_some((sub, terms, amount))
+    })
 }
 
 fn collect_unreserved_usage(
     state: &AppState,
     api_key: &crate::api::auth::ApiKey,
-    cost: i64,
+    snapshot: &PriceSnapshot,
+    compute: impl Fn(&PriceSnapshot) -> i64,
 ) -> i64 {
+    let now = chrono::Utc::now().timestamp();
+    let subs = api_key
+        .user_id
+        .as_deref()
+        .map(|uid| state.subscription_store.find_active(uid, now))
+        .unwrap_or_default();
+    for (sub, _, amount) in pack_candidates(&subs, snapshot, &compute) {
+        let outcome = state
+            .subscription_store
+            .try_charge_with_receipt(&sub.id, amount);
+        if outcome == crate::plan::DirectChargeOutcome::Rejected {
+            continue;
+        }
+        record_assessed_sales(amount, snapshot.quota_rate);
+        state
+            .api_key_store
+            .settle_unreserved_usage(&api_key.id, amount);
+        let mut evidence = SettlementEvidence::default();
+        evidence.record_direct_wallet(amount, outcome);
+        evidence.report(None, amount, amount, 0);
+        return evidence.confirmed;
+    }
+    let cost = compute(snapshot);
+    record_assessed_sales(cost, snapshot.quota_rate);
     if cost <= 0 {
         return 0;
     }
@@ -250,8 +294,7 @@ fn collect_unreserved_usage(
 
     let mut evidence = SettlementEvidence::default();
     let mut remaining = cost;
-    let now = chrono::Utc::now().timestamp();
-    for sub in state.subscription_store.find_active(uid, now) {
+    for sub in subs.iter().filter(|sub| usage_pack::ratio(sub).is_none()) {
         if remaining <= 0 {
             break;
         }
@@ -447,11 +490,20 @@ pub(crate) fn quote_catalog_scenario(
     row: &crate::pricing::ModelPrice,
     group: &str,
     count_billing: bool,
+    uid: &str,
     input: u64,
     output: u64,
 ) -> Option<CatalogAccountQuote> {
     let snapshot = snapshot_for_billing_mode(state, count_billing, row, group);
-    catalog_scenario_from_snapshot(&snapshot, row.is_free(), input, output)
+    let subs = state
+        .subscription_store
+        .find_active(uid, chrono::Utc::now().timestamp());
+    let chosen = pack_candidates(&subs, &snapshot, |p| {
+        compute_cost_from_snapshot_pure(p, input, output, 0)
+    })
+    .next();
+    let terms = chosen.as_ref().map_or(&snapshot, |(_, p, _)| p);
+    catalog_scenario_from_snapshot(terms, row.is_free(), input, output)
 }
 
 fn catalog_scenario_from_snapshot(
@@ -543,6 +595,18 @@ pub(crate) fn quote_default_image_quota(
             || snapshot.quota_rate.to_bits() != crate::pricing::quota_per_yuan().to_bits()
         {
             return None;
+        }
+    }
+    if let Some(uid) = api_key.user_id.as_deref() {
+        let subs = state
+            .subscription_store
+            .find_active(uid, chrono::Utc::now().timestamp());
+        let chosen = pack_candidates(&subs, &snapshot, |p| {
+            quote_fixed_image_terms(&row, p).unwrap_or(0)
+        })
+        .next();
+        if let Some((_, _, amount)) = chosen {
+            return Some(amount);
         }
     }
     quote_fixed_image_terms(&row, &snapshot)
@@ -800,6 +864,7 @@ pub(crate) struct Reservation {
     pub reserved_sub: i64,
     /// Each allocation owns a distinct subscription hold.
     sub_allocs: Vec<SubscriptionAllocation>,
+    locked_pack: bool,
     wallet_overflow_allowed: bool,
     request_id: Option<String>,
     /// 价格快照（P1-8：结算用预留时冻结的单价/倍率，防改价漂移）
@@ -839,6 +904,7 @@ impl Reservation {
             key_token: 0,
             reserved_sub: 0,
             sub_allocs: Vec::new(),
+            locked_pack: false,
             wallet_overflow_allowed,
             request_id: None,
             price_snapshot,
@@ -886,23 +952,57 @@ pub(crate) fn reserve_usage(
     // P1-8：冻结计价参数（单价/倍率/按次扣额）供结算复用，防改价漂移。
     // 快照与 live 查价在 reserve 时刻等价，但 settle 时用快照而非重查。
     let row = super::resolve::listed_sales_price(state, requested_model)?;
-    let price_snapshot = capture_price_snapshot(state, api_key, &row, group);
-    let estimated_cost = compute_cost_from_snapshot(
-        &price_snapshot,
-        model,
-        estimated_prompt_tokens,
-        estimated_completion_tokens,
-        // 预估阶段拿不到上游缓存量；结算侧（settle_usage）会用真实值重裁
-        0,
-        None,
-    );
-
+    let mut price_snapshot = capture_price_snapshot(state, api_key, &row, group);
+    let estimate = |terms: &PriceSnapshot| {
+        compute_cost_from_snapshot(
+            terms,
+            model,
+            estimated_prompt_tokens,
+            estimated_completion_tokens,
+            0,
+            None,
+        )
+    };
     let now = chrono::Utc::now().timestamp();
     let wallet_overflow_allowed = api_key
         .user_id
         .as_deref()
         .is_none_or(|uid| state.subscription_store.wallet_overflow_allowed(uid, now));
-
+    let subs = api_key
+        .user_id
+        .as_deref()
+        .map(|uid| state.subscription_store.find_active(uid, now))
+        .unwrap_or_default();
+    let mut sub_allocs = Vec::new();
+    let mut reserved_sub = 0;
+    let mut chosen = None;
+    for (sub, terms, amount) in pack_candidates(&subs, &price_snapshot, estimate) {
+        let hold = state
+            .subscription_store
+            .try_reserve_traced(&sub.id, amount, Some(request_id))
+            .map_err(|_| {
+                openai_error_response(
+                    "server_error",
+                    "Unable to reserve usage pack",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                )
+            })?;
+        if let Some(hold_id) = hold {
+            sub_allocs.push(SubscriptionAllocation {
+                subscription_id: sub.id.clone(),
+                hold_id,
+                amount,
+            });
+            reserved_sub = amount;
+            chosen = Some(terms);
+            break;
+        }
+    }
+    let locked_pack = chosen.is_some();
+    if let Some(terms) = chosen {
+        price_snapshot = terms;
+    }
+    let estimated_cost = estimate(&price_snapshot);
     if estimated_cost <= 0 {
         // Zero estimated cost is not a missing price: a free or zero-rate
         // request must not start using newly configured prices at settlement.
@@ -914,12 +1014,9 @@ pub(crate) fn reserve_usage(
 
     // P2 订阅化：优先尝试用活跃订阅池承接（最早到期的先用）。
     // 池不足的部分回退用户钱包（须订阅允许 overflow），零订阅时全走钱包。
-    let mut remaining_cost = estimated_cost;
-    let mut reserved_sub: i64 = 0;
-    let mut sub_allocs: Vec<SubscriptionAllocation> = Vec::new();
-    if let Some(uid) = &api_key.user_id {
-        let subs = state.subscription_store.find_active(uid, now);
-        for sub in &subs {
+    let mut remaining_cost = estimated_cost - reserved_sub;
+    if !locked_pack && api_key.user_id.is_some() {
+        for sub in subs.iter().filter(|sub| usage_pack::ratio(sub).is_none()) {
             let pool = if sub.amount_total > 0 {
                 sub.amount_total.saturating_sub(sub.amount_used.max(0))
             } else {
@@ -1034,6 +1131,7 @@ pub(crate) fn reserve_usage(
         key_token,
         reserved_sub,
         sub_allocs,
+        locked_pack,
         wallet_overflow_allowed,
         request_id: Some(request_id.to_owned()),
         price_snapshot,
@@ -1153,8 +1251,13 @@ fn distribute_settlement(
 ) -> i64 {
     // Settle every hold, including unused holds. Never substitute a wallet
     // debit for a failed/ambiguous subscription write.
-    let (sub_takes, overflow) =
-        plan_sub_settlement(reservation.sub_allocs.iter().map(|a| a.amount), actual_cost);
+    let (sub_takes, overflow) = if reservation.locked_pack {
+        // The original hold absorbs actual usage up to its own ledger cap,
+        // even after expiry. A shortfall is reported, never charged elsewhere.
+        (vec![actual_cost], 0)
+    } else {
+        plan_sub_settlement(reservation.sub_allocs.iter().map(|a| a.amount), actual_cost)
+    };
     // Admission and the current policy must both permit wallet overflow.
     let wallet_allowed = reservation.wallet_overflow_allowed
         && (overflow == 0
@@ -2335,6 +2438,36 @@ mod price_snapshot_tests {
             quota_rate: 200.0,
             tool_prices: None,
         }
+    }
+
+    #[test]
+    fn pack_rates_replace_the_group_before_rounding_and_never_combine_balances() {
+        let make = |id: &str, total: i64| -> UserSubscription {
+            serde_json::from_value(serde_json::json!({
+                "id":id,"user_id":"buyer","plan_id":id,"amount_total":total,
+                "start_time":1,"end_time":100,"created_at":1
+            }))
+            .unwrap()
+        };
+        let mut subs = [make("test-plus-usage", 339), make("test-pro-usage", 289)];
+        let mut original = token_snapshot(2.0, 0.0, None, 1.0, 0.5);
+        let compute = |p: &PriceSnapshot| compute_cost_from_snapshot_pure(p, 1_000_000, 0, 0);
+        let first = |subs: &[UserSubscription], p: &PriceSnapshot| {
+            pack_candidates(subs, p, compute)
+                .next()
+                .map(|(_, terms, n)| (terms.group_ratio, n))
+        };
+        assert_eq!(first(&subs, &original), Some((0.7225, 289)));
+        subs[1].amount_total = 288;
+        assert_eq!(first(&subs, &original), None);
+        subs[0].amount_total = 340;
+        original.group_ratio = 0.0;
+        assert_eq!(first(&subs, &original), Some((0.85, 340)));
+        subs[0].billing_mode = "count".into();
+        assert_eq!(first(&subs, &original), None);
+        subs[0].billing_mode.clear();
+        original.count_flat = Some(2);
+        assert_eq!(first(&subs, &original), None);
     }
 
     #[test]

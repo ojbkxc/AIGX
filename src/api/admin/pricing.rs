@@ -1220,6 +1220,7 @@ pub async fn handle_cost_estimate(
             &price,
             &body.group,
             user_billing_mode_of(&state, &user.id) == "count",
+            &user.id,
             input_tokens,
             output_tokens,
         )
