@@ -1,3 +1,8 @@
+.mpg-model-access { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; margin-top: 4px; }
+.mpg-model-access a { text-decoration: none; }
+@media (max-width: 767px) {
+  .mpg-model-access .btn { min-height: 44px; }
+}
 .mpg-account-price { color: var(--text-main); }
 .mpg-quote-action { margin-top: 4px; }
 .mpg-quote { display: grid; gap: 16px; color: var(--text-main); }

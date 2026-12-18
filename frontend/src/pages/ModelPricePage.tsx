@@ -113,6 +113,7 @@ import { useToast } from '../components/Toast';
 import { formatPriceNumber, PER_MILLION_SCALE, discountRatio, formatDiscount } from '../lib/pricingUnits';
 import { isAdmin } from '../lib/utils';
 import { formatNumber } from '../lib/format';
+import { copyText } from '../lib/clipboard';
 import './ModelPricePage.css';
 
 /** 计价方式三态（后端 `price_type`，未知/缺省按 token，与后端默认一致）。 */
@@ -1655,6 +1656,23 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 : t('免费')}
           </span>}
           {renderOfficialDetail(row, fx, currency, groupRatio, i18n.language, t)}
+          {!showAll && isCustomerVisible(row) && (
+            <div className="mpg-model-access">
+              <Button variant="outline" size="sm" onClick={() => {
+                void copyText(row.model_name).then((ok) => {
+                  addToast(ok ? t('已复制') : t('复制失败，请手动选择复制'), ok ? 'success' : 'error');
+                });
+              }}>{t('复制模型 ID')}</Button>
+              {row.model_name.length <= 256 && row.capabilities?.includes('chat') && !row.capabilities.some((cap) =>
+                ['image', 'embedding', 'rerank', 'audio', 'speech', 'transcription'].includes(cap)) ? (
+                <a className="btn btn-outline btn-sm" href={`/keys?model=${encodeURIComponent(row.model_name)}`}>
+                  {t('查看调用示例')}
+                </a>
+              ) : (
+                <a className="btn btn-outline btn-sm" href="/keys?tab=api">{t('查看适用的 API 接口')}</a>
+              )}
+            </div>
+          )}
           {(row as PriceRow).catalog_only && (
             <span className="mpg-detail-item">
               <span className="mpg-detail-label">{t('仅定价目录')}</span>：

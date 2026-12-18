@@ -1,7 +1,7 @@
 import { expect, loginAsUser, test } from './fixtures';
 
 const models = [
-  { model_name: 'token-only', price_type: 'token', input_price: 8, output_price: 16, cache_price: 4 },
+  { model_name: 'token-only', price_type: 'token', input_price: 8, output_price: 16, cache_price: 4, capabilities: ['chat'] },
   { model_name: 'token-dual', price_type: 'token', input_price: 8, output_price: 16, count_price: 4 },
   { model_name: 'per-call', price_type: 'count', input_price: 8 },
   { model_name: 'no-charge', price_type: 'free' },
@@ -47,4 +47,11 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   await expect(count('token-only')).toContainText('按固定额度');
   await expect(count('per-call')).toContainText('按固定额度');
   await expect(count('token-dual')).toContainText('$0.5');
+
+  await row('token-only').getByRole('button', { name: 'token-only', exact: true }).click();
+  await page.getByRole('link', { name: '查看调用示例' }).click();
+  await expect(page).toHaveURL(/\/keys\?model=token-only$/);
+  const first = page.getByRole('region', { name: '快速接入' }).locator('details').filter({ hasText: '发送第一条真实消息' });
+  await expect(first.locator('pre')).toContainText('"model":"token-only"');
+  await expect(first.locator('pre')).toContainText('$AIGX_API_KEY');
 });

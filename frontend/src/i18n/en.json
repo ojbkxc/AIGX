@@ -1,4 +1,7 @@
 {
+  "单笔用量与费用": "Request usage and charges",
+  "查看调用示例": "View request example",
+  "查看适用的 API 接口": "See supported API endpoints",
   "试算": "Estimate",
   "展示币种：{{currency}}": "Display currency: {{currency}}",
   "全部能力": "All capabilities",

@@ -2400,3 +2400,32 @@ describe('ModelPricePage — 当前账户的费用试算', () => {
     expect(modelOrder()).toHaveLength(4);
   });
 });
+
+it('offers exact-model onboarding only for a supported chat model and copies the ID without requests', async () => {
+  const model = "vendor/chat model?&'";
+  const image = 'image-special';
+  stubPricingApi({ ...PRICING_DATA, models: [
+    { model_name: model, price_type: 'token', input_price: 1, capabilities: ['chat'] },
+    { model_name: image, price_type: 'count', input_price: 1, capabilities: ['chat', 'image'] },
+  ] });
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  try {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: model }));
+    const href = screen.getByRole('link', { name: '查看调用示例' }).getAttribute('href') ?? '';
+    const target = new URL(href, window.location.origin);
+    expect(target.pathname).toBe('/keys');
+    expect(Array.from(target.searchParams.entries())).toEqual([['model', model]]);
+    fireEvent.click(screen.getByRole('button', { name: '复制模型 ID' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(model));
+    fireEvent.click(screen.getByRole('button', { name: image }));
+    expect(screen.queryByRole('link', { name: '查看调用示例' })).toBeNull();
+    expect(screen.getByRole('link', { name: '查看适用的 API 接口' }).getAttribute('href')).toBe('/keys?tab=api');
+    expect(fetchMock.mock.calls.every(([url]) => String(url).endsWith('/api/pricing/public'))).toBe(true);
+  } finally {
+    if (original) Object.defineProperty(navigator, 'clipboard', original);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});

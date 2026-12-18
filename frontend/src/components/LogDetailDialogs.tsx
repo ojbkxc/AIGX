@@ -47,8 +47,20 @@ export function RequestLogDetail({ log, admin, onClose }: {
     : channelKind === 'failed_attempt' ? t('最后记录的失败尝试')
       : channelKind === 'attempted' ? t('已记录尝试，最终渠道未确认')
         : channelKind === 'unconfirmed' ? t('最终渠道未确认') : null;
+  const identityRow = {
+    label: requestId ? t('请求 ID') : t('日志 ID'), value: requestId ?? String(log.id), mono: true,
+  };
+  // Customer receipts show the recorded quota, not a conversion using today's rate.
+  // No funding source is recorded for a request; do not infer one from the amount.
+  const usageRows = [
+    { label: t('输入 Tokens'), value: fmtTokenExact(log.input_tokens, lang) },
+    { label: t('输出 Tokens'), value: fmtTokenExact(log.output_tokens, lang) },
+    ...(log.cache_hit === true ? [{ label: t('请求缓存'), value: t('已命中') }] : []),
+    { label: t('费用（日志记录）'), value: chargeUnconfirmed
+      ? t('扣费待确认') : !admin || yuanCost === '—' ? quotaCost : `${quotaCost} · ${yuanCost}` },
+  ];
   const rows: Array<{ label: string; value: string; mono?: boolean }> = [
-    { label: requestId ? t('请求 ID') : t('日志 ID'), value: requestId ?? String(log.id), mono: true },
+    ...(admin ? [identityRow] : []),
     { label: t('时间'), value: log.created_at ? formatDateTime(log.created_at, lang) : '—' },
     ...(admin ? [{ label: t('用户'), value: log.user_email || log.user_id || '—' }] : []),
     ...(admin && src ? [{ label: t('来源'), value: src }] : []),
@@ -65,11 +77,7 @@ export function RequestLogDetail({ log, admin, onClose }: {
       })(),
     }] : []),
     ...(admin && channelState ? [{ label: t('渠道记录状态'), value: channelState }] : []),
-    { label: t('输入 Tokens'), value: fmtTokenExact(log.input_tokens, lang) },
-    { label: t('输出 Tokens'), value: fmtTokenExact(log.output_tokens, lang) },
-    ...(log.cache_hit === true ? [{ label: t('请求缓存'), value: t('已命中') }] : []),
-    { label: t('费用（日志记录）'), value: chargeUnconfirmed
-      ? t('扣费待确认') : yuanCost === '—' ? quotaCost : `${quotaCost} · ${yuanCost}` },
+    ...(admin ? usageRows : []),
     ...(admin ? [
       { label: t('供应商成本'), value: procurementEstimate(procurementCost) },
       { label: t('利润'), value: procurementEstimate(procurementCost !== undefined && recordedCost !== undefined ? recordedCost - procurementCost : undefined) },
@@ -126,6 +134,19 @@ export function RequestLogDetail({ log, admin, onClose }: {
 
       {active === 'overview' && (
         <>
+          {!admin && (
+            <section className="log-customer-usage" aria-label={t('单笔用量与费用')}>
+              <h3>{t('单笔用量与费用')}</h3>
+              <div className="log-detail-grid">
+                {[identityRow, ...usageRows].map((r) => (
+                  <div key={r.label} className="log-detail-row">
+                    <span className="log-detail-label">{r.label}</span>
+                    <span className={`log-detail-value ${'mono' in r && r.mono ? 'log-detail-mono' : ''}`}>{r.value}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
           <div className="log-detail-grid">
             {rows.map((r) => (
               <div key={r.label} className="log-detail-row">

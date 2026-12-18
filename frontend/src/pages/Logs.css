@@ -350,3 +350,21 @@
   align-self: flex-start;
   margin: 12px 0 0;
 }
+
+
+/* Customer receipt: keep the recorded usage and charge distinct from diagnostics. */
+.log-customer-usage {
+  padding-block: 0 0.9rem;
+  margin-block-end: 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.log-customer-usage h3 {
+  margin: 0 0 0.55rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.log-customer-usage .log-detail-mono {
+  overflow-wrap: anywhere;
+}

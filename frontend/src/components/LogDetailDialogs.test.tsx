@@ -179,3 +179,18 @@ describe('RequestLogDetail procurement costs', () => {
     expect(costValue(/^(利润|Profit)$/)).not.toBe('—');
   });
 });
+
+describe('Customer request receipt', () => {
+  it('keeps the customer receipt in recorded quota even when a current currency rate is configured', () => {
+    setQuotaPerYuan(200);
+    render(<RequestLogDetail log={baseLog({
+      request_id: 'req-customer', input_tokens: 123, output_tokens: 45, cost: 30,
+    })} admin={false} onClose={vi.fn()} />);
+    const receipt = screen.getByRole('region', { name: /单笔用量与费用|Request usage and charges/ });
+    expect(receipt.textContent).toContain('req-customer');
+    expect(receipt.textContent).toContain('123');
+    expect(receipt.textContent).toContain('45');
+    expect(receipt.textContent).toMatch(/30 (额度|quota units)/);
+    expect(receipt.textContent).not.toMatch(/¥|供应商成本|Provider cost/);
+  });
+});
