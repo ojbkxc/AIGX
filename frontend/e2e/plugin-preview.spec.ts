@@ -1,4 +1,10 @@
 import { expect, loginAsAdmin, test } from './fixtures';
+import { readFileSync } from 'node:fs';
+
+const magpiePins = JSON.parse(readFileSync(new URL('../src/api/magpieSamplePins.json', import.meta.url), 'utf8')) as {
+  provider: { sha256: string };
+  zod: { sha256: string; maxBytes: number };
+};
 
 const maintenance = '/settings?tab=about&section=settings-sec-maintenance';
 
@@ -345,4 +351,62 @@ test('CodeArts evidence requires explicit read and never exposes a run action', 
   await expect(status).toBeEmpty();
   await expect(region.getByRole('button')).toHaveCount(1);
   expect(requests).toBe(4);
+});
+
+test('Magpie sample check stays local and rejects oversized or swapped files', async ({ page }) => {
+  await loginAsAdmin(page, { language: 'en' });
+  await page.addInitScript(({ providerSha, zodSha }) => {
+    const original = File.prototype.arrayBuffer;
+    Object.defineProperty(File.prototype, 'arrayBuffer', {
+      configurable: true,
+      value(this: File) {
+        const data = document.documentElement.dataset;
+        data.sampleReads = String(Number(data.sampleReads || '0') + 1);
+        return original.call(this);
+      },
+    });
+    // Synthetic digest mapping tests UI states, never the original tarball.
+    Object.defineProperty(crypto.subtle, 'digest', {
+      configurable: true,
+      value: async (algorithm: string, bytes: ArrayBuffer) => {
+        if (algorithm !== 'SHA-256') throw new Error('unexpected digest call');
+        const text = new TextDecoder().decode(bytes);
+        const hash = text === 'P' ? providerSha : text === 'Z' ? zodSha : 'ff'.repeat(32);
+        return Uint8Array.from(hash.match(/../g)!, pair => Number.parseInt(pair, 16)).buffer;
+      },
+    });
+  }, { providerSha: magpiePins.provider.sha256, zodSha: magpiePins.zod.sha256 });
+  const network: string[] = [];
+  await page.route('**/api/plugins/**', async route => {
+    network.push(route.request().url());
+    await route.abort();
+  });
+  await page.goto(maintenance);
+  const panel = page.getByRole('region', { name: 'Plugin file inspection' });
+  const summary = panel.getByText('Verify pinned Magpie samples locally', { exact: true });
+  await expect(summary).toHaveCount(0);
+  await panel.getByLabel('Inspection type').selectOption('script_manifest');
+  await summary.click();
+  const provider = panel.getByLabel('Provider sample (max 1 MiB)', { exact: true });
+  const dependency = panel.getByLabel('Dependency sample (max 2 MiB)', { exact: true });
+  const verify = panel.getByRole('button', { name: 'Verify both local samples' });
+  const set = (input: typeof provider, bytes: Buffer) => input.setInputFiles({
+    name: 'arbitrary.tgz', mimeType: 'application/gzip', buffer: bytes,
+  });
+  await expect(verify).toBeDisabled();
+  await set(provider, Buffer.from('P'));
+  await set(dependency, Buffer.alloc(magpiePins.zod.maxBytes + 1));
+  await verify.click();
+  await expect(panel.getByText('Choose two non-empty files within the respective size limits.')).toBeVisible();
+  expect(await page.locator('html').getAttribute('data-sample-reads')).toBeNull();
+  await set(dependency, Buffer.from('Z'));
+  await verify.click();
+  const success = panel.getByText('Both files are byte-for-byte matches for the samples pinned in offline regression tests.');
+  await expect(success).toBeVisible();
+  await set(provider, Buffer.from('Z'));
+  await set(dependency, Buffer.from('P'));
+  await expect(success).toHaveCount(0);
+  await verify.click();
+  await expect(panel.getByText('At least one digest does not match. Check the files and their selected slots.')).toBeVisible();
+  expect(network).toEqual([]);
 });

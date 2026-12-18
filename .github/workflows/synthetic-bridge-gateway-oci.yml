@@ -31,6 +31,7 @@ on:
       - src/app/bridge_gateway_tests.rs
       - src/app/bridge_gateway_magpie_tests.rs
       - tests/magpie-discovery/**
+      - frontend/src/api/magpieSamplePins.json
       - src/app/bridge_gateway_overload_tests.rs
       - src/app/bridge_gateway_paced_tests.rs
       - src/plugin_package/receipts.rs

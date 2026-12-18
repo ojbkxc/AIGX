@@ -8,12 +8,26 @@ get() {
     --connect-timeout 15 --max-time 120 --max-filesize "$1" -o "$stage/$2" "$3"
   printf '%s  %s\n' "$4" "$stage/$2" | sha256sum --check --strict
 }
-get 52000000 bun.zip 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip' \
-  94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
-get 1048576 provider.tgz 'https://registry.npmjs.org/magpie-provider-litellm/-/magpie-provider-litellm-0.1.5.tgz' \
-  2cf8727c87077ff93c76e294c8bb76501bf89c39c52b3dd06409107779aa11f7
-get 2097152 zod.tgz 'https://registry.npmjs.org/zod/-/zod-4.6.7.tgz' \
-  84efd155bed93270286e793fc951be270b536cbd5b0eeb111f0fa3967201d698
+pin_row="$(python3 - <<'PY'
+import json, re
+from pathlib import Path
+doc=json.loads(Path("frontend/src/api/magpieSamplePins.json").read_text(encoding="utf-8"))
+assert set(doc)=={"provider","zod"}
+values=[]
+for slot,name,version,limit in (("provider","magpie-provider-litellm","0.1.5",1048576),("zod","zod","4.6.7",2097152)):
+    pin=doc[slot]
+    assert set(pin)=={"name","version","maxBytes","sha256"}
+    assert (pin["name"],pin["version"],pin["maxBytes"])==(name,version,limit)
+    assert type(pin["maxBytes"]) is int and isinstance(pin["sha256"],str)
+    assert re.fullmatch(r"[0-9a-f]{64}",pin["sha256"])
+    values.extend((str(limit),pin["sha256"]))
+print(" ".join(values))
+PY
+)"
+IFS=' ' read -r provider_max provider_sha zod_max zod_sha <<< "$pin_row"
+get 52000000 bun.zip 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip' 94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+get "$provider_max" provider.tgz 'https://registry.npmjs.org/magpie-provider-litellm/-/magpie-provider-litellm-0.1.5.tgz' "$provider_sha"
+get "$zod_max" zod.tgz 'https://registry.npmjs.org/zod/-/zod-4.6.7.tgz' "$zod_sha"
 
 install -d -m 0755 "$stage/probe"
 unzip -p "$stage/bun.zip" bun-linux-x64/bun > "$stage/probe/bun"

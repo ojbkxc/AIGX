@@ -1,0 +1,4 @@
+{
+  "provider": { "name": "magpie-provider-litellm", "version": "0.1.5", "maxBytes": 1048576, "sha256": "2cf8727c87077ff93c76e294c8bb76501bf89c39c52b3dd06409107779aa11f7" },
+  "zod": { "name": "zod", "version": "4.6.7", "maxBytes": 2097152, "sha256": "84efd155bed93270286e793fc951be270b536cbd5b0eeb111f0fa3967201d698" }
+}

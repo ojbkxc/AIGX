@@ -7,6 +7,7 @@ import {
 import { adminHttpStatus } from '../lib/admin-api-message';
 import { Badge, Button } from './ui';
 import PluginSourceMatch from './PluginSourceMatch';
+import PluginMagpieSampleCheck from './PluginMagpieSampleCheck';
 import PluginBuiltinTrial from './PluginBuiltinTrial';
 import './PluginPreviewPanel.css';
 
@@ -300,6 +301,7 @@ export default function PluginPreviewPanel(): JSX.Element {
         </p>
         {error && <p className="plugin-preview-alert" role="alert">{error}</p>}
         {result && <PreviewResult result={result} />}
+        {kind === 'script_manifest' && <PluginMagpieSampleCheck />}
         <div className="plugin-preview-result">
           <h4>{t('插件检查回执')}</h4>
           <p className="form-hint">{t('检查回执仅待审核，不表示插件已安装、运行或通过来源验证。')}</p>
