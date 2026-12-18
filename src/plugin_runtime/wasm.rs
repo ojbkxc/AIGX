@@ -1076,7 +1076,7 @@ mod tests {
         assert_eq!(result, json!(true));
         assert!(host2.calls.lock().unwrap().is_empty());
 
-        let denied = host
+        let denied = crate::plugin_runtime::ProviderHost::new(provider_policy())
             .call(HostCallRequest::new("fs.read_file", json!({})))
             .await
             .unwrap_err();
