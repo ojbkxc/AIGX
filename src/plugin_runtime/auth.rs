@@ -88,8 +88,9 @@ pub struct ProviderAuthBinding {
     pub account_generation: u64,
     pub plugin_id: String,
     pub plugin_version: String,
-    /// Optional pinned package SHA-256 (64 hex chars). When present it must
-    /// match the lease's module/script digest.
+    /// Optional pinned package SHA-256 (64 hex chars). For production runners
+    /// bind `ProcessRunner::with_package_digest(archive_sha256)` so this matches
+    /// the P2 source lock; otherwise it matches the runner's module/script digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_sha256: Option<String>,
     /// Opaque caller-side source-lock identity; carried for audit/fencing.
