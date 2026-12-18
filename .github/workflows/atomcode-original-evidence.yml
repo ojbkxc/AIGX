@@ -188,7 +188,7 @@ jobs:
           ' "$stage"
           timeout --kill-after=5s 75s docker start --attach "$id" | tee "$stage/result.log"
           test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
-          grep -Fx 'test atomcode::offline_manual_account ... pinned-atomcode-offline-account-verified accounts=2 rejects=2 disabled_host_refusal=1' "$stage/result.log"
+          grep -Fx 'test atomcode::offline_manual_account ... pinned-atomcode-offline-account-verified accounts=2 rejects=2 disabled_host_refusal=1 provider_info_zero_host_calls=1' "$stage/result.log"
           grep -Fx 'test atomcode::cancel_fixture::original_atomcode_login_cancel ... pinned-atomcode-offline-login-cancel-verified cases=4 flows=2' "$stage/result.log"
           grep -F 'test result: ok. 2 passed; 0 failed;' "$stage/result.log"
       - name: Remove fixture and original package bytes

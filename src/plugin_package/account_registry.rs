@@ -305,6 +305,15 @@ impl<'a> Registry<'a> {
                         && prior_rev == input.expected_catalog_revision,
                     Refusal::Conflict
                 );
+                if book
+                    .catalogs
+                    .get(&account_id)
+                    .map_or(input.model_ids.is_empty(), |draft| {
+                        draft.model_ids == input.model_ids
+                    })
+                {
+                    return Ok((book, Vec::new()));
+                }
                 anyhow::ensure!(prior_rev < MAX_CATALOG_REVISION, Refusal::Capacity);
                 let new_rev = prior_rev + 1;
                 let model_count = input.model_ids.len();
@@ -323,12 +332,8 @@ impl<'a> Registry<'a> {
                 Ok((book, vec![(event_key, event)]))
             })?;
         let account = book.catalog_account(&return_id)?;
-        let draft = book
-            .catalogs
-            .get(&return_id)
-            .cloned()
-            .ok_or(Refusal::Corrupt)?;
-        Ok(Catalog::from_account(account, Some(draft)))
+        let draft = book.catalogs.get(&return_id).cloned();
+        Ok(Catalog::from_account(account, draft))
     }
 
     pub(crate) fn revoke(

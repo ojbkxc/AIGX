@@ -259,6 +259,14 @@ mod tests {
         let empty = serde_json::to_value(registry.catalog(id).unwrap()).unwrap();
         assert_eq!(empty["catalog_revision"], 0);
         assert_eq!(empty["model_ids"], json!([]));
+        let unchanged_empty = registry
+            .stage_catalog(
+                id.into(),
+                make_request(0, json!([])),
+                "fixture-admin".into(),
+            )
+            .unwrap();
+        assert_eq!(serde_json::to_value(unchanged_empty).unwrap(), empty);
         let draft = serde_json::to_value(
             registry
                 .stage_catalog(
@@ -293,6 +301,20 @@ mod tests {
             .unwrap();
         assert_eq!(journal["model_count"], 2);
         assert!(journal.get("model_ids").is_none());
+        let unchanged = registry
+            .stage_catalog(
+                id.into(),
+                make_request(1, json!(["Vendor/Alpha", "vendor/Alpha"])),
+                "fixture-admin".into(),
+            )
+            .unwrap();
+        assert_eq!(serde_json::to_value(unchanged).unwrap(), draft);
+        assert!(store
+            .get::<Value>(&format!(
+                "plugin_account_pre_enrollment_audit:v1:{instance}:{id}:1:catalog:2"
+            ))
+            .unwrap()
+            .is_none());
 
         drop(store);
         let reopened = FileStore::open(path.clone()).unwrap();

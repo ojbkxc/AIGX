@@ -19,6 +19,8 @@ use rustix::{
 use super::{retention, verify};
 
 pub(crate) mod check;
+#[cfg(test)]
+mod sealed_module;
 
 const LEAF: &str = "aigx-plugin-custody";
 const DATABASE: &str = "originals.sqlite3";

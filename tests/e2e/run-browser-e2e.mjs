@@ -1790,12 +1790,14 @@ try {
     const onlyDraft = 'Fixture-Plugin-Draft-Only';
     const anonymousDraft = await putDraft(row, 0, [onlyDraft], '');
     const staged = await putDraft(row, 0, [onlyDraft, 'deepseek-chat']);
+    const sameDraft = await putDraft(row, 1, [onlyDraft, 'deepseek-chat']);
     const storedDraft = await api(base, 'GET', draftPath(row), undefined, adminToken);
     const otherDraft = await api(base, 'GET', draftPath(other), undefined, adminToken);
     const staleDraft = await putDraft(row, 0, ['must-not-replace']);
     const draft = storedDraft.body?.data?.catalog;
     const separate = otherDraft.body?.data?.catalog;
-    if (anonymousDraft.status !== 401 || !staged.ok || !storedDraft.ok || !otherDraft.ok || staleDraft.status !== 409 ||
+    if (anonymousDraft.status !== 401 || !staged.ok || !sameDraft.ok || sameDraft.body?.data?.catalog?.catalog_revision !== 1 ||
+        !storedDraft.ok || !otherDraft.ok || staleDraft.status !== 409 ||
         draft?.account_id !== row.id || draft.catalog_revision !== 1 || draft.origin !== 'manual_staging' ||
         draft.published !== false || !draft.model_ids?.includes(onlyDraft) || !draft.model_ids?.includes('deepseek-chat') ||
         separate?.account_id !== other.id || separate.catalog_revision !== 0 || separate.model_ids?.length !== 0) {

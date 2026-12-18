@@ -188,10 +188,28 @@ mod atomcode {
 
     include!("fixtures/atomcode_login_cancel.rs");
 
+    fn check_provider_info(bytes: &[u8]) -> Result<()> {
+        let info: Value = decode_result(bytes)?;
+        ensure!(
+            info["id"] == "atomcode"
+                && info["label"] == "AtomCode"
+                && info["order"] == 14
+                && info["capabilities"].is_object(),
+            "unexpected AtomCode provider.info metadata"
+        );
+        Ok(())
+    }
+
     #[test]
     #[ignore = "exact official package, isolated offline fixture only"]
     fn offline_manual_account() -> Result<()> {
         let (engine, module) = load_atomcode_module()?;
+        invoke_discovery(
+            &engine,
+            &module,
+            &request("provider.info", json!({"provider": "atomcode"}))?,
+            check_provider_info,
+        )?;
 
         // The two synthetic credentials never leave this process. Each invocation
         // gets a fresh Store; no host operations, persistence or routing are wired.
@@ -235,7 +253,7 @@ mod atomcode {
             "missing identity must stop on disabled host call"
         );
         println!(
-            "pinned-atomcode-offline-account-verified accounts=2 rejects=2 disabled_host_refusal=1"
+            "pinned-atomcode-offline-account-verified accounts=2 rejects=2 disabled_host_refusal=1 provider_info_zero_host_calls=1"
         );
         Ok(())
     }
