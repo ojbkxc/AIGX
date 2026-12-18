@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { open } from 'node:fs/promises';
 
 // Invoked only against the disposable backend in run-browser-e2e.mjs.
 // No guest is executed and no task is scheduled.
@@ -93,5 +94,51 @@ export async function verifyRawTaskPreview({ base, adminToken }) {
   assert.equal(atLimit.status, 200);
   assert.equal(atLimit.json.data.inspection.layout, 'recognized');
   assert.equal((await post(inspect, tooLarge, { kind: rawKind })).status, 413);
+  if (process.env.AIGX_E2E_ORIGINAL_QUICKJS === 'true') {
+    const originalPath = process.env.AIGX_E2E_ORIGINAL_QUICKJS_FILE;
+    assert.ok(originalPath, 'exact publisher fixture must be supplied explicitly');
+    const original = Buffer.alloc(31_049);
+    const file = await open(originalPath, 'r');
+    try {
+      const stat = await file.stat();
+      assert.ok(stat.isFile() && stat.size === 31_048, 'unexpected publisher fixture length');
+      let offset = 0;
+      while (offset < original.length) {
+        const { bytesRead } = await file.read(original, offset, original.length - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      assert.equal(offset, 31_048);
+    } finally {
+      await file.close();
+    }
+    const bytes = original.subarray(0, 31_048);
+    const pinned = 'a40a225d578f8d2f79c7e747ae374c0b059ad3eaee491447b2a5c3ae9690c5c8';
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), pinned);
+    const publishedPreview = await post(inspect, bytes, { kind: rawKind, digest: pinned });
+    const preview = publishedPreview.json.data;
+    assert.equal(publishedPreview.status, 200);
+    assert.equal(publishedPreview.json.success, true);
+    assert.equal(preview.mode, 'offline_script_inspection');
+    assert.equal(preview.authorization, 'not_granted');
+    assert.equal(preview.runtime_compatibility, 'not_checked');
+    assert.equal(preview.inspection.sha256, pinned);
+    assert.equal(preview.inspection.expectedDigest, 'matched');
+    assert.equal(preview.inspection.layout, 'recognized');
+    const task = preview.inspection.scheduledTask;
+    assert.deepEqual([task.id, task.version, task.fieldCount, task.actionCount, task.statusFieldCount],
+      ['agent2api-task-ai-status-watch', '1.0.0', 3, 2, 4]);
+    assert.deepEqual([task.defaultCron, task.defaultTimezone, task.defaultTimeout],
+      ['0,10,20,30,40,50 * * * *', 'Asia/Shanghai', 60]);
+    assert.equal(task.permissions.domains.length, 16);
+    assert.equal(task.permissions.notify, true);
+    assert.equal(task.manifestSupplied, false);
+    assert.equal(task.registrationReview.requiredFieldCount, 1);
+    assert.equal(task.registrationReview.secretFieldCount, 0);
+    assert.ok(!Object.hasOwn(task, 'fields'), 'publisher field definitions must not be echoed');
+  }
   assert.deepEqual(await list(), before, 'raw inspection never changes receipt storage');
+  if (process.env.AIGX_E2E_ORIGINAL_QUICKJS === 'true') {
+    console.log('pinned-original-ai-status-watch-raw-preview-verified');
+  }
 }

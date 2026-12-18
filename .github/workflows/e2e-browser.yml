@@ -15,6 +15,10 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      original_quickjs_preview:
+        description: 'Inspect the exact publisher QuickJS file as data only'
+        type: boolean
+        default: false
       managed_gateway_probe:
         description: 'Verify AIGX → Agent2API cancellation on loopback'
         type: boolean
@@ -64,7 +68,21 @@ jobs:
       - name: Run browser E2E (spawn aigx + mock upstream)
         env:
           AIGX_E2E_ARTIFACT_DIR: ${{ github.workspace }}/tests/e2e/e2e-run
-        run: node tests/e2e/run-browser-e2e.mjs
+          AIGX_E2E_ORIGINAL_QUICKJS: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[quickjs-original]')) || (github.event_name == 'workflow_dispatch' && inputs.original_quickjs_preview)) }}
+        run: |
+          set -euo pipefail
+          if [[ "$AIGX_E2E_ORIGINAL_QUICKJS" != true ]]; then
+            exec node tests/e2e/run-browser-e2e.mjs
+          fi
+          dir="$(mktemp -d "$RUNNER_TEMP/aigx-quickjs-original.XXXXXX")"
+          trap 'rm -rf -- "$dir"' EXIT
+          export AIGX_E2E_ORIGINAL_QUICKJS_FILE="$dir/publisher.js"
+          curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --max-time 45 \
+            --max-filesize 31048 --output "$AIGX_E2E_ORIGINAL_QUICKJS_FILE" \
+            'https://raw.githubusercontent.com/ProvidersPlugin/Agent2TaskPlugins/3881fba01295a57310d7f296cceab4412d757f68/plugins/ai-status-watch/script.js'
+          printf '%s  %s\n' a40a225d578f8d2f79c7e747ae374c0b059ad3eaee491447b2a5c3ae9690c5c8 \
+            "$AIGX_E2E_ORIGINAL_QUICKJS_FILE" | sha256sum --strict --check
+          node tests/e2e/run-browser-e2e.mjs
       # Reuse the test binary already built above. Only run the pinned
       # third-party server probe when requested, never against a live gateway.
       - name: Verify AIGX → Agent2API cancellation on loopback
