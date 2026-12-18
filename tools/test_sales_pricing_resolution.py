@@ -106,8 +106,12 @@ class ResolutionManifestTest(unittest.TestCase):
         cli = str(Path(__file__).with_name("sales_pricing_resolution.py"))
         with tempfile.TemporaryDirectory() as tmp:
             backup = Path(tmp) / "fixture.json"
+            records = sample()
+            records["pricing_unit_cny_migrated"] = True
+            records["price:AliAS"].update(cache_price=None, count_price=0, listed=False,
+                                          official_input_price=100, extra_secret="not-a-sale-term")
             backup.write_text(json.dumps({
-                "version": 1, "exported_at": 1, "include_logs": False, "kv": sample(),
+                "version": 1, "exported_at": 1, "include_logs": False, "kv": records,
             }), encoding="utf-8")
             expected = backup.read_bytes()
 
@@ -118,6 +122,24 @@ class ResolutionManifestTest(unittest.TestCase):
 
             code, report = call()
             self.assertEqual(code, 0)
+            code, details = call("--show-price-terms")
+            self.assertEqual(code, 0)
+            self.assertEqual(details.pop("price_terms_basis"), "stored_values_unit_unverified")
+            self.assertFalse(details["unit_verified_by_tool"])
+            self.assertFalse(details["write_authorized"])
+            self.assertEqual(details["writes"], 0)
+            self.assertEqual([row["alias"] for row in details["aliases"]], ["alias"])
+            self.assertNotIn("not-a-sale-term", json.dumps(details))
+            self.assertNotIn("fixture-not-in-output", json.dumps(details))
+            labels = details["aliases"][0]["exact_alias_record_labels"].values()
+            terms = {r["physical_model_name"]: r.pop("stored_sale_fields") for r in labels}
+            self.assertEqual(terms, {
+                "AliAS": {"input_price": 2, "cache_price": None, "count_price": 0, "listed": False},
+                " alias ": {"input_price": 4},
+            })
+            # Removing only the opt-in display data reproduces the entire default report:
+            # the fingerprint, candidate IDs and unselected manifest are unchanged.
+            self.assertEqual(details, report)
             manifest = report["manifest_template"]
             manifest["choices"][0].update(decision="hold", verified=True)
             self.assertEqual(call("--manifest-stdin", data=json.dumps(manifest))[1]["status"],

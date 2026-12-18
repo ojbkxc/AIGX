@@ -66,7 +66,7 @@ def preview_fingerprint(records, source):
     })
 
 
-def review_inventory(records, source):
+def review_inventory(records, source, *, show_price_terms=False):
     findings = preview(records, source)["findings"]
     reasons = defaultdict(set)
     for reason in REVIEW_REASONS:
@@ -82,10 +82,17 @@ def review_inventory(records, source):
                 or identity(row.get("model_name")) != alias or price_terms(row) is None):
             continue
         candidate = digest([key, subset(row, PRICE_SIGNATURE)])
-        candidates[alias][candidate] = {"physical_model_name": physical, "stored_model_name": row["model_name"]}
+        label = {"physical_model_name": physical, "stored_model_name": row["model_name"]}
+        if show_price_terms:
+            # Keep absent fields absent rather than implying that a default was saved.
+            label["stored_sale_fields"] = subset(row, (
+                "price_type", "listed", "input_price", "output_price", "cache_price", "count_price",
+            ))
+        candidates[alias][candidate] = label
     return {
         "manifest_version": VERSION,
         "snapshot_fingerprint": preview_fingerprint(records, source),
+        **({"price_terms_basis": "stored_values_unit_unverified"} if show_price_terms else {}),
         "aliases": [
             {
                 "alias": alias,
@@ -159,10 +166,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("backup", type=Path)
     parser.add_argument("--manifest-stdin", action="store_true", help="validate a manifest read from stdin")
+    parser.add_argument("--show-price-terms", action="store_true",
+                        help="show stored sale fields for exact candidates only (units unverified)")
     args = parser.parse_args()
     try:
         source, records = read_records(args.backup)
-        inventory = review_inventory(records, source)
+        inventory = review_inventory(records, source, show_price_terms=args.show_price_terms)
         if args.manifest_stdin:
             data = sys.stdin.buffer.read(MAX_BYTES + 1)
             if len(data) > MAX_BYTES:
