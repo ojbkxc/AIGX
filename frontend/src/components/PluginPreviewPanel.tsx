@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  PLUGIN_DIGEST, PREVIEW_FILE_LIMITS, SCRIPT_MANIFEST_LIMIT_KIB, isZipPreview, previewPluginFile, type PluginPreview, type PreviewKind,
+  PLUGIN_DIGEST, PREVIEW_FILE_LIMITS, SCRIPT_MANIFEST_LIMIT_KIB, TASK_SCRIPT_LIMIT_KIB, isKibPreview, isZipPreview, previewPluginFile, type PluginPreview, type PreviewKind,
   listPluginReceipts, savePluginReceipt, type PluginReceipt, type ZipPreviewKind,
 } from '../api/pluginPreview';
 import { adminHttpStatus } from '../lib/admin-api-message';
@@ -71,20 +71,21 @@ function PreviewResult({ result }: { result: PluginPreview }): JSX.Element {
   }
 
   const { inspection } = result;
+  const rawTask = result.kind === 'scheduled_task_script';
   const mismatch = inspection.expectedDigest === 'mismatch';
   const permissions = inspection.permissions;
   return (
     <div className="plugin-preview-result" role="region" aria-label={t('检查结果')}>
-      <h4>{t('ZIP 检查')}</h4>
+      <h4>{rawTask ? t('单文件 JavaScript 检查') : t('ZIP 检查')}</h4>
       <div className="plugin-preview-badges">
         {inspection.expectedDigest === 'matched' && <Badge tone="success">{t('摘要匹配')}</Badge>}
         {inspection.expectedDigest === 'not_supplied' && <Badge tone="neutral">{t('未提供预期摘要')}</Badge>}
-        {inspection.layout === 'recognized' && <Badge tone="neutral">{t('已识别归档布局')}</Badge>}
-        {inspection.layout === 'rejected' && <Badge tone="warning">{t('归档布局未通过检查')}</Badge>}
+        {inspection.layout === 'recognized' && <Badge tone="neutral">{rawTask ? t('已识别任务声明') : t('已识别归档布局')}</Badge>}
+        {inspection.layout === 'rejected' && <Badge tone="warning">{rawTask ? t('任务声明未通过检查') : t('归档布局未通过检查')}</Badge>}
       </div>
       {mismatch && (
         <p role="alert" className="plugin-preview-alert">
-          {t('摘要不匹配。未检查归档内容；请核对文件和预期摘要。')}
+          {rawTask ? t('摘要不匹配。未检查脚本声明；请核对文件和预期摘要。') : t('摘要不匹配。未检查归档内容；请核对文件和预期摘要。')}
         </p>
       )}
       <p><strong>{t('文件 SHA-256')}</strong> <code>{inspection.sha256}</code></p>
@@ -134,7 +135,7 @@ function PreviewResult({ result }: { result: PluginPreview }): JSX.Element {
         </details>;
       })()}
       {inspection.findings.length > 0 && <><p>{t('诊断代码')}</p><CodeList values={inspection.findings} /></>}
-      <p className="form-hint">{t('未验证发布者签名或运行兼容性，未授予权限。')}</p>
+      <p className="form-hint">{rawTask ? t('只检查任务声明；不执行脚本、不登记任务或保存回执。') : t('未验证发布者签名或运行兼容性，未授予权限。')}</p>
     </div>
   );
 }
@@ -144,6 +145,9 @@ export default function PluginPreviewPanel(): JSX.Element {
   const { t } = useTranslation();
   const id = useId();
   const [kind, setKind] = useState<PreviewKind>('catalog');
+  const rawTask = kind === 'scheduled_task_script';
+  const kibLimit = rawTask ? TASK_SCRIPT_LIMIT_KIB : SCRIPT_MANIFEST_LIMIT_KIB;
+  const acceptsDigest = isZipPreview(kind) || rawTask;
   const [file, setFile] = useState<File | null>(null);
   const [digest, setDigest] = useState('');
   const [busy, setBusy] = useState(false);
@@ -208,15 +212,15 @@ export default function PluginPreviewPanel(): JSX.Element {
     event.preventDefault();
     if (!file || inFlight.current) return;
     resetSelection();
-    const maxBytes = kind === 'script_manifest' ? SCRIPT_MANIFEST_LIMIT_KIB * 1024 : PREVIEW_FILE_LIMITS[kind] * 1024 * 1024;
+    const maxBytes = isKibPreview(kind) ? kibLimit * 1024 : PREVIEW_FILE_LIMITS[kind] * 1024 * 1024;
     if (file.size === 0 || file.size > maxBytes) {
-      setError(kind === 'script_manifest'
-        ? t('请选择非空文件，且大小不超过 {{limit}} KiB。', { limit: SCRIPT_MANIFEST_LIMIT_KIB })
+      setError(isKibPreview(kind)
+        ? t('请选择非空文件，且大小不超过 {{limit}} KiB。', { limit: kibLimit })
         : t('请选择非空文件，且大小不超过 {{limit}} MiB。', { limit: PREVIEW_FILE_LIMITS[kind] }));
       return;
     }
     const expected = digest.trim();
-    if (isZipPreview(kind) && expected && !PLUGIN_DIGEST.test(expected)) {
+    if (acceptsDigest && expected && !PLUGIN_DIGEST.test(expected)) {
       setError(t('SHA-256 必须是 64 位十六进制字符。'));
       return;
     }
@@ -264,29 +268,30 @@ export default function PluginPreviewPanel(): JSX.Element {
             <select id={`${id}-kind`} value={kind} disabled={actionPending}
               onChange={event => {
                 const value = event.currentTarget.value;
-                setKind(value === 'script_manifest' || value === 'package' || value === 'scheduled_task' || value === 'local_collector' ? value : 'catalog');
+                setKind(value === 'script_manifest' || value === 'package' || value === 'scheduled_task' || value === 'scheduled_task_script' || value === 'local_collector' ? value : 'catalog');
                 setFile(null); setDigest(''); setError(''); resetSelection();
               }}>
               <option value="catalog">{t('目录 JSON')}</option>
               <option value="script_manifest">{t('Magpie / OpenCode 清单 JSON')}</option>
               <option value="package">{t('提供商 WASM ZIP')}</option>
               <option value="scheduled_task">{t('定时任务 ZIP')}</option>
+              <option value="scheduled_task_script">{t('定时任务 JavaScript（单文件）')}</option>
               <option value="local_collector">{t('本机采集器 ZIP')}</option>
             </select>
           </div>
           <div className="form-group">
             <label htmlFor={`${id}-file`}>{t('插件文件')}</label>
             <input id={`${id}-file`} key={kind} type="file" disabled={actionPending}
-              accept={isZipPreview(kind) ? '.zip,application/zip' : '.json,application/json'}
+              accept={rawTask ? '.js,text/javascript,application/javascript' : isZipPreview(kind) ? '.zip,application/zip' : '.json,application/json'}
               aria-describedby={`${id}-limit`}
               onChange={event => {
                 setFile(event.currentTarget.files?.[0] ?? null); setError(''); resetSelection();
               }} />
-            <p className="form-hint" id={`${id}-limit`}>{kind === 'script_manifest'
-              ? t('最大 {{limit}} KiB，服务器可能设置更低的限制。', { limit: SCRIPT_MANIFEST_LIMIT_KIB })
+            <p className="form-hint" id={`${id}-limit`}>{isKibPreview(kind)
+              ? t('最大 {{limit}} KiB，服务器可能设置更低的限制。', { limit: kibLimit })
               : t('最大 {{limit}} MiB，服务器可能设置更低的限制。', { limit: PREVIEW_FILE_LIMITS[kind] })}</p>
           </div>
-          {isZipPreview(kind) && (
+          {acceptsDigest && (
             <div className="form-group">
               <label htmlFor={`${id}-digest`}>{t('预期 SHA-256（可选）')}</label>
               <input id={`${id}-digest`} type="text" value={digest} disabled={actionPending}
@@ -302,7 +307,7 @@ export default function PluginPreviewPanel(): JSX.Element {
         {error && <p className="plugin-preview-alert" role="alert">{error}</p>}
         {result && <PreviewResult result={result} />}
         {kind === 'script_manifest' && <PluginMagpieSampleCheck />}
-        <div className="plugin-preview-result">
+        {!rawTask && <div className="plugin-preview-result">
           <h4>{t('插件检查回执')}</h4>
           <p className="form-hint">{t('检查回执仅待审核，不表示插件已安装、运行或通过来源验证。')}</p>
           <div className="plugin-preview-badges">
@@ -320,7 +325,7 @@ export default function PluginPreviewPanel(): JSX.Element {
                 <br /><code>{row.sha256}</code>
               </li>)}
             </ul>)}
-        </div>
+        </div>}
         <PluginSourceMatch />
         <PluginBuiltinTrial />
       </div>

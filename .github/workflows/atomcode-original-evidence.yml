@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       offline_account:
-        description: Run fixed synthetic account calls with no host access
+        description: Run fixed synthetic account and cancellation fixtures without network access
         type: boolean
         default: false
   push:
     branches: [main]
     paths:
       - .github/workflows/atomcode-original-evidence.yml
+      - src/api/admin/plugin_catalog.rs
       - tests/a2a_original_discovery.rs
       - tests/fixtures/atomcode_login_cancel.rs
       - tools/a2a-wasm-probe/codearts.rs

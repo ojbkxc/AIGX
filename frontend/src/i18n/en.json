@@ -9409,5 +9409,11 @@
   "已允许一次内置试跑，{{time}} 秒内有效。": "One built-in trial is authorized for {{time}} seconds.",
   "已撤销尚未开始的试跑。": "The pending trial was revoked.",
   "没有可撤销的待运行授权。": "There is no pending trial authorization to revoke.",
-  "单次授权已失效，请重新允许。": "The one-time authorization expired. Allow another trial to continue."
+  "单次授权已失效，请重新允许。": "The one-time authorization expired. Allow another trial to continue.",
+  "定时任务 JavaScript（单文件）": "Scheduled task JavaScript (single file)",
+  "单文件 JavaScript 检查": "Standalone JavaScript inspection",
+  "已识别任务声明": "Task declaration recognized",
+  "任务声明未通过检查": "Task declaration did not pass inspection",
+  "摘要不匹配。未检查脚本声明；请核对文件和预期摘要。": "Digest mismatch. The script declaration was not inspected. Check the file and expected digest.",
+  "只检查任务声明；不执行脚本、不登记任务或保存回执。": "Inspects the task declaration only. It does not run the script, register a task, or save a receipt."
 }

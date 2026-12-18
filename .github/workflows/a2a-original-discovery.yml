@@ -25,6 +25,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/a2a-original-discovery.yml
+      - src/api/admin/plugin_catalog.rs
       - tests/a2a_original_discovery.rs
       - src/plugin_package/source_match.rs
       - Cargo.toml

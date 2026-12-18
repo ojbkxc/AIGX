@@ -410,3 +410,49 @@ test('Magpie sample check stays local and rejects oversized or swapped files', a
   await expect(panel.getByText('At least one digest does not match. Check the files and their selected slots.')).toBeVisible();
   expect(network).toEqual([]);
 });
+
+test('standalone task script is explicit, size-capped and never saves a receipt', async ({ page }) => {
+  await loginAsAdmin(page, { language: 'en' });
+  const script = Buffer.from('/* inert-fixture-body */');
+  let inspections = 0;
+  let writes = 0;
+  await page.route('**/api/plugins/package/receipts', async route => {
+    if (route.request().method() !== 'GET') writes++;
+    await route.fulfill({ json: { success: true, data: { receipts: [] } } });
+  });
+  await page.route('**/api/plugins/package/inspect', async route => {
+    const request = route.request();
+    expect(request.method()).toBe('POST');
+    expect(request.headers()['x-plugin-package-kind']).toBe('scheduled_task_script');
+    expect(request.headers()['content-type']).toBe('text/javascript');
+    expect(request.postDataBuffer()).toEqual(script);
+    await route.fulfill({ json: { success: true, data: {
+      mode: ++inspections === 1 ? 'offline_archive_inspection' : 'offline_script_inspection',
+      inspection: {
+        sha256: 'b'.repeat(64), expectedDigest: 'not_supplied', layout: 'recognized', findings: [],
+        scheduledTask: { id: 'raw-task-fixture', version: '1.0.0', fieldCount: 2, actionCount: 0, statusFieldCount: 1,
+          permissions: { domains: [], notify: false, captcha: false } }, source: 'must-not-render-source',
+      },
+    } } });
+  });
+  await page.goto(maintenance);
+  const panel = page.getByRole('region', { name: 'Plugin file inspection' });
+  await panel.getByLabel('Inspection type').selectOption('scheduled_task_script');
+  await expect(panel.getByText(/Up to 256 KiB/)).toBeVisible();
+  const file = panel.getByLabel('Plugin file', { exact: true });
+  const submit = panel.getByRole('button', { name: 'Inspect file' });
+  await file.setInputFiles({ name: 'task.js', mimeType: 'application/octet-stream', buffer: Buffer.alloc(256 * 1024 + 1) });
+  await submit.click();
+  await expect(panel.getByRole('alert')).toHaveText(/256 KiB/);
+  expect(inspections).toBe(0);
+  await file.setInputFiles({ name: 'task.js', mimeType: 'application/octet-stream', buffer: script });
+  expect(inspections).toBe(0);
+  await submit.click();
+  await expect(panel.getByRole('alert')).toBeVisible();
+  await expect(panel.getByText('raw-task-fixture')).toHaveCount(0);
+  await submit.click();
+  await expect(panel.getByText('raw-task-fixture')).toBeVisible();
+  await expect(panel.getByText('must-not-render-source')).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Save inspection receipt' })).toHaveCount(0);
+  expect([inspections, writes]).toEqual([2, 0]);
+});

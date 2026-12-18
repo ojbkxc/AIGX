@@ -1,11 +1,15 @@
 import { authHeaders, handleUnauthorized } from './auth-session';
 
-export type PreviewKind = 'catalog' | 'script_manifest' | 'package' | 'scheduled_task' | 'local_collector';
+export type ZipPreviewKind = 'package' | 'scheduled_task' | 'local_collector';
+export type PreviewKind = 'catalog' | 'script_manifest' | 'scheduled_task_script' | ZipPreviewKind;
 
 export const PREVIEW_FILE_LIMITS = { catalog: 4, package: 24, scheduled_task: 2, local_collector: 16 } as const;
 export const SCRIPT_MANIFEST_LIMIT_KIB = 64;
-export const isZipPreview = (kind: PreviewKind): kind is Exclude<PreviewKind, 'catalog' | 'script_manifest'> =>
-  kind !== 'catalog' && kind !== 'script_manifest';
+export const TASK_SCRIPT_LIMIT_KIB = 256;
+export const isKibPreview = (kind: PreviewKind): kind is 'script_manifest' | 'scheduled_task_script' =>
+  kind === 'script_manifest' || kind === 'scheduled_task_script';
+export const isZipPreview = (kind: PreviewKind): kind is ZipPreviewKind =>
+  kind === 'package' || kind === 'scheduled_task' || kind === 'local_collector';
 export const PLUGIN_DIGEST = /^[0-9a-f]{64}$/i;
 
 type CatalogEntry = {
@@ -51,7 +55,7 @@ type ScriptManifestPreview = {
 export type PluginPreview =
   | { kind: 'script_manifest'; preview: ScriptManifestPreview }
   | { kind: 'catalog'; catalog: CatalogPreview }
-  | { kind: 'package'; inspection: PackagePreview };
+  | { kind: 'package' | 'scheduled_task_script'; inspection: PackagePreview };
 
 function objectOf(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -65,11 +69,12 @@ export async function previewPluginFile(
   digest: string,
   signal: AbortSignal,
 ): Promise<PluginPreview> {
+  const rawTask = kind === 'scheduled_task_script';
   const headers = {
     ...authHeaders(),
-    'Content-Type': isZipPreview(kind) ? 'application/zip' : 'application/json',
-    ...((kind === 'scheduled_task' || kind === 'local_collector') ? { 'X-Plugin-Package-Kind': kind } : {}),
-    ...(isZipPreview(kind) && digest ? { 'X-Plugin-Sha256': digest } : {}),
+    'Content-Type': rawTask ? 'text/javascript' : isZipPreview(kind) ? 'application/zip' : 'application/json',
+    ...((kind === 'scheduled_task' || kind === 'local_collector' || rawTask) ? { 'X-Plugin-Package-Kind': kind } : {}),
+    ...((isZipPreview(kind) || rawTask) && digest ? { 'X-Plugin-Sha256': digest } : {}),
   };
   const route = kind === 'catalog' ? 'catalog/preview' : kind === 'script_manifest' ? 'script/manifest/preview' : 'package/inspect';
   const response = await fetch(`/api/plugins/${route}`, {
@@ -86,12 +91,17 @@ export async function previewPluginFile(
       return { kind, catalog: catalog as CatalogPreview };
     }
   }
-  if (payload?.success === true && isZipPreview(kind) && data?.mode === 'offline_archive_inspection') {
+  if (payload?.success === true && ((isZipPreview(kind) && data?.mode === 'offline_archive_inspection')
+      || (rawTask && data?.mode === 'offline_script_inspection'))) {
     const inspection = objectOf(data.inspection);
     if (inspection && typeof inspection.sha256 === 'string' && PLUGIN_DIGEST.test(inspection.sha256) &&
         ['matched', 'mismatch', 'not_supplied'].some(value => value === inspection.expectedDigest) &&
         ['recognized', 'rejected', 'not_checked'].some(value => value === inspection.layout) && Array.isArray(inspection.findings)) {
-      return { kind: 'package', inspection: inspection as PackagePreview };
+      const safe = inspection as PackagePreview;
+      return rawTask ? { kind: 'scheduled_task_script', inspection: {
+        sha256: safe.sha256, expectedDigest: safe.expectedDigest, layout: safe.layout, findings: safe.findings,
+        scheduledTask: safe.scheduledTask, pack: null, permissions: null,
+      } } : { kind: 'package', inspection: safe };
     }
   }
   if (payload?.success === true && kind === 'script_manifest' && data?.mode === 'script_manifest_metadata_only' &&
@@ -109,7 +119,6 @@ export async function previewPluginFile(
   throw new Error('Invalid plugin preview response');
 }
 
-export type ZipPreviewKind = Exclude<PreviewKind, 'catalog' | 'script_manifest'>;
 export type PluginReceipt = {
   kind: 'provider_wasm' | 'scheduled_task' | 'local_collector';
   id: string;

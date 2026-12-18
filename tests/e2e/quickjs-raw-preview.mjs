@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+
+// Invoked only against the disposable backend in run-browser-e2e.mjs.
+// No guest is executed and no task is scheduled.
+export async function verifyRawTaskPreview({ base, adminToken }) {
+  const authority = new URL(base);
+  assert.equal(authority.protocol, 'http:');
+  assert.equal(authority.hostname, '127.0.0.1');
+  const inspect = '/api/plugins/package/inspect';
+  const receipts = '/api/plugins/package/receipts';
+  const rawKind = 'scheduled_task_script';
+  const cap = 256 * 1024;
+  const head = JSON.stringify({
+    id: 'raw-e2e-task', name: 'Inert E2E task', version: '1.0.0',
+    defaultCron: '0 12 * * *', defaultTimezone: 'UTC',
+    permissions: { domains: [], notify: false, captcha: false },
+    fields: [{ key: 'fixture', defaultValue: 'raw-e2e-hidden-default-391' }],
+    actions: [], statusFields: [],
+  });
+  const script = Buffer.from(`/* @agent2api-task-plugin\n${head}\n*/\n// raw-e2e-hidden-body-784\n`);
+  const sha = createHash('sha256').update(script).digest('hex');
+  const admin = { authorization: `Bearer ${adminToken}` };
+  const post = async (path, body, { kind, mime = 'text/javascript', authenticated = true, digest } = {}) => {
+    const response = await fetch(base + path, { method: 'POST', redirect: 'error',
+      headers: { 'content-type': mime, ...(authenticated ? admin : {}),
+        ...(kind ? { 'x-plugin-package-kind': kind } : {}), ...(digest ? { 'x-plugin-sha256': digest } : {}) }, body });
+    const text = await response.text();
+    assert.ok(!text.includes('raw-e2e-hidden-default-391') && !text.includes('raw-e2e-hidden-body-784'),
+      'task source and field defaults must never be echoed');
+    return { status: response.status, json: JSON.parse(text) };
+  };
+  const list = async () => {
+    const response = await fetch(base + receipts, { headers: admin, redirect: 'error' });
+    assert.equal(response.status, 200, 'SQLite receipt list');
+    const body = await response.json();
+    assert.ok(Array.isArray(body.data?.receipts));
+    return body.data.receipts;
+  };
+  const before = await list();
+  const accepted = await post(inspect, script, { kind: rawKind, digest: sha });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.json.success, true);
+  const data = accepted.json.data;
+  assert.equal(data.mode, 'offline_script_inspection');
+  assert.equal(data.runtime_compatibility, 'not_checked');
+  assert.equal(data.authorization, 'not_granted');
+  assert.equal(data.inspection.sha256, sha);
+  assert.equal(data.inspection.expectedDigest, 'matched');
+  assert.equal(data.inspection.layout, 'recognized');
+  assert.deepEqual([data.inspection.scheduledTask.id, data.inspection.scheduledTask.version,
+    data.inspection.scheduledTask.fieldCount], ['raw-e2e-task', '1.0.0', 1]);
+  const mismatch = await post(inspect, script, { kind: rawKind, digest: '0'.repeat(64) });
+  assert.equal(mismatch.status, 200);
+  assert.equal(mismatch.json.data.inspection.expectedDigest, 'mismatch');
+  assert.equal(mismatch.json.data.inspection.layout, 'not_checked');
+  assert.ok(!mismatch.json.data.inspection.scheduledTask);
+  assert.equal((await post(inspect, script)).status, 415, 'raw MIME requires the explicit JS kind');
+  assert.equal((await post(inspect, script, { kind: 'scheduled_task' })).status, 415, 'ZIP kind will not inspect raw JS');
+  const noSniff = await post(inspect, script, { mime: 'application/octet-stream' });
+  assert.equal(noSniff.status, 200, 'default ZIP inspection reports a bounded rejection');
+  assert.equal(noSniff.json.data.mode, 'offline_archive_inspection');
+  assert.equal(noSniff.json.data.inspection.layout, 'rejected');
+  assert.ok(!noSniff.json.data.inspection.scheduledTask, 'no kind sniffing');
+  assert.equal((await post(inspect, script, { kind: rawKind, authenticated: false })).status, 401);
+  assert.equal((await post(receipts, script, { kind: rawKind })).status, 400);
+  const tooLarge = Buffer.concat([script, Buffer.alloc(cap + 1 - script.length, 0x20)]);
+  const atLimit = await post(inspect, tooLarge.subarray(0, cap), { kind: rawKind });
+  assert.equal(atLimit.status, 200);
+  assert.equal(atLimit.json.data.inspection.layout, 'recognized');
+  assert.equal((await post(inspect, tooLarge, { kind: rawKind })).status, 413);
+  assert.deepEqual(await list(), before, 'raw inspection never changes receipt storage');
+}

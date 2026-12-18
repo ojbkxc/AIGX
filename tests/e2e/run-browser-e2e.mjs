@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { verifyBackupTakeover, verifyCommittedStreamEof, verifyProtectedRetry } from './protected-retry.mjs';
 import { verifyWalletRenewalExpiry } from './wallet-renewal-expiry.mjs';
 import { verifyImageSizeDispatch } from './image-size-dispatch.mjs';
+import { verifyRawTaskPreview } from './quickjs-raw-preview.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -255,6 +256,8 @@ try {
     die(`改密后重登失败: ${relogin.text.slice(0, 300)}`);
   }
   log('管理员改密完成，测试密码就绪');
+  await verifyRawTaskPreview({ base, adminToken });
+  log('单文件定时脚本离线检查通过（没有执行或落回执）');
 
   // Verify the anonymous document view and admin-only writes on the disposable site.
   const publicLegalPath = '/api/public/legal';
