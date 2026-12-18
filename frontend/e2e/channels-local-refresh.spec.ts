@@ -106,7 +106,7 @@ for (const mode of ['exact', 'filtered', 'wrong-id'] as const) {
 }
 
 for (const multi of [false, true]) {
-  test(`channel failure handling ${multi ? 'locks a multi-key channel' : 'saves a single-key choice'}`, async ({ page }) => {
+  test(`channel failure handling ${multi ? 'protects multi-key channels and saves explicit upstream ownership' : 'saves a single-key choice'}`, async ({ page }) => {
     await loginAsAdmin(page, { sessions: [] });
     const item = {
       id: 'failure-fixture', seq: 1, name: 'failure-fixture',
@@ -117,6 +117,7 @@ for (const multi of [false, true]) {
       })),
       failure_policy: 'inherit',
     };
+    const expectedPolicy = multi ? 'upstream_managed' : 'request_only';
     let writes = 0;
     await page.route('**/api/channels**', async (route) => {
       const request = route.request();
@@ -124,7 +125,7 @@ for (const multi of [false, true]) {
       if (path === '/api/channels/failure-fixture' && request.method() === 'PUT') {
         writes++;
         const body = request.postDataJSON();
-        expect(body.failure_policy).toBe('request_only');
+        expect(body.failure_policy).toBe(expectedPolicy);
         expect(body.api_keys).toBeUndefined();
         item.failure_policy = body.failure_policy;
         return route.fulfill({ json: { success: true, data: item } });
@@ -150,17 +151,23 @@ for (const multi of [false, true]) {
     };
     const modal = await openPolicy();
     const policy = modal.getByLabel('失败处理');
+    await expect(policy).toBeEnabled();
+    await expect(policy).toHaveValue(multi ? 'request_only' : 'inherit');
+    const inheritedPolicy = policy.locator('option[value="inherit"]');
     if (multi) {
-      await expect(policy).toBeDisabled();
-      await expect(policy).toHaveValue('request_only');
-      expect(writes).toBe(0);
+      await expect(inheritedPolicy).toBeDisabled();
+      await expect(policy.locator('option[value="request_only"]')).toBeEnabled();
+      await expect(policy.locator('option[value="upstream_managed"]')).toBeEnabled();
     } else {
-      await expect(policy).toHaveValue('inherit');
-      await policy.selectOption('request_only');
-      await modal.getByRole('button', { name: '更新', exact: true }).click();
-      await expect(modal).toHaveCount(0);
-      expect(writes).toBe(1);
-      await expect((await openPolicy()).getByLabel('失败处理')).toHaveValue('request_only');
+      await expect(inheritedPolicy).toBeEnabled();
     }
+    expect(writes).toBe(0);
+    await policy.selectOption(expectedPolicy);
+    await modal.getByRole('button', { name: '更新', exact: true }).click();
+    await expect(modal).toHaveCount(0);
+    expect(writes).toBe(1);
+    const reopened = (await openPolicy()).getByLabel('失败处理');
+    await expect(reopened).toHaveValue(expectedPolicy);
+    if (multi) await expect(reopened.locator('option[value="inherit"]')).toBeDisabled();
   });
 }
