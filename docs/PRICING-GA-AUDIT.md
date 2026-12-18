@@ -246,3 +246,8 @@
 - 因此 G1 迁移缺口当前生产无存量影响；发布后新购/新续用户走新 ownership 逻辑即可。仍建议 P13 对「无 `pack_group_revision` 的旧额度包订阅」在到期/取消时保留旧 downgrade 规则（不猜旧数据、不覆盖手动分组），并在 P15 记录。
 - G7 口径确认：额度实际用尽但未到期不切换用户组（仅影响同档再购资格；同档再购需实际 `amount_used` 达 `amount_total` 或已到期，预占不算用完）；分组恢复只在到期/取消等失效时按有效包最高档与 ownership 规则执行。
 
+### 5.6 P12/P13 落地与网页聊天固定额度确认（2026-12-18 23:32 +08）
+
+- P12（`45bdfc8b0`，已合入 main）：`playground.rs` 与计费核心统一单包倍率/不拆包/不误扣钱包；`chat_quota.rs` 网页聊天为**固定 2 额度/次的准入额度，不是模型 token 计价**，保持固定 2、不按包倍率折算；按到期顺序选最早可整额覆盖的包（Plus/Pro 均扣 2），不足整包跳过不拆包，活跃 count 订阅时包保持不动、沿用 count 优先。
+- P13（`38cb5732f`，已合入 main）：`effective_membership` 由可用 `usage_pack_tier()` 派生；legacy 无 `pack_group_revision`/ownership 的额度包到期/取消按旧降级规则（不猜旧数据、不覆盖管理员手动组）；新包 ownership 恢复；同档续购仅实际用尽/到期可购、跨档不受限；钱包自动续费需显式授权、换目标需再次确认、保留原 `pack_group_revision`。
+
