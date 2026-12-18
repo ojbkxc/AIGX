@@ -1883,11 +1883,20 @@ try {
     const expectedPreflight = [onlyDraft, 'deepseek-chat'].map((model_id) => ({
       model_id, route_eligible: false, reason: 'publication_blocked',
     }));
-    if (!adminPreflight.ok || readPreflight?.catalog_revision !== 2 ||
-        JSON.stringify(readPreflight.source_lock) !== JSON.stringify(row.source_lock) ||
-        JSON.stringify(readPreflight.route_preflight) !== JSON.stringify(expectedPreflight) ||
-        await readRouteFixtureCount() !== beforeDirectCall) {
-      throw new Error('管理员模型路由预演必须按已审核的账号版本返回且不调用上游');
+    if (!adminPreflight.ok) {
+      throw new Error(`管理员模型路由预演接口失败: HTTP ${adminPreflight.status}`);
+    }
+    if (readPreflight?.catalog_revision !== 2) {
+      throw new Error(`管理员模型路由预演版本不符: ${JSON.stringify(readPreflight?.catalog_revision)}`);
+    }
+    if (JSON.stringify(readPreflight.source_lock) !== JSON.stringify(row.source_lock)) {
+      throw new Error(`管理员模型路由预演来源锁不符: actual=${JSON.stringify(readPreflight.source_lock)} expected=${JSON.stringify(row.source_lock)}`);
+    }
+    if (JSON.stringify(readPreflight.route_preflight) !== JSON.stringify(expectedPreflight)) {
+      throw new Error(`管理员模型路由预演结果不符: actual=${JSON.stringify(readPreflight.route_preflight)} expected=${JSON.stringify(expectedPreflight)}`);
+    }
+    if (await readRouteFixtureCount() !== beforeDirectCall) {
+      throw new Error('管理员模型路由预演不得调用上游');
     }
     const unpublishedRoute = await api(base, 'POST', '/v1/chat/completions', {
       ...routeFixtureBody, model: onlyDraft,
