@@ -197,3 +197,46 @@
 - `#18`（P14b 冲突解析/回退后端 API）：`feat/pricing-ga-conflict`。
 - `#16`（P15 独立验收，隔离环境；不使用真实客户账户扣费）：验收后才将 Plus/Pro `block_same_plan_overlap` 置 true（线上当前 false），并发布部署、桌面/手机核验。
 - 线上状态（只读复核时间 2026-12-18 23:10 +08）：`v1.0.231`；`v1.0.232` 未发布；线上开关保持 false；无生产写入。
+
+## 5. P11 追加核对（2026-12-18，只读）
+
+### 5.1 可信销售价来源补充（`docs/PRICE-OFFICIAL-BASELINE.md`，「定稿 v2」，2026-12-03，生产配置唯一依据）
+
+- 10 组有差异中 **8 组**在基准文档有明确已核实 sale（= official × 0.1），且与线上小写记录完全一致：
+  - `deepseek-v4-flash` 0.1/0.4/0.002（official 1/4/0.02，#1/#2）；
+  - `deepseek-v4-pro` 0.45/1.35/0.015（official 4.5/13.5/0.15，#6）；
+  - `deepseek-v4.1-flash` 0.1/0.4/0.002（official 1/4/0.02，#8；§六明确旧「0.3/0.6 反推官方 3.0/6.0/0.025」有误）；
+  - `glm-5-turbo` 0.5/2.2/0.12（official 5/22/1.2，#16）；
+  - `glm-5.3-flash` 0.08/0.28/0.023（official 0.8/2.8/0.23，#19）；
+  - `glm-5v-turbo` 0.5/2.2/0.12（official 5/22/1.2，#20）；
+  - `qwen3.7-max` 1.2/3.6/0.24（official 12/36/2.4，#29）；
+  - `qwen3.8-flash` 0.08/0.27/0.01（official 0.8/2.7/0.1，#31）。
+- `mimo-v2.5` / `mimo-v2.5-pro`：基准 #25/#26 的 `sale_*` 均为 **null**，状态「已下线转 v2.6-flash / v2.6-pro，sale 待定（需确认）」；§三建议值（0.1/0.2/0.002 与 0.3/0.6/0.0025）属建议、非定稿；且线上两行均为 `price_type=count`，与基准 token 口径不一致，**不得直接采用**。
+- 6 条一致 MiMo count 组（Flash/Omni/ASR/TTS/VoiceClone/VoiceDesign）：**不在** 41 项基准清单内，无基准可引用；两行数值一致（`input_price=1.0`、count 口径 CNY/次）仅说明差异风险低，仍需确认保留哪条显示拼法。
+- 基准映射不等于自动清理授权：以上仅用于人工核对时的证据引用；清理/回退仍按 §3 的显式 `keep_model_name` + CAS + 审计流程，不凭更新时间/采购价/模型名选价。
+
+### 5.2 销售关联目录与不可售状态（`/api/pricing?include_relationships=true`）
+
+- `sales_catalog` 中冲突条目的字段名为 `price_status="conflict"`（非 `sales_status`）：16 组各 1 行（`sales_model` 为对应大写显示拼法），`eligible_channel_count=0`，`channel_count` 1–4，`upstream_model_count` 1–2；全部关系（共 1–4 条/组）`state="blocked"`（渠道或模型规则停用）。即当前 16 组都无可用候选渠道；两行价格本身仍 `listed=true` 且 `price_type` 均为 count/token 之一。
+- 其余 454 个身份为单行；线上价格共 486 行（listed 483 / unlisted 3；token 396 / count 81 / free 9），`sales_catalog` 630 行。
+
+### 5.3 线上配置补充（`system_info` / `settings` / `pricing` 只读快照）
+
+- 线上 `v1.0.231`，`dbBackend=postgres`，`channels=43`（enabled 7），`apiKeys=51`，`modelAliases=1`，数据目录 `/root/.aigx`；`settings.mappings` 两条：`deepseek-v4.1-flash → deepseek-v4.1-flash-1017`、`gemini-3.8-flash → gemini-flash-latest`（映射只影响路由，不改变销售计价名称）。
+- `/api/plans` 共 5 项（含禁用周卡 `874acd19-51e8-4a78-b329-b127563f1695` 29.9/5000 次/7 天/upgrade_group 空/enabled=false；日卡 `3ad70f91-3f37-4cbb-be30-eef7e617a187` 2.9/1000 次/1 天/upgrade_group 空/enabled=true）；`/api/subscription/plans` 仅返回启用 4 项，全部 `block_same_plan_overlap=false`、`membership_tier=null`。
+- `/api/groups` 5 组：Plus ratio=1.0 / Pro ratio=0.7225，均 17 项 allowed_models 且含 `gpt-6.3-astra`；default/svip/vip ratio=1.0、16 项、不含 `gpt-6.3-astra`（除 `gpt-6.3-astra` 外 Plus/Pro 名单与 default 相同）。
+- 线上描述核对补充：Pro 描述含「0.85×0.85 = 72.25%」；**Plus 描述未写 0.85 倍率**；Plus/Pro/月卡均写「本套餐不支持钱包自动续费」（与 main 新代码允许额度包自动续费冲突，见 5.4 G3）。
+
+### 5.4 main `ddf6b4426` 对 §4 待办的补充缺口（供 P13/P14/P15）
+
+- **G1 旧 v1.0.231 已购 Plus/Pro 订阅迁移缺口**：线上存量订阅无 `pack_group_revision` 且用户无 `usage_pack_group` 标记。`usage_pack_tier()` 仍为 Some，到期扫描跳过旧降级循环；`downgrade_user_group` → `sync_usage_pack_group(None)` 因无 ownership 直接返回空 → **到期/取消不会回退用户组**；`paid_cycle` 因 `pack_group_revision` 为空不提供自动续费报价。另旧订阅仍会按新包倍率计费。需 P13 明确迁移/回填策略并在 P15 记录（若线上存在活跃 Plus/Pro 订阅，发布后即受影响）。
+- **G2 `membership_tier` 展示链路**：线上套餐 `membership_tier=null`，`effective_membership` 只读 `sub.membership_tier` → `/api/subscription/self` 对 Plus/Pro 持包人返回 `default`，`ProfilePlanStatus` 徽标显示「普通用户」；`plans.rs::validate` 仍拒绝 `membership_tier` 与 `upgrade_group` 非空/`allow_wallet_overflow=false` 组合，无法给线上形状计划设档。P14 需决定由 `usage_pack_ratio`/ID 派生展示或以文案修正。
+- **G3 自动续费文案冲突**：`d770f47dc` 后 `terms()` 对额度包放行非空 `upgrade_group`（修订哈希纳入 `usage_pack_ratio/usage_pack_days`），`paid_cycle` 接受「额度包 + `pack_group_revision`」的已付费周期，`/:id/auto-renew` 报价会包含 Plus/Pro；线上描述「不支持钱包自动续费」需随发布更新（管理员写操作，本次未改）。
+- **G4 界面/字段**：`plan_json` 已输出 `usage_pack_ratio`，但前端 `types/index.ts`/`subscriptions.ts` 未声明、`Wallet.tsx` 未渲染，仅靠描述文本；Plus 描述缺 0.85；购买确认弹窗未列出现有包余额与到期（页面下方「当前套餐额度包」表有逐包剩余/到期/预占，弹窗仅列新包价格/额度/时长/溢出策略/预计扣款/同档规则）。
+- **G5 旧月卡并存与用户级按次优先**：`is_count_billing` 为用户级（任一活跃 count 订阅）→ 月卡与 Plus/Pro 并存时全部请求走按次快照，`pack_candidates` 对 count 快照返回空且回退池排除用量包；与 v1.0.231 行为一致（旧月卡路径保持原样），但需 P15 按规则表「Plus/Pro/旧按次月卡并存」确认验收口径。月卡 `upgrade_group=Plus` 与新包分组 ownership 的到期/取消交互由 P13 补修。
+- **G6 晚结算差额**：`locked_pack` 时 `finish_hold_with` 把 `amount_used` 截断到 `amount_total`，实际 > 预占/余额部分记入 `SettlementEvidence.unpaid` 并告警，不扣新包/钱包；P15 需对照日志 `cost`、包 `applied_quota`、钱包流水与告警。
+- **G7 分组恢复触发条件（P13 问询答复）**：`docs/BUSINESS-RULE-REGISTER.md` §3 只规定「按绝对到期时刻、同刻购买时刻+稳定 ID」用于选包/扣费；未规定额度耗尽但未到期时必须切组。现 `sync_usage_pack_group` 仅按有效期内最高档（tier, start_time, created_at, id）选组，不看 `has_available_pool`，且仅在购买/发放/取消/到期扫描时同步。若 P13 决定「耗尽也视为失效」，须先排除在途预占（`amount_used` 包含 holds，规则「仅暂时预占满额不算耗尽」同理），并在购买锁内触发；否则按现行为验收并在 P15 记录。
+- **G8 E2E 覆盖**：`tests/e2e/usage-packs.mjs` 的 fixture 计划无 `upgrade_group`/`membership_tier` 且 `allow_wallet_overflow=true`（线上 Plus/Pro 为 false）；未覆盖分组进入/回退、自动续费、旧月卡/旧订阅、缓存命中/工具/流式、实际 > 预占、并发与已提交重试。P15 需在隔离环境按线上形状补齐。
+- **CI 复核补充**：`ddf6b4426` 的 `CI` run `50320411890`（全部 job success：6 组 check、lint、build frontend、route inventory gate、cargo test、cargo audit、e2e playwright）、`e2e-browser` run `50320411909` success、`alerts-lint` run `50320411715` success；`Gateway benchmark binary` run `50320411641` skipped。`d770f47dc`/`2453bee9d` 的 `e2e-browser` 失败（run `50318405688`/`50317956642`）由 `ddf6b4426` 修复后通过；`d770f47dc` 的 `Synthetic Bridge gateway OCI acceptance` success。
+- **发布注意**：`usage_pack::initialize()` 在 `run_gateway` 入口执行，默认绑定即线上 Plus/Pro ID；`AIGX_PLUS_USAGE_PLAN_ID`/`AIGX_PRO_USAGE_PLAN_ID` 必须成对覆盖。新代码生效前不得把线上 Plus 分组 ratio 手工改为 0.85（会连带影响同组旧月卡用户）；新代码按包替换倍率后 Plus 分组 ratio 可保持 1.0，Pro 分组 0.7225 与新包倍率数值相同。
+
