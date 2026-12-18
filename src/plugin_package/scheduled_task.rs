@@ -454,3 +454,54 @@ fn parse_header(bytes: &[u8]) -> Result<Header, Finding> {
         .ok_or(Finding::InvalidTaskHeader)?;
     serde_json::from_slice(&rest[..end]).map_err(|_| Finding::InvalidTaskHeader)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod hosted_inert_quickjs {
+    use super::inspect_script;
+    use anyhow::{ensure, Result};
+    use sha2::{Digest, Sha256};
+    use std::time::{Duration, Instant};
+
+    const SCRIPT: &[u8] = b"/* @agent2api-task-plugin\n{\"id\":\"test-task\",\"name\":\"Inert task\",\"version\":\"1.0.0\"}\n*/\n6 * 7";
+    const SPIN: &[u8] = b"/* @agent2api-task-plugin\n{\"id\":\"test-task\",\"name\":\"Inert task\",\"version\":\"1.0.0\"}\n*/\nwhile (true) {}";
+
+    fn evaluate(input: &[u8], approval: Option<[u8; 32]>) -> Result<i32> {
+        ensure!(input == SCRIPT || input == SPIN, "not an embedded fixture");
+        let preview = inspect_script(input).map_err(|_| anyhow::anyhow!("bad fixture"))?;
+        ensure!(preview.id == "test-task" && preview.version == "1.0.0");
+        ensure!(preview.registration_review.findings.is_empty());
+        ensure!(preview.permissions.domains.is_empty());
+        ensure!(!preview.permissions.notify && !preview.permissions.captcha);
+        ensure!(preview.permissions.additional_fields.is_empty());
+        ensure!(approval == Some(Sha256::digest(input).into()));
+
+        let runtime = rquickjs::Runtime::new()?;
+        runtime.set_memory_limit(4 * 1024 * 1024);
+        runtime.set_max_stack_size(128 * 1024);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+        let context = rquickjs::Context::full(&runtime)?;
+        context.with(|ctx| -> Result<i32> {
+            ensure!(ctx.eval::<bool, _>(
+                "typeof fetch === 'undefined' && typeof require === 'undefined' \
+                 && typeof process === 'undefined' && typeof std === 'undefined' && typeof os === 'undefined'"
+            )?);
+            Ok(ctx.eval::<i32, _>(input)?)
+        })
+    }
+
+    #[test]
+    #[ignore = "fixed hosted OCI fixture; not a task runtime"]
+    fn authorized_inert_task() -> Result<()> {
+        let approval = Some(Sha256::digest(SCRIPT).into());
+        assert!(evaluate(SCRIPT, None).is_err());
+        assert!(evaluate(SCRIPT, Some([0; 32])).is_err());
+        assert!(evaluate(b"6 * 7", approval).is_err());
+        assert_eq!(evaluate(SCRIPT, approval)?, 42);
+        let started = Instant::now();
+        assert!(evaluate(SPIN, Some(Sha256::digest(SPIN).into())).is_err());
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        println!("synthetic-quickjs-preview-bound-no-host-verified");
+        Ok(())
+    }
+}

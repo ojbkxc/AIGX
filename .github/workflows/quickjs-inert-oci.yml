@@ -1,0 +1,66 @@
+name: QuickJS inert task OCI evidence
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/quickjs-inert-oci.yml
+      - src/plugin_package/scheduled_task.rs
+permissions:
+  contents: read
+jobs:
+  inspect:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Execute only embedded synthetic fixtures in a no-network container
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-quickjs-inert.XXXXXX")"
+          id=''
+          trap 'if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null; fi; rm -rf -- "$stage"' EXIT
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          name='plugin_package::scheduled_task::hosted_inert_quickjs::authorized_inert_task'
+          cargo test --locked --bin aigx --no-run --message-format=json-render-diagnostics > "$stage/cargo.jsonl"
+          python3 - "$stage" <<'PY'
+          import json, pathlib, shutil, sys
+          stage = pathlib.Path(sys.argv[1])
+          rows = map(json.loads, (stage / 'cargo.jsonl').read_text().splitlines())
+          [record] = [r for r in rows if r.get('reason') == 'compiler-artifact' and r.get('target', {}).get('name') == 'aigx' and r.get('profile', {}).get('test') and r.get('executable')]
+          assert record['target']['kind'] == ['bin']
+          exe = pathlib.Path(record['executable']).resolve(strict=True)
+          assert exe.is_relative_to(pathlib.Path('target').resolve())
+          shutil.copyfile(exe, stage / 'fixture')
+          (stage / 'fixture').chmod(0o555)
+          PY
+          image='docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a'
+          docker pull --platform linux/amd64 "$image"
+          id="$(docker create --platform linux/amd64 --pull never --network none --ipc none --cgroupns private \
+            --read-only --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges=true \
+            --pids-limit 32 --cpus 1 --memory 384m --memory-swap 384m --no-healthcheck \
+            --env HOME=/nonexistent --mount "type=bind,source=$stage/fixture,target=/fixture,readonly" \
+            --entrypoint /fixture "$image" --exact "$name" --ignored --nocapture --test-threads=1)"
+          docker inspect "$id" | python3 -c '
+          import json,sys
+          [d]=json.load(sys.stdin)
+          h,c=d["HostConfig"],d["Config"]
+          assert c["User"]=="65534:65534" and c["Entrypoint"]==["/fixture"] and not c["OpenStdin"]
+          assert c["Cmd"]==["--exact",sys.argv[1],"--ignored","--nocapture","--test-threads=1"]
+          assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
+          assert h["ReadonlyRootfs"] and not h["Privileged"] and h["CapDrop"]==["ALL"] and not h["CapAdd"]
+          assert set(h["SecurityOpt"])=={"no-new-privileges=true"}
+          assert h["PidsLimit"]==32 and h["NanoCpus"]==10**9 and h["Memory"]==h["MemorySwap"]==384*1024**2
+          [m]=d["Mounts"]
+          assert m["Type"]=="bind" and not m["RW"] and m["Destination"]=="/fixture" and m["Source"]==sys.argv[2]+"/fixture"
+          ' "$name" "$stage"
+          timeout --kill-after=5s 20s docker start --attach "$id" | tee "$stage/result"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = 'exited 0'
+          grep -F 'synthetic-quickjs-preview-bound-no-host-verified' "$stage/result"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$stage/result"
