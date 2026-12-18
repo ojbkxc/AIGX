@@ -1796,7 +1796,6 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
       return output;
     });
     // regexTick：预设变更后强制重算 display 改写
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, regexTick]);
 
   /** R4：按稳定 id 取思考用时（ms），稳定引用，供 AsstMessages 透传给 MessageViewer。 */
