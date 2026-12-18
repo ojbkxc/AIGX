@@ -168,6 +168,69 @@ export interface RawModelRatio {
   value?: number;
 }
 
+export interface PricingConflictCandidate {
+  storage_key: string;
+  model_name: string;
+  input_price?: number | null;
+  output_price?: number | null;
+  cache_price?: number | null;
+  count_price?: number | null;
+  price_type?: string;
+  listed?: boolean;
+  official_input_price?: number | null;
+  official_output_price?: number | null;
+  official_cache_price?: number | null;
+  created_at?: number;
+  updated_at?: number;
+  [key: string]: unknown;
+}
+
+export interface PricingConflict {
+  model_key: string;
+  display_name: string;
+  classification: 'same' | 'different';
+  diff_fields: string[];
+  snapshot_sha256: string;
+  candidates: PricingConflictCandidate[];
+}
+
+export interface PricingConflictListData {
+  conflicts: PricingConflict[];
+}
+
+export interface PricingConflictResolveRequest {
+  model: string;
+  keep_model_name: string;
+  expected_snapshot_sha256: string;
+  reason?: string;
+}
+
+export interface PricingConflictResolveResult {
+  model_key?: string;
+  kept?: unknown;
+  before?: unknown;
+  after?: unknown;
+  removed?: unknown;
+  audit_id: string;
+  snapshot_sha256_after: string;
+  [key: string]: unknown;
+}
+
+export interface PricingConflictRollbackRequest {
+  audit_id: string;
+  expected_snapshot_sha256: string;
+  reason?: string;
+}
+
+export interface PricingConflictRollbackResult {
+  model_key?: string;
+  before?: unknown;
+  after?: unknown;
+  restored?: unknown;
+  audit_id: string;
+  [key: string]: unknown;
+}
+
 type PricingCatalogResponse = ApiResponse<PricingCatalogEntry[]> & {
   /** Present only for authorized opt-in calls on a supporting server. */
   sales_catalog?: SalesPricingModel[];
@@ -208,4 +271,13 @@ export const endpoints = {
    */
   deletePricing: (model: string): Promise<ApiResponse<null>> =>
     request<ApiResponse<null>>('DELETE', `${API_BASE}/pricing/${encodeURIComponent(model)}`),
+  /** 管理员：同名大小写冲突售价组（原始字段，不推断单位或生效价） */
+  listPricingConflicts: (): Promise<ApiResponse<PricingConflictListData>> =>
+    request<ApiResponse<PricingConflictListData>>('GET', `${API_BASE}/pricing/conflicts`),
+  /** 管理员：按快照 CAS 保留组内一条精确 model_name，删除同组其他记录 */
+  resolvePricingConflict: (payload: PricingConflictResolveRequest): Promise<ApiResponse<PricingConflictResolveResult>> =>
+    request<ApiResponse<PricingConflictResolveResult>>('POST', `${API_BASE}/pricing/conflicts/resolve`, payload),
+  /** 管理员：按解决审计与当前快照 CAS 回退刚完成的冲突处理 */
+  rollbackPricingConflict: (payload: PricingConflictRollbackRequest): Promise<ApiResponse<PricingConflictRollbackResult>> =>
+    request<ApiResponse<PricingConflictRollbackResult>>('POST', `${API_BASE}/pricing/conflicts/rollback`, payload),
 };

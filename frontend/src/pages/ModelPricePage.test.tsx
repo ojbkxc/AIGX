@@ -140,7 +140,7 @@ const PRICING_DATA = {
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
-function stubPricingApi(data: unknown = PRICING_DATA, catalog: unknown[] = []): void {
+function stubPricingApi(data: unknown = PRICING_DATA, catalog: unknown[] = [], conflicts: unknown[] = []): void {
   fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
     const target = String(url);
     const method = init?.method ?? 'GET';
@@ -149,6 +149,9 @@ function stubPricingApi(data: unknown = PRICING_DATA, catalog: unknown[] = []): 
     }
     if (target.includes('/api/pricing/public')) {
       return jsonResponse({ success: true, data });
+    }
+    if (target.includes('/api/pricing/conflicts') && method === 'GET') {
+      return jsonResponse({ success: true, data: { conflicts } });
     }
     if (target.includes('/api/pricing/') && method === 'DELETE') {
       return jsonResponse({ success: true, data: null });
@@ -1585,6 +1588,8 @@ describe('ModelPricePage — admin evidence boundaries', () => {
     expect(screen.queryByText(/查看已保存的候选记录/)).toBeNull();
     await enableShowAll();
     const row = within((await screen.findByText('定价目录中有多条同名记录。')).closest('tr')!);
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/pricing/conflicts'))).toBe(true));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(row.getByText('公开价格快照中有重复的对外名。')).toBeTruthy();
     expect(row.queryByText(/公开快照与定价目录的不同字段/)).toBeNull();
     const summary = row.getByText('查看已保存的候选记录（3 条）');
@@ -1606,6 +1611,202 @@ describe('ModelPricePage — admin evidence boundaries', () => {
     expect(fetchMock.mock.calls).toHaveLength(calls);
     expect(row.queryByText(/\$|¥/)).toBeNull();
     expect(row.queryByRole('button')).toBeNull();
+  });
+
+  it('classifies matching and differing duplicate candidates with raw units and audit evidence', async () => {
+    setAdmin();
+    const sameA = { model_name: 'MiMo-V2-Flash', input_price: 1, output_price: 0, cache_price: null, count_price: null, price_type: 'count', listed: true, priced: true };
+    const sameB = { ...sameA, model_name: 'mimo-v2-flash' };
+    const diffA = { model_name: 'DeepSeek-V4-Flash', input_price: 10, output_price: 20, cache_price: null, count_price: null, price_type: 'token', listed: true, priced: true };
+    const diffB = { ...diffA, model_name: 'deepseek-v4-flash', input_price: 2, output_price: 3, official_input_price: 1 };
+    stubPricingApi({ ...PRICING_DATA, models: [sameA, diffA] }, [sameA, sameB, diffA, diffB]);
+    renderPage();
+    await screen.findByText('MiMo-V2-Flash');
+    await enableShowAll();
+    await screen.findAllByText('定价目录中有多条同名记录。');
+    fireEvent.click(within(screen.getByRole('group', { name: '价格状态' })).getByRole('button', { name: /待核对.*2/ }));
+
+    const summary = (await screen.findByText('冲突核对')).closest('.mpg-conflict-summary')!;
+    expect(summary.textContent).toContain('可见字段一致 1 条');
+    expect(summary.textContent).toContain('存在差异 1 条');
+
+    const sameRow = within(rowOf('MiMo-V2-Flash'));
+    expect(sameRow.getByText(/已保存候选的可见计价字段一致/)).toBeTruthy();
+    expect(sameRow.queryByText(/已保存候选的可见计价字段存在差异/)).toBeNull();
+    expect(sameRow.queryByText(/候选记录的不同字段/)).toBeNull();
+    const sameDetails = sameRow.getByText('查看已保存的候选记录（2 条）').closest('details')!;
+    fireEvent.click(sameDetails.querySelector('summary')!);
+    const sameView = within(sameDetails);
+    expect(sameView.getByText('原始值按以下口径阅读，不做换算：token 型的输入/输出/缓存价为人民币/百万 Token；count 型的输入价和按次价为人民币/次。')).toBeTruthy();
+    expect(sameView.getByText('查看审计日志').closest('a')?.getAttribute('href')).toBe('/logs?tab=audits');
+    expect(sameView.getByText(/冲突记录已暂停写入/)).toBeTruthy();
+    expect(sameRow.queryByText(/\$|¥/)).toBeNull();
+
+    const diffRow = within(rowOf('DeepSeek-V4-Flash'));
+    expect(diffRow.getByText(/已保存候选的可见计价字段存在差异/)).toBeTruthy();
+    const diffDetails = diffRow.getByText('查看已保存的候选记录（2 条）').closest('details')!;
+    fireEvent.click(diffDetails.querySelector('summary')!);
+    expect(within(diffDetails).getByText('候选记录的不同字段：输入价, 输出价')).toBeTruthy();
+    expect(diffRow.queryByText(/\$|¥/)).toBeNull();
+  });
+
+  it('resolves only the selected raw record with snapshot CAS and offers audit-based rollback', async () => {
+    setAdmin();
+    const a = { model_name: 'CASE-MODEL', input_price: 1, output_price: 2, price_type: 'token', listed: true, priced: true };
+    const b = { ...a, model_name: 'case-model', input_price: 9 };
+    const conflict = {
+      model_key: 'case-model', display_name: 'case-model', classification: 'different',
+      diff_fields: ['input_price'], snapshot_sha256: 'snap-1',
+      candidates: [{ storage_key: 'k-a', ...a }, { storage_key: 'k-b', ...b }],
+    };
+    const resolved = {
+      model_key: 'case-model', kept: { storage_key: 'k-a', ...a },
+      before: conflict.candidates, after: [{ storage_key: 'k-a', ...a }],
+      removed: [{ storage_key: 'k-b', ...b }],
+      audit_id: 'audit-resolve-1', snapshot_sha256_after: 'snap-2',
+    };
+    const rolledBack = {
+      model_key: 'case-model', before: [{ storage_key: 'k-a', ...a }], after: conflict.candidates,
+      restored: [{ storage_key: 'k-b', ...b }], audit_id: 'audit-rollback-1',
+    };
+    const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
+    stubPricingApi({ ...PRICING_DATA, models: [a] }, [a, b], [conflict]);
+    const good = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith('/api/pricing/conflicts/resolve')) {
+        writes.push({ path, body: JSON.parse(String(init?.body)) });
+        return Promise.resolve(jsonResponse({ success: true, data: resolved }));
+      }
+      if (path.endsWith('/api/pricing/conflicts/rollback')) {
+        writes.push({ path, body: JSON.parse(String(init?.body)) });
+        return Promise.resolve(jsonResponse({ success: true, data: rolledBack }));
+      }
+      return good(url, init);
+    });
+    renderPage();
+    await screen.findByText('CASE-MODEL');
+    await enableShowAll();
+    const select = await screen.findByRole('combobox', { name: '选择要保留的原始记录' }) as HTMLSelectElement;
+    expect(select.value).toBe('');
+    const resolveButton = screen.getByRole('button', { name: '处理冲突' }) as HTMLButtonElement;
+    expect(resolveButton.disabled).toBe(true);
+    const row = within(rowOf('CASE-MODEL'));
+    expect(row.getByText(/确有差异/)).toBeTruthy();
+    expect(row.getByText(/差异字段：输入价/)).toBeTruthy();
+
+    fireEvent.change(select, { target: { value: 'k-a' } });
+    expect(resolveButton.disabled).toBe(false);
+    fireEvent.click(resolveButton);
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('将只保留所选记录并删除其余同名记录；以下为原始字段，不换算。')).toBeTruthy();
+    expect(dialog.getByText(/^所选记录：/)).toBeTruthy();
+    expect(dialog.getByText(/^将删除的其他记录：/)).toBeTruthy();
+    expect(dialog.getByText('"CASE-MODEL"')).toBeTruthy();
+    expect(dialog.getByText('"case-model"')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '确认保留记录' }));
+
+    await waitFor(() => expect(screen.getByText('冲突已处理')).toBeTruthy());
+    expect(writes).toEqual([{
+      path: expect.stringMatching(/\/api\/pricing\/conflicts\/resolve$/),
+      body: { model: 'case-model', keep_model_name: 'CASE-MODEL', expected_snapshot_sha256: 'snap-1' },
+    }]);
+    const panel = within(screen.getByRole('region', { name: '冲突处理结果' }));
+    expect(panel.getByText('保留记录')).toBeTruthy();
+    expect(panel.getByText('保存前')).toBeTruthy();
+    expect(panel.getByText('保存后')).toBeTruthy();
+    expect(panel.getByText('移除记录')).toBeTruthy();
+    expect(panel.getByText('audit-resolve-1')).toBeTruthy();
+    expect(screen.getByRole('region', { name: '冲突处理结果' }).textContent).toContain('k-b');
+
+    fireEvent.click(panel.getByRole('button', { name: '回退此变更' }));
+    await waitFor(() => expect(screen.getByText('回退完成')).toBeTruthy());
+    expect(writes[1]).toEqual({
+      path: expect.stringMatching(/\/api\/pricing\/conflicts\/rollback$/),
+      body: { audit_id: 'audit-resolve-1', expected_snapshot_sha256: 'snap-2' },
+    });
+    const rolledPanel = within(screen.getByRole('region', { name: '冲突处理结果' }));
+    expect(rolledPanel.getByText('恢复记录')).toBeTruthy();
+    expect(rolledPanel.getByText('audit-rollback-1')).toBeTruthy();
+  });
+
+  it('keeps conflicts read-only and reports CAS staleness when resolution or rollback fails', async () => {
+    setAdmin();
+    const a = { model_name: 'CASE-MODEL', input_price: 1, output_price: 2, price_type: 'token', listed: true, priced: true };
+    const b = { ...a, model_name: 'case-model', input_price: 9 };
+    const conflict = {
+      model_key: 'case-model', display_name: 'case-model', classification: 'different',
+      diff_fields: ['input_price'], snapshot_sha256: 'snap-1',
+      candidates: [{ storage_key: 'k-a', ...a }, { storage_key: 'k-b', ...b }],
+    };
+    const resolved = {
+      model_key: 'case-model', kept: { storage_key: 'k-a', ...a },
+      before: conflict.candidates, after: [{ storage_key: 'k-a', ...a }], removed: [],
+      audit_id: 'audit-resolve-1', snapshot_sha256_after: 'snap-2',
+    };
+    let resolveAttempts = 0;
+    let rollbackAttempts = 0;
+    stubPricingApi({ ...PRICING_DATA, models: [a] }, [a, b], [conflict]);
+    const good = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith('/api/pricing/conflicts/resolve')) {
+        resolveAttempts += 1;
+        if (resolveAttempts === 1) {
+          return Promise.resolve(jsonResponse({ success: false, error: 'stale snapshot' }, 409));
+        }
+        return Promise.resolve(jsonResponse({ success: true, data: resolved }));
+      }
+      if (path.endsWith('/api/pricing/conflicts/rollback')) {
+        rollbackAttempts += 1;
+        return Promise.resolve(jsonResponse({ success: false, error: 'stale snapshot' }, 409));
+      }
+      return good(url, init);
+    });
+    renderPage();
+    await screen.findByText('CASE-MODEL');
+    await enableShowAll();
+    const select = await screen.findByRole('combobox', { name: '选择要保留的原始记录' });
+    fireEvent.change(select, { target: { value: 'k-b' } });
+    fireEvent.click(screen.getByRole('button', { name: '处理冲突' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认保留记录' }));
+    await waitFor(() => expect(screen.getByText('冲突状态或快照已变化，已刷新列表，请重新核对。')).toBeTruthy());
+    expect(screen.queryByRole('region', { name: '冲突处理结果' })).toBeNull();
+    expect(screen.getByRole('combobox', { name: '选择要保留的原始记录' })).toBeTruthy();
+
+    fireEvent.change(screen.getByRole('combobox', { name: '选择要保留的原始记录' }), { target: { value: 'k-b' } });
+    fireEvent.click(screen.getByRole('button', { name: '处理冲突' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认保留记录' }));
+    await waitFor(() => expect(screen.getByText('冲突已处理')).toBeTruthy());
+    const panel = within(screen.getByRole('region', { name: '冲突处理结果' }));
+    fireEvent.click(panel.getByRole('button', { name: '回退此变更' }));
+    await waitFor(() => expect(rollbackAttempts).toBe(1));
+    await waitFor(() => expect((panel.getByRole('button', { name: '回退此变更' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByText('冲突已处理')).toBeTruthy();
+  });
+
+  it('hides conflict resolution controls when the conflicts endpoint fails', async () => {
+    setAdmin();
+    const a = { model_name: 'CASE-MODEL', input_price: 1, output_price: 2, price_type: 'token', listed: true, priced: true };
+    const b = { ...a, model_name: 'case-model', input_price: 9 };
+    stubPricingApi({ ...PRICING_DATA, models: [a] }, [a, b]);
+    const good = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/pricing/conflicts')) {
+        return Promise.resolve(jsonResponse({ success: false, error: 'not found' }, 404));
+      }
+      return good(url, init);
+    });
+    renderPage();
+    await screen.findByText('CASE-MODEL');
+    await enableShowAll();
+    await screen.findByText('定价目录中有多条同名记录。');
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/pricing/conflicts'))).toBe(true));
+    const row = within(rowOf('CASE-MODEL'));
+    expect(row.getByText('查看已保存的候选记录（2 条）')).toBeTruthy();
+    expect(row.queryByRole('button', { name: '处理冲突' })).toBeNull();
+    expect(row.queryByRole('combobox', { name: '选择要保留的原始记录' })).toBeNull();
+    expect(row.queryByText(/\$|¥/)).toBeNull();
   });
 
   it('displays saved relationships only in management mode, separates recorded zero from unknown', async () => {

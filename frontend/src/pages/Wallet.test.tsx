@@ -269,12 +269,56 @@ describe('Wallet 失败态（C 组 P1）', () => {
     expect(rows[0].textContent).toContain('已用（含预占）：5 额度');
     expect(rows[1].textContent).toContain('已结算用量：80 额度');
     expect(rows[1].textContent).toContain('预占额度：20 额度');
+    expect(rows[2].textContent).toContain('预占额度：0 额度');
     expect(rows[3].textContent).toContain('已结算用量：800 额度');
     expect(rows[1].textContent).toContain(new Date((now + 60) * 1000).toLocaleString('zh-CN'));
     expect(within(table).queryByText('旧包')).toBeNull();
     expect(within(table).queryByText('取消包')).toBeNull();
     expect(screen.queryByText('其他用户额度包')).toBeNull();
+    expect(screen.getByText('部分旧额度包未提供预占拆分，其中的「已用（含预占）」可能包含在途预占。')).toBeTruthy();
     expect(screen.getByText('钱包可用额度')).toBeTruthy();
+    expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
+  });
+
+  it('keeps server wallet available separate from active packs and excludes expired packs', async () => {
+    const now = 1_800_000_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(now * 1000);
+    primeAllSuccess();
+    apiMock.getMe.mockReturnValue(ok({
+      id: 'wallet-user', email: 'u@example.com', quota: 2000, used_quota: 100,
+      remaining: 99999,
+      wallet_balance: { available_quota: '750', reserved_quota: '20' },
+    }));
+    apiMock.subscriptionSelf.mockReturnValue(ok([
+      {
+        id: 'active-zero', plan_id: 'plus', plan_name: 'Plus', status: 'active', billing_mode: 'token',
+        start_time: now - 10, end_time: now + 3600, amount_total: 6000, amount_used: 0,
+        amount_reserved: 0, next_reset_time: 0,
+      },
+      {
+        id: 'active-legacy', plan_id: 'old', plan_name: '旧按次月卡', status: 'active', billing_mode: 'count',
+        start_time: now - 10, end_time: now + 3600, amount_total: 1000, amount_used: 100, next_reset_time: 0,
+      },
+      {
+        id: 'expired', plan_id: 'expired', plan_name: '已过期包', status: 'active', billing_mode: 'token',
+        start_time: now - 7200, end_time: now - 1, amount_total: 5000, amount_used: 0,
+        amount_reserved: 0, next_reset_time: 0,
+      },
+    ]));
+    render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText('钱包可用额度')).toBeTruthy();
+    expect(screen.getByText('750 额度')).toBeTruthy();
+    const table = screen.getByRole('table', { name: '当前套餐额度包' });
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(rows.map((r) => r.querySelector('code')?.textContent)).toEqual(['active-legacy', 'active-zero']);
+    expect(rows[0].textContent).toContain('已用（含预占）：100 额度');
+    expect(rows[1].textContent).toContain('预占额度：0 额度');
+    expect(within(table).queryByText('已过期包')).toBeNull();
+    expect(screen.getByText('每笔额度单独列出，按到期时间排列，不计入钱包余额；已过期额度包不计入当前可用额度，也不显示为当前额度包。')).toBeTruthy();
+    expect(screen.getByText('部分旧额度包未提供预占拆分，其中的「已用（含预占）」可能包含在途预占。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /其他订阅记录（1）/ })).toBeTruthy();
     expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
   });
 
@@ -711,6 +755,56 @@ describe('Wallet workspace navigation and plan terms', () => {
     const dialog = await screen.findByRole('dialog', { name: '确认购买订阅' });
     expect(dialog.textContent).toContain(notice);
     expect(dialog.textContent).toContain('每次购买单独计时，不会延长已有套餐的到期时间。');
+    expect(dialog.textContent).toContain('已有额度包保留至原到期时间，不合并、不清空、不延长。');
+    expect(dialog.textContent).toContain('购买不会自动续费。如需续费，请在「自动续费」中主动确认；自动续费仅从钱包扣款，不会自动充值。');
+    expect(dialog.textContent).not.toContain('用量计费倍率');
+    expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
+  });
+
+  it('shows usage pack multiplier and independent 30-day terms only when the server declares them', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    primeAllSuccess();
+    apiMock.subscriptionPlans.mockReturnValue(ok([
+      {
+        id: 'plus-id', name: 'Plus 用量包', price: 30, duration_unit: 'day', duration_value: 30,
+        total_amount: 6000, quota_reset_period: 'never', allow_balance_pay: true,
+        allow_wallet_overflow: false, usage_pack_ratio: 0.85, block_same_plan_overlap: false,
+      },
+      {
+        id: 'legacy-id', name: '旧月度方案', price: 10, duration_unit: 'month', duration_value: 1,
+        allow_balance_pay: true, allow_wallet_overflow: true,
+      },
+    ]));
+    apiMock.subscriptionSelf.mockReturnValue(ok([
+      {
+        id: 'old-plus', plan_id: 'plus-id', plan_name: 'Plus', status: 'active', billing_mode: 'token',
+        start_time: now - 60, end_time: now + 86400, amount_total: 6000, amount_used: 500,
+        amount_reserved: 50, next_reset_time: 0,
+      },
+    ]));
+    render(<MemoryRouter initialEntries={['/wallet?tab=subscriptions']}><Wallet /></MemoryRouter>);
+    await screen.findByText('Plus 用量包');
+    expect(screen.getByText('×0.85')).toBeTruthy();
+    expect(screen.getAllByText('本套餐每次购买为独立额度包，自购买生效起 30 天有效。')).toHaveLength(1);
+    expect(screen.getAllByText('已有额度包保留至原到期时间，不合并、不清空、不延长。')).toHaveLength(2);
+    const [buyPlus, buyLegacy] = screen.getAllByRole<HTMLButtonElement>('button', { name: '余额购买' });
+    await waitFor(() => expect(buyPlus.disabled).toBe(false));
+    fireEvent.click(buyPlus);
+    const dialog = await screen.findByRole('dialog', { name: '确认购买订阅' });
+    expect(dialog.textContent).toContain('本次有效期：30 天');
+    expect(dialog.textContent).toContain('用量计费倍率：×0.85');
+    expect(dialog.textContent).toContain('本套餐每次购买为独立额度包，自购买生效起 30 天有效。');
+    expect(dialog.textContent).toContain('已有额度包保留至原到期时间，不合并、不清空、不延长。');
+    expect(dialog.textContent).toContain('现有额度包：Plus · 剩余 5,500 额度，到期');
+    expect(dialog.textContent).toContain('购买不会自动续费。如需续费，请在「自动续费」中主动确认；自动续费仅从钱包扣款，不会自动充值。');
+    expect(dialog.textContent).toContain('本套餐不允许用钱包额度补足套餐用量。');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '确认购买订阅' })).toBeNull());
+    await waitFor(() => expect(buyLegacy.disabled).toBe(false));
+    fireEvent.click(buyLegacy);
+    const legacyDialog = await screen.findByRole('dialog', { name: '确认购买订阅' });
+    expect(legacyDialog.textContent).not.toContain('用量计费倍率');
+    expect(legacyDialog.textContent).not.toContain('独立额度包');
     expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
   });
 });

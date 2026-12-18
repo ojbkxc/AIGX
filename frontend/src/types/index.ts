@@ -507,6 +507,8 @@ export interface PlanItem {
   downgrade_group?: string;
   /** 展示排序（升序） */
   sort_order?: number;
+  /** 后端按精确用量套餐 ID 匹配时下发的计费倍率（Plus 0.85 / Pro 0.7225）；未匹配时缺失 */
+  usage_pack_ratio?: number | null;
   [key: string]: unknown;
 }
 
