@@ -1128,14 +1128,35 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                         // 1) 到期扫描：status 落库 + 分组回退
                         let expired = ss.expire_due(now);
                         let mut actions = expired.len() as u64;
-                        for sub in &expired {
-                            if let Err(e) =
-                                crate::plan::subscription::downgrade_user_group(&us, &ss, sub, now)
-                            {
+                        for sub in expired.iter().filter(|sub| sub.usage_pack_tier().is_none()) {
+                            let _guard =
+                                crate::api::admin::subscriptions::purchase_lock(&sub.user_id)
+                                    .lock()
+                                    .await;
+                            if let Err(e) = crate::plan::subscription::downgrade_user_group(
+                                &us,
+                                &ss,
+                                sub,
+                                chrono::Utc::now().timestamp(),
+                            ) {
                                 tracing::error!(
                                     "subscription group downgrade failed for {}: {e}",
                                     sub.id
                                 );
+                            }
+                        }
+                        // Ownership survives restarts and a failed group write after expiry.
+                        for user_id in us.usage_pack_group_users() {
+                            let _guard = crate::api::admin::subscriptions::purchase_lock(&user_id)
+                                .lock()
+                                .await;
+                            if let Err(error) = ss.sync_usage_pack_group(
+                                &us,
+                                &user_id,
+                                None,
+                                chrono::Utc::now().timestamp(),
+                            ) {
+                                tracing::error!(%user_id, %error, "Usage pack group update failed");
                             }
                         }
                         // 2) 周期重置：到点的活跃订阅清零已用配额并推进锚点

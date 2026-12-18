@@ -161,6 +161,10 @@ pub struct User {
     /// have no known baseline; never infer it from the effective group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     manual_group_baseline: Option<String>,
+    #[serde(default)]
+    manual_group_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage_pack_group: Option<UsagePackGroup>,
     /// TOTP 密钥（base32，空=未设置 2FA）。
     ///
     /// 明文存储：位于管理后台文件权限范围内（与密码哈希同级机密度），
@@ -257,10 +261,19 @@ pub(crate) enum QuotaAdjustmentError {
     Storage(anyhow::Error),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct UsagePackGroup {
+    subscription_id: String,
+    group: String,
+    previous_group: String,
+}
+
 impl User {
     pub(crate) fn assign_manual_group(&mut self, group: &str) {
         self.group = group.to_owned();
         self.manual_group_baseline = Some(group.to_owned());
+        self.manual_group_revision = self.manual_group_revision.saturating_add(1);
+        self.usage_pack_group = None;
     }
 
     pub(crate) fn edit_manual_group(&mut self, group: &str) {
@@ -269,6 +282,16 @@ impl User {
         if !group.is_empty() && self.group != group {
             self.assign_manual_group(group);
         }
+    }
+
+    pub(crate) fn manual_group_revision(&self) -> u64 {
+        self.manual_group_revision
+    }
+
+    pub(crate) fn owns_usage_pack_group(&self) -> bool {
+        self.usage_pack_group
+            .as_ref()
+            .is_some_and(|active| self.group == active.group)
     }
 
     fn follows_topup_receipts_of(&self, current: &Self) -> bool {
@@ -537,6 +560,8 @@ impl UserStore {
             status: "active".into(),
             group: default_group(),
             manual_group_baseline: Some(default_group()),
+            manual_group_revision: 0,
+            usage_pack_group: None,
             totp_secret: String::new(),
             totp_enabled: false,
             must_change_password: false,
@@ -595,6 +620,8 @@ impl UserStore {
             status: "active".into(),
             group: default_group(),
             manual_group_baseline: Some(default_group()),
+            manual_group_revision: 0,
+            usage_pack_group: None,
             totp_secret: String::new(),
             totp_enabled: false,
             must_change_password: false,
@@ -655,6 +682,8 @@ impl UserStore {
             status: "active".into(),
             group: default_group(),
             manual_group_baseline: Some(default_group()),
+            manual_group_revision: 0,
+            usage_pack_group: None,
             totp_secret: String::new(),
             totp_enabled: false,
             must_change_password: false,
@@ -869,6 +898,9 @@ impl UserStore {
             .ok_or_else(|| anyhow::anyhow!("user not found"))?;
         let mut next = current.clone();
         mutator(&mut next);
+        if next.group != current.group {
+            next.usage_pack_group = None;
+        }
         let changed_email = next.email != current.email;
         let mut emails = changed_email.then(|| self.by_email.write());
         if let Some(emails) = &emails {
@@ -889,6 +921,73 @@ impl UserStore {
         }
         *current = next.clone();
         Ok(next)
+    }
+
+    pub(crate) fn usage_pack_group_users(&self) -> Vec<String> {
+        self.by_id
+            .read()
+            .values()
+            .filter(|user| user.owns_usage_pack_group())
+            .map(|user| user.id.clone())
+            .collect()
+    }
+
+    /// Fresh grants can install a group. An expiry or cancellation can only
+    /// move a group that this code still owns. The revision fences grant replays.
+    pub(crate) fn sync_usage_pack_group(
+        &self,
+        id: &str,
+        grant_revision: Option<u64>,
+        target: Option<(&str, &str)>,
+    ) -> Result<String> {
+        let mut users = self.by_id.write();
+        let Some(current) = users.get_mut(id) else {
+            return Ok(String::new());
+        };
+        let active = current
+            .usage_pack_group
+            .as_ref()
+            .filter(|active| current.group == active.group);
+        if grant_revision.is_some_and(|revision| revision != current.manual_group_revision)
+            || (grant_revision.is_none() && active.is_none())
+            || target.is_some_and(|(id, group)| {
+                active.is_some_and(|active| id == active.subscription_id && group == active.group)
+            })
+        {
+            return Ok(String::new());
+        }
+        let mut next = current.clone();
+        if let Some((subscription_id, group)) = target {
+            if active.is_none() && group == current.group {
+                return Ok(String::new());
+            }
+            next.usage_pack_group = Some(UsagePackGroup {
+                subscription_id: subscription_id.to_owned(),
+                group: group.to_owned(),
+                previous_group: active.map_or_else(
+                    || current.group.clone(),
+                    |active| active.previous_group.clone(),
+                ),
+            });
+            next.group = group.to_owned();
+        } else if let Some(active) = active {
+            next.group.clone_from(&active.previous_group);
+            next.usage_pack_group = None;
+        }
+        if next.group == current.group && next.usage_pack_group == current.usage_pack_group {
+            return Ok(String::new());
+        }
+        let changed_group = if next.group != current.group {
+            next.group.clone()
+        } else {
+            String::new()
+        };
+        next.version = current
+            .version
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("user version overflow"))?;
+        *current = self.commit_user_edit(current, next)?;
+        Ok(changed_group)
     }
 
     pub(crate) fn adjust_quota(
@@ -1251,7 +1350,12 @@ impl UserStore {
                     && consent.plan_id == purchase.plan.id
                     && consent.amount_cny == purchase.order.amount
                     && amount > 0
-                    && purchase.subscription.upgrade_group.is_empty()
+                    && (purchase.subscription.upgrade_group.is_empty()
+                        || (purchase.subscription.usage_pack_tier().is_some()
+                            && purchase.subscription.pack_group_revision.is_some()
+                            && crate::plan::usage_pack::plan_ratio(&purchase.plan).is_some()
+                            && purchase.subscription.upgrade_group
+                                == purchase.plan.upgrade_group.trim()))
                     && purchase.subscription.downgrade_group.is_empty(),
                 "wallet renewal is not authorized"
             );
@@ -1261,12 +1365,17 @@ impl UserStore {
         }
         let mut next = user.clone();
         let upgrade = &purchase.subscription.upgrade_group;
-        if !upgrade.is_empty() && &user.group != upgrade {
+        if purchase.subscription.usage_pack_tier().is_some() {
+            if renewal.is_none() {
+                purchase.subscription.pack_group_revision = Some(user.manual_group_revision());
+            }
+        } else if !upgrade.is_empty() && &user.group != upgrade {
             purchase
                 .subscription
                 .prev_user_group
                 .clone_from(&user.group);
             next.group.clone_from(upgrade);
+            next.usage_pack_group = None;
         }
         next.quota = next
             .quota

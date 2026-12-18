@@ -4,7 +4,6 @@ use super::{subscription::UserSubscription, MembershipTier};
 use anyhow::{ensure, Result};
 use std::sync::OnceLock;
 
-#[derive(Default)]
 struct Bindings {
     plus: String,
     pro: String,
@@ -14,7 +13,12 @@ static IDS: OnceLock<Bindings> = OnceLock::new();
 
 fn bindings(plus: Option<String>, pro: Option<String>) -> Result<Bindings> {
     match (plus, pro) {
-        (None, None) => Ok(Bindings::default()),
+        // Exact catalog identifiers for the two fixed 30-day products.
+        // Other installations can bind their own pair explicitly.
+        (None, None) => Ok(Bindings {
+            plus: "dfc49572-2e3b-4d9f-a675-f26d7737739b".into(),
+            pro: "fc31c292-c7bc-4190-bad6-7cd8aaf17a9d".into(),
+        }),
         (Some(plus), Some(pro)) => {
             ensure!(
                 plus != pro
@@ -73,7 +77,22 @@ pub(crate) fn ratio(sub: &UserSubscription) -> Option<f64> {
     {
         return None;
     }
-    match tier(&sub.plan_id)? {
+    rate(&sub.plan_id)
+}
+
+pub(crate) fn plan_ratio(plan: &super::Plan) -> Option<f64> {
+    if !plan.is_subscription()
+        || plan.total_amount <= 0
+        || plan.quota_reset_period != "never"
+        || !matches!(plan.billing_mode.as_str(), "" | "token")
+    {
+        return None;
+    }
+    rate(&plan.id)
+}
+
+fn rate(id: &str) -> Option<f64> {
+    match tier(id)? {
         MembershipTier::Plus => Some(0.85),
         MembershipTier::Pro => Some(0.7225),
         MembershipTier::Default => None,
@@ -85,7 +104,11 @@ mod tests {
     use super::*;
     #[test]
     fn incomplete_or_ambiguous_bindings_are_refused() {
-        assert!(bindings(None, None).is_ok());
+        let defaults = bindings(None, None).unwrap();
+        assert_ne!(defaults.plus, defaults.pro);
+        for id in [defaults.plus, defaults.pro] {
+            assert_ne!(id, "0be4b15d-7729-451f-ad5d-706a5dfa4ff8");
+        }
         assert!(bindings(Some("x".into()), None).is_err());
         assert!(bindings(Some("x".into()), Some("x".into())).is_err());
         assert!(bindings(Some(" x".into()), Some("y".into())).is_err());

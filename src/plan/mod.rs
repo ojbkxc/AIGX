@@ -458,6 +458,37 @@ mod tests {
     }
 
     #[test]
+    fn grouped_renewal_only_for_explicit_usage_plans_with_independent_thirty_day_terms() {
+        let now = 1_700_000_000;
+        let mut plan = sample_plan("not a tariff identifier", 0, 0);
+        plan.plan_type = "subscription".into();
+        plan.duration_unit = "day".into();
+        plan.duration_value = 14;
+        plan.total_amount = 100;
+        plan.quota_reset_period = "never".into();
+        plan.upgrade_group = "plus".into();
+        for id in ["test-plus-usage", "test-pro-usage"] {
+            plan.id = id.into();
+            assert!(auto_renew::terms(&plan, 200.0, now).is_some());
+            for start in [now, now + 7200] {
+                assert_eq!(
+                    subscription::calc_plan_end(start, &plan).unwrap(),
+                    start + 30 * 86_400
+                );
+            }
+        }
+        plan.billing_mode = "count".into();
+        assert!(auto_renew::terms(&plan, 200.0, now).is_none());
+        assert_eq!(
+            subscription::calc_plan_end(now, &plan).unwrap(),
+            now + 14 * 86_400
+        );
+        plan.billing_mode.clear();
+        plan.id = "unrelated".into();
+        assert!(auto_renew::terms(&plan, 200.0, now).is_none());
+    }
+
+    #[test]
     fn renewal_revision_ignores_only_membership_label_not_financial_terms() {
         let mut plan = sample_plan("Legacy wallet plan", 0, 0);
         plan.plan_type = "subscription".into();

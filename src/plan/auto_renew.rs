@@ -53,10 +53,11 @@ pub(crate) fn wallet_charge(price: f64, rate: f64) -> Option<i64> {
 }
 
 pub(crate) fn terms(plan: &Plan, rate: f64, now: i64) -> Option<(i64, String)> {
+    let pack = super::usage_pack::plan_ratio(plan);
     if !plan.is_subscription()
         || !plan.enabled
         || !plan.allow_balance_pay
-        || !plan.upgrade_group.trim().is_empty()
+        || (pack.is_none() && !plan.upgrade_group.trim().is_empty())
         || !plan.downgrade_group.trim().is_empty()
         || calc_plan_end(now, plan).ok()?.checked_sub(now)? < 3600
     {
@@ -78,6 +79,10 @@ pub(crate) fn terms(plan: &Plan, rate: f64, now: i64) -> Option<(i64, String)> {
         "membership_tier",
     ] {
         terms.remove(key);
+    }
+    if let Some(ratio) = pack {
+        terms.insert("usage_pack_ratio".into(), serde_json::json!(ratio));
+        terms.insert("usage_pack_days".into(), serde_json::json!(30));
     }
     terms.insert("wallet_rate".into(), serde_json::json!(rate));
     let revision = hex::encode(Sha256::digest(serde_json::to_vec(terms).ok()?));

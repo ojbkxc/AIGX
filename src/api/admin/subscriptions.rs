@@ -39,7 +39,7 @@ const PURCHASE_STRIPES: usize = 64;
 static PURCHASE_LOCKS: LazyLock<[tokio::sync::Mutex<()>; PURCHASE_STRIPES]> =
     LazyLock::new(|| std::array::from_fn(|_| tokio::sync::Mutex::new(())));
 
-pub(super) fn purchase_lock(user_id: &str) -> &'static tokio::sync::Mutex<()> {
+pub(crate) fn purchase_lock(user_id: &str) -> &'static tokio::sync::Mutex<()> {
     let mut hash = DefaultHasher::new();
     user_id.hash(&mut hash);
     &PURCHASE_LOCKS[(hash.finish() % PURCHASE_STRIPES as u64) as usize]
@@ -62,7 +62,7 @@ pub struct AdminBindRequest {
 
 /// 订阅套餐的对外 JSON 形状（用户侧购买卡片）
 fn plan_json(p: &Plan) -> Value {
-    json!({
+    let mut value = json!({
         "id": p.id,
         "name": p.name,
         "price": p.price,
@@ -79,7 +79,13 @@ fn plan_json(p: &Plan) -> Value {
         "sort_order": p.sort_order,
         "billing_mode": p.billing_mode,
         "block_same_plan_overlap": p.block_same_plan_overlap,
-    })
+    });
+    if let Some(ratio) = crate::plan::usage_pack::plan_ratio(p) {
+        value["duration_unit"] = json!("day");
+        value["duration_value"] = json!(30);
+        value["usage_pack_ratio"] = json!(ratio);
+    }
+    value
 }
 
 /// 订阅实例的对外 JSON 形状（附加套餐快照展示字段）
@@ -275,6 +281,7 @@ fn subscription_snapshot(
         next_reset_time: next_reset,
         upgrade_group,
         prev_user_group: String::new(),
+        pack_group_revision: None,
         downgrade_group: plan.downgrade_group.trim().to_string(),
         allow_wallet_overflow: plan.allow_wallet_overflow,
         billing_mode: plan.billing_mode.clone(),
@@ -302,7 +309,9 @@ fn grant_locked(
     } else {
         let mut sub = subscription_snapshot(plan, user_id, now, source)?;
         sub.id = id;
-        if !sub.upgrade_group.is_empty() && user.group != sub.upgrade_group {
+        if sub.usage_pack_tier().is_some() {
+            sub.pack_group_revision = Some(user.manual_group_revision());
+        } else if !sub.upgrade_group.is_empty() && user.group != sub.upgrade_group {
             sub.prev_user_group = user.group.clone();
         }
         state.subscription_store.get_or_create_purchase(sub)?
@@ -311,7 +320,11 @@ fn grant_locked(
         saved.user_id == user_id && saved.plan_id == plan.id && saved.source == source,
         "grant operation mismatch"
     );
-    if saved.is_active_at(now)
+    if saved.usage_pack_tier().is_some() {
+        state
+            .subscription_store
+            .activate_usage_pack_group(&state.user_store, &saved, now)?;
+    } else if saved.is_active_at(now)
         && !saved.upgrade_group.is_empty()
         && user.group == saved.prev_user_group
     {
@@ -393,6 +406,11 @@ async fn fulfill_balance_purchase(
                 sub.user_id == purchase.order.user_id && sub.plan_id == purchase.plan.id,
                 "subscription does not match its debit receipt"
             );
+            subscriptions.activate_usage_pack_group(
+                &users,
+                &sub,
+                chrono::Utc::now().timestamp(),
+            )?;
             users.complete_durable_balance_purchase(&purchase.order.user_id, &operation_id)?;
         }
         Ok::<_, anyhow::Error>(Json(json!({
@@ -471,48 +489,28 @@ pub async fn handle_subscription_admin_bind(
     }
     let now = chrono::Utc::now().timestamp();
     check_new_admin_grant(&state, &user.id, &plan, now)?;
-    let end_time = calc_plan_end(now, &plan)
+    let mut sub = subscription_snapshot(&plan, &user.id, now, "admin")
         .map_err(|e| error_response(&format!("套餐时长配置无效: {e}"), StatusCode::BAD_REQUEST))?;
-    let next_reset = calc_next_reset(now, &plan, end_time);
 
-    let upgrade_group = plan.upgrade_group.trim().to_string();
-    let mut prev_user_group = String::new();
-    if !upgrade_group.is_empty() && user.group != upgrade_group {
-        prev_user_group = user.group.clone();
-        state
-            .user_store
-            .update(&user.id, |u| u.group = upgrade_group.clone())
-            .map_err(|e| {
-                error_response(
-                    &format!("分组升级失败: {e}"),
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                )
-            })?;
-    }
-
-    let sub = UserSubscription {
-        id: uuid::Uuid::new_v4().to_string(),
-        user_id: user.id.clone(),
-        plan_id: plan.id.clone(),
-        amount_total: plan.total_amount,
-        membership_tier: plan.membership_tier,
-        amount_used: 0,
-        start_time: now,
-        end_time,
-        status: "active".into(),
-        source: "admin".into(),
-        last_reset_time: if next_reset > 0 { now } else { 0 },
-        next_reset_time: next_reset,
-        upgrade_group,
-        prev_user_group,
-        downgrade_group: plan.downgrade_group.trim().to_string(),
-        allow_wallet_overflow: plan.allow_wallet_overflow,
-        billing_mode: plan.billing_mode.clone(),
-        created_at: now,
-        updated_at: now,
+    let result = if sub.usage_pack_tier().is_some() {
+        grant_locked(&state, &user.id, &plan, sub.id, "admin")
+    } else {
+        if !sub.upgrade_group.is_empty() && user.group != sub.upgrade_group {
+            sub.prev_user_group = user.group.clone();
+            state
+                .user_store
+                .update(&user.id, |u| u.group.clone_from(&sub.upgrade_group))
+                .map_err(|e| {
+                    error_response(
+                        &format!("分组升级失败: {e}"),
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                    )
+                })?;
+        }
+        state.subscription_store.create(sub)
     };
 
-    match state.subscription_store.create(sub) {
+    match result {
         Ok(created) => {
             let admin_id = admin_id_from_session(&state, &headers).await;
             record_audit(
@@ -580,13 +578,13 @@ pub async fn handle_subscription_admin_cancel(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    let now = chrono::Utc::now().timestamp();
     let sub = state
         .subscription_store
         .get(&id)
         .ok_or_else(|| error_response("订阅不存在", StatusCode::NOT_FOUND))?;
 
     let _purchase = purchase_lock(&sub.user_id).lock().await;
+    let now = chrono::Utc::now().timestamp();
     let cancelled = state.subscription_store.cancel(&id, now).map_err(|e| {
         error_response(&format!("取消失败: {e}"), StatusCode::INTERNAL_SERVER_ERROR)
     })?;

@@ -90,6 +90,9 @@ pub struct UserSubscription {
     /// 购买前的用户分组（升级回退依据）
     #[serde(default)]
     pub prev_user_group: String,
+    /// Manual-group revision captured when provisioning this usage pack began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pack_group_revision: Option<u64>,
     /// 到期后回退到的分组（快照自 plan；空 = 回退 prev_user_group）
     #[serde(default)]
     pub downgrade_group: String,
@@ -113,6 +116,11 @@ impl UserSubscription {
     /// 订阅是否按次计费
     pub fn is_count_billing(&self) -> bool {
         self.billing_mode == "count"
+    }
+
+    pub(crate) fn usage_pack_tier(&self) -> Option<MembershipTier> {
+        super::usage_pack::ratio(self)?;
+        super::usage_pack::tier(&self.plan_id)
     }
 
     /// 订阅池是否仍有可用额度（P1-2 余额预检豁免判据）。
@@ -139,6 +147,11 @@ pub(crate) fn effective_membership(subscriptions: &[UserSubscription], now: i64)
 ///
 /// year/month 走日历进位，day/hour/custom 走固定秒数。
 pub fn calc_plan_end(start: i64, plan: &Plan) -> Result<i64> {
+    if super::usage_pack::plan_ratio(plan).is_some() {
+        return start
+            .checked_add(30 * 86_400)
+            .ok_or_else(|| anyhow::anyhow!("usage pack duration overflow"));
+    }
     let unit = plan.duration_unit.as_str();
     if plan.duration_value <= 0 && unit != "custom" {
         anyhow::bail!("duration_value must be > 0");
@@ -504,6 +517,47 @@ impl SubscriptionStore {
             self.index.read().for_user(user_id).cloned().collect();
         subs.sort_by(|a, b| b.end_time.cmp(&a.end_time).then(b.id.cmp(&a.id)));
         subs
+    }
+
+    pub(crate) fn activate_usage_pack_group(
+        &self,
+        users: &UserStore,
+        grant: &UserSubscription,
+        now: i64,
+    ) -> Result<()> {
+        if let Some(revision) = grant.pack_group_revision.filter(|_| {
+            grant.usage_pack_tier().is_some()
+                && grant.is_active_at(now)
+                && !grant.upgrade_group.trim().is_empty()
+        }) {
+            self.sync_usage_pack_group(users, &grant.user_id, Some(revision), now)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_usage_pack_group(
+        &self,
+        users: &UserStore,
+        user_id: &str,
+        grant_revision: Option<u64>,
+        now: i64,
+    ) -> Result<String> {
+        let index = self.index.read();
+        anyhow::ensure!(index.load_complete, "subscription index is incomplete");
+        let target = index
+            .for_user(user_id)
+            .filter(|sub| sub.is_active_at(now) && !sub.upgrade_group.trim().is_empty())
+            .filter_map(|sub| sub.usage_pack_tier().map(|tier| (tier, sub)))
+            .max_by(|(a_tier, a), (b_tier, b)| {
+                (a_tier, a.start_time, a.created_at, &a.id).cmp(&(
+                    b_tier,
+                    b.start_time,
+                    b.created_at,
+                    &b.id,
+                ))
+            })
+            .map(|(_, sub)| (sub.id.as_str(), sub.upgrade_group.trim()));
+        users.sync_usage_pack_group(user_id, grant_revision, target)
     }
 
     /// Read usage and its current-cycle reservations from the same index snapshot.
@@ -992,21 +1046,18 @@ impl SubscriptionStore {
     }
 }
 
-/// 订阅结束（到期/取消）后的用户分组回退（对齐 new-api
-/// downgradeUserGroupForSubscriptionTx）。
-///
-/// 规则：
-/// 1. 显式 downgrade_group 优先；否则仅在当前分组仍是升级分组时回退到
-///    购买前分组（prev_user_group）。
-/// 2. 用户还有其他活跃的升级订阅时不回退（保持最高权益）。
-///
-/// 返回回退到的分组名（空 = 无回退）。
+/// 用量包到期/取消后切换到仍有效的最高档分组，全部结束后恢复覆盖前的组。
+/// 其他套餐继续按原有的 downgrade_group / prev_user_group 规则回退。
+/// 返回实际写入的分组名（空 = 无变更）。
 pub fn downgrade_user_group(
     user_store: &UserStore,
     sub_store: &SubscriptionStore,
     sub: &UserSubscription,
     now: i64,
 ) -> Result<String> {
+    if sub.usage_pack_tier().is_some() {
+        return sub_store.sync_usage_pack_group(user_store, &sub.user_id, None, now);
+    }
     let downgrade = sub.downgrade_group.trim().to_string();
     let upgrade = sub.upgrade_group.trim().to_string();
     if downgrade.is_empty() && upgrade.is_empty() {
@@ -1021,8 +1072,8 @@ pub fn downgrade_user_group(
         return Ok(String::new());
     }
     let current = match user_store.get_by_id(&sub.user_id) {
-        Some(u) => u.group.clone(),
-        None => return Ok(String::new()),
+        Some(u) if !u.owns_usage_pack_group() => u.group.clone(),
+        _ => return Ok(String::new()),
     };
     let target = if !downgrade.is_empty() {
         downgrade
@@ -1036,8 +1087,14 @@ pub fn downgrade_user_group(
     if target.is_empty() || target == current {
         return Ok(String::new());
     }
-    user_store.update(&sub.user_id, |u| u.group = target.clone())?;
-    Ok(target)
+    let mut changed = false;
+    user_store.update(&sub.user_id, |u| {
+        if !u.owns_usage_pack_group() && u.group == current {
+            u.group.clone_from(&target);
+            changed = true;
+        }
+    })?;
+    Ok(if changed { target } else { String::new() })
 }
 
 #[cfg(test)]
@@ -1071,6 +1128,7 @@ mod tests {
             next_reset_time: 0,
             upgrade_group: String::new(),
             prev_user_group: String::new(),
+            pack_group_revision: None,
             downgrade_group: String::new(),
             allow_wallet_overflow: true,
             billing_mode: String::new(),
@@ -1183,6 +1241,7 @@ mod tests {
                 next_reset_time: 0,
                 upgrade_group: String::new(),
                 prev_user_group: String::new(),
+                pack_group_revision: None,
                 downgrade_group: String::new(),
                 allow_wallet_overflow: true,
                 billing_mode: String::new(),
@@ -2149,5 +2208,182 @@ mod tests {
         let target = downgrade_user_group(&us, &ss, &created, now).unwrap();
         assert_eq!(target, "basic");
         assert_eq!(us.get_by_id(&user.id).unwrap().group, "basic");
+    }
+
+    fn group_pack(
+        subscriptions: &SubscriptionStore,
+        user: &crate::user::User,
+        tier: MembershipTier,
+        now: i64,
+        end_time: i64,
+    ) -> UserSubscription {
+        let mut sub = active_sub(subscriptions, 100, 100);
+        sub.user_id.clone_from(&user.id);
+        let (plan_id, group) = match tier {
+            MembershipTier::Plus => ("test-plus-usage", "plus-group"),
+            MembershipTier::Pro => ("test-pro-usage", "pro-group"),
+            MembershipTier::Default => unreachable!(),
+        };
+        sub.plan_id = plan_id.into();
+        sub.upgrade_group = group.into();
+        sub.start_time = now;
+        sub.created_at = now;
+        sub.end_time = end_time;
+        sub.pack_group_revision = Some(user.manual_group_revision());
+        sub
+    }
+
+    #[test]
+    fn overlapping_pack_groups_follow_expiry_in_either_order_and_at_the_same_time() {
+        let now = chrono::Utc::now().timestamp();
+        let cases = [
+            (now + 10, now + 20, "pro-group"),
+            (now + 20, now + 10, "plus-group"),
+            (now + 10, now + 10, "manual-group"),
+        ];
+        for (plus_end, pro_end, group_after_first_expiry) in cases {
+            for reverse in [false, true] {
+                let users = user_store();
+                let subscriptions = sub_store();
+                let user = users
+                    .create("pack@test.com", "pw", crate::user::Role::User, 100)
+                    .unwrap();
+                let user = users
+                    .update(&user.id, |user| user.assign_manual_group("manual-group"))
+                    .unwrap();
+                let plus = group_pack(&subscriptions, &user, MembershipTier::Plus, now, plus_end);
+                let pro = group_pack(&subscriptions, &user, MembershipTier::Pro, now, pro_end);
+                let grants = if reverse { [pro, plus] } else { [plus, pro] };
+                for grant in grants {
+                    let grant = subscriptions.create(grant).unwrap();
+                    subscriptions
+                        .activate_usage_pack_group(&users, &grant, now)
+                        .unwrap();
+                }
+                let group = || users.get_by_id(&user.id).unwrap().group;
+                assert_eq!(group(), "pro-group");
+
+                for (at, expected) in [
+                    (plus_end.min(pro_end), group_after_first_expiry),
+                    (plus_end.max(pro_end), "manual-group"),
+                ] {
+                    subscriptions.expire_due(at);
+                    subscriptions
+                        .sync_usage_pack_group(&users, &user.id, None, at)
+                        .unwrap();
+                    assert_eq!(group(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pack_group_cancellation_survives_reload_and_preserves_manual_changes() {
+        let directory = TempDir::new().unwrap();
+        let store = Arc::new(FileStore::new(directory.path().to_owned()));
+        let users = UserStore::new(store.clone());
+        let subscriptions = SubscriptionStore::new(store.clone());
+        let user = users
+            .create("pack-reload@test.com", "pw", crate::user::Role::User, 100)
+            .unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let plus = subscriptions
+            .create(group_pack(
+                &subscriptions,
+                &user,
+                MembershipTier::Plus,
+                now,
+                now + 50,
+            ))
+            .unwrap();
+        let pro = subscriptions
+            .create(group_pack(
+                &subscriptions,
+                &user,
+                MembershipTier::Pro,
+                now,
+                now + 50,
+            ))
+            .unwrap();
+        subscriptions
+            .activate_usage_pack_group(&users, &pro, now)
+            .unwrap();
+        drop(users);
+        drop(subscriptions);
+
+        let users = UserStore::new(store.clone());
+        let subscriptions = SubscriptionStore::new(store);
+        assert_eq!(
+            users.usage_pack_group_users().as_slice(),
+            std::slice::from_ref(&user.id)
+        );
+        let cancelled = subscriptions.cancel(&pro.id, now + 10).unwrap();
+        assert_eq!(
+            downgrade_user_group(&users, &subscriptions, &cancelled, now + 10).unwrap(),
+            "plus-group"
+        );
+
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                let cancelled = subscriptions.cancel(&plus.id, now + 11).unwrap();
+                downgrade_user_group(&users, &subscriptions, &cancelled, now + 11).unwrap();
+            });
+            barrier.wait();
+            users
+                .update(&user.id, |user| user.assign_manual_group("custom-group"))
+                .unwrap();
+        });
+        assert_eq!(users.get_by_id(&user.id).unwrap().group, "custom-group");
+        assert!(users.usage_pack_group_users().is_empty());
+    }
+
+    #[test]
+    fn pack_group_replay_with_an_old_revision_and_expiry_without_ownership_do_not_write() {
+        let users = user_store();
+        let subscriptions = sub_store();
+        let user = users
+            .create(
+                "historical-pack@test.com",
+                "pw",
+                crate::user::Role::User,
+                100,
+            )
+            .unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let mut pro = group_pack(&subscriptions, &user, MembershipTier::Pro, now, now + 10);
+        pro.pack_group_revision = None;
+        pro.prev_user_group = "unknown-group".into();
+        pro.downgrade_group = "unknown-group".into();
+        let pro = subscriptions.create(pro).unwrap();
+        users
+            .update(&user.id, |user| user.group = "pro-group".into())
+            .unwrap();
+        let unchanged = users.get_by_id(&user.id).unwrap();
+        assert!(downgrade_user_group(&users, &subscriptions, &pro, now + 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            users.get_by_id(&user.id).unwrap().version,
+            unchanged.version
+        );
+
+        let plus = subscriptions
+            .create(group_pack(
+                &subscriptions,
+                &user,
+                MembershipTier::Plus,
+                now + 10,
+                now + 50,
+            ))
+            .unwrap();
+        users
+            .update(&user.id, |user| user.assign_manual_group("custom-group"))
+            .unwrap();
+        subscriptions
+            .activate_usage_pack_group(&users, &plus, now + 10)
+            .unwrap();
+        assert_eq!(users.get_by_id(&user.id).unwrap().group, "custom-group");
     }
 }

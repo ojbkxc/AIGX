@@ -77,7 +77,8 @@ fn latest_same_plan(state: &AppState, sub: &UserSubscription) -> bool {
 
 fn paid_cycle(state: &AppState, sub: &UserSubscription) -> bool {
     sub.source == "balance"
-        && sub.upgrade_group.is_empty()
+        && (sub.upgrade_group.is_empty()
+            || (sub.usage_pack_tier().is_some() && sub.pack_group_revision.is_some()))
         && sub.downgrade_group.is_empty()
         && sub.prev_user_group.is_empty()
         && latest_same_plan(state, sub)
@@ -295,7 +296,9 @@ async fn renew_one(state: &AppState, id: &str, now: i64) -> anyhow::Result<bool>
                 // the immutable label on the purchased subscription cycle.
                 let mut purchase_plan = plan.clone();
                 purchase_plan.membership_tier = sub.membership_tier;
-                let pending = build_wallet_purchase(purchase_plan, &owned_id, now, "renew")?;
+                let mut pending = build_wallet_purchase(purchase_plan, &owned_id, now, "renew")?;
+                // A renewal must not take back a group manually changed after purchase.
+                pending.subscription.pack_group_revision = sub.pack_group_revision;
                 match owned_state.user_store.begin_durable_renewal(
                     &owned_id,
                     &owned_consent,
