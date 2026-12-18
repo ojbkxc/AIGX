@@ -302,7 +302,7 @@ pub async fn handle_create_user(
             let final_user = if needs_group || needs_remark {
                 match state.user_store.update(&u.id, |x| {
                     if needs_group {
-                        x.group = body.group.clone();
+                        x.assign_manual_group(&body.group);
                     }
                     if needs_remark {
                         x.remark = body.remark.clone();
@@ -401,9 +401,7 @@ pub async fn handle_update_user(
             u.status = s.clone();
         }
         if let Some(g) = &body.group {
-            if !g.is_empty() {
-                u.group = g.clone();
-            }
+            u.edit_manual_group(g);
         }
         if let Some(r) = &body.remark {
             u.remark = r.clone();

@@ -157,6 +157,10 @@ pub struct User {
     /// 用户分组（计费倍率与模型权限依据，参照 new-api user.group）
     #[serde(default = "default_group")]
     pub group: String,
+    /// Last explicitly assigned administrative group. Historical records may
+    /// have no known baseline; never infer it from the effective group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manual_group_baseline: Option<String>,
     /// TOTP 密钥（base32，空=未设置 2FA）。
     ///
     /// 明文存储：位于管理后台文件权限范围内（与密码哈希同级机密度），
@@ -254,6 +258,19 @@ pub(crate) enum QuotaAdjustmentError {
 }
 
 impl User {
+    pub(crate) fn assign_manual_group(&mut self, group: &str) {
+        self.group = group.to_owned();
+        self.manual_group_baseline = Some(group.to_owned());
+    }
+
+    pub(crate) fn edit_manual_group(&mut self, group: &str) {
+        // The legacy edit form includes the effective group even for unrelated
+        // changes. An unchanged value is not evidence of a manual assignment.
+        if !group.is_empty() && self.group != group {
+            self.assign_manual_group(group);
+        }
+    }
+
     fn follows_topup_receipts_of(&self, current: &Self) -> bool {
         current.auto_renew.as_ref().is_none_or(|previous| {
             self.auto_renew
@@ -518,7 +535,8 @@ impl UserStore {
             overdraft_quota: 0,
             version: 0,
             status: "active".into(),
-            group: "default".into(),
+            group: default_group(),
+            manual_group_baseline: Some(default_group()),
             totp_secret: String::new(),
             totp_enabled: false,
             must_change_password: false,
@@ -575,7 +593,8 @@ impl UserStore {
             overdraft_quota: 0,
             version: 0,
             status: "active".into(),
-            group: "default".into(),
+            group: default_group(),
+            manual_group_baseline: Some(default_group()),
             totp_secret: String::new(),
             totp_enabled: false,
             must_change_password: false,
@@ -634,7 +653,8 @@ impl UserStore {
             overdraft_quota: 0,
             version: 0,
             status: "active".into(),
-            group: "default".into(),
+            group: default_group(),
+            manual_group_baseline: Some(default_group()),
             totp_secret: String::new(),
             totp_enabled: false,
             must_change_password: false,
@@ -2065,6 +2085,48 @@ mod tests {
                 .completed
         );
         assert_eq!(users.get_by_id(&user.id).unwrap().quota, 60);
+    }
+
+    #[test]
+    fn manual_group_assignment_persists_baseline_without_inferring_legacy_groups() {
+        let dir = TempDir::new().unwrap();
+        let files = Arc::new(FileStore::new(dir.path().to_owned()));
+        let users = UserStore::new(files.clone());
+        let user = users
+            .create("baseline@test.com", "pw", Role::User, 100)
+            .unwrap();
+        assert_eq!(user.manual_group_baseline.as_deref(), Some("default"));
+        // Simulate a pre-existing user who was previously moved into Plus by a
+        // purchase. The old record cannot say who assigned that group.
+        users
+            .update(&user.id, |u| {
+                u.group = "Plus".into();
+                u.manual_group_baseline = None;
+            })
+            .unwrap();
+        drop(users);
+        let users = UserStore::new(files.clone());
+        let old = users.get_by_id(&user.id).unwrap();
+        assert_eq!(old.group, "Plus");
+        assert!(old.manual_group_baseline.is_none());
+        users
+            .update(&user.id, |u| u.edit_manual_group("Plus"))
+            .unwrap();
+        assert!(users
+            .get_by_id(&user.id)
+            .unwrap()
+            .manual_group_baseline
+            .is_none());
+        users
+            .update(&user.id, |u| u.edit_manual_group("Basic"))
+            .unwrap();
+        // An entitlement assignment changes the effective group, not the
+        // administrator's recorded baseline.
+        users.update(&user.id, |u| u.group = "Pro".into()).unwrap();
+        drop(users);
+        let saved = UserStore::new(files).get_by_id(&user.id).unwrap();
+        assert_eq!(saved.group, "Pro");
+        assert_eq!(saved.manual_group_baseline.as_deref(), Some("Basic"));
     }
 
     #[test]
