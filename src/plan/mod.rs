@@ -263,7 +263,9 @@ impl PlanStore {
         let now = chrono::Utc::now().timestamp();
         let mut by_id = self.by_id.write();
         if preserve_overlap {
-            p.block_same_plan_overlap = by_id.get(&p.id).is_some_and(|old| old.block_same_plan_overlap);
+            p.block_same_plan_overlap = by_id
+                .get(&p.id)
+                .is_some_and(|old| old.block_same_plan_overlap);
         }
         p.validate_overlap_policy()?;
         if p.id.is_empty() {

@@ -199,9 +199,11 @@ pub async fn handle_upsert_plan(
     let membership_tier = body
         .membership_tier
         .unwrap_or_else(|| previous.as_ref().and_then(|plan| plan.membership_tier));
-    let block_same_plan_overlap = body
-        .block_same_plan_overlap
-        .unwrap_or_else(|| previous.as_ref().is_some_and(|plan| plan.block_same_plan_overlap));
+    let block_same_plan_overlap = body.block_same_plan_overlap.unwrap_or_else(|| {
+        previous
+            .as_ref()
+            .is_some_and(|plan| plan.block_same_plan_overlap)
+    });
     if let Err(msg) = body.validate(membership_tier) {
         return Err(error_response(&msg, StatusCode::BAD_REQUEST));
     }

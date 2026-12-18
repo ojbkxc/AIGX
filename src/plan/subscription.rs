@@ -579,7 +579,11 @@ impl SubscriptionStore {
                 || !matches!(sub.billing_mode.as_str(), "" | "token")
             {
                 in_use = true;
-            } else if index.holds.get(&sub.id).is_some_and(|holds| !holds.is_empty()) {
+            } else if index
+                .holds
+                .get(&sub.id)
+                .is_some_and(|holds| !holds.is_empty())
+            {
                 unsettled = true;
             }
         }
@@ -1298,13 +1302,19 @@ mod tests {
         prev.amount_used = prev.amount_total;
         prev.start_time += 60;
         store.create(prev.clone()).unwrap();
-        assert!(store.ensure_new_plan_admissible("u1", &guarded, now).is_err());
+        assert!(store
+            .ensure_new_plan_admissible("u1", &guarded, now)
+            .is_err());
         prev.start_time = now;
         prev.next_reset_time = now + 60;
         store.create(prev.clone()).unwrap();
-        assert!(store.ensure_new_plan_admissible("u1", &guarded, now).is_err());
+        assert!(store
+            .ensure_new_plan_admissible("u1", &guarded, now)
+            .is_err());
         store.cancel(&prev.id, now).unwrap();
-        assert!(store.ensure_new_plan_admissible("u1", &guarded, now).is_ok());
+        assert!(store
+            .ensure_new_plan_admissible("u1", &guarded, now)
+            .is_ok());
     }
 
     #[test]

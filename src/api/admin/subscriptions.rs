@@ -26,8 +26,8 @@ use super::common::{
 use crate::payment::subscription_order::{period_from_duration, SubscriptionOrder};
 use crate::plan::auto_renew::{wallet_charge, OP_PREFIX};
 use crate::plan::subscription::{
-    calc_next_reset, calc_plan_end, downgrade_user_group, effective_membership, PlanAdmissionBlocked,
-    UserSubscription,
+    calc_next_reset, calc_plan_end, downgrade_user_group, effective_membership,
+    PlanAdmissionBlocked, UserSubscription,
 };
 use crate::plan::Plan;
 mod auto_renew;
