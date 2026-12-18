@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import CustomerDashboard from './CustomerDashboard';
@@ -118,4 +118,48 @@ it('uses the exact wire decimal instead of a rounded legacy JSON number', async 
   expect(await within(wallet).findByText('(9,007,199,254,740,993 额度)')).toBeTruthy();
   expect(within(wallet).queryByText(/9,007,199,254,740,992/)).toBeNull();
   expect(within(wallet).queryByText('在途预留额度')).toBeNull();
+});
+
+it('opens all usage logs explicitly without guessing report boundaries across range changes', async () => {
+  mocks.getMe.mockResolvedValue({ success: true, data: { id: 'u1', remaining: 42 } });
+  mocks.keyList.mockResolvedValue({ success: true, data: [] });
+  mocks.overview.mockImplementation(async (window: { days?: number }) => {
+    if (window.days === 1) return { success: true, data: { total_requests: 9 } };
+    // The next report is still loading and supplies no timezone or resolved bounds.
+    return new Promise(() => {});
+  });
+  mount();
+  const usage = within(screen.getByRole('region', { name: '我的用量' }));
+  const allLogs = () => usage.getByRole('link', { name: '查看全部用量日志' }).getAttribute('href');
+  expect(await usage.findByText('9')).toBeTruthy();
+  expect(allLogs()).toBe('/logs?range=all');
+  fireEvent.click(usage.getByRole('tab', { name: '近 7 日' }));
+  await waitFor(() => expect(mocks.overview).toHaveBeenCalledWith({ days: 7 }));
+  expect(usage.getByRole('status').textContent).toContain('正在读取用量');
+  expect(allLogs()).toBe('/logs?range=all');
+  fireEvent.click(usage.getByRole('tab', { name: '自定义' }));
+  fireEvent.change(await usage.findByLabelText('开始日期'), { target: { value: '2025-12-30' } });
+  fireEvent.change(usage.getByLabelText('结束日期'), { target: { value: '2026-01-02' } });
+  await waitFor(() => expect(mocks.overview).toHaveBeenCalledWith({ start: '2025-12-30', end: '2026-01-02' }));
+  expect(allLogs()).toBe('/logs?range=all');
+});
+
+it.each([true, false])('only offers the selected period if both server endpoints match local log boundaries (matching=%s)', async (matching) => {
+  const start = '2026-01-01';
+  const end = '2026-01-03';
+  const startUnix = new Date(start + 'T00:00').getTime() / 1000;
+  const endUnix = new Date('2026-01-04T00:00').getTime() / 1000 - 1;
+  mocks.getMe.mockResolvedValue({ success: true, data: { id: 'u1', remaining: 42 } });
+  mocks.keyList.mockResolvedValue({ success: true, data: [] });
+  mocks.overview.mockResolvedValue({
+    success: true,
+    data: { total_requests: 9, effective_window: {
+      start_date: start, end_date: end, start_unix: startUnix, end_unix: endUnix + (matching ? 0 : 1),
+    } },
+  });
+  mount();
+  const usage = within(screen.getByRole('region', { name: '我的用量' }));
+  expect(await usage.findByText('9')).toBeTruthy();
+  const link = usage.getByRole('link', { name: matching ? '查看该时段的用量日志' : '查看全部用量日志' });
+  expect(link.getAttribute('href')).toBe(matching ? '/logs?start=2026-01-01&end=2026-01-03' : '/logs?range=all');
 });

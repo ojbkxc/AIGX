@@ -4,10 +4,18 @@ import { api } from '../api';
 import { getToken } from '../api/auth-session';
 import type { AccountQuote } from '../api/endpoints/pricing';
 import { formatPriceNumber } from '../lib/pricingUnits';
+import { formatNumber } from '../lib/format';
 import { Button, Modal } from './ui';
 
 type Props = ({ model: string; models?: never } | { model?: never; models: readonly string[] }) & { group?: string; onClose: () => void };
 type Result = { kind: 'pending' | 'unavailable' | 'error' } | { kind: 'ready'; quote: AccountQuote };
+
+const TOKEN_PRESETS = [
+  { input: 1000, output: 500 },
+  { input: 10000, output: 2000 },
+  { input: 50000, output: 10000 },
+] as const;
+const DEFAULT_PRESET = TOKEN_PRESETS[1];
 
 function tokenCount(raw: string): number | null {
   if (!/^\d+$/.test(raw)) return null;
@@ -23,9 +31,9 @@ function validQuote(q: AccountQuote | null | undefined): q is AccountQuote {
 
 /** An explicit scenario, calculated by the server for this account. Never use legacy cost_usd/cost_cny here. */
 export default function AccountQuoteDialog({ model, models, group, onClose }: Props) {
-  const { t } = useTranslation();
-  const [input, setInput] = useState('10000');
-  const [output, setOutput] = useState('2000');
+  const { t, i18n } = useTranslation();
+  const [input, setInput] = useState(String(DEFAULT_PRESET.input));
+  const [output, setOutput] = useState(String(DEFAULT_PRESET.output));
   const names = models ?? (typeof model === 'string' ? [model] : []);
   const comparing = names.length > 1;
   const [results, setResults] = useState<Result[]>([]);
@@ -47,10 +55,19 @@ export default function AccountQuoteDialog({ model, models, group, onClose }: Pr
   }, [owner]);
   const inputN = tokenCount(input);
   const outputN = tokenCount(output);
-  function change(set: (s: string) => void, value: string) {
+  function invalidateResults() {
     current.current?.abort();
-    set(value);
     setResults([]);
+  }
+  function change(set: (s: string) => void, value: string) {
+    invalidateResults();
+    set(value);
+  }
+  function pickPreset(preset: typeof TOKEN_PRESETS[number]) {
+    // Same numeric scenario (including equivalent leading zeroes) keeps its result and request.
+    if (inputN !== preset.input || outputN !== preset.output) invalidateResults();
+    setInput(String(preset.input));
+    setOutput(String(preset.output));
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -83,6 +100,21 @@ export default function AccountQuoteDialog({ model, models, group, onClose }: Pr
     <form className="mpg-quote" onSubmit={(event) => void submit(event)}>
       {!comparing && <strong className="mpg-quote-model">{model}</strong>}
       <p>{t('按一次请求试算，不会调用模型或扣费。假设没有缓存命中、缓存写入或工具费用。')}</p>
+      <div className="mpg-quote-preset-section">
+        <div className="mpg-quote-presets" role="group" aria-label={t('常用 Token 量')}>
+          {TOKEN_PRESETS.map((preset) => (
+            <Button key={preset.input} type="button" size="sm" variant="outline"
+              aria-pressed={inputN === preset.input && outputN === preset.output}
+              onClick={() => pickPreset(preset)}>
+              {t('输入 {{input}} / 输出 {{output}} Token', {
+                input: formatNumber(preset.input, i18n.language),
+                output: formatNumber(preset.output, i18n.language),
+              })}
+            </Button>
+          ))}
+        </div>
+        <small>{t('选择预设只填入数字，不会发起试算。')}</small>
+      </div>
       <div className="mpg-quote-fields">
         <label>{t('输入 Token 数')}<input className="form-input" inputMode="numeric" pattern="[0-9]+" required
           value={input} onChange={(e) => change(setInput, e.target.value)} /></label>

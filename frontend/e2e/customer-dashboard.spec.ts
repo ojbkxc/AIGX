@@ -52,6 +52,9 @@ test('customer dashboard shows self-service, fetches the selected Key only on cl
   await expect(dashboard.getByText('5,835')).toBeVisible();
   await expect(dashboard.getByRole('heading', { name: '我的用量' })).toBeVisible();
   await expect(dashboard.getByRole('tab', { name: '今日' })).toHaveAttribute('aria-selected', 'true');
+  const allLogs = dashboard.getByRole('region', { name: '我的用量' }).getByRole('link', { name: '查看全部用量日志' });
+  await expect(allLogs).toBeVisible();
+  await expect(allLogs).toHaveAttribute('href', '/logs?range=all');
   const plans = dashboard.getByRole('region', { name: '我的订阅' });
   await expect(plans).toContainText('我的月度套餐');
   await expect(plans).toContainText('2,366 额度');

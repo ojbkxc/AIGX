@@ -862,11 +862,17 @@ pub async fn handle_report_overview(
     headers: HeaderMap,
     Query(q): Query<ReportQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (user_filter, _is_admin) = report_scope(&state, &headers).await?;
+    let (user_filter, is_admin) = report_scope(&state, &headers).await?;
     let (from, to, from_ts) = resolve_window(q.days, q.start.as_deref(), q.end.as_deref());
+    let offset = crate::config::report_tz_offset();
+    let to_ts_end = date_start_ts_at(&to, offset) + 86_400 - 1;
+    let aggregated = state.log_store.daily.agg_available();
+    let marker = state.log_store.daily.tz_marker();
+    let cache_window =
+        format!("{from}:{to}:{from_ts}:{to_ts_end}:{offset}:{aggregated}:{marker:?}:{is_admin}");
     let data = cached_report(
         "overview",
-        &format!("{from}:{to}"),
+        &cache_window,
         user_filter.clone(),
         120,
         {
@@ -927,7 +933,7 @@ pub async fn handle_report_overview(
                 // streak 锚定「今天」而非窗口尾（窗口尾若是过去的自定义 end，
                 // 连续天数按 A2A 语义仍从今日往前数）。
                 let streak = daily_agg::streak_days(&present, &daily_agg::today_key());
-                return json!({
+                let mut result = json!({
                     "total_requests": total,
                     "success_requests": success,
                     "success_rate": if total > 0 { (success as f64 / total as f64 * 10000.0).round() / 100.0 } else { 0.0 },
@@ -940,8 +946,21 @@ pub async fn handle_report_overview(
                         .map(|(model, count)| json!({ "model": model, "count": count }))
                         .collect::<Vec<Value>>(),
                 });
+                // An unknown/migrating marker or the server-local offset sentinel cannot
+                // establish that these stored civil-day buckets use the current bounds.
+                if !is_admin
+                    && offset != 0
+                    && aggregated
+                    && marker == Some(offset)
+                    && state.log_store.daily.agg_available()
+                    && state.log_store.daily.tz_marker() == marker
+                    && crate::config::report_tz_offset() == offset
+                    && from_ts == date_start_ts_at(&from, offset)
+                {
+                    result["effective_window"] = overview_effective_window(&from, &to, from_ts, to_ts_end);
+                }
+                return result;
             }
-            let to_ts_end = date_start_ts(&to) + 86_400 - 1;
             let logs = state.log_store.requests.all_sorted_asc();
 
             let mut total = 0u64;
@@ -982,7 +1001,7 @@ pub async fn handle_report_overview(
             top_models.truncate(5);
             let streak = daily_agg::streak_days(&days_seen, &daily_agg::today_key());
 
-            json!({
+            let mut result = json!({
                 "total_requests": total,
                 "success_requests": success,
                 "success_rate": if total > 0 { (success as f64 / total as f64 * 10000.0).round() / 100.0 } else { 0.0 },
@@ -994,11 +1013,26 @@ pub async fn handle_report_overview(
                 "top_models": top_models.into_iter()
                     .map(|(model, count)| json!({ "model": model, "count": count }))
                     .collect::<Vec<Value>>(),
-            })
+            });
+            if !is_admin
+                && !aggregated
+                && marker.is_none_or(|stored| stored == offset)
+                && !state.log_store.daily.agg_available()
+                && state.log_store.daily.tz_marker() == marker
+                && crate::config::report_tz_offset() == offset
+            {
+                result["effective_window"] = overview_effective_window(&from, &to, from_ts, to_ts_end);
+            }
+            result
             }
         },
     ).await;
     Ok(Json(json!({ "success": true, "data": data })))
+}
+
+/// One inclusive request-log interval from the same cached overview computation.
+fn overview_effective_window(from: &str, to: &str, from_ts: i64, to_ts_end: i64) -> Value {
+    json!({ "start_date": from, "end_date": to, "start_unix": from_ts, "end_unix": to_ts_end })
 }
 
 // ── 报表内存缓存 ────────────────────────────────────────────────────────────
@@ -1568,6 +1602,19 @@ mod tests {
     }
 
     /// days 语义 = 含今天的 N 个自然日（A2A 口径），from_ts 对齐日起点。
+    #[test]
+    fn overview_window_serializes_inclusive_request_log_boundaries() {
+        let from = "2026-01-01";
+        let to = "2026-01-03";
+        let start = date_start_ts_at(from, 8);
+        let end = date_start_ts_at(to, 8) + 86_400 - 1;
+        let window = overview_effective_window(from, to, start, end);
+        assert_eq!(window["start_date"], from);
+        assert_eq!(window["end_date"], to);
+        assert_eq!(window["start_unix"], 1_767_225_600_i64 - 8 * 3600);
+        assert_eq!(window["end_unix"], start + 3 * 86_400 - 1);
+    }
+
     #[test]
     fn resolve_window_days_is_calendar_inclusive() {
         let (from, to, from_ts) = resolve_window(30, None, None);

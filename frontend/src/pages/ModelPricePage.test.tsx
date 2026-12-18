@@ -2328,6 +2328,23 @@ describe('ModelPricePage — 当前账户的费用试算', () => {
   const scenario = { model: 'gpt-4o-mini', input_tokens: 10000, output_tokens: 2000, group: 'default' };
   const quote = { currency: 'CNY', amount_cny: 0.041, quota: 41, billing_mode: 'token', basis: 'token' };
   const submit = () => fireEvent.click(screen.getByRole('button', { name: '计算预估费用' }));
+  it('fills the localized token preset without requesting an estimate and preserves field editability', async () => {
+    stubPricingApi();
+    renderPage();
+    const dialog = within(await openQuote());
+    const presets = within(dialog.getByRole('group', { name: '常用 Token 量' }));
+    expect(presets.getByRole('button', { name: '输入 10,000 / 输出 2,000 Token' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(presets.getByRole('button', { name: '输入 1,000 / 输出 500 Token' }));
+    const input = dialog.getByLabelText('输入 Token 数') as HTMLInputElement;
+    const output = dialog.getByLabelText('输出 Token 数') as HTMLInputElement;
+    expect(input.value).toBe('1000');
+    expect(output.value).toBe('500');
+    fireEvent.change(output, { target: { value: '650' } });
+    expect(output.value).toBe('650');
+    expect(presets.getAllByRole('button', { pressed: false })).toHaveLength(3);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/pricing/estimate'))).toBe(false);
+  });
+
   it('sends the explicit scenario once on submit; never reuses the legacy estimate or display currency', async () => {
     localStorage.setItem('mpg:display', JSON.stringify({ currency: 'USD', unit: '1m' }));
     stubPricingApi();
@@ -2507,7 +2524,12 @@ it('quotes the same explicit scenario for selected models, renders partial resul
   const pending = () => new Promise<Response>(resolve => { finished.push(resolve); });
   fetchMock.mockImplementationOnce(pending).mockImplementationOnce(pending);
   fireEvent.click(dialog.getByRole('button', { name: '计算预估费用' }));
-  fireEvent.change(dialog.getByLabelText('输入 Token 数'), { target: { value: '10001' } });
+  const presets = within(dialog.getByRole('group', { name: '常用 Token 量' }));
+  fireEvent.click(presets.getByRole('button', { name: '输入 10,000 / 输出 2,000 Token' }));
+  expect(quoteCalls().slice(-2).every(([, options]) => !options.signal.aborted)).toBe(true);
+  fireEvent.click(presets.getByRole('button', { name: '输入 50,000 / 输出 10,000 Token' }));
+  expect(quoteCalls()).toHaveLength(4);
+  expect((dialog.getByLabelText('输入 Token 数') as HTMLInputElement).value).toBe('50000');
   expect(quoteCalls().slice(-2).every(([, options]) => options.signal.aborted)).toBe(true);
   await act(async () => { finished.forEach(resolve => resolve(quoteResponse('gpt-4o-mini'))); });
   expect(dialog.queryByTestId('account-quote-result')).toBeNull();

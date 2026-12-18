@@ -1,4 +1,9 @@
 {
+  "查看全部用量日志": "View all usage logs",
+  "查看该时段的用量日志": "View usage logs for this period",
+  "常用 Token 量": "Common token counts",
+  "输入 {{input}} / 输出 {{output}} Token": "{{input}} input / {{output}} output tokens",
+  "选择预设只填入数字，不会发起试算。": "Presets fill in numbers only; they do not run an estimate.",
   "对比试算": "Compare estimates",
   "对比试算最多支持 3 个模型。": "Compare estimates for up to 3 models.",
   "查看当前模型价格（非本笔扣费）": "View current model pricing (not this request’s charge)",

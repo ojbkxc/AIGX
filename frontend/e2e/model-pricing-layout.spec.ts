@@ -49,6 +49,15 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   await expect(comparison.getByText('token-only', { exact: true })).toBeVisible();
   await expect(comparison.getByText('token-dual', { exact: true })).toBeVisible();
   await expect(comparison.getByRole('textbox', { name: '输出 Token 数' })).toHaveValue('2000');
+  const quoteRequests: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/pricing/estimate') quoteRequests.push(request.url());
+  });
+  const presets = comparison.getByRole('group', { name: '常用 Token 量' });
+  await presets.getByRole('button', { name: '输入 1,000 / 输出 500 Token' }).click();
+  await expect(comparison.getByRole('textbox', { name: '输入 Token 数' })).toHaveValue('1000');
+  await expect(comparison.getByRole('textbox', { name: '输出 Token 数' })).toHaveValue('500');
+  expect(quoteRequests).toHaveLength(0);
   await comparison.getByRole('button', { name: '关闭' }).click();
   await expect(comparison).toHaveCount(0);
 

@@ -17,6 +17,29 @@ import { ConsumptionPanel } from './TrendPanels';
 import CustomerKeyCopy from './CustomerKeyCopy';
 import DashboardInvitationCard from './DashboardInvitationCard';
 import { currentCustomerPlans } from './customer-plan-summary';
+import { readLogLinkFilters } from '../../lib/log-filter-link';
+import { requestLogFiltersQuery } from '../../lib/request-log-query';
+
+type CustomerOverview = OverviewData & { effective_window?: unknown };
+
+function customerUsageLogPath(raw: unknown): string {
+  if (typeof raw !== 'object' || raw === null) return '/logs?range=all';
+  const { start_date, end_date, start_unix, end_unix } = raw as Record<string, unknown>;
+  if (typeof start_date !== 'string' || typeof end_date !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(start_date) || !/^\d{4}-\d{2}-\d{2}$/.test(end_date) ||
+      !Number.isSafeInteger(start_unix) || !Number.isSafeInteger(end_unix) || start_date > end_date) {
+    return '/logs?range=all';
+  }
+  const params = new URLSearchParams({ start: start_date, end: end_date });
+  const { start, end } = readLogLinkFilters(params);
+  if (!start || !end) return '/logs?range=all';
+  const query = requestLogFiltersQuery({ user: '', channel: '', model: '', status: '', client: '', keyword: '', start, end });
+  // The existing Logs contracts interpret civil dates in the viewer's local timezone.
+  // Only advertise an exact drill-down when both inclusive instants survive that round trip.
+  return query.start === start_unix && query.end === end_unix
+    ? `/logs?${params.toString()}` : '/logs?range=all';
+}
+
 
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
@@ -58,11 +81,11 @@ export default function CustomerDashboard(): JSX.Element {
   });
   const usage = useQuery({
     queryKey: [...dataSource, 'usage', win],
-    queryFn: async (): Promise<OverviewData> => {
+    queryFn: async (): Promise<CustomerOverview> => {
       const session = getToken();
       const res = await api.getReportOverview(win);
       if (!session || session !== getToken() || res.success !== true || !res.data) throw new Error();
-      return res.data as OverviewData;
+      return res.data as CustomerOverview;
     },
     gcTime: 0,
     retry: false,
@@ -123,6 +146,7 @@ export default function CustomerDashboard(): JSX.Element {
   const wallet = account.isSuccess ? account.data.wallet : undefined;
   const balance = wallet?.available;
   const actual = usage.isSuccess ? usage.data : undefined;
+  const usageLogPath = customerUsageLogPath(actual?.effective_window);
   const tokenCount = finite(actual?.input_tokens) && finite(actual?.output_tokens)
     ? actual.input_tokens + actual.output_tokens : undefined;
   const summary = [
@@ -208,7 +232,10 @@ export default function CustomerDashboard(): JSX.Element {
           </dd></div>)}
         </dl>}
         <div className="customer-home-actions">
-          <Link to="/logs">{t('用量日志')}<ArrowUpRight size={13} aria-hidden="true" /></Link>
+          <Link to={usageLogPath}>
+            {t(usageLogPath === '/logs?range=all' ? '查看全部用量日志' : '查看该时段的用量日志')}
+            <ArrowUpRight size={13} aria-hidden="true" />
+          </Link>
         </div>
         <details className="customer-trend" onToggle={(event) => setChartOpen(event.currentTarget.open)}>
           <summary>{t('查看用量趋势')}</summary>
