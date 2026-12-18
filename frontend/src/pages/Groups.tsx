@@ -497,7 +497,7 @@ export default function Groups(): JSX.Element {
           </div>
           {form.model_mode === 'selected' ? (
             <>
-              <MultiSelect value={form.allowed_models} options={modelsQuery.data ?? []}
+              <MultiSelect checkboxOptions value={form.allowed_models} options={modelsQuery.data ?? []}
                 onChange={allowed_models => setForm(prev => ({ ...prev, allowed_models }))}
                 placeholder={t('搜索或输入对外模型 ID')}
                 emptyHint={t('暂无模型候选，可输入完整对外模型 ID 后按回车。')} />

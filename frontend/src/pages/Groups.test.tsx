@@ -124,9 +124,15 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     fireEvent.click(screen.getByRole('radio', { name: '仅允许所选模型' }));
     const search = screen.getByRole('combobox');
     fireEvent.change(search, { target: { value: 'deep' } });
-    fireEvent.mouseDown(await screen.findByRole('option', { name: 'deepseek-flash' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'deepseek-flash' }));
+    expect(search.getAttribute('aria-expanded')).toBe('true');
+    expect((search as HTMLInputElement).value).toBe('deep');
+    expect(screen.getByRole('option', { name: 'deepseek-flash' }).getAttribute('aria-selected')).toBe('true');
     fireEvent.change(search, { target: { value: 'qwen' } });
-    fireEvent.mouseDown(screen.getByRole('option', { name: 'qwen-plus' }));
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(screen.getByRole('option', { name: 'qwen-plus' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.change(search, { target: { value: 'unsubmitted-model' } });
+    fireEvent.blur(search);
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => (c[1] as RequestInit)?.method === 'POST')).toBe(true));
     expect(lastGroupWriteBody()).toMatchObject({
@@ -146,7 +152,12 @@ describe('Groups 样板 — FormDialog 生命周期', () => {
     await screen.findByText('ViP+Team');
     fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
     expect((screen.getByRole('radio', { name: '仅允许所选模型' }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.mouseDown(screen.getByRole('button', { name: '移除 gpt-4' }));
+    const search = screen.getByRole('combobox');
+    fireEvent.change(search, { target: { value: 'GPT-4' } });
+    const previous = screen.getByRole('option', { name: 'gpt-4' });
+    expect(previous.getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(previous);
+    expect(screen.queryByRole('button', { name: '移除 gpt-4' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(await screen.findByText('请至少选择一个模型，或明确选择允许全部模型。')).toBeTruthy();
     expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PUT')).toBe(false);

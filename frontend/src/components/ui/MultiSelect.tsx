@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import './MultiSelect.css';
 
 export interface MultiSelectProps {
@@ -15,6 +15,8 @@ export interface MultiSelectProps {
   allowFreeText?: boolean;
   /** 候选为空时的提示（如「暂无可选模型」） */
   emptyHint?: string;
+  /** Keep checked rows in the dropdown and toggle without clearing the search. */
+  checkboxOptions?: boolean;
 }
 
 /**
@@ -34,6 +36,7 @@ export default function MultiSelect({
   disabled,
   allowFreeText = true,
   emptyHint,
+  checkboxOptions = false,
 }: MultiSelectProps): JSX.Element {
   const { t } = useTranslation();
   const [text, setText] = useState('');
@@ -50,13 +53,14 @@ export default function MultiSelect({
   // 大小写不敏感去重：已选集合（提交给后端的是首次选中的写法）
   const selectedLower = useMemo(() => new Set(value.map((v) => v.toLowerCase())), [value]);
 
-  /** 候选中剔除已选项，再按输入过滤 */
+  /** Checkbox mode also shows saved IDs missing from the current model catalog. */
   const visible = useMemo(() => {
     const q = text.trim().toLowerCase();
-    return options
-      .filter((o) => !selectedLower.has(o.toLowerCase()))
-      .filter((o) => (q ? o.toLowerCase().includes(q) : true));
-  }, [options, selectedLower, text]);
+    const candidates = checkboxOptions
+      ? [...new Map([...options, ...value].map(o => [o.toLowerCase(), o])).values()]
+      : options.filter(o => !selectedLower.has(o.toLowerCase()));
+    return candidates.filter(o => !q || o.toLowerCase().includes(q)).slice(0, 200);
+  }, [checkboxOptions, options, selectedLower, text, value]);
 
   useEffect(() => {
     if (!open) return;
@@ -80,6 +84,16 @@ export default function MultiSelect({
 
   const remove = (option: string): void => {
     onChange(value.filter((v) => v !== option));
+  };
+
+  const pick = (option: string): void => {
+    if (!checkboxOptions) {
+      add(option);
+    } else if (selectedLower.has(option.toLowerCase())) {
+      onChange(value.filter(v => v.toLowerCase() !== option.toLowerCase()));
+    } else {
+      onChange([...value, option]);
+    }
   };
 
   const clamp = (i: number): number => Math.max(0, Math.min(visible.length - 1, i));
@@ -128,7 +142,7 @@ export default function MultiSelect({
           ref={inputRef}
           className="ms-input"
           value={text}
-          placeholder={value.length === 0 ? placeholder : ''}
+          placeholder={checkboxOptions || value.length === 0 ? placeholder : ''}
           disabled={disabled}
           role="combobox"
           aria-autocomplete="list"
@@ -142,6 +156,7 @@ export default function MultiSelect({
             setIdx(0);
           }}
           onKeyDown={(e) => {
+            if (checkboxOptions && e.nativeEvent.isComposing) return;
             if (e.key === 'ArrowDown') {
               e.preventDefault();
               if (!open) setOpen(true);
@@ -152,11 +167,12 @@ export default function MultiSelect({
             } else if (e.key === 'Enter') {
               e.preventDefault();
               const candidate = visible[clamp(idx)];
-              if (open && candidate) add(candidate);
+              if (open && candidate) pick(candidate);
               else commitText();
             } else if (e.key === 'Backspace' && !text && value.length > 0) {
               remove(value[value.length - 1]);
             } else if (e.key === 'Escape') {
+              if (checkboxOptions && !open) return;
               // 本地关闭下拉即可，必须阻止冒泡：弹窗（useDialogBehavior 在
               // document 上监听 Escape）若也收到，会把整张弹窗一起关掉——
               // 嵌套下拉的 Escape 与弹窗的 Escape 是两件事，不能联动。
@@ -169,31 +185,36 @@ export default function MultiSelect({
             }
           }}
           onBlur={() => {
-            if (text.trim()) commitText();
+            if (checkboxOptions) {
+              setOpen(false);
+              setText('');
+            } else if (text.trim()) commitText();
           }}
         />
       </div>
       {open && visible.length > 0 && (
-        <div className="ms-list" role="listbox" id={listId}>
-          {visible.slice(0, 200).map((option, i) => (
+        <div className="ms-list" role="listbox" id={listId} aria-multiselectable={checkboxOptions || undefined}>
+          {visible.map((option, i) => (
             <button
               type="button"
               key={option}
               role="option"
               id={optionId(i)}
-              aria-selected={false}
-              className={`ms-item${i === clamp(idx) ? ' hover' : ''}`}
+              aria-selected={checkboxOptions && selectedLower.has(option.toLowerCase())}
+              className={`ms-item${checkboxOptions ? ' ms-item-checkable' : ''}${i === clamp(idx) ? ' hover' : ''}`}
               onMouseDown={(e) => {
                 e.preventDefault();
-                add(option);
+                if (!checkboxOptions) pick(option);
                 // 选中后把焦点显式还原到输入框：多选要支持连续勾选，且保证后续
                 // Escape 落在输入框上被本地处理（否则冒泡到弹窗的 useDialogBehavior
                 // 会把整张弹窗一起关掉，与「关下拉」的语义冲突）。
                 inputRef.current?.focus();
               }}
+              onClick={checkboxOptions ? () => pick(option) : undefined}
               onMouseEnter={() => setIdx(i)}
             >
-              {option}
+              {checkboxOptions && <span className="ms-option-check" aria-hidden="true"><Check size={12} /></span>}
+              <span>{option}</span>
             </button>
           ))}
         </div>
