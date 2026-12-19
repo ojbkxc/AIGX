@@ -547,7 +547,10 @@ fn official_fetch_error(
             "Official plugin response did not match the required size",
             StatusCode::BAD_GATEWAY,
         ),
-        FetchError::Timeout => ("Official plugin request timed out", StatusCode::GATEWAY_TIMEOUT),
+        FetchError::Timeout => (
+            "Official plugin request timed out",
+            StatusCode::GATEWAY_TIMEOUT,
+        ),
     };
     error_response(text, status)
 }

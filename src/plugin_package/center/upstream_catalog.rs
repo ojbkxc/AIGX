@@ -148,12 +148,10 @@ impl FeedKind {
                     if let Some(mut discovered) = self.release(id, category, release) {
                         // Discovery tolerates legacy omissions; only explicit
                         // opt-in metadata is eligible for the task bridge.
-                        discovered.official_task_delivery &= row
-                            .get("protocol")
-                            .and_then(Value::as_u64)
-                            == Some(1)
-                            && row.get("enabled").and_then(Value::as_bool) == Some(true)
-                            && row.get("requireSigned").and_then(Value::as_bool) == Some(true);
+                        discovered.official_task_delivery &=
+                            row.get("protocol").and_then(Value::as_u64) == Some(1)
+                                && row.get("enabled").and_then(Value::as_bool) == Some(true)
+                                && row.get("requireSigned").and_then(Value::as_bool) == Some(true);
                         releases.push(discovered);
                     }
                 }
@@ -214,9 +212,9 @@ impl FeedKind {
             && category == Some(Category::ScheduledTask)
             && value.get("draft").and_then(Value::as_bool) == Some(false)
             && value.get("prerelease").and_then(Value::as_bool) == Some(false)
-            && artifact.as_ref().is_some_and(|pin| {
-                exact_storage_delivery(id, release_ref, &pin.version, value)
-            });
+            && artifact
+                .as_ref()
+                .is_some_and(|pin| exact_storage_delivery(id, release_ref, &pin.version, value));
         Some(DiscoveredRelease {
             release_ref: release_ref.to_owned(),
             prerelease: value.get("prerelease").and_then(Value::as_bool) == Some(true),
@@ -234,9 +232,9 @@ fn exact_storage_delivery(id: &str, release_ref: &str, version: &str, release: &
         return false;
     };
     let name = format!("{id}-{version}-task-script.zip");
-    let mut matches = assets.iter().filter(|asset| {
-        asset.get("name").and_then(Value::as_str) == Some(name.as_str())
-    });
+    let mut matches = assets
+        .iter()
+        .filter(|asset| asset.get("name").and_then(Value::as_str) == Some(name.as_str()));
     let Some(asset) = matches.next() else {
         return false;
     };

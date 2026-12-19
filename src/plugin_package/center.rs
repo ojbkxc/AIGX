@@ -968,7 +968,10 @@ impl<'a> Registry<'a> {
         catalog_bytes: &[u8],
         actor: String,
     ) -> anyhow::Result<SourceView> {
-        anyhow::ensure!(!target.needs_official_task_transport(), Refusal::NotInstallable);
+        anyhow::ensure!(
+            !target.needs_official_task_transport(),
+            Refusal::NotInstallable
+        );
         self.record_refresh_inner(target, catalog_bytes, actor)
     }
 
@@ -978,7 +981,10 @@ impl<'a> Registry<'a> {
         catalog: official_task::DirectCatalog,
         actor: String,
     ) -> anyhow::Result<SourceView> {
-        anyhow::ensure!(target.needs_official_task_transport(), Refusal::NotInstallable);
+        anyhow::ensure!(
+            target.needs_official_task_transport(),
+            Refusal::NotInstallable
+        );
         self.record_refresh_inner(target, catalog.bytes(), actor)
     }
 

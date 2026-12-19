@@ -6,9 +6,8 @@ use reqwest::{header, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    verify_package_bytes, Book, Category, DeclaredSignature, DigestState,
-    FeedKind, PackageTarget, Refusal, Registry, SignatureState, SourceSignatureFormat,
-    VerificationState,
+    verify_package_bytes, Book, Category, DeclaredSignature, DigestState, FeedKind, PackageTarget,
+    Refusal, Registry, SignatureState, SourceSignatureFormat, VerificationState,
 };
 use crate::plugin_package::PackageKind;
 
@@ -124,7 +123,10 @@ fn target(
             && !source.trusted_keys.is_empty(),
         Refusal::NotInstallable
     );
-    let snapshot = book.snapshots.get(source_id).ok_or(Refusal::SnapshotMissing)?;
+    let snapshot = book
+        .snapshots
+        .get(source_id)
+        .ok_or(Refusal::SnapshotMissing)?;
     anyhow::ensure!(
         snapshot.official_task_transport
             && snapshot.source_revision == source.revision
@@ -166,7 +168,10 @@ fn target(
                 .is_some_and(|artifact| artifact.version == input.version)
     });
     let release = same_version.next().ok_or(Refusal::ReleaseNotFound)?;
-    anyhow::ensure!(same_version.next().is_none(), Refusal::VersionEvidenceConflict);
+    anyhow::ensure!(
+        same_version.next().is_none(),
+        Refusal::VersionEvidenceConflict
+    );
     let asset = release.artifact.as_ref().ok_or(Refusal::ReleaseNotFound)?;
     anyhow::ensure!(
         release.official_task_delivery

@@ -114,11 +114,15 @@ fn read_only_future_task_never_creates_an_install_preview_and_rejects_old_epoch(
     let first = refresh(&registry, configured.revision, first_feed);
     assert!(first.snapshot.as_ref().unwrap().entries.is_empty());
     let request = input(&first, &id, "2.5.0", "task-2.5.0", &first_pin);
-    let stale = registry.prepare_official_task(SOURCE, request.clone()).unwrap();
+    let stale = registry
+        .prepare_official_task(SOURCE, request.clone())
+        .unwrap();
     let before = serde_json::to_vec(&registry.load_book().unwrap().unwrap()).unwrap();
     let result = registry
         .verify_official_task_read_only(
-            registry.prepare_official_task(SOURCE, request.clone()).unwrap(),
+            registry
+                .prepare_official_task(SOURCE, request.clone())
+                .unwrap(),
             &first_zip,
         )
         .unwrap();
@@ -128,7 +132,11 @@ fn read_only_future_task_never_creates_an_install_preview_and_rejects_old_epoch(
     assert_eq!(result.module_sha256.as_deref(), Some(module_pin.as_str()));
     let artifacts = super::super::ArtifactStore::new(dir.path());
     assert!(artifacts
-        .verify_archive(&first_pin, first_zip.len() as u64, PackageKind::ScheduledTask)
+        .verify_archive(
+            &first_pin,
+            first_zip.len() as u64,
+            PackageKind::ScheduledTask
+        )
         .is_err());
     assert_eq!(
         before,
@@ -149,16 +157,24 @@ fn read_only_future_task_never_creates_an_install_preview_and_rejects_old_epoch(
             ACTOR.to_owned(),
         )
         .unwrap_err();
-    assert!(matches!(approval.downcast::<Refusal>(), Ok(Refusal::PreviewMissing)));
+    assert!(matches!(
+        approval.downcast::<Refusal>(),
+        Ok(Refusal::PreviewMissing)
+    ));
 
     let second_zip = zip(&id, "2.6.0");
     let second_pin = hex::encode(Sha256::digest(&second_zip));
     let next_request = input(&first, &id, "2.6.0", "task-2.6.0", &second_pin);
-    assert!(registry.prepare_official_task(SOURCE, next_request).is_err());
+    assert!(registry
+        .prepare_official_task(SOURCE, next_request)
+        .is_err());
     let second_feed = feed(
         &id,
         51,
-        &[first_release, release(&id, "task-2.6.0", "2.6.0", &second_zip)],
+        &[
+            first_release,
+            release(&id, "task-2.6.0", "2.6.0", &second_zip),
+        ],
     );
     let same_revision = registry
         .prepare_refresh(
@@ -171,16 +187,25 @@ fn read_only_future_task_never_creates_an_install_preview_and_rejects_old_epoch(
     assert!(registry
         .record_official_task_refresh(
             same_revision,
-            DirectCatalog(feed(&id, 50, &[release(&id, "task-2.6.0", "2.6.0", &second_zip)])),
+            DirectCatalog(feed(
+                &id,
+                50,
+                &[release(&id, "task-2.6.0", "2.6.0", &second_zip)]
+            )),
             ACTOR.to_owned(),
         )
         .is_err());
     let second = refresh(&registry, configured.revision, second_feed);
-    assert!(registry.verify_official_task_read_only(stale, &first_zip).is_err());
+    assert!(registry
+        .verify_official_task_read_only(stale, &first_zip)
+        .is_err());
     assert!(registry.prepare_official_task(SOURCE, request).is_err());
     let build_target = || {
         registry
-            .prepare_official_task(SOURCE, input(&second, &id, "2.6.0", "task-2.6.0", &second_pin))
+            .prepare_official_task(
+                SOURCE,
+                input(&second, &id, "2.6.0", "task-2.6.0", &second_pin),
+            )
             .unwrap()
     };
     let wrong = registry
@@ -242,15 +267,23 @@ fn unknown_signer_and_ambiguous_or_unpinned_delivery_never_produce_evidence() {
     assert!(invalid.module_sha256.is_none());
 
     let mut wrong_url = asset.clone();
-    wrong_url["assets"][0]["browser_download_url"] =
-        json!("https://agent2api.dev/other");
+    wrong_url["assets"][0]["browser_download_url"] = json!("https://agent2api.dev/other");
     let mut duplicate = asset.clone();
-    duplicate["assets"].as_array_mut().unwrap().push(asset["assets"][0].clone());
+    duplicate["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(asset["assets"][0].clone());
     let mut prerelease = asset.clone();
     prerelease["prerelease"] = json!(true);
     let mut missing_pin = asset.clone();
-    missing_pin["assets"][0].as_object_mut().unwrap().remove("digest");
-    for (i, bad) in [wrong_url, duplicate, prerelease, missing_pin].into_iter().enumerate() {
+    missing_pin["assets"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("digest");
+    for (i, bad) in [wrong_url, duplicate, prerelease, missing_pin]
+        .into_iter()
+        .enumerate()
+    {
         let bad_feed = feed(id, (i + 2) as u64, &[bad]);
         let current = refresh(&registry, configured.revision, bad_feed);
         assert!(registry
@@ -277,7 +310,10 @@ fn unknown_signer_and_ambiguous_or_unpinned_delivery_never_produce_evidence() {
         .record_official_task_refresh(incomplete, DirectCatalog(b"{}".to_vec()), ACTOR.to_owned())
         .is_err());
     let persisted = registry.list_sources().unwrap().pop().unwrap();
-    assert_eq!(persisted.snapshot.unwrap().revision, ambiguous.snapshot.unwrap().revision);
+    assert_eq!(
+        persisted.snapshot.unwrap().revision,
+        ambiguous.snapshot.unwrap().revision
+    );
 }
 
 #[test]
@@ -302,7 +338,10 @@ fn detached_source_cannot_use_official_bridge_and_request_has_no_url_input() {
         .unwrap();
     let archive_pin = hex::encode(Sha256::digest(&archive));
     assert!(registry
-        .prepare_official_task(SOURCE, input(&current, "fixture", "1.0", "v1.0", &archive_pin))
+        .prepare_official_task(
+            SOURCE,
+            input(&current, "fixture", "1.0", "v1.0", &archive_pin)
+        )
         .is_err());
     assert!(serde_json::from_value::<VerifyOfficialTaskInput>(json!({
         "plugin_id": "fixture", "version": "1.0", "release_ref": "v1.0",
@@ -317,8 +356,14 @@ fn detached_source_cannot_use_official_bridge_and_request_has_no_url_input() {
 fn transport_requires_vetted_route_direct_full_response_and_exact_size() {
     let published: SocketAddr = "1.1.1.1:443".parse().unwrap();
     let unrelated = "127.0.0.1:443".parse().unwrap();
-    assert_eq!(vetted_addresses([published, published]).unwrap(), [published]);
-    assert_eq!(vetted_addresses([published, unrelated]), Err(FetchError::Address));
+    assert_eq!(
+        vetted_addresses([published, published]).unwrap(),
+        [published]
+    );
+    assert_eq!(
+        vetted_addresses([published, unrelated]),
+        Err(FetchError::Address)
+    );
     let headers = header::HeaderMap::new();
     for status in [StatusCode::FOUND, StatusCode::PARTIAL_CONTENT] {
         assert_eq!(
@@ -376,7 +421,9 @@ async fn fixed_public_status_watch_reaches_read_only_bridge_through_pinned_tls()
         .prepare_official_task(SOURCE, input(&published, ID, VERSION, TAG, PIN))
         .unwrap();
     let original = target.download().await.unwrap();
-    let report = registry.verify_official_task_read_only(target, &original).unwrap();
+    let report = registry
+        .verify_official_task_read_only(target, &original)
+        .unwrap();
     assert_eq!(report.verification_state, VerificationState::Verified);
     assert_eq!(report.module_binding, Some("matched_publisher_signature"));
     assert_eq!(report.module_sha256.as_deref(), Some(MODULE));
