@@ -88,6 +88,8 @@ pub const PROVIDER_CAPABILITIES: &[&str] = &[
     "http.managed-task.v1",
     "http.codearts-session.v1",
     "login.codearts.v1",
+    "credential.codearts-refresh.v1",
+    "credentials.legacy-import.v1",
     "desktop.credentials.v1",
     "http.doubao-turn.v1",
     "crypto.deepseek-pow.v1",
@@ -298,6 +300,15 @@ pub struct PermissionPolicy {
     pub captcha: bool,
     pub memory_mib: Option<usize>,
     pub concurrency: Option<usize>,
+    /// Provider id declared by `pack.json` (`providers[0].id`). Used for
+    /// provider-specific capability restrictions and provider-scoped host
+    /// state/settings/locks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// Native helper ids declared by `wasm.json` (`helpers`). Only permitted
+    /// together with `native.helpers.v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub helpers: Vec<String>,
 }
 
 impl PermissionPolicy {
@@ -312,11 +323,23 @@ impl PermissionPolicy {
             captcha: false,
             memory_mib: None,
             concurrency: None,
+            provider_id: None,
+            helpers: Vec::new(),
         }
     }
 
     pub fn allows_capability(&self, capability: &str) -> bool {
         self.capabilities.contains(capability)
+    }
+
+    /// Provider id for provider-family policies, falling back to the declared
+    /// provider metadata when absent.
+    pub fn provider_id(&self) -> Option<&str> {
+        self.provider_id.as_deref()
+    }
+
+    pub fn has_helper(&self, helper: &str) -> bool {
+        self.helpers.iter().any(|item| item == helper)
     }
 
     /// Build a provider (agent/web) policy from `pack.json` and `wasm.json`.
@@ -348,6 +371,12 @@ impl PermissionPolicy {
                 "provider package must declare exactly one provider",
             ));
         }
+        let provider_id = providers[0]
+            .get("id")
+            .and_then(|value| value.as_str())
+            .filter(|id| !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control))
+            .ok_or_else(|| PolicyError::new("provider pack misses a valid provider id"))?
+            .to_string();
         let wasm_obj = wasm
             .as_object()
             .ok_or_else(|| PolicyError::new("wasm.json must be an object"))?;
@@ -356,6 +385,8 @@ impl PermissionPolicy {
         }
         let requires = string_array(wasm_obj.get("requires"), 64, "requires")?;
         validate_provider_capabilities(&requires)?;
+        let helpers = string_array(wasm_obj.get("helpers"), 16, "helpers")?;
+        validate_provider_helpers(&provider_id, &requires, &helpers)?;
         let origin_strings = string_array(wasm_obj.get("origins"), 64, "origins")?;
         let mut origins = Vec::with_capacity(origin_strings.len());
         for raw in &origin_strings {
@@ -389,6 +420,8 @@ impl PermissionPolicy {
             captcha: false,
             memory_mib,
             concurrency,
+            provider_id: Some(provider_id),
+            helpers,
         })
     }
 
@@ -458,6 +491,8 @@ impl PermissionPolicy {
             captcha: false,
             memory_mib,
             concurrency: Some(1),
+            provider_id: None,
+            helpers: Vec::new(),
         })
     }
 
@@ -496,6 +531,8 @@ impl PermissionPolicy {
             captcha,
             memory_mib: Some(32),
             concurrency: Some(1),
+            provider_id: None,
+            helpers: Vec::new(),
         })
     }
 
@@ -858,6 +895,29 @@ fn validate_provider_capabilities(requires: &[String]) -> Result<(), PolicyError
         ("verification.claim.v1", &["verification.account.v1"][..]),
         ("tasks.v1", &["chat.stream.v1"][..]),
         ("desktop.launch.v1", &["accounts.cas.v1"][..]),
+        ("request.context.v1", &["chat.stream.v1"][..]),
+        (
+            "desktop.credentials.v1",
+            &["accounts.cas.v1", "login.forms.v1", "native.helpers.v1"][..],
+        ),
+        (
+            "http.codearts-session.v1",
+            &[
+                "http.v1",
+                "http.timeout.v1",
+                "accounts.cas.v1",
+                "chat.stream.v1",
+            ][..],
+        ),
+        ("login.codearts.v1", &["login.forms.v1", "sessions.v1"][..]),
+        (
+            "credential.codearts-refresh.v1",
+            &["accounts.cas.v1", "accounts.identity.v1"][..],
+        ),
+        (
+            "credentials.legacy-import.v1",
+            &["accounts.cas.v1", "login.forms.v1"][..],
+        ),
     ] {
         if has(capability) && dependencies.iter().any(|dep| !has(dep)) {
             return Err(PolicyError::new(format!(
@@ -870,6 +930,79 @@ fn validate_provider_capabilities(requires: &[String]) -> Result<(), PolicyError
     {
         return Err(PolicyError::new(
             "login.captcha.aliyun.v1 requires one of login.managed/interaction/sms",
+        ));
+    }
+    Ok(())
+}
+
+/// Provider-id and native-helper restrictions from the A2A manifest contract.
+fn validate_provider_helpers(
+    provider_id: &str,
+    requires: &[String],
+    helpers: &[String],
+) -> Result<(), PolicyError> {
+    let set: BTreeSet<&str> = requires.iter().map(String::as_str).collect();
+    let has = |name: &str| set.contains(name);
+    if !helpers.is_empty() && !has("native.helpers.v1") {
+        return Err(PolicyError::new(
+            "wasm.json helpers require native.helpers.v1",
+        ));
+    }
+    for helper in helpers {
+        if helper.is_empty()
+            || helper.len() > 128
+            || helper.chars().any(char::is_control)
+            || !helper
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+        {
+            return Err(PolicyError::new("wasm.json helper id is invalid"));
+        }
+        if let Some(rest) = helper.strip_prefix("desktop.credentials.") {
+            let helper_provider = rest.strip_suffix(".v1").unwrap_or("");
+            if helper_provider.is_empty() || helper_provider != provider_id {
+                return Err(PolicyError::new(
+                    "desktop.credentials helper does not match the provider",
+                ));
+            }
+        }
+    }
+    for capability in [
+        "http.codearts-session.v1",
+        "login.codearts.v1",
+        "credential.codearts-refresh.v1",
+    ] {
+        if has(capability) && provider_id != "codearts" {
+            return Err(PolicyError::new(format!(
+                "capability {capability} is only allowed for provider codearts"
+            )));
+        }
+    }
+    if has("credentials.legacy-import.v1")
+        && !matches!(
+            provider_id,
+            "raccoon" | "autoclaw" | "autoclaw-intl" | "catpaw" | "workbuddy" | "workbuddy-intl"
+        )
+    {
+        return Err(PolicyError::new(
+            "credentials.legacy-import.v1 is not allowed for this provider",
+        ));
+    }
+    if has("desktop.credentials.v1") {
+        let expected = format!("desktop.credentials.{provider_id}.v1");
+        if !helpers.iter().any(|helper| helper == &expected) {
+            return Err(PolicyError::new(
+                "desktop.credentials.v1 requires a provider-matching native helper",
+            ));
+        }
+    }
+    if helpers
+        .iter()
+        .any(|helper| helper == "desktop.refresh.raccoon.v1")
+        && (provider_id != "raccoon" || !has("desktop.credentials.v1"))
+    {
+        return Err(PolicyError::new(
+            "desktop.refresh.raccoon.v1 is only allowed for raccoon with desktop.credentials.v1",
         ));
     }
     Ok(())
@@ -1278,5 +1411,271 @@ mod tests {
         assert!(policy
             .authorize_task_url("https://api.example.com")
             .is_err());
+    }
+
+    fn original_pack(provider: &str) -> serde_json::Value {
+        json!({
+            "id": format!("agent2api-wasm-{provider}"),
+            "version": "0.1.0-beta.1",
+            "protocol": 1,
+            "provider_category": "agent",
+            "providers": [{"id": provider}],
+            "entry": {"wasm32-unknown-unknown": "provider.wasm"}
+        })
+    }
+
+    fn original_wasm(requires: &[&str], helpers: &[&str]) -> serde_json::Value {
+        json!({
+            "abi": 1,
+            "requires": requires,
+            "origins": ["https://example.com"],
+            "memory_mib": 64,
+            "concurrency": 8,
+            "helpers": helpers
+        })
+    }
+
+    #[test]
+    fn original_agent2providers_manifests_validate() {
+        let cases: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
+            (
+                "codearts",
+                vec![
+                    "http.v1",
+                    "http.timeout.v1",
+                    "accounts.cas.v1",
+                    "accounts.identity.v1",
+                    "clock.v1",
+                    "random.v1",
+                    "locks.v1",
+                    "state.v1",
+                    "catalog.v1",
+                    "catalog.accounts.v1",
+                    "login.forms.v1",
+                    "errors.v1",
+                    "credential.codearts-refresh.v1",
+                    "chat.stream.v1",
+                    "request.context.v1",
+                    "sessions.v1",
+                    "http.codearts-session.v1",
+                    "login.codearts.v1",
+                ],
+                vec![],
+            ),
+            (
+                "loomy",
+                vec![
+                    "http.v1",
+                    "accounts.cas.v1",
+                    "accounts.identity.v1",
+                    "locks.v1",
+                    "clock.v1",
+                    "random.v1",
+                    "state.v1",
+                    "catalog.v1",
+                    "catalog.accounts.v1",
+                    "chat.stream.v1",
+                    "protocol.convert.v1",
+                    "errors.v1",
+                    "login.forms.v1",
+                    "login.sms.v1",
+                    "login.interaction.v1",
+                    "images.v1",
+                    "resources.v1",
+                    "resources.fetch-public.v1",
+                    "native.helpers.v1",
+                    "desktop.credentials.v1",
+                ],
+                vec!["desktop.credentials.loomy.v1"],
+            ),
+            (
+                "raccoon",
+                vec![
+                    "http.v1",
+                    "http.timeout.v1",
+                    "accounts.cas.v1",
+                    "accounts.identity.v1",
+                    "clock.v1",
+                    "random.v1",
+                    "locks.v1",
+                    "state.v1",
+                    "catalog.v1",
+                    "settings.v1",
+                    "settings.schema.v1",
+                    "runtime.platform.v1",
+                    "runtime.architecture.v1",
+                    "chat.stream.v1",
+                    "errors.v1",
+                    "login.forms.v1",
+                    "login.interaction.v1",
+                    "native.helpers.v1",
+                    "desktop.credentials.v1",
+                    "images.v1",
+                    "resources.v1",
+                    "resources.fetch-public.v1",
+                    "credentials.legacy-import.v1",
+                ],
+                vec![
+                    "desktop.credentials.raccoon.v1",
+                    "desktop.refresh.raccoon.v1",
+                ],
+            ),
+            (
+                "workbuddy-intl",
+                vec![
+                    "http.v1",
+                    "http.timeout.v1",
+                    "accounts.cas.v1",
+                    "accounts.identity.v1",
+                    "clock.v1",
+                    "random.v1",
+                    "locks.v1",
+                    "state.v1",
+                    "catalog.v1",
+                    "chat.stream.v1",
+                    "protocol.convert.v1",
+                    "errors.v1",
+                    "login.forms.v1",
+                    "login.interaction.v1",
+                    "native.helpers.v1",
+                    "desktop.credentials.v1",
+                    "images.v1",
+                    "resources.v1",
+                    "resources.fetch-public.v1",
+                    "credentials.legacy-import.v1",
+                ],
+                vec!["desktop.credentials.workbuddy-intl.v1"],
+            ),
+            (
+                "workbuddy",
+                vec![
+                    "http.v1",
+                    "http.timeout.v1",
+                    "accounts.cas.v1",
+                    "accounts.identity.v1",
+                    "clock.v1",
+                    "random.v1",
+                    "locks.v1",
+                    "state.v1",
+                    "catalog.v1",
+                    "chat.stream.v1",
+                    "protocol.convert.v1",
+                    "errors.v1",
+                    "tasks.v1",
+                    "login.forms.v1",
+                    "login.interaction.v1",
+                    "native.helpers.v1",
+                    "desktop.credentials.v1",
+                    "images.v1",
+                    "resources.v1",
+                    "resources.fetch-public.v1",
+                    "credentials.legacy-import.v1",
+                ],
+                vec!["desktop.credentials.workbuddy.v1"],
+            ),
+        ];
+        for (provider, requires, helpers) in cases {
+            let policy = PermissionPolicy::provider_from_manifests(
+                &original_pack(provider),
+                &original_wasm(&requires, &helpers),
+            )
+            .unwrap_or_else(|error| panic!("{provider} manifest rejected: {error}"));
+            assert_eq!(policy.provider_id(), Some(provider));
+            assert_eq!(
+                policy.helpers,
+                helpers
+                    .iter()
+                    .map(|item| item.to_string())
+                    .collect::<Vec<_>>()
+            );
+            for capability in requires {
+                assert!(
+                    policy.allows_capability(capability),
+                    "{provider} {capability}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn codearts_and_desktop_capabilities_are_provider_scoped() {
+        let codearts_requires = [
+            "http.v1",
+            "http.timeout.v1",
+            "accounts.cas.v1",
+            "accounts.identity.v1",
+            "chat.stream.v1",
+            "credential.codearts-refresh.v1",
+            "http.codearts-session.v1",
+            "login.forms.v1",
+            "sessions.v1",
+            "login.codearts.v1",
+        ];
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("codearts"),
+            &original_wasm(&codearts_requires, &[])
+        )
+        .is_ok());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("demo"),
+            &original_wasm(&codearts_requires, &[])
+        )
+        .is_err());
+        let missing_identity: Vec<&str> = codearts_requires
+            .iter()
+            .copied()
+            .filter(|capability| *capability != "accounts.identity.v1")
+            .collect();
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("codearts"),
+            &original_wasm(&missing_identity, &[])
+        )
+        .is_err());
+
+        let legacy_requires = [
+            "accounts.cas.v1",
+            "login.forms.v1",
+            "credentials.legacy-import.v1",
+        ];
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("raccoon"),
+            &original_wasm(&legacy_requires, &[])
+        )
+        .is_ok());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("loomy"),
+            &original_wasm(&legacy_requires, &[])
+        )
+        .is_err());
+
+        let desktop_requires = [
+            "accounts.cas.v1",
+            "login.forms.v1",
+            "native.helpers.v1",
+            "desktop.credentials.v1",
+        ];
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("loomy"),
+            &original_wasm(&desktop_requires, &[])
+        )
+        .is_err());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("loomy"),
+            &original_wasm(&desktop_requires, &["desktop.credentials.raccoon.v1"])
+        )
+        .is_err());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("loomy"),
+            &original_wasm(&desktop_requires, &["desktop.credentials.loomy.v1"])
+        )
+        .is_ok());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("loomy"),
+            &original_wasm(
+                &["accounts.cas.v1", "login.forms.v1"],
+                &["desktop.credentials.loomy.v1"]
+            )
+        )
+        .is_err());
     }
 }

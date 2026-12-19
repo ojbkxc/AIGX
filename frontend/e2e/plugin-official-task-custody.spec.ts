@@ -1,7 +1,7 @@
 import { expect, loginAsAdmin, test } from './fixtures';
 
 // UI contract fixture: never downloads or executes an official package.
-test('管理员明确复核暂存原包，过期审批不重放或安装',async({page,pageErrors})=>{
+for (const privateInstall of [false, true]) test(privateInstall?'精确就绪后才显示并记录私有禁用安装':'管理员明确复核暂存原包，过期审批不重放或安装',async({page,pageErrors})=>{
   await loginAsAdmin(page);
   const h=(s:string)=>s.repeat(64), flags={install_approved:false,runtime_authorized:false};
   const artifact={target:'task-script',version:'1.2.3',size:16,sha256:h('c')};
@@ -25,7 +25,29 @@ test('管理员明确复核暂存原包，过期审批不重放或安装',async(
     responses.push(r.request().postDataJSON());return r.fulfill({json:envelope(review)});
   });
   await page.route('**/api/plugins/sources/official/upstream-task/approve',r=>{
-    responses.push(r.request().postDataJSON());return r.fulfill({status:409,json:{success:false}});
+    responses.push(r.request().postDataJSON());return privateInstall
+      ? r.fulfill({json:envelope({mode:'official_a2a_task_custody_approved_only',...flags,custody_approved:true,
+        approval:{binding,stage_sha256:h('9'),approval_revision:1}})})
+      : r.fulfill({status:409,json:{success:false}});
+  });
+  let readiness=0, recorded=0;
+  const readyFlags={install_enabled:false,runtime_authorized:false};
+  await page.route('**/api/plugins/sources/official/upstream-task/install-review',r=>{
+    expect(privateInstall).toBe(true);
+    expect(r.request().postDataJSON()).toEqual(candidate);
+    if(++readiness===1)return r.fulfill({status:503,json:{success:false}});
+    return r.fulfill({json:envelope({mode:'official_a2a_task_private_install_review_read_only',...readyFlags,
+      review:{binding,receipt_sha256:h('1'),stage_sha256:h('9'),approval_revision:1,install_revision:0,
+        permissions:review.review.permissions}})});
+  });
+  await page.route('**/api/plugins/sources/official/upstream-task/install',r=>{
+    expect(privateInstall).toBe(true);
+    expect(r.request().postDataJSON()).toEqual({candidate,expected_receipt_sha256:h('1'),expected_stage_sha256:h('9'),
+      expected_permissions_sha256:h('e'),expected_approval_revision:1,expected_install_revision:0,confirm_install:true});
+    recorded++;
+    return r.fulfill({json:envelope({mode:'official_a2a_task_private_install_disabled',...readyFlags,install_recorded:true,
+      installation:{installation_id:'fixture-disabled',revision:1,scope:'private_custody',enabled:false,runtime_authorized:false,
+        receipt_sha256:h('1'),stage_sha256:h('9'),binding}})});
   });
   await page.goto('/settings?tab=about&section=settings-sec-maintenance');
   const center=page.getByRole('region',{name:'插件中心',exact:true});
@@ -40,6 +62,27 @@ test('管理员明确复核暂存原包，过期审批不重放或安装',async(
   const approve=workspace.getByRole('button',{name:'仅批准原包保管'});
   await expect(approve).toBeDisabled();
   await workspace.getByRole('checkbox').check();await approve.click();
+  if(privateInstall){
+    const eligibility=workspace.getByRole('button',{name:'核实私有禁用安装资格'});
+    await expect(eligibility).toBeVisible();
+    expect(readiness).toBe(0);
+    const panel=workspace.getByRole('region',{name:'私有禁用安装'});
+    await eligibility.click();
+    await expect(workspace.getByRole('alert')).toContainText('此版本当前无法使用');
+    await expect(panel).toHaveCount(0);
+    await eligibility.click();
+    const install=panel.getByRole('button',{name:'建立禁用记录'});
+    await expect(install).toBeDisabled();
+    expect(recorded).toBe(0);
+    await panel.getByRole('checkbox').check();
+    await install.click();
+    await expect(panel.getByRole('status')).toContainText('运行未获授权');
+    expect(recorded).toBe(1);
+    expect(writes).toEqual(['approval-review','approve','install-review','install-review','install']
+      .map(x=>'/api/plugins/sources/official/upstream-task/'+x));
+    expect(pageErrors).toEqual(['console: Failed to load resource: the server responded with a status of 503 (Service Unavailable)']);
+    return;
+  }
   await expect(workspace.getByRole('alert')).toContainText('重新复核');
   await expect(approve).toHaveCount(0);
   expect(writes).toEqual(['approval-review','approve'].map(x=>'/api/plugins/sources/official/upstream-task/'+x));

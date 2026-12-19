@@ -25,10 +25,12 @@ mod local_collector;
 mod login_attempt_fixture;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod login_runtime;
+pub(crate) mod magpie_provenance;
 #[cfg(all(test, feature = "sqlite-kv"))]
 mod model_draft_fixture;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod provider_accounts;
+pub(crate) mod provider_member;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod receipts;
 #[cfg(feature = "sqlite-kv")]
@@ -36,6 +38,7 @@ pub(crate) mod runner_install;
 mod scheduled_task;
 pub(crate) mod source_match;
 pub(crate) mod task_calendar;
+pub(crate) mod wasm_attestation;
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
@@ -596,6 +599,29 @@ mod tests {
             inspect(&bytes, Some([0; 32])).unwrap().layout,
             Layout::NotChecked
         ));
+    }
+
+    #[test]
+    fn pinned_provider_preview_hashes_the_entire_member_without_a_grant() {
+        let mut module = WASM_V1_HEADER.to_vec();
+        module.extend_from_slice(&[0, 2, 1, b'x']);
+        let bytes = archive(&[
+            ("pack.json", PACK),
+            ("wasm.json", PERMISSIONS),
+            ("fixture.wasm", &module),
+        ]);
+        let digest = Sha256::digest(&bytes).into();
+        for pin in [None, Some([0; 32])] {
+            assert!(provider_member::evidence(&inspect(&bytes, pin).unwrap(), &bytes).is_none());
+        }
+        let evidence = provider_member::evidence(&inspect(&bytes, Some(digest)).unwrap(), &bytes)
+            .expect("pinned, recognized provider archive");
+        let view = serde_json::to_value(evidence).unwrap();
+        assert_eq!(view["bytes"], module.len());
+        assert_eq!(view["sha256"], hex::encode(Sha256::digest(&module)));
+        assert_eq!(view["archiveSha256"], hex::encode(digest));
+        assert_eq!(view["entry"], "fixture.wasm");
+        assert_eq!(view["provenance"], "administrator_supplied_archive_digest");
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub const METHOD_LOGIN_SUBMIT: &str = "login.submit";
 pub const METHOD_LOGIN_CALLBACK: &str = "login.callback";
 pub const METHOD_LOGIN_CANCEL: &str = "login.cancel";
 pub const METHOD_LOGIN_INTERACTION: &str = "login.interaction";
+pub const METHOD_ADMIN_ACTION: &str = "admin.action";
 pub const METHOD_TOKEN_ENSURE: &str = "token.ensure";
 pub const METHOD_TOKEN_REFRESH: &str = "token.refresh";
 pub const METHOD_TOKEN_EXPIRING: &str = "token.expiring";
@@ -59,6 +60,7 @@ pub const PROVIDER_AUTH_METHODS: &[&str] = &[
     METHOD_LOGIN_CALLBACK,
     METHOD_LOGIN_CANCEL,
     METHOD_LOGIN_INTERACTION,
+    METHOD_ADMIN_ACTION,
     METHOD_TOKEN_ENSURE,
     METHOD_TOKEN_REFRESH,
     METHOD_TOKEN_EXPIRING,
@@ -180,6 +182,40 @@ fn validate_auth_params(method: &str, params: &Value) -> Result<(), RuntimeFailu
             "provider auth params must be a JSON object or null",
             false,
         ));
+    }
+    if method == METHOD_ADMIN_ACTION {
+        let Some(object) = params.as_object() else {
+            return Err(RuntimeFailure::new(
+                failure_code::INVALID_REQUEST,
+                "admin.action params must be a JSON object",
+                false,
+            ));
+        };
+        let Some(action) = object
+            .get("action")
+            .and_then(Value::as_str)
+            .filter(|action| {
+                !action.is_empty() && action.len() <= 128 && !action.chars().any(char::is_control)
+            })
+        else {
+            return Err(RuntimeFailure::new(
+                failure_code::INVALID_REQUEST,
+                "admin.action requires a valid action name",
+                false,
+            ));
+        };
+        if action.starts_with("login.sms.") {
+            let flow = object.get("flow").and_then(Value::as_str);
+            if !flow.is_some_and(|flow| {
+                !flow.is_empty() && flow.len() <= 256 && !flow.chars().any(char::is_control)
+            }) {
+                return Err(RuntimeFailure::new(
+                    failure_code::INVALID_REQUEST,
+                    "login.sms actions require a flow id",
+                    false,
+                ));
+            }
+        }
     }
     if matches!(
         method,
@@ -321,12 +357,54 @@ async fn invoke_bound(
     if call.cancel.as_ref().is_some_and(CancelHandle::is_cancelled) {
         return Err(RuntimeFailure::cancelled());
     }
+    let flow = call
+        .params
+        .get("flow")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let session = call
+        .params
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let client_stream = call.params.get("client_stream").and_then(Value::as_bool);
+    let codearts_refresh = call.method == METHOD_TOKEN_REFRESH;
+    let publish_catalog = matches!(
+        call.method.as_str(),
+        METHOD_MODELS_LIST | METHOD_MODELS_REFRESH
+    );
+    let publish_provider = call
+        .params
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            call.binding
+                .plugin_id
+                .strip_prefix("agent2api-wasm-")
+                .unwrap_or(call.binding.plugin_id.as_str())
+                .to_string()
+        });
+    let publish_account = call
+        .params
+        .get("account")
+        .and_then(Value::as_str)
+        .filter(|account| !account.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| call.binding.account_id.clone());
     let request = InvocationRequest::new(call.method.clone(), call.params, call.timeout)
         .with_context(InvocationContext {
             tenant_id: call.binding.tenant_id.clone(),
             account_id: call.binding.account_id.clone(),
             account_generation: call.binding.account_generation,
             source_lock: call.binding.source_lock.clone(),
+            flow,
+            session,
+            client_stream,
+            codearts_refresh,
+            invocation_id: uuid::Uuid::new_v4().to_string(),
         });
     let request = match call.cancel {
         Some(cancel) => request.with_cancel(cancel),
@@ -334,6 +412,9 @@ async fn invoke_bound(
     };
     validate_request(&request)?;
     let result = lease.invoke(request).await?;
+    if publish_catalog {
+        super::catalog_store::publish_models_result(&publish_provider, &publish_account, &result);
+    }
     Ok(ProviderAuthOutcome {
         binding: call.binding,
         method: call.method,
@@ -1133,6 +1214,7 @@ mod tests {
                 "login.callback",
                 "login.cancel",
                 "login.interaction",
+                "admin.action",
                 "token.ensure",
                 "token.refresh",
                 "token.expiring",

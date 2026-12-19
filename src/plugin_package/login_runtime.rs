@@ -21,7 +21,7 @@
 //!   cancel entrypoint: callers cancel via the request `CancelSignal` and/or
 //!   dropping the in-flight future.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,21 +29,27 @@ use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+#[cfg(test)]
+use super::provider_accounts::LoginStartOptions;
 use super::provider_accounts::{
-    decode_login_context, encode_login_context, parse_callback_input, source_lock_evidence,
-    CancelSignal, ChallengeKind, CredentialMaterial, DriverError, DriverStep, FlowAccount,
-    LoginAction, LoginChallenge, LoginDriverStart, LoginDriverStep, LoginField,
+    credential_expiry_ms, decode_login_context, encode_login_context,
+    encode_login_context_with_sms, parse_callback_input, source_lock_evidence, CancelSignal,
+    ChallengeKind, CredentialMaterial, DriverError, DriverStep, FlowAccount, ImportDriverRequest,
+    ImportSource, LoginAction, LoginCallbackInput, LoginChallenge, LoginDriverStart,
+    LoginDriverStep, LoginField, LoginFieldOption, LoginMethodInfo, LoginMethodKind,
+    LoginMethodPrompt, LoginMethodsRequest, LoginSmsConfig, LoginSmsCountryCode, LoginSmsState,
     ProviderLoginDriver, RenewalDriverRequest,
 };
 use super::source_match::source_locks::Lock;
 use crate::plugin_runtime::auth::{
-    parse_login_interaction, ProviderLoginInteraction, METHOD_LOGIN_CALLBACK, METHOD_LOGIN_CANCEL,
-    METHOD_LOGIN_POLL, METHOD_LOGIN_START, METHOD_LOGIN_SUBMIT, METHOD_TOKEN_REFRESH,
+    parse_login_interaction, ProviderLoginInteraction, METHOD_ACCOUNT_NORMALIZE,
+    METHOD_LOGIN_CALLBACK, METHOD_LOGIN_CANCEL, METHOD_LOGIN_POLL, METHOD_LOGIN_START,
+    METHOD_LOGIN_SUBMIT, METHOD_TOKEN_REFRESH,
 };
 use crate::plugin_runtime::{
     build_runtime_account_record, failure_code, global_registry, invoke_provider_auth,
-    parse_login_poll, parse_login_start, renewal_token_from_result, CancelHandle, PinnedLease,
-    ProviderAuthBinding, ProviderAuthCall, ProviderAuthOutcome, ProviderLoginPoll, RunnerRegistry,
+    parse_login_poll, parse_login_start, CancelHandle, PinnedLease, ProviderAuthBinding,
+    ProviderAuthCall, ProviderAuthOutcome, ProviderLoginPoll, RunnerRegistry,
 };
 
 /// Per-call runtime invocation timeout. Kept slightly below the outer flow
@@ -62,6 +68,12 @@ const MAX_CREDENTIAL_BYTES: usize = 512 * 1024;
 const MAX_INTERACTION_FIELDS: usize = 16;
 const MAX_FIELD_KEY_LEN: usize = 32;
 const MAX_FIELD_LABEL_CHARS: usize = 128;
+const MAX_SMS_COUNTRY_CODES: usize = 32;
+const MAX_SMS_TICKET_BYTES: usize = 8 * 1024;
+const MAX_LOGIN_METHODS: usize = 16;
+const MAX_LOGIN_PROMPTS: usize = 32;
+const SMS_MAX_VERIFY_ATTEMPTS: u8 = 5;
+const METHOD_ADMIN_ACTION: &str = "admin.action";
 const FALLBACK_INSTRUCTIONS: &str = "Continue authorization in the upstream provider.";
 
 /// Production login/renewal driver backed by the process-wide pinned runner
@@ -241,6 +253,24 @@ fn driver_code(code: &str) -> &'static str {
     }
 }
 
+fn now_ms() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0)
+}
+
+fn sms_step() -> String {
+    format!("step_{}", Uuid::new_v4().simple())
+}
+
+fn sms_instructions(config: &LoginSmsConfig) -> String {
+    let label = sanitize_text(&config.phone_label, MAX_INSTRUCTIONS_CHARS);
+    let label = if label.is_empty() {
+        "phone number".to_owned()
+    } else {
+        label
+    };
+    format!("Sign in with SMS using {label}.")
+}
+
 fn sanitize_text(value: &str, max_chars: usize) -> String {
     value
         .chars()
@@ -335,11 +365,32 @@ fn interaction_challenge(
         if !key_ok || !seen.insert(key.to_owned()) {
             return Err(DriverError::new("protocol"));
         }
+        let mut options = Vec::new();
+        if field.kind == "select" {
+            let mut values = HashSet::new();
+            for option in &field.options {
+                if option.value.is_empty()
+                    || option.value.len() > 1024
+                    || option.value.chars().any(char::is_control)
+                    || !values.insert(option.value.as_str())
+                {
+                    return Err(DriverError::new("protocol"));
+                }
+                options.push(LoginFieldOption {
+                    value: option.value.clone(),
+                    label: sanitize_field_label(&option.label, &option.value),
+                });
+            }
+            if options.is_empty() {
+                return Err(DriverError::new("protocol"));
+            }
+        }
         fields.push(LoginField {
             name: key.to_owned(),
             label: sanitize_field_label(&field.label, key),
             secret: field.secret,
             required: !field.optional,
+            options,
         });
     }
     let kind = if fields.is_empty() {
@@ -356,6 +407,7 @@ fn interaction_challenge(
             instructions,
             fields,
             poll_after_ms: None,
+            sms: None,
         },
         context,
     ))
@@ -393,6 +445,7 @@ fn map_poll_outcome(
                     instructions,
                     fields: Vec::new(),
                     poll_after_ms: None,
+                    sms: None,
                 },
                 context: encode_login_context(flow, current_interaction),
             })
@@ -428,10 +481,7 @@ fn normalized_login_material(
     {
         return Err(DriverError::new("protocol"));
     }
-    let expires_at_ms = materials
-        .get("expires_at_ms")
-        .and_then(Value::as_u64)
-        .filter(|value| *value > 0);
+    let expires_at_ms = credential_expiry_ms(materials);
     Ok((CredentialMaterial::new(serialized), expires_at_ms))
 }
 
@@ -458,14 +508,10 @@ fn apply_refreshed_token(secret: &mut Value, token: &str) {
     }
 }
 
-/// Merges a refreshed token into the existing normalized account record,
-/// preserving public/identity and unrelated secret fields (for example
-/// refresh tokens). Legacy raw credentials are upgraded into a normalized
-/// record instead of failing the renewal.
-fn renewed_credential(
+fn normalized_credential_from_secret(
     account: &FlowAccount,
     existing: &str,
-    token: &str,
+    secret: Value,
 ) -> Result<CredentialMaterial, DriverError> {
     let mut record = match serde_json::from_str::<Value>(existing) {
         Ok(Value::Object(map)) => map,
@@ -476,8 +522,6 @@ fn renewed_credential(
         "provider".to_owned(),
         Value::String(account.provider.clone()),
     );
-    let mut secret = record.remove("secret").unwrap_or_default();
-    apply_refreshed_token(&mut secret, token);
     record.insert("secret".to_owned(), secret);
     if !record.get("public").is_some_and(Value::is_object) {
         record.insert("public".to_owned(), Value::Object(Map::new()));
@@ -495,21 +539,132 @@ fn renewed_credential(
     Ok(CredentialMaterial::new(serialized))
 }
 
+/// Merges a refreshed token into the existing normalized account record,
+/// preserving public/identity and unrelated secret fields (for example
+/// refresh tokens). Legacy raw credentials are upgraded into a normalized
+/// record instead of failing the renewal.
+fn renewed_credential(
+    account: &FlowAccount,
+    existing: &str,
+    token: &str,
+) -> Result<CredentialMaterial, DriverError> {
+    let mut secret = serde_json::from_str::<Value>(existing)
+        .ok()
+        .and_then(|record| record.get("secret").cloned())
+        .unwrap_or_default();
+    apply_refreshed_token(&mut secret, token);
+    normalized_credential_from_secret(account, existing, secret)
+}
+
+/// Accepts the renewal result shapes used by pinned A2A providers:
+/// - a token string or `{"token": "..."}` wrapper;
+/// - a normalized account object (`{"secret": ..., "public": ...}`);
+/// - a full secret object (for example `{"accessToken": ..., "refreshToken":
+///   ...}`) returned by plugins that rotate more than one field.
+///
+/// Only server-side credential material is returned; errors never include
+/// result content.
+fn renewal_result_material(
+    account: &FlowAccount,
+    existing: &str,
+    result: &Value,
+) -> Result<(CredentialMaterial, Option<u64>), DriverError> {
+    if let Some(token) = result.as_str() {
+        if token.trim().is_empty() {
+            return Err(DriverError::new("protocol"));
+        }
+        return Ok((renewed_credential(account, existing, token)?, None));
+    }
+    let Some(object) = result.as_object() else {
+        return Err(DriverError::new("protocol"));
+    };
+    if object.get("secret").is_some() {
+        let (credential, expires_at_ms) = normalized_login_material(account, result)?;
+        return Ok((credential, expires_at_ms));
+    }
+    if object.len() == 1 {
+        if let Some(token) = object.get("token").and_then(Value::as_str) {
+            if token.trim().is_empty() {
+                return Err(DriverError::new("protocol"));
+            }
+            return Ok((renewed_credential(account, existing, token)?, None));
+        }
+    }
+    if object.is_empty() {
+        return Err(DriverError::new("protocol"));
+    }
+    let expires_at_ms = credential_expiry_ms(result);
+    let credential = normalized_credential_from_secret(account, existing, result.clone())?;
+    Ok((credential, expires_at_ms))
+}
+
 #[async_trait]
 impl ProviderLoginDriver for RuntimeLoginDriver {
     async fn start_login(&self, request: LoginDriverStart) -> Result<DriverStep, DriverError> {
-        let LoginDriverStart { account, cancel } = request;
+        let LoginDriverStart {
+            account,
+            cancel,
+            start,
+        } = request;
         if cancel.is_cancelled() {
             return Ok(DriverStep::Cancelled);
         }
         let lease = self.acquire_lease(&account)?;
+        let locale_for_methods = start.locale.clone();
+        if let Some(index) = start.method_index {
+            match self
+                .fetch_login_methods(&account, &lease, locale_for_methods.as_deref(), &cancel)
+                .await
+            {
+                Ok(Some(methods)) => {
+                    let method = methods
+                        .iter()
+                        .find(|method| method.method_index == index)
+                        .ok_or_else(|| DriverError::new("invalid_request"))?;
+                    match method.kind {
+                        LoginMethodKind::Sms => {
+                            let config = method
+                                .sms
+                                .clone()
+                                .ok_or_else(|| DriverError::new("protocol"))?;
+                            return start_sms_login(index, config, &cancel);
+                        }
+                        LoginMethodKind::Api | LoginMethodKind::Desktop => {
+                            return Err(DriverError::new("unsupported"));
+                        }
+                        LoginMethodKind::Oauth => {}
+                    }
+                }
+                Ok(None) => {}
+                Err(error) if error.code == "cancelled" => return Ok(DriverStep::Cancelled),
+                Err(error) => return Err(error),
+            }
+        }
         let generated_flow = Uuid::new_v4().to_string();
+        let mut payload = Map::new();
+        if let Some(index) = start.method_index {
+            payload.insert("methodIndex".to_owned(), json!(index));
+        }
+        if start.inputs.is_object() {
+            payload.insert("inputs".to_owned(), start.inputs);
+        }
+        if let Some(mode) = start.mode {
+            payload.insert("mode".to_owned(), json!(mode));
+        }
+        if let Some(locale) = start.locale {
+            payload.insert("locale".to_owned(), json!(locale));
+        }
+        let payload = if payload.is_empty() {
+            json!({})
+        } else {
+            Value::Object(payload)
+        };
         let params = json!({
             "provider": account.provider.as_str(),
             "flow": generated_flow.as_str(),
             "account": account.account_id.as_str(),
             "method": "browser",
-            "payload": {},
+            "payload": payload,
             "interaction": null,
             "proxy": null,
             "proxy_override": null,
@@ -555,6 +710,7 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 instructions,
                 fields: Vec::new(),
                 poll_after_ms,
+                sms: None,
             },
             context: encode_login_context(&started.flow, None),
         })
@@ -576,7 +732,22 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
             decode_login_context(&context).map_err(|_| DriverError::new("invalid_request"))?;
         let flow = decoded.flow;
         let interaction = decoded.interaction;
+        let sms_state = decoded.sms;
         let lease = self.acquire_lease(&account)?;
+        if matches!(action, LoginAction::SmsSend | LoginAction::SmsVerify) {
+            let state = sms_state.ok_or_else(|| DriverError::new("invalid_request"))?;
+            return self
+                .step_sms_login(
+                    &account,
+                    &lease,
+                    &flow,
+                    &state,
+                    action,
+                    &form_values,
+                    &cancel,
+                )
+                .await;
+        }
         let (method, params) = match action {
             LoginAction::Submit => (
                 METHOD_LOGIN_SUBMIT,
@@ -602,6 +773,9 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                         "url": callback.url,
                     }),
                 )
+            }
+            LoginAction::SmsSend | LoginAction::SmsVerify => {
+                return Err(DriverError::new("invalid_request"));
             }
         };
         let Some(outcome) = self
@@ -648,14 +822,612 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
         else {
             return Ok(DriverStep::Cancelled);
         };
-        let token = renewal_token_from_result(&outcome.result)
-            .map_err(|failure| DriverError::new(driver_code(&failure.code)))?;
-        let credential = renewed_credential(&account, &credential, &token)?;
+        let (credential, expires_at_ms) =
+            renewal_result_material(&account, &credential, &outcome.result)?;
         Ok(DriverStep::Authorized {
             credential,
-            expires_at_ms: None,
+            expires_at_ms,
         })
     }
+
+    async fn login_methods(
+        &self,
+        request: LoginMethodsRequest,
+    ) -> Result<Vec<LoginMethodInfo>, DriverError> {
+        let LoginMethodsRequest {
+            account,
+            locale,
+            cancel,
+        } = request;
+        if cancel.is_cancelled() {
+            return Err(DriverError::new("cancelled"));
+        }
+        let lease = self.acquire_lease(&account)?;
+        match self
+            .fetch_login_methods(&account, &lease, locale.as_deref(), &cancel)
+            .await?
+        {
+            Some(methods) => Ok(methods),
+            None => Err(DriverError::new("unsupported")),
+        }
+    }
+
+    async fn import_account(
+        &self,
+        request: ImportDriverRequest,
+    ) -> Result<DriverStep, DriverError> {
+        let ImportDriverRequest {
+            account,
+            source,
+            cancel,
+        } = request;
+        if cancel.is_cancelled() {
+            return Ok(DriverStep::Cancelled);
+        }
+        let lease = self.acquire_lease(&account)?;
+        let source = match source {
+            ImportSource::Manual {
+                method_index,
+                inputs,
+            } => {
+                let mut payload = Map::new();
+                payload.insert("methodIndex".to_owned(), json!(method_index));
+                if inputs.is_object() {
+                    payload.insert("inputs".to_owned(), inputs);
+                }
+                json!({"kind": "manual", "payload": Value::Object(payload)})
+            }
+            ImportSource::Desktop => json!({"kind": "desktop"}),
+        };
+        let params = json!({
+            "provider": account.provider.as_str(),
+            "source": source,
+            "name": null,
+            "proxy": null,
+        });
+        let Some(outcome) = self
+            .run_auth_call(
+                &account,
+                &lease,
+                METHOD_ACCOUNT_NORMALIZE,
+                params,
+                &cancel,
+                None,
+            )
+            .await?
+        else {
+            return Ok(DriverStep::Cancelled);
+        };
+        let (credential, expires_at_ms) = normalized_login_material(&account, &outcome.result)?;
+        Ok(DriverStep::Authorized {
+            credential,
+            expires_at_ms,
+        })
+    }
+}
+
+impl RuntimeLoginDriver {
+    /// Calls A2A `admin.action` with `action = "auth.methods"` and parses the
+    /// result into a validated, inert metadata projection. Returns `Ok(None)`
+    /// when the plugin does not implement the action so callers can fall back
+    /// to the legacy `login.start` path.
+    async fn fetch_login_methods(
+        &self,
+        account: &FlowAccount,
+        lease: &PinnedLease,
+        locale: Option<&str>,
+        cancel: &CancelSignal,
+    ) -> Result<Option<Vec<LoginMethodInfo>>, DriverError> {
+        if cancel.is_cancelled() {
+            return Err(DriverError::new("cancelled"));
+        }
+        let params = json!({
+            "provider": account.provider.as_str(),
+            "account": "",
+            "action": "auth.methods",
+            "payload": {"locale": locale.unwrap_or("zh-CN")},
+        });
+        let outcome = match self
+            .run_auth_call(account, lease, METHOD_ADMIN_ACTION, params, cancel, None)
+            .await
+        {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => return Err(DriverError::new("cancelled")),
+            Err(error) => {
+                if matches!(
+                    error.code.as_str(),
+                    "host_missing"
+                        | "unsupported"
+                        | "protocol"
+                        | "invalid_request"
+                        | "forbidden"
+                        | "host_call"
+                ) {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+        };
+        if outcome.result.is_null() {
+            return Ok(None);
+        }
+        parse_login_methods(&outcome.result).map(Some)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn step_sms_login(
+        &self,
+        account: &FlowAccount,
+        lease: &PinnedLease,
+        flow: &str,
+        state: &LoginSmsState,
+        action: LoginAction,
+        values: &BTreeMap<String, String>,
+        cancel: &CancelSignal,
+    ) -> Result<DriverStep, DriverError> {
+        let now = now_ms();
+        match action {
+            LoginAction::SmsSend => {
+                let phone = values.get("phone").map(|v| v.trim()).unwrap_or("");
+                let country = if state.config.country_codes.is_empty() {
+                    ""
+                } else {
+                    values.get("country_code").map(|v| v.trim()).unwrap_or("")
+                };
+                if !state.config.valid_phone(phone, country) {
+                    return Err(DriverError::new("invalid_request"));
+                }
+                if state.sent && now < state.retry_at_ms {
+                    return Err(DriverError::new("invalid_request"));
+                }
+                let payload = json!({
+                    "methodIndex": state.method_index,
+                    "phone": phone,
+                    "countryCode": country,
+                    "ticket": state.ticket_value(),
+                    "captcha": null,
+                });
+                let params = json!({
+                    "provider": account.provider.as_str(),
+                    "account": "",
+                    "flow": flow,
+                    "action": "login.sms.send",
+                    "payload": payload,
+                });
+                let Some(outcome) = self
+                    .run_auth_call(
+                        account,
+                        lease,
+                        METHOD_ADMIN_ACTION,
+                        params,
+                        cancel,
+                        Some(flow),
+                    )
+                    .await?
+                else {
+                    return Ok(DriverStep::Cancelled);
+                };
+                let send: SmsSendResult = serde_json::from_value(outcome.result)
+                    .map_err(|_| DriverError::new("protocol"))?;
+                let (ticket, retry_after_seconds, expires_after_seconds) = match send {
+                    SmsSendResult::Sent {
+                        ticket,
+                        retry_after_seconds,
+                        expires_after_seconds,
+                    } => {
+                        if !(1..=3600).contains(&retry_after_seconds)
+                            || !(30..=900).contains(&expires_after_seconds)
+                            || !ticket.is_object()
+                        {
+                            return Err(DriverError::new("protocol"));
+                        }
+                        (ticket, retry_after_seconds, expires_after_seconds)
+                    }
+                    SmsSendResult::Captcha { .. } => {
+                        return Err(DriverError::new("unsupported"));
+                    }
+                };
+                let ticket_text =
+                    serde_json::to_string(&ticket).map_err(|_| DriverError::new("protocol"))?;
+                if ticket_text.len() > MAX_SMS_TICKET_BYTES {
+                    return Err(DriverError::new("protocol"));
+                }
+                let mut next = state.clone();
+                next.phone = phone.to_owned();
+                next.country_code = country.to_owned();
+                next.ticket = ticket_text;
+                next.sent = true;
+                next.retry_at_ms = now.saturating_add(retry_after_seconds.saturating_mul(1000));
+                next.expires_at_ms = now.saturating_add(
+                    expires_after_seconds
+                        .min(state.config.expires_after_seconds)
+                        .saturating_mul(1000),
+                );
+                next.verify_attempts = 0;
+                next.message.clear();
+                next.step = sms_step();
+                let context = encode_login_context_with_sms(flow, None, &next)
+                    .map_err(|_| DriverError::new("protocol"))?;
+                Ok(DriverStep::Challenge {
+                    challenge: sms_challenge(&next, now),
+                    context,
+                })
+            }
+            LoginAction::SmsVerify => {
+                if !state.sent
+                    || now >= state.expires_at_ms
+                    || state.verify_attempts >= SMS_MAX_VERIFY_ATTEMPTS
+                {
+                    return Err(DriverError::new("challenge_expired"));
+                }
+                let code = values.get("code").map(|v| v.trim()).unwrap_or("");
+                if !state.config.valid_code(code) {
+                    return Err(DriverError::new("invalid_request"));
+                }
+                if values
+                    .get("phone")
+                    .is_some_and(|phone| phone.trim() != state.phone)
+                    || values
+                        .get("country_code")
+                        .is_some_and(|country| country.trim() != state.country_code)
+                {
+                    return Err(DriverError::new("invalid_request"));
+                }
+                let payload = json!({
+                    "methodIndex": state.method_index,
+                    "phone": state.phone,
+                    "countryCode": state.country_code,
+                    "ticket": state.ticket_value(),
+                    "code": code,
+                    "captcha": null,
+                });
+                let params = json!({
+                    "provider": account.provider.as_str(),
+                    "account": "",
+                    "flow": flow,
+                    "action": "login.sms.verify",
+                    "payload": payload,
+                });
+                let Some(outcome) = self
+                    .run_auth_call(
+                        account,
+                        lease,
+                        METHOD_ADMIN_ACTION,
+                        params,
+                        cancel,
+                        Some(flow),
+                    )
+                    .await?
+                else {
+                    return Ok(DriverStep::Cancelled);
+                };
+                if outcome.result.get("status").and_then(Value::as_str) == Some("captcha") {
+                    return Err(DriverError::new("unsupported"));
+                }
+                let (credential, expires_at_ms) =
+                    normalized_login_material(account, &outcome.result)?;
+                Ok(DriverStep::Authorized {
+                    credential,
+                    expires_at_ms,
+                })
+            }
+            _ => Err(DriverError::new("invalid_request")),
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(serde::Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+enum SmsSendResult {
+    Sent {
+        ticket: Value,
+        #[serde(rename = "retryAfterSeconds")]
+        retry_after_seconds: u64,
+        #[serde(rename = "expiresAfterSeconds")]
+        expires_after_seconds: u64,
+    },
+    Captcha {
+        #[serde(default)]
+        ticket: Value,
+        #[serde(default)]
+        challenge: Value,
+    },
+}
+
+fn sms_challenge(state: &LoginSmsState, now: u64) -> LoginChallenge {
+    LoginChallenge {
+        kind: ChallengeKind::Sms,
+        instructions: sms_instructions(&state.config),
+        fields: Vec::new(),
+        poll_after_ms: None,
+        sms: Some(state.public_challenge(now)),
+    }
+}
+
+fn start_sms_login(
+    method_index: u64,
+    config: LoginSmsConfig,
+    cancel: &CancelSignal,
+) -> Result<DriverStep, DriverError> {
+    if cancel.is_cancelled() {
+        return Ok(DriverStep::Cancelled);
+    }
+    if !config.valid() {
+        return Err(DriverError::new("protocol"));
+    }
+    let flow = format!("sms_{}", Uuid::new_v4().simple());
+    let now = now_ms();
+    let state = LoginSmsState {
+        method_index,
+        country_code: config
+            .country_codes
+            .first()
+            .map(|code| code.value.clone())
+            .unwrap_or_default(),
+        config,
+        phone: String::new(),
+        ticket: String::new(),
+        sent: false,
+        retry_at_ms: 0,
+        expires_at_ms: 0,
+        verify_attempts: 0,
+        message: String::new(),
+        step: sms_step(),
+    };
+    let context = encode_login_context_with_sms(&flow, None, &state)
+        .map_err(|_| DriverError::new("protocol"))?;
+    Ok(DriverStep::Challenge {
+        challenge: sms_challenge(&state, now),
+        context,
+    })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLoginMethods {
+    methods: Vec<RawLoginMethod>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLoginMethod {
+    method_index: u64,
+    #[serde(rename = "type")]
+    kind: String,
+    label: String,
+    #[serde(default)]
+    instructions: Option<String>,
+    #[serde(default)]
+    unavailable_reason: Option<String>,
+    #[serde(default)]
+    prompts: Vec<RawLoginPrompt>,
+    #[serde(default)]
+    local_only: bool,
+    #[serde(default)]
+    manual_callback: bool,
+    #[serde(default)]
+    callback_input: Option<String>,
+    #[serde(default)]
+    browser_mode: Option<String>,
+    #[serde(default)]
+    sms: Option<RawLoginSmsConfig>,
+    #[serde(default)]
+    file: Option<Value>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLoginPrompt {
+    key: String,
+    #[serde(rename = "type", default)]
+    kind: String,
+    label: String,
+    #[serde(default)]
+    placeholder: String,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default)]
+    secret: bool,
+    #[serde(rename = "default", default)]
+    default_value: Option<String>,
+    #[serde(default)]
+    options: Vec<RawLoginOption>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawLoginOption {
+    value: String,
+    label: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawLoginSmsConfig {
+    phone_label: String,
+    #[serde(default)]
+    phone_placeholder: String,
+    #[serde(default)]
+    country_codes: Vec<RawLoginCountryCode>,
+    phone_min_length: u32,
+    phone_max_length: u32,
+    code_min_length: u32,
+    code_max_length: u32,
+    resend_after_seconds: u64,
+    expires_after_seconds: u64,
+    #[serde(default)]
+    challenge: Option<Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawLoginCountryCode {
+    value: String,
+    label: String,
+}
+
+fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverError> {
+    let normalized = if value.is_array() {
+        json!({"methods": value})
+    } else {
+        value.clone()
+    };
+    let raw: RawLoginMethods =
+        serde_json::from_value(normalized).map_err(|_| DriverError::new("protocol"))?;
+    if raw.methods.len() > MAX_LOGIN_METHODS {
+        return Err(DriverError::new("protocol"));
+    }
+    let mut indices = HashSet::new();
+    let mut methods = Vec::with_capacity(raw.methods.len());
+    for raw_method in raw.methods {
+        let mut kind = match raw_method.kind.as_str() {
+            "oauth" => LoginMethodKind::Oauth,
+            "api" => LoginMethodKind::Api,
+            "sms" => LoginMethodKind::Sms,
+            "desktop" => LoginMethodKind::Desktop,
+            _ => return Err(DriverError::new("protocol")),
+        };
+        let browser_mode = match raw_method.browser_mode.as_deref() {
+            None => None,
+            Some(mode) if matches!(mode, "choice" | "external" | "plugin" | "none") => {
+                Some(mode.to_owned())
+            }
+            Some(_) => return Err(DriverError::new("protocol")),
+        };
+        if raw_method.local_only
+            && browser_mode.as_deref() == Some("none")
+            && kind != LoginMethodKind::Sms
+        {
+            kind = LoginMethodKind::Desktop;
+        }
+        let callback_input = match raw_method.callback_input.as_deref() {
+            None | Some("url") => LoginCallbackInput::Url,
+            Some("code") => LoginCallbackInput::Code,
+            Some(_) => return Err(DriverError::new("protocol")),
+        };
+        if raw_method.prompts.len() > MAX_LOGIN_PROMPTS {
+            return Err(DriverError::new("protocol"));
+        }
+        let mut prompts = Vec::with_capacity(raw_method.prompts.len());
+        for prompt in raw_method.prompts {
+            let label = sanitize_text(&prompt.label, 128);
+            if label.is_empty() {
+                return Err(DriverError::new("protocol"));
+            }
+            let placeholder = sanitize_text(&prompt.placeholder, 128);
+            let options = match prompt.kind.as_str() {
+                "" | "text" => Vec::new(),
+                "select" => {
+                    if prompt.options.is_empty() || prompt.options.len() > 64 {
+                        return Err(DriverError::new("protocol"));
+                    }
+                    let mut seen = HashSet::new();
+                    let mut options = Vec::with_capacity(prompt.options.len());
+                    for option in prompt.options {
+                        let option_label = sanitize_text(&option.label, 128);
+                        if option.value.is_empty()
+                            || option.value.len() > 1024
+                            || option.value.chars().any(char::is_control)
+                            || option_label.is_empty()
+                            || !seen.insert(option.value.clone())
+                        {
+                            return Err(DriverError::new("protocol"));
+                        }
+                        options.push(LoginFieldOption {
+                            value: option.value,
+                            label: option_label,
+                        });
+                    }
+                    options
+                }
+                _ => return Err(DriverError::new("protocol")),
+            };
+            let default = prompt.default_value.filter(|_| !prompt.secret);
+            if let Some(value) = &default {
+                if value.len() > 8192
+                    || value.contains('\0')
+                    || (!options.is_empty() && !options.iter().any(|option| &option.value == value))
+                {
+                    return Err(DriverError::new("protocol"));
+                }
+            }
+            prompts.push(LoginMethodPrompt {
+                key: prompt.key,
+                label,
+                placeholder,
+                secret: prompt.secret,
+                optional: prompt.optional,
+                default_value: default,
+                options,
+            });
+        }
+        let sms = match raw_method.sms {
+            Some(raw_sms) => {
+                if raw_sms.challenge.is_some()
+                    || raw_sms.country_codes.len() > MAX_SMS_COUNTRY_CODES
+                {
+                    return Err(DriverError::new("protocol"));
+                }
+                let country_codes = raw_sms
+                    .country_codes
+                    .into_iter()
+                    .map(|code| LoginSmsCountryCode {
+                        value: code.value,
+                        label: sanitize_text(&code.label, 128),
+                    })
+                    .collect();
+                Some(LoginSmsConfig {
+                    phone_label: sanitize_text(&raw_sms.phone_label, 256),
+                    phone_placeholder: sanitize_text(&raw_sms.phone_placeholder, 256),
+                    country_codes,
+                    phone_min_length: raw_sms.phone_min_length,
+                    phone_max_length: raw_sms.phone_max_length,
+                    code_min_length: raw_sms.code_min_length,
+                    code_max_length: raw_sms.code_max_length,
+                    resend_after_seconds: raw_sms.resend_after_seconds,
+                    expires_after_seconds: raw_sms.expires_after_seconds,
+                })
+            }
+            None => None,
+        };
+        let label = sanitize_text(&raw_method.label, 256);
+        if label.is_empty() {
+            return Err(DriverError::new("protocol"));
+        }
+        let instructions = raw_method
+            .instructions
+            .map(|text| sanitize_text(&text, MAX_INSTRUCTIONS_CHARS))
+            .filter(|text| !text.is_empty());
+        let mut unavailable_reason = match raw_method.unavailable_reason {
+            Some(text) => {
+                let text = sanitize_text(&text, MAX_INSTRUCTIONS_CHARS);
+                if text.is_empty() {
+                    return Err(DriverError::new("protocol"));
+                }
+                Some(text)
+            }
+            None => None,
+        };
+        if raw_method.file.is_some() && unavailable_reason.is_none() {
+            unavailable_reason = Some("File import is not supported by this panel.".to_owned());
+        }
+        let method = LoginMethodInfo {
+            method_index: raw_method.method_index,
+            kind,
+            label,
+            instructions,
+            unavailable_reason,
+            prompts,
+            manual_callback: raw_method.manual_callback,
+            callback_input,
+            browser_mode,
+            sms,
+        };
+        if !method.valid() || !indices.insert(method.method_index) {
+            return Err(DriverError::new("protocol"));
+        }
+        methods.push(method);
+    }
+    Ok(methods)
 }
 
 /// Installs the runtime-backed login/renewal driver during bootstrap. It is
@@ -680,7 +1452,7 @@ mod tests {
 
     use crate::plugin_package::provider_accounts::{
         ActionInput, BeginInput, CreateInput, FlowError, FlowOptions, LoginField, LoginFlowResult,
-        ProviderAccountBook, ProviderAccounts, Refusal, StepInput,
+        ProviderAccountBook, ProviderAccounts, Refusal, Status, StepInput,
     };
     use crate::plugin_runtime::{
         EventSender, InvocationContext, InvocationRequest, PluginFamily, PluginRunner,
@@ -758,6 +1530,8 @@ mod tests {
         polls: Mutex<VecDeque<Result<Value, RuntimeFailure>>>,
         submits: Mutex<VecDeque<Result<Value, RuntimeFailure>>>,
         callbacks: Mutex<VecDeque<Result<Value, RuntimeFailure>>>,
+        admin_actions: Mutex<VecDeque<Result<Value, RuntimeFailure>>>,
+        normalize: Mutex<Result<Value, RuntimeFailure>>,
         refresh: Mutex<Result<Value, RuntimeFailure>>,
         seen: Mutex<Vec<SeenCall>>,
         wait_for_cancel: AtomicBool,
@@ -780,6 +1554,8 @@ mod tests {
                 polls: Mutex::new(VecDeque::new()),
                 submits: Mutex::new(VecDeque::new()),
                 callbacks: Mutex::new(VecDeque::new()),
+                admin_actions: Mutex::new(VecDeque::new()),
+                normalize: Mutex::new(Ok(json!({}))),
                 refresh: Mutex::new(Ok(json!("refreshed-token-default"))),
                 seen: Mutex::new(Vec::new()),
                 wait_for_cancel: AtomicBool::new(false),
@@ -807,6 +1583,14 @@ mod tests {
 
         fn push_callback(&self, result: Result<Value, RuntimeFailure>) {
             self.callbacks.lock().unwrap().push_back(result);
+        }
+
+        fn push_admin_action(&self, result: Result<Value, RuntimeFailure>) {
+            self.admin_actions.lock().unwrap().push_back(result);
+        }
+
+        fn set_normalize(&self, result: Result<Value, RuntimeFailure>) {
+            *self.normalize.lock().unwrap() = result;
         }
 
         fn set_start(&self, result: Result<Value, RuntimeFailure>) {
@@ -883,6 +1667,13 @@ mod tests {
                     .unwrap_or_else(|| Ok(json!({"state": "pending"}))),
                 METHOD_TOKEN_REFRESH => self.refresh.lock().unwrap().clone(),
                 METHOD_LOGIN_CANCEL => Ok(Value::Null),
+                METHOD_ADMIN_ACTION => self
+                    .admin_actions
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(Value::Null)),
+                METHOD_ACCOUNT_NORMALIZE => self.normalize.lock().unwrap().clone(),
                 _ => Ok(Value::Null),
             }
         }
@@ -1137,8 +1928,10 @@ mod tests {
                             label: "One-time code".to_owned(),
                             secret: true,
                             required: true,
+                            options: Vec::new(),
                         }],
                         poll_after_ms: None,
+                        sms: None,
                     },
                     context: "flow-form-1".to_owned(),
                     ttl_ms: 60_000,
@@ -1275,8 +2068,10 @@ mod tests {
                             label: "One-time code".to_owned(),
                             secret: true,
                             required: true,
+                            options: Vec::new(),
                         }],
                         poll_after_ms: None,
+                        sms: None,
                     },
                     context: "flow-renew-1".to_owned(),
                     ttl_ms: 60_000,
@@ -1429,6 +2224,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: flow_account(),
                 cancel: pre.clone(),
+                start: LoginStartOptions::default(),
             })
             .await;
         assert!(matches!(started, Ok(DriverStep::Cancelled)));
@@ -1453,6 +2249,7 @@ mod tests {
             timeout_driver.start_login(LoginDriverStart {
                 account: flow_account(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             }),
         )
         .await
@@ -1474,6 +2271,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: account.clone(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .err()
@@ -1513,6 +2311,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: account.clone(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .err()
@@ -1529,6 +2328,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: account.clone(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .err()
@@ -1601,6 +2401,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account,
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .unwrap();
@@ -1630,6 +2431,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: flow_account(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .unwrap();
@@ -1656,6 +2458,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: flow_account(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .unwrap();
@@ -1676,6 +2479,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: flow_account(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .err()
@@ -1763,6 +2567,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: flow_account(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .err()
@@ -1861,6 +2666,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: flow_account(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .unwrap();
@@ -1993,6 +2799,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: flow_account(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .err()
@@ -2020,6 +2827,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: flow_account(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .unwrap();
@@ -2043,6 +2851,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account: flow_account(),
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .err()
@@ -2091,6 +2900,7 @@ mod tests {
                         instructions: "Complete authorization in the browser".to_owned(),
                         fields: Vec::new(),
                         poll_after_ms: None,
+                        sms: None,
                     },
                     context: "flow-cb-1".to_owned(),
                     ttl_ms: 60_000,
@@ -2201,6 +3011,7 @@ mod tests {
                         instructions: "Complete authorization in the browser".to_owned(),
                         fields: Vec::new(),
                         poll_after_ms: None,
+                        sms: None,
                     },
                     context: "flow-cb-2".to_owned(),
                     ttl_ms: 60_000,
@@ -2311,8 +3122,10 @@ mod tests {
                             label: "One-time code".to_owned(),
                             secret: true,
                             required: true,
+                            options: Vec::new(),
                         }],
                         poll_after_ms: None,
+                        sms: None,
                     },
                     context: "flow-form-cb".to_owned(),
                     ttl_ms: 60_000,
@@ -2483,5 +3296,514 @@ mod tests {
             })
         );
         assert_eq!(seen[2].method, METHOD_LOGIN_CALLBACK);
+    }
+
+    fn loomy_auth_methods_json() -> Value {
+        json!({
+            "methods": [
+                {
+                    "methodIndex": 0,
+                    "type": "sms",
+                    "label": "SMS",
+                    "sms": {
+                        "phoneLabel": "Phone",
+                        "phonePlaceholder": "11 digits",
+                        "countryCodes": [{"value": "86", "label": "+86 Mainland China"}],
+                        "phoneMinLength": 11,
+                        "phoneMaxLength": 11,
+                        "codeMinLength": 4,
+                        "codeMaxLength": 8,
+                        "resendAfterSeconds": 60,
+                        "expiresAfterSeconds": 300
+                    }
+                },
+                {
+                    "methodIndex": 1,
+                    "type": "api",
+                    "label": "Import JSON",
+                    "prompts": [{
+                        "key": "text",
+                        "type": "text",
+                        "label": "Credentials JSON",
+                        "placeholder": "",
+                        "optional": false,
+                        "secret": true
+                    }]
+                },
+                {
+                    "methodIndex": 2,
+                    "type": "oauth",
+                    "label": "Local sign-in",
+                    "localOnly": true,
+                    "browserMode": "none",
+                    "prompts": []
+                }
+            ]
+        })
+    }
+
+    fn normalized_account_json(account_id: &str, token: &str) -> Value {
+        json!({
+            "id": account_id,
+            "provider": "provider-a",
+            "identity": "sms-user",
+            "secret": {"accessToken": token},
+            "public": {"name": "sms"},
+            "expires_at_ms": 123_000
+        })
+    }
+
+    #[test]
+    fn parse_login_methods_projects_provider_metadata_safely() {
+        let methods = parse_login_methods(&loomy_auth_methods_json()).unwrap();
+        assert_eq!(methods.len(), 3);
+        assert_eq!(methods[0].method_index, 0);
+        assert_eq!(methods[0].kind, LoginMethodKind::Sms);
+        let sms = methods[0].sms.as_ref().unwrap();
+        assert_eq!(sms.phone_label, "Phone");
+        assert_eq!(sms.country_codes[0].value, "86");
+        assert_eq!(sms.phone_min_length, 11);
+        assert_eq!(methods[1].kind, LoginMethodKind::Api);
+        assert_eq!(methods[1].prompts[0].key, "text");
+        assert!(methods[1].prompts[0].secret);
+        assert_eq!(methods[2].kind, LoginMethodKind::Desktop);
+        assert_eq!(methods[2].browser_mode.as_deref(), Some("none"));
+
+        let array = parse_login_methods(&json!([
+            {
+                "methodIndex": 5,
+                "type": "oauth",
+                "label": "Browser",
+                "browserMode": "choice",
+                "manualCallback": true,
+                "callbackInput": "url",
+                "prompts": [{
+                    "key": "region",
+                    "type": "select",
+                    "label": "Region",
+                    "options": [{"value": "cn", "label": "China"}]
+                }]
+            }
+        ]))
+        .unwrap();
+        assert_eq!(array.len(), 1);
+        assert_eq!(array[0].method_index, 5);
+        assert_eq!(array[0].kind, LoginMethodKind::Oauth);
+        assert_eq!(array[0].browser_mode.as_deref(), Some("choice"));
+        assert_eq!(array[0].prompts[0].options[0].value, "cn");
+
+        let bad_cases = [
+            json!({"methods": [{"methodIndex": 0, "type": "oauth", "label": "A"}, {"methodIndex": 0, "type": "oauth", "label": "B"}]}),
+            json!({"methods": [{"methodIndex": 0, "type": "unknown", "label": "A"}]}),
+            json!({"methods": [{"methodIndex": 0, "type": "sms", "label": "SMS"}]}),
+            json!({"methods": [{"methodIndex": 0, "type": "sms", "label": "SMS", "sms": {
+                "phoneLabel": "Phone", "phonePlaceholder": "", "countryCodes": [],
+                "phoneMinLength": 0, "phoneMaxLength": 11, "codeMinLength": 4, "codeMaxLength": 8,
+                "resendAfterSeconds": 60, "expiresAfterSeconds": 300
+            }}]}),
+            json!({"methods": [{"methodIndex": 0, "type": "oauth", "label": "A", "callbackInput": "code"}]}),
+            json!({"methods": [{"methodIndex": 0, "type": "oauth", "label": "A", "prompts": [{
+                "key": "__proto__", "type": "text", "label": "Bad"
+            }]}]}),
+            json!({"methods": [{"methodIndex": 0, "type": "oauth", "label": "A", "prompts": [{
+                "key": "region", "type": "select", "label": "Region", "options": []
+            }]}]}),
+        ];
+        for bad in bad_cases {
+            assert!(parse_login_methods(&bad).is_err(), "expected reject: {bad}");
+        }
+        let too_many = json!({
+            "methods": (0..17).map(|index| json!({"methodIndex": index, "type": "oauth", "label": "A"})).collect::<Vec<_>>()
+        });
+        assert!(parse_login_methods(&too_many).is_err());
+    }
+
+    #[test]
+    fn renewal_result_material_accepts_token_wrapper_account_and_secret_shapes() {
+        let account = flow_account();
+        let existing = json!({
+            "id": "account-1",
+            "provider": "provider-a",
+            "identity": "user-1",
+            "secret": {"accessToken": "old", "refreshToken": "refresh-1"},
+            "public": {"name": "original"}
+        })
+        .to_string();
+        let (credential, expires_at_ms) =
+            renewal_result_material(&account, &existing, &json!("new-token")).unwrap();
+        assert!(expires_at_ms.is_none());
+        let text = credential.as_str().to_owned();
+        assert!(text.contains("\"accessToken\":\"new-token\""));
+        assert!(text.contains("\"refreshToken\":\"refresh-1\""));
+        assert!(text.contains("\"name\":\"original\""));
+
+        let (credential, _) =
+            renewal_result_material(&account, &existing, &json!({"token": "wrapped-token"}))
+                .unwrap();
+        assert!(credential.as_str().contains("wrapped-token"));
+        assert!(credential.as_str().contains("refresh-1"));
+
+        let normalized = json!({
+            "id": "account-1",
+            "provider": "provider-a",
+            "identity": "user-2",
+            "secret": {"accessToken": "account-token", "refreshToken": "refresh-2"},
+            "public": {"name": "renamed"},
+            "expiresAt": 1_800_000_000u64
+        });
+        let (credential, expires_at_ms) =
+            renewal_result_material(&account, &existing, &normalized).unwrap();
+        assert_eq!(expires_at_ms, Some(1_800_000_000_000));
+        assert!(credential.as_str().contains("account-token"));
+        assert!(credential.as_str().contains("refresh-2"));
+
+        let secret = json!({
+            "accessToken": "secret-token",
+            "refreshToken": "refresh-3",
+            "expiresAtMs": 1_800_000_000_001u64
+        });
+        let (credential, expires_at_ms) =
+            renewal_result_material(&account, &existing, &secret).unwrap();
+        assert_eq!(expires_at_ms, Some(1_800_000_000_001));
+        let text = credential.as_str().to_owned();
+        assert!(text.contains("secret-token"));
+        assert!(text.contains("refresh-3"));
+
+        for bad in [json!(""), json!({}), json!(null), json!({"token": ""})] {
+            assert!(
+                renewal_result_material(&account, &existing, &bad).is_err(),
+                "expected reject: {bad}"
+            );
+        }
+    }
+
+    async fn runtime_test_account(
+        runner: &Arc<LoginTestRunner>,
+        dir: &tempfile::TempDir,
+    ) -> (Arc<FileStore>, String) {
+        let store = Arc::new(FileStore::open(dir.path().to_path_buf()).unwrap());
+        store
+            .put(
+                "plugin_source_locks:v1",
+                &json!({"schema": 1, "entries": [source_lock_json()]}),
+            )
+            .unwrap();
+        let accounts = ProviderAccounts::new(&store, dir.path().to_path_buf()).unwrap();
+        let created = accounts
+            .create(
+                CreateInput {
+                    tenant_id: Some("tenant-a".to_owned()),
+                    channel_id: "channel-a".to_owned(),
+                    provider: "provider-a".to_owned(),
+                    source_lock: source_lock(),
+                    pre_enroll_account_id: None,
+                },
+                "fixture-admin".to_owned(),
+                1_000,
+            )
+            .unwrap();
+        let account_id = serde_json::to_value(&created).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let _ = runner;
+        (store, account_id)
+    }
+
+    #[tokio::test]
+    async fn runtime_driver_sms_login_uses_admin_action_and_seals_ticket() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Arc::new(LoginTestRunner::new());
+        let (store, account_id) = runtime_test_account(&runner, &dir).await;
+        let accounts = ProviderAccounts::new(&store, dir.path().to_path_buf()).unwrap();
+        runner.push_admin_action(Ok(loomy_auth_methods_json()));
+        runner.push_admin_action(Ok(json!({
+            "status": "sent",
+            "ticket": {"opaque": "ticket-marker-1"},
+            "retryAfterSeconds": 60,
+            "expiresAfterSeconds": 300
+        })));
+        runner.push_admin_action(Ok(normalized_account_json(
+            &account_id,
+            "sms-access-marker",
+        )));
+        let driver: Arc<dyn ProviderLoginDriver> = Arc::new(RuntimeLoginDriver::for_test(
+            registry_with(runner.clone()),
+            Duration::from_secs(2),
+        ));
+        let started = accounts
+            .start_login_flow_with_options(
+                "tenant-a",
+                &account_id,
+                ActionInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                },
+                LoginStartOptions {
+                    method_index: Some(0),
+                    inputs: Value::Null,
+                    mode: None,
+                    locale: Some("en".to_owned()),
+                },
+                driver.clone(),
+                FlowOptions {
+                    now_ms: 1_100,
+                    timeout: Duration::from_secs(2),
+                },
+            )
+            .await
+            .unwrap();
+        let session = match started {
+            LoginFlowResult::Challenge(session) => session,
+            LoginFlowResult::Authorized(_) => panic!("expected sms challenge"),
+        };
+        let session_json = serde_json::to_value(&session).unwrap();
+        assert_eq!(session_json["challenge"]["kind"], json!("sms"));
+        assert_eq!(
+            session_json["challenge"]["sms"]["config"]["phoneLabel"],
+            Value::Null
+        );
+        assert_eq!(
+            session_json["challenge"]["sms"]["config"]["phone_label"],
+            json!("Phone")
+        );
+        assert!(!session_json.to_string().contains("ticket-marker-1"));
+        let session_id = session_json["id"].as_str().unwrap().to_owned();
+        {
+            let seen = runner.seen();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].method, METHOD_ADMIN_ACTION);
+            assert_eq!(seen[0].params["action"], json!("auth.methods"));
+            assert_eq!(seen[0].params["payload"]["locale"], json!("en"));
+        }
+        let sent = accounts
+            .step_login_flow(
+                "tenant-a",
+                &account_id,
+                &session_id,
+                StepInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                    action: LoginAction::SmsSend,
+                    form_values: BTreeMap::from([
+                        ("phone".to_owned(), "13800138000".to_owned()),
+                        ("country_code".to_owned(), "86".to_owned()),
+                    ]),
+                    callback_url: None,
+                },
+                driver.clone(),
+                FlowOptions {
+                    now_ms: 1_200,
+                    timeout: Duration::from_secs(2),
+                },
+            )
+            .await
+            .unwrap();
+        let sent_session = match sent {
+            LoginFlowResult::Challenge(session) => session,
+            LoginFlowResult::Authorized(_) => panic!("expected sent challenge"),
+        };
+        let sent_json = serde_json::to_value(&sent_session).unwrap();
+        assert_eq!(sent_json["challenge"]["sms"]["sent"], json!(true));
+        assert_eq!(sent_json["challenge"]["sms"]["phone"], json!("13800138000"));
+        assert!(!sent_json.to_string().contains("ticket-marker-1"));
+        {
+            let seen = runner.seen();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[1].method, METHOD_ADMIN_ACTION);
+            assert_eq!(seen[1].params["action"], json!("login.sms.send"));
+            let flow = seen[1].params["flow"].as_str().unwrap().to_owned();
+            assert!(flow.starts_with("sms_"));
+            assert_eq!(seen[1].params["payload"]["methodIndex"], json!(0));
+            assert_eq!(seen[1].params["payload"]["phone"], json!("13800138000"));
+            assert_eq!(seen[1].params["payload"]["countryCode"], json!("86"));
+            assert_eq!(seen[1].params["payload"]["ticket"], Value::Null);
+            assert_eq!(seen[1].params["payload"]["captcha"], Value::Null);
+        }
+        let verified = accounts
+            .step_login_flow(
+                "tenant-a",
+                &account_id,
+                &session_id,
+                StepInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                    action: LoginAction::SmsVerify,
+                    form_values: BTreeMap::from([("code".to_owned(), "123456".to_owned())]),
+                    callback_url: None,
+                },
+                driver,
+                FlowOptions {
+                    now_ms: 1_300,
+                    timeout: Duration::from_secs(2),
+                },
+            )
+            .await
+            .unwrap();
+        let view = match verified {
+            LoginFlowResult::Authorized(view) => view,
+            LoginFlowResult::Challenge(_) => panic!("expected sms authorization"),
+        };
+        assert_eq!(view.status(), Status::Active);
+        assert_eq!(view.credential_expires_at_ms(), Some(123_000));
+        let revealed = accounts
+            .reveal_credential("tenant-a", &account_id, view.generation())
+            .unwrap()
+            .as_str()
+            .to_owned();
+        assert!(revealed.contains("sms-access-marker"));
+        {
+            let seen = runner.seen();
+            assert_eq!(seen.len(), 3);
+            assert_eq!(seen[2].method, METHOD_ADMIN_ACTION);
+            assert_eq!(seen[2].params["action"], json!("login.sms.verify"));
+            assert_eq!(seen[2].params["payload"]["code"], json!("123456"));
+            assert_eq!(
+                seen[2].params["payload"]["ticket"],
+                json!({"opaque": "ticket-marker-1"})
+            );
+            assert_eq!(seen[2].params["flow"], seen[1].params["flow"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_driver_lists_methods_forwards_start_options_and_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Arc::new(LoginTestRunner::new());
+        let (store, account_id) = runtime_test_account(&runner, &dir).await;
+        let accounts = ProviderAccounts::new(&store, dir.path().to_path_buf()).unwrap();
+        let driver = Arc::new(RuntimeLoginDriver::for_test(
+            registry_with(runner.clone()),
+            Duration::from_secs(2),
+        ));
+
+        runner.push_admin_action(Ok(loomy_auth_methods_json()));
+        let methods = driver
+            .login_methods(LoginMethodsRequest {
+                account: FlowAccount {
+                    account_id: account_id.clone(),
+                    ..flow_account()
+                },
+                locale: Some("en".to_owned()),
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(methods.len(), 3);
+        assert_eq!(methods[0].kind, LoginMethodKind::Sms);
+
+        // OAuth start forwards methodIndex/inputs/mode/locale after auth.methods.
+        runner.push_admin_action(Ok(json!({"methods": [{
+            "methodIndex": 0, "type": "oauth", "label": "Browser"
+        }]})));
+        runner.set_start(Ok(json!({
+            "flow": "flow-opt-1",
+            "url": "https://example.test/login",
+            "instructions": "Open the provider page",
+            "poll_interval_ms": 1500,
+            "external_browser": true,
+            "allowed_hosts": ["example.test"]
+        })));
+        let started = accounts
+            .start_login_flow_with_options(
+                "tenant-a",
+                &account_id,
+                ActionInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                },
+                LoginStartOptions {
+                    method_index: Some(0),
+                    inputs: json!({"region": "cn"}),
+                    mode: Some("external".to_owned()),
+                    locale: Some("en".to_owned()),
+                },
+                driver.clone(),
+                FlowOptions {
+                    now_ms: 1_400,
+                    timeout: Duration::from_secs(2),
+                },
+            )
+            .await
+            .unwrap();
+        let session = match started {
+            LoginFlowResult::Challenge(session) => session,
+            LoginFlowResult::Authorized(_) => panic!("expected oauth challenge"),
+        };
+        {
+            let seen = runner.seen();
+            let start = seen
+                .iter()
+                .find(|call| call.method == METHOD_LOGIN_START)
+                .expect("login.start call");
+            assert_eq!(start.params["payload"]["methodIndex"], json!(0));
+            assert_eq!(start.params["payload"]["inputs"], json!({"region": "cn"}));
+            assert_eq!(start.params["payload"]["mode"], json!("external"));
+            assert_eq!(start.params["payload"]["locale"], json!("en"));
+        }
+        let session_id = serde_json::to_value(&session).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        accounts
+            .cancel_session(
+                "tenant-a",
+                &account_id,
+                &session_id,
+                ActionInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                },
+                1_450,
+            )
+            .unwrap();
+
+        // Import calls account.normalize with the manual source payload.
+        runner.set_normalize(Ok(normalized_account_json(
+            &account_id,
+            "import-access-marker",
+        )));
+        let imported = accounts
+            .import_credential_flow(
+                "tenant-a",
+                &account_id,
+                ActionInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                },
+                ImportSource::Manual {
+                    method_index: 1,
+                    inputs: json!({"text": "{\"token\":\"x\"}"}),
+                },
+                driver,
+                FlowOptions {
+                    now_ms: 1_500,
+                    timeout: Duration::from_secs(2),
+                },
+            )
+            .await
+            .unwrap();
+        let view = match imported {
+            LoginFlowResult::Authorized(view) => view,
+            LoginFlowResult::Challenge(_) => panic!("expected import authorization"),
+        };
+        assert_eq!(view.status(), Status::Active);
+        {
+            let seen = runner.seen();
+            let normalize = seen
+                .iter()
+                .find(|call| call.method == METHOD_ACCOUNT_NORMALIZE)
+                .expect("account.normalize call");
+            assert_eq!(normalize.params["provider"], json!("provider-a"));
+            assert_eq!(normalize.params["source"]["kind"], json!("manual"));
+            assert_eq!(
+                normalize.params["source"]["payload"]["methodIndex"],
+                json!(1)
+            );
+            assert_eq!(
+                normalize.params["source"]["payload"]["inputs"]["text"],
+                json!("{\"token\":\"x\"}")
+            );
+        }
     }
 }

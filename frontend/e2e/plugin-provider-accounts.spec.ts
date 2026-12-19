@@ -57,6 +57,10 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
     if (request.method() === 'GET' && path === root) {
       return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
     }
+    if (request.method() === 'GET' && path === `${root}/${accountId}/login-methods`) {
+      // No method metadata: the page must fall back to the legacy login.start path.
+      return route.fulfill({ status: 404, json: { success: false } });
+    }
     const body = request.postDataJSON();
     writes.push({ path, body });
     if (request.method() === 'POST' && path === `${root}/${accountId}/login`) {
@@ -136,6 +140,10 @@ test('cancels a login session and reports the unavailable runner blocker honestl
     const path = new URL(request.url()).pathname;
     if (request.method() === 'GET' && path === root) {
       return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
+    }
+    if (request.method() === 'GET' && path === `${root}/${accountId}/login-methods`) {
+      // No method metadata: the page must fall back to the legacy login.start path.
+      return route.fulfill({ status: 404, json: { success: false } });
     }
     const body = request.postDataJSON();
     writes.push({ path, body });

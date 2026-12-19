@@ -196,18 +196,11 @@ pub fn compatibility_matrix() -> Vec<FamilyCompat> {
 
 /// Extra rows that must not be presented as installable first-wave targets.
 pub fn unsupported_samples() -> Vec<(&'static str, &'static str, &'static str)> {
-    vec![
-        (
-            "agent2api-wasm-codearts",
-            "0.1.0-beta.1",
-            "A2A v3.7.2 rejects the retired credential.codearts-refresh.v1 capability",
-        ),
-        (
-            "@magpie-community/middleware-session-title",
-            "0.2.1",
-            "A2A does not load Magpie middleware/page/tool extensions as providers",
-        ),
-    ]
+    vec![(
+        "@magpie-community/middleware-session-title",
+        "0.2.1",
+        "A2A does not load Magpie middleware/page/tool extensions as providers",
+    )]
 }
 
 /// Serializable snapshot for admin status endpoints / tests. Explicitly marks
@@ -248,6 +241,16 @@ pub fn snapshot() -> Value {
         "note": "runner implementation and original-package compatibility are reported separately; synthetic tests are never package evidence",
         "families": rows,
         "unsupported": unsupported,
+        "codeartsCompat": {
+            "mode": "explicit_compat_policy",
+            "provider": "codearts",
+            "acceptedCapabilities": [
+                "credential.codearts-refresh.v1",
+                "http.codearts-session.v1",
+                "login.codearts.v1"
+            ],
+            "hostPolicy": "capabilities accepted only for provider codearts; session heartbeat and loopback PKCE/DPoP login are host-mediated; credential.codearts.refresh is host-initiated only and returns a fixed fail-closed code unless the host exchange is enabled; no credential is leaked or silently modified",
+        },
     })
 }
 
@@ -312,14 +315,17 @@ mod tests {
         assert_eq!(snapshot["a2aCommit"], json!(A2A_COMMIT));
         assert_eq!(snapshot["families"].as_array().unwrap().len(), 5);
         let unsupported = snapshot["unsupported"].as_array().unwrap();
-        assert!(unsupported.len() >= 2);
-        assert!(unsupported.iter().any(|row| {
-            row["packageId"] == json!("agent2api-wasm-codearts")
-                && row["level"] == json!("upstream_unsupported")
-        }));
+        assert!(!unsupported.is_empty());
+        assert!(!unsupported
+            .iter()
+            .any(|row| row["packageId"] == json!("agent2api-wasm-codearts")));
         assert!(unsupported.iter().any(|row| {
             row["packageId"] == json!("@magpie-community/middleware-session-title")
         }));
+        assert_eq!(
+            snapshot["codeartsCompat"]["mode"],
+            json!("explicit_compat_policy")
+        );
         for row in snapshot["families"].as_array().unwrap() {
             assert_eq!(row["originalPackageVerified"], json!(false));
             assert_eq!(row["lifecycle"]["run_original"], json!("untested"));

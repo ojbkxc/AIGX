@@ -80,16 +80,30 @@ impl RuntimeCheckinHost {
         Some(lease)
     }
 
-    fn binding(context: &HostContext) -> ProviderAuthBinding {
-        ProviderAuthBinding {
-            tenant_id: TENANT_ID.to_owned(),
-            account_id: context.account_id.clone(),
+    /// Builds the runtime binding from the mapped provider account identity.
+    /// Pre-enrollment ids and credential material never reach the runner.
+    fn binding(context: &HostContext) -> Option<ProviderAuthBinding> {
+        if context.provider_account_id.is_empty()
+            || context.provider_account_id.len() > 128
+            || context.provider_account_id.chars().any(char::is_control)
+            || context.account_generation == 0
+        {
+            return None;
+        }
+        let tenant_id = if context.tenant_id.is_empty() {
+            TENANT_ID.to_owned()
+        } else {
+            context.tenant_id.clone()
+        };
+        Some(ProviderAuthBinding {
+            tenant_id,
+            account_id: context.provider_account_id.clone(),
             account_generation: context.account_generation,
             plugin_id: context.plugin_id.clone(),
             plugin_version: context.plugin_version.clone(),
             package_sha256: Some(context.package_digest.clone()),
-            source_lock: None,
-        }
+            source_lock: context.source_lock.clone(),
+        })
     }
 }
 
@@ -141,15 +155,18 @@ impl CheckinHost for RuntimeCheckinHost {
         if !context.account_active || context.cancel.is_cancelled() {
             return UpstreamOutcome::Indeterminate;
         }
+        let Some(binding) = Self::binding(context) else {
+            return UpstreamOutcome::Indeterminate;
+        };
         let Some(lease) = self.ready_lease(context) else {
             return UpstreamOutcome::Indeterminate;
         };
         let runtime_cancel = CancelHandle::new();
         let _cancel_guard = CancelOnDropHandle(runtime_cancel.clone());
         let call = ProviderAuthCall::new(
-            Self::binding(context),
+            binding,
             METHOD_CHECKIN_CLAIM,
-            json!({"account": context.account_id}),
+            json!({"account": context.provider_account_id}),
             Duration::from_millis(context.timeout_ms),
         )
         .with_cancel(runtime_cancel.clone());
@@ -187,15 +204,18 @@ impl CheckinHost for RuntimeCheckinHost {
         if !context.account_active || context.cancel.is_cancelled() {
             return VerificationOutcome::Unknown;
         }
+        let Some(binding) = Self::binding(context) else {
+            return VerificationOutcome::Unknown;
+        };
         let Some(lease) = self.ready_lease(context) else {
             return VerificationOutcome::Unknown;
         };
         let runtime_cancel = CancelHandle::new();
         let _cancel_guard = CancelOnDropHandle(runtime_cancel.clone());
         let call = ProviderAuthCall::new(
-            Self::binding(context),
+            binding,
             METHOD_CLAIM_STATUS,
-            json!({"account": context.account_id}),
+            json!({"account": context.provider_account_id}),
             Duration::from_millis(context.timeout_ms),
         )
         .with_cancel(runtime_cancel.clone());
@@ -356,7 +376,13 @@ mod tests {
 
     fn context() -> HostContext {
         HostContext {
-            account_id: "account-1".to_owned(),
+            account_id: "pre-enroll-1".to_owned(),
+            provider_account_id: "account-1".to_owned(),
+            tenant_id: "default".to_owned(),
+            source_lock: Some(
+                "[\"demo-provider\",\"0.1.0\",\"wasm32-unknown-unknown\",\"cd\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",123]"
+                    .to_owned(),
+            ),
             plugin_id: "demo-provider".to_owned(),
             plugin_version: "0.1.0".to_owned(),
             package_digest: PACKAGE_DIGEST.to_owned(),
@@ -492,5 +518,47 @@ mod tests {
         assert_eq!(host.claim(&cancelled).await, UpstreamOutcome::Indeterminate);
         assert_eq!(host.verify(&cancelled).await, VerificationOutcome::Unknown);
         assert_eq!(runner.seen.lock().unwrap().len(), before);
+    }
+
+    #[tokio::test]
+    async fn binding_and_params_use_mapped_provider_account_never_pre_enrollment_id() {
+        let runner = Arc::new(FakeRunner::new());
+        let host = RuntimeCheckinHost::with_registry(registry_with(runner.clone()));
+
+        let mut unmapped = context();
+        unmapped.provider_account_id.clear();
+        assert_eq!(host.claim(&unmapped).await, UpstreamOutcome::Indeterminate);
+        assert_eq!(host.verify(&unmapped).await, VerificationOutcome::Unknown);
+        let mut zero_generation = context();
+        zero_generation.account_generation = 0;
+        assert_eq!(
+            host.claim(&zero_generation).await,
+            UpstreamOutcome::Indeterminate
+        );
+        assert_eq!(
+            host.verify(&zero_generation).await,
+            VerificationOutcome::Unknown
+        );
+        assert!(runner.seen.lock().unwrap().is_empty());
+
+        let ctx = context();
+        let binding = RuntimeCheckinHost::binding(&ctx).expect("mapped binding");
+        assert_eq!(binding.account_id, "account-1");
+        assert_eq!(binding.tenant_id, "default");
+        assert_eq!(binding.account_generation, 5);
+        assert_eq!(binding.source_lock, ctx.source_lock);
+        assert_ne!(binding.account_id, ctx.account_id);
+
+        assert_eq!(host.claim(&ctx).await, UpstreamOutcome::Confirmed);
+        assert_eq!(host.verify(&ctx).await, VerificationOutcome::CheckedIn);
+        let seen = runner.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].0, METHOD_CHECKIN_CLAIM);
+        assert_eq!(seen[0].1, json!({"account": "account-1"}));
+        assert_eq!(seen[1].0, METHOD_CLAIM_STATUS);
+        assert_eq!(seen[1].1, json!({"account": "account-1"}));
+        assert!(seen
+            .iter()
+            .all(|entry| !entry.1.to_string().contains("pre-enroll-1")));
     }
 }
