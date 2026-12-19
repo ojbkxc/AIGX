@@ -28,6 +28,7 @@ use tokio::sync::Notify;
 
 pub mod assembly;
 pub mod auth;
+pub(crate) mod checkin_policy;
 pub mod catalog_store;
 pub mod codearts_host;
 pub mod collector;
@@ -42,6 +43,7 @@ mod magpie_session;
 pub mod policy;
 mod provider_checkin_evidence;
 pub mod registry;
+pub(crate) mod route_dispatch_guard;
 pub mod supervisor;
 pub mod task;
 #[cfg(feature = "sqlite-kv")]
