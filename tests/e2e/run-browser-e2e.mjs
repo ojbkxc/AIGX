@@ -26,7 +26,11 @@ import { verifyOriginalDeepSeekWebPreview } from './deepseek-web-original-previe
 import { verifyRawTaskPreview } from './quickjs-raw-preview.mjs';
 import { usagePackPlanIds, verifyUsagePacks } from './usage-packs.mjs';
 import { verifyPricingGaAcceptance } from './pricing-ga-acceptance.mjs';
-import { startPluginLifecycleServer, verifyPluginLifecycle } from './plugin-lifecycle.mjs';
+import {
+  originalPackagePathsFromEnv,
+  startPluginLifecycleServer,
+  verifyPluginLifecycle,
+} from './plugin-lifecycle.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -180,9 +184,11 @@ try {
   // ── in-process loopback plugin source (catalog + synthetic packages) ──
   pluginLifecycle = await startPluginLifecycleServer({
     originalZipPath: process.env.AIGX_E2E_ORIGINAL_ATOMCODE_ZIP || '',
+    originalPackagePaths: originalPackagePathsFromEnv(),
   });
   log(`plugin lifecycle source 就绪: ${pluginLifecycle.url}` +
-    `（AtomCode 原包: ${pluginLifecycle.original ? '已加载' : '未设置，跳过'}）`);
+    `（AtomCode 原包: ${pluginLifecycle.original ? '已加载' : '未设置，跳过'}; ` +
+    `兼容原包: ${pluginLifecycle.originals?.length ?? 0}/5）`);
 
   // ── 起后端（499 spawn_server 姿势）──
   const port = await freePort();
