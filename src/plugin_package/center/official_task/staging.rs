@@ -11,7 +11,10 @@ use super::super::{
 use super::{target, OfficialTaskTarget, SignatureState, VerificationState};
 
 mod approval;
-pub(crate) use approval::{ApproveOfficialTaskInput, CustodyApprovalRefusal};
+pub(crate) use approval::{
+    ApproveOfficialTaskInput, CustodyApprovalRefusal, CustodyReceiptInput, CustodyRevocationRefusal,
+    RevokeOfficialTaskInput,
+};
 
 const MAX_STAGED_RELEASES: i64 = 128;
 const MAX_STAGED_BYTES: i64 = 32 * 1024 * 1024;

@@ -877,6 +877,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::center::approve_official_task_custody),
         )
         .route(
+            "/api/plugins/sources/:id/upstream-task/revocation-review",
+            post(api::admin::plugin_catalog::center::review_official_task_revocation),
+        )
+        .route(
+            "/api/plugins/sources/:id/upstream-task/revoke",
+            post(api::admin::plugin_catalog::center::revoke_official_task_custody),
+        )
+        .route(
             "/api/plugins/installs",
             get(api::admin::plugin_catalog::center::list_installs),
         )

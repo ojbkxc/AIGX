@@ -550,6 +550,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   const officialStagePath = `${sourcePath(SOURCE_ID)}/upstream-task/stage`;
   const custodyReviewPath = `${sourcePath(SOURCE_ID)}/upstream-task/approval-review`;
   const custodyApprovePath = `${sourcePath(SOURCE_ID)}/upstream-task/approve`;
+  const revokeReviewPath = `${sourcePath(SOURCE_ID)}/upstream-task/revocation-review`;
+  const revokePath = `${sourcePath(SOURCE_ID)}/upstream-task/revoke`;
   const officialShape = {
     plugin_id: FIXTURE_ID, version: VERSION_100, release_ref: 'fixture-1.0',
     archive_sha256: '1'.repeat(64), expected_source_revision: source.revision,
@@ -577,6 +579,18 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ...custodyApprovalShape, confirm_permissions: false,
   });
   assert.equal(blankApproval.status, 409, 'custody approval requires explicit permissions confirmation');
+  const receiptSelector = { plugin_id: FIXTURE_ID, version: VERSION_100 };
+  const revokeShape = {
+    receipt: receiptSelector, expected_receipt_sha256: '4'.repeat(64),
+    expected_approval_revision: 1, expected_revocation_revision: 0,
+    confirm_revocation: true, reason: 'operator_request',
+  };
+  const blankRevoke = await request('POST', revokePath, { ...revokeShape, confirm_revocation: false });
+  assert.equal(blankRevoke.status, 409, 'explicit exact-receipt revocation is required');
+  const noReceiptReview = await request('POST', revokeReviewPath, receiptSelector);
+  assert.equal(noReceiptReview.status, 404, 'normal packages do not have custody receipts');
+  const noReceiptRevoke = await request('POST', revokePath, revokeShape);
+  assert.equal(noReceiptRevoke.status, 404, 'no legacy approval fallback into receipt revocation');
   assert.deepEqual(fixture.state(), unchangedSourceCounts, 'refused requests must not download');
   const fixtureEntry = snapshot.entries.find((entry) => entry.id === FIXTURE_ID);
   assert.ok(fixtureEntry?.releases?.some((release) => release.version === VERSION_100));
@@ -1229,6 +1243,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['POST', officialStagePath, officialShape],
     ['POST', custodyReviewPath, officialShape],
     ['POST', custodyApprovePath, custodyApprovalShape],
+    ['POST', revokeReviewPath, receiptSelector],
+    ['POST', revokePath, revokeShape],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
     ['GET', activityPath],
