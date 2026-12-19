@@ -9,6 +9,7 @@ use super::source_match::source_locks::{self, Lock};
 use crate::bridge::plugin::{PluginRouteBinding, PluginRouteMode, PluginRouteRole};
 use crate::storage::FileStore;
 
+mod route_impact;
 #[cfg(test)]
 mod tests;
 
@@ -136,6 +137,8 @@ pub(crate) struct ValidationInput {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RouteChannelInput {
     pub(crate) expected_revision: u64,
+    pub(crate) expected_route_version: Option<u64>,
+    pub(crate) expected_impact_token: Option<String>,
     pub(crate) name: String,
     pub(crate) mode: PluginRouteMode,
     pub(crate) accounts: Vec<RouteChannelAccount>,
@@ -203,7 +206,7 @@ pub(crate) struct RouteNetworkChannelView {
     accounts: Vec<RouteNetworkChannelAccountView>,
 }
 
-#[derive(Serialize)]
+#[derive(Eq, PartialEq, Serialize)]
 pub(crate) struct RouteNetworkCandidateView {
     public_model: String,
     model_id: String,
@@ -562,7 +565,7 @@ fn valid_route_accounts(accounts: &[RouteChannelAccount]) -> bool {
     accounts.iter().all(|account| {
         canonical_uuid(&account.account_id)
             && seen.insert(account.account_id.as_str())
-            && account.priority.abs() <= MAX_ROUTE_PRIORITY
+            && (-MAX_ROUTE_PRIORITY..=MAX_ROUTE_PRIORITY).contains(&account.priority)
             && (1..=MAX_ROUTE_WEIGHT).contains(&account.weight)
     })
 }
@@ -1770,53 +1773,23 @@ impl<'a> Registry<'a> {
         input: RouteChannelInput,
         actor: String,
     ) -> anyhow::Result<RouteNetworkView> {
-        anyhow::ensure!(
-            valid_route_channel_id(&channel_id)
-                && actor_valid(&actor)
-                && valid_route_name(&input.name)
-                && valid_route_accounts(&input.accounts),
-            Refusal::Input
-        );
+        anyhow::ensure!(actor_valid(&actor), Refusal::Input);
         let runtime_ready = self.runtime_ready;
         let book = self
             .store
             .mutate_with_writes(KEY, move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
-                let expected_revision = book
-                    .routes
-                    .channels
-                    .get(&channel_id)
-                    .map_or(0, |channel| channel.revision);
-                anyhow::ensure!(
-                    expected_revision == input.expected_revision,
-                    Refusal::Conflict
-                );
-                anyhow::ensure!(
-                    book.routes.channels.contains_key(&channel_id)
-                        || book.routes.channels.len() < MAX_ROUTE_CHANNELS,
-                    Refusal::Capacity
-                );
-                for member in &input.accounts {
+                let channel = book.proposed_route_channel(&channel_id, &input)?;
+                if let Some(expected) = &input.expected_impact_token {
                     anyhow::ensure!(
-                        book.accounts
-                            .iter()
-                            .any(|account| account.id == member.account_id),
-                        Refusal::Input
+                        *expected == book.impact_token(&channel, runtime_ready)?,
+                        Refusal::Conflict
                     );
                 }
-                let revision = expected_revision.checked_add(1).ok_or(Refusal::Exhausted)?;
-                let account_count = input.accounts.len() as u64;
-                book.routes.channels.insert(
-                    channel_id.clone(),
-                    RouteChannel {
-                        channel_id: channel_id.clone(),
-                        name: input.name,
-                        mode: input.mode,
-                        accounts: input.accounts,
-                        revision,
-                    },
-                );
+                let revision = channel.revision;
+                let account_count = channel.accounts.len() as u64;
+                book.routes.channels.insert(channel_id.clone(), channel);
                 book.routes.version = book
                     .routes
                     .version

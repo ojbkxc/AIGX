@@ -130,6 +130,7 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
   - `.../catalog/inspect` 仅调 `models.list`，可查看静态数组或列表信封中的模型 ID，不写草稿、不证明远端已刷新。
   - `.../catalog/refresh` 调 A2A v3.7.3 的 `models.refresh`（`force: true`）。同一响应必须声明 `refreshed: true`、有等于实际条数的整数 `count`、`meta.remote: true` 及非负整数 `meta.refreshed_at`。仅此时更新私有草稿。未刷新、认证失败、静态结果等均不转而调用列表。
   - `.../catalog/sync` 保留旧 AIGX v1 调用约定：只调 `models.list` 并沿用既有远端快照证据校验。不会猜测插件方言，不会在两个方法间自动回退。三个端点均不授予路由或自动发布模型。
+  - **未验证的供应商专属步骤**：A2A 的 CodeArts 在远端刷新前会确认所选账号有有效访问令牌；本批是通用目录协议，不含 CodeArts 专属续期和真实账号联调，不应据此标记该插件完整兼容。
   - 参照：[A2A v3.7.3 提供商协议](https://github.com/aimod-cc/Agent2API/blob/v3.7.3/docs/provider-plugins.md) 和[同版本刷新收据消费实现](https://github.com/aimod-cc/Agent2API/blob/v3.7.3/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs)。
 - P7 路由：`lease.invoke_stream(InvocationRequest{method:"conversation", params,
   timeout, cancel}, events)`；事件为 `Head/Chunk/Usage/Output/Terminated`，失败为

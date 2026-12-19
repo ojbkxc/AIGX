@@ -736,6 +736,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::checkin::list),
         )
         .route(
+            "/api/plugins/checkins/batch/preview",
+            post(api::admin::plugin_catalog::checkin::batch_preview),
+        )
+        .route(
+            "/api/plugins/checkins/batch/run",
+            post(api::admin::plugin_catalog::checkin::batch_run),
+        )
+        .route(
             "/api/plugins/checkins/accounts/:id",
             get(api::admin::plugin_catalog::checkin::detail),
         )
@@ -766,6 +774,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/route-preview",
             get(api::admin::plugin_catalog::account_registry::route_preview),
+        )
+        .route(
+            "/api/plugins/route-channels/:id/preview",
+            post(api::admin::plugin_catalog::account_registry::preview_route_channel),
         )
         .route(
             "/api/plugins/route-channels/:id",

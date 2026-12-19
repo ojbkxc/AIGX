@@ -67,6 +67,33 @@ pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> R
     }
 }
 
+// Authentication precedes body parsing and applies equally to read-only previews.
+pub(crate) async fn batch_preview(State(state): State<AppState>, request: Request) -> Reply {
+    let _actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::batch_preview(&state, request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = request;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn batch_run(State(state): State<AppState>, request: Request) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::batch_run(&state, request, actor).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (request, actor);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn detail(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -348,6 +375,114 @@ mod enabled {
             "host_available": checkin::host().available(),
             "accounts": views,
         })))
+    }
+
+    const MAX_BATCH: usize = 16;
+    const PER_BATCH: usize = 4;
+    // This API is refused unless the server uses the local single-instance registry.
+    // Separate simultaneous HTTP calls must not multiply in-flight provider work.
+    static BATCH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Batch {
+        accounts: Vec<Selection>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Selection {
+        account_id: String,
+        excluded: bool,
+        fence: Option<checkin::ManualFence>,
+    }
+
+    fn bad_batch() -> (StatusCode, Json<Value>) {
+        error_response("Invalid plugin check-in batch", StatusCode::BAD_REQUEST)
+    }
+
+    async fn selection(
+        request: Request,
+        run: bool,
+    ) -> Result<Vec<Selection>, (StatusCode, Json<Value>)> {
+        let batch: Batch = read_json(request, 16 * 1024).await?;
+        if batch.accounts.is_empty() || batch.accounts.len() > MAX_BATCH {
+            return Err(bad_batch());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for row in &batch.accounts {
+            if !uuid::Uuid::parse_str(&row.account_id)
+                .is_ok_and(|u| u.to_string() == row.account_id)
+                || !seen.insert(&row.account_id)
+                || (row.fence.is_some() != (run && !row.excluded))
+            {
+                return Err(bad_batch());
+            }
+        }
+        Ok(batch.accounts)
+    }
+
+    pub(super) async fn batch_preview(state: &AppState, request: Request) -> Reply {
+        let rows = selection(request, false).await?;
+        let store = state.alert_store.as_ref();
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (outcome, fence) = if row.excluded {
+                ("excluded", None)
+            } else {
+                match load_account(store, &row.account_id) {
+                    Ok(account) => {
+                        checkin::manual_preview(store, &account_authority(&account), now)
+                            .map_err(|error| map_error(&error))?
+                    }
+                    Err((StatusCode::NOT_FOUND, _)) => ("account_not_found", None),
+                    Err(error) => return Err(error),
+                }
+            };
+            results.push(serde_json::json!({"account_id": row.account_id, "outcome": outcome, "fence": fence}));
+        }
+        Ok(no_store(
+            serde_json::json!({"mode": "manual_preview", "as_of_utc_ms": now, "results": results}),
+        ))
+    }
+
+    pub(super) async fn batch_run(state: &AppState, request: Request, actor: String) -> Reply {
+        use futures::{stream, StreamExt};
+        let rows = selection(request, true).await?;
+        let store = &state.alert_store;
+        let mut results = stream::iter(rows.into_iter().enumerate())
+            .map(|(i, row)| {
+                let actor = actor.clone();
+                async move {
+                    let id = row.account_id;
+                    let output = match row.fence {
+                        None => serde_json::json!({"account_id": id, "outcome": "excluded"}),
+                        Some(fence) => {
+                            let Ok(_permit) = BATCH_SLOTS.try_acquire() else {
+                                return (i, serde_json::json!({"account_id": id, "outcome": "busy"}));
+                            };
+                            match load_account(store.as_ref(), &id) {
+                                Ok(account) => match checkin::run_reviewed_manual(store.clone(), account_authority(&account), actor, fence).await {
+                                    Ok(result) => serde_json::json!(result),
+                                    Err(err) => serde_json::json!({"account_id": id, "outcome": if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Conflict)) { "stale_preview" } else { "unconfirmed" }}),
+                                },
+                                Err((StatusCode::NOT_FOUND, _)) => serde_json::json!({"account_id": id, "outcome": "account_not_found"}),
+                                Err(_) => serde_json::json!({"account_id": id, "outcome": "storage_unavailable"}),
+                            }
+                        }
+                    };
+                    (i, output)
+                }
+            })
+            .buffer_unordered(PER_BATCH)
+            .collect::<Vec<_>>()
+            .await;
+        results.sort_by_key(|(index, _)| *index);
+        let results: Vec<_> = results.into_iter().map(|(_, value)| value).collect();
+        Ok(no_store(
+            serde_json::json!({"mode": "manual_run", "results": results}),
+        ))
     }
 
     pub(super) async fn detail(state: &AppState, id: &str) -> Reply {

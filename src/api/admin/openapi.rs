@@ -205,14 +205,23 @@ fn plugin_account_catalog_validate_op() -> Value {
     endpoint
 }
 
-fn plugin_route_channel_op() -> Value {
+fn plugin_route_channel_op(preview: bool) -> Value {
     let mut endpoint = op_body(
         "插件",
-        "按账号配置插件路由渠道：普通多账号/单键原地重试/上游托管模式及主备、优先级、权重与可用状态",
-        "expected_revision, name, mode: ordinary|single_key|upstream_managed, accounts: [{account_id, role: primary|backup, priority, weight, available}]",
+        if preview {
+            "只读预演渠道草稿，返回变更模型、备用、排除原因及 impact_token；不是调用证明"
+        } else {
+            "按账号配置插件路由渠道及主备、优先级、权重与可用状态"
+        },
+        if preview {
+            "expected_revision, expected_route_version, name, mode, accounts (same format as PUT)"
+        } else {
+            "expected_revision, expected_route_version?, expected_impact_token? (from the same draft preview), name, mode: ordinary|single_key|upstream_managed, accounts: [{account_id, role: primary|backup, priority, weight, available}]"
+        },
     );
     endpoint["parameters"] = json!([path_param("id")]);
-    endpoint["responses"]["409"] = json!({"description": "渠道配置版本已变化"});
+    endpoint["responses"]["409"] =
+        json!({"description": "渠道、路由版本或草稿预演依据已变化，需重新预演"});
     endpoint
 }
 
@@ -1538,6 +1547,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins": {
             "get": op("插件", "列出管理员管理上游账号的签到状态与能力（与客户钱包签到分离）")
         },
+        "/api/plugins/checkins/batch/preview": {
+            "post": op_body("插件", "预检明确选择的上游账号；不签到、不修改计划，不写入历史。每批 1 至 16 个不重复账号", "{accounts:[{account_id,excluded}]}")
+        },
+        "/api/plugins/checkins/batch/run": {
+            "post": op_body("插件", "仅按预检版本和当地日期手动派发；未排除的账号须提交自己的 fence；逐项返回结果", "{accounts:[{account_id,excluded,fence?}]}")
+        },
         "/api/plugins/checkins/accounts/{id}": {
             "get": op_params("插件", "读取上游账号签到能力、计划、最近状态与历史（不会派发）", &[path_param("id")])
         },
@@ -1564,8 +1579,11 @@ fn paths_settings_ops() -> Value {
                 query_param("model", "string", "对外模型别名（省略返回全部已审核模型）"),
             ])
         },
+        "/api/plugins/route-channels/{id}/preview": {
+            "post": plugin_route_channel_op(true)
+        },
         "/api/plugins/route-channels/{id}": {
-            "put": plugin_route_channel_op()
+            "put": plugin_route_channel_op(false)
         },
         "/api/plugins/script/manifest/preview": {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
@@ -2099,6 +2117,8 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/checkins", &["get"]);
+        add("/api/plugins/checkins/batch/preview", &["post"]);
+        add("/api/plugins/checkins/batch/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}", &["get"]);
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
@@ -2108,6 +2128,7 @@ mod tests {
         add("/api/plugins/route-network", &["get"]);
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);
+        add("/api/plugins/route-channels/{id}/preview", &["post"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);

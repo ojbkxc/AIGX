@@ -564,6 +564,8 @@ fn configure_channel(
         channel_id.to_string(),
         RouteChannelInput {
             expected_revision,
+            expected_route_version: None,
+            expected_impact_token: None,
             name: format!("Route {channel_id}"),
             mode,
             accounts,
