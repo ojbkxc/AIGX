@@ -45,6 +45,11 @@ pub(crate) async fn exercise(
         crate::user::Role::Admin,
         0,
     )?;
+    // The child deliberately starts from its isolated HOME, so the normal router
+    // cannot discover the checkout assets next to the hashed test executable.
+    let static_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
+    anyhow::ensure!(static_dir.join("index.html").is_file());
+    std::os::unix::fs::symlink(static_dir, home.join("static"))?;
     let app = build_router(state, config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
