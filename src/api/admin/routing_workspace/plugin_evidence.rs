@@ -7,12 +7,12 @@ use crate::log::{RequestLog, ROUTE_REPLAY_MAX_ATTEMPTS, ROUTE_REPLAY_MAX_FILTERE
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PluginRouteRef {
+struct PluginRouteRef<'a> {
     route_version: u64,
-    account_id: uuid::Uuid,
+    account_id: &'a str,
 }
 
-fn plugin_ref(raw: &str) -> Option<PluginRouteRef> {
+fn plugin_ref(raw: &str) -> Option<PluginRouteRef<'_>> {
     let (version, account) = raw
         .strip_prefix(PLUGIN_ROUTE_CHANNEL_PREFIX)?
         .split_once(':')?;
@@ -27,7 +27,7 @@ fn plugin_ref(raw: &str) -> Option<PluginRouteRef> {
     }
     Some(PluginRouteRef {
         route_version,
-        account_id,
+        account_id: account,
     })
 }
 
