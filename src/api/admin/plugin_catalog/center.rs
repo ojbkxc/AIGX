@@ -146,9 +146,33 @@ async fn call_registry<T: Send + 'static>(
 #[cfg(feature = "sqlite-kv")]
 fn center_error(error: &anyhow::Error) -> ReplyError {
     use crate::plugin_package::center::{
-        official_task::{CustodyApprovalRefusal, StageRefusal},
+        official_task::{CustodyApprovalRefusal, CustodyRevocationRefusal, StageRefusal},
         Refusal,
     };
+
+    if let Some(refusal) = error.downcast_ref::<CustodyRevocationRefusal>() {
+        return match refusal {
+            CustodyRevocationRefusal::ReceiptNotFound => {
+                error_response("Custody receipt not found", StatusCode::NOT_FOUND)
+            }
+            CustodyRevocationRefusal::InvalidReceipt => error_response(
+                "Custody receipt cannot be confirmed",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            CustodyRevocationRefusal::ReceiptMismatch => error_response(
+                "Review and confirm the exact custody receipt before revoking",
+                StatusCode::CONFLICT,
+            ),
+            CustodyRevocationRefusal::Revoked => error_response(
+                "The custody receipt is revoked and cannot be reused",
+                StatusCode::CONFLICT,
+            ),
+            CustodyRevocationRefusal::RevisionConflict => error_response(
+                "Custody revocation revision conflict; no receipt changed",
+                StatusCode::CONFLICT,
+            ),
+        };
+    }
 
     if let Some(refusal) = error.downcast_ref::<CustodyApprovalRefusal>() {
         return match refusal {
@@ -740,6 +764,65 @@ pub(crate) async fn approve_official_task_custody(
             "mode": "official_a2a_task_custody_approved_only",
             "approval": approval,
             "custody_approved": true,
+            "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn review_official_task_revocation(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::CustodyReceiptInput;
+
+        let input: CustodyReceiptInput = read_json(request, VERIFY_LIMIT).await?;
+        let review = call_registry(&state, None, move |registry| {
+            registry.review_official_task_revocation(&id, input)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_revocation_review_read_only",
+            "review": review,
+            "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn revoke_official_task_custody(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::RevokeOfficialTaskInput;
+
+        let input: RevokeOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
+        let revocation = call_registry(&state, None, move |registry| {
+            registry.revoke_official_task_custody(&id, input, &actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_custody_revoked_only",
+            "revocation": revocation,
+            "custody_revoked": true,
             "install_approved": false,
             "runtime_authorized": false,
         })))

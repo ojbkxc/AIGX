@@ -10,6 +10,18 @@ use super::{
 };
 use crate::plugin_package::{artifacts::module_limit, PackageKind};
 
+// No HTTP or runtime consumer exists until the lifecycle review explicitly wires one.
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "private install primitive has no caller yet")
+)]
+mod installation;
+mod revocation;
+use revocation::ensure_not_revoked;
+pub(crate) use revocation::{
+    CustodyReceiptInput, CustodyRevocationRefusal, RevokeOfficialTaskInput,
+};
+
 const MAX_STAGE_EVIDENCE_BYTES: i64 = 8192;
 const CREATE_APPROVALS: &str = "
     CREATE TABLE IF NOT EXISTS plugin_official_task_approval_v1 (
@@ -89,6 +101,10 @@ impl Registry<'_> {
             current.package.trusted_keys == prepared.issued.package.trusted_keys,
             Refusal::Conflict
         );
+        let binding = &prepared.review.staged.binding;
+        self.store
+            .with_sqlite(|conn| ensure_not_revoked(conn, &binding.plugin_id, &binding.version))
+            .ok_or(Refusal::Storage)??;
         Ok(prepared.review)
     }
 
@@ -125,6 +141,7 @@ impl Registry<'_> {
         let (bytes, approval_revision) = self
             .store
             .with_sqlite(|conn| -> anyhow::Result<_> {
+                ensure_not_revoked(conn, id, version)?;
                 Ok((
                     load_custody(conn, id, version)?,
                     current_revision(conn, id, version)?,
@@ -199,6 +216,7 @@ impl Registry<'_> {
                 );
                 let id = &binding.plugin_id;
                 let version = &binding.version;
+                ensure_not_revoked(&tx, id, version)?;
                 // Only the initial 0 -> 1 transition is allowed. A retry
                 // never changes or replaces another actor's approval receipt.
                 anyhow::ensure!(

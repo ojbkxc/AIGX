@@ -263,6 +263,11 @@ fn build_conversation_request(
         account_id: context.account_id.clone(),
         account_generation: context.account_generation,
         source_lock: context.source_lock.clone(),
+        flow: String::new(),
+        session: params["session"].as_str().unwrap_or("").to_string(),
+        client_stream: Some(call.stream),
+        codearts_refresh: false,
+        invocation_id: uuid::Uuid::new_v4().to_string(),
     };
     Ok(
         InvocationRequest::new(PROVIDER_METHOD_CONVERSATION, params, timeout)

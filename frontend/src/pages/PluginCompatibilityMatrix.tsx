@@ -60,7 +60,8 @@ function inspectionScopeLabel(scope: string | null, t: (key: string) => string):
   }
 }
 
-function artifactStatusLabel(status: string, t: (key: string) => string): string {
+function artifactStatusLabel(status: string, kind: string, t: (key: string) => string): string {
+  if (status === 'source_bytes_verified' && kind === 'source_tree') return t('原包源码树已核验');
   switch (status) {
     case 'release_bytes_verified': return t('发布字节已核验');
     case 'source_bytes_verified': return t('原包源码字节已核验');
@@ -128,7 +129,7 @@ function RowDetail({ row }: { row: MatrixRow }): JSX.Element {
         <div><dt>{t('插件包')}</dt><dd><code>{row.sample.package}</code></dd></div>
         <div><dt>{t('版本')}</dt><dd><code>{row.sample.version}</code></dd></div>
         <div><dt>{t('插件族')}</dt><dd>{familyLabel(row.family, t)}</dd></div>
-        <div><dt>{t('原包产物')}</dt><dd>{row.artifact.kind} · {artifactStatusLabel(row.artifact.status, t)}</dd></div>
+        <div><dt>{t('原包产物')}</dt><dd>{row.artifact.kind} · {artifactStatusLabel(row.artifact.status, row.artifact.kind, t)}</dd></div>
         <div className="compat-meta-wide">
           <dt>{t('原包 SHA-256')}</dt>
           <dd>
@@ -255,6 +256,9 @@ export default function PluginCompatibilityMatrix(): JSX.Element {
             <li>{t('合成样本只用于离线自检，永远不作为原包通过依据。')}</li>
           </ul>
         </details>
+        <p className="compat-subtitle" data-testid="compat-catalog-limits">
+          {t('模型目录同步口径：草稿最多 1024 个模型、单个模型 ID 最多 512 字节、每账号合计最多 256 KiB、最多 1024 个别名、修订上限 4096；同步失败固定码 not_refreshed / incomplete 保留旧草稿并标记过期，不视为最新。')}
+        </p>
       </Card>
 
       <ul className="compat-rows">

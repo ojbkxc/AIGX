@@ -92,7 +92,7 @@ function mixedState() {
   const catalog: CatalogMock = {
     account_id: accountId, account_revision: 3, instance_id: INSTANCE_ID, source_lock: lock,
     catalog_revision: 2, model_ids: ['Claude/Model'], origin: 'manual_staging', state: 'draft',
-    approved_model_ids: [], approved_aliases: [], sync_state: 'stale', sync_error: 'upstream_timeout',
+    approved_model_ids: [], approved_aliases: [], sync_state: 'stale', sync_error: 'not_refreshed',
     route_preflight: [{ model_id: 'Claude/Model', route_eligible: false, reason: 'model_not_approved' }],
     publication_blockers: ['model_not_approved', 'catalog_stale'],
     published: false, customer_visible: false, route_eligible: false, route_version: 0, published_models: [],
@@ -149,6 +149,7 @@ test('shows one real status with actionable next steps and never shows approved 
   await expect(model).toContainText('当前无可路由模型');
   await expect(model).toContainText('模型尚未审核通过');
   await expect(model).toContainText('模型同步已过期，请重新同步或手工暂存');
+  await expect(model).toContainText('模型同步失败：上游未刷新模型目录，已保留旧草稿并标记过期');
   await expect(model.getByRole('link', { name: '前往模型审核 →' }).first())
     .toHaveAttribute('href', '/channels?tab=plugin-accounts');
   const preflight = page.getByTestId(`overview-preflight-${accountId}-Claude/Model`);
@@ -165,6 +166,8 @@ test('shows one real status with actionable next steps and never shows approved 
     .toContainText('客户 API（/v1/models）与网页当前没有已发布的插件模型；未发布模型不会出现。');
 
   await expect(page.getByTestId('overview-evidence')).toContainText('已记录 1 条来源固定证据。');
+  await expect(page.getByTestId('overview-compat-summary')).toContainText('原包行数：17');
+  await expect(page.getByTestId('overview-compat-summary')).toContainText('通过：0');
 
   await page.getByTestId('overview-endpoints').locator('summary').click();
   await expect(page.getByTestId('overview-endpoint-sources')).toContainText('已读取');

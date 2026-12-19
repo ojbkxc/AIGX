@@ -10,11 +10,11 @@ use crate::plugin_package::center::tests::public_key_input;
 use crate::plugin_package::center::{ApproveInput, SourceInput, SourceSignatureFormat};
 use crate::storage::FileStore;
 
-const ID: &str = "official-custody-approval-fixture";
-const VERSION: &str = "8.4.0";
-const TAG: &str = "v8.4.0";
+pub(super) const ID: &str = "official-custody-approval-fixture";
+pub(super) const VERSION: &str = "8.4.0";
+pub(super) const TAG: &str = "v8.4.0";
 
-fn stage_fixture(registry: &Registry<'_>) -> (VerifyOfficialTaskInput, Vec<u8>) {
+pub(super) fn stage_fixture(registry: &Registry<'_>) -> (VerifyOfficialTaskInput, Vec<u8>) {
     let configured = source(registry, Some(SourceSignatureFormat::A2aTaskV1));
     let archive = zip(ID, VERSION);
     let pin = hex::encode(Sha256::digest(&archive));
@@ -30,7 +30,7 @@ fn stage_fixture(registry: &Registry<'_>) -> (VerifyOfficialTaskInput, Vec<u8>) 
     (request, archive)
 }
 
-fn approval_request(
+pub(super) fn approval_request(
     candidate: VerifyOfficialTaskInput,
     review: &CustodyReview,
 ) -> ApproveOfficialTaskInput {
@@ -290,3 +290,4 @@ fn tampered_custody_and_unknown_request_fields_are_refused() {
 }
 
 mod private_install;
+mod revocation;

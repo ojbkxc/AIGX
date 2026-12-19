@@ -43,6 +43,12 @@ describe('fixed plugin compatibility evidence', () => {
       expect(entry.check.length).toBeGreaterThan(0);
       if (entry.kind === 'source') {
         expect(entry.url).toContain(`/blob/${entry.commit}/`);
+      } else if (entry.kind === 'release') {
+        expect(entry.scope).toBe('original');
+        expect(entry.commit).toBe('694d5d95e2ad721dc0980bf114997d507e5997fa');
+        expect(entry.url).toMatch(
+          /^https:\/\/github\.com\/ProvidersPlugin\/Agent2Providers\/releases\/download\/v3\.5\.0-beta\.2\/agent2api-wasm-[a-z-]+-0\.1\.0-beta\.[12]-wasm32-unknown-unknown\.zip$/,
+        );
       } else {
         expect(entry.kind).toBe('ci');
         expect(entry.url).toMatch(/^https:\/\/github\.com\/ojbkxc\/AIGX\/actions\/runs\/\d+\/job\/\d+$/);
@@ -58,11 +64,11 @@ describe('fixed plugin compatibility evidence', () => {
         case 'release_bytes_verified':
           expect(artifact.sha256).toMatch(sha256);
           expect(artifact.url).toMatch(/^https:\/\//);
-          expect(artifactEvidence.every(item => item.kind === 'ci' && item.scope === 'original')).toBe(true);
+          expect(artifactEvidence.every(item => (item.kind === 'ci' || item.kind === 'release') && item.scope === 'original')).toBe(true);
           if (artifact.kind === 'release_zip') expect(artifact.wasmSha256).toMatch(sha256);
           break;
         case 'source_bytes_verified':
-          expect(artifact.kind).toBe('source_script');
+          expect(['source_script', 'source_tree']).toContain(artifact.kind);
           expect(artifact.sha256).toMatch(sha256);
           expect(artifact.bytes).toBeGreaterThan(0);
           expect(artifactEvidence.every(item => item.kind === 'source')).toBe(true);
@@ -122,6 +128,26 @@ describe('fixed plugin compatibility evidence', () => {
     expect(codearts?.upstream.status).toBe('rejected');
     expect(codearts?.artifact.status).toBe('release_bytes_verified');
     expect(codearts?.lifecycle.install.status).toBe('untested');
+    for (const id of ['workbuddy', 'workbuddy-intl', 'raccoon']) {
+      const row = matrix.rows.find(item => item.id === id);
+      expect(row?.upstream.status).toBe('rejected');
+      expect(row?.artifact.status).toBe('release_bytes_verified');
+      expect(row?.lifecycle.install.status).toBe('untested');
+    }
+    const loomy = matrix.rows.find(row => row.id === 'loomy');
+    expect(loomy?.upstream.status).toBe('format_supported');
+    expect(loomy?.artifact.status).toBe('release_bytes_verified');
+    expect(loomy?.lifecycle.install.status).toBe('untested');
+    const magpieProvider = matrix.rows.find(row => row.id === 'magpie-community-provider');
+    expect(magpieProvider?.artifact.status).toBe('source_bytes_verified');
+    expect(magpieProvider?.artifact.kind).toBe('source_tree');
+    expect(magpieProvider?.upstream.status).toBe('format_supported');
+    for (const id of ['magpie-community-hooks', 'magpie-community-tools', 'magpie-community-agents', 'magpie-community-pages']) {
+      const row = matrix.rows.find(item => item.id === id);
+      expect(row?.upstream.status).toBe('unsupported');
+      expect(row?.artifact.status).toBe('source_bytes_verified');
+      expect(row?.lifecycle.install.status).toBe('unsupported');
+    }
     const collector = matrix.rows.find(row => row.id === 'claude-code');
     expect(collector?.artifact.status).toBe('manifest_only');
     expect(collector?.inspection?.scope).toBe('synthetic_fixture');

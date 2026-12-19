@@ -156,17 +156,51 @@ mod tests {
     use std::io::{Cursor, Write};
 
     fn fixture(version: &str, extra: &[u8]) -> Vec<u8> {
+        fixture_with_claim(version, extra, None)
+    }
+
+    fn fixture_with_claim(version: &str, extra: &[u8], claim: Option<&str>) -> Vec<u8> {
         let mut a = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let o = zip::write::SimpleFileOptions::default();
         a.start_file("pack.json", o).unwrap();
         write!(a, r#"{{"id":"test-fixture","version":"{version}","protocol":1,"providers":[{{"id":"fixture"}}],"entry":{{"wasm32-unknown-unknown":"private/path.wasm"}}}}"#).unwrap();
         a.start_file("wasm.json", o).unwrap();
-        a.write_all(br#"{"abi":1,"requires":[],"origins":[],"extra":"raw-secret-fixture"}"#)
-            .unwrap();
+        let mut manifest = serde_json::json!({
+            "abi": 1, "requires": [], "origins": [], "extra": "raw-secret-fixture"
+        });
+        if let Some(format) = claim {
+            manifest["signature"] = serde_json::json!({
+                "format": format, "keyId": "synthetic-publisher"
+            });
+        }
+        serde_json::to_writer(&mut a, &manifest).unwrap();
         a.start_file("private/path.wasm", o).unwrap();
         a.write_all(b"\0asm\x01\0\0\0").unwrap();
         a.write_all(extra).unwrap();
         a.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn matching_archive_pin_never_promotes_unsigned_or_unsupported_publisher_claim() {
+        for claim in [None, Some("fixture-unsupported-format")] {
+            let bytes = fixture_with_claim("1.0.0", b"", claim);
+            let digest = Sha256::digest(&bytes);
+            let inspection = inspect(&bytes, Some(digest.into()), PackageKind::ProviderWasm)
+                .expect("bounded synthetic archive");
+            let dir = tempfile::tempdir().unwrap();
+            let store = FileStore::open(dir.path().to_owned()).unwrap();
+            let receipt = record(&store, &inspection).unwrap();
+            assert!(receipt.matches_pinned_provider("test-fixture", "1.0.0", &inspection.sha256));
+            let value = serde_json::to_value(&receipt).unwrap();
+            assert_eq!(value["state"], "inspected_pending");
+            assert!(value.get("publisher_verified").is_none());
+            assert!(value.get("authorization").is_none());
+            assert_eq!(list(&store).unwrap(), vec![receipt]);
+
+            let mut with_claim = value;
+            with_claim["publisher_verified"] = serde_json::json!(true);
+            assert!(serde_json::from_value::<Receipt>(with_claim).is_err());
+        }
     }
 
     #[test]
