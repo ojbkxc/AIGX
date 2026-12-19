@@ -706,15 +706,35 @@ fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
     let registry = Registry::new(&store).unwrap();
     let a_zip = perform_zip("alpha", "1.0.0", &["clock.v1"], &[]);
     let b_zip = perform_zip("beta", "2.0.0", &["clock.v1"], &[]);
+    let beta_entry = json!({
+        "id": "beta", "category": "agent", "version": "2.0.0",
+        "asset": release("2.0.0", &b_zip, Some(&module_sha256()), None)["asset"]
+    });
     let bytes = catalog(json!([
         {"id": "alpha", "category": "agent", "version": "1.0.0",
          "asset": release("1.0.0", &a_zip, Some(&module_sha256()), None)["asset"]},
-        {"id": "beta", "category": "agent", "version": "2.0.0",
-         "asset": release("2.0.0", &b_zip, Some(&module_sha256()), None)["asset"]}
+        beta_entry
     ]));
-    install_source(&store, "custom", vec![], &bytes);
+    let source = install_source(&store, "custom", vec![], &bytes);
     let alpha = verify_release(&registry, "custom", "alpha", "1.0.0", &a_zip).unwrap();
     let beta = verify_release(&registry, "custom", "beta", "2.0.0", &b_zip).unwrap();
+    // No review token should expire just because the same source returned identical bytes.
+    let target = registry
+        .prepare_refresh(
+            "custom",
+            RefreshInput {
+                expected_revision: source.revision,
+            },
+        )
+        .unwrap();
+    let unchanged = registry
+        .record_refresh(target, &bytes, "admin-a".to_owned())
+        .unwrap();
+    assert_eq!(unchanged.revision, source.revision);
+    let original = source.snapshot.unwrap();
+    let unchanged = unchanged.snapshot.unwrap();
+    assert_eq!(unchanged.revision, original.revision);
+    assert_eq!(unchanged.catalog_sha256, original.catalog_sha256);
     let approved_alpha = registry
         .approve(
             "alpha".to_owned(),
@@ -791,7 +811,7 @@ fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
     .unwrap();
     assert_eq!(beta_json_before, beta_json_after);
 
-    // A fresh preview after a catalog refresh invalidates the old preview revision.
+    // Removing the uninstalled entry changes the catalog without changing Beta's package.
     let mut sources = registry.list_sources().unwrap();
     let source = sources.remove(0);
     let target = registry
@@ -802,14 +822,14 @@ fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
             },
         )
         .unwrap();
-    registry
-        .record_refresh(target, &bytes, "admin-a".to_owned())
+    let changed_bytes = catalog(json!([beta_entry]));
+    let refreshed = registry
+        .record_refresh(target, &changed_bytes, "admin-a".to_owned())
+        .unwrap()
+        .snapshot
         .unwrap();
-    let mut sources = registry.list_sources().unwrap();
-    let refreshed = sources.remove(0).snapshot.unwrap();
     assert_eq!(refreshed.revision, 2);
-    let new_preview = verify_release(&registry, "custom", "beta", "2.0.0", &b_zip).unwrap();
-    assert_eq!(new_preview.preview_revision, 2);
+    assert_ne!(refreshed.catalog_sha256, original.catalog_sha256);
     let beta_revision = registry
         .list_installs()
         .unwrap()
@@ -817,19 +837,95 @@ fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
         .find(|install| install.plugin_id == "beta")
         .unwrap()
         .revision;
-    let mut stale = approve_input("2.0.0", &new_preview);
+    let mut stale = approve_input("2.0.0", &beta);
     stale.expected_install_revision = beta_revision;
-    stale.expected_preview_revision = 1;
     assert!(matches!(
         registry
             .approve("beta".to_owned(), stale, "admin-a".to_owned())
             .unwrap_err()
             .downcast::<Refusal>(),
-        Ok(Refusal::Conflict) | Ok(Refusal::VersionEvidenceConflict)
+        Ok(Refusal::Conflict)
     ));
+    let new_preview = verify_release(&registry, "custom", "beta", "2.0.0", &b_zip).unwrap();
+    assert_eq!(new_preview.preview_revision, 2);
+    let mut refreshed_approval = approve_input("2.0.0", &new_preview);
+    refreshed_approval.expected_install_revision = beta_revision;
+    assert_eq!(
+        registry
+            .approve("beta".to_owned(), refreshed_approval, "admin-a".to_owned())
+            .unwrap()
+            .revision,
+        beta_revision
+    );
 
     // Only the plugin-center book exists; no native data-plane keys were touched.
     assert_eq!(store.list("").unwrap(), vec![KEY.to_owned()]);
+}
+
+#[test]
+fn unchanged_catalog_does_not_keep_pending_approval_after_publisher_key_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let zip = perform_zip("fixture", "1.0.0", &[], &[]);
+    let signed = release(
+        "1.0.0",
+        &zip,
+        Some(&module_sha256()),
+        Some(signature_for(&zip, "release-key", &key_pair())),
+    );
+    let bytes = catalog(json!([{
+        "id": "fixture", "category": "agent", "releases": [signed]
+    }]));
+    let source = install_source(
+        &store,
+        "custom",
+        vec![public_key_input("release-key")],
+        &bytes,
+    );
+    let preview = verify_release(&registry, "custom", "fixture", "1.0.0", &zip).unwrap();
+    assert_eq!(preview.signature_state, SignatureState::Verified);
+    let revised_source = registry
+        .save_source(
+            "custom".to_owned(),
+            SourceInput {
+                url: SOURCE_URL.to_owned(),
+                trusted_keys: vec![],
+                expected_revision: source.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let target = registry
+        .prepare_refresh(
+            "custom",
+            RefreshInput {
+                expected_revision: revised_source.revision,
+            },
+        )
+        .unwrap();
+    let revised_snapshot = registry
+        .record_refresh(target, &bytes, "admin-a".to_owned())
+        .unwrap()
+        .snapshot
+        .unwrap();
+    assert_eq!(revised_snapshot.catalog_sha256, preview.catalog_sha256);
+    assert_eq!(revised_snapshot.source_revision, revised_source.revision);
+    assert_ne!(revised_snapshot.revision, preview.snapshot_revision);
+    assert!(matches!(
+        registry
+            .approve(
+                "fixture".to_owned(),
+                approve_input("1.0.0", &preview),
+                "admin-a".to_owned(),
+            )
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    let next = verify_release(&registry, "custom", "fixture", "1.0.0", &zip).unwrap();
+    assert_eq!(next.signature_state, SignatureState::SignatureInvalid);
+    assert!(registry.list_installs().unwrap().is_empty());
 }
 
 #[test]
