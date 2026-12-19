@@ -358,6 +358,6 @@ async fn synthetic_provider_info_real_worker_in_pinned_oci() -> Result<()> {
         ) == Err(Refusal::StaleAuthority),
         "a late declaration must not survive runner replacement"
     );
-    println!("synthetic-provider-info-worker-oci-verified host_attempts=0 original_executed=false runtime_authorized=false");
+    println!("\nsynthetic-provider-info-worker-oci-verified host_attempts=0 original_executed=false runtime_authorized=false");
     Ok(())
 }
