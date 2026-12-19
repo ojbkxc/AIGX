@@ -38,6 +38,8 @@ const TOY_REPLY = Buffer.from(JSON.stringify({
     },
     models: [{ id: 'deepseek-chat' }],
     meta: { remote: true, refreshed_at: 1700000000000 },
+    refreshed: true,
+    count: 1,
     token: 'fixture-token',
     outcome: 'claimed',
     credit: '1',

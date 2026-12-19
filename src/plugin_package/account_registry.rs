@@ -15,12 +15,16 @@ mod tests;
 const KEY: &str = "plugin_account_pre_enrollments:v1";
 const AUDIT: &str = "plugin_account_pre_enrollment_audit:v1";
 const MAX_ACCOUNTS: usize = 128;
-const MAX_MODELS: usize = 32;
-const MAX_MODEL_ID_BYTES: usize = 128;
-const MAX_MODEL_BYTES: usize = 2048;
-const MAX_ALIASES: usize = 32;
+// Align with the A2A provider catalog contract (up to 4096 records, ids up to
+// 512 bytes) while keeping a bounded per-account draft: CodeArts caps its own
+// catalog at 1024 entries and upstream persists at most 256 KiB per account.
+pub(crate) const MAX_MODELS: usize = 1024;
+pub(crate) const MAX_MODEL_ID_BYTES: usize = 512;
+const MAX_MODEL_BYTES: usize = 256 * 1024;
+const MAX_ALIASES: usize = MAX_MODELS;
+const MAX_ALIAS_BYTES: usize = 256 * 1024;
 const MAX_SYNC_ERROR_BYTES: usize = 64;
-const MAX_CATALOG_REVISION: u16 = 256;
+const MAX_CATALOG_REVISION: u16 = 4096;
 const MAX_ROUTE_CHANNELS: usize = 32;
 const MAX_ROUTE_ACCOUNTS: usize = 64;
 const MAX_ROUTE_ID_BYTES: usize = 64;
@@ -512,7 +516,7 @@ fn valid_aliases(aliases: &[AliasBinding], approved: &[String]) -> bool {
     aliases.iter().all(|binding| {
         bytes += binding.alias.len();
         (1..=MAX_MODEL_ID_BYTES).contains(&binding.alias.len())
-            && bytes <= MAX_MODEL_BYTES
+            && bytes <= MAX_ALIAS_BYTES
             && binding.alias.trim() == binding.alias
             && !binding.alias.chars().any(char::is_control)
             && approved.contains(&binding.model_id)
@@ -527,7 +531,7 @@ fn valid_error_code(code: &str) -> bool {
         })
 }
 
-fn valid_models(ids: &[String]) -> bool {
+pub(crate) fn valid_models(ids: &[String]) -> bool {
     if ids.len() > MAX_MODELS {
         return false;
     }
