@@ -212,9 +212,9 @@ mod tests {
     use uuid::Uuid;
 
     use crate::plugin_package::provider_accounts::{
-        source_lock_evidence, ActionInput, CreateInput, CredentialMaterial, DriverError,
-        DriverStep, FlowOptions, LoginDriverStart, LoginDriverStep, ProviderAccounts,
-        ProviderLoginDriver, RenewalDriverRequest,
+        source_lock_evidence, ActionInput, CasUpdateInput, CasUpdateOutcome, CreateInput,
+        CredentialMaterial, DriverError, DriverStep, FlowOptions, LoginDriverStart,
+        LoginDriverStep, ProviderAccounts, ProviderLoginDriver, RenewalDriverRequest,
     };
     use crate::plugin_runtime::{
         EventSender, InvocationContext, InvocationRequest, PluginFamily, PluginRunner,
@@ -617,6 +617,75 @@ mod tests {
         install(&fixture, runner.clone());
         assert_eq!(sync(&fixture, 2_000).await, Err("account_unavailable"));
         assert_eq!(runner.seen().len(), 1);
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn late_models_after_credential_rotation_are_rejected_until_explicit_refresh() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let fixture = setup(true, None).await;
+        let store = fixture.store.clone();
+        let dir = fixture.data_dir.clone();
+        let account_id = fixture.account_id.clone();
+        let rotated = AtomicBool::new(false);
+        let mut runner = ModelsTestRunner::new(Ok(models_json(&model_ids(&["old-generation"]))));
+        runner.before_return = Some(Box::new(move || {
+            if rotated.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            let accounts = ProviderAccounts::new(&store, dir.clone()).unwrap();
+            assert!(matches!(
+                accounts
+                    .update_credential_cas(
+                        "tenant-a",
+                        &account_id,
+                        CasUpdateInput {
+                            expected_generation: 2,
+                            expect_secret: json!({"accessToken": "catalog-secret-marker"}),
+                            secret: json!({"accessToken": "rotated-fixture-marker"}),
+                            public: json!({}),
+                        },
+                        2_001,
+                    )
+                    .unwrap(),
+                CasUpdateOutcome::Updated(_)
+            ));
+        }));
+        let runner = Arc::new(runner);
+        install(&fixture, runner.clone());
+
+        // A valid same-call receipt is still stale if credentials rotated
+        // while it was in flight. No implicit extra plugin call is allowed.
+        assert_eq!(sync(&fixture, 2_000).await, Err("account_unavailable"));
+        assert_eq!(runner.seen().len(), 1);
+        let current = ProviderAccounts::new(&fixture.store, fixture.data_dir.clone())
+            .unwrap()
+            .find_by_pre_enrollment(&fixture.pre_enroll_id, 2_002)
+            .unwrap();
+        assert_eq!(current.id(), fixture.account_id.as_str());
+        assert_eq!(current.status(), Status::Active);
+        assert_eq!(current.generation(), 3);
+        assert_eq!(current.source_lock(), &fixture.lock);
+
+        runner.set_result(Ok(models_json(&model_ids(&["new-generation"]))));
+        assert_eq!(
+            sync(&fixture, 2_002).await,
+            Ok(model_ids(&["new-generation"]))
+        );
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 2);
+        for (call, generation) in seen.iter().zip([2, 3]) {
+            assert_eq!(call.method, METHOD_MODELS_REFRESH);
+            assert_eq!(
+                call.params,
+                json!({"provider": "provider-a", "account": fixture.account_id.as_str(), "force": true})
+            );
+            let context = call.context.as_ref().unwrap();
+            assert_eq!(context.account_generation, generation);
+            assert_eq!(context.account_id, fixture.account_id);
+            assert_eq!(context.tenant_id, "tenant-a");
+        }
         cleanup(&fixture);
     }
 
