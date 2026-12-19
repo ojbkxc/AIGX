@@ -444,6 +444,8 @@ impl PurgeSettings {
 /// 本次改写结果。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Applied {
+    /// 本次是否真的改写了消息（注入/归一化/改写/追加）。正文已在消息里而未被
+    /// 再次拼接时仍为 false——预设命中的记录见 `detail.auto_preset_id`。
     pub changed: bool,
     pub skill_hit: bool,
     /// 逐项命中明细（预览面板用；数据面调用方不读，开销只有几个 u64）。
@@ -486,20 +488,36 @@ pub struct AppliedDetail {
 }
 
 impl Applied {
-    /// 记下一次「按模型套用了预设」的命中（预设 id + 匹配档位），并标 `changed`。
+    /// 记下一次「按模型套用了预设」的命中（预设 id + 匹配档位）。
     ///
     /// 只写明细、不碰任何统计计数器——统计由数据面在确认命中后显式调
     /// [`record_auto_preset_hit`]，预览/重放路径则永远不计。
+    /// 是否置 `changed` 由 [`Applied::record_auto_preset_hit`] 按 `injected` 决定。
     /// 入参用编译期预设引用：只取 id，不克隆 6–25 KB 正文。
     pub fn record_auto_preset_ref(
         &mut self,
         preset: &preset_catalog::BuiltinPreset,
         kind: presets::PresetMatch,
     ) {
-        self.changed = true;
         self.detail.auto_preset_applied = true;
         self.detail.auto_preset_id = preset.id.to_string();
         self.detail.auto_preset_match = preset_match_label(kind).to_string();
+    }
+
+    /// 完整一次命中：按 `hit.injected` 决定是否计入 `changed`。
+    ///
+    /// 正文已存在（网关提示词同文、failover 重放）时：预设 id 与档位照记，但这次
+    /// 没有改写消息，`changed` 必须保持 false；否则日志会把「本来就有的预设」误报
+    /// 成「破甲控制台改了请求」。
+    fn record_auto_preset_hit(&mut self, hit: &AutoPresetHit) {
+        if hit.injected {
+            self.changed = true;
+            self.record_auto_preset_ref(hit.preset, hit.kind);
+        } else {
+            self.detail.auto_preset_applied = true;
+            self.detail.auto_preset_id = hit.preset.id.to_string();
+            self.detail.auto_preset_match = preset_match_label(hit.kind).to_string();
+        }
     }
 }
 
@@ -663,7 +681,7 @@ pub struct PurgeStats {
     pub failure_filter: u64,
     pub failure_other: u64,
     pub synonym_hits: u64,
-    /// 按模型自动套用、且真的改写了 system 提示词的次数。
+    /// 按模型自动套用命中的次数（真的注入了，或预设正文已由网关提示词带在请求里）。
     pub auto_preset_hits: u64,
 }
 
@@ -678,6 +696,42 @@ static STAT_FAILURE_FILTER: AtomicU64 = AtomicU64::new(0);
 static STAT_FAILURE_OTHER: AtomicU64 = AtomicU64::new(0);
 static STAT_SYNONYM_HITS: AtomicU64 = AtomicU64::new(0);
 static STAT_AUTO_PRESET_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// 进程内「最近一次真的把预设套到某个模型上」的时刻（unix 秒，模型名小写）。
+///
+/// 覆盖面板的静态匹配只回答「会套哪条」，看不出「到底跑过没有」；这里给每个
+/// 模型记一个最近命中时刻。**进程内**，重启清零——与其余统计同口径，不落盘。
+static LAST_MODEL_PRESET_HIT: OnceLock<
+    parking_lot::RwLock<std::collections::HashMap<String, i64>>,
+> = OnceLock::new();
+
+fn last_model_preset_hit() -> &'static parking_lot::RwLock<std::collections::HashMap<String, i64>> {
+    LAST_MODEL_PRESET_HIT.get_or_init(|| parking_lot::RwLock::new(std::collections::HashMap::new()))
+}
+
+/// 记一次「模型 × 预设」的实际命中（数据面 apply_request 命中后调用）。
+///
+/// 只认小写模型名；文本模型与图片模型共用一张表（key 不冲突时各记各的）。
+pub fn record_model_preset_hit(model: &str) {
+    let key = model.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return;
+    }
+    let now = chrono::Utc::now().timestamp();
+    last_model_preset_hit().write().insert(key, now);
+}
+
+/// 该模型最近一次实际命中的 unix 秒；无记录 → None。
+///
+/// 查询用模型视图里的 id（小写化后查）；老版本没记过就返回 None，前端显示为
+/// 「尚无本进程命中记录」而不是 0。
+pub fn model_last_preset_hit(model: &str) -> Option<i64> {
+    let key = model.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    last_model_preset_hit().read().get(&key).copied()
+}
 
 /// 统计导出的列顺序（表头与每行取值共用，防两处漂移）。
 const STATS_CSV_COLUMNS: [&str; 13] = [
@@ -1072,8 +1126,8 @@ pub fn preview_request(
 ) -> Applied {
     let mut applied = apply_inner(messages, cfg, false, false);
     if !model.trim().is_empty() {
-        if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
-            applied.record_auto_preset_ref(preset, kind);
+        if let Some(hit) = apply_auto_preset_with_match(messages, cfg, model) {
+            applied.record_auto_preset_hit(&hit);
             // 注意：**不**调 record_auto_preset_hit()——预览不写统计（与 synonym 同口径）
         }
     }
@@ -1086,9 +1140,10 @@ pub fn preview_request(
 /// 永远不会把第三方 prompt 改写成另一个版本。
 pub fn apply_request(messages: &mut Vec<ChatMessage>, cfg: &PurgeSettings, model: &str) -> Applied {
     let mut applied = apply_messages(messages, cfg);
-    if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
-        applied.record_auto_preset_ref(preset, kind);
+    if let Some(hit) = apply_auto_preset_with_match(messages, cfg, model) {
+        applied.record_auto_preset_hit(&hit);
         record_auto_preset_hit();
+        record_model_preset_hit(model);
     }
     applied
 }
@@ -1101,8 +1156,8 @@ pub fn apply_request_without_stats(
     model: &str,
 ) -> Applied {
     let mut applied = apply_inner(messages, cfg, false, true);
-    if let Some((preset, kind)) = apply_auto_preset_with_match(messages, cfg, model) {
-        applied.record_auto_preset_ref(preset, kind);
+    if let Some(hit) = apply_auto_preset_with_match(messages, cfg, model) {
+        applied.record_auto_preset_hit(&hit);
     }
     applied
 }
@@ -1127,7 +1182,18 @@ pub fn apply_auto_preset(
     cfg: &PurgeSettings,
     model: &str,
 ) -> bool {
-    apply_auto_preset_with_match(messages, cfg, model).is_some()
+    apply_auto_preset_with_match(messages, cfg, model).is_some_and(|hit| hit.injected)
+}
+
+/// 按模型自动套用的一次命中：命中了哪条预设、走哪档匹配、这次是否真的改写了消息。
+///
+/// `injected = false` 表示正文已经在消息里（例如网关提示词与预设同文，或同一请求的
+/// failover 重放）：这次不再拼接，但预设确实「在请求里生效」，日志与统计仍要记它。
+#[derive(Debug, Clone, Copy)]
+struct AutoPresetHit {
+    preset: &'static preset_catalog::BuiltinPreset,
+    kind: presets::PresetMatch,
+    injected: bool,
 }
 
 /// 按模型前插预设正文，并返回命中的预设与匹配档位（供日志/预览记录「命中了什么」）。
@@ -1138,7 +1204,7 @@ fn apply_auto_preset_with_match(
     messages: &mut Vec<ChatMessage>,
     cfg: &PurgeSettings,
     model: &str,
-) -> Option<(&'static preset_catalog::BuiltinPreset, presets::PresetMatch)> {
+) -> Option<AutoPresetHit> {
     if !cfg.enabled || !cfg.auto_preset {
         return None;
     }
@@ -1149,7 +1215,11 @@ fn apply_auto_preset_with_match(
         return None;
     }
     if messages.iter().any(|msg| msg.content_str().contains(body)) {
-        return None;
+        return Some(AutoPresetHit {
+            preset,
+            kind,
+            injected: false,
+        });
     }
 
     match messages.iter_mut().find(|msg| msg.role == Role::System) {
@@ -1166,7 +1236,11 @@ fn apply_auto_preset_with_match(
         }
         None => messages.insert(0, ChatMessage::system(body.to_string())),
     }
-    Some((preset, kind))
+    Some(AutoPresetHit {
+        preset,
+        kind,
+        injected: true,
+    })
 }
 
 /// 图片端点提示词治理的结果（[`govern_image_prompt`] 的返回）。
@@ -1210,9 +1284,9 @@ pub fn govern_image_prompt(
         };
     let mut messages = messages;
     let mut purge = Applied::default();
-    if let Some((preset, kind)) = apply_auto_preset_with_match(&mut messages, purge_cfg, model) {
-        purge.record_auto_preset_ref(preset, kind);
-        changed = true;
+    if let Some(hit) = apply_auto_preset_with_match(&mut messages, purge_cfg, model) {
+        purge.record_auto_preset_hit(&hit);
+        changed |= purge.changed;
     }
     if !changed {
         return None;
@@ -2208,8 +2282,11 @@ pub fn severity_of(code: &str) -> Severity {
         | "fallback_duplicate"
         | "skill_body_over_limit"
         | "skill_no_keywords" => Severity::Warn,
-        // 配置脏，当前无害
-        "skill_dir_empty" | "preset_missing" | "skill_keyword_short" => Severity::Info,
+        // 配置脏，当前无害 / 只是两处配置重复
+        "skill_dir_empty"
+        | "preset_missing"
+        | "skill_keyword_short"
+        | "gateway_prompt_duplicates_preset" => Severity::Info,
         // 未登记的新 code：按最保守的 Error 处理（宁严不宽）
         _ => Severity::Error,
     }
@@ -2391,6 +2468,53 @@ pub fn config_warning_items_with(
                 ),
             });
         }
+    }
+    warnings
+}
+
+/// 网关提示词与自动预设「同文」的告警：模型级 custom/append/prepend 覆盖的文本
+/// 已经包含该模型会自动套用的预设正文时，请求里虽然只有一份正文（purge 去重），
+/// 但配置上两处各自维护同一段文字：改一处另一处就漂移，排查日志也分不清是谁注入的。
+///
+/// 只读配置，不碰模型视图，所以放进静态体检（`config_warning_items_with` 末尾调用）。
+pub fn gateway_prompt_overlap_warnings(
+    cfg: &PurgeSettings,
+    gateway: &crate::prompt::GatewayPrompt,
+) -> Vec<ConfigWarning> {
+    if !cfg.enabled || !cfg.auto_preset || gateway.models.is_empty() {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    for (model, over) in &gateway.models {
+        if matches!(
+            over.mode,
+            crate::prompt::PromptMode::Passthrough | crate::prompt::PromptMode::Strip
+        ) {
+            continue;
+        }
+        let text = over.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let Some((preset, kind)) = presets::preset_for_model_ref(
+            model,
+            cfg.auto_preset_id.as_str(),
+            cfg.universal_fallback,
+        ) else {
+            continue;
+        };
+        let body = preset.body.trim();
+        if body.is_empty() || !text.contains(body) {
+            continue;
+        }
+        warnings.push(ConfigWarning {
+            code: "gateway_prompt_duplicates_preset",
+            message: format!(
+                "网关提示词对模型「{model}」覆盖的文本已包含自动预设「{}」（{} 档）的正文：请求里只会有一份（破甲去重），但配置上两处各自维护同一段文字。改一处另一处会漂移，建议二选一：清空网关覆盖文本，或关闭该模型的自动套用。",
+                preset.id,
+                preset_match_label(kind)
+            ),
+        });
     }
     warnings
 }
@@ -4239,6 +4363,108 @@ mod tests {
         );
     }
 
+    /// 去重命中（正文已在消息里，如网关提示词与预设同文）仍然要把预设 id/档位
+    /// 记进明细并计入 auto_preset_hits：`gpt-6.3-astra` 的线上日志曾出现
+    /// `purge_applied=true` 但 `purge_preset_id` 恒空、`auto_preset_hits=0`。
+    #[test]
+    fn model_last_preset_hit_records_the_instant_of_a_real_hit() {
+        let model = "aigx-last-hit-fixture-9a1f";
+        assert!(model_last_preset_hit(model).is_none(), "未命中前应为 None");
+        record_model_preset_hit(model);
+        let at = model_last_preset_hit(model).expect("命中后应有时间戳");
+        assert!(at > 0, "unix 秒应为正数: {at}");
+        assert_eq!(
+            model_last_preset_hit(&model.to_ascii_uppercase()),
+            Some(at),
+            "模型名大小写不敏感"
+        );
+        assert!(model_last_preset_hit("").is_none());
+    }
+
+    #[test]
+    fn gateway_prompt_duplicate_of_preset_is_warned_not_hidden() {
+        let model = first_preset_model();
+        let cfg = PurgeSettings::default();
+        let (preset, _) = super::presets::preset_for_model(&model, "", true).expect("应命中");
+        let mut models = std::collections::BTreeMap::new();
+        models.insert(
+            model.clone(),
+            crate::prompt::ModelPromptOverride {
+                mode: crate::prompt::PromptMode::Custom,
+                text: preset.body.to_string(),
+            },
+        );
+        let gateway = crate::prompt::GatewayPrompt {
+            models,
+            ..Default::default()
+        };
+        let warnings = gateway_prompt_overlap_warnings(&cfg, &gateway);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.code == "gateway_prompt_duplicates_preset"),
+            "同文覆盖必须报出来：{warnings:?}"
+        );
+        assert_eq!(
+            severity_of("gateway_prompt_duplicates_preset"),
+            Severity::Info,
+            "只是两处配置重复，不是失效"
+        );
+
+        // 关掉自动套用 → 不再重复，也就没有「两处维护同一段文字」
+        let off = PurgeSettings {
+            auto_preset: false,
+            ..PurgeSettings::default()
+        };
+        assert!(gateway_prompt_overlap_warnings(&off, &gateway).is_empty());
+        // passthrough 不注入文本 → 不告警
+        let mut passthrough = gateway.clone();
+        passthrough.models.get_mut(&model).unwrap().mode = crate::prompt::PromptMode::Passthrough;
+        assert!(gateway_prompt_overlap_warnings(&cfg, &passthrough).is_empty());
+    }
+
+    #[test]
+    fn preset_already_present_is_still_recorded_and_counted() {
+        let _guard = purge_stats_lock();
+        let _auto_guard = auto_preset_stat_lock();
+        let model = first_preset_model();
+        let (preset, _) = super::presets::preset_for_model(&model, "", true).expect("应命中");
+        // 关掉会改写 system 的治理项，保证「正文已在」这一前提不被归一化破坏。
+        let cfg = PurgeSettings {
+            system_normalize: false,
+            dead_zone_rewrite: false,
+            synonym_enabled: false,
+            structured_prompt: false,
+            skill_inject: false,
+            ..PurgeSettings::default()
+        };
+        let mut messages = vec![sys(preset.body.as_str()), user("hi")];
+        let before = snapshot().auto_preset_hits;
+
+        let applied = apply_request(&mut messages, &cfg, &model);
+
+        assert_eq!(
+            applied.detail.auto_preset_id, preset.id,
+            "正文已存在也必须记录命中的预设 id"
+        );
+        assert!(!applied.detail.auto_preset_match.is_empty());
+        assert!(!applied.changed, "正文已存在时不能谎称改写了消息");
+        assert_eq!(snapshot().auto_preset_hits, before + 1, "去重命中也要计数");
+        assert_eq!(messages.len(), 2, "不得插入第二条 system");
+        assert_eq!(
+            messages[0]
+                .content_str()
+                .matches(preset.body.trim())
+                .count(),
+            1,
+            "正文只能出现一次，证明没有重复拼接"
+        );
+        assert!(
+            !apply_auto_preset(&mut messages, &cfg, &model),
+            "布尔接口仍只认真的注入：正文已在就不算改写"
+        );
+    }
+
     #[test]
     fn apply_request_without_stats_does_not_bump_preset_counter() {
         let _guard = purge_stats_lock();
@@ -4297,7 +4523,6 @@ mod tests {
             "MiniMax-M3",
             "Seed-2.1-Pro-0915",
             "spark-x",
-            "raccoon-image",
             "ernie-5.1",
             "Ling-3.1-Flash",
         ] {

@@ -721,6 +721,9 @@ pub struct PurgeCoverageRow {
     pub preset_title: Option<String>,
     pub in_fallback: bool,
     pub image_model: bool,
+    /// 本进程里该模型最近一次实际命中自动预设的 unix 秒；从未命中 → None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_hit_at: Option<i64>,
 }
 
 /// 图片模型判据：`capabilities` 含 `image` 标签（大小写不敏感）。
@@ -806,6 +809,7 @@ fn coverage_rows(
             preset_title: title.map(str::to_string),
             in_fallback: fallback.contains(&m.id.to_ascii_lowercase()),
             image_model,
+            last_hit_at: crate::purge::model_last_preset_hit(&m.id),
         });
     }
     rows
@@ -1094,6 +1098,28 @@ fn payload_full(state: &AppState, fresh_skills: bool, fresh_models: bool) -> Val
         &main_model,
         crate::purge::fallback_plan::DEFAULT_RECOMMEND,
     );
+    let gateway_prompt = state.gateway_prompt.snapshot();
+    let mut warning_items =
+        crate::purge::config_warning_items_with(&settings, Some(view.as_ref()), &main_model);
+    warning_items.extend(crate::purge::gateway_prompt_overlap_warnings(
+        &settings,
+        &gateway_prompt,
+    ));
+    let warnings = warning_items
+        .iter()
+        .map(|item| item.message.clone())
+        .collect::<Vec<_>>();
+    let warning_items = warning_items
+        .into_iter()
+        .map(|item| {
+            let severity = crate::purge::severity_of(item.code);
+            json!({
+                "code": item.code,
+                "message": item.message,
+                "severity": severity,
+            })
+        })
+        .collect::<Vec<_>>();
     json!({
         "success": true,
         "data": {
@@ -1112,20 +1138,10 @@ fn payload_full(state: &AppState, fresh_skills: bool, fresh_models: bool) -> Val
             //
             // 带视图的版本额外判「异源模型未定价 / 同厂商 / 无承载 / 不在清单」——
             // 这四条光看配置判不出来，必须有模型清单（见 `config_warning_items_with`）。
-            "config_warnings": crate::purge::config_warnings_with(&settings, Some(view.as_ref()), &main_model),
+            "config_warnings": warnings,
             // 体检项补 `severity`：由 code 纯函数推导（不存进结构体，避免两处
             // 来源不一致）；前端按级排序着色，Error 优先。
-            "config_warning_items": crate::purge::config_warning_items_with(&settings, Some(view.as_ref()), &main_model)
-                .into_iter()
-                .map(|item| {
-                    let severity = crate::purge::severity_of(item.code);
-                    json!({
-                        "code": item.code,
-                        "message": item.message,
-                        "severity": severity,
-                    })
-                })
-                .collect::<Vec<_>>(),
+            "config_warning_items": warning_items,
             // 技能目录扫描快照（名称+关键词+正文字符数 + 有没有 keywords 行 + 文件路径；
             // skill_inject 配置的可验证性。走 `SkillDocBrief`——`SkillBrief` 的
             // 形状保持不变，agent 面 consume 它，加字段会打穿那边）

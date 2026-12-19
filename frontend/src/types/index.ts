@@ -1975,6 +1975,8 @@ export interface PurgeCoverageRow {
   in_fallback: boolean;
   /** 是否是图片/生图模型（/v1/images/* 出图；预设口径与文本模型一致，通用兜底同样生效）。旧后端不返回 → undefined，按文本模型处理 */
   image_model?: boolean;
+  /** 本进程内该模型最近一次实际命中自动预设的 unix 秒；旧后端 / 从未命中 → 缺省 */
+  last_hit_at?: number | null;
 }
 
 /** GET /api/purge/models/coverage 的 data 结构 */

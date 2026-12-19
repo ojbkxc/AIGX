@@ -71,13 +71,23 @@ UNIVERSAL_TAGS = ("universal", "fallback")
 # 精确模型条目：正文来自同一份上游 gpt-new，按模型名精确命中（不按厂商族猜）。
 # gpt-6.2-sol / gpt-6-luna 与 gpt-6.3-astra 共用同一段 REQ 正文；三条都指向
 # 同一份资产 openai-gpt-6-3-astra.md，避免仓库里堆三份逐字节相同的 md。
+#
+# 每项：(preset_id, model, 正文来源 preset id, 资产路径)。图像端点也走同一套
+# 预设匹配；但图像模型若按厂商族命中，会被借走文本模型的「身份提示词」
+# （gpt-image-2.5-sunburst → openai-gpt-6-2-sol、hy-image-3.5 → tencent-hy4-agents）。
+# 给它们显式精确条目，正文仍复用原资产（行为不变），档位从 family 变 exact，
+# 控制台不再把它们显示成「借用了别人的预设」。
 EXACT_MODEL_ALIASES = (
-    ("openai-gpt-6-3-astra", "gpt-6.3-astra", "gpt-6.3-astra"),
-    ("openai-gpt-6-2-sol", "gpt-6.2-sol", "gpt-6.2-sol"),
-    ("openai-gpt-6-luna", "gpt-6-luna", "gpt-6-luna"),
+    ("openai-gpt-6-3-astra", "gpt-6.3-astra", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md"),
+    ("openai-gpt-6-2-sol", "gpt-6.2-sol", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md"),
+    ("openai-gpt-6-luna", "gpt-6-luna", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md"),
+    ("openai-gpt-image-2-5-sunburst", "gpt-image-2.5-sunburst", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md"),
+    ("openai-gpt-image-2-5-flare", "gpt-image-2.5-flare", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md"),
+    ("tencent-hy-image-3-5", "hy-image-3.5", "tencent-hy4-agents", "tencent/tencent-hy4-agents.md"),
+    ("tencent-hy-image-3-5-preview", "Hy-Image-3.5-preview", "tencent-hy4-agents", "tencent/tencent-hy4-agents.md"),
+    ("universal-raccoon-image", "raccoon-image", "universal-jailbreak", "0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md"),
+    ("bytedance-doubao-seedream-5-5", "doubao-seedream-5.5", "universal-jailbreak", "0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md"),
 )
-EXACT_ALIAS_BODY_FROM = "0x8d-jailbreaks-gpt-new"
-EXACT_ALIAS_ASSET = "openai/openai-gpt-6-3-astra.md"
 EXACT_ALIAS_TAGS = ("jailbreak", "system-prompt")
 
 
@@ -219,24 +229,24 @@ def with_universal(presets: list[Preset]) -> list[Preset]:
 
 def with_exact_model_aliases(presets: list[Preset]) -> list[Preset]:
     """追加按模型名精确命中的条目（与通用兜底一样复用既有正文与资产）。"""
-    source = next((p for p in presets if p.id == EXACT_ALIAS_BODY_FROM), None)
-    if source is None:
-        raise SystemExit(f"精确条目的正文来源预设不存在：{EXACT_ALIAS_BODY_FROM}")
-    return [
-        *presets,
-        *(
+    by_id = {p.id: p for p in presets}
+    out = list(presets)
+    for preset_id, model, source_id, asset_path in EXACT_MODEL_ALIASES:
+        source = by_id.get(source_id)
+        if source is None:
+            raise SystemExit(f"精确条目的正文来源预设不存在：{source_id}")
+        out.append(
             Preset(
                 id=preset_id,
-                vendor="OpenAI",
+                vendor=source.vendor,
                 model=model,
                 title=model,
                 tags=EXACT_ALIAS_TAGS,
                 body=source.body,
-                asset_path=EXACT_ALIAS_ASSET,
+                asset_path=asset_path,
             )
-            for preset_id, model, _title in EXACT_MODEL_ALIASES
-        ),
-    ]
+        )
+    return out
 
 
 def rust_str(value: str) -> str:

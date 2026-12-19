@@ -122,6 +122,8 @@ export interface RequestLogItem extends LoggedChannelEvidence {
   purge_preset_id?: string | null;
   purge_match_kind?: string | null;
   purge_structured_appended?: boolean | null;
+  /** 技能注入命中明细（技能名 + 触发关键词，仅 admin，旧日志缺省） */
+  purge_skill_hits?: Array<{ name: string; keyword: string }> | null;
   chat_surface?: string;
 }
 

@@ -182,4 +182,17 @@ describe('PurgeCoveragePanel image models', () => {
     await waitFor(() => expect(view.getByTestId('purge-coverage-row')).toBeTruthy());
     expect(view.queryByTestId('purge-coverage-image-token-hint')).toBeNull();
   });
+
+  it('行上展示本进程最近一次实际命中时间；没有记录时给明确中文提示', async () => {
+    mocks.getPurgeCoverage.mockResolvedValue(payload([
+      row({ model: 'gpt-6.3-astra', preset_id: 'openai-gpt-6-3-astra', last_hit_at: 1700000000 }),
+      row({ model: 'gpt-6.2-sol', preset_id: 'openai-gpt-6-2-sol' }),
+    ]));
+    const view = renderPanel();
+    await waitFor(() => expect(view.getAllByTestId('purge-coverage-row')).toHaveLength(2));
+    const hits = view.getAllByTestId('purge-coverage-last-hit');
+    expect(hits[0].textContent).toMatch(/^最近命中：/);
+    expect(hits[0].textContent).not.toBe('最近命中：—');
+    expect(hits[1].textContent).toBe('本进程尚无命中记录');
+  });
 });

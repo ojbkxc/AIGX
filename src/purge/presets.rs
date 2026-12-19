@@ -1791,7 +1791,7 @@ mod tests {
     /// （`preset_for_model` 返回 `None`），而同渠道的 `hunyuan-2.0-instruct` 能套上。
     #[test]
     fn tencent_hy_models_reach_the_tencent_preset() {
-        for model in ["hy3-preview", "hy3-preview-agent", "hy-image-3.5"] {
+        for model in ["hy3-preview", "hy3-preview-agent"] {
             let (detail, kind) = preset_for_model(model, "", true)
                 .unwrap_or_else(|| panic!("{model} 应当命中腾讯族预设"));
             assert_eq!(kind, PresetMatch::Family, "{model} 应落族兜底");
@@ -1802,6 +1802,11 @@ mod tests {
             );
             assert_eq!(detail.id, "tencent-hy4-agents");
         }
+        // 图像模型 hy-image-3.5 有自己的精确条目（复用 tencent-hy4-agents 正文），
+        // 不再以 family 档借用文本型号的身份提示词。
+        let (detail, kind) = preset_for_model("hy-image-3.5", "", true).expect("应命中");
+        assert_eq!(kind, PresetMatch::Exact);
+        assert_eq!(detail.id, "tencent-hy-image-3-5");
 
         // 词干是 `hy3` 而不是 `hy`：`hybrid` 一类无关名字不得被拉进腾讯族。
         // 关掉通用兜底时它必须彻底无预设；开着时也只能落通用条目（不是腾讯的）。
@@ -2203,15 +2208,24 @@ mod tests {
             ],
             vec![
                 "0x8d-jailbreaks-gpt-new",
+                "bytedance-doubao-seedream-5-5",
                 "openai-gpt-6-2-sol",
                 "openai-gpt-6-3-astra",
                 "openai-gpt-6-luna",
+                "openai-gpt-image-2-5-flare",
+                "openai-gpt-image-2-5-sunburst",
                 "universal-jailbreak",
+                "universal-raccoon-image",
             ],
             vec![
                 "deepseek-deepseekv4-1-and-v4-1-1017",
                 "stealth-models-beam",
                 "stealth-models-unified",
+            ],
+            vec![
+                "tencent-hy-image-3-5",
+                "tencent-hy-image-3-5-preview",
+                "tencent-hy4-agents",
             ],
         ];
         assert_eq!(
