@@ -708,6 +708,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::provider_accounts::login),
         )
         .route(
+            "/api/plugins/provider-accounts/:id/login-methods",
+            get(api::admin::plugin_catalog::provider_accounts::login_methods),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/import",
+            post(api::admin::plugin_catalog::provider_accounts::import_credential),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id/renew",
             post(api::admin::plugin_catalog::provider_accounts::renew),
         )

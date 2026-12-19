@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Card, SkeletonList } from '../components/ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import matrixJson from '../lib/plugin-compatibility.json';
+import { summarizeMatrix, type CompatibilityMatrix } from '../lib/pluginCompatibilityMatrix';
 import {
   PLUGIN_OVERVIEW_SHORTCUTS,
   PLUGIN_PAGES,
@@ -18,6 +20,7 @@ import {
   nextStepForReason,
   resourceStateLabel,
   routeReasonLabel,
+  syncErrorLabel,
   syncStateLabel,
   type NextStep,
 } from '../lib/pluginStatus';
@@ -737,7 +740,7 @@ function CatalogDetail({ accountId, catalog }: { accountId: string; catalog: Loa
         <p className="plugin-overview-note">{t('模型同步已过期，保留上次成功草稿但不视为最新；请重新同步或手工暂存。')}</p>
       )}
       {row.syncError && (
-        <p className="plugin-overview-note">{t('模型同步失败：{{error}}', { error: row.syncError })}</p>
+        <p className="plugin-overview-note">{t('模型同步失败：{{error}}', { error: syncErrorLabel(row.syncError, t) })}</p>
       )}
       {row.blockers.length > 0 && (
         <div>
@@ -910,6 +913,8 @@ function RoutingSection({ pre, catalogs }: {
 
 function EvidenceSection({ locks }: { locks: Loaded<LockRow[]> }): JSX.Element {
   const { t } = useTranslation();
+  const matrix = matrixJson as unknown as CompatibilityMatrix;
+  const summary = summarizeMatrix(matrix.rows, matrix.evidence);
   return (
     <section className="plugin-overview-section" aria-labelledby="plugin-overview-evidence-title" data-testid="overview-evidence">
       <div className="plugin-overview-section-head">
@@ -919,6 +924,13 @@ function EvidenceSection({ locks }: { locks: Loaded<LockRow[]> }): JSX.Element {
       <p className="plugin-overview-hint">
         {t('来源固定记录、预览与回执都是离线证据，不是发布者认证、安装或运行授权；逐原包结果见兼容矩阵。')}
       </p>
+      <div className="plugin-overview-badges" data-testid="overview-compat-summary">
+        <Badge tone="neutral">{t('原包行数')}：{summary.total}</Badge>
+        <Badge tone="success">{t('通过')}：{summary.passed}</Badge>
+        <Badge tone="neutral">{t('不适用')}：{summary.notApplicable}</Badge>
+        <Badge tone="warning">{t('未验证')}：{summary.unverified}</Badge>
+        <Badge tone="danger">{t('阻塞')}：{summary.blocked}</Badge>
+      </div>
       {locks.kind === 'loading' && <LoadingLine label={t('加载中…')} />}
       {(locks.kind === 'disabled' || locks.kind === 'not_integrated' || locks.kind === 'error') && (
         <FailureNotice failure={locks} path={ENDPOINTS.sourceLocks} />

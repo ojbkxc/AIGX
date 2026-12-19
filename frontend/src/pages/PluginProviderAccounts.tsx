@@ -12,14 +12,62 @@ const SLUG = /^[A-Za-z0-9_-]{1,128}$/;
 type AccountStatus = 'pending_login' | 'active' | 'disabled' | 'revoked';
 type SessionKind = 'login' | 'renewal';
 type SessionPhase = 'pending' | 'completed' | 'cancelled' | 'revoked' | 'expired' | 'failed';
-type ChallengeKind = 'awaiting_authorization' | 'form' | 'awaiting_callback';
+type ChallengeKind = 'awaiting_authorization' | 'form' | 'awaiting_callback' | 'sms';
 
-type LoginField = { name: string; label: string; secret: boolean; required: boolean };
+type LoginFieldOption = { value: string; label: string };
+type LoginField = {
+  name: string; label: string; secret: boolean; required: boolean; options?: LoginFieldOption[];
+};
+type SmsCountryCode = { value: string; label: string };
+type SmsConfig = {
+  phone_label: string;
+  phone_placeholder: string;
+  country_codes: SmsCountryCode[];
+  phone_min_length: number;
+  phone_max_length: number;
+  code_min_length: number;
+  code_max_length: number;
+  resend_after_seconds: number;
+  expires_after_seconds: number;
+};
+type SmsChallenge = {
+  config: SmsConfig;
+  phone: string;
+  country_code: string;
+  sent: boolean;
+  expired: boolean;
+  retry_after_seconds: number;
+  expires_in_seconds: number;
+  message: string;
+};
 type LoginChallenge = {
   kind: ChallengeKind;
   instructions: string;
   fields?: LoginField[];
   poll_after_ms?: number;
+  sms?: SmsChallenge;
+};
+type LoginMethodKind = 'oauth' | 'api' | 'sms' | 'desktop';
+type LoginMethodPrompt = {
+  key: string;
+  label: string;
+  placeholder: string;
+  secret: boolean;
+  optional: boolean;
+  default?: string;
+  options?: LoginFieldOption[];
+};
+type LoginMethodInfo = {
+  method_index: number;
+  kind: LoginMethodKind;
+  label: string;
+  instructions?: string;
+  unavailable_reason?: string;
+  prompts?: LoginMethodPrompt[];
+  manual_callback?: boolean;
+  callback_input?: 'url' | 'code';
+  browser_mode?: string;
+  sms?: SmsConfig;
 };
 type Session = {
   id: string;
@@ -117,22 +165,108 @@ function boundedText(value: unknown, max: number): value is string {
     });
 }
 
+function plainText(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length <= max && !value.includes('\0') &&
+    !Array.from(value).some(ch => {
+      const n = ch.charCodeAt(0);
+      return (n < 32 && ch !== '\n' && ch !== '\t') || (n >= 127 && n <= 159);
+    });
+}
+
+function isLoginOptions(value: unknown): value is LoginFieldOption[] {
+  if (!Array.isArray(value) || value.length > 64) return false;
+  const seen = new Set<string>();
+  return value.every(option => {
+    const row = object(option);
+    if (!row || !boundedText(row.value, 1024) || !boundedText(row.label, 128) || seen.has(row.value)) return false;
+    seen.add(row.value);
+    return true;
+  });
+}
+
+function isSmsConfig(value: unknown): value is SmsConfig {
+  const row = object(value);
+  if (!row || !boundedText(row.phone_label, 256) || !plainText(row.phone_placeholder, 256)) return false;
+  if (!Array.isArray(row.country_codes) || row.country_codes.length > 32) return false;
+  const seen = new Set<string>();
+  if (!row.country_codes.every(code => {
+    const entry = object(code);
+    if (!entry || typeof entry.value !== 'string' || !/^\d{1,6}$/.test(entry.value) ||
+        !boundedText(entry.label, 128) || seen.has(entry.value)) return false;
+    seen.add(entry.value);
+    return true;
+  })) return false;
+  if (!integer(row.phone_min_length, 1, 32) || !integer(row.phone_max_length, 1, 32) ||
+      row.phone_max_length < row.phone_min_length) return false;
+  if (!integer(row.code_min_length, 1, 16) || !integer(row.code_max_length, 1, 16) ||
+      row.code_max_length < row.code_min_length) return false;
+  return integer(row.resend_after_seconds, 1, 3600) && integer(row.expires_after_seconds, 30, 900);
+}
+
+function isSmsChallenge(value: unknown): value is SmsChallenge {
+  const row = object(value);
+  return !!row && isSmsConfig(row.config) &&
+    plainText(row.phone, 32) && /^\d*$/.test(row.phone) &&
+    plainText(row.country_code, 6) && /^\d*$/.test(row.country_code) &&
+    typeof row.sent === 'boolean' && typeof row.expired === 'boolean' &&
+    integer(row.retry_after_seconds, 0, 3600) && integer(row.expires_in_seconds, 0, 900) &&
+    plainText(row.message, 2048);
+}
+
 function isChallenge(value: unknown): value is LoginChallenge {
   const row = object(value);
-  if (!row || !['awaiting_authorization', 'form', 'awaiting_callback'].includes(String(row.kind)) ||
+  if (!row || !['awaiting_authorization', 'form', 'awaiting_callback', 'sms'].includes(String(row.kind)) ||
       !boundedText(row.instructions, 1024)) return false;
   const fields = row.fields === undefined ? [] : row.fields;
   if (!Array.isArray(fields) || fields.length > 16) return false;
   if (row.kind === 'form' && fields.length === 0) return false;
   if (row.kind !== 'form' && fields.length !== 0) return false;
   if (row.poll_after_ms !== undefined && !integer(row.poll_after_ms, 0, 60000)) return false;
+  if (row.kind === 'sms') {
+    if (!isSmsChallenge(row.sms)) return false;
+  } else if (row.sms !== undefined) return false;
   const names = new Set<string>();
   return fields.every(field => {
     const entry = object(field);
     if (!entry || typeof entry.name !== 'string' || !/^[a-z0-9_]{1,32}$/.test(entry.name) ||
         !boundedText(entry.label, 128) || typeof entry.secret !== 'boolean' ||
         typeof entry.required !== 'boolean' || names.has(entry.name)) return false;
+    if (entry.options !== undefined && !isLoginOptions(entry.options)) return false;
     names.add(entry.name);
+    return true;
+  });
+}
+
+function isLoginMethod(value: unknown): value is LoginMethodInfo {
+  const row = object(value);
+  if (!row || !integer(row.method_index, 0) ||
+      !['oauth', 'api', 'sms', 'desktop'].includes(String(row.kind)) ||
+      !boundedText(row.label, 256)) return false;
+  if (row.instructions !== undefined && !boundedText(row.instructions, 1024)) return false;
+  if (row.unavailable_reason !== undefined && !boundedText(row.unavailable_reason, 1024)) return false;
+  if (row.manual_callback !== undefined && typeof row.manual_callback !== 'boolean') return false;
+  if (row.callback_input !== undefined && !['url', 'code'].includes(String(row.callback_input))) return false;
+  if (row.browser_mode !== undefined && !['choice', 'external', 'plugin', 'none'].includes(String(row.browser_mode))) return false;
+  if (row.sms !== undefined && !isSmsConfig(row.sms)) return false;
+  if (row.kind === 'sms' && row.sms === undefined) return false;
+  if (row.kind !== 'sms' && row.sms !== undefined) return false;
+  const prompts = row.prompts === undefined ? [] : row.prompts;
+  if (!Array.isArray(prompts) || prompts.length > 32) return false;
+  const keys = new Set<string>();
+  return prompts.every(prompt => {
+    const entry = object(prompt);
+    if (!entry || typeof entry.key !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(entry.key) ||
+        ['__proto__', 'prototype', 'constructor', 'signal'].includes(entry.key) || keys.has(entry.key) ||
+        !boundedText(entry.label, 128) || !plainText(entry.placeholder, 128) ||
+        typeof entry.secret !== 'boolean' || typeof entry.optional !== 'boolean') return false;
+    keys.add(entry.key);
+    const options = entry.options === undefined ? [] : entry.options;
+    if (!isLoginOptions(options)) return false;
+    if (entry.default !== undefined) {
+      if (typeof entry.default !== 'string' || entry.secret || entry.default.length > 8192 ||
+          entry.default.includes('\0')) return false;
+      if (options.length > 0 && !options.some(option => option.value === entry.default)) return false;
+    }
     return true;
   });
 }
@@ -249,18 +383,39 @@ async function loadChannels(signal: AbortSignal): Promise<{ id: string; provider
 function ChallengeBox({ session, disabled, onStep, onCallback }: {
   session: Session;
   disabled: boolean;
-  onStep: (action: 'submit' | 'poll', values: Record<string, string>) => void;
+  onStep: (action: 'submit' | 'poll' | 'sms_send' | 'sms_verify', values: Record<string, string>) => void;
   onCallback: (callbackUrl: string) => void;
 }): JSX.Element {
   const { t } = useTranslation();
   const [values, setValues] = useState<Record<string, string>>({});
   const [callbackUrl, setCallbackUrl] = useState('');
+  const [smsPhone, setSmsPhone] = useState('');
+  const [smsCountry, setSmsCountry] = useState('');
+  const [smsCode, setSmsCode] = useState('');
   const fields = session.challenge.fields ?? [];
-  const fieldSignature = fields.map(field => field.name).join('|');
+  const fieldSignature = fields.map(field => `${field.name}:${(field.options ?? []).map(option => option.value).join(',')}`).join('|');
+  const sms = session.challenge.kind === 'sms' ? session.challenge.sms : undefined;
+  const smsSignature = sms ? `${sms.sent}:${sms.phone}:${sms.country_code}:${sms.expired}` : '';
+  const smsDefaultPhone = sms?.phone ?? '';
+  const smsDefaultCountry = sms?.country_code ?? sms?.config.country_codes[0]?.value ?? '';
   useEffect(() => {
     setValues({});
     setCallbackUrl('');
-  }, [session.id, session.phase, session.challenge.kind, session.challenge.instructions, fieldSignature]);
+    setSmsPhone(smsDefaultPhone);
+    setSmsCountry(smsDefaultCountry);
+    setSmsCode('');
+  }, [session.id, session.phase, session.challenge.kind, session.challenge.instructions, fieldSignature, smsSignature, smsDefaultPhone, smsDefaultCountry]);
+  const submitValues = () => {
+    const payload: Record<string, string> = {};
+    for (const field of fields) {
+      if (field.options && field.options.length > 0) {
+        payload[field.name] = values[field.name] ?? field.options[0].value;
+      } else if (values[field.name] !== undefined) {
+        payload[field.name] = values[field.name];
+      }
+    }
+    onStep('submit', payload);
+  };
   if (session.phase !== 'pending') {
     return (
       <section aria-label={t('登录提示')} className="my-2 grid gap-1">
@@ -275,7 +430,84 @@ function ChallengeBox({ session, disabled, onStep, onCallback }: {
       </p>
       <p>{t('以下内容为服务端返回的纯文本提示，页面不会执行插件 HTML 或脚本，也不会自动处理挑战。')}</p>
       <p className="whitespace-pre-wrap break-words">{session.challenge.instructions}</p>
-      {fields.length > 0 && <>
+      {sms && (
+        <div className="grid gap-1">
+          <p>{t('以下短信输入只发送到 AIGX 服务端，不会显示在日志或浏览器存储中。')}</p>
+          {sms.message !== '' && <p className="whitespace-pre-wrap break-words">{sms.message}</p>}
+          {(!sms.sent || sms.expired) ? (
+            <div className="grid gap-1">
+              {sms.config.country_codes.length > 0 && (
+                <label className="grid gap-1">
+                  <span>{t('国家/地区区号')}</span>
+                  <select
+                    className="rounded border px-2 py-1"
+                    value={smsCountry}
+                    disabled={disabled}
+                    onChange={event => setSmsCountry(event.target.value)}
+                  >
+                    {sms.config.country_codes.map(code => (
+                      <option key={code.value} value={code.value}>{code.label}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label htmlFor={`plugin-sms-phone-${session.id}`} className="grid gap-1">
+                <span>{sms.config.phone_label}</span>
+                <input
+                  id={`plugin-sms-phone-${session.id}`}
+                  className="rounded border px-2 py-1"
+                  type="tel"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder={sms.config.phone_placeholder}
+                  value={smsPhone}
+                  disabled={disabled}
+                  onChange={event => setSmsPhone(event.target.value)}
+                />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled || smsPhone.trim() === ''}
+                  onClick={() => onStep('sms_send', { phone: smsPhone.trim(), country_code: smsCountry })}
+                >
+                  {t('发送验证码')}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid gap-1">
+              <p>{`${t('手机号')}: ${sms.phone}`}</p>
+              <p>{t('验证码已发送，可在倒计时结束后重试。')} {sms.retry_after_seconds}s</p>
+              <label htmlFor={`plugin-sms-code-${session.id}`} className="grid gap-1">
+                <span>{t('验证码')}</span>
+                <input
+                  id={`plugin-sms-code-${session.id}`}
+                  className="rounded border px-2 py-1"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={smsCode}
+                  disabled={disabled}
+                  onChange={event => setSmsCode(event.target.value)}
+                />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled || smsCode.trim() === ''}
+                  onClick={() => onStep('sms_verify', { code: smsCode.trim() })}
+                >
+                  {t('验证登录')}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {!sms && fields.length > 0 && <>
         <p>{t('填写插件需要的手动输入；页面只发送到 AIGX 服务端，不会执行插件 HTML 或脚本。')}</p>
         <div className="grid gap-1">
           {fields.map(field => {
@@ -286,21 +518,35 @@ function ChallengeBox({ session, disabled, onStep, onCallback }: {
                   {field.label} ({field.name}){field.secret ? ` · ${t('敏感输入')}` : ''}
                   {field.required ? ` · ${t('必填')}` : ''}
                 </span>
-                <input
-                  id={id}
-                  className="rounded border px-2 py-1"
-                  type={field.secret ? 'password' : 'text'}
-                  autoComplete="off"
-                  value={values[field.name] ?? ''}
-                  disabled={disabled}
-                  onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))}
-                />
+                {field.options && field.options.length > 0 ? (
+                  <select
+                    id={id}
+                    className="rounded border px-2 py-1"
+                    value={values[field.name] ?? field.options[0].value}
+                    disabled={disabled}
+                    onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))}
+                  >
+                    {field.options.map(option => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id={id}
+                    className="rounded border px-2 py-1"
+                    type={field.secret ? 'password' : 'text'}
+                    autoComplete="off"
+                    value={values[field.name] ?? ''}
+                    disabled={disabled}
+                    onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))}
+                  />
+                )}
               </label>
             );
           })}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled={disabled} onClick={() => onStep('submit', values)}>
+          <Button variant="outline" size="sm" disabled={disabled} onClick={submitValues}>
             {t('提交')}
           </Button>
           <Button variant="outline" size="sm" disabled={disabled} onClick={() => onStep('poll', {})}>
@@ -308,7 +554,7 @@ function ChallengeBox({ session, disabled, onStep, onCallback }: {
           </Button>
         </div>
       </>}
-      {session.challenge.kind === 'awaiting_callback' && (
+      {!sms && session.challenge.kind === 'awaiting_callback' && (
         <div className="grid gap-1">
           <label htmlFor={`plugin-callback-${session.id}`} className="grid gap-1">
             <span>{t('远程部署：登录完成后把地址栏回调地址粘到这里')}</span>
@@ -334,13 +580,116 @@ function ChallengeBox({ session, disabled, onStep, onCallback }: {
           </div>
         </div>
       )}
-      {fields.length === 0 && (
+      {!sms && fields.length === 0 && (
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" disabled={disabled} onClick={() => onStep('poll', {})}>
             {t('继续检查')}
           </Button>
         </div>
       )}
+    </section>
+  );
+}
+
+function MethodPicker({ account, disabled, methods, onStart, onImport, onClose }: {
+  account: Account;
+  disabled: boolean;
+  methods: LoginMethodInfo[];
+  onStart: (method: LoginMethodInfo, inputs: Record<string, string>) => void;
+  onImport: (method: LoginMethodInfo, inputs: Record<string, string>) => void;
+  onClose: () => void;
+}): JSX.Element | null {
+  const { t } = useTranslation();
+  const [selectedIndex, setSelectedIndex] = useState(String(methods[0]?.method_index ?? ''));
+  const [inputs, setInputs] = useState<Record<string, string>>({});
+  const selected = methods.find(method => String(method.method_index) === selectedIndex) ?? methods[0];
+  useEffect(() => { setInputs({}); }, [selectedIndex]);
+  if (!selected) return null;
+  const prompts = selected.prompts ?? [];
+  const unavailable = selected.unavailable_reason;
+  const collectInputs = () => {
+    const payload: Record<string, string> = {};
+    for (const prompt of prompts) {
+      const value = inputs[prompt.key] ?? prompt.default ?? (prompt.options?.[0]?.value ?? '');
+      if (value !== '') payload[prompt.key] = value;
+    }
+    return payload;
+  };
+  return (
+    <section aria-label={t('选择登录方式')} className="my-2 grid basis-full gap-2 rounded border p-2">
+      <Select
+        label={t('登录方式')}
+        value={selectedIndex}
+        disabled={disabled}
+        onChange={event => setSelectedIndex(event.target.value)}
+      >
+        {methods.map(method => (
+          <option key={method.method_index} value={String(method.method_index)}>
+            {method.label}{method.unavailable_reason ? ` · ${t('登录方式不可用')}` : ''}
+          </option>
+        ))}
+      </Select>
+      {selected.instructions && <p className="whitespace-pre-wrap break-words">{selected.instructions}</p>}
+      {unavailable && <p role="alert">{unavailable}</p>}
+      {prompts.map(prompt => {
+        const id = `plugin-method-${account.id}-${selected.method_index}-${prompt.key}`;
+        return (
+          <label key={prompt.key} htmlFor={id} className="grid gap-1">
+            <span>
+              {prompt.label}{prompt.optional ? ` · ${t('可选')}` : ''}{prompt.secret ? ` · ${t('敏感输入')}` : ''}
+            </span>
+            {prompt.options && prompt.options.length > 0 ? (
+              <select
+                id={id}
+                className="rounded border px-2 py-1"
+                disabled={disabled}
+                value={inputs[prompt.key] ?? prompt.default ?? prompt.options[0].value}
+                onChange={event => setInputs(current => ({ ...current, [prompt.key]: event.target.value }))}
+              >
+                {prompt.options.map(option => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id={id}
+                className="rounded border px-2 py-1"
+                type={prompt.secret ? 'password' : 'text'}
+                autoComplete="off"
+                placeholder={prompt.placeholder}
+                value={inputs[prompt.key] ?? prompt.default ?? ''}
+                disabled={disabled}
+                onChange={event => setInputs(current => ({ ...current, [prompt.key]: event.target.value }))}
+              />
+            )}
+          </label>
+        );
+      })}
+      <div className="flex flex-wrap gap-2">
+        {(selected.kind === 'oauth' || selected.kind === 'sms') && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={disabled || !!unavailable}
+            onClick={() => onStart(selected, collectInputs())}
+          >
+            {t('开始登录')}
+          </Button>
+        )}
+        {(selected.kind === 'api' || selected.kind === 'desktop') && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={disabled || !!unavailable}
+            onClick={() => onImport(selected, collectInputs())}
+          >
+            {t('导入凭据')}
+          </Button>
+        )}
+        <Button variant="outline" size="sm" disabled={disabled} onClick={onClose}>
+          {t('关闭')}
+        </Button>
+      </div>
     </section>
   );
 }
@@ -354,6 +703,7 @@ export default function PluginProviderAccounts(): JSX.Element {
   const [tenant, setTenant] = useState('');
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
+  const [methodsFor, setMethodsFor] = useState<{ accountId: string; methods: LoginMethodInfo[] } | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const controller = useRef<AbortController | null>(null);
   const working = useRef(false);
@@ -370,7 +720,7 @@ export default function PluginProviderAccounts(): JSX.Element {
       const accounts = data.accounts.map(raw => {
         const row = object(raw), session = object(row?.login_session), challenge = object(session?.challenge);
         if (!row || typeof row.id !== 'string' || !session || !challenge ||
-            typeof challenge.kind !== 'string' || ['awaiting_authorization', 'form', 'awaiting_callback'].includes(challenge.kind)) return raw;
+            typeof challenge.kind !== 'string' || ['awaiting_authorization', 'form', 'awaiting_callback', 'sms'].includes(challenge.kind)) return raw;
         // Never pass unsupported instructions, fields or URLs to the renderer.
         if (!validSessionEnvelope(session) || session.expected_revision !== row.revision || session.expected_generation !== row.generation) return raw;
         unsupported.add(row.id);
@@ -475,46 +825,127 @@ export default function PluginProviderAccounts(): JSX.Element {
     });
   };
 
-  const runAction = (account: Account, action: 'login' | 'renew' | 'disable' | 'enable') => {
+  const startLogin = async (
+    signal: AbortSignal,
+    account: Account,
+    options?: { method?: LoginMethodInfo; inputs?: Record<string, string> },
+  ) => {
+    try {
+      const payload: Record<string, unknown> = { expected_revision: account.revision };
+      if (options?.method) {
+        payload.method_index = options.method.method_index;
+        const inputs = Object.fromEntries(
+          Object.entries(options.inputs ?? {}).filter(([, value]) => value !== ''),
+        );
+        if (Object.keys(inputs).length > 0) payload.inputs = inputs;
+        if (options.method.browser_mode === 'external') payload.mode = 'external';
+      }
+      const data = await request(signal, `${PATH}/${encodeURIComponent(account.id)}/login`, payload);
+      if (data.outcome === 'challenge') {
+        if (!isSession(data.session) || data.session.phase !== 'pending') {
+          throw new Error('Invalid login challenge receipt');
+        }
+        if (!signal.aborted) setNotice(t('已开始授权登录，请按页面提示手动操作。'));
+      } else if (data.outcome === 'authorized') {
+        if (!isAccount(data.account) || data.account.id !== account.id ||
+            data.account.tenant_id !== account.tenant_id) {
+          throw new Error('Invalid login completion receipt');
+        }
+        if (!signal.aborted) setNotice(t('授权登录已完成，服务端凭据已保存。'));
+      } else {
+        throw new Error('Invalid login outcome');
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      setNotice(describeFailure(error, '运行器尚未就绪，无法开始授权登录。'));
+    }
+    if (!signal.aborted) {
+      setMethodsFor(null);
+      await reload(signal);
+    }
+  };
+
+  const openLogin = (account: Account) => {
+    void mutate(async signal => {
+      let methods: LoginMethodInfo[] | null = null;
+      try {
+        const data = await request(signal, `${PATH}/${encodeURIComponent(account.id)}/login-methods`);
+        if (Array.isArray(data.methods) && data.methods.length > 0 && data.methods.length <= 16 &&
+            data.methods.every(isLoginMethod) &&
+            new Set(data.methods.map(method => method.method_index)).size === data.methods.length) {
+          methods = data.methods;
+        }
+      } catch { /* fall back to the legacy login.start path */ }
+      if (signal.aborted) return;
+      if (!methods) {
+        setMethodsFor(null);
+        await startLogin(signal, account);
+        return;
+      }
+      const first = methods[0];
+      if (methods.length === 1 && first.kind === 'oauth' && !first.unavailable_reason &&
+          (first.prompts ?? []).length === 0) {
+        setMethodsFor(null);
+        await startLogin(signal, account, { method: first, inputs: {} });
+        return;
+      }
+      setMethodsFor({ accountId: account.id, methods });
+    });
+  };
+
+  const startMethod = (account: Account, method: LoginMethodInfo, inputs: Record<string, string>) => {
+    void mutate(async signal => {
+      await startLogin(signal, account, { method, inputs });
+    });
+  };
+
+  const runImport = (account: Account, method: LoginMethodInfo, inputs: Record<string, string>) => {
+    void mutate(async signal => {
+      try {
+        const payload: Record<string, unknown> = { expected_revision: account.revision };
+        if (method.kind === 'desktop') {
+          payload.source = 'desktop';
+        } else {
+          payload.source = 'manual';
+          payload.method_index = method.method_index;
+          if (Object.keys(inputs).length > 0) payload.inputs = inputs;
+        }
+        const data = await request(signal, `${PATH}/${encodeURIComponent(account.id)}/import`, payload);
+        if (data.outcome !== 'authorized' || !isAccount(data.account) || data.account.id !== account.id ||
+            data.account.tenant_id !== account.tenant_id) {
+          throw new Error('Invalid import receipt');
+        }
+        if (!signal.aborted) setNotice(t('凭据已导入并保存到服务端。'));
+      } catch (error) {
+        if (signal.aborted) return;
+        setNotice(describeFailure(error, '运行器尚未就绪，无法导入凭据。'));
+      }
+      if (!signal.aborted) {
+        setMethodsFor(null);
+        await reload(signal);
+      }
+    });
+  };
+
+  const runAction = (account: Account, action: 'renew' | 'disable' | 'enable') => {
     void mutate(async signal => {
       try {
         const data = await request(signal, `${PATH}/${encodeURIComponent(account.id)}/${action}`, {
           expected_revision: account.revision,
         });
-        if (action === 'login') {
-          if (data.outcome === 'challenge') {
-            if (!isSession(data.session) || data.session.phase !== 'pending') {
-              throw new Error('Invalid login challenge receipt');
-            }
-            if (!signal.aborted) setNotice(t('已开始授权登录，请按页面提示手动操作。'));
-          } else if (data.outcome === 'authorized') {
-            if (!isAccount(data.account) || data.account.id !== account.id ||
-                data.account.tenant_id !== account.tenant_id) {
-              throw new Error('Invalid login completion receipt');
-            }
-            if (!signal.aborted) setNotice(t('授权登录已完成，服务端凭据已保存。'));
-          } else {
-            throw new Error('Invalid login outcome');
-          }
-        } else {
-          const result = data.account;
-          if (!isAccount(result) || result.id !== account.id || result.tenant_id !== account.tenant_id) {
-            throw new Error('Invalid account action receipt');
-          }
-          if (signal.aborted) return;
-          setNotice(t(
-            action === 'renew' ? '账号授权已续期，服务端凭据版本已更新。'
-              : action === 'disable' ? '账号已停用，新派发资格已取消。'
-                : '账号已重新启用。'
-          ));
+        const result = data.account;
+        if (!isAccount(result) || result.id !== account.id || result.tenant_id !== account.tenant_id) {
+          throw new Error('Invalid account action receipt');
         }
+        if (signal.aborted) return;
+        setNotice(t(
+          action === 'renew' ? '账号授权已续期，服务端凭据版本已更新。'
+            : action === 'disable' ? '账号已停用，新派发资格已取消。'
+              : '账号已重新启用。'
+        ));
       } catch (error) {
         if (signal.aborted) return;
-        setNotice(describeFailure(
-          error,
-          action === 'login' ? '运行器尚未就绪，无法开始授权登录。'
-            : '运行器尚未就绪，无法续期账号授权。'
-        ));
+        setNotice(describeFailure(error, '运行器尚未就绪，无法续期账号授权。'));
       }
       if (!signal.aborted) await reload(signal);
     });
@@ -523,7 +954,7 @@ export default function PluginProviderAccounts(): JSX.Element {
   const runStep = (
     account: Account,
     session: Session,
-    action: 'submit' | 'poll' | 'callback',
+    action: 'submit' | 'poll' | 'callback' | 'sms_send' | 'sms_verify',
     values: Record<string, string>,
     callbackUrl?: string,
   ) => {
@@ -542,7 +973,13 @@ export default function PluginProviderAccounts(): JSX.Element {
               data.session.phase !== 'pending') {
             throw new Error('Invalid login step receipt');
           }
-          if (!signal.aborted) setNotice(t('已提交，请按新的纯文本提示继续操作。'));
+          if (!signal.aborted) {
+            setNotice(t(
+              action === 'sms_send' ? '验证码已发送，请查收短信。'
+                : action === 'sms_verify' ? '已提交验证码，请按页面提示继续操作。'
+                  : '已提交，请按新的纯文本提示继续操作。'
+            ));
+          }
         } else if (data.outcome === 'authorized') {
           if (!isAccount(data.account) || data.account.id !== account.id ||
               data.account.tenant_id !== account.tenant_id) {
@@ -670,8 +1107,18 @@ export default function PluginProviderAccounts(): JSX.Element {
                     }}
                   />
                 )}
+                {methodsFor?.accountId === account.id && (
+                  <MethodPicker
+                    account={account}
+                    disabled={pending}
+                    methods={methodsFor.methods}
+                    onStart={(method, inputs) => startMethod(account, method, inputs)}
+                    onImport={(method, inputs) => runImport(account, method, inputs)}
+                    onClose={() => setMethodsFor(null)}
+                  />
+                )}
                 {!state.unsupported.has(account.id) && account.status !== 'revoked' && <>
-                  <Button variant="outline" size="sm" disabled={pending} onClick={() => runAction(account, 'login')}>
+                  <Button variant="outline" size="sm" disabled={pending} onClick={() => openLogin(account)}>
                     {t('授权登录')}
                   </Button>
                   {account.status === 'active' && (

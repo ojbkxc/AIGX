@@ -28,9 +28,13 @@ use tokio::sync::Notify;
 
 pub mod assembly;
 pub mod auth;
+pub mod catalog_store;
+pub mod codearts_host;
 pub mod collector;
 pub mod compat;
+pub mod desktop_credentials;
 pub mod host;
+pub mod host_protocol;
 pub mod ipc;
 pub mod limits;
 mod magpie_identity_contract;
@@ -60,6 +64,11 @@ pub use auth::{
     ProviderAuthCall, ProviderAuthOutcome, ProviderCheckinOutcome, ProviderCheckinReport,
     ProviderInteractionField, ProviderInteractionOption, ProviderLoginInteraction,
     ProviderLoginPoll, ProviderLoginStart,
+};
+#[allow(unused_imports)]
+pub use catalog_store::{
+    catalog_snapshot, provider_catalog, publish_models_result, save_catalog_snapshot,
+    save_provider_catalog,
 };
 #[allow(unused_imports)]
 pub use collector::{CollectorHost, PathGuard};
@@ -252,6 +261,25 @@ pub struct InvocationContext {
     pub account_generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_lock: Option<String>,
+    /// Login flow id bound to the current invocation (state `scope:"login"` and
+    /// CodeArts login flows).
+    #[serde(default)]
+    pub flow: String,
+    /// Conversation/session id bound to the current invocation (state
+    /// `scope:"conversation"`, conversation locks and protocol converters).
+    #[serde(default)]
+    pub session: String,
+    /// Original client streaming flag for `request.context`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_stream: Option<bool>,
+    /// Set only for host-initiated `token.refresh` calls; unlocks the
+    /// host-mediated `credential.codearts.refresh` method for provider codearts.
+    #[serde(default)]
+    pub codearts_refresh: bool,
+    /// Unique per-invocation id used to isolate host resources, converters,
+    /// locks and one-shot refresh attempts.
+    #[serde(default)]
+    pub invocation_id: String,
 }
 
 /// Per-call options shared by in-process and process-isolated runners.

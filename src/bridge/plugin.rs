@@ -736,19 +736,33 @@ impl Bridge for PluginBridge {
         let default_id = format!("plugin-{}", self.binding.account_id);
         let default_model = self.binding.public_model.clone();
         let stream = futures::stream::unfold(
-            (events, default_id, default_model, false),
-            |(mut events, mut id, mut model, mut finished)| async move {
+            (events, default_id, default_model, false, false),
+            |(mut events, mut id, mut model, mut finished, mut completed)| async move {
                 loop {
                     if finished {
                         return None;
                     }
                     match events.next().await {
-                        None => return None,
+                        None => {
+                            finished = true;
+                            if completed {
+                                return None;
+                            }
+                            // A stream that ends without an explicit finish
+                            // reason, [DONE] or terminal event is a truncation,
+                            // never a successful empty/partial completion.
+                            return Some((
+                                Err(BridgeError::UpstreamDecode(
+                                    "plugin stream ended before completion".into(),
+                                )),
+                                (events, id, model, finished, completed),
+                            ));
+                        }
                         Some(Err(error)) => {
                             finished = true;
                             return Some((
                                 Err(error.into_bridge_error()),
-                                (events, id, model, finished),
+                                (events, id, model, finished, completed),
                             ));
                         }
                         Some(Ok(event)) => match event {
@@ -768,7 +782,9 @@ impl Bridge for PluginBridge {
                             // Heartbeat keeps the connection alive and is never
                             // allowed to become visible model content.
                             PluginStreamEvent::Heartbeat => {}
-                            PluginStreamEvent::Terminated => return None,
+                            PluginStreamEvent::Terminated => {
+                                return None;
+                            }
                             PluginStreamEvent::Error {
                                 code: _,
                                 message,
@@ -776,14 +792,20 @@ impl Bridge for PluginBridge {
                                 status,
                             } => {
                                 finished = true;
+                                let status = status
+                                    .filter(|code| (400..600).contains(code))
+                                    .unwrap_or(502);
                                 let error = BridgeError::UpstreamStatus {
-                                    status: status.unwrap_or(502),
+                                    status,
                                     message,
                                     parsed: None,
                                     wire: super::UpstreamWire::Unknown,
                                     retry_after: None,
                                 };
-                                return Some((Err(error), (events, id, model, finished)));
+                                return Some((
+                                    Err(error),
+                                    (events, id, model, finished, completed),
+                                ));
                             }
                             PluginStreamEvent::Usage { usage } => {
                                 let chunk = ChatChunk {
@@ -793,9 +815,10 @@ impl Bridge for PluginBridge {
                                     finish_reason: None,
                                     usage: Some(usage.into_stats()),
                                 };
-                                return Some((Ok(chunk), (events, id, model, finished)));
+                                return Some((Ok(chunk), (events, id, model, finished, completed)));
                             }
                             PluginStreamEvent::Finish { finish_reason } => {
+                                completed = true;
                                 let chunk = ChatChunk {
                                     id: id.clone(),
                                     model: model.clone(),
@@ -806,7 +829,7 @@ impl Bridge for PluginBridge {
                                     )),
                                     usage: None,
                                 };
-                                return Some((Ok(chunk), (events, id, model, finished)));
+                                return Some((Ok(chunk), (events, id, model, finished, completed)));
                             }
                             PluginStreamEvent::Delta {
                                 content,
@@ -830,7 +853,7 @@ impl Bridge for PluginBridge {
                                     finish_reason: None,
                                     usage: None,
                                 };
-                                return Some((Ok(chunk), (events, id, model, finished)));
+                                return Some((Ok(chunk), (events, id, model, finished, completed)));
                             }
                         },
                     }
@@ -1023,6 +1046,7 @@ mod tests {
                         arguments: Some("{}".into()),
                     }]),
                 },
+                PluginStreamEvent::Terminated,
             ]),
             calls: Mutex::new(Vec::new()),
         });
@@ -1053,6 +1077,96 @@ mod tests {
                 .as_deref(),
             Some("lookup")
         );
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn stream_without_completion_marker_is_reported_as_truncated() {
+        let transport = std::sync::Arc::new(ScriptedTransport {
+            events: Mutex::new(vec![
+                PluginStreamEvent::Head {
+                    id: Some("stream-truncated".into()),
+                    model: Some("plugin-public".into()),
+                },
+                PluginStreamEvent::Delta {
+                    content: Some("partial".into()),
+                    reasoning: None,
+                    tool_calls: None,
+                },
+                PluginStreamEvent::Usage {
+                    usage: PluginUsage {
+                        prompt_tokens: 5,
+                        completion_tokens: 7,
+                        ..Default::default()
+                    },
+                },
+            ]),
+            calls: Mutex::new(Vec::new()),
+        });
+        let bridge = PluginBridge::new(transport, binding());
+        let req = ChatFormat {
+            model: "plugin-public".into(),
+            messages: vec![ChatMessage::user("hello")],
+            tools: None,
+            max_tokens: None,
+            temperature: None,
+            top_p: None,
+            stream: true,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: None,
+        };
+        let ctx = BridgeContext::new("req-truncated", "plugin-public");
+        let mut stream = bridge.chat_stream(&req, &ctx).await.unwrap();
+        let first = stream.next().await.unwrap().unwrap();
+        assert_eq!(first.delta.content.as_deref(), Some("partial"));
+        let usage = stream.next().await.unwrap().unwrap();
+        assert!(usage.usage.is_some());
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert!(matches!(error, BridgeError::UpstreamDecode(_)));
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn finish_marker_completes_stream_even_when_transport_ends_cleanly() {
+        let transport = std::sync::Arc::new(ScriptedTransport {
+            events: Mutex::new(vec![
+                PluginStreamEvent::Delta {
+                    content: Some("complete".into()),
+                    reasoning: None,
+                    tool_calls: None,
+                },
+                PluginStreamEvent::Finish {
+                    finish_reason: "stop".into(),
+                },
+            ]),
+            calls: Mutex::new(Vec::new()),
+        });
+        let bridge = PluginBridge::new(transport, binding());
+        let req = ChatFormat {
+            model: "plugin-public".into(),
+            messages: vec![ChatMessage::user("hello")],
+            tools: None,
+            max_tokens: None,
+            temperature: None,
+            top_p: None,
+            stream: true,
+            top_k: None,
+            stop: None,
+            tool_choice: None,
+            reasoning_effort: None,
+            web_search_options: None,
+            extra: None,
+        };
+        let ctx = BridgeContext::new("req-complete", "plugin-public");
+        let mut stream = bridge.chat_stream(&req, &ctx).await.unwrap();
+        let first = stream.next().await.unwrap().unwrap();
+        assert_eq!(first.delta.content.as_deref(), Some("complete"));
+        let second = stream.next().await.unwrap().unwrap();
+        assert!(matches!(second.finish_reason, Some(FinishReason::Stop)));
         assert!(stream.next().await.is_none());
     }
 }

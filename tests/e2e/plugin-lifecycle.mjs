@@ -3,9 +3,13 @@
 // Starts an in-process loopback HTTP plugin source that serves a synthetic
 // provider package (a minimal hand-encoded wasm32 A2A module plus manifests),
 // optionally the pinned AtomCode original ZIP when
-// AIGX_E2E_ORIGINAL_ATOMCODE_ZIP is provided, and drives the real plugin-center
-// / provider-account / model-sync / check-in APIs against the isolated gateway.
-// Nothing here touches production, real customer accounts or external hosts.
+// AIGX_E2E_ORIGINAL_ATOMCODE_ZIP is provided, plus the five pinned
+// Agent2Providers originals (WorkBuddy 国内/国际、小浣熊、Loomy、CodeArts) when
+// their AIGX_E2E_ORIGINAL_*_ZIP paths are provided, and drives the real
+// plugin-center / provider-account / model-sync / check-in APIs against the
+// isolated gateway. Nothing here touches production, real customer accounts
+// or external hosts: original packages are only verified/approved/enabled and
+// assembled into the isolated runner, never invoked against upstream.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -19,9 +23,18 @@ const TARGET = 'wasm32-unknown-unknown';
 
 const SOURCE_ID = 'e2e-source';
 const ORIGINAL_SOURCE_ID = 'e2e-original-plugin-source';
+const COMPAT_ORIGINAL_SOURCE_ID = 'e2e-compat-originals-source';
 const ATOMCODE_ID = 'agent2api-wasm-atomcode';
 const ATOMCODE_VERSION = '0.1.0-beta.2';
 const ATOMCODE_SHA256 = '3a507e30bc32df58335e904c961f57f08203fe48dd159f363b70b4ced781c3ce';
+
+const ORIGINAL_SPECS = JSON.parse(
+  fs.readFileSync(new URL('./original-plugins.json', import.meta.url), 'utf8'),
+).packages;
+
+export function originalPackagePathsFromEnv(env = process.env) {
+  return Object.fromEntries(ORIGINAL_SPECS.map((spec) => [spec.key, env[spec.env] || '']));
+}
 
 const TOY_REPLY = Buffer.from(JSON.stringify({
   result: {
@@ -40,6 +53,8 @@ const TOY_REPLY = Buffer.from(JSON.stringify({
     count: 1,
     models: [{ id: 'deepseek-chat' }],
     meta: { remote: true, refreshed_at: 1700000000000 },
+    refreshed: true,
+    count: 1,
     token: 'fixture-token',
     outcome: 'claimed',
     credit: '1',
@@ -225,36 +240,67 @@ function buildToyPackage(version) {
   ]);
 }
 
-export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) {
+function originalSigner() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const rawPublic = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  return {
+    trustedKey: { key_id: 'official-2026', public_key: rawPublic.toString('hex') },
+    sign(bytes) {
+      const signature = crypto.sign(
+        null,
+        crypto.createHash('sha256').update(bytes).digest(),
+        privateKey,
+      );
+      return {
+        algorithm: 'ed25519',
+        key_id: 'official-2026',
+        signature: signature.toString('hex'),
+      };
+    },
+  };
+}
+
+export async function startPluginLifecycleServer({
+  originalZipPath = '',
+  originalPackagePaths = {},
+} = {}) {
+  const hasCompatOriginals = ORIGINAL_SPECS.some((spec) => Boolean(originalPackagePaths[spec.key]));
+  // The upstream ZIPs carry an embedded pack.json signature over their own
+  // content layout, which AIGX cannot verify without the unpublished official
+  // public key. Exercise the real bytes with a detached catalog signature over
+  // the archive digest using an ephemeral test key that the source trusts
+  // (same shape as a production source with trusted_keys).
+  const signer = originalZipPath || hasCompatOriginals ? originalSigner() : null;
   let original = null;
   if (originalZipPath) {
     const bytes = fs.readFileSync(originalZipPath);
     const digest = sha256Hex(bytes);
     assert.equal(digest, ATOMCODE_SHA256,
       `AIGX_E2E_ORIGINAL_ATOMCODE_ZIP 摘要不符: ${digest}`);
-    // The upstream ZIP carries an embedded pack.json signature over its own
-    // content layout, which AIGX cannot verify without the unpublished
-    // official public key. Exercise the real bytes with a detached catalog
-    // signature over the archive digest using an ephemeral test key that the
-    // source trusts (same shape as a production source with trusted_keys).
-    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
-    const rawPublic = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
-    const signature = crypto.sign(
-      null,
-      crypto.createHash('sha256').update(bytes).digest(),
-      privateKey,
-    );
     original = {
       bytes,
       sha256: digest,
       size: bytes.length,
-      trustedKey: { key_id: 'official-2026', public_key: rawPublic.toString('hex') },
-      signature: {
-        algorithm: 'ed25519',
-        key_id: 'official-2026',
-        signature: signature.toString('hex'),
-      },
+      trustedKey: signer.trustedKey,
+      signature: signer.sign(bytes),
     };
+  }
+  const originals = [];
+  for (const spec of ORIGINAL_SPECS) {
+    const zipPath = originalPackagePaths[spec.key] || '';
+    if (!zipPath) continue;
+    const bytes = fs.readFileSync(zipPath);
+    const digest = sha256Hex(bytes);
+    assert.equal(digest, spec.zip_sha256, `${spec.env} 摘要不符: ${digest}`);
+    assert.equal(bytes.length, spec.zip_size, `${spec.id} ZIP 大小不符: ${bytes.length}`);
+    originals.push({
+      ...spec,
+      bytes,
+      sha256: digest,
+      size: bytes.length,
+      trustedKey: signer.trustedKey,
+      signature: signer.sign(bytes),
+    });
   }
   const toy100 = buildToyPackage(VERSION_100);
   const toy101 = buildToyPackage(VERSION_101);
@@ -267,6 +313,8 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
     public_key: updateKey.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
   };
   const counts = { catalog: 0, fixture100: 0, fixture101: 0, atomcode: 0 };
+  for (const spec of ORIGINAL_SPECS) counts[spec.key] = 0;
+  const originalsByKey = new Map(originals.map((pkg) => [pkg.key, pkg]));
   let catalogBytes = null;
 
   const server = http.createServer((req, res) => {
@@ -299,9 +347,21 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
       counts.atomcode++;
       return send(original.bytes, 'application/zip');
     }
+    if (pathname.startsWith('/originals/') && pathname.endsWith('.zip')) {
+      const key = pathname.slice('/originals/'.length, -'.zip'.length);
+      const pkg = originalsByKey.get(key);
+      if (pkg) {
+        counts[key]++;
+        return send(pkg.bytes, 'application/zip');
+      }
+    }
     if (pathname === '/test/state') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      return res.end(JSON.stringify({ ...counts, original: !!original }));
+      return res.end(JSON.stringify({
+        ...counts,
+        original: !!original,
+        originals: originals.map((pkg) => pkg.key),
+      }));
     }
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: 'not found' }));
@@ -332,6 +392,24 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
       }],
     });
   }
+  for (const pkg of originals) {
+    entries.push({
+      id: pkg.id,
+      name: `${pkg.name} (pinned original)`,
+      category: 'agent',
+      releases: [{
+        version: pkg.version,
+        asset: {
+          url: `${url}/originals/${pkg.key}.zip`,
+          size: pkg.size,
+          sha256: pkg.sha256,
+          target: TARGET,
+          module_sha256: pkg.module_sha256,
+        },
+        signature: pkg.signature,
+      }],
+    });
+  }
   catalogBytes = Buffer.from(JSON.stringify({ schemaVersion: 2, plugins: entries }), 'utf8');
   return {
     url,
@@ -358,6 +436,7 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
       catalogBytes = Buffer.from(JSON.stringify({ schemaVersion: 2, plugins: entries }), 'utf8');
     },
     original,
+    originals,
     state: () => ({ ...counts }),
     close: () => new Promise((resolve) => {
       server.close(() => resolve());
@@ -421,14 +500,16 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
 
   // runner_attached reflects registry attachment; runtime_authorized reflects
   // a Ready descriptor. Disable keeps the descriptor attached but not ready.
+  // Lifecycle responses must report both flags explicitly: a missing or
+  // non-boolean field must never be treated as evidence of runner state.
   const assertRunner = (payload, expected, label) => {
-    if ('runner_attached' in payload) {
-      assert.equal(payload.runner_attached, expected.attached, `${label}: runner_attached=${payload.runner_attached}`);
-    }
-    if ('runtime_authorized' in payload) {
-      assert.equal(payload.runtime_authorized, expected.authorized,
-        `${label}: runtime_authorized=${payload.runtime_authorized}`);
-    }
+    assert.equal(typeof payload.runner_attached, 'boolean',
+      `${label}: runner_attached must be a boolean (got ${JSON.stringify(payload.runner_attached)})`);
+    assert.equal(typeof payload.runtime_authorized, 'boolean',
+      `${label}: runtime_authorized must be a boolean (got ${JSON.stringify(payload.runtime_authorized)})`);
+    assert.equal(payload.runner_attached, expected.attached, `${label}: runner_attached=${payload.runner_attached}`);
+    assert.equal(payload.runtime_authorized, expected.authorized,
+      `${label}: runtime_authorized=${payload.runtime_authorized}`);
   };
 
   const verifyRelease = (sourceId, source, snapshot, pluginId, version) => data(
@@ -1227,6 +1308,156 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     log('PASS — 真实 AtomCode 原包（固定 SHA-256）经源/校验/批准/启用/停用/卸载真实运行器装配');
   } else {
     log('SKIP — 未设置 AIGX_E2E_ORIGINAL_ATOMCODE_ZIP，跳过真实 AtomCode 原包安装链路');
+  }
+
+  // ── 6b. Pinned Agent2Providers compat originals (5 packages) ──────────
+  if (fixture.originals?.length) {
+    const compatSourceUrl = `${fixture.url}/catalog.json`;
+    const savedCompat = await data('PUT', sourcePath(COMPAT_ORIGINAL_SOURCE_ID), {
+      url: compatSourceUrl,
+      trusted_keys: [fixture.originals[0].trustedKey],
+      expected_revision: 0,
+    });
+    assert.equal(savedCompat.source.revision, 1);
+    const refreshedCompat = await data('POST', `${sourcePath(COMPAT_ORIGINAL_SOURCE_ID)}/refresh`, {
+      expected_revision: savedCompat.source.revision,
+    });
+    const compatSource = refreshedCompat.source;
+    const compatSnapshot = compatSource.snapshot;
+    assert.ok(compatSnapshot, 'compat originals refresh must store a catalog snapshot');
+    for (const pkg of fixture.originals) {
+      const snapshotEntry = compatSnapshot.entries.find((entry) => entry.id === pkg.id);
+      assert.ok(snapshotEntry?.releases?.some((release) => release.version === pkg.version),
+        `${pkg.id}: catalog snapshot must include pinned release ${pkg.version}`);
+
+      const verified = await verifyRelease(
+        COMPAT_ORIGINAL_SOURCE_ID, compatSource, compatSnapshot, pkg.id, pkg.version,
+      );
+      const preview = verified.preview;
+      assert.equal(verified.mode, 'package_verification_preview');
+      assert.equal(verified.install_approved, false);
+      // The preview endpoint reports authorization only; verification must
+      // never attach or authorize a runner.
+      assert.equal(verified.runtime_authorized, false,
+        `verify ${pkg.id}: runtime_authorized must be false`);
+      assert.ok(!('runner_attached' in verified) || verified.runner_attached === false,
+        `verify ${pkg.id}: verification must not attach a runner`);
+      assert.equal(preview.plugin_id, pkg.id);
+      assert.equal(preview.version, pkg.version);
+      assert.equal(preview.package_kind, 'provider_wasm');
+      assert.equal(preview.category, 'agent');
+      assert.equal(preview.digest_state, 'matched');
+      assert.equal(preview.archive_sha256, pkg.zip_sha256);
+      assert.equal(preview.archive_bytes, pkg.zip_size);
+      assert.equal(preview.module_sha256, pkg.module_sha256);
+      assert.equal(preview.module_bytes, pkg.module_bytes);
+      assert.equal(preview.module_digest_state, 'matched_catalog');
+      assert.equal(preview.signature_state, 'verified');
+      assert.equal(preview.verification_state, 'verified');
+      assert.equal(preview.permissions?.requires?.length, pkg.requires_count,
+        `${pkg.id}: manifest requires count`);
+      assert.equal(preview.permissions?.origins?.length, pkg.origins_count,
+        `${pkg.id}: manifest origins count`);
+      assert.equal(preview.permissions?.helpers?.length, pkg.helpers_count,
+        `${pkg.id}: manifest helpers count`);
+      assert.equal(preview.permissions?.memory_mib, pkg.memory_mib);
+      assert.equal(preview.permissions?.concurrency, pkg.concurrency);
+      for (const capability of pkg.required_capabilities) {
+        assert.ok(preview.permissions?.requires?.includes(capability),
+          `${pkg.id}: manifest must declare ${capability}`);
+      }
+      assert.ok(fixture.state()[pkg.key] >= 1,
+        `${pkg.id} verify must fetch the pinned ZIP from the loopback source`);
+
+      const approved = await approveInstall(
+        pkg.id, COMPAT_ORIGINAL_SOURCE_ID, pkg.version, 0, preview.preview_revision,
+      );
+      assert.equal(approved.mode, 'plugin_install_approval');
+      assert.equal(approved.install_approved, true);
+      assert.equal(approved.enabled, false);
+      assert.equal(approved.install.state, 'approved');
+      assert.equal(approved.install.active_version, null);
+      assertRunner(approved, { attached: false, authorized: false }, `approve ${pkg.id}`);
+      let compatInstall = approved.install;
+
+      const enabled = await enableInstall(pkg.id, pkg.version, compatInstall.revision);
+      compatInstall = enabled.install;
+      assert.equal(compatInstall.state, 'enabled');
+      assert.equal(compatInstall.active_version, pkg.version);
+      assert.equal(compatInstall.versions[pkg.version]?.installed, true);
+      assertRunner(enabled, { attached: true, authorized: true }, `enable ${pkg.id}`);
+
+      const disabled = await disableInstall(pkg.id, compatInstall.revision);
+      compatInstall = disabled.install;
+      assert.equal(compatInstall.state, 'disabled');
+      assert.equal(compatInstall.active_version, pkg.version);
+      assertRunner(disabled, { attached: true, authorized: false }, `disable ${pkg.id}`);
+
+      const reenabled = await enableInstall(pkg.id, pkg.version, compatInstall.revision);
+      compatInstall = reenabled.install;
+      assert.equal(compatInstall.state, 'enabled');
+      assertRunner(reenabled, { attached: true, authorized: true }, `re-enable ${pkg.id}`);
+
+      const uninstalled = await uninstallPlugin(pkg.id, compatInstall.revision);
+      compatInstall = uninstalled.install;
+      assert.equal(compatInstall.state, 'uninstalled');
+      assert.equal(compatInstall.active_version, null);
+      assert.deepEqual(compatInstall.versions, {});
+      assertRunner(uninstalled, { attached: false, authorized: false }, `uninstall ${pkg.id}`);
+      assertNoSecretLeak(
+        JSON.stringify({ verified, approved, enabled, disabled, reenabled, uninstalled }),
+        `${pkg.id} lifecycle responses`,
+      );
+
+      const afterInstall = await data('GET', '/api/plugins/installs');
+      assert.equal(afterInstall.installs.find((row) => row.plugin_id === pkg.id)?.state, 'uninstalled');
+      assertRunner(afterInstall, { attached: false, authorized: false },
+        `all runners unattached after ${pkg.id} uninstall`);
+
+      // Uninstall fail-closed: exact source lock + account are accepted, but
+      // login fails at runner acquisition (not_ready) before invoking the
+      // original plugin or touching any upstream host.
+      const lock = await uploadSourceLock(
+        base, adminToken, fixture.catalogBytes, pkg.bytes, pkg.id, pkg.version,
+      );
+      assert.deepEqual(lock, {
+        id: pkg.id,
+        version: pkg.version,
+        target: TARGET,
+        catalog_sha256: sha256Hex(fixture.catalogBytes),
+        archive_sha256: pkg.zip_sha256,
+        archive_bytes: pkg.zip_size,
+      });
+      const channel = await data('POST', '/api/channels', {
+        name: `e2e-original-${pkg.key}-channel`,
+        channel_type: 'plugin',
+        plugin_provider: pkg.provider,
+        status: 'disabled',
+        models: [],
+      });
+      assert.ok(channel.id);
+      const created = await data('POST', '/api/plugins/provider-accounts', {
+        channel_id: channel.id,
+        source_lock: lock,
+        tenant_id: `tenant-original-${pkg.key}`,
+      });
+      assert.equal(created.account.provider, pkg.provider);
+      assert.equal(created.account.status, 'pending_login');
+      assert.equal(created.account.credential?.present, false);
+      const blockedLogin = await request('POST',
+        `/api/plugins/provider-accounts/${created.account.id}/login`, {
+          expected_revision: created.account.revision,
+        });
+      assert.equal(blockedLogin.status, 409, `${pkg.id}: uninstalled runner must fail closed`);
+      assert.deepEqual(blockedLogin.body?.blockers, ['plugin_login_failed']);
+      assert.equal(blockedLogin.body?.plugin_error_code, 'not_ready');
+      assertNoSecretLeak(blockedLogin.text, `${pkg.id} login after uninstall`);
+      log(`PASS — 原包 ${pkg.id}@${pkg.version} 源/校验/批准/启用/停用/重启用/卸载真实装配，卸载后登录 fail-closed`);
+    }
+    log(`PASS — ${fixture.originals.length} 个 Agent2Providers 兼容原包生命周期、真实 runner 状态与卸载 fail-closed`);
+    log('SKIP — 5 个兼容原包仅有 0.1.0-beta.1 单版本；升级/回滚由 1.0.0→1.0.1 合成包覆盖');
+  } else {
+    log('SKIP — 未设置 AIGX_E2E_ORIGINAL_*_ZIP（WorkBuddy 国内/国际、小浣熊、Loomy、CodeArts），跳过兼容原包生命周期');
   }
 
   // ── 7. Admin-only boundary on real plugin endpoints ───────────────────

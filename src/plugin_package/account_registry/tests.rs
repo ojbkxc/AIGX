@@ -1177,6 +1177,160 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
 }
 
 #[test]
+fn large_original_catalogs_can_be_staged_synced_and_approved_within_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let account = enroll(&store);
+    let registry = Registry::new(&store).unwrap();
+
+    // CodeArts allows up to 1024 models with ids up to 256 bytes; A2A allows
+    // 512-byte ids. These exceed the previous 32-model/128-byte/2 KiB limits.
+    let models: Vec<String> = (0..40)
+        .map(|index| format!("provider-model-{index:02}-{}", "x".repeat(180)))
+        .collect();
+    let staged = registry
+        .stage_catalog(
+            account.id.clone(),
+            CatalogInput {
+                expected_account_revision: 1,
+                expected_catalog_revision: 0,
+                model_ids: models.clone(),
+            },
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(staged.model_ids, models);
+    assert_eq!(staged.catalog_revision, 1);
+
+    let aliases: Vec<AliasBinding> = models
+        .iter()
+        .enumerate()
+        .map(|(index, model_id)| AliasBinding {
+            alias: format!("public-model-{index:02}"),
+            model_id: model_id.clone(),
+        })
+        .collect();
+    let approved = registry
+        .change_catalog(
+            account.id.clone(),
+            CatalogChangeInput {
+                expected_account_revision: 1,
+                expected_catalog_revision: 1,
+                action: CatalogAction::Approve,
+                model_ids: Some(models.clone()),
+                aliases: Some(aliases),
+                account_id: Some(account.id.clone()),
+            },
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(approved.approved_model_ids, models);
+    assert_eq!(approved.state, "approved");
+
+    // Syncing a refreshed list keeps the large catalog as a fresh draft.
+    let synced = sync(
+        &registry,
+        &account,
+        2,
+        SyncOutcome::Synced {
+            model_ids: models.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(synced.catalog_revision, 3);
+    assert_eq!(synced.sync_state, "fresh");
+    assert_eq!(synced.state, "approved");
+    assert_eq!(synced.model_ids, models);
+
+    // A 512-byte model id is accepted; 513 bytes, duplicates and >1024 models
+    // are still rejected by the shared draft validation.
+    let max_id = "m".repeat(512);
+    assert!(valid_models(std::slice::from_ref(&max_id)));
+    assert!(!valid_models(&["m".repeat(513)]));
+    assert!(!valid_models(&["dup".to_owned(), "dup".to_owned()]));
+    let too_many: Vec<String> = (0..=MAX_MODELS)
+        .map(|index| format!("model-{index:04}"))
+        .collect();
+    assert!(!valid_models(&too_many));
+    let rejected = registry
+        .stage_catalog(
+            account.id.clone(),
+            CatalogInput {
+                expected_account_revision: 1,
+                expected_catalog_revision: 3,
+                model_ids: vec!["m".repeat(513)],
+            },
+            ACTOR.into(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        rejected.downcast_ref::<Refusal>(),
+        Some(Refusal::Input)
+    ));
+}
+
+#[test]
+fn stale_catalog_excludes_only_the_failed_account_and_keeps_other_candidate() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let a = enroll(&store);
+    let b = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    stage(&registry, &a.id, 0, &["shared"]);
+    stage(&registry, &b.id, 0, &["shared"]);
+    shared_approval(&registry, &a.id, 1);
+    shared_approval(&registry, &b.id, 1);
+    configure_channel(
+        &registry,
+        "route-main",
+        0,
+        PluginRouteMode::Ordinary,
+        vec![
+            route_account(&a.id, PluginRouteRole::Primary, 10, 1, true),
+            route_account(&b.id, PluginRouteRole::Backup, 1, 1, true),
+        ],
+    )
+    .unwrap();
+    validate_catalog(&registry, &a.id, 2);
+    validate_catalog(&registry, &b.id, 2);
+    change(&registry, &a.id, 2, "publish", json!({})).unwrap();
+    change(&registry, &b.id, 2, "publish", json!({})).unwrap();
+    assert_eq!(registry.eligible_bindings().unwrap().len(), 2);
+
+    // One account's refresh fails: its old draft stays as stale evidence but
+    // leaves routing, while the other account still serves the public model.
+    let failed = sync(&registry, &a, 3, sync_err("not_refreshed")).unwrap();
+    assert_eq!(failed.sync_state, "stale");
+    assert_eq!(failed.model_ids, ["shared"]);
+    let bindings = registry.eligible_bindings().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].account_id, b.id);
+    let published = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].account_id, b.id);
+    let network = registry.route_network().unwrap();
+    let candidates = &network.models[0].candidates;
+    assert_eq!(candidates.len(), 2);
+    let failed_candidate = candidates
+        .iter()
+        .find(|candidate| candidate.account_id == a.id)
+        .unwrap();
+    assert!(!failed_candidate.eligible);
+    assert_eq!(failed_candidate.reason, "catalog_stale");
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.account_id == b.id && candidate.eligible));
+
+    // When both accounts are stale, the public model is no longer eligible.
+    sync(&registry, &b, 3, sync_err("incomplete")).unwrap();
+    assert!(registry.eligible_bindings().unwrap().is_empty());
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn book_cache_is_isolated_per_store_instance() {
     let first_dir = tempfile::tempdir().unwrap();
     let second_dir = tempfile::tempdir().unwrap();

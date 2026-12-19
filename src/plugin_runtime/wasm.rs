@@ -110,6 +110,7 @@ impl MethodGate {
             PluginFamily::AgentWasm | PluginFamily::WebWasm => matches!(
                 method,
                 "clock.now"
+                    | "clock.sleep"
                     | "runtime.platform"
                     | "runtime.architecture"
                     | "random.bytes"
@@ -123,6 +124,39 @@ impl MethodGate {
                     | "account.update"
                     | "state.get"
                     | "state.compare_exchange"
+                    | "session.put"
+                    | "session.get"
+                    | "session.remove"
+                    | "sessions.put"
+                    | "sessions.get"
+                    | "sessions.remove"
+                    | "request.context"
+                    | "ledger.get"
+                    | "ledger.put"
+                    | "settings.get"
+                    | "catalog.get"
+                    | "lock.acquire"
+                    | "lock.release"
+                    | "resource.create"
+                    | "resource.append"
+                    | "resource.seal"
+                    | "resource.read"
+                    | "resource.remove"
+                    | "resource.fetch_public"
+                    | "protocol.request"
+                    | "protocol.open"
+                    | "protocol.push"
+                    | "protocol.close"
+                    | "native.call"
+                    | "desktop.credentials.read"
+                    | "credentials.legacy.take"
+                    | "codearts.session.open"
+                    | "codearts.session.close"
+                    | "codearts.login.start"
+                    | "codearts.login.poll"
+                    | "codearts.login.callback"
+                    | "codearts.login.cancel"
+                    | "credential.codearts.refresh"
                     | "log.write"
             ),
             PluginFamily::LocalCollector => matches!(
@@ -457,6 +491,35 @@ impl WasmModule {
                 "conversation requires chat.stream.v1 capability",
             ));
         }
+        if self.family.is_wasm_provider()
+            && matches!(request.method.as_str(), "images.generate" | "images.edit")
+            && !self.policy.allows_capability("images.v1")
+        {
+            return Err(RuntimeFailure::forbidden(
+                "image generation requires images.v1 capability",
+            ));
+        }
+        if self.family.is_wasm_provider()
+            && request.method == "tasks.run"
+            && !self.policy.allows_capability("tasks.v1")
+        {
+            return Err(RuntimeFailure::forbidden(
+                "tasks.run requires tasks.v1 capability",
+            ));
+        }
+        if self.family.is_wasm_provider()
+            && request.method == "admin.action"
+            && request
+                .params
+                .get("action")
+                .and_then(Value::as_str)
+                .is_some_and(|action| action.starts_with("login.sms."))
+            && !self.policy.allows_capability("login.sms.v1")
+        {
+            return Err(RuntimeFailure::forbidden(
+                "login.sms actions require login.sms.v1 capability",
+            ));
+        }
         if request
             .cancel
             .as_ref()
@@ -513,13 +576,19 @@ impl WasmModule {
         let initial_limit = limits
             .max_message_bytes
             .clamp(MIB, PROVIDER_MAX_MESSAGE_BYTES);
+        let context = request.context.clone().map(|mut context| {
+            if context.invocation_id.is_empty() {
+                context.invocation_id = uuid::Uuid::new_v4().to_string();
+            }
+            context
+        });
         let mut store = Store::new(
             &self.engine,
             WasmState {
                 bridge,
                 events,
                 cancel: request.cancel.clone(),
-                context: request.context.clone(),
+                context,
                 limiter: RuntimeLimiter {
                     store: store_limits,
                     memory_denied: false,
@@ -1033,6 +1102,7 @@ mod tests {
                         account_id: "acc-wasm".into(),
                         account_generation: 2,
                         source_lock: None,
+                        ..InvocationContext::default()
                     },
                 ),
                 None,
