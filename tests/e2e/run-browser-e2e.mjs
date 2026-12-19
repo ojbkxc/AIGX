@@ -12,6 +12,7 @@
 // - env 注入 AIGX_E2E_BASE / AIGX_E2E_USER / AIGX_E2E_PASS / CHROME_PATH
 //
 // 失败时把 server.log 尾部打印到 stdout，并复制到 AIGX_E2E_ARTIFACT_DIR（如设置）。
+// --native-discovery-only 使用完全独立的空数据库，不启动或允许 HTTP 插件测试源。
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -32,7 +33,8 @@ import { verifyNativeDiscovery } from './plugin-native-discovery.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
-const AIGX_BIN = process.argv[2] || path.join(REPO, 'target', 'debug', 'aigx');
+const nativeDiscoveryOnly = process.argv[2] === '--native-discovery-only';
+const AIGX_BIN = process.argv[nativeDiscoveryOnly ? 3 : 2] || path.join(REPO, 'target', 'debug', 'aigx');
 const ARTIFACT_DIR = process.env.AIGX_E2E_ARTIFACT_DIR || '';
 
 // 测试密码每次运行随机生成（不回写仓库；run-e2e.mjs 通过 env 拿到）
@@ -40,6 +42,7 @@ const E2E_PASS = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
 
 const log = (msg) => console.log(`[runner] ${msg}`);
 const die = (msg) => {
+  if (nativeDiscoveryOnly) throw new Error(msg);
   console.error(`[runner] FATAL: ${msg}`);
   process.exit(1);
 };
@@ -148,47 +151,52 @@ const children = [];
 let workdir = '';
 let pluginLifecycle = null;
 
-try {
+suite: try {
   if (!fs.existsSync(AIGX_BIN)) {
     die(`aigx 二进制不存在: ${AIGX_BIN}（先 cargo build）`);
   }
 
-  // ── mock 上游 ──
-  const mockPort = await freePort();
-  const mock = spawn(process.execPath, [path.join(HERE, 'mock-upstream.mjs')], {
-    cwd: HERE,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  children.push(mock);
-  mock.stderr.on('data', (d) => console.error('[mock]', String(d)));
-  const mockInfo = await readFirstLine(mock);
-  if (mockInfo.port !== mockPort) {
-    // mock 自报端口以它实际 bind 的为准（防竞态）
-    log(`mock 端口以子进程自报为准: ${mockInfo.port}（预选 ${mockPort}）`);
+  let mockInfo;
+  let pluginUpstreamUrl;
+  if (!nativeDiscoveryOnly) {
+    // ── mock 上游 ──
+    const mockPort = await freePort();
+    const mock = spawn(process.execPath, [path.join(HERE, 'mock-upstream.mjs')], {
+      cwd: HERE,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(mock);
+    mock.stderr.on('data', (d) => console.error('[mock]', String(d)));
+    mockInfo = await readFirstLine(mock);
+    if (mockInfo.port !== mockPort) {
+      // mock 自报端口以它实际 bind 的为准（防竞态）
+      log(`mock 端口以子进程自报为准: ${mockInfo.port}（预选 ${mockPort}）`);
+    }
+    log(`mock upstream 就绪: http://127.0.0.1:${mockInfo.port}`);
+
+    // ── isolated plugin route upstream (injectable PluginTransport) ──
+    const pluginUpstream = spawn(process.execPath, [path.join(HERE, 'plugin-route-upstream.mjs')], {
+      cwd: HERE,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(pluginUpstream);
+    pluginUpstream.stderr.on('data', (d) => console.error('[plugin-upstream]', String(d)));
+    const pluginUpstreamInfo = await readFirstLine(pluginUpstream);
+    pluginUpstreamUrl = `http://127.0.0.1:${pluginUpstreamInfo.port}`;
+    log(`plugin route isolated upstream 就绪: ${pluginUpstreamUrl}`);
+
+    // ── in-process loopback plugin source (catalog + synthetic packages) ──
+    pluginLifecycle = await startPluginLifecycleServer({
+      originalZipPath: process.env.AIGX_E2E_ORIGINAL_ATOMCODE_ZIP || '',
+    });
+    log(`plugin lifecycle source 就绪: ${pluginLifecycle.url}` +
+      `（AtomCode 原包: ${pluginLifecycle.original ? '已加载' : '未设置，跳过'}）`);
   }
-  log(`mock upstream 就绪: http://127.0.0.1:${mockInfo.port}`);
-
-  // ── isolated plugin route upstream (injectable PluginTransport) ──
-  const pluginUpstream = spawn(process.execPath, [path.join(HERE, 'plugin-route-upstream.mjs')], {
-    cwd: HERE,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  children.push(pluginUpstream);
-  pluginUpstream.stderr.on('data', (d) => console.error('[plugin-upstream]', String(d)));
-  const pluginUpstreamInfo = await readFirstLine(pluginUpstream);
-  const pluginUpstreamUrl = `http://127.0.0.1:${pluginUpstreamInfo.port}`;
-  log(`plugin route isolated upstream 就绪: ${pluginUpstreamUrl}`);
-
-  // ── in-process loopback plugin source (catalog + synthetic packages) ──
-  pluginLifecycle = await startPluginLifecycleServer({
-    originalZipPath: process.env.AIGX_E2E_ORIGINAL_ATOMCODE_ZIP || '',
-  });
-  log(`plugin lifecycle source 就绪: ${pluginLifecycle.url}` +
-    `（AtomCode 原包: ${pluginLifecycle.original ? '已加载' : '未设置，跳过'}）`);
 
   // ── 起后端（499 spawn_server 姿势）──
   const port = await freePort();
-  workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'aigx-browser-e2e-'));
+  const workdirPrefix = nativeDiscoveryOnly ? 'aigx-browser-e2e-native-discovery-' : 'aigx-browser-e2e-';
+  workdir = fs.mkdtempSync(path.join(os.tmpdir(), workdirPrefix));
   const dataDir = path.join(workdir, 'data');
   const aigxDir = path.join(workdir, '.aigx');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -196,7 +204,7 @@ try {
   const cfgDataDir = dataDir.replace(/\\/g, '/');
   fs.writeFileSync(
     path.join(aigxDir, 'config.toml'),
-    `[server]\nhost = "127.0.0.1"\nport = ${port}\ndata_dir = "${cfgDataDir}"\n[usage]\nallow_internal_upstream = true\n[agent]\nenabled = true\nmodel = "deepseek-chat"\n`,
+    `[server]\nhost = "127.0.0.1"\nport = ${port}\ndata_dir = "${cfgDataDir}"\n[usage]\nallow_internal_upstream = ${!nativeDiscoveryOnly}\n[agent]\nenabled = ${!nativeDiscoveryOnly}\nmodel = "deepseek-chat"\n`,
   );
   const serverLog = path.join(workdir, 'server.log');
   const logStream = fs.openSync(serverLog, 'a');
@@ -206,7 +214,19 @@ try {
   delete aigxEnv.AIGX_DATABASE__URL;
   aigxEnv.AIGX_PLUGIN_ACCOUNT_REGISTRY = 'local_metadata_single_instance';
   delete aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL;
-  if (process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL = '1';
+  if (!nativeDiscoveryOnly && process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') {
+    aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL = '1';
+  }
+  if (nativeDiscoveryOnly) {
+    // Do not inherit fixture allowances even if the caller exported them.
+    delete aigxEnv.AIGX_E2E_LOOPBACK_PLUGIN_SOURCE;
+    delete aigxEnv.AIGX_PLUGIN_ROUTE_UPSTREAM;
+    aigxEnv.AIGX_USAGE__ALLOW_INTERNAL_UPSTREAM = 'false';
+    aigxEnv.AIGX_AGENT__ENABLED = 'false';
+  } else {
+    aigxEnv.AIGX_E2E_LOOPBACK_PLUGIN_SOURCE = '1';
+    aigxEnv.AIGX_PLUGIN_ROUTE_UPSTREAM = pluginUpstreamUrl;
+  }
   for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
     delete aigxEnv[k];
   }
@@ -218,8 +238,6 @@ try {
     AIGX_SERVER__HOST: '127.0.0.1',
     AIGX_PLUS_USAGE_PLAN_ID: usagePackPlanIds.plus,
     AIGX_PRO_USAGE_PLAN_ID: usagePackPlanIds.pro,
-    AIGX_PLUGIN_ROUTE_UPSTREAM: pluginUpstreamUrl,
-    AIGX_E2E_LOOPBACK_PLUGIN_SOURCE: '1',
   });
   const aigx = spawn(AIGX_BIN, [], {
     // cwd 必须 = REPO：find_static_dir()（src/web/mod.rs）的候选全是
@@ -288,6 +306,23 @@ try {
     die(`改密后重登失败: ${relogin.text.slice(0, 300)}`);
   }
   log('管理员改密完成，测试密码就绪');
+  if (nativeDiscoveryOnly) {
+    const email = 'native-discovery-viewer@example.test';
+    const password = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
+    const created = await api(base, 'POST', '/api/users', {
+      email, password, quota: 0, role: 'user',
+    }, adminToken);
+    if (!created.ok || !created.body?.data?.id) {
+      throw new Error(`创建原生目录测试用户失败: HTTP ${created.status}`);
+    }
+    const session = await login(password, email);
+    const customerToken = session.body?.data?.token ?? session.body?.token;
+    if (!session.ok || !customerToken || customerToken === adminToken) {
+      throw new Error('原生目录验收必须使用独立的普通用户会话');
+    }
+    await verifyNativeDiscovery({ workdir, dataDir, base, api, adminToken, customerToken, log });
+    break suite;
+  }
   await verifyUsagePacks({ base, mockPort: mockInfo.port, api, login, adminToken, log });
   await verifyPricingGaAcceptance({ base, mockPort: mockInfo.port, api, login, adminToken, log });
   await verifyRawTaskPreview({ base, adminToken });
@@ -2592,9 +2627,6 @@ try {
     log('PASS — 路由草稿无副作用、备用与最后线路判断、精确草稿校验及撤销后拒绝重放');
     log('PASS — 停用/下架/撤销立即阻断新派发，失败回滚无残余预扣');
 
-    // The lifecycle fixture deliberately registers an E2E-only HTTP source.
-    // Exercise the real HTTPS-only admin panel before adding that source.
-    await verifyNativeDiscovery({ workdir, dataDir, base, api, adminToken, customerToken, log });
     await verifyPluginLifecycle({ base, api, login, adminToken, fixture: pluginLifecycle, log });
 
     await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
@@ -2631,8 +2663,8 @@ try {
   } else if (workdir && ARTIFACT_DIR) {
     try {
       fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
-      for (const f of fs.readdirSync(workdir)) {
-        fs.copyFileSync(path.join(workdir, f), path.join(ARTIFACT_DIR, f));
+      for (const f of fs.readdirSync(workdir, { withFileTypes: true })) {
+        if (f.isFile()) fs.copyFileSync(path.join(workdir, f.name), path.join(ARTIFACT_DIR, f.name));
       }
       log(`失败工件已复制到 ${ARTIFACT_DIR}`);
     } catch {

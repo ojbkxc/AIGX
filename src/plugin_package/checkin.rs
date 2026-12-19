@@ -1977,6 +1977,17 @@ fn manual_fence(
 }
 
 #[cfg(feature = "sqlite-kv")]
+fn manual_evidence_matches(ledger: &Ledger, authority: &AccountAuthority) -> bool {
+    ledger.account_id == authority.account_id
+        && ledger.package_digest == authority.package_digest
+        && ledger.plugin_version == authority.plugin_version
+        && ledger.plugin_id == authority.plugin_id
+        && ledger.account_revision == authority.account_revision
+        && ledger.account_generation == authority.account_generation
+        && ledger.account_active
+}
+
+#[cfg(feature = "sqlite-kv")]
 pub(crate) fn manual_preview(
     store: &FileStore,
     authority: &AccountAuthority,
@@ -1989,20 +2000,23 @@ pub(crate) fn manual_preview(
         return Ok(("capability_not_observed", None));
     };
     ledger.validate()?;
-    if ledger.package_digest != authority.package_digest
-        || ledger.plugin_version != authority.plugin_version
-        || ledger.plugin_id != authority.plugin_id
-        || ledger.account_revision != authority.account_revision
-        || ledger.account_generation != authority.account_generation
-        || !ledger.account_active
-    {
+    if !manual_evidence_matches(&ledger, authority) {
         return Ok(("authority_changed", None));
     }
+    manual_preview_from_ledger(&ledger, authority, now_ms)
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn manual_preview_from_ledger(
+    ledger: &Ledger,
+    authority: &AccountAuthority,
+    now_ms: i64,
+) -> anyhow::Result<(&'static str, Option<ManualFence>)> {
     let capability = capability_view(&authority.plugin_id, ledger.capability.as_ref());
     if capability.state != "supported" {
         return Ok((capability.reason, None));
     }
-    let fence = manual_fence(&ledger, authority, now_ms)?;
+    let fence = manual_fence(ledger, authority, now_ms)?;
     if ledger.occurrences.contains_key(&fence.occurrence_day) {
         return Ok(("already_claimed", None));
     }
@@ -2014,6 +2028,65 @@ pub(crate) fn manual_preview(
         return Ok(("runtime_unavailable", None));
     }
     Ok(("eligible", Some(fence)))
+}
+
+/// Local operation state only. Does not grant dispatch authority or prove upstream
+/// access. Reads the same ledger and runner pin that a daily preview uses.
+#[cfg(feature = "sqlite-kv")]
+#[derive(Serialize)]
+pub(crate) struct DailyOperationsView {
+    manual_preview: &'static str,
+    capability_evidence: &'static str,
+    schedule_configuration: &'static str,
+}
+
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn daily_operations_view(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    now_ms: i64,
+) -> anyhow::Result<DailyOperationsView> {
+    let blocked = |reason| DailyOperationsView {
+        manual_preview: reason,
+        capability_evidence: "not_observed",
+        schedule_configuration: "not_available",
+    };
+    if !authority.active {
+        return Ok(blocked("account_inactive"));
+    }
+    let Some(ledger) = store.get::<Ledger>(&ledger_key(&authority.account_id))? else {
+        return Ok(blocked("capability_not_observed"));
+    };
+    ledger.validate()?;
+    if !manual_evidence_matches(&ledger, authority) {
+        return Ok(blocked("authority_changed"));
+    }
+    let (manual_preview, _) = manual_preview_from_ledger(&ledger, authority, now_ms)?;
+    let capability_evidence = if ledger.capability.is_some() {
+        "admin_recorded"
+    } else {
+        "not_observed"
+    };
+    let schedule_configuration = if !ledger.checkin_enabled {
+        "not_available"
+    } else if let Some(window) = calendar_window::from_ledger(store, authority, &ledger)? {
+        if window.enabled {
+            "calendar_window_enabled"
+        } else {
+            "configured_disabled"
+        }
+    } else {
+        match ledger.plan.as_ref() {
+            Some(plan) if plan.auto_enabled => "legacy_cron_enabled",
+            Some(_) => "configured_disabled",
+            None => "not_configured",
+        }
+    };
+    Ok(DailyOperationsView {
+        manual_preview,
+        capability_evidence,
+        schedule_configuration,
+    })
 }
 
 pub(crate) fn account_view(
@@ -2256,6 +2329,30 @@ mod tests {
         )
         .unwrap();
         store
+    }
+
+    #[test]
+    fn operation_status_never_reuses_observation_from_a_different_account_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut auth = authority();
+        let store = enabled_store(dir.path(), &auth);
+        let now = 1_800_000_000_000;
+        auth.account_revision += 1;
+        let stale = daily_operations_view(&store, &auth, now).unwrap();
+        assert_eq!(stale.manual_preview, "authority_changed");
+        assert_eq!(stale.capability_evidence, "not_observed");
+        assert_eq!(stale.schedule_configuration, "not_available");
+
+        auth.active = false;
+        let inactive = daily_operations_view(&store, &auth, now).unwrap();
+        assert_eq!(inactive.manual_preview, "account_inactive");
+        assert_eq!(inactive.schedule_configuration, "not_available");
+
+        auth.active = true;
+        auth.account_revision -= 1;
+        auth.package_digest = "cd".repeat(32);
+        let wrong_package = daily_operations_view(&store, &auth, now).unwrap();
+        assert_eq!(wrong_package.manual_preview, "authority_changed");
     }
 
     #[test]

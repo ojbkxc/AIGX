@@ -11,7 +11,7 @@ export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken
   const origin=new URL(base);
   assert.equal(origin.protocol,'http:');
   assert.equal(origin.hostname,'127.0.0.1');
-  assert.ok(path.basename(workdir).startsWith('aigx-browser-e2e-'));
+  assert.ok(path.basename(workdir).startsWith('aigx-browser-e2e-native-discovery-'));
   assert.equal(dataDir,path.join(workdir,'data'));
   const dbFile=path.join(dataDir,'data','aigx.db');
   assert.ok(fs.existsSync(dbFile),'disposable CI SQLite must already exist');
@@ -20,6 +20,13 @@ export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken
   const baselineId='e2e-baseline-https';
   const sourceUrl='https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json';
   const pathRoot='/api/plugins/sources';
+  const initial=await api(base,'GET',pathRoot,undefined,adminToken);
+  assert.equal(initial.status,200);
+  assert.deepEqual(initial.body.data.sources,[],'native discovery requires a dedicated fresh gateway');
+  const invalid=await api(base,'PUT',pathRoot+'/e2e-http-must-be-refused',{
+    url:'http://127.0.0.1:1/catalog.json',trusted_keys:[],expected_revision:0,
+  },adminToken);
+  assert.equal(invalid.status,400,'isolated gateway must reject the lifecycle-only HTTP source');
   const baseline=await api(base,'PUT',pathRoot+'/'+baselineId,{
     url:'https://plugins.example.test/catalog.json',trusted_keys:[],expected_revision:0,
   },adminToken);
@@ -68,8 +75,8 @@ export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken
   assert.equal(result.status,200);
   assert.equal(result.body.data.install_approved,false);
   const sources=result.body.data.sources;
-  assert.ok(sources.every(source=>source.url.startsWith('https://')),
-    'The HTTPS-only browser fixture must run before the loopback HTTP lifecycle source is registered');
+  assert.deepEqual(sources.map(source=>source.id).sort(),[baselineId,id].sort(),
+    'isolated discovery registry must contain only the two HTTPS sources');
   assert.deepEqual(sources.find(s=>s.id===baselineId),baseline.body.data.source);
   assert.deepEqual(sources.find(s=>s.id===id)?.snapshot,snapshot);
   for(const entry of [listed,unsupported]) {

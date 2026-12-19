@@ -67,6 +67,7 @@ jobs:
         run: npx playwright install --with-deps chromium
       # run-e2e.mjs 断言的是入库构建产物（与 ci.yml frontend job 同口径）
       - name: Build frontend
+        id: frontend_build
         working-directory: frontend
         run: npm run build
       - name: Download pinned AtomCode original package
@@ -101,6 +102,11 @@ jobs:
           printf '%s  %s\n' a40a225d578f8d2f79c7e747ae374c0b059ad3eaee491447b2a5c3ae9690c5c8 \
             "$AIGX_E2E_ORIGINAL_QUICKJS_FILE" | sha256sum --strict --check
           node tests/e2e/run-browser-e2e.mjs
+      - name: Verify native discovery with an isolated HTTPS-only source registry
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}
+        env:
+          AIGX_E2E_ARTIFACT_DIR: ${{ github.workspace }}/tests/e2e/e2e-run/native-discovery
+        run: node tests/e2e/run-browser-e2e.mjs --native-discovery-only
       - name: Remove pinned AtomCode original package
         if: always()
         shell: bash
