@@ -1292,11 +1292,8 @@ fn explicit_a2a_task_format_verifies_future_identity_without_a_fallback_or_auto_
             &script,
             (detail != "a2a_task_missing_signature").then_some(signature),
         );
-        let mut release = signed_task_catalog_release(
-            version,
-            &archive,
-            &hex::encode(Sha256::digest(&script)),
-        );
+        let mut release =
+            signed_task_catalog_release(version, &archive, &hex::encode(Sha256::digest(&script)));
         if detail == "a2a_task_signature_mixed_formats" {
             release["signature"] = signature_for(&archive, "task-ci-key", &key_pair());
         }
@@ -1336,24 +1333,40 @@ fn explicit_a2a_task_format_verifies_future_identity_without_a_fallback_or_auto_
         assert_eq!(preview.signature_detail, *detail);
         assert!(registry.list_installs().unwrap().is_empty());
         if *detail != "verified_a2a_task_v1" {
-            assert_eq!(preview.verification_state, VerificationState::SignatureInvalid);
+            assert_eq!(
+                preview.verification_state,
+                VerificationState::SignatureInvalid
+            );
             assert!(registry
-                .approve(id.clone(), approve_input(version, &preview), "admin-a".to_owned())
+                .approve(
+                    id.clone(),
+                    approve_input(version, &preview),
+                    "admin-a".to_owned()
+                )
                 .is_err());
         }
     }
     let (version, _, archive) = &bundles[0];
     let default_mode = verify_release(&registry, "detached", &id, version, archive).unwrap();
-    assert_eq!(default_mode.verification_state, VerificationState::SignatureInvalid);
+    assert_eq!(
+        default_mode.verification_state,
+        VerificationState::SignatureInvalid
+    );
     assert_eq!(
         default_mode.signature_detail,
         "package_signature_requires_catalog_detached_signature"
     );
     let changed = verify_release(&registry, "signed-task", &id, version, &bundles[1].2).unwrap();
-    assert_eq!(changed.verification_state, VerificationState::DigestMismatch);
+    assert_eq!(
+        changed.verification_state,
+        VerificationState::DigestMismatch
+    );
     let preview = verify_release(&registry, "signed-task", &id, version, archive).unwrap();
     assert_eq!(preview.verification_state, VerificationState::Verified);
-    assert_eq!(preview.module_digest_state, ModuleDigestState::MatchedCatalog);
+    assert_eq!(
+        preview.module_digest_state,
+        ModuleDigestState::MatchedCatalog
+    );
     let mut approval = approve_input(version, &preview);
     approval.acknowledge_unsigned = false;
     let install = registry
@@ -1373,7 +1386,12 @@ fn explicit_a2a_task_format_verifies_future_identity_without_a_fallback_or_auto_
         .unwrap();
     assert_eq!(enabled.state, PluginState::Enabled);
     assert_eq!(
-        enabled.versions.get(*version).unwrap().approval.signature_format,
+        enabled
+            .versions
+            .get(*version)
+            .unwrap()
+            .approval
+            .signature_format,
         SourceSignatureFormat::A2aTaskV1
     );
 }

@@ -824,7 +824,8 @@ impl<'a> Registry<'a> {
                     requested_format.unwrap_or_default()
                 };
                 anyhow::ensure!(
-                    signature_format != SourceSignatureFormat::A2aTaskV1 || !trusted_keys.is_empty(),
+                    signature_format != SourceSignatureFormat::A2aTaskV1
+                        || !trusted_keys.is_empty(),
                     Refusal::Input
                 );
                 let changed_url = existing.as_ref().is_some_and(|source| source.url != url);

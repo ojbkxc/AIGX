@@ -57,7 +57,10 @@ pub(super) fn verify(
         || manifest.version != expected_version
         || manifest.category != "scheduled_task"
         || manifest.target != "task-script"
-        || manifest.entry.as_deref().is_some_and(|entry| entry != "script.js")
+        || manifest
+            .entry
+            .as_deref()
+            .is_some_and(|entry| entry != "script.js")
         || zip.by_name("script.js").is_err()
     {
         return Err("a2a_task_invalid_signed_identity");
