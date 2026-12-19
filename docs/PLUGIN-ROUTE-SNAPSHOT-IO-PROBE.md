@@ -58,7 +58,7 @@ concurrency, or 10k/s capacity.
 ## Not yet no-downtime refresh
 
 For known authority-preserving writes (new-account pre-enrollment or a pure
-channel display-name edit),
+channel display-name edit or rank-only change with identical effective bindings),
 keep the approved generation. Revoking a single account installs an atomic
 deny for precisely that account while other already-approved accounts remain
 visible. The transaction checks that the durable mutation really fits its
@@ -94,7 +94,34 @@ A pure channel label change is classified from the current config revision
 and then re-proven against the entire winning Book inside SQLite. It advances
 that channel's config revision and audit/history but not the dispatch version.
 Old presentation strings cannot invalidate otherwise byte-identical routing
-authority. Changing weight, priority, mode, membership or availability is not
-a display edit. Rollback is always a new fenced routing revision, even when
+authority. Changing mode, membership or availability is not a display edit.
+A separate rank-only exemption accepts weight/priority changes only under
+the same exact members, roles and effective authority bindings. Rollback is always a new fenced routing revision, even when
 the restored fields differ only by label; stale rollback reviews remain
 fenced by both config revision and exact snapshot token.
+
+## Rank tuning and future membership cutover
+
+A priority/weight edit can change which of the *same allowed accounts* new
+requests prefer. An old already selected account remains authorized because
+its effective channel, role, transport mode, plugin source and model binding
+are unchanged. In particular, an account shared by two channels can otherwise
+move to another channel when a priority changes; the full alias projection is
+checked before the fence and inside the durable write, and that case must not
+use the rank exemption. Rank-only still advances config revision/history and
+invalidates an earlier snapshot token even if dispatch generation stays fixed.
+
+Broader winner/membership changes need separately versioned dispatch
+authority, not a weaker comparison to the currently enabled accounts. Build
+the before/after alias impact at the winning revisions, then publish one view
+which fences only those aliases while durable approval changes. Use per-alias
+authorization generation and exact account/source/model/channel/mode evidence
+in the pre-dispatch recheck: unchanged aliases retain their generation;
+changed aliases reject old plans while the new candidate stays unavailable
+until durable commit and publication. Preserve unrelated in-flight streams'
+existing termination rules without creating a second invocation. Validate
+removing the last member, a member moving between single-key and managed
+modes, revocation racing rollback, post-commit publication failure, and an
+unaffected alias crossing the commit under real gateway concurrency. The
+current globally versioned synthetic channel ID alone cannot prove these
+cross-generation properties. Fail closed when the scope/outcome is unknown.

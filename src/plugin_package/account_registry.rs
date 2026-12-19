@@ -1785,8 +1785,13 @@ impl<'a> Registry<'a> {
                         && old.mode == input.mode
                         && old.accounts == input.accounts
                 });
+        let rank_only = !name_only
+            && rollback_from.is_none()
+            && route_projection::rank_only_preview(&snapshot, &channel_id, &input)?;
         let scope = if name_only {
             UpdateScope::NameOnly(&channel_id)
+        } else if rank_only {
+            UpdateScope::RankOnly(&channel_id)
         } else {
             UpdateScope::All
         };
@@ -1808,7 +1813,7 @@ impl<'a> Registry<'a> {
                 let revision = channel.revision;
                 let account_count = channel.accounts.len() as u64;
                 let old = book.routes.channels.insert(channel_id.clone(), channel);
-                if !name_only {
+                if !name_only && !rank_only {
                     book.routes.version = book
                         .routes
                         .version
@@ -2075,13 +2080,8 @@ impl<'a> Registry<'a> {
             &binding.public_model,
             self.runtime_ready,
         ) {
-            Ok(mut current) => {
-                // Routing authority never depends on an operator's display
-                // label. Keep all other exact binding fields in the check.
-                if current.channel_name != binding.channel_name {
-                    current.channel_name.clone_from(&binding.channel_name);
-                }
-                if current == *binding {
+            Ok(current) => {
+                if route_projection::matches_route_authority(current, binding) {
                     Ok(())
                 } else {
                     Err("route_binding_changed")
