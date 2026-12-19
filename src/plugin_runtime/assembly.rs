@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use super::codearts_host;
 use super::host::{HostBridge, HostCallRequest, HostFailure, ProviderHost};
 use super::limits::{ResourceLimits, MAX_MODULE_BYTES, MIB, TASK_SCRIPT_MAX_BYTES};
 use super::policy::PermissionPolicy;
@@ -630,6 +631,7 @@ pub struct AccountResolvingHostBridge {
     inner: Arc<dyn HostBridge>,
     accounts: Arc<dyn RuntimeAccountResolver>,
     policy: Arc<PermissionPolicy>,
+    sessions: Arc<codearts_host::CodeArtsSessions>,
 }
 
 /// A2A `account.update` payload ceilings.
@@ -646,6 +648,7 @@ impl AccountResolvingHostBridge {
             inner,
             accounts,
             policy,
+            sessions: Arc::new(codearts_host::CodeArtsSessions::new()),
         }
     }
 }
@@ -761,9 +764,121 @@ impl HostBridge for AccountResolvingHostBridge {
                 let updated = updated.map_err(|_| HostFailure::failed("account update failed"))?;
                 Ok(json!({ "updated": updated }))
             }
-            "state.get" | "state.compare_exchange" => Err(HostFailure::unimplemented(
-                "plugin state storage is not configured for this host",
-            )),
+            "codearts.session.open" => {
+                if !self.policy.family.is_wasm_provider()
+                    || self.policy.provider_id() != Some("codearts")
+                    || !self.policy.allows_capability("http.codearts-session.v1")
+                {
+                    return Err(HostFailure::forbidden(
+                        "codearts.session.open requires provider codearts with http.codearts-session.v1",
+                    ));
+                }
+                if request
+                    .params
+                    .as_object()
+                    .is_none_or(|fields| !fields.is_empty())
+                {
+                    return Err(HostFailure::bad_params(
+                        "codearts.session.open accepts no parameters",
+                    ));
+                }
+                let Some(context) = request.context.clone() else {
+                    return Err(HostFailure::forbidden(
+                        "codearts.session.open requires an invocation context",
+                    ));
+                };
+                let accounts = self.accounts.clone();
+                let resolved =
+                    tokio::task::spawn_blocking(move || accounts.resolve_account(&context))
+                        .await
+                        .map_err(|_| {
+                            HostFailure::failed("account resolution task did not complete")
+                        })?;
+                let account = resolved.ok_or_else(|| {
+                    HostFailure::forbidden("no active account record for this invocation")
+                })?;
+                let invocation = request
+                    .context
+                    .as_ref()
+                    .map(|context| context.invocation_id.clone())
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(|| "default".to_string());
+                self.sessions.open(&account, &invocation).await
+            }
+            "codearts.session.close" => {
+                if !self.policy.family.is_wasm_provider()
+                    || self.policy.provider_id() != Some("codearts")
+                    || !self.policy.allows_capability("http.codearts-session.v1")
+                {
+                    return Err(HostFailure::forbidden(
+                        "codearts.session.close requires provider codearts with http.codearts-session.v1",
+                    ));
+                }
+                if request
+                    .params
+                    .as_object()
+                    .is_none_or(|fields| !fields.is_empty())
+                {
+                    return Err(HostFailure::bad_params(
+                        "codearts.session.close accepts no parameters",
+                    ));
+                }
+                let invocation = request
+                    .context
+                    .as_ref()
+                    .map(|context| context.invocation_id.clone())
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(|| "default".to_string());
+                self.sessions.close(&invocation).await
+            }
+            "http.open" => {
+                if self.policy.provider_id() == Some("codearts") {
+                    let url = request
+                        .params
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if url.starts_with(
+                        "https://snap-access.cn-north-4.myhuaweicloud.com/api/v2/chat/completions",
+                    ) {
+                        if !self.policy.allows_capability("http.codearts-session.v1") {
+                            return Err(HostFailure::forbidden(
+                                "CodeArts conversation requires http.codearts-session.v1",
+                            ));
+                        }
+                        let invocation = request
+                            .context
+                            .as_ref()
+                            .map(|context| context.invocation_id.clone())
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or_else(|| "default".to_string());
+                        let session = self.sessions.session_id(&invocation).ok_or_else(|| {
+                            HostFailure::new(
+                                "codearts_session_unavailable",
+                                "CodeArts conversation is missing its heartbeat session",
+                            )
+                        })?;
+                        let header = request
+                            .params
+                            .get("headers")
+                            .and_then(Value::as_object)
+                            .and_then(|headers| {
+                                headers.iter().find_map(|(name, value)| {
+                                    name.eq_ignore_ascii_case("user-session-id")
+                                        .then(|| value.as_str())
+                                        .flatten()
+                                })
+                            });
+                        if header != Some(session.as_str()) {
+                            return Err(HostFailure::new(
+                                "codearts_session_unavailable",
+                                "CodeArts conversation session id does not match the heartbeat session",
+                            ));
+                        }
+                    }
+                }
+                self.inner.call(request).await
+            }
             _ => self.inner.call(request).await,
         }
     }
@@ -1229,6 +1344,7 @@ mod tests {
             account_id: "acc-1".to_string(),
             account_generation: 3,
             source_lock: Some("lock-abc".to_string()),
+            ..InvocationContext::default()
         }
     }
 
@@ -1460,13 +1576,13 @@ mod tests {
             .unwrap_err();
         assert_eq!(denied.code, failure_code::FORBIDDEN);
 
-        // state.* stay unimplemented even with a context.
+        // state.* are delegated to the inner host (ProviderHost owns state).
         for method in ["state.get", "state.compare_exchange"] {
-            let err = bridge
+            let value = bridge
                 .call(HostCallRequest::new(method, json!({})).with_context(context.clone()))
                 .await
-                .unwrap_err();
-            assert_eq!(err.code, "unimplemented");
+                .unwrap();
+            assert_eq!(value, json!({"delegated": method}));
         }
 
         // Other calls are delegated to the inner host.
@@ -1522,7 +1638,7 @@ mod tests {
             .call(HostCallRequest::new("state.get", json!({})).with_context(account_context()))
             .await
             .unwrap_err();
-        assert_eq!(state.code, "unimplemented");
+        assert_eq!(state.code, "forbidden");
     }
 
     #[test]
@@ -1845,13 +1961,13 @@ mod tests {
         assert_eq!(err.code, "bad_params");
         assert_eq!(resolver.updates.lock().unwrap().len(), before);
 
-        // State endpoints remain unimplemented.
+        // State endpoints are delegated to the inner host (EchoHost here).
         for method in ["state.get", "state.compare_exchange"] {
-            let err = bridge
+            let value = bridge
                 .call(HostCallRequest::new(method, json!({})).with_context(context.clone()))
                 .await
-                .unwrap_err();
-            assert_eq!(err.code, "unimplemented");
+                .unwrap();
+            assert_eq!(value, json!({"delegated": method}));
         }
     }
 

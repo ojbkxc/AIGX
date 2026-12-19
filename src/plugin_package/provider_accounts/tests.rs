@@ -2666,6 +2666,7 @@ fn provider_account_book_credential_material_and_resolver_fail_closed() {
         account_id: a.id.clone(),
         account_generation: 2,
         source_lock: Some(evidence.clone()),
+        ..InvocationContext::default()
     };
     let record = resolver.resolve_account(&context).unwrap();
     assert_eq!(record["id"], a.id);
@@ -2705,6 +2706,7 @@ fn provider_account_book_credential_material_and_resolver_fail_closed() {
         account_id: raw.id.clone(),
         account_generation: 2,
         source_lock: None,
+        ..InvocationContext::default()
     };
     assert!(resolver.resolve_account(&raw_context).is_none());
     // Revocation immediately blocks resolution for the new generation too.

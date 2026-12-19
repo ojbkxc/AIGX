@@ -478,6 +478,12 @@ where
     if cancel.as_ref().is_some_and(CancelHandle::is_cancelled) {
         return Err(RuntimeFailure::cancelled());
     }
+    let context = context.map(|mut context| {
+        if context.invocation_id.is_empty() {
+            context.invocation_id = uuid::Uuid::new_v4().to_string();
+        }
+        context
+    });
     let frame_limits = job_frame_limits(&job);
     let control = FrameLimits::control();
     let started = Instant::now();
