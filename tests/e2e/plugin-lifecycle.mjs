@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 
-const FIXTURE_ID = 'e2e-fixture-provider';
+const FIXTURE_ID = `e2e-fixture-${crypto.randomBytes(8).toString('hex')}`;
 const FIXTURE_PROVIDER = 'e2e-fixture';
 const VERSION_100 = '1.0.0';
 const VERSION_101 = '1.0.1';
@@ -258,6 +258,12 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
   const toy101 = buildToyPackage(VERSION_101);
   const toy100Sha = sha256Hex(toy100);
   const toy101Sha = sha256Hex(toy101);
+  const updateKeyId = 'future-package-ci';
+  const updateKey = crypto.generateKeyPairSync('ed25519');
+  const updateTrustedKey = {
+    key_id: updateKeyId,
+    public_key: updateKey.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
+  };
   const counts = { catalog: 0, fixture100: 0, fixture101: 0, atomcode: 0 };
   let catalogBytes = null;
 
@@ -310,7 +316,6 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
     category: 'agent',
     releases: [
       { version: VERSION_100, asset: { url: `${url}/fixture-1.0.0.zip`, size: toy100.length, sha256: toy100Sha, target: TARGET } },
-      { version: VERSION_101, asset: { url: `${url}/fixture-1.0.1.zip`, size: toy101.length, sha256: toy101Sha, target: TARGET } },
     ],
   }];
   if (original) {
@@ -334,6 +339,22 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
     toy101,
     toy100Sha,
     toy101Sha,
+    updateTrustedKey,
+    publishNextVersion: () => {
+      assert.equal(entries[0].releases.length, 1, 'fixture version must not already exist');
+      entries[0].releases.push({
+        version: VERSION_101,
+        asset: {
+          url: `${url}/fixture-1.0.1.zip`, size: toy101.length, sha256: toy101Sha,
+          target: TARGET, module_sha256: sha256Hex(TOY_WASM),
+        },
+        signature: {
+          algorithm: 'ed25519', key_id: updateKeyId,
+          signature: crypto.sign(null, Buffer.from(toy101Sha, 'hex'), updateKey.privateKey).toString('hex'),
+        },
+      });
+      catalogBytes = Buffer.from(JSON.stringify({ schemaVersion: 2, plugins: entries }), 'utf8');
+    },
     original,
     state: () => ({ ...counts }),
     close: () => new Promise((resolve) => {
@@ -501,7 +522,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   // ── 1. Source → refresh → verify → approve → enable (toy package) ─────
   const sourceUrl = `${fixture.url}/catalog.json`;
   const saved = await data('PUT', sourcePath(SOURCE_ID), {
-    url: sourceUrl, trusted_keys: [], expected_revision: 0,
+    url: sourceUrl, trusted_keys: [fixture.updateTrustedKey], expected_revision: 0,
   });
   assert.equal(saved.mode, 'plugin_source_configuration');
   assert.equal(saved.install_approved, false);
@@ -525,7 +546,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(snapshot.revision, 1);
   const fixtureEntry = snapshot.entries.find((entry) => entry.id === FIXTURE_ID);
   assert.ok(fixtureEntry?.releases?.some((release) => release.version === VERSION_100));
-  assert.ok(fixtureEntry?.releases?.some((release) => release.version === VERSION_101));
+  assert.ok(!fixtureEntry?.releases?.some((release) => release.version === VERSION_101));
 
   const toyPreview = await verifyRelease(SOURCE_ID, source, snapshot, FIXTURE_ID, VERSION_100);
   const preview100 = toyPreview.preview;
@@ -962,12 +983,30 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assertRunner(reenabled, { attached: true, authorized: true }, 're-enable 1.0.0');
   const gateActive = await loginActive(gateAccount.id, gateAccount.revision, 'login after re-enable');
 
-  const preview101 = (await verifyRelease(SOURCE_ID, source, snapshot, FIXTURE_ID, VERSION_101)).preview;
+  const unavailable = await request('POST', `${sourcePath(SOURCE_ID)}/verify`, {
+    plugin_id: FIXTURE_ID, version: VERSION_101, expected_source_revision: source.revision,
+    expected_snapshot_revision: snapshot.revision,
+  });
+  assert.equal(unavailable.status, 422);
+  assert.equal(fixture.state().fixture101, 0, 'unlisted version must not download');
+  fixture.publishNextVersion();
+  const futureSource = (await data('POST', `${sourcePath(SOURCE_ID)}/refresh`, {
+    expected_revision: source.revision,
+  })).source;
+  assert.equal(futureSource.revision, source.revision, 'publication does not reconfigure the source');
+  assert.equal(futureSource.snapshot.revision, snapshot.revision + 1);
+  assert.ok(futureSource.snapshot.entries.find((row) => row.id === FIXTURE_ID)
+    ?.releases.some((release) => release.version === VERSION_101));
+  assert.equal(fixture.state().fixture101, 0, 'refresh is metadata-only');
+  const preview101 = (await verifyRelease(
+    SOURCE_ID, futureSource, futureSource.snapshot, FIXTURE_ID, VERSION_101,
+  )).preview;
   assert.equal(preview101.plugin_id, FIXTURE_ID);
   assert.equal(preview101.version, VERSION_101);
   assert.equal(preview101.digest_state, 'matched');
-  assert.equal(preview101.signature_state, 'unsigned');
-  assert.equal(preview101.verification_state, 'unsigned');
+  assert.equal(preview101.signature_state, 'verified');
+  assert.equal(preview101.verification_state, 'verified');
+  assert.equal(preview101.module_digest_state, 'matched_catalog');
   assert.equal(preview101.archive_sha256, fixture.toy101Sha);
   assert.equal(preview101.archive_bytes, fixture.toy101.length);
   assert.ok(fixture.state().fixture101 >= 1, 'verify 1.0.1 must fetch from the loopback source');
@@ -1027,7 +1066,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.deepEqual(afterUninstallLogin.body?.blockers, ['plugin_login_failed']);
   assert.equal(afterUninstallLogin.body?.plugin_error_code, 'not_ready');
   assertNoSecretLeak(afterUninstallLogin.text, 'login after uninstall');
-  log('PASS — disable/enable 围栏、1.0.1 升级/回滚与卸载 fail-closed');
+  log('PASS — 动态插件身份、新发布签名下载、显式升级/回滚与卸载 fail-closed');
 
   // ── 6. Optional pinned AtomCode original ZIP install lifecycle ────────
   if (fixture.original) {
