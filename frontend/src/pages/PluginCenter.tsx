@@ -300,7 +300,7 @@ export default function PluginCenter(): JSX.Element {
 
   const stateLabel = (stateValue: PluginInstall['state']): string => {
     switch (stateValue) {
-      case 'enabled': return t('已启用');
+      case 'enabled': return t('配置已启用');
       case 'approved': return t('已批准');
       case 'disabled': return t('已禁用');
       default: return t('已卸载');
@@ -524,7 +524,7 @@ export default function PluginCenter(): JSX.Element {
 
             <section className="plugin-center-section" aria-labelledby={`${prefix}-installs`}>
               <h4 id={`${prefix}-installs`}>{t('已安装插件与版本')}</h4>
-              <p className="form-hint">{t('运行器尚未接入；启用只记录生命周期状态，不影响原生请求。')}</p>
+              <p className="form-hint">{t('此处显示安装配置，不代表此版本已通过运行验收或可参与路由。')}</p>
               {installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : (
                 <div className="plugin-center-installs">
                   {installs.map(install => (
@@ -532,7 +532,7 @@ export default function PluginCenter(): JSX.Element {
                       <header className="plugin-center-heading">
                         <div>
                           <strong>{install.plugin_id}</strong>{' '}
-                          <Badge tone={install.state === 'enabled' ? 'success' : install.state === 'disabled' ? 'warning' : 'neutral'}>
+                          <Badge tone={install.state === 'enabled' ? 'info' : install.state === 'disabled' ? 'warning' : 'neutral'}>
                             {stateLabel(install.state)}
                           </Badge>
                           <span className="form-hint"> · {t('修订 {{revision}}', { revision: install.revision })}</span>

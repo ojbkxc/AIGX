@@ -489,23 +489,22 @@ function PluginCenterSection({ sources, installs }: {
       {installs.kind === 'ready' && (
         <>
           <p className="plugin-overview-notice">
-            {t('运行器状态：')}
+            {t('全局运行器：')}
             {installs.value.runnerAttached || installs.value.runtimeAuthorized
               ? <Badge tone="success">{t('运行器已接入')}</Badge>
               : <Badge tone="warning">{t('运行器未就绪（不参与路由）')}</Badge>}
             <span className="plugin-overview-gap" />
-            {t('待审核或已批准安装不会自动显示为启用。')}
+            {t('全局运行器状态不能证明单个插件版本可用。')}
           </p>
           {installs.value.installs.length === 0 ? <p>{t('暂无插件安装记录。')}</p> : (
             <ul className="plugin-overview-list">
               {installs.value.installs.map(install => {
-                const runtimeAuthorized = installs.value.runtimeAuthorized;
-                const label = installStateLabel(install.state, runtimeAuthorized, t);
-                const tone = install.state === 'enabled' && runtimeAuthorized
-                  ? 'success'
-                  : install.state === 'approved' ? 'warning'
-                    : install.state === 'disabled' ? 'neutral'
-                      : install.state === 'uninstalled' ? 'neutral' : 'info';
+                // The list envelope covers the entire runner registry, not this version.
+                const label = install.state === 'enabled' && installs.value.runtimeAuthorized
+                  ? t('配置已启用 · 此版本运行状态未核验')
+                  : installStateLabel(install.state, false, t);
+                const tone = install.state === 'approved' ? 'warning'
+                  : install.state === 'disabled' || install.state === 'uninstalled' ? 'neutral' : 'info';
                 const active = install.versions.find(version => version.version === install.activeVersion);
                 return (
                   <li key={install.pluginId} data-testid={`overview-install-${install.pluginId}`}>

@@ -156,6 +156,23 @@ function renderPage() {
 }
 
 describe('PluginOverview unified states', () => {
+  it('does not promote an enabled install to verified when only global runner readiness is known', async () => {
+    stubFetch(healthyBackend({
+      '/api/plugins/installs': ok({
+        mode:'plugin_install_state',runner_attached:true,runtime_authorized:true,
+        installs:[
+          {plugin_id:'fixture-a',state:'enabled',revision:2,active_version:'1.0.0',versions:{'1.0.0':{installed:true}}},
+          {plugin_id:'fixture-b',state:'approved',revision:1,active_version:null,versions:{'1.0.0':{installed:false}}},
+        ],
+      }),
+    }));
+    render(<MemoryRouter><PluginOverview /></MemoryRouter>);
+    expect(await screen.findByText('运行器已接入')).toBeTruthy();
+    expect(screen.getByTestId('overview-install-state-fixture-a').textContent).toBe('配置已启用 · 此版本运行状态未核验');
+    expect(screen.getByTestId('overview-install-state-fixture-b').textContent).toBe('已批准安装 · 未启用');
+    expect(screen.queryByText('已启用',{exact:true})).toBeNull();
+  });
+
   it('shows the same real state across center, accounts, check-in, models and routing with actionable next steps', async () => {
     stubFetch(healthyBackend());
     renderPage();

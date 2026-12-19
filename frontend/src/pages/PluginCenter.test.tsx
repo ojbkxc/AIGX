@@ -166,7 +166,7 @@ describe('plugin center lifecycle UI', () => {
     expect(screen.getByText('已批准')).toBeTruthy();
 
     fireEvent.click(buttonOf('启用此版本'));
-    await screen.findByText('已启用');
+    await screen.findByText('配置已启用');
     expect(calls.find(call => call.url === '/api/plugins/installs/fixture/enable')?.body).toEqual({
       expected_revision: 1, version: '1.0.0',
     });
