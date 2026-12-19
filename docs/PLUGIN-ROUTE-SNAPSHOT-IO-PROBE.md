@@ -54,3 +54,25 @@ SQLite mutation, while lookup/recheck assert no active plugin route and no
 registry reads. Separate fixtures cover corrupt bootstrap and ambiguous write
 failure. These tests do not validate a multi-process deployment, real provider
 concurrency, or 10k/s capacity.
+
+## Not yet no-downtime refresh
+
+Version one deliberately closes the plugin registry for the brief fenced
+publication window of *every* Book write. This is conservative for revokes and
+is **not** the target for ordinary editing or safe refresh. The next design
+should classify the exact loss-of-authority set before exposure: keep ordinary
+non-dispatch-affecting edits on the already-approved generation, and for a
+destructive change fence only affected account/alias authority before commit.
+For an ordinary failed refresh, keeping the prior generation is safe only
+when the authoritative membership, source pins and provider/credential
+generations are independently proven unchanged; ambiguous writes, downgrades
+and revocations stay closed. The current global route version alone cannot
+prove unaffected bindings, so a finer-grained authority stamp and fresh
+pre-dispatch recheck are design requirements, not claimed behavior.
+
+The serial synthetic probe prints a maximum end-to-end admin mutation time
+as an upper bound, not an actual production interruption measurement; the
+controlled commit barrier separately counts rejected plugin selections and
+rechecks during a test-controlled pause. The browser/backend E2E pairs a
+bounded cohort of native requests with plugin edits. Together these do not
+substitute for measuring customer P99 or plugin misses under sustained load.

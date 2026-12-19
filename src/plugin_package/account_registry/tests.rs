@@ -1343,8 +1343,10 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
 
     let mut last_binding = first[0].clone();
     let mut revision_reads = Vec::new();
+    let mut max_publish_window_upper_us = 0;
     for revision in 1..=8 {
         let available = revision % 2 == 0;
+        let update_started = std::time::Instant::now();
         configure_channel(
             &registry,
             "request-io",
@@ -1359,6 +1361,10 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
             )],
         )
         .unwrap();
+        // End-to-end admin work is a conservative upper bound on the in-memory
+        // closure window. No extra instrumentation on production dispatch.
+        max_publish_window_upper_us =
+            max_publish_window_upper_us.max(update_started.elapsed().as_micros());
         let before = store.get_calls();
         // Fence the previous binding even when the account ID will be reused.
         assert_eq!(recheck(&last_binding).unwrap_err(), "route_version_changed");
@@ -1392,7 +1398,8 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
     writeln!(
         std::io::stderr().lock(),
         "plugin request registry reads: restart={cold_reads} steady={hot_reads} \
-         after_admin_revisions={revision_reads:?} after_revoke={revoked_reads}"
+         after_admin_revisions={revision_reads:?} after_revoke={revoked_reads} \
+         synthetic_max_update_upper_us={max_publish_window_upper_us}"
     )
     .unwrap();
     // Do not freeze the existing nonzero read counts into passing CI.
@@ -1446,6 +1453,7 @@ fn route_snapshot_closes_during_the_durable_commit_publication_gap() {
     // Synthetic pause between exact commit and handing it to the publisher.
     // It creates no repeat requests and exposes the race without any sleeps.
     let (durable_tx, durable_rx) = mpsc::channel();
+    const PROBE_LOOKUPS: usize = 32;
     let (publish_tx, publish_rx) = mpsc::channel();
     std::thread::scope(|scope| {
         let registry = &registry;
@@ -1465,15 +1473,27 @@ fn route_snapshot_closes_during_the_durable_commit_publication_gap() {
             })
         });
         durable_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let held_since = std::time::Instant::now();
         let reads = store.get_calls();
-        assert!(registry
-            .published_bindings_for("shared-public")
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            registry.recheck_binding(&prior).unwrap_err(),
-            "route_changed"
-        );
+        for _ in 0..PROBE_LOOKUPS {
+            assert!(registry
+                .published_bindings_for("shared-public")
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                registry.recheck_binding(&prior).unwrap_err(),
+                "route_changed"
+            );
+        }
+        // This is the controller-imposed barrier period, not the steady-state
+        // latency of production publishing; report it distinctly.
+        use std::io::Write;
+        writeln!(
+            std::io::stderr().lock(),
+            "plugin publication barrier: rejected_selections={PROBE_LOOKUPS}              rejected_old_rechecks={PROBE_LOOKUPS} controller_hold_us={}",
+            held_since.elapsed().as_micros()
+        )
+        .unwrap();
         assert_eq!(store.get_calls(), reads);
         publish_tx.send(()).unwrap();
         writer.join().unwrap().unwrap();

@@ -2553,10 +2553,24 @@ try {
         restored.accounts.some((a) => a.available) || (await pluginState()).calls.length !== beforeBlockedCalls) {
       throw new Error('并发回滚必须只提交一次新修订，不能恢复已撤销账号或已下架发布');
     }
+    // Bounded integration cohort: native requests and admin plugin revisions
+    // overlap at the HTTP layer; a deterministic write barrier is separate.
     for (let revision = 3; revision < 12; revision++) {
-      const saved = await configureRoute(revision, channelAccounts(false, false));
-      if (!saved.ok) throw new Error('测试历史保留窗口时写入失败');
+      const [saved, native] = await Promise.all([
+        configureRoute(revision, channelAccounts(false, false)),
+        api(base, 'POST', '/v1/chat/completions', {
+          model: 'deepseek-chat', max_tokens: 16,
+          messages: [{ role: 'user', content: `native-during-plugin-revision-${revision}` }],
+        }, restricted.key),
+      ]);
+      if (!saved.ok || !native.ok || !native.body?.choices?.[0]?.message?.content) {
+        throw new Error('插件配置写入期间隔离的原生模型请求仍须成功');
+      }
     }
+    if ((await pluginState()).calls.length !== beforeBlockedCalls) {
+      throw new Error('原生请求不得被发给插件上游');
+    }
+    log('PASS — 9 轮插件管理写入、原生隔离模型并行成功，插件上游零额外派发');
     const boundedHistory = (await api(base, 'GET', historyPath, undefined, adminToken)).body?.data?.history;
     const evicted = await api(base, 'POST', `${restorePath}/preview`, {
       target_revision: 1, expected_revision: 12, expected_route_version: boundedHistory?.route_version,
