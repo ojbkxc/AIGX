@@ -383,10 +383,18 @@ async fn synthetic_quickjs_real_worker_in_pinned_oci() -> Result<()> {
             &mut pin,
         )?;
         let sandbox = Pinned(pin);
-        let source = fixture::Example::new(&format!("{FIXTURE_HEADER}{MATH_AND_STATE}"), pin)?;
+        let source = fixture::IntentAuthority(fixture::Example::new(
+            &format!("{FIXTURE_HEADER}{MATH_AND_STATE}"),
+            pin,
+        )?);
         let mut db = rusqlite::Connection::open_in_memory()?;
-        fixture::initialize(&db)?;
-        let q = source.request();
+        source.prepare(&db)?;
+        let q = source.0.request();
+        ensure!(
+            dispatch(&mut db, Some(&source), Some(&sandbox), &q).is_err(),
+            "disabled custody row was incorrectly used as an execution grant"
+        );
+        source.confirm_cube(&mut db)?;
         let (child, job) = dispatch(&mut db, Some(&source), Some(&sandbox), &q)?;
         ensure!(
             dispatch(&mut db, Some(&source), Some(&sandbox), &q).is_err(),
