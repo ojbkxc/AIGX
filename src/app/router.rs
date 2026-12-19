@@ -748,6 +748,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             put(api::admin::plugin_catalog::checkin::schedule),
         )
         .route(
+            "/api/plugins/checkins/accounts/:id/calendar-window",
+            get(api::admin::plugin_catalog::checkin::calendar)
+                .put(api::admin::plugin_catalog::checkin::calendar),
+        )
+        .route(
             "/api/plugins/checkins/accounts/:id/capability",
             put(api::admin::plugin_catalog::checkin::capability),
         )

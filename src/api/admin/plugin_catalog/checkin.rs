@@ -163,6 +163,23 @@ pub(crate) async fn schedule(
     }
 }
 
+pub(crate) async fn calendar(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::calendar(&state, id, request, actor).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id, request, actor);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn capability(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -553,6 +570,61 @@ mod enabled {
         )
         .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!({"account": view})))
+    }
+
+    pub(super) async fn calendar(
+        state: &AppState,
+        id: String,
+        request: Request,
+        actor: String,
+    ) -> Reply {
+        use crate::plugin_package::checkin::calendar_window as calendar;
+        let store = state.alert_store.as_ref();
+        let account = load_account(store, &id)?;
+        let auth = account_authority(&account);
+        let cal = if request.method() == axum::http::Method::GET {
+            calendar::current(store, &auth).map_err(|err| map_error(&err))?
+        } else {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                expected_account_revision: u64,
+                expected_plan_revision: u64,
+                enabled: bool,
+                timezone: String,
+                window: calendar::Window,
+            }
+            let input: Input = read_json(request, 4 * 1024).await?;
+            ensure_revision(&account, input.expected_account_revision)?;
+            Some(
+                calendar::set(
+                    store,
+                    &auth,
+                    input.expected_plan_revision,
+                    &input.timezone,
+                    input.window,
+                    input.enabled,
+                    actor,
+                )
+                .map_err(|err| map_error(&err))?,
+            )
+        };
+        let status = match &cal {
+            None => "no_current_window",
+            Some(c) if !c.enabled => "disabled",
+            Some(c)
+                if c.next.as_ref().is_some_and(|slot| {
+                    slot.at_utc_ms.saturating_add(60_000) <= chrono::Utc::now().timestamp_millis()
+                }) =>
+            {
+                "past_slot_awaiting_rollover"
+            }
+            Some(_) => "planned",
+        };
+        Ok(no_store(
+            serde_json::json!({"mode":"fixed_local_calendar_window", "status":status, "calendar":cal,
+            "rolling_windows_supported":false, "catch_up":false}),
+        ))
     }
 
     pub(super) async fn capability(
