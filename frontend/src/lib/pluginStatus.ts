@@ -182,7 +182,9 @@ export const CHECKIN_CAPABILITY_STATE_TEXT: Record<string, string> = {
 
 export const CHECKIN_CAPABILITY_REASON_TEXT: Record<string, string> = {
   claims_only_not_checkin: '插件仅声明积分/奖励领取，不提供每日签到。',
+  tasks_only_not_checkin: '插件仅声明任务能力（tasks.v1），不提供每日签到。',
   provider_declares_no_checkin: '插件声明不提供签到。',
+  manifest_declares_checkin: '插件清单声明支持签到（checkin.claim）。',
   not_provider_checkin_contract: '此插件类型不提供上游签到。',
   upstream_rejected: '上游版本已拒绝此插件，不支持签到。',
   checkin_expired: '上游签到状态待核对，不会自动补签。',
