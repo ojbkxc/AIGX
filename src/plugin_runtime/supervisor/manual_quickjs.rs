@@ -188,5 +188,6 @@ pub(super) fn dispatch<S: Isolated>(
     handoff(db, source, isolated, request, spent, pin)
 }
 
+pub(super) mod authority;
 #[cfg(test)]
 pub(super) mod fixture;
