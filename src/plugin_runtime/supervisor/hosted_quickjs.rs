@@ -8,6 +8,9 @@ use anyhow::{ensure, Context, Result};
 
 use super::*;
 
+#[cfg(feature = "sqlite-kv")]
+mod status_watch_synthetic;
+
 const WORKER: &str = "/fixture/aigx";
 const CONTROLLER: &str = "/fixture/controller";
 const FIXTURE_KEY: &str = "cube";
@@ -327,7 +330,7 @@ fn spawn_pinned_worker() -> Result<tokio::process::Child> {
 async fn complete_worker(
     mut child: tokio::process::Child,
     job: RunJob,
-    host: Arc<FixtureHost>,
+    host: Arc<dyn HostBridge>,
     cancel: Option<CancelHandle>,
     timeout: Duration,
 ) -> Result<Result<Value, RuntimeFailure>> {
@@ -358,6 +361,8 @@ async fn complete_worker(
 #[ignore = "must run in the pinned hosted synthetic-only OCI image"]
 async fn synthetic_quickjs_real_worker_in_pinned_oci() -> Result<()> {
     check_sandbox()?;
+    #[cfg(feature = "sqlite-kv")]
+    status_watch_synthetic::run().await?;
     let host = FixtureHost::new(Fixture::Math);
     #[cfg(feature = "sqlite-kv")]
     let result = {

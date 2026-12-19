@@ -35,6 +35,9 @@ use super::{
 };
 
 #[cfg(all(test, target_os = "linux"))]
+mod hosted_provider_info;
+
+#[cfg(all(test, target_os = "linux"))]
 mod hosted_quickjs;
 #[cfg(feature = "sqlite-kv")]
 mod manual_quickjs;
@@ -60,6 +63,7 @@ pub(crate) fn worker_mode() -> bool {
 /// Entry point for the hidden worker mode; called from `main` before gateway
 /// initialization, with no access to gateway state or environment secrets.
 pub(crate) fn run_worker() -> anyhow::Result<()> {
+    super::require_guest_execution_allowed()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -197,6 +201,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    super::require_guest_execution_allowed()?;
     let mut reader = reader;
     let mut writer = writer;
     let control = FrameLimits::control();
@@ -895,6 +900,7 @@ impl ProcessRunner {
         request: InvocationRequest,
         events: Option<EventSender>,
     ) -> Result<Value, RuntimeFailure> {
+        super::require_guest_execution_allowed()?;
         validate_request(&request)?;
         if request
             .cancel

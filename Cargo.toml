@@ -54,6 +54,8 @@ required-features = ["experimental-a2a-probe"]
 [features]
 experimental-a2a-probe = []
 experimental-plugin-trial = []
+# Explicit non-deployable custody QA build: denies plugin guest execution.
+custody-qa-inert = []
 # Codec-only opt-in; no request path consumes this ID yet.
 experimental-plugin-alias-route-id = []
 default = ["sqlite-kv"]

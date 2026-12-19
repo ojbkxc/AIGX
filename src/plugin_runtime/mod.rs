@@ -155,6 +155,20 @@ pub struct RuntimeFailure {
     pub retryable: bool,
 }
 
+// The private-custody acceptance binary exercises real custody and admission
+// code without permitting plugin execution, even through an in-process engine.
+// This feature has no environment bypass; release builds do not select it.
+pub(crate) fn require_guest_execution_allowed() -> Result<(), RuntimeFailure> {
+    if cfg!(feature = "custody-qa-inert")
+        && option_env!("AIGX_BUILD_CUSTODY_QA") == Some("disabled-plugin-execution")
+    {
+        return Err(RuntimeFailure::forbidden(
+            "plugin guest execution disabled in custody QA build",
+        ));
+    }
+    Ok(())
+}
+
 impl RuntimeFailure {
     pub fn new(code: impl Into<String>, message: impl Into<String>, retryable: bool) -> Self {
         Self {

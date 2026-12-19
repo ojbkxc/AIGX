@@ -1,0 +1,12 @@
+# Synthetic A2A Wasm metadata observer fixture
+
+This is an ignored Rust test invoked exclusively by `provider-info-worker-synthetic-oci.yml`. It is not a gateway mode, production observer, or plugin admission path. The separate QuickJS fixture and permissions remain unchanged.
+
+The workflow pins its OCI base and checks the staged worker and controller executable digests. It requires a read-only root, non-root UID, no additional capabilities or new privileges, no network, no host binds or devices, and capped resources. The controller checks its environment and worker/controller pins before running. The actual existing AIGX Wasm child runs in that same container with a cleared environment and stdio-only supervision.
+
+- The fixture constructs a fixed synthetic Wasm32 module in memory. There is no uploaded, downloaded or publisher module input. The archive is a synthetic identifier, and no provider account, store, website or network is accessed.
+- The host issues two read-only fixture tickets before invocation and verifies the exact synthetic package and module digests and provider. It refuses **every import** before launching the worker. This ensures even internally refused calls, which might not reach the IPC bridge, cannot be mistaken for zero attempts. The deny-and-count bridge additionally requires zero attempted IPC host calls.
+- It calls only `provider.info` with empty params and no account context, reads a typed static synthetic declaration, and reaps the actual process. The host owns a test signing key; no key bytes or account ID enter the Wasm request. The existing observation verifier accepts only the original exact current scope. A signed delayed declaration with a replaced runner generation is rejected.
+- The normalized descriptor advertises daily participation plus host-controlled keepalive/claim/full, with the generic daily RPC bit off. No ordinary sign-in, reward, calendar entry, grant, or customer quota is created.
+
+The production blocker is unchanged: a trusted approval-bound observer for real packages and runtime identity, with a provisioned observer key, real monotonic issuance, and atomic comparison with the live source/install/account revisions before publishing a read-only snapshot. The synthetic observer's scope and keys are fixtures, not proof for original packages. Real packages that import functions cannot be promoted from this zero-import test; any future read-only original metadata path must prove and reject actual forbidden host attempts rather than treating the parent IPC counter alone as evidence.
