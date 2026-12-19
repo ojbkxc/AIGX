@@ -486,7 +486,9 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(saved.source.snapshot ?? null, null);
   const sources = await data('GET', '/api/plugins/sources');
   assert.ok(sources.sources.some((row) => row.id === SOURCE_ID && row.revision === 1));
-  const staleRefresh = await request('POST', `${sourcePath(SOURCE_ID)}/refresh`, { expected_revision: 0 });
+  const staleRefresh = await request('POST', `${sourcePath(SOURCE_ID)}/refresh`, {
+    expected_revision: saved.source.revision + 1,
+  });
   assert.equal(staleRefresh.status, 409, 'stale source refresh must conflict');
   const refreshed = await data('POST', `${sourcePath(SOURCE_ID)}/refresh`, {
     expected_revision: saved.source.revision,
