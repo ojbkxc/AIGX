@@ -155,8 +155,8 @@ pub(crate) async fn sync_catalog(
         use crate::plugin_package::account_registry::{Registry, SyncInput, SyncOutcome};
         let input: SyncInput = read_json(request, 8 * 1024).await?;
         let runtime_ready = state.plugin_transport.ready();
-        // Resolve plugin_id/plugin_version from the account's immutable source
-        // lock before touching the runtime, and never accept them from HTTP.
+        // Carry the entire server-derived source lock across the account mapping.
+        // Matching only the ID and version does not identify the original package.
         let target = {
             let store = state.alert_store.clone();
             let account_id = id.clone();
@@ -174,8 +174,7 @@ pub(crate) async fn sync_catalog(
             state.alert_store.clone(),
             state.data_dir.clone(),
             id.clone(),
-            target.plugin_id.clone(),
-            target.plugin_version.clone(),
+            &target.source_lock,
             now_ms,
         )
         .await

@@ -15,6 +15,7 @@ use serde_json::json;
 
 use super::login_runtime::binding_source_lock;
 use super::provider_accounts::{ProviderAccounts, Status};
+use super::source_match::source_locks::Lock;
 use crate::plugin_runtime::auth::{parse_models_list, METHOD_MODELS_LIST};
 use crate::plugin_runtime::{
     failure_code, global_registry, invoke_provider_auth, ProviderAuthBinding, ProviderAuthCall,
@@ -64,8 +65,7 @@ pub(crate) async fn sync_models_for_pre_enrollment(
     store: Arc<FileStore>,
     data_dir: PathBuf,
     pre_enroll_account_id: String,
-    plugin_id: String,
-    plugin_version: String,
+    expected_lock: &Lock,
     now_ms: u64,
 ) -> Result<Vec<String>, &'static str> {
     const ACCOUNT_UNAVAILABLE: &str = "account_unavailable";
@@ -80,19 +80,18 @@ pub(crate) async fn sync_models_for_pre_enrollment(
     if view.status() != Status::Active
         || !view.credential_present()
         || !view.dispatch_eligible()
-        || lock.id() != plugin_id
-        || lock.version() != plugin_version
+        || lock != expected_lock
     {
         return Err(ACCOUNT_UNAVAILABLE);
     }
 
     let lease = global_registry()
-        .acquire(&plugin_id)
+        .acquire(lock.id())
         .map_err(|_| RUNNER_UNAVAILABLE)?;
     if !lease.family().is_wasm_provider() {
         return Err(RUNNER_UNAVAILABLE);
     }
-    if lease.version() != plugin_version {
+    if lease.version() != lock.version() {
         return Err(FORBIDDEN);
     }
     let digest_matches = lease
@@ -107,8 +106,8 @@ pub(crate) async fn sync_models_for_pre_enrollment(
         tenant_id: view.tenant_id().to_owned(),
         account_id: provider_account_id.clone(),
         account_generation: view.generation(),
-        plugin_id,
-        plugin_version,
+        plugin_id: lock.id().to_owned(),
+        plugin_version: lock.version().to_owned(),
         package_sha256: Some(lock.archive_sha256().to_owned()),
         source_lock: binding_source_lock(lock),
     };
@@ -143,7 +142,6 @@ mod tests {
         DriverStep, FlowOptions, LoginDriverStart, LoginDriverStep, ProviderAccounts,
         ProviderLoginDriver, RenewalDriverRequest,
     };
-    use crate::plugin_package::source_match::source_locks::Lock;
     use crate::plugin_runtime::{
         EventSender, InvocationContext, InvocationRequest, PluginFamily, PluginRunner,
     };
@@ -359,8 +357,7 @@ mod tests {
             fixture.store.clone(),
             fixture.data_dir.clone(),
             fixture.pre_enroll_id.clone(),
-            fixture.plugin_id.clone(),
-            fixture.plugin_version.clone(),
+            &fixture.lock,
             now_ms,
         )
         .await
@@ -496,24 +493,38 @@ mod tests {
             fixture.store.clone(),
             fixture.data_dir.clone(),
             Uuid::new_v4().to_string(),
-            fixture.plugin_id.clone(),
-            fixture.plugin_version.clone(),
+            &fixture.lock,
             2_000,
         )
         .await;
         assert_eq!(unknown, Err("account_unavailable"));
 
-        // Plugin id mismatch against the account source lock.
-        let mismatched = sync_models_for_pre_enrollment(
-            fixture.store.clone(),
-            fixture.data_dir.clone(),
-            fixture.pre_enroll_id.clone(),
-            "other-plugin".to_owned(),
-            fixture.plugin_version.clone(),
-            2_000,
-        )
-        .await;
-        assert_eq!(mismatched, Err("account_unavailable"));
+        // None of these source locks may invoke the mapped account's runner.
+        let probe = Arc::new(ModelsTestRunner::new(Ok(models_json(&model_ids(&["m"])))));
+        install(&fixture, probe.clone());
+        for (field, value) in [
+            ("id", json!("other-plugin")),
+            ("version", json!("9.9.9")),
+            ("target", json!("wasm32-wasi")),
+            ("catalog_sha256", json!("d".repeat(64))),
+            ("archive_sha256", json!("e".repeat(64))),
+            ("archive_bytes", json!(4097)),
+        ] {
+            let mut evidence = serde_json::to_value(&fixture.lock).unwrap();
+            evidence[field] = value;
+            let mismatched = serde_json::from_value(evidence).unwrap();
+            let result = sync_models_for_pre_enrollment(
+                fixture.store.clone(),
+                fixture.data_dir.clone(),
+                fixture.pre_enroll_id.clone(),
+                &mismatched,
+                2_000,
+            )
+            .await;
+            assert_eq!(result, Err("account_unavailable"), "{field}");
+        }
+        assert!(probe.seen().is_empty());
+        cleanup(&fixture);
 
         // No runner installed -> runner_unavailable.
         assert_eq!(sync(&fixture, 2_000).await, Err("runner_unavailable"));
