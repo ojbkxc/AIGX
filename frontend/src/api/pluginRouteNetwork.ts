@@ -162,6 +162,11 @@ type ImpactCandidate = Pick<NetworkCandidate,'account_id'|'model_id'|'eligible'|
 type ModelImpact = { alias: string; before: number; after: number; lost: boolean; candidates: ImpactCandidate[] };
 export type RouteImpact = { token: string; changes: ModelImpact[] };
 
+// The gateway folds only ASCII case; Å and å are distinct public aliases.
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, letter => letter.toLowerCase());
+}
+
 function nonnegative(n: unknown): n is number {
   return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
 }
@@ -176,14 +181,14 @@ export function readImpact(data: unknown, id: string, draft: DraftRoute): RouteI
   const seen = new Set<string>();
   const changes = r.changed_models.map(entry => {
     const m = object(entry);
-    if (!m || typeof m.public_model !== 'string' || !m.public_model || seen.has(m.public_model.toLowerCase()) ||
+    if (!m || typeof m.public_model !== 'string' || !m.public_model || seen.has(asciiLower(m.public_model)) ||
         !nonnegative(m.before_eligible_count) || !nonnegative(m.after_eligible_count) ||
         m.lost_last_eligible_plugin_route !== (m.before_eligible_count > 0 && m.after_eligible_count === 0) ||
         !Array.isArray(m.candidates)) throw new Error('Invalid route impact model');
-    seen.add(m.public_model.toLowerCase());
+    seen.add(asciiLower(m.public_model));
     const candidates: ImpactCandidate[] = m.candidates.map(raw => {
       const c = object(raw);
-      if (!c || typeof c.public_model !== 'string' || c.public_model.toLowerCase() !== String(m.public_model).toLowerCase() ||
+      if (!c || typeof c.public_model !== 'string' || asciiLower(c.public_model) !== asciiLower(String(m.public_model)) ||
           typeof c.account_id !== 'string' || typeof c.model_id !== 'string' || typeof c.eligible !== 'boolean' ||
           typeof c.reason !== 'string' || (c.channel_name !== null && typeof c.channel_name !== 'string') ||
           (c.role !== 'primary' && c.role !== 'backup' && c.role !== null) || (c.eligible && c.role === null))

@@ -27,9 +27,13 @@ use uuid::Uuid;
 use crate::plugin_package::task_calendar;
 use crate::storage::FileStore;
 
+#[cfg(feature = "sqlite-kv")]
+#[path = "checkin_window.rs"]
+pub(crate) mod calendar_window;
+
 const KEY_PREFIX: &str = "plugin_checkin:v1:ledger:";
 const LEDGER_SCHEMA: u8 = 1;
-const MAX_HISTORY: usize = 200;
+pub(crate) const MAX_HISTORY: usize = 200;
 const MAX_OCCURRENCES: usize = 370;
 const MAX_ACCOUNT_ID_BYTES: usize = 96;
 const MAX_TEXT_BYTES: usize = 128;
@@ -344,6 +348,9 @@ pub(crate) struct AccountCheckinView {
     pub(crate) plan: PlanView,
     pub(crate) latest: Option<OccurrenceView>,
     pub(crate) history_count: usize,
+    #[cfg(feature = "sqlite-kv")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) calendar_window: Option<calendar_window::Calendar>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1264,7 +1271,7 @@ async fn run_checkin_with_timeout(
     timeout_ms: u64,
 ) -> anyhow::Result<RunResult> {
     run_fenced_checkin(
-        store, host, authority, trigger, actor, now_ms, timeout_ms, None,
+        store, host, authority, trigger, actor, now_ms, timeout_ms, None, None,
     )
     .await
 }
@@ -1286,6 +1293,7 @@ pub(crate) async fn run_reviewed_manual(
         now_ms,
         DEFAULT_CLAIM_TIMEOUT_MS,
         Some(fence),
+        None,
     )
     .await
 }
@@ -1300,6 +1308,7 @@ async fn run_fenced_checkin(
     now_ms: i64,
     timeout_ms: u64,
     fence: Option<ManualFence>,
+    calendar_minute: Option<i64>,
 ) -> anyhow::Result<RunResult> {
     let elapsed = std::time::Instant::now();
     let timeout_ms = timeout_ms.clamp(1, MAX_HOST_TIMEOUT_MS);
@@ -1359,29 +1368,37 @@ async fn run_fenced_checkin(
                     false,
                 ));
             };
-            if !plan_config.auto_enabled {
-                return Ok(run_result_from(
-                    &authority.account_id,
-                    "ineligible",
-                    Some("auto_checkin_disabled"),
-                    capability,
-                    plan,
-                    previous.as_ref(),
-                    false,
-                ));
-            }
-            match scheduled_occurrence(plan_config, now_ms)? {
-                Some(value) => value,
-                None => {
+            if let Some(due) = calendar_minute {
+                anyhow::ensure!(
+                    fence.is_some() && !plan_config.auto_enabled && due == floor_minute(now_ms),
+                    Refusal::Conflict
+                );
+                manual_occurrence(Some(plan_config), now_ms)?
+            } else {
+                if !plan_config.auto_enabled {
                     return Ok(run_result_from(
                         &authority.account_id,
                         "ineligible",
-                        Some("schedule_not_due"),
+                        Some("auto_checkin_disabled"),
                         capability,
                         plan,
                         previous.as_ref(),
                         false,
                     ));
+                }
+                match scheduled_occurrence(plan_config, now_ms)? {
+                    Some(value) => value,
+                    None => {
+                        return Ok(run_result_from(
+                            &authority.account_id,
+                            "ineligible",
+                            Some("schedule_not_due"),
+                            capability,
+                            plan,
+                            previous.as_ref(),
+                            false,
+                        ));
+                    }
                 }
             }
         }
@@ -1407,6 +1424,12 @@ async fn run_fenced_checkin(
     let actor_for_claim = actor.clone();
     let auth_for_claim = authority.clone();
     let claim = mutate_ledger(store.as_ref(), &authority.account_id, move |ledger| {
+        if let Some(due) = calendar_minute {
+            anyhow::ensure!(
+                due == floor_minute(Utc::now().timestamp_millis()),
+                Refusal::Conflict
+            );
+        }
         if let Some(expected) = &fence {
             // Recheck inside the same ledger transaction that spends the day.
             anyhow::ensure!(
@@ -1801,6 +1824,13 @@ pub(crate) fn set_schedule(
 ) -> anyhow::Result<AccountCheckinView> {
     anyhow::ensure!(valid_account_id(&authority.account_id), Refusal::Input);
     let (cron, timezone) = normalized_schedule(&input.cron, &input.timezone)?;
+    #[cfg(feature = "sqlite-kv")]
+    let cancel_window = calendar_window::current(store, authority)?.is_some_and(|cal| cal.enabled);
+    #[cfg(not(feature = "sqlite-kv"))]
+    let cancel_window = false;
+    // A legacy client may explicitly turn the plan off, but cannot silently
+    // replace a currently active window with a cron schedule.
+    anyhow::ensure!(!cancel_window || !input.auto_enabled, Refusal::Conflict);
     let _ = sync_authority(store, authority, now_ms)?;
     let auth = authority.clone();
     let updated = mutate_ledger(store, &authority.account_id, move |ledger| {
@@ -1819,7 +1849,7 @@ pub(crate) fn set_schedule(
                 && plan.timezone == timezone
                 && plan.auto_enabled == input.auto_enabled
         });
-        if unchanged {
+        if unchanged && !cancel_window {
             return Ok(ledger.clone());
         }
         let revision = plan_revision.checked_add(1).ok_or(Refusal::Conflict)?;
@@ -1912,6 +1942,8 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinVie
         plan: plan_view(ledger.plan.as_ref(), allowed),
         latest,
         history_count: ledger.history.len(),
+        #[cfg(feature = "sqlite-kv")]
+        calendar_window: None,
     }
 }
 
@@ -1996,7 +2028,14 @@ pub(crate) fn account_view(
         }
         None => Ledger::new(authority),
     };
-    Ok(view_from(&ledger, authority))
+    let view = view_from(&ledger, authority);
+    #[cfg(feature = "sqlite-kv")]
+    let view = {
+        let mut view = view;
+        view.calendar_window = calendar_window::from_ledger(store, authority, &ledger)?;
+        view
+    };
+    Ok(view)
 }
 
 pub(crate) fn history(
@@ -2058,9 +2097,9 @@ async fn worker_tick(store: Arc<FileStore>) -> anyhow::Result<usize> {
         return Ok(0);
     }
     let keys = store.list(KEY_PREFIX)?;
-    let now_ms = Utc::now().timestamp_millis();
     let mut processed = 0usize;
     for key in keys {
+        let now_ms = Utc::now().timestamp_millis();
         let Some(ledger) = store.get::<Ledger>(&key)? else {
             continue;
         };
@@ -2074,10 +2113,49 @@ async fn worker_tick(store: Arc<FileStore>) -> anyhow::Result<usize> {
         let Some(plan) = ledger.plan.as_ref() else {
             continue;
         };
+        let authority = authority_from_ledger(&ledger);
+        #[cfg(feature = "sqlite-kv")]
+        if !plan.auto_enabled {
+            let due = match calendar_window::due(store.as_ref(), &ledger, now_ms) {
+                Ok(due) => due,
+                Err(error) => {
+                    tracing::warn!(account = %ledger.account_id, %error, "skipped unavailable calendar window");
+                    continue;
+                }
+            };
+            if let Some(slot) = due {
+                let fence = manual_fence(&ledger, &authority, now_ms)?;
+                if fence.occurrence_day != slot.local_date {
+                    continue;
+                }
+                match run_fenced_checkin(
+                    store.clone(),
+                    host.clone(),
+                    authority.clone(),
+                    Trigger::Scheduled,
+                    None,
+                    now_ms,
+                    DEFAULT_CLAIM_TIMEOUT_MS,
+                    Some(fence),
+                    Some(slot.at_utc_ms),
+                )
+                .await
+                {
+                    Ok(run) if !matches!(run.outcome, "already_claimed" | "ineligible") => {
+                        processed += 1
+                    }
+                    Ok(_) => {}
+                    Err(e) if matches!(e.downcast_ref::<Refusal>(), Some(Refusal::Conflict)) => {}
+                    Err(error) => {
+                        tracing::warn!(account = %ledger.account_id, %error, "calendar slot was not confirmed")
+                    }
+                }
+            }
+            continue;
+        }
         if !plan.auto_enabled || scheduled_occurrence(plan, now_ms)?.is_none() {
             continue;
         }
-        let authority = authority_from_ledger(&ledger);
         let result = run_checkin(
             store.clone(),
             host.clone(),
@@ -2628,6 +2706,120 @@ mod tests {
         assert_eq!(view.latest.unwrap().status, OccStatus::Confirmed);
         let events = history(reopened.as_ref(), &authority.account_id, MAX_HISTORY).unwrap();
         assert!(events.iter().any(|event| event.outcome == "confirmed"));
+    }
+
+    #[tokio::test]
+    async fn persisted_calendar_slot_dispatches_once_and_never_catches_up() {
+        use calendar_window::{Calendar, Slot, Window};
+        let dir = tempfile::tempdir().unwrap();
+        let auth = authority();
+        let store = Arc::new(enabled_store(dir.path(), &auth));
+        let window = Window {
+            start_minute: 0,
+            end_minute: 1439,
+        };
+        let cal = calendar_window::set(
+            &store,
+            &auth,
+            0,
+            "UTC",
+            window.clone(),
+            true,
+            "admin".into(),
+        )
+        .unwrap();
+        let reopened = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        assert_eq!(
+            cal.next,
+            calendar_window::current(&reopened, &auth)
+                .unwrap()
+                .unwrap()
+                .next
+        );
+        let ledger: Ledger = reopened
+            .get(&ledger_key(&auth.account_id))
+            .unwrap()
+            .unwrap();
+        assert!(
+            !ledger.plan.as_ref().unwrap().auto_enabled,
+            "legacy binary has no second schedule"
+        );
+        let now = Utc::now().timestamp_millis();
+        let fence = manual_fence(&ledger, &auth, now).unwrap();
+        let scheduled = Slot {
+            local_date: fence.occurrence_day.clone(),
+            at_utc_ms: floor_minute(now),
+        };
+        let key = format!("plugin_checkin:v1:local_window:{}", auth.account_id);
+        let mut at_slot = cal.clone();
+        at_slot.next = Some(scheduled.clone());
+        reopened.put(&key, &at_slot).unwrap();
+        assert_eq!(
+            calendar_window::due(&reopened, &ledger, now).unwrap(),
+            Some(scheduled.clone())
+        );
+        let host = Arc::new(FakeHost::new(
+            UpstreamOutcome::Confirmed,
+            VerificationOutcome::Unknown,
+        ));
+        let run = run_fenced_checkin(
+            reopened.clone(),
+            host.clone(),
+            auth.clone(),
+            Trigger::Scheduled,
+            None,
+            now,
+            1000,
+            Some(fence),
+            Some(scheduled.at_utc_ms),
+        )
+        .await
+        .unwrap();
+        assert_eq!(run.outcome, "confirmed");
+        let next = run_checkin(
+            reopened.clone(),
+            host.clone(),
+            auth.clone(),
+            Trigger::Manual,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(next.outcome, "already_claimed");
+        assert_eq!(host.claims.load(Ordering::SeqCst), 1);
+        let ledger: Ledger = reopened
+            .get(&ledger_key(&auth.account_id))
+            .unwrap()
+            .unwrap();
+        assert!(calendar_window::due(&reopened, &ledger, now)
+            .unwrap()
+            .is_none());
+        let advanced: Calendar = reopened.get(&key).unwrap().unwrap();
+        assert_eq!(advanced.previous.as_ref().unwrap().1, "day_spent");
+        // Simulate restart two minutes after the next planned minute. No replay
+        // of the missed slot; persist a future choice rather than dispatch now.
+        let missed = advanced.next.unwrap().at_utc_ms + 2 * MINUTE_MS;
+        assert!(calendar_window::due(&reopened, &ledger, missed)
+            .unwrap()
+            .is_none());
+        let later: Calendar = reopened.get(&key).unwrap().unwrap();
+        assert_eq!(later.previous.unwrap().1, "missed");
+        assert!(later.next.unwrap().at_utc_ms > missed);
+        let cancelled = calendar_window::set(
+            &reopened,
+            &auth,
+            cal.plan_revision,
+            "UTC",
+            window,
+            false,
+            "admin".into(),
+        )
+        .unwrap();
+        assert!(cancelled.next.is_none());
+        assert!(calendar_window::due(&reopened, &ledger, missed)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
