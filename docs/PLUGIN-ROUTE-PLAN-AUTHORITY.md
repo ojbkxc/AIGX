@@ -40,6 +40,33 @@ a captured witness with current evidence exactly; any difference rejects the
 old witness. Rechecking must never substitute a new witness or silently invoke
 another account. Generated evidence is not a dispatch authorization.
 
+## Off-path hydration and checked handoff (prototype)
+
+The off-path implementation prepares the pair on a dedicated SQLite read-only
+connection inside `spawn_blocking`, then validates the typed books without
+holding the active request store's connection lock. A per-hydrator permit
+bounds preparation/hand-off to one candidate, with no waiting queue. Both
+metadata values have copy limits (8 MiB routes / 32 MiB providers); missing,
+oversized or corrupt rows deny preparation. The permit follows the blocking
+job even if its caller stops waiting.
+
+Before moving the prepared result to an immutable in-memory view, compare both
+original row values in a single statement against the server's **active**
+FileStore, also off-path. An intervening route or provider write now refuses
+handoff, even from another SQLite connection. This is intentionally
+conservative for unrelated metadata edits. A new explicit prepare can recover;
+there is no retry loop and no authority on partial/failing preparation.
+Tests hold the candidate across real provider renewal and real route edits,
+confirm each stale half is rejected, then exercise the new in-memory view.
+The fixture's exact plan lookup/recheck methods receive no storage handle.
+
+A successful checked handoff is only evidence at the instant of comparison.
+It cannot make a long-lived view safe: a writer may commit immediately
+afterward, and full-value equality cannot establish an out-of-band restore or
+cross-process epoch. Do not wire the result into production dispatch.
+Bind comparison, activation and subsequent invalidation to the shared
+writer/publication fence before any reader can serve from it.
+
 ## Evidence and remaining rollout gates
 
 Tests cover two SQLite connections with a joint update stopped before commit,
