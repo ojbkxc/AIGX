@@ -67,6 +67,23 @@ function ok(data: unknown) {
 }
 
 describe('plugin provider accounts', () => {
+  it.each([{ methods: [] }, { methods: [{ method_index: 0, kind: 'future', label: 'Unknown' }] }, { methods: null }])(
+    'does not start legacy login when discovery is empty, unsupported or unavailable',
+    async ({ methods }) => {
+      const fetch = vi.fn(async (input: unknown) => String(input).endsWith('/login-methods')
+        ? (methods === null ? { ok: false, status: 404, json: async () => ({}) } : ok({ methods }))
+        : ok({ accounts: [account(pendingId, 'tenant-a')] }));
+      vi.stubGlobal('fetch', fetch);
+      render(<PluginProviderAccounts />);
+      fireEvent.click(await screen.findByRole('button', { name: '授权登录' }));
+      await screen.findByText('无法确认此账号的登录方式，未开始授权。');
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        '/api/plugins/provider-accounts', `/api/plugins/provider-accounts/${pendingId}/login-methods`,
+      ]);
+      expect(screen.queryByRole('button', { name: '开始登录' })).toBeNull();
+    },
+  );
+
   it('isolates an unsupported challenge and only links a verified mapped account ID', async () => {
     const session = { id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
       created_at_ms: 1100, expires_at_ms: 61100, failure_code: null,
@@ -263,12 +280,14 @@ describe('plugin provider accounts', () => {
           return ok({ outcome: 'authorized', account: current });
         }
       }
+      if (url.endsWith('/login-methods')) return ok({ methods: [{ method_index: 0, kind: 'oauth', label: 'Browser' }] });
       return ok({ accounts: [current] });
     });
     vi.stubGlobal('fetch', fetch);
     const { container } = render(<PluginProviderAccounts />);
     await screen.findByText(pendingId);
     fireEvent.click(screen.getByRole('button', { name: '授权登录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '开始登录' }));
     await screen.findByText('已开始授权登录，请按页面提示手动操作。');
     await screen.findByText('Enter one-time code <b>manually</b>');
     const input = screen.getByLabelText(/One-time code/) as HTMLInputElement;
@@ -285,7 +304,7 @@ describe('plugin provider accounts', () => {
     expect(container.querySelector('script')).toBeNull();
     expect(container.innerHTML).not.toContain('driver-context');
     expect(writes.map(item => [item.url, item.body])).toEqual([
-      [`/api/plugins/provider-accounts/${pendingId}/login`, { expected_revision: 1 }],
+      [`/api/plugins/provider-accounts/${pendingId}/login`, { expected_revision: 1, method_index: 0 }],
       [`/api/plugins/provider-accounts/${pendingId}/sessions/${sessionId}/step`, {
         expected_revision: 1, action: 'submit', form_values: { otp: '123456' },
       }],
@@ -361,7 +380,7 @@ describe('plugin provider accounts', () => {
     const fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
       const url = String(input);
       if (init?.method === 'POST' && url.endsWith('/login')) {
-        expect(JSON.parse(String(init.body))).toEqual({ expected_revision: 1 });
+        expect(JSON.parse(String(init.body))).toMatchObject({ expected_revision: 1, method_index: 0 });
         current = active(pendingId, 'tenant-a');
         return ok({ outcome: 'authorized', account: current });
       }
@@ -371,12 +390,14 @@ describe('plugin provider accounts', () => {
         current = active(pendingId, 'tenant-a', 3, 3);
         return ok({ account: current });
       }
+      if (url.endsWith('/login-methods')) return ok({ methods: [{ method_index: 0, kind: 'oauth', label: 'Browser' }] });
       return ok({ accounts: [current] });
     });
     vi.stubGlobal('fetch', fetch);
     render(<PluginProviderAccounts />);
     await screen.findByText(pendingId);
     fireEvent.click(screen.getByRole('button', { name: '授权登录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '开始登录' }));
     await screen.findByText('授权登录已完成，服务端凭据已保存。');
     fireEvent.click(await screen.findByRole('button', { name: '续期' }));
     await screen.findByText('账号授权已续期，服务端凭据版本已更新。');
@@ -441,6 +462,7 @@ describe('plugin provider accounts', () => {
           json: async () => ({ success: false, error: 'runner unavailable', blockers: ['runner_unavailable'] }),
         };
       }
+      if (url.endsWith('/login-methods')) return ok({ methods: [{ method_index: 0, kind: 'oauth', label: 'Browser' }] });
       return ok({ accounts: [current] });
     });
     vi.stubGlobal('fetch', fetch);
@@ -450,6 +472,7 @@ describe('plugin provider accounts', () => {
     await screen.findByText('登录已取消，未保存凭据。');
     expect(within(screen.getByTestId('plugin-provider-account-results')).getByText('待登录')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '授权登录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '开始登录' }));
     await screen.findByText('运行器尚未就绪，无法开始授权登录。');
     expect(within(screen.getByTestId('plugin-provider-account-results')).getByText('待登录')).toBeTruthy();
   });

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { listPluginSources, type PluginSource } from '../../api/pluginCenter';
 import { PLUGIN_PAGES } from '../../lib/pluginStatus';
 import { Button, Card, SkeletonList } from '../ui';
+import { PluginMaintenanceControls } from './PluginMaintenanceControls';
 
 type ReadState = { kind: 'idle' | 'loading' | 'unavailable' | 'error' } | { kind: 'ready'; sources: PluginSource[] };
 
@@ -82,6 +83,8 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
       <div className="border-t pt-3">
         <p>{t('原生插件目录的自动检查尚未接入。需要刷新时，请在安装管理按来源手动刷新。')}</p>
         <p>{t('喜鹊插件的清单与已安装版本检查尚未接入自动维护。')}</p>
+        <PluginMaintenanceControls />
+        <Link to={PLUGIN_PAGES.compatibility + '?ecosystem=magpie'}>{t('查看喜鹊插件证据')}</Link>
       </div>
     </section>
   </Card>;

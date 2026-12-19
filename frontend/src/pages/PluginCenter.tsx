@@ -340,7 +340,7 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all' }:
           <summary>{t('Magpie 社区插件能在哪里使用？')}</summary>
           <p>{t('这里管理 HTTPS 目录源。npm 包名（如 @scope/name）、目录条目标识和插件提供的供应商标识是不同字段，请勿互相替代。')}</p>
           <p>{t('此页不提供 Magpie 社区包安装。清单预览不代表已验签、已授权或运行器可用。')}</p>
-          <a href="/plugin-compatibility">{t('查看插件兼容性与验证证据')}</a>
+          <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>
         </details>
         {state === 'closed' && (
           <>

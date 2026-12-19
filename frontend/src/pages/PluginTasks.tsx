@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { listPluginInstalls, type PluginInstall } from '../api/pluginCenter';
 import { Button, Card, SkeletonList } from '../components/ui';
+import TaskInstanceWorkspace from '../components/plugins/TaskInstanceWorkspace';
 import { MAINTENANCE_SETTINGS_PATH } from '../lib/settings-navigation';
 import { PLUGIN_PAGES } from '../lib/pluginStatus';
 
@@ -58,7 +59,7 @@ export default function PluginTasks(): JSX.Element {
     <Card>
       <section className="space-y-3" aria-labelledby="plugin-task-instances-title">
         <h2 id="plugin-task-instances-title">{t('任务实例')}</h2>
-        <p role="status">{t('任务实例接口尚未接入。这里不会创建排程、运行插件或显示虚构的执行记录。')}</p>
+        <TaskInstanceWorkspace />
         <p>{t('系统自动维护与上游签到使用各自的管理页。')}</p>
         <div className="flex flex-wrap gap-3">
           <Link to={MAINTENANCE_SETTINGS_PATH}>{t('自动维护')}</Link>

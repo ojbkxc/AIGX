@@ -88,6 +88,7 @@ const Orders = lazyPage(() => import('./pages/Orders'));
 const MyOrders = lazyPage(() => import('./pages/MyOrders'));
 // 插件中心总览与兼容矩阵（P8）：统一状态与可行动下一步，独立于各模块操作页。
 const PluginInstallations = lazyPage(() => import('./pages/PluginInstallations'));
+const MagpiePlugins = lazyPage(() => import('./pages/MagpiePlugins'));
 const PluginTasks = lazyPage(() => import('./pages/PluginTasks'));
 const PluginOverview = lazyPage(() => import('./pages/PluginOverview'));
 const PluginCompatibilityMatrix = lazyPage(() => import('./pages/PluginCompatibilityMatrix'));
@@ -305,6 +306,7 @@ export default function App(): JSX.Element {
           <Route path="/plugins" element={<Navigate to="/plugin-center" replace />} />
           <Route path="/plugin-center" element={<AdminRoute><PluginOverview /></AdminRoute>} />
           <Route path={PLUGIN_PAGES.center} element={<AdminRoute><PluginInstallations /></AdminRoute>} />
+          <Route path={PLUGIN_PAGES.magpie} element={<AdminRoute><MagpiePlugins /></AdminRoute>} />
           <Route path={PLUGIN_PAGES.scheduledTasks} element={<AdminRoute><PluginTasks /></AdminRoute>} />
           <Route path="/plugin-compatibility" element={<AdminRoute><PluginCompatibilityMatrix /></AdminRoute>} />
           <Route path="/tickets" element={<ProtectedLayout><Tickets /></ProtectedLayout>} />
