@@ -4,6 +4,8 @@
 use super::{capability_view, manual_occurrence, DeclaredCapability};
 use chrono::{DateTime, Utc};
 
+const V373_PROVIDER_SCOPE_REVISION: u64 = 7;
+
 const WORKBUDDY_INTL_PIN: (&str, &str, &str, u64) = (
     "agent2api-wasm-workbuddy-intl",
     "0.1.7",
@@ -129,7 +131,7 @@ fn local_midnight_is_not_a_rolling_reset_and_exact_midnight_does_not_disprove_ro
 #[derive(Clone, Copy)]
 struct LegacyScope {
     all_applicable_confirmed: bool,
-    already_migrated_to_catalog_revision: bool,
+    last_provider_scope_revision: u64,
     excluded_provider: bool,
     excluded_account: bool,
 }
@@ -138,6 +140,7 @@ struct LegacyScope {
 enum Target {
     HostAuthorizedDailyActivityCandidate,
     Excluded,
+    AlreadyConsidered,
     Unreviewed,
 }
 
@@ -159,12 +162,11 @@ fn workbuddy_intl_activities_cannot_become_a_generic_daily_claim() {
 }
 
 fn restore_in_fixture(scope: LegacyScope, observed: (&str, &str, &str, u64)) -> Target {
-    if scope.excluded_provider
-        || scope.excluded_account
-        || !scope.all_applicable_confirmed
-        || scope.already_migrated_to_catalog_revision
-    {
+    if scope.excluded_provider || scope.excluded_account || !scope.all_applicable_confirmed {
         return Target::Excluded;
+    }
+    if scope.last_provider_scope_revision >= V373_PROVIDER_SCOPE_REVISION {
+        return Target::AlreadyConsidered;
     }
     if observed != WORKBUDDY_INTL_PIN {
         return Target::Unreviewed;
@@ -177,7 +179,7 @@ fn restore_in_fixture(scope: LegacyScope, observed: (&str, &str, &str, u64)) -> 
 fn legacy_all_applicable_intent_recognizes_workbuddy_intl_without_overriding_exclusions() {
     let all = LegacyScope {
         all_applicable_confirmed: true,
-        already_migrated_to_catalog_revision: false,
+        last_provider_scope_revision: 6,
         excluded_provider: false,
         excluded_account: false,
     };
@@ -198,16 +200,30 @@ fn legacy_all_applicable_intent_recognizes_workbuddy_intl_without_overriding_exc
             all_applicable_confirmed: false,
             ..all
         },
-        LegacyScope {
-            already_migrated_to_catalog_revision: true,
-            ..all
-        },
     ] {
         assert_eq!(
             restore_in_fixture(excluded, WORKBUDDY_INTL_PIN),
             Target::Excluded
         );
     }
+    let migrated = LegacyScope {
+        last_provider_scope_revision: V373_PROVIDER_SCOPE_REVISION,
+        ..all
+    };
+    assert_eq!(
+        restore_in_fixture(migrated, WORKBUDDY_INTL_PIN),
+        Target::AlreadyConsidered
+    );
+    assert_eq!(
+        restore_in_fixture(
+            LegacyScope {
+                excluded_account: true,
+                ..migrated
+            },
+            WORKBUDDY_INTL_PIN
+        ),
+        Target::Excluded
+    );
     let (id, version, digest, rev) = WORKBUDDY_INTL_PIN;
     assert_eq!(
         restore_in_fixture(all, (id, "unknown-version", digest, rev)),
