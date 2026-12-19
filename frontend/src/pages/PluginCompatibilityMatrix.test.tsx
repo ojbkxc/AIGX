@@ -17,11 +17,11 @@ function renderPage() {
 describe('PluginCompatibilityMatrix page', () => {
   it('shows all original packages with four-state verdicts, blockers and evidence', () => {
     renderPage();
-    expect(screen.getByTestId('compat-summary-total').textContent).toContain('8');
+    expect(screen.getByTestId('compat-summary-total').textContent).toContain('17');
     expect(screen.getByTestId('compat-summary-通过').textContent).toContain('0');
-    expect(screen.getByTestId('compat-summary-不适用').textContent).toContain('1');
-    expect(screen.getByTestId('compat-summary-未验证').textContent).toContain('4');
-    expect(screen.getByTestId('compat-summary-阻塞').textContent).toContain('3');
+    expect(screen.getByTestId('compat-summary-不适用').textContent).toContain('5');
+    expect(screen.getByTestId('compat-summary-未验证').textContent).toContain('6');
+    expect(screen.getByTestId('compat-summary-阻塞').textContent).toContain('6');
 
     expect(screen.getByTestId('compat-verdict-atomcode').textContent).toBe('未验证');
     expect(screen.getByTestId('compat-offline-atomcode').textContent).toBe('仅离线证据');
@@ -32,6 +32,15 @@ describe('PluginCompatibilityMatrix page', () => {
     expect(screen.getByTestId('compat-verdict-ai-status-watch-js').textContent).toBe('未验证');
     expect(screen.getByTestId('compat-verdict-ai-status-watch-zip').textContent).toBe('阻塞');
     expect(screen.getByTestId('compat-verdict-magpie-litellm').textContent).toBe('未验证');
+    expect(screen.getByTestId('compat-verdict-workbuddy').textContent).toBe('阻塞');
+    expect(screen.getByTestId('compat-verdict-workbuddy-intl').textContent).toBe('阻塞');
+    expect(screen.getByTestId('compat-verdict-raccoon').textContent).toBe('阻塞');
+    expect(screen.getByTestId('compat-verdict-loomy').textContent).toBe('未验证');
+    expect(screen.getByTestId('compat-verdict-magpie-community-provider').textContent).toBe('未验证');
+    expect(screen.getByTestId('compat-verdict-magpie-community-hooks').textContent).toBe('不适用');
+    expect(screen.getByTestId('compat-verdict-magpie-community-tools').textContent).toBe('不适用');
+    expect(screen.getByTestId('compat-verdict-magpie-community-agents').textContent).toBe('不适用');
+    expect(screen.getByTestId('compat-verdict-magpie-community-pages').textContent).toBe('不适用');
   });
 
   it('labels synthetic previews and missing original bytes as blockers, never as passed', () => {

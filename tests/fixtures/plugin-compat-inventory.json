@@ -1,0 +1,4106 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-19",
+  "purpose": "Fixed upstream plugin compatibility inventory for tests and future implementation members. Facts are pinned to immutable commits/release assets; no runtime code is generated from this file.",
+  "sources": {
+    "agent2providers": {
+      "repository": "https://github.com/ProvidersPlugin/Agent2Providers",
+      "release": "v3.5.0-beta.2",
+      "commit": "694d5d95e2ad721dc0980bf114997d507e5997fa",
+      "releasePublishedAt": "2026-11-18T15:52:03Z",
+      "releaseUrl": "https://github.com/ProvidersPlugin/Agent2Providers/releases/tag/v3.5.0-beta.2",
+      "tagRefUrl": "https://api.github.com/repos/ProvidersPlugin/Agent2Providers/git/refs/tags/v3.5.0-beta.2"
+    },
+    "agent2api": {
+      "version": "3.7.2",
+      "commit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+      "manifestSource": "desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs",
+      "manifestUrl": "https://github.com/aimod-cc/Agent2API/blob/d11b649bac0042cc5afbe8e0b36de5fedfd6f8db/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs",
+      "retiredCapabilities": [
+        "credentials.legacy-import.v1",
+        "credential.codearts-refresh.v1"
+      ]
+    },
+    "magpieCommunity": {
+      "repository": "https://github.com/magpie-community/plugins",
+      "commit": "e66e09178e9407326fd5fc881a0d1284f09badd0",
+      "commitDate": "2026-12-19T03:21:30Z",
+      "tarballUrl": "https://codeload.github.com/magpie-community/plugins/tar.gz/e66e09178e9407326fd5fc881a0d1284f09badd0"
+    }
+  },
+  "digestAlgorithms": {
+    "sha256": "Lowercase hex SHA-256 of the exact file bytes.",
+    "sourceTree": "sha256 over UTF-8 lines '<file_sha256>  <byte_length>  <relative_posix_path>\\n' (two spaces between fields), for every regular file under the directory, sorted ascending by relative_posix_path; forward slashes; no files excluded."
+  },
+  "implementationBaselines": {
+    "modelCatalog": {
+      "reference": "task #31 commit a211cf54fd270dd4b1ed3526fe542ab7cb97380a",
+      "source": "src/plugin_package/account_registry.rs, src/plugin_package/catalog_runtime.rs",
+      "limits": {
+        "maxModelsPerAccount": 1024,
+        "maxModelIdBytes": 512,
+        "maxModelBytes": 262144,
+        "maxAliasesPerAccount": 1024,
+        "maxAliasBytes": 262144,
+        "maxCatalogRevision": 4096
+      },
+      "errorCodes": [
+        "not_refreshed",
+        "incomplete"
+      ],
+      "note": "Replaces the older 32 models / 128 B model id / 2048 B total bytes / 32 aliases / 256 revision limits. The overview page first-screen read cap of 32 active accounts is a UI read bound, not a catalog limit."
+    }
+  },
+  "agent2providers": [
+    {
+      "id": "workbuddy",
+      "providerId": "workbuddy",
+      "package": "agent2api-wasm-workbuddy",
+      "name": "WorkBuddy 国内版",
+      "version": "0.1.0-beta.1",
+      "releaseAsset": {
+        "file": "agent2api-wasm-workbuddy-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "url": "https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-workbuddy-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "bytes": 1211649,
+        "sha256": "d216c1fef7484128054455f33863a38f083ccbd85eddd2367faed564e0aa69ae",
+        "releaseDigest": "sha256:d216c1fef7484128054455f33863a38f083ccbd85eddd2367faed564e0aa69ae"
+      },
+      "packJson": {
+        "file": "pack.json",
+        "bytes": 947,
+        "sha256": "e4c7c8e46dea24c1bc9d1a45ec6f908a4cc76719ded467a9007b60646b365065",
+        "id": "agent2api-wasm-workbuddy",
+        "name": "WorkBuddy 国内版",
+        "description": "独立的 WorkBuddy 国内版：网页登录、凭据快照导入、自动续期、模型目录、对话与图片、积分、签到和成长任务。旅行排程由主程序按账号执行；本机导入只读固定文件，不需额外授权，加密登录态请改用网页登录。",
+        "version": "0.1.0-beta.1",
+        "protocol": 1,
+        "license": null,
+        "providers": [
+          {
+            "id": "workbuddy",
+            "label": "WorkBuddy 国内版",
+            "order": 15,
+            "default_enabled": true
+          }
+        ],
+        "entry": {
+          "wasm32-unknown-unknown": "workbuddy.wasm"
+        },
+        "icons": "assets",
+        "homepage": "https://github.com/ProvidersPlugin/Agent2Providers",
+        "signature": {
+          "algorithm": "ed25519",
+          "keyId": "official-2026",
+          "value": "oHeWsrpFjhvdQNOvJMtyJs4FZuvu2+ZEf755E+Sp6b89DAPU1ox7yqiNnhHsc4tkOeQvp/xOGSjJlS3IrKiHDA==",
+          "target": "wasm32-unknown-unknown"
+        }
+      },
+      "wasmJson": {
+        "file": "wasm.json",
+        "bytes": 782,
+        "sha256": "1c6ec22e1fc000a56c6d56e7051a539d2f909743ba12ca6ef100b2b1a771d760",
+        "abi": 1,
+        "verified": false,
+        "requires": [
+          "http.v1",
+          "http.timeout.v1",
+          "accounts.cas.v1",
+          "accounts.identity.v1",
+          "clock.v1",
+          "random.v1",
+          "locks.v1",
+          "state.v1",
+          "catalog.v1",
+          "chat.stream.v1",
+          "protocol.convert.v1",
+          "errors.v1",
+          "tasks.v1",
+          "login.forms.v1",
+          "login.interaction.v1",
+          "native.helpers.v1",
+          "desktop.credentials.v1",
+          "images.v1",
+          "resources.v1",
+          "resources.fetch-public.v1",
+          "credentials.legacy-import.v1"
+        ],
+        "origins": [
+          "https://www.workbuddy.cn",
+          "https://copilot.tencent.com",
+          "https://www.codebuddy.cn",
+          "https://wb.tencentbuddy.com",
+          "https://static.workbuddy.cn",
+          "https://acc-1258344699.cos.accelerate.myqcloud.com"
+        ],
+        "helpers": [
+          "desktop.credentials.workbuddy.v1"
+        ],
+        "memory_mib": 64,
+        "concurrency": 8
+      },
+      "wasmEntry": {
+        "file": "workbuddy.wasm",
+        "bytes": 1182724,
+        "sha256": "bb496ab557e8203fef0b90e857afd15e65fd8a2d5bd92b3573eddc9dac881cf4"
+      },
+      "archiveFiles": [
+        {
+          "path": "assets/logo.png",
+          "bytes": 23166,
+          "sha256": "e4c96f330555e715aff272271d19090c3d83423c0c13fad06e2de0784da52396"
+        },
+        {
+          "path": "licenses/Sliverkiss-workbuddy2api-MIT.txt",
+          "bytes": 1067,
+          "sha256": "e6c0ba28aafe3af5051b813e028d7d8f91a0d503ebfc00b643be09c3e1110eff"
+        },
+        {
+          "path": "licenses/WorkBuddy2API-Hub-MIT.txt",
+          "bytes": 1056,
+          "sha256": "1126322e2cc8d165adc4c792eeb195717de2bcc7b39be1ce77959d78e87ef685"
+        },
+        {
+          "path": "licenses/magpie-MIT.txt",
+          "bytes": 1063,
+          "sha256": "79d2c8444715d4bc453ec4f8a0aaf2051a4c1ee5ac08f5bd2e5848aef87c7572"
+        },
+        {
+          "path": "pack.json",
+          "bytes": 947,
+          "sha256": "e4c7c8e46dea24c1bc9d1a45ec6f908a4cc76719ded467a9007b60646b365065"
+        },
+        {
+          "path": "wasm.json",
+          "bytes": 782,
+          "sha256": "1c6ec22e1fc000a56c6d56e7051a539d2f909743ba12ca6ef100b2b1a771d760"
+        },
+        {
+          "path": "workbuddy.wasm",
+          "bytes": 1182724,
+          "sha256": "bb496ab557e8203fef0b90e857afd15e65fd8a2d5bd92b3573eddc9dac881cf4"
+        }
+      ],
+      "loginAndRenewalNotes": "login.forms.v1 + login.interaction.v1; desktop credential helper desktop.credentials.workbuddy.v1; tasks.v1 (growth tasks); retired credentials.legacy-import.v1.",
+      "manifestAudit": {
+        "agent2apiVersion": "3.7.2",
+        "agent2apiCommit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+        "status": "rejected",
+        "reasons": [
+          "retired_capability:credentials.legacy-import.v1"
+        ],
+        "requiresCount": 21,
+        "retiredCapabilities": [
+          "credentials.legacy-import.v1"
+        ],
+        "unknownCapabilities": [],
+        "missingDependencies": [],
+        "helperChecks": [
+          {
+            "capability": "desktop.credentials.v1",
+            "expectedHelper": "desktop.credentials.workbuddy.v1",
+            "present": true,
+            "helperMatches": true
+          }
+        ],
+        "memoryMib": 64,
+        "concurrency": 8,
+        "originCount": 6,
+        "notes": "Manifest validation follows Agent2API v3.7.2 manifest.rs: retired capabilities are rejected before dependency/helper checks."
+      }
+    },
+    {
+      "id": "workbuddy-intl",
+      "providerId": "workbuddy-intl",
+      "package": "agent2api-wasm-workbuddy-intl",
+      "name": "WorkBuddy 国际版",
+      "version": "0.1.0-beta.1",
+      "releaseAsset": {
+        "file": "agent2api-wasm-workbuddy-intl-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "url": "https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-workbuddy-intl-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "bytes": 971310,
+        "sha256": "f195275223fa21e50db57c14102b8c292f72b147cc9d8b0e129116d6640abed9",
+        "releaseDigest": "sha256:f195275223fa21e50db57c14102b8c292f72b147cc9d8b0e129116d6640abed9"
+      },
+      "packJson": {
+        "file": "pack.json",
+        "bytes": 886,
+        "sha256": "b1e57213a862568dd6104368a9e930233795904a683b5aafa9ca36ca131b53f9",
+        "id": "agent2api-wasm-workbuddy-intl",
+        "name": "WorkBuddy 国际版",
+        "description": "WorkBuddy 国际版独立包：官方授权、登录快照、续期、目录、对话与图片、积分、搜索及每日活跃。保活只使用主程序授权的模型清单，不包含国内成长任务。",
+        "version": "0.1.0-beta.1",
+        "protocol": 1,
+        "license": null,
+        "providers": [
+          {
+            "id": "workbuddy-intl",
+            "label": "WorkBuddy 国际版",
+            "order": 16,
+            "default_enabled": true
+          }
+        ],
+        "entry": {
+          "wasm32-unknown-unknown": "workbuddy-intl.wasm"
+        },
+        "icons": "assets",
+        "homepage": "https://github.com/ProvidersPlugin/Agent2Providers",
+        "signature": {
+          "algorithm": "ed25519",
+          "keyId": "official-2026",
+          "value": "c96goyzKLnhyKhyfV5KkX6BX90dfF+UmZ/GKDG4F95bZxqxj6gLDJOeiPSuqNOGZCjpnZ1eIOcw7C/58R+kmAg==",
+          "target": "wasm32-unknown-unknown"
+        }
+      },
+      "wasmJson": {
+        "file": "wasm.json",
+        "bytes": 580,
+        "sha256": "bf5ae12bf6dd68e4f882573a3ac07622990b8ef9083e9e671ce65cf4fa346226",
+        "abi": 1,
+        "verified": false,
+        "requires": [
+          "http.v1",
+          "http.timeout.v1",
+          "accounts.cas.v1",
+          "accounts.identity.v1",
+          "clock.v1",
+          "random.v1",
+          "locks.v1",
+          "state.v1",
+          "catalog.v1",
+          "chat.stream.v1",
+          "protocol.convert.v1",
+          "errors.v1",
+          "login.forms.v1",
+          "login.interaction.v1",
+          "native.helpers.v1",
+          "desktop.credentials.v1",
+          "images.v1",
+          "resources.v1",
+          "resources.fetch-public.v1",
+          "credentials.legacy-import.v1"
+        ],
+        "origins": [
+          "https://www.workbuddy.ai"
+        ],
+        "helpers": [
+          "desktop.credentials.workbuddy-intl.v1"
+        ],
+        "memory_mib": 64,
+        "concurrency": 8
+      },
+      "wasmEntry": {
+        "file": "workbuddy-intl.wasm",
+        "bytes": 907987,
+        "sha256": "a012b2150d0dbb9ef7160fb241abf4388940313e16ac0b7cbeaffe7452f6d392"
+      },
+      "archiveFiles": [
+        {
+          "path": "assets/logo.png",
+          "bytes": 23166,
+          "sha256": "e4c96f330555e715aff272271d19090c3d83423c0c13fad06e2de0784da52396"
+        },
+        {
+          "path": "licenses/AGPL-3.0-only.txt",
+          "bytes": 34523,
+          "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+        },
+        {
+          "path": "licenses/Sliverkiss-workbuddy2api-MIT.txt",
+          "bytes": 1067,
+          "sha256": "e6c0ba28aafe3af5051b813e028d7d8f91a0d503ebfc00b643be09c3e1110eff"
+        },
+        {
+          "path": "licenses/WorkBuddy2API-Hub-MIT.txt",
+          "bytes": 1056,
+          "sha256": "1126322e2cc8d165adc4c792eeb195717de2bcc7b39be1ce77959d78e87ef685"
+        },
+        {
+          "path": "licenses/magpie-MIT.txt",
+          "bytes": 1063,
+          "sha256": "79d2c8444715d4bc453ec4f8a0aaf2051a4c1ee5ac08f5bd2e5848aef87c7572"
+        },
+        {
+          "path": "pack.json",
+          "bytes": 886,
+          "sha256": "b1e57213a862568dd6104368a9e930233795904a683b5aafa9ca36ca131b53f9"
+        },
+        {
+          "path": "wasm.json",
+          "bytes": 580,
+          "sha256": "bf5ae12bf6dd68e4f882573a3ac07622990b8ef9083e9e671ce65cf4fa346226"
+        },
+        {
+          "path": "workbuddy-intl.wasm",
+          "bytes": 907987,
+          "sha256": "a012b2150d0dbb9ef7160fb241abf4388940313e16ac0b7cbeaffe7452f6d392"
+        }
+      ],
+      "loginAndRenewalNotes": "login.forms.v1 + login.interaction.v1; desktop credential helper desktop.credentials.workbuddy-intl.v1; no tasks.v1; retired credentials.legacy-import.v1.",
+      "manifestAudit": {
+        "agent2apiVersion": "3.7.2",
+        "agent2apiCommit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+        "status": "rejected",
+        "reasons": [
+          "retired_capability:credentials.legacy-import.v1"
+        ],
+        "requiresCount": 20,
+        "retiredCapabilities": [
+          "credentials.legacy-import.v1"
+        ],
+        "unknownCapabilities": [],
+        "missingDependencies": [],
+        "helperChecks": [
+          {
+            "capability": "desktop.credentials.v1",
+            "expectedHelper": "desktop.credentials.workbuddy-intl.v1",
+            "present": true,
+            "helperMatches": true
+          }
+        ],
+        "memoryMib": 64,
+        "concurrency": 8,
+        "originCount": 1,
+        "notes": "Manifest validation follows Agent2API v3.7.2 manifest.rs: retired capabilities are rejected before dependency/helper checks."
+      }
+    },
+    {
+      "id": "raccoon",
+      "providerId": "raccoon",
+      "package": "agent2api-wasm-raccoon",
+      "name": "小浣熊 Raccoon",
+      "version": "0.1.0-beta.1",
+      "releaseAsset": {
+        "file": "agent2api-wasm-raccoon-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "url": "https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-raccoon-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "bytes": 758385,
+        "sha256": "ceb90c726310deb5ecd4e7861ccb27311bea2c67a06f7460186d3f956880b9ff",
+        "releaseDigest": "sha256:ceb90c726310deb5ecd4e7861ccb27311bea2c67a06f7460186d3f956880b9ff"
+      },
+      "packJson": {
+        "file": "pack.json",
+        "bytes": 975,
+        "sha256": "ac557fcdcccb681f93d5ed90d49adec14ed9229cbf23a7c5a9b988e11deed7d6",
+        "id": "agent2api-wasm-raccoon",
+        "name": "小浣熊 Raccoon",
+        "description": "独立小浣熊提供商，包含桌面应用内网页登录、凭据导入、旧令牌续期、对话、图片生成及编辑、模型目录、积分和登录奖励。本机实时引用经独立授权后可续期并安全写回；IAM 凭据仍须重新登录，另有显式旧环境凭据导入入口，未经真实账号验收。",
+        "version": "0.1.0-beta.1",
+        "protocol": 1,
+        "license": null,
+        "providers": [
+          {
+            "id": "raccoon",
+            "label": "小浣熊",
+            "order": 7,
+            "default_enabled": true
+          }
+        ],
+        "entry": {
+          "wasm32-unknown-unknown": "raccoon.wasm"
+        },
+        "icons": "assets",
+        "homepage": "https://github.com/ProvidersPlugin/Agent2Providers",
+        "signature": {
+          "algorithm": "ed25519",
+          "keyId": "official-2026",
+          "value": "46OPMGetX0cmZ9XAup24oygXdRICXx6no+ztzEEnGJaw4XLI0xH3LEY4FGbw28yKgfP40bW1Mq2qmwKzXn0VAw==",
+          "target": "wasm32-unknown-unknown"
+        }
+      },
+      "wasmJson": {
+        "file": "wasm.json",
+        "bytes": 672,
+        "sha256": "2b2c90dcb338a95d65faf120381c77a99a41df13400cbf1940824854dc4eb3c7",
+        "abi": 1,
+        "verified": false,
+        "requires": [
+          "http.v1",
+          "http.timeout.v1",
+          "accounts.cas.v1",
+          "accounts.identity.v1",
+          "clock.v1",
+          "random.v1",
+          "locks.v1",
+          "state.v1",
+          "catalog.v1",
+          "settings.v1",
+          "settings.schema.v1",
+          "runtime.platform.v1",
+          "runtime.architecture.v1",
+          "chat.stream.v1",
+          "errors.v1",
+          "login.forms.v1",
+          "login.interaction.v1",
+          "native.helpers.v1",
+          "desktop.credentials.v1",
+          "images.v1",
+          "resources.v1",
+          "resources.fetch-public.v1",
+          "credentials.legacy-import.v1"
+        ],
+        "origins": [
+          "https://xiaohuanxiong.com"
+        ],
+        "helpers": [
+          "desktop.credentials.raccoon.v1",
+          "desktop.refresh.raccoon.v1"
+        ],
+        "memory_mib": 64,
+        "concurrency": 8
+      },
+      "wasmEntry": {
+        "file": "raccoon.wasm",
+        "bytes": 699434,
+        "sha256": "dac40c3d3f1fd02ca39275823015ebfa3ac729f065c1d3af19be191b6cf2d70d"
+      },
+      "archiveFiles": [
+        {
+          "path": "assets/logo.png",
+          "bytes": 55660,
+          "sha256": "2649d5b627b6fd3fbca1137e4e8f440bc1d9369faed10c76da611e71b2709831"
+        },
+        {
+          "path": "licenses/magpie-community-MIT.txt",
+          "bytes": 1086,
+          "sha256": "5e8730b694ba31696dd68d693f8bf5e2c75f7e40fd5f6fbc3f067cf9490b24fb"
+        },
+        {
+          "path": "pack.json",
+          "bytes": 975,
+          "sha256": "ac557fcdcccb681f93d5ed90d49adec14ed9229cbf23a7c5a9b988e11deed7d6"
+        },
+        {
+          "path": "raccoon.wasm",
+          "bytes": 699434,
+          "sha256": "dac40c3d3f1fd02ca39275823015ebfa3ac729f065c1d3af19be191b6cf2d70d"
+        },
+        {
+          "path": "wasm.json",
+          "bytes": 672,
+          "sha256": "2b2c90dcb338a95d65faf120381c77a99a41df13400cbf1940824854dc4eb3c7"
+        }
+      ],
+      "loginAndRenewalNotes": "login.forms.v1 + login.interaction.v1; A2A host injects payload.callbackOrigin=http://127.0.0.1:<loopback_port> for login.start payload.mode==\"external\"; desktop credentials and refresh helpers; retired credentials.legacy-import.v1.",
+      "manifestAudit": {
+        "agent2apiVersion": "3.7.2",
+        "agent2apiCommit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+        "status": "rejected",
+        "reasons": [
+          "retired_capability:credentials.legacy-import.v1"
+        ],
+        "requiresCount": 23,
+        "retiredCapabilities": [
+          "credentials.legacy-import.v1"
+        ],
+        "unknownCapabilities": [],
+        "missingDependencies": [],
+        "helperChecks": [
+          {
+            "capability": "desktop.credentials.v1",
+            "expectedHelper": "desktop.credentials.raccoon.v1",
+            "present": true,
+            "helperMatches": true
+          },
+          {
+            "capability": "desktop.refresh.raccoon.v1",
+            "expectedHelper": "desktop.refresh.raccoon.v1",
+            "present": true,
+            "helperMatches": true
+          }
+        ],
+        "memoryMib": 64,
+        "concurrency": 8,
+        "originCount": 1,
+        "notes": "Manifest validation follows Agent2API v3.7.2 manifest.rs: retired capabilities are rejected before dependency/helper checks."
+      }
+    },
+    {
+      "id": "loomy",
+      "providerId": "loomy",
+      "package": "agent2api-wasm-loomy",
+      "name": "Loomy",
+      "version": "0.1.0-beta.1",
+      "releaseAsset": {
+        "file": "agent2api-wasm-loomy-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "url": "https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-loomy-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "bytes": 588245,
+        "sha256": "0727877ee10fafc62840281fe518de75814bd7cc149e29cba3e30646f3bc6710",
+        "releaseDigest": "sha256:0727877ee10fafc62840281fe518de75814bd7cc149e29cba3e30646f3bc6710"
+      },
+      "packJson": {
+        "file": "pack.json",
+        "bytes": 836,
+        "sha256": "8d01cc911d48855df7ce6af3c02e034231dfa9959bd0a9e14e0fe2261f76d131",
+        "id": "agent2api-wasm-loomy",
+        "name": "Loomy",
+        "description": "独立的 Loomy 提供商，支持短信、密码与本机登录快照导入、Chat 与 Messages 对话、账号模型目录、双钱包积分、每日登录积分、新手任务及图片生成和参考图编辑。",
+        "version": "0.1.0-beta.1",
+        "protocol": 1,
+        "license": null,
+        "providers": [
+          {
+            "id": "loomy",
+            "label": "Loomy",
+            "order": 5,
+            "default_enabled": true
+          }
+        ],
+        "entry": {
+          "wasm32-unknown-unknown": "loomy.wasm"
+        },
+        "icons": "assets",
+        "homepage": "https://github.com/ProvidersPlugin/Agent2Providers",
+        "signature": {
+          "algorithm": "ed25519",
+          "keyId": "official-2026",
+          "value": "Y7gHXnzLDvh2DAftdSMsndzmXof1YmFuEe7SQwdAx3nleFofeQ5tXMPIn7STce6jj6Zf8IMipuxEF+5iInmsAA==",
+          "target": "wasm32-unknown-unknown"
+        }
+      },
+      "wasmJson": {
+        "file": "wasm.json",
+        "bytes": 606,
+        "sha256": "d9cf7003f0f40d588b5c34eb4782216785b0e32a971794849bcaf633bafb29b4",
+        "abi": 1,
+        "verified": false,
+        "requires": [
+          "http.v1",
+          "accounts.cas.v1",
+          "accounts.identity.v1",
+          "locks.v1",
+          "clock.v1",
+          "random.v1",
+          "state.v1",
+          "catalog.v1",
+          "catalog.accounts.v1",
+          "chat.stream.v1",
+          "protocol.convert.v1",
+          "errors.v1",
+          "login.forms.v1",
+          "login.sms.v1",
+          "login.interaction.v1",
+          "images.v1",
+          "resources.v1",
+          "resources.fetch-public.v1",
+          "native.helpers.v1",
+          "desktop.credentials.v1"
+        ],
+        "origins": [
+          "https://account.xfinfr.com",
+          "https://loomyad.xunfei.cn"
+        ],
+        "helpers": [
+          "desktop.credentials.loomy.v1"
+        ],
+        "memory_mib": 64,
+        "concurrency": 8
+      },
+      "wasmEntry": {
+        "file": "loomy.wasm",
+        "bytes": 514897,
+        "sha256": "800da96e801ad8b498380310ed03dd5d4b39feddf9cdcab2579a7648d513c391"
+      },
+      "archiveFiles": [
+        {
+          "path": "assets/logo.png",
+          "bytes": 71494,
+          "sha256": "2ed89c331344b3d9393621b90de397e6389487d17a0c8ef4dbc3b9adea433921"
+        },
+        {
+          "path": "loomy.wasm",
+          "bytes": 514897,
+          "sha256": "800da96e801ad8b498380310ed03dd5d4b39feddf9cdcab2579a7648d513c391"
+        },
+        {
+          "path": "pack.json",
+          "bytes": 836,
+          "sha256": "8d01cc911d48855df7ce6af3c02e034231dfa9959bd0a9e14e0fe2261f76d131"
+        },
+        {
+          "path": "wasm.json",
+          "bytes": 606,
+          "sha256": "d9cf7003f0f40d588b5c34eb4782216785b0e32a971794849bcaf633bafb29b4"
+        }
+      ],
+      "loginAndRenewalNotes": "login.forms.v1 + login.sms.v1 + login.interaction.v1; A2A host SMS actions login.sms.send/login.sms.verify require payload.methodIndex matching the current login task; helper desktop.credentials.loomy.v1.",
+      "manifestAudit": {
+        "agent2apiVersion": "3.7.2",
+        "agent2apiCommit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+        "status": "format_supported",
+        "reasons": [],
+        "requiresCount": 20,
+        "retiredCapabilities": [],
+        "unknownCapabilities": [],
+        "missingDependencies": [],
+        "helperChecks": [
+          {
+            "capability": "desktop.credentials.v1",
+            "expectedHelper": "desktop.credentials.loomy.v1",
+            "present": true,
+            "helperMatches": true
+          }
+        ],
+        "memoryMib": 64,
+        "concurrency": 8,
+        "originCount": 2,
+        "notes": "Manifest validation follows Agent2API v3.7.2 manifest.rs: retired capabilities are rejected before dependency/helper checks."
+      }
+    },
+    {
+      "id": "codearts",
+      "providerId": "codearts",
+      "package": "agent2api-wasm-codearts",
+      "name": "CodeArts",
+      "version": "0.1.0-beta.1",
+      "releaseAsset": {
+        "file": "agent2api-wasm-codearts-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "url": "https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-codearts-0.1.0-beta.1-wasm32-unknown-unknown.zip",
+        "bytes": 706865,
+        "sha256": "ba0df16bd0a579ef0ea6d71408dd07d4cccb39e2d65357d784d045cd0194f5c1",
+        "releaseDigest": "sha256:ba0df16bd0a579ef0ea6d71408dd07d4cccb39e2d65357d784d045cd0194f5c1"
+      },
+      "packJson": {
+        "file": "pack.json",
+        "bytes": 903,
+        "sha256": "1e6d22cde9935985ae68262e99e41641087dd167847e958fdfb90ac466de7953",
+        "id": "agent2api-wasm-codearts",
+        "name": "CodeArts",
+        "description": "完整对话与会话心跳、官方网页登录和受控自动续期、账号隔离模型目录、余额、每日福利及新手礼。领取结果回读确认，一次性材料结果不明不重发；尚未进行真实账号验收。",
+        "version": "0.1.0-beta.1",
+        "protocol": 1,
+        "license": "AGPL-3.0-only",
+        "providers": [
+          {
+            "id": "codearts",
+            "label": "CodeArts",
+            "order": 28,
+            "default_enabled": false
+          }
+        ],
+        "entry": {
+          "wasm32-unknown-unknown": "codearts.wasm"
+        },
+        "icons": "assets",
+        "homepage": "https://github.com/ProvidersPlugin/Agent2Providers",
+        "signature": {
+          "algorithm": "ed25519",
+          "keyId": "official-2026",
+          "value": "hmzLDlm+eeX++auKbn5wnfaY7iUUVt9Q6aRu5CWwhie7ca6cxSk2dhTgW4tivu9jIYHfSC1VHTjlrCCCsS0CCA==",
+          "target": "wasm32-unknown-unknown"
+        }
+      },
+      "wasmJson": {
+        "file": "wasm.json",
+        "bytes": 580,
+        "sha256": "c8ea848e54696fdc5e2f351256175f1bd429761cb394884ce9b2b91b0744ea41",
+        "abi": 1,
+        "verified": false,
+        "requires": [
+          "http.v1",
+          "http.timeout.v1",
+          "accounts.cas.v1",
+          "accounts.identity.v1",
+          "clock.v1",
+          "random.v1",
+          "locks.v1",
+          "state.v1",
+          "catalog.v1",
+          "catalog.accounts.v1",
+          "login.forms.v1",
+          "errors.v1",
+          "credential.codearts-refresh.v1",
+          "chat.stream.v1",
+          "request.context.v1",
+          "sessions.v1",
+          "http.codearts-session.v1",
+          "login.codearts.v1"
+        ],
+        "origins": [
+          "https://snap-access.cn-north-4.myhuaweicloud.com",
+          "https://opengw.developer.huaweicloud.com"
+        ],
+        "helpers": [],
+        "memory_mib": 64,
+        "concurrency": 8
+      },
+      "wasmEntry": {
+        "file": "codearts.wasm",
+        "bytes": 606258,
+        "sha256": "fbc3af1c45cabebe910e405ba301262b73aac5bbc7fa0c65775d843190b08760"
+      },
+      "archiveFiles": [
+        {
+          "path": "assets/codearts.png",
+          "bytes": 29390,
+          "sha256": "90a52805bcac3266d566893ccf77a2274fdd0ebfa0bdd91e24a5cc4274511457"
+        },
+        {
+          "path": "assets/logo.png",
+          "bytes": 29390,
+          "sha256": "90a52805bcac3266d566893ccf77a2274fdd0ebfa0bdd91e24a5cc4274511457"
+        },
+        {
+          "path": "codearts.wasm",
+          "bytes": 606258,
+          "sha256": "fbc3af1c45cabebe910e405ba301262b73aac5bbc7fa0c65775d843190b08760"
+        },
+        {
+          "path": "licenses/AGPL-3.0.txt",
+          "bytes": 34523,
+          "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+        },
+        {
+          "path": "licenses/SOURCES.json",
+          "bytes": 3865,
+          "sha256": "737acc610c7603467f7d19aaae8f3e3d894a77838a11b7ef8815ea41cf88bb53"
+        },
+        {
+          "path": "licenses/p256-MIT.txt",
+          "bytes": 1070,
+          "sha256": "233b95ccbf90dc67e32f3e8995c489f6312d9191ebd141a931c3b684f1e3be6d"
+        },
+        {
+          "path": "pack.json",
+          "bytes": 903,
+          "sha256": "1e6d22cde9935985ae68262e99e41641087dd167847e958fdfb90ac466de7953"
+        },
+        {
+          "path": "wasm.json",
+          "bytes": 580,
+          "sha256": "c8ea848e54696fdc5e2f351256175f1bd429761cb394884ce9b2b91b0744ea41"
+        }
+      ],
+      "loginAndRenewalNotes": "A2A host-managed codearts.login.start|poll|callback|cancel (method \"browser\", methodIndex 1, loopback /oauth/callback, no-state path binding); http.codearts-session.v1 + sessions.v1; WASM calls host method credential.codearts.refresh; retired credential.codearts-refresh.v1.",
+      "manifestAudit": {
+        "agent2apiVersion": "3.7.2",
+        "agent2apiCommit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
+        "status": "rejected",
+        "reasons": [
+          "retired_capability:credential.codearts-refresh.v1"
+        ],
+        "requiresCount": 18,
+        "retiredCapabilities": [
+          "credential.codearts-refresh.v1"
+        ],
+        "unknownCapabilities": [],
+        "missingDependencies": [],
+        "helperChecks": [],
+        "memoryMib": 64,
+        "concurrency": 8,
+        "originCount": 2,
+        "notes": "Manifest validation follows Agent2API v3.7.2 manifest.rs: retired capabilities are rejected before dependency/helper checks."
+      }
+    }
+  ],
+  "magpieCommunity": {
+    "commit": "e66e09178e9407326fd5fc881a0d1284f09badd0",
+    "counts": {
+      "totalPackages": 161,
+      "byPrimaryCategory": {
+        "agent": 33,
+        "hooks": 6,
+        "middleware": 23,
+        "page": 22,
+        "provider": 67,
+        "tools": 10
+      },
+      "byRole": {
+        "actions": 3,
+        "agent": 33,
+        "hooks": 11,
+        "middleware": 23,
+        "page": 37,
+        "panels": 1,
+        "provider": 67,
+        "tools": 11
+      },
+      "multiRolePackages": 19,
+      "skills": 4
+    },
+    "multiRolePackageDirs": [
+      "aelios",
+      "agent-office",
+      "atomcode",
+      "coding-daily",
+      "company-guard",
+      "fovea",
+      "kimi-desktop",
+      "layerfs",
+      "magnific-api",
+      "memorysql",
+      "notify",
+      "nowledge-mem",
+      "output-strategy",
+      "page-harnessweight",
+      "powercontext",
+      "privacy-gate",
+      "respire-memory",
+      "service-tier",
+      "session-title"
+    ],
+    "packages": [
+      {
+        "dir": "aelios",
+        "name": "@magpie-community/gateway-aelios",
+        "version": "0.1.3",
+        "primaryCategory": "hooks",
+        "roles": [
+          "hooks",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "e55cb9165e325c855f6ea1ff54f624c82984d05e875423190f308c507dd2f9d2",
+        "fileCount": 20,
+        "bytes": 205511,
+        "treeSha256": "126d47c1cf1b091590041dec1d7a439a1a66c8d5cc41f8635dec517c5b3c019f",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/aelios",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/aelios/package.json"
+      },
+      {
+        "dir": "aemeath",
+        "name": "@magpie-community/agent-aemeath",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "94862f9da5045ee18baf9bafe45eed6236a3644f1651ddf1b9608cc7b24cea35",
+        "fileCount": 4,
+        "bytes": 27309,
+        "treeSha256": "64a4833ceadeccbf656af87275f9c2dfc758959c085c029645e20c8f94586cb1",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/aemeath",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/aemeath/package.json"
+      },
+      {
+        "dir": "agent-agy",
+        "name": "@magpie-community/agent-agy",
+        "version": "0.2.1",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "b510292e35e393300a5b295cfc76ab972e558e065dd5320715fefb84cf1a73ed",
+        "fileCount": 4,
+        "bytes": 11082,
+        "treeSha256": "1d8b7f1dbc5c4ef2a2e2fda8c318dda77b5d4c1a93e560cb399bedce89aff150",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-agy",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-agy/package.json"
+      },
+      {
+        "dir": "agent-best-agent",
+        "name": "@magpie-community/agent-best-agent",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "32bbf3be9c89759988030d0def3267af604d16b51c2f34c423504b376843d08b",
+        "fileCount": 5,
+        "bytes": 47228,
+        "treeSha256": "0664c2737437ea5719b64cdb7b67c62fef7e92335940eb2db1b7e23b59434c16",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-best-agent",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-best-agent/package.json"
+      },
+      {
+        "dir": "agent-console",
+        "name": "@magpie-community/page-agent-console",
+        "version": "1.3.13",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "91e9d25b38482c81cef3e17b9e98227884f84cd9bed0f30978dae8b02f3f99d5",
+        "fileCount": 601,
+        "bytes": 8132456,
+        "treeSha256": "3be5386d86fba346a70f1e4d50d0a803413a2112d60734ecd14a3c50b4ea0fc8",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-console",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-console/package.json"
+      },
+      {
+        "dir": "agent-freefall",
+        "name": "@magpie-community/agent-freefall",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "fee652be56f68fa0b079a36a9d9ee53b4116a426929b135a1f2dac9cc61e72e3",
+        "fileCount": 4,
+        "bytes": 4616,
+        "treeSha256": "b9315da61b9024f9cb09db68629eed7d8e1f5d0fdd45e789d83bb961cc3b8bc0",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-freefall",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-freefall/package.json"
+      },
+      {
+        "dir": "agent-freehand",
+        "name": "@magpie-community/agent-freehand",
+        "version": "0.1.3",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "0ba36c0891de45bef321a9b2a619b159f271cfa19860ce1f1bba6adc81fb4846",
+        "fileCount": 4,
+        "bytes": 39425,
+        "treeSha256": "cae9c4c6c81247391045af21360e473943b55adc9c29b93892c02ba52594191c",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-freehand",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-freehand/package.json"
+      },
+      {
+        "dir": "agent-office",
+        "name": "@magpie-community/page-agent-office",
+        "version": "0.3.20",
+        "primaryCategory": "page",
+        "roles": [
+          "hooks",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "af8704c240884d4c8577474c8587ee4fcbd960a6489fe689a8752d66b5fcf480",
+        "fileCount": 123,
+        "bytes": 4868850,
+        "treeSha256": "04e9e7af676cd0509c74c17914a5b7e968012807b7cbfda1c64195df34d05f4a",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-office",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agent-office/package.json"
+      },
+      {
+        "dir": "agentcompass",
+        "name": "@magpie-community/gateway-agentcompass",
+        "version": "0.2.2",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "8841698303761cb73cb3784527f5320ed47888a25e06cdd441f00bb33ad8f21e",
+        "fileCount": 34,
+        "bytes": 910027,
+        "treeSha256": "f0db315cfdcff49676e962e4f01e6b81d554305da5db880424de9b7efd0da9d3",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agentcompass",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agentcompass/package.json"
+      },
+      {
+        "dir": "agnes",
+        "name": "@magpie-community/opencode-agnes-auth",
+        "version": "0.1.8",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "agnes",
+          "agnes-cn"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "agnes",
+          "agnes-cn"
+        ],
+        "packageJsonSha256": "95f6a5f8a6337772693798fed34e1296eb8494f41d5219077923ddffa443c4d2",
+        "fileCount": 12,
+        "bytes": 160335,
+        "treeSha256": "dbdbfffa6bb1a78e9ff8e9926b31d1af5ce4e2faa66a6a2f30416d1f75e366da",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agnes",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agnes/package.json"
+      },
+      {
+        "dir": "agnes-code",
+        "name": "@magpie-community/opencode-agnes-code-auth",
+        "version": "0.3.4",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "agnes-code",
+          "agnes-code-cn"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "agnes-code",
+          "agnes-code-cn"
+        ],
+        "packageJsonSha256": "f583fccd50528dd5362bdb4f37f71ef44d8836eea9d58d5ac03af5996d43f031",
+        "fileCount": 8,
+        "bytes": 151854,
+        "treeSha256": "b66e41b699ab84e9dc882e397d4c9dcc354b7525e5ccf42ff6022b7c55fbdbc3",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agnes-code",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agnes-code/package.json"
+      },
+      {
+        "dir": "agy-cli",
+        "name": "@magpie-community/opencode-agy-cli-auth",
+        "version": "0.1.268",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "agy-cli"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "agy-cli"
+        ],
+        "packageJsonSha256": "b04dc3b09c6bd5063cc1eaa4ab600d37bf8e04e083ca7f3f3fefff0ffb330655",
+        "fileCount": 122,
+        "bytes": 3218020,
+        "treeSha256": "8885127db85bbd8b6dd6c647fa7159027b74af95ed7812c6360ae4d70fddc5a4",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agy-cli",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agy-cli/package.json"
+      },
+      {
+        "dir": "agy-tui",
+        "name": "@magpie-community/opencode-agy-tui-auth",
+        "version": "0.1.95",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "agy-tui"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "agy-tui"
+        ],
+        "packageJsonSha256": "7e5dc496c9d211996ea33d729b589a1fc8a180c9554fd7989e6efe5f772d64ea",
+        "fileCount": 42,
+        "bytes": 1278218,
+        "treeSha256": "54a7f0ee2979f61813633f9f57f5c109d24bb39aa431a7bdaf019a11ea95d1e4",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agy-tui",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/agy-tui/package.json"
+      },
+      {
+        "dir": "aider",
+        "name": "@magpie-community/agent-aider",
+        "version": "0.1.1",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "a1dcb71fd250f4e184b73817e34386a765196bd666d8771eff71df92664816cb",
+        "fileCount": 4,
+        "bytes": 3384,
+        "treeSha256": "89fd100a3fca14b62f57ccc63f4216ae955cc3cb64380085f6af14061551210a",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/aider",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/aider/package.json"
+      },
+      {
+        "dir": "amp-usage",
+        "name": "@magpie-community/page-amp-usage",
+        "version": "0.1.4",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "bee7772a44d3c5731ef305b2c4769352e6f2721bc8570daabf56c6a994ee3cd3",
+        "fileCount": 29,
+        "bytes": 142346,
+        "treeSha256": "f152e7a610f660925ab6d1c3ec790e57d2afd7c95f27c25f5a65e1912c12f885",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/amp-usage",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/amp-usage/package.json"
+      },
+      {
+        "dir": "antigravity",
+        "name": "@magpie-community/opencode-antigravity-auth",
+        "version": "0.2.7",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "antigravity"
+        ],
+        "registryKind": null,
+        "registryProviders": null,
+        "packageJsonSha256": "5323d8782c8327e31e1a39f34dce72ee5dafa72049f64b0ab33f8b4729b86614",
+        "fileCount": 13,
+        "bytes": 233089,
+        "treeSha256": "c5414886d0a155f364018a93b2ecb695fa4fb58883eff646103413b2b3d8cf9a",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/antigravity",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/antigravity/package.json"
+      },
+      {
+        "dir": "antigravity-cloak",
+        "name": "@magpie-community/middleware-antigravity-cloak",
+        "version": "0.1.10",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "1825e439cf66f6f0714067fa49bf5ef03d82fe23490112b12b9d88207159f15c",
+        "fileCount": 5,
+        "bytes": 41799,
+        "treeSha256": "a11707f7fae578c83f63b1dfcd70214e566966066cc21d6fa58d527185854be8",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/antigravity-cloak",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/antigravity-cloak/package.json"
+      },
+      {
+        "dir": "astudio",
+        "name": "@magpie-community/opencode-astudio-auth",
+        "version": "0.2.14",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "astudio"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "astudio"
+        ],
+        "packageJsonSha256": "2b4e379785ede26b956351742885d16f5ec471afa58c352c0a5ad22a5c21745d",
+        "fileCount": 11,
+        "bytes": 251203,
+        "treeSha256": "01300529cd6816dfc437cd90d200e1df2d02926fed58349bd9b20855a978b57b",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/astudio",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/astudio/package.json"
+      },
+      {
+        "dir": "atomcode",
+        "name": "@magpie-community/opencode-atomcode-auth",
+        "version": "0.3.5",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider",
+          "page"
+        ],
+        "providerIds": [
+          "atomcode"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "atomcode"
+        ],
+        "packageJsonSha256": "9b8f8aa9fa80e8e388e2aa8bf8c3362fcf7e57b4db78c7d9c217800328020121",
+        "fileCount": 47,
+        "bytes": 581701,
+        "treeSha256": "a84464e5195f1aa71c1759d17c40306bb05b4d5c5c368c6f0b2795fcf1850768",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/atomcode",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/atomcode/package.json"
+      },
+      {
+        "dir": "autoclaw",
+        "name": "@magpie-community/opencode-autoclaw-auth",
+        "version": "0.2.45",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "autoclaw",
+          "autoclaw-cn"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "autoclaw",
+          "autoclaw-cn"
+        ],
+        "packageJsonSha256": "5e04f12a0a9ba10bb1a4ab1f270982783d151f8940e26be2103c1ef72a6d1e4a",
+        "fileCount": 10,
+        "bytes": 574286,
+        "treeSha256": "ffffedcbe2ab93101c9504182024fd0daa7fc6b0b03b2e9437355463d58e16b8",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/autoclaw",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/autoclaw/package.json"
+      },
+      {
+        "dir": "bailucode",
+        "name": "@magpie-community/opencode-bailucode-auth",
+        "version": "0.6.9",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "bailucode"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "bailucode"
+        ],
+        "packageJsonSha256": "00806373f2f9e2e8ffad91eff597ecc994715244e06c230960d99cd6d58d690c",
+        "fileCount": 10,
+        "bytes": 183315,
+        "treeSha256": "7b9930fc19d30b2e20eda26d0b1f863f71d6fa903bd9ad8e3e08618fe60315d3",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/bailucode",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/bailucode/package.json"
+      },
+      {
+        "dir": "block-patterns",
+        "name": "@magpie-community/middleware-block-patterns",
+        "version": "0.1.1",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": null,
+        "registryProviders": null,
+        "packageJsonSha256": "1a3f74fcd067ebde5cbb1ea14cb5f12608532e2aa29bd65c8f02f8fd6953f31f",
+        "fileCount": 5,
+        "bytes": 23916,
+        "treeSha256": "0f88c6ddf13b8278dd5142eea404adaa6351c67ca6e116d2dcf4fe7f97742112",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/block-patterns",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/block-patterns/package.json"
+      },
+      {
+        "dir": "bub",
+        "name": "@magpie-community/agent-bub",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "3b9b60213ce2924892e043815984f5a2e67778386ccef27e09a5d6769dd6b5ed",
+        "fileCount": 4,
+        "bytes": 6883,
+        "treeSha256": "e0e8c5faeb6125a0d0431f945de30cad466538c1be847d6861f3db244ce676c4",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/bub",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/bub/package.json"
+      },
+      {
+        "dir": "calc",
+        "name": "@magpie-community/tools-calc",
+        "version": "0.1.1",
+        "primaryCategory": "tools",
+        "roles": [
+          "tools"
+        ],
+        "providerIds": [],
+        "registryKind": "tools",
+        "registryProviders": null,
+        "packageJsonSha256": "98da8c296b10c9840c353d92b8cd14e48949bf4b2e0cd8faa4c334fb4c0e16c7",
+        "fileCount": 5,
+        "bytes": 36275,
+        "treeSha256": "8ba88720d0c4af42526d092243a5dea68a05c0837c2eeae14c09da31d2572349",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/calc",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/calc/package.json"
+      },
+      {
+        "dir": "catpaw",
+        "name": "@magpie-community/opencode-catpaw-auth",
+        "version": "0.2.9",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "catpaw"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "catpaw"
+        ],
+        "packageJsonSha256": "0b7f436ca205d2e2eb99be45d238f9638b1f09c59e7f5eee060c8514a85d4367",
+        "fileCount": 11,
+        "bytes": 216629,
+        "treeSha256": "6d338a8132588c90d5d2bd697434e0066a3ab9cfe6bff4d53a6b4039d4b9d2bd",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/catpaw",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/catpaw/package.json"
+      },
+      {
+        "dir": "chat",
+        "name": "@magpie-community/page-chat",
+        "version": "0.1.23",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "4a3e471eccf1c78d22ac656153b36db5d1c5a70212ae8a21c14f7e601cc093e0",
+        "fileCount": 81,
+        "bytes": 1083158,
+        "treeSha256": "240c49e03c4b179b0bfc2de26bb1e297ae58e1d4f04cbd37fde9749ad9e23f09",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/chat",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/chat/package.json"
+      },
+      {
+        "dir": "chatcut",
+        "name": "@magpie-community/agent-chatcut",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "9135bc40ec6c8b8eaa5ff5ea292bcaa18da0e964ec12f838daf6078b2973fa68",
+        "fileCount": 5,
+        "bytes": 12008,
+        "treeSha256": "e5d71fc68e7a4378418cea7d2be53b3113f86250419ee1d67f2dd0dff2da4462",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/chatcut",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/chatcut/package.json"
+      },
+      {
+        "dir": "cline",
+        "name": "@magpie-community/opencode-cline-auth",
+        "version": "0.1.18",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "cline"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "cline"
+        ],
+        "packageJsonSha256": "455743613ef27598d30739e8c5c91395bd5f45d938d3b63b3a0c5d8283cc4e75",
+        "fileCount": 8,
+        "bytes": 184855,
+        "treeSha256": "89022d9bd408aa25347c4947cd897915e492e3806d1d0e223875d35d29db1428",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/cline",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/cline/package.json"
+      },
+      {
+        "dir": "cloudflare-workers-ai",
+        "name": "@magpie-community/opencode-cloudflare-workers-ai-auth",
+        "version": "0.0.8",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "cloudflare-workers-ai"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "cloudflare-workers-ai"
+        ],
+        "packageJsonSha256": "cfc4517f3518ec2e652ec17a7a680acc12eb4a9bea798cf571b7ad5f56d7f1bb",
+        "fileCount": 10,
+        "bytes": 105074,
+        "treeSha256": "4be78126d1979fd46378ec71ab5e30dd4ed10b4b67ec76e7253000f9aaccd59c",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/cloudflare-workers-ai",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/cloudflare-workers-ai/package.json"
+      },
+      {
+        "dir": "codearts",
+        "name": "@magpie-community/opencode-codearts-auth",
+        "version": "0.3.45",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "codearts",
+          "officeace"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "codearts",
+          "officeace"
+        ],
+        "packageJsonSha256": "1eb1b18bc31abbbaf0656d38c75213e52634b7d49f20e17749f46e7335ec0f72",
+        "fileCount": 10,
+        "bytes": 719983,
+        "treeSha256": "4aff772ad5f07e55cd3eb42a043ce67874bec0270b5c3e579ac55c939bac74a1",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/codearts",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/codearts/package.json"
+      },
+      {
+        "dir": "codex-history",
+        "name": "@magpie-community/middleware-codex-history",
+        "version": "0.1.2",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "e0552938d8c2e3352c5b512b5f135d6696b82c228f896d6fba3449aa66a1db42",
+        "fileCount": 10,
+        "bytes": 85884,
+        "treeSha256": "ec9fc2b9e007570da70b015c9096c88c55d1af30f5f2265ebc14c61845bc58b6",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/codex-history",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/codex-history/package.json"
+      },
+      {
+        "dir": "codex-image-history",
+        "name": "@magpie-community/middleware-codex-image-history",
+        "version": "0.1.0",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "5cd1e214a38b0cbbb70e7cf1dbe4e1c14ed3654f77037ee25a0a7162e3b3b322",
+        "fileCount": 5,
+        "bytes": 22946,
+        "treeSha256": "c814780b80dad6e8c2681ca77b9743bc022fd1c54ac81512bb1c5e619620df0b",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/codex-image-history",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/codex-image-history/package.json"
+      },
+      {
+        "dir": "coding-daily",
+        "name": "@magpie-community/page-coding-daily",
+        "version": "1.4.1",
+        "primaryCategory": "page",
+        "roles": [
+          "hooks",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "f2a5527be6c20cc24548a93281ad9a2e1338b775cf9e9ef6610857f5ef30ceff",
+        "fileCount": 17,
+        "bytes": 102561,
+        "treeSha256": "6809ff6d8a0664aeaeb30d93262b7f445f488b5df44ec6a258d4bdce3f3823c8",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/coding-daily",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/coding-daily/package.json"
+      },
+      {
+        "dir": "colab",
+        "name": "@magpie-community/opencode-colab-auth",
+        "version": "0.1.0",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "colab"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "colab"
+        ],
+        "packageJsonSha256": "0caca4280f68ecf76f249166c3cc0083d8f60d4fd7d1221f59e51ae4d9693c6e",
+        "fileCount": 23,
+        "bytes": 157317,
+        "treeSha256": "d51bf88f62da026a2cc015d44a7ad0952bc976b103a2852857cbdf9e58d857c0",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/colab",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/colab/package.json"
+      },
+      {
+        "dir": "comate",
+        "name": "@magpie-community/opencode-comate-auth",
+        "version": "0.1.4",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "comate"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "comate"
+        ],
+        "packageJsonSha256": "6d3cbbe601c9412519b236c397e85c30fb25e0766cfbd0f35ea57b668f4087b1",
+        "fileCount": 19,
+        "bytes": 140606,
+        "treeSha256": "ad004fa1a094858c323f99b513fc721527d8859c6776c941b62dee33900d7595",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/comate",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/comate/package.json"
+      },
+      {
+        "dir": "commandcode",
+        "name": "@magpie-community/opencode-commandcode-auth",
+        "version": "0.1.33",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "commandcode-plan"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "commandcode-plan"
+        ],
+        "packageJsonSha256": "85bf849574b60f74360c72bc8f86b06ddbf236b52752c1b77afdff4b9fa31398",
+        "fileCount": 37,
+        "bytes": 319147,
+        "treeSha256": "19c923835f6a3826f05dd4ddad5f7b2f5294c93b0d9b0e91db395ce4c7f4568c",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/commandcode",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/commandcode/package.json"
+      },
+      {
+        "dir": "company-guard",
+        "name": "@magpie-community/middleware-company-guard",
+        "version": "0.4.8",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware",
+          "hooks",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "7b450bde228cb217b7e018c8f78764e4d843d08f2b0092556b9c6cdba9a63daf",
+        "fileCount": 38,
+        "bytes": 375408,
+        "treeSha256": "2f0f2c860efc4009633d66dc157420bf4cdd4c6670c54af346144cc69ec6dda6",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/company-guard",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/company-guard/package.json"
+      },
+      {
+        "dir": "copilot",
+        "name": "@magpie-community/opencode-copilot-auth",
+        "version": "0.1.3",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "github-copilot"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "github-copilot"
+        ],
+        "packageJsonSha256": "c58fb151ded9f8078542cb89222a174a47fcac9bfd787a61f0dc59d7f0d0c272",
+        "fileCount": 10,
+        "bytes": 85657,
+        "treeSha256": "2cbe1658c8b33d85e416a92253fb8fe2c94892c69e03efbb27fdc7d4079d7ca9",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/copilot",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/copilot/package.json"
+      },
+      {
+        "dir": "cowork",
+        "name": "@magpie-community/agent-cowork",
+        "version": "0.1.1",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "7344992745d81b4dcb0c1208a028fed0df35c3be7442f4117aeba578b7e01929",
+        "fileCount": 8,
+        "bytes": 113293,
+        "treeSha256": "523c7ea6904c9adf794c715e972233de0ec3b860fca5d54457b3da4787afc2f9",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/cowork",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/cowork/package.json"
+      },
+      {
+        "dir": "cursor",
+        "name": "@magpie-community/opencode-cursor-auth",
+        "version": "0.2.88",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "cursor"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "cursor"
+        ],
+        "packageJsonSha256": "98344f5f0c945d34104ce73912508c3d00104a2b4a5111fe025483b96af7bb39",
+        "fileCount": 46,
+        "bytes": 1194776,
+        "treeSha256": "026ccfe6628d47456e19b51d686c27ba57195743d690795d06e92b64e88d21ee",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/cursor",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/cursor/package.json"
+      },
+      {
+        "dir": "day-card",
+        "name": "@magpie-community/page-day-card",
+        "version": "0.3.8",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "acb3a61fd380abca8d34c7fd4104944f57c19a83aae899b0f6c57388274adde8",
+        "fileCount": 22,
+        "bytes": 868793,
+        "treeSha256": "366e5d9b7633bd514f1ff1fbd999b750db909b937e7cc576bedcea3ec7ab4d74",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/day-card",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/day-card/package.json"
+      },
+      {
+        "dir": "deepzora",
+        "name": "@magpie-community/agent-deepzora",
+        "version": "0.2.1",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "963e497cf452b4fa9079c0219d9e493ad50f2e7618e2486fdd01fbbcf0ea52e6",
+        "fileCount": 18,
+        "bytes": 183697,
+        "treeSha256": "c0a4d6150578e7ffc4bbcd330ffa558cf8dc32df24cf71195cc5e395eb061dfe",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/deepzora",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/deepzora/package.json"
+      },
+      {
+        "dir": "deveco",
+        "name": "@magpie-community/opencode-deveco-auth",
+        "version": "0.1.4",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "deveco"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "deveco"
+        ],
+        "packageJsonSha256": "ae515e6e190e47f0f49213ac53063bb06db584dd857d7856f687bc38d3ecadb3",
+        "fileCount": 7,
+        "bytes": 111102,
+        "treeSha256": "b82e449e3bf0760375a59a1a519b8a745ed9dcfd4a87a61bbc82ec7ebf2fa07f",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/deveco",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/deveco/package.json"
+      },
+      {
+        "dir": "devin",
+        "name": "@magpie-community/opencode-devin-auth",
+        "version": "0.1.55",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "devin"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "devin"
+        ],
+        "packageJsonSha256": "7cfeae7007a3af68451872b6b4e570e02368d17f22db18ce097c8c36a60fc09b",
+        "fileCount": 40,
+        "bytes": 466397,
+        "treeSha256": "123bf3099fe80cfdb825d5ef7e93dcc5e77dfa8f6934a65c5817af0de3fb6044",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/devin",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/devin/package.json"
+      },
+      {
+        "dir": "dots-search",
+        "name": "@magpie-community/tools-dots-search",
+        "version": "0.1.1",
+        "primaryCategory": "tools",
+        "roles": [
+          "tools"
+        ],
+        "providerIds": [],
+        "registryKind": "tools",
+        "registryProviders": null,
+        "packageJsonSha256": "d7b976dc0698544d402707025b5143b5440c9a75d35fefd44ef01704e7b2f17b",
+        "fileCount": 16,
+        "bytes": 103802,
+        "treeSha256": "802e6fe13b31beb81eceff4ed07bbc2a397a626813ef19a624d017a58368110e",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/dots-search",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/dots-search/package.json"
+      },
+      {
+        "dir": "doubao-work",
+        "name": "@magpie-community/opencode-doubao-work-auth",
+        "version": "0.1.30",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "doubao-work"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "doubao-work"
+        ],
+        "packageJsonSha256": "6cef75981941a00015ce674ab7cc8bc67b0e82a78b355df1983c02c4896b0458",
+        "fileCount": 13,
+        "bytes": 382845,
+        "treeSha256": "a6781830f3a4162fb1c849372c196e1cf642744e3e52086c41b72428dcdc64bf",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/doubao-work",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/doubao-work/package.json"
+      },
+      {
+        "dir": "elevenlabs",
+        "name": "@magpie-community/opencode-elevenlabs-auth",
+        "version": "0.1.2",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "elevenlabs"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "elevenlabs"
+        ],
+        "packageJsonSha256": "4d7f2d6bc44b9c4c5041fe26509a8de9bec1b50f4b6a5329bb9dae863e5996b3",
+        "fileCount": 7,
+        "bytes": 72061,
+        "treeSha256": "ea04fa1eef377b806ae672fbec9b134f13f1f21b0bcf15c8ba7568fafb1d8ed6",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/elevenlabs",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/elevenlabs/package.json"
+      },
+      {
+        "dir": "empty-reply",
+        "name": "@magpie-community/middleware-empty-reply",
+        "version": "0.1.1",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "f305e3b9864b04cc16d9872a0b287d9322adb73f960ca6462e31463ca373e974",
+        "fileCount": 5,
+        "bytes": 24901,
+        "treeSha256": "c1433b58759690543704a8cda68219be39e6a332ed73cd80c79e3e230a9e3735",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/empty-reply",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/empty-reply/package.json"
+      },
+      {
+        "dir": "eta",
+        "name": "@magpie-community/agent-eta",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "2496820f4ab50998e1e5ed1a55e30275d7c76e92f508c022af69940d32f41565",
+        "fileCount": 6,
+        "bytes": 13551,
+        "treeSha256": "afd2c1cff27519c0bdfd3a965e5e812a7fb5f7ddec6e042fd11c1353a184c162",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/eta",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/eta/package.json"
+      },
+      {
+        "dir": "factory",
+        "name": "@magpie-community/opencode-factory-auth",
+        "version": "0.1.68",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "factory"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "factory"
+        ],
+        "packageJsonSha256": "36d1656355156dbd70de02bf1ec9d8b8fd34a8c9889c7e84d551f8d96ee52acf",
+        "fileCount": 63,
+        "bytes": 975640,
+        "treeSha256": "2c42e53d7fef71323c44fa02a1f61dcde5d06ceff068657a88fd5d9ad7894d91",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/factory",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/factory/package.json"
+      },
+      {
+        "dir": "feishu-sidebar",
+        "name": "@magpie-community/page-feishu-sidebar",
+        "version": "0.1.0",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "276e27baa4af2798abbb12a7164407c8d4a57ae3f180de3cfbcc6c911a5c68c9",
+        "fileCount": 7,
+        "bytes": 8626,
+        "treeSha256": "450da0f132f952def0a484779a7d28ec925dda394edf95760895d78805085079",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/feishu-sidebar",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/feishu-sidebar/package.json"
+      },
+      {
+        "dir": "finch",
+        "name": "@magpie-community/agent-finch",
+        "version": "0.1.3",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "bf8fc4724676309c3d4c7cc3b4a51f7c7e05060e6b543d4464059c88500b7331",
+        "fileCount": 6,
+        "bytes": 35338,
+        "treeSha256": "f7ee5cd770ccc984dfcd084c950fe4242af6dcc75d37c2cc9c7b33c3c8d5b82a",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/finch",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/finch/package.json"
+      },
+      {
+        "dir": "fingerprint",
+        "name": "@magpie-community/page-fingerprint",
+        "version": "0.2.7",
+        "primaryCategory": "page",
+        "roles": [
+          "page",
+          "actions"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "010cdafd0817a9bcc7381bbca93abc582292f62d34b2fd623155e6f463d4335c",
+        "fileCount": 67,
+        "bytes": 1159961,
+        "treeSha256": "8b71a3d655d767e823fb1493055a78bfa4b65d2ff1d9d1c711cf05d5b086dff8",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/fingerprint",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/fingerprint/package.json"
+      },
+      {
+        "dir": "fix-tool-args",
+        "name": "@magpie-community/middleware-fix-tool-args",
+        "version": "0.1.7",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "4df08dc91e135f160dae8595600e58d3be48d6858e2f19757baff05380ad9106",
+        "fileCount": 6,
+        "bytes": 178763,
+        "treeSha256": "759036f3bf8789ae0fd1df7946cd097a3d2934425862d07f6466bde1c6b387c6",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/fix-tool-args",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/fix-tool-args/package.json"
+      },
+      {
+        "dir": "fovea",
+        "name": "@magpie-community/middleware-fovea",
+        "version": "0.2.7",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "ed50d1241caa37b8f415660cb2805ae27dbf5d88364aa546cc77d52fc146295e",
+        "fileCount": 22,
+        "bytes": 202703,
+        "treeSha256": "15e2eea87f25b5d2dd1a98cd5ff6e0f1362e383877e4b5baad9bb764c880cf69",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/fovea",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/fovea/package.json"
+      },
+      {
+        "dir": "free-tokens",
+        "name": "@magpie-community/page-free-tokens",
+        "version": "0.1.6",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "7427974d0c631b4276253242c5342f045d06128e416edd53aeeedf3f83ddf5fe",
+        "fileCount": 50,
+        "bytes": 155696,
+        "treeSha256": "78397fbe2e1fde81eb7e5d575a2b400cbf3765ad93f05e43a5201c7c247a73d2",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/free-tokens",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/free-tokens/package.json"
+      },
+      {
+        "dir": "gcp-ai",
+        "name": "@magpie-community/opencode-gcp-ai-auth",
+        "version": "0.2.11",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "gcp-ai"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "gcp-ai"
+        ],
+        "packageJsonSha256": "aa4d3f5908a78de71c63d0d9db84e716b103550ef040236cdfc3d4e7d088767f",
+        "fileCount": 41,
+        "bytes": 1494900,
+        "treeSha256": "0b2df35662b8b4ebe4b0e6901b37ccddaca677394abb9874cc8eef97f0b22c46",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/gcp-ai",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/gcp-ai/package.json"
+      },
+      {
+        "dir": "gemini-acp-opencode",
+        "name": "@magpie-community/opencode-gemini-acp-auth",
+        "version": "0.1.0",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "google-ai-plan"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "google-ai-plan"
+        ],
+        "packageJsonSha256": "1220f292ada7a602ef14e5c63cf50b921a6b145b636ffde248ba415a267adacd",
+        "fileCount": 34,
+        "bytes": 824128,
+        "treeSha256": "563176f55dc18c61ecbf6e358c75291a4877e5859ca1168018e4537b94e68df7",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/gemini-acp-opencode",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/gemini-acp-opencode/package.json"
+      },
+      {
+        "dir": "gemini-decision",
+        "name": "@magpie-community/opencode-gemini-decision-auth",
+        "version": "0.2.0",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "gemini-decision"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "gemini-decision"
+        ],
+        "packageJsonSha256": "a5dc85124ca17264d14fda37588b0583d70d9dc17ec0713afb2ec43d6664a91a",
+        "fileCount": 10,
+        "bytes": 124453,
+        "treeSha256": "19b46cf763bc214430ccda61f0341ba43aeb278c817fd5947272e6a9852e8b63",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/gemini-decision",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/gemini-decision/package.json"
+      },
+      {
+        "dir": "gemini-web",
+        "name": "@magpie-community/opencode-gemini-web-auth",
+        "version": "0.2.11",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "gemini-web"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "gemini-web"
+        ],
+        "packageJsonSha256": "3a2fdbc7b39c3f48644eba7ebf1c3fa164146e3494076ff800ff626d9ec1d028",
+        "fileCount": 24,
+        "bytes": 368545,
+        "treeSha256": "08805d886eada485c73f9bbd176ac5cdb2cebab1ed195742397c19dfb4e1d947",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/gemini-web",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/gemini-web/package.json"
+      },
+      {
+        "dir": "goanyapi",
+        "name": "@magpie-community/tools-goanyapi",
+        "version": "0.1.2",
+        "primaryCategory": "tools",
+        "roles": [
+          "tools"
+        ],
+        "providerIds": [],
+        "registryKind": "tools",
+        "registryProviders": null,
+        "packageJsonSha256": "5953a10b13a91b319f195f57eaa781bdb2a127dac69e7a9b826231669226c187",
+        "fileCount": 11,
+        "bytes": 107022,
+        "treeSha256": "2410a1db184c82bc11161f1cfd896a24b46c0a61dcf620c5b87729aabe13dc7b",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/goanyapi",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/goanyapi/package.json"
+      },
+      {
+        "dir": "grok",
+        "name": "@magpie-community/opencode-grok-auth",
+        "version": "0.2.17",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "grok"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "grok"
+        ],
+        "packageJsonSha256": "2af5bb5dbeed09aa98100293c16b99e0dc691e8b9d00e02b353028436224baf2",
+        "fileCount": 27,
+        "bytes": 285696,
+        "treeSha256": "4e5e82f24bccb16d6a16d0c6a6536259128a1d0287e38bcb39da284288151a39",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/grok",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/grok/package.json"
+      },
+      {
+        "dir": "gumloop",
+        "name": "@magpie-community/opencode-gumloop-auth",
+        "version": "0.1.3",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "gumloop"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "gumloop"
+        ],
+        "packageJsonSha256": "25985a3fc656fe4fb029b4a7b53f0f3d325d264720503c86e97bea8970b36aef",
+        "fileCount": 11,
+        "bytes": 165999,
+        "treeSha256": "e5e4c7507f67b7313d7f9c715ab8ee5eaa2576855f346775713a09eac56e65f1",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/gumloop",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/gumloop/package.json"
+      },
+      {
+        "dir": "history-trim",
+        "name": "@magpie-community/middleware-history-trim",
+        "version": "0.2.0",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "ea632cd11389959e7fee925b43de274e7623c3a8fcddf68af9bee0902bf10f33",
+        "fileCount": 7,
+        "bytes": 85944,
+        "treeSha256": "a7e082a76c98bb47bea1ebe2d7a8ec120980a10c95c1fec160d2108c20289814",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/history-trim",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/history-trim/package.json"
+      },
+      {
+        "dir": "inferyard",
+        "name": "@magpie-community/inferyard",
+        "version": "0.1.0",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "inferyard"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "inferyard"
+        ],
+        "packageJsonSha256": "33b0d621509314fb473927702dc523b0f20cb9f4ef5c1272aee30518d4193540",
+        "fileCount": 11,
+        "bytes": 93987,
+        "treeSha256": "1c177f4dd9770d185bfda39608a489b09a922e82e99c8d2046396eab7156b3f7",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/inferyard",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/inferyard/package.json"
+      },
+      {
+        "dir": "inkstone",
+        "name": "@magpie-community/opencode-inkstone-auth",
+        "version": "0.1.21",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "intern-inkstone"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "intern-inkstone"
+        ],
+        "packageJsonSha256": "3683dffcd3f9be0dea5224740987fc01147fe4e30d6bb6860255e77570a42b96",
+        "fileCount": 34,
+        "bytes": 400841,
+        "treeSha256": "fdb01173027883a2519bfe4ce99713d28ba0ff64f9585b6f4e856d0898ebad56",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/inkstone",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/inkstone/package.json"
+      },
+      {
+        "dir": "joycode",
+        "name": "@magpie-community/opencode-joycode-auth",
+        "version": "0.2.14",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "joycode"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "joycode"
+        ],
+        "packageJsonSha256": "3803614293520b645a2a28eb854f5050be3924d6bd939eff0655c9ac108b8737",
+        "fileCount": 12,
+        "bytes": 201437,
+        "treeSha256": "fa0f7f1c6b9f0bc32a333e724d6ed520b0dbdb82f7acd06de127f0dba3faf1b0",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/joycode",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/joycode/package.json"
+      },
+      {
+        "dir": "junie",
+        "name": "@magpie-community/agent-junie",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "f59be198d47a1d6c2dd0e6756bb39b975fca4c1effb47c962e28b4e70dc31fef",
+        "fileCount": 6,
+        "bytes": 32904,
+        "treeSha256": "d67bbf4727bad2986d0f39e95939f5c5f1e6bd79ef32b0eb193177a18d12a313",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/junie",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/junie/package.json"
+      },
+      {
+        "dir": "kilo",
+        "name": "@magpie-community/agent-kilo",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "27984f454d47123337fcfcf52b2bc864fc0f9911fb6948a66a8ad3b4aca26735",
+        "fileCount": 4,
+        "bytes": 10309,
+        "treeSha256": "a6853439c0de63109c95857a335ee0ea3a05c2fbf4468ab222921e019112b645",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/kilo",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/kilo/package.json"
+      },
+      {
+        "dir": "kimi-desktop",
+        "name": "@magpie-community/agent-kimi-desktop",
+        "version": "0.1.8",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "9487b713785bbad8f2dbc5dd4bfc2ba89e4bc53cf30088345f11ad62783afe6b",
+        "fileCount": 55,
+        "bytes": 967705,
+        "treeSha256": "a58d4df4bbaabee0031297c4cc40adc1001c162f29400812354e8016f347de7a",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/kimi-desktop",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/kimi-desktop/package.json"
+      },
+      {
+        "dir": "kimi-work",
+        "name": "@magpie-community/opencode-kimi-work-auth",
+        "version": "0.1.21",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "kimi-work"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "kimi-work"
+        ],
+        "packageJsonSha256": "9f765a38394276df48559f99e28b23843aa9035af6987ac18499c8abf63555bc",
+        "fileCount": 22,
+        "bytes": 283180,
+        "treeSha256": "8736a95cea025a561adbb05b4e761fd661c6c2f784d300792ff345c303eedc51",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/kimi-work",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/kimi-work/package.json"
+      },
+      {
+        "dir": "kiro",
+        "name": "@magpie-community/opencode-kiro-auth",
+        "version": "0.1.57",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "kiro"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "kiro"
+        ],
+        "packageJsonSha256": "8d45ecfd212d8518424cb39895dda2580bd2de8d548cb7320f640665076d98ec",
+        "fileCount": 43,
+        "bytes": 599903,
+        "treeSha256": "bd32df4f65669b80c6bfccc603162d0dd0c358c1845196b08b73b5964fa9c2a4",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/kiro",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/kiro/package.json"
+      },
+      {
+        "dir": "layerfs",
+        "name": "@magpie-community/tools-layerfs",
+        "version": "0.10.3",
+        "primaryCategory": "tools",
+        "roles": [
+          "tools",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "tools",
+        "registryProviders": null,
+        "packageJsonSha256": "fb16df844ca8162ccfb15070520ec5c4dccf0a4aa4d821a45b304a6322735d3d",
+        "fileCount": 18,
+        "bytes": 243083,
+        "treeSha256": "93b25ad16b2c91d124835b37fbc79093e519e57195395348d836c6727c566bc0",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/layerfs",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/layerfs/package.json"
+      },
+      {
+        "dir": "loomy",
+        "name": "@magpie-community/opencode-loomy-auth",
+        "version": "0.1.20",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "loomy"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "loomy"
+        ],
+        "packageJsonSha256": "0bea20a41e69a03441c69335510a48226c66dad10ae126e2b98c64a606332c98",
+        "fileCount": 7,
+        "bytes": 188796,
+        "treeSha256": "edc0f0a0f8d0fcac661dc0ac2cd45847a630d1cef652f225fe1194ebcb6043d1",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/loomy",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/loomy/package.json"
+      },
+      {
+        "dir": "lorca",
+        "name": "@magpie-community/agent-lorca",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "233691b6474e1d7523bdb7715e58c78346c1e02b8d61cbb3ad7ef55501412ebf",
+        "fileCount": 5,
+        "bytes": 37100,
+        "treeSha256": "25bab760ff31a691c411fdd2a6396dead37778a40550a90a3c55c5738f14111c",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/lorca",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/lorca/package.json"
+      },
+      {
+        "dir": "magnific-api",
+        "name": "@magpie-community/magpie-magnific-api",
+        "version": "0.1.1",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider",
+          "tools"
+        ],
+        "providerIds": [
+          "magnific"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "magnific"
+        ],
+        "packageJsonSha256": "b325d57e56e8446b0530905f06d73d1289418485ff3ea2d06f69fd49c0c29c5d",
+        "fileCount": 11,
+        "bytes": 380754,
+        "treeSha256": "216530722cddb1aee11a3f02bcb3d3e18c99747ebab6dca7a153ce35c5145340",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/magnific-api",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/magnific-api/package.json"
+      },
+      {
+        "dir": "mail-watch",
+        "name": "@magpie-community/hooks-mail-watch",
+        "version": "0.1.0",
+        "primaryCategory": "hooks",
+        "roles": [
+          "hooks"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "1d0beef35d8f51134839de308fcdb985744de58daabbf7c772ab11f21acc55e9",
+        "fileCount": 11,
+        "bytes": 108362,
+        "treeSha256": "3a5248d7e4b72083a2f662efcdd9d2176fbc43d218b04cb5809d3b713e1840ed",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/mail-watch",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/mail-watch/package.json"
+      },
+      {
+        "dir": "mclaw",
+        "name": "@magpie-community/opencode-mclaw-auth",
+        "version": "0.5.16",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "mclaw"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "mclaw"
+        ],
+        "packageJsonSha256": "7d3f410b5f831f5a8e605f7ac7d955fa86a53e2b438bcb2e732f5586f17d76ac",
+        "fileCount": 24,
+        "bytes": 274608,
+        "treeSha256": "031220bc89dec3e0446af1dfa3fc423a21d50fcd0e2cbd569695601732d49606",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/mclaw",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/mclaw/package.json"
+      },
+      {
+        "dir": "memorysql",
+        "name": "@magpie-community/tools-memorysql",
+        "version": "0.8.5",
+        "primaryCategory": "tools",
+        "roles": [
+          "hooks",
+          "tools",
+          "page",
+          "actions"
+        ],
+        "providerIds": [],
+        "registryKind": "tools",
+        "registryProviders": null,
+        "packageJsonSha256": "d7141bb6568c9be2805ee04d6e4ce2e1572c1539ed3c36dcaee90fe81558698c",
+        "fileCount": 36,
+        "bytes": 664044,
+        "treeSha256": "1269aa26e03a2184fa7c24b62cdf7f303cd3eee09295fa351b0c5e195dd54f37",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/memorysql",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/memorysql/package.json"
+      },
+      {
+        "dir": "meoo",
+        "name": "@magpie-community/opencode-meoo-auth",
+        "version": "0.1.8",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "meoo"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "meoo"
+        ],
+        "packageJsonSha256": "ab55393493427d5f8e5f3f986260a755cacf2bff73e8624cc618b4fb3b2464aa",
+        "fileCount": 29,
+        "bytes": 465264,
+        "treeSha256": "9a28518d1d228f2b6e4f5b16197904b62c632b4ea0388aa459b2f04bb9097678",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/meoo",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/meoo/package.json"
+      },
+      {
+        "dir": "meowcode",
+        "name": "@magpie-community/agent-meowcode",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "abcd686da8cdff752f892e52174e975ca474b2f460f565dcd42db35106e03bca",
+        "fileCount": 4,
+        "bytes": 15941,
+        "treeSha256": "c44caf35fbc9de71782a2a72188dcd2fc72468c301944efbe96ebbe6aaaa350c",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/meowcode",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/meowcode/package.json"
+      },
+      {
+        "dir": "mimo",
+        "name": "@magpie-community/opencode-mimo-auth",
+        "version": "0.1.13",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "mimo-app"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "mimo-app"
+        ],
+        "packageJsonSha256": "7d5a07a2b07eb45fd4eb3fd1d60dfb5bab45240ec5cc019fabea450831a67a2a",
+        "fileCount": 8,
+        "bytes": 115337,
+        "treeSha256": "e2e6a19e5e9b317faa299bb0d5716982c645c891d04fa6287f0462e3019d9462",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/mimo",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/mimo/package.json"
+      },
+      {
+        "dir": "minimax",
+        "name": "@magpie-community/opencode-minimax-auth",
+        "version": "0.2.23",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "minimax-code",
+          "minimax-code-global"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "minimax-code",
+          "minimax-code-global"
+        ],
+        "packageJsonSha256": "ba66a38547346daf717124264699b5063c1201858c80f78ade61f493aca77f17",
+        "fileCount": 36,
+        "bytes": 481329,
+        "treeSha256": "6eb21863bd86ab2b3cc7925de8ee0b1c8eccd6eff241298baa8a80a3319acb26",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/minimax",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/minimax/package.json"
+      },
+      {
+        "dir": "minimax-design",
+        "name": "@magpie-community/agent-minimax-design",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "2244921a0b616a033b1304e5d303eefe54c87f39725d61e0a0b490b7099cb865",
+        "fileCount": 5,
+        "bytes": 9828,
+        "treeSha256": "69b1d7b2dcb26df30037dc4fc1df308372a317a78c51478ced36c680ce0a4e4d",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/minimax-design",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/minimax-design/package.json"
+      },
+      {
+        "dir": "minimax-design-auth",
+        "name": "@magpie-community/opencode-minimax-design-auth",
+        "version": "0.3.1",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "minimax-design",
+          "minimax-design-global"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "minimax-design",
+          "minimax-design-global"
+        ],
+        "packageJsonSha256": "5ba1bce4a10107d654457d9e2f33b444adfe9b63fa4ddf6eae43ca11323f6353",
+        "fileCount": 8,
+        "bytes": 306362,
+        "treeSha256": "eb01df8894e3467fcb18b32932f0ded7ab858316b8dea367a46887c22d395463",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/minimax-design-auth",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/minimax-design-auth/package.json"
+      },
+      {
+        "dir": "minimax-design-mac",
+        "name": "@magpie-community/agent-minimax-design-mac",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "058dcfa48afff15b17e6f402a22e3449cae3021aae335159cfcd330b450c1576",
+        "fileCount": 6,
+        "bytes": 18473,
+        "treeSha256": "5212af78a456e6f9d98b2c60409d6dbe2377efc6c9605a309d3be8504b4b9421",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/minimax-design-mac",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/minimax-design-mac/package.json"
+      },
+      {
+        "dir": "mistral-vibe",
+        "name": "@magpie-community/opencode-mistral-vibe-auth",
+        "version": "0.1.19",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "mistral-vibe"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "mistral-vibe"
+        ],
+        "packageJsonSha256": "203932469330eddd76057d081b119a5e2a521a719bde52eb99e6d990ad8ccfda",
+        "fileCount": 20,
+        "bytes": 265161,
+        "treeSha256": "564ceefb21cef6e386f6310011231873d45a616142ada0aca3c824c1665253fb",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/mistral-vibe",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/mistral-vibe/package.json"
+      },
+      {
+        "dir": "mobook",
+        "name": "@magpie-community/opencode-mobook-auth",
+        "version": "0.9.3",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "mobook"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "mobook"
+        ],
+        "packageJsonSha256": "a40f08d521666d01c7528412ad8d24e9c86369fe482f864ae67a163ac361aa25",
+        "fileCount": 10,
+        "bytes": 286704,
+        "treeSha256": "3d4ac75f618734026588cb92dd07f4515cabefe6dc53081aedf02072aef21567",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/mobook",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/mobook/package.json"
+      },
+      {
+        "dir": "model-map",
+        "name": "@magpie-community/middleware-model-map",
+        "version": "0.1.2",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "3c335b18507d38d88e5a46976f3c889f031deafd417a1565025789b24469c81a",
+        "fileCount": 5,
+        "bytes": 11161,
+        "treeSha256": "95999c3a4b41a08600ef1ce64d40d1458f572c30d43cccaff9722eea85ab1928",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/model-map",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/model-map/package.json"
+      },
+      {
+        "dir": "modellens",
+        "name": "@magpie-community/tools-modellens",
+        "version": "0.2.0",
+        "primaryCategory": "tools",
+        "roles": [
+          "tools"
+        ],
+        "providerIds": [],
+        "registryKind": "tools",
+        "registryProviders": null,
+        "packageJsonSha256": "4cddbc3692d0e573d72165f9bcd02a1e1205c77d9016922eb07b139544fa8d0f",
+        "fileCount": 6,
+        "bytes": 34739,
+        "treeSha256": "013bc4dd11fae2b4f6b3ac31d773de70d83d0d3e70e58f0964fb515cff684543",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/modellens",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/modellens/package.json"
+      },
+      {
+        "dir": "nanobot",
+        "name": "@magpie-community/agent-nanobot",
+        "version": "0.1.2",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "c489761888ed212cd3a74b47cdea44f3e4c2ad42ee1ba284f98c365ca43d67fe",
+        "fileCount": 9,
+        "bytes": 78924,
+        "treeSha256": "f15fbecdb598adcdb7c60750570394118e2bb30aeab2f9037e7adb13a0ab00b4",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/nanobot",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/nanobot/package.json"
+      },
+      {
+        "dir": "notify",
+        "name": "@magpie-community/gateway-notify",
+        "version": "0.1.5",
+        "primaryCategory": "hooks",
+        "roles": [
+          "hooks",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "10d49f2f515a91800b921e9ef07d759802548ff054762bde2594bcd231f0e43e",
+        "fileCount": 214,
+        "bytes": 1143333,
+        "treeSha256": "f308e6eb0d2290cdc0083b1d0594c6bfef44896ea8a7c6af4a1c178ff0bbd608",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/notify",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/notify/package.json"
+      },
+      {
+        "dir": "nous",
+        "name": "@magpie-community/opencode-nous-auth",
+        "version": "0.1.5",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "nous-portal"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "nous-portal"
+        ],
+        "packageJsonSha256": "45c2a8802b8ff7e1d09ea322be670314382f22ae42c3bf2843a99bd868cf96e2",
+        "fileCount": 8,
+        "bytes": 108201,
+        "treeSha256": "9e20e6871575e670ba6beca799b436a1a8e8d9a50f3b1c88d388ed121083d4e8",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/nous",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/nous/package.json"
+      },
+      {
+        "dir": "nowledge-mem",
+        "name": "@magpie-community/gateway-nowledge-mem",
+        "version": "0.1.8",
+        "primaryCategory": "hooks",
+        "roles": [
+          "hooks",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "1a1bc9438419e728555be3dfdf4a5b4dd5b4426e5e3a777e242bc94cea2db106",
+        "fileCount": 28,
+        "bytes": 305109,
+        "treeSha256": "b68818b22cbb2107ecf134c81161b5bed9942496151b51c843842827526adaad",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/nowledge-mem",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/nowledge-mem/package.json"
+      },
+      {
+        "dir": "nowledge-mem-agent",
+        "name": "@magpie-community/agent-nowledge-mem",
+        "version": "0.1.2",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "2015b20909920b5a36baafa7e5825d48f5bb9472d76048a36cef7b0f428fcf1e",
+        "fileCount": 24,
+        "bytes": 90095,
+        "treeSha256": "e77293968788a92a1a725b9568698781b770597afee90df48eae58aeb6bc9337",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/nowledge-mem-agent",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/nowledge-mem-agent/package.json"
+      },
+      {
+        "dir": "omp-pass",
+        "name": "@magpie-community/opencode-omp-pass-auth",
+        "version": "0.1.0",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "omp-pass"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "omp-pass"
+        ],
+        "packageJsonSha256": "f8052e8a9c919a9dcb6aeeb2c6013df75eb479a232f7d33417d0ecfd67819504",
+        "fileCount": 8,
+        "bytes": 100414,
+        "treeSha256": "fd019b13e62cd8b96cc5e755a6693fce14185cb33f8624009e4ae4d87c3a56f9",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/omp-pass",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/omp-pass/package.json"
+      },
+      {
+        "dir": "openai-decisions",
+        "name": "@magpie-community/opencode-openai-decisions-auth",
+        "version": "0.1.1",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "openai-decisions"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "openai-decisions"
+        ],
+        "packageJsonSha256": "125ed4441f9e7e0ff00ade4641300c781ffa941ef32de6e447c0344c41ae9c9f",
+        "fileCount": 12,
+        "bytes": 70767,
+        "treeSha256": "27c545d340a8f9f072a690a416318b2b7379ad3679feb24b3bc1a1ecb32c5e29",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/openai-decisions",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/openai-decisions/package.json"
+      },
+      {
+        "dir": "opencodereview",
+        "name": "@magpie-community/agent-opencodereview",
+        "version": "0.1.1",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "315fffdfeedebe9de20f1d71deaf7bfdd86de34d43b18dfe63d1145cd645db2c",
+        "fileCount": 4,
+        "bytes": 11669,
+        "treeSha256": "30e83881a373b989a2a4b3ed2f0da9259228599f1f5f960cb3e23208ed5c806a",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/opencodereview",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/opencodereview/package.json"
+      },
+      {
+        "dir": "opendesign",
+        "name": "@magpie-community/opencode-opendesign-auth",
+        "version": "0.1.30",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "opendesign"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "opendesign"
+        ],
+        "packageJsonSha256": "637e089abf38fdb9f2d004ba6834af6089d83aa26309f6902d721e338250a7b4",
+        "fileCount": 23,
+        "bytes": 549687,
+        "treeSha256": "cf4154818f994fe1e229178dc807950ecd4b2dfc48d1038985c1427d5dca309f",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/opendesign",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/opendesign/package.json"
+      },
+      {
+        "dir": "orcaterm",
+        "name": "@magpie-community/opencode-orcaterm-auth",
+        "version": "0.1.12",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "orcaterm"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "orcaterm"
+        ],
+        "packageJsonSha256": "0fc894d97b2acdf61a64c1285f08c21d9cfb81880088fa578c1293ff1400e46a",
+        "fileCount": 23,
+        "bytes": 366601,
+        "treeSha256": "257524f777f54762e53d773bebc7896330852be25ae78602705d3df9a8dbe357",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/orcaterm",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/orcaterm/package.json"
+      },
+      {
+        "dir": "output-strategy",
+        "name": "@magpie-community/middleware-output-strategy",
+        "version": "0.2.4",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "525f1796d23d0e4055aaab9dcfdc594e431ed4b3373c7de72755de200a9d128f",
+        "fileCount": 25,
+        "bytes": 121986,
+        "treeSha256": "1c1195681b2ee9ced4cb055f116e8c144e08d1a5c0738ab8ab954f3f115cda58",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/output-strategy",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/output-strategy/package.json"
+      },
+      {
+        "dir": "page-account-map",
+        "name": "@magpie-community/page-account-map",
+        "version": "0.3.2",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "b5e53c069198a4a9953d57a445a739139f821384802e5ff0a58c786807334fe7",
+        "fileCount": 20,
+        "bytes": 505605,
+        "treeSha256": "29028ba0733d27d969ae4b5b98c03a6a9a32ff61d8b6396805951dd3d23e8e90",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-account-map",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-account-map/package.json"
+      },
+      {
+        "dir": "page-fleet",
+        "name": "@magpie-community/page-fleet",
+        "version": "0.1.0",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "f592a0831f5a906b529ed03a72cb20c1af9161f8f7fe4f3f1cb5efa90b6721f3",
+        "fileCount": 30,
+        "bytes": 240802,
+        "treeSha256": "44e9935337781589fcacd831cfd442d6e5d192280879585c08eb7f21e288ecab",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-fleet",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-fleet/package.json"
+      },
+      {
+        "dir": "page-harnessweight",
+        "name": "@magpie-community/page-harnessweight",
+        "version": "0.4.2",
+        "primaryCategory": "page",
+        "roles": [
+          "hooks",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "f18472a4e4d0b9027afbeea06098e24ca178ccd48ea03f9a308ab29eb645ab16",
+        "fileCount": 92,
+        "bytes": 458504,
+        "treeSha256": "087b73e216df469d79eb9036348018656715b1c39c72e23a3fa34fc1dc31d840",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-harnessweight",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-harnessweight/package.json"
+      },
+      {
+        "dir": "page-model-pricing",
+        "name": "@magpie-community/page-model-pricing",
+        "version": "1.1.1",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "7d5a5822ed80dd747c58a4ff519370bf7f353a40f56d9ad864412571ccedc5f3",
+        "fileCount": 32,
+        "bytes": 716902,
+        "treeSha256": "61f56e638145d3d83d5576ec14541b4c1ae360e48cda7380a71baa524509c9b5",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-model-pricing",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-model-pricing/package.json"
+      },
+      {
+        "dir": "page-model-quota",
+        "name": "@magpie-community/page-model-quota",
+        "version": "0.1.2",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "484c6630bf51ed4f27e10f8e3828a678cde17f7bb64c154b0d882ffc9f8b98e4",
+        "fileCount": 17,
+        "bytes": 82835,
+        "treeSha256": "57a3af516189c42951900755627e69256257c35018296473849e534f0bd25de1",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-model-quota",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-model-quota/package.json"
+      },
+      {
+        "dir": "page-pelican-bench",
+        "name": "@magpie-community/page-pelican-bench",
+        "version": "0.2.6",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "29f237c38c3014cea4f59a6d3ea10bca1bf56735eea61d8d953d6dd45cc5b4f1",
+        "fileCount": 32,
+        "bytes": 338663,
+        "treeSha256": "c0470a55db3dbab9a67d47c77a9175d381c4fa1e2ce142a05d58b2d1ee082ace",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-pelican-bench",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-pelican-bench/package.json"
+      },
+      {
+        "dir": "page-skill-usage",
+        "name": "@magpie-community/page-skill-usage",
+        "version": "0.2.0",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "06617ded0288ea9b10f49e933b51b17d428098ba51d907697e9b295e3d992c23",
+        "fileCount": 18,
+        "bytes": 99965,
+        "treeSha256": "ce9e80ec3e9121f91f929c7081001c16382d2c6b396943878a8e95c972f21425",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-skill-usage",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-skill-usage/package.json"
+      },
+      {
+        "dir": "page-tools",
+        "name": "@magpie-community/page-tools",
+        "version": "0.1.0",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "712998bc58c8c3238db510fc001dc0390e2f0d7d7c56f319a81ac587b903824e",
+        "fileCount": 22,
+        "bytes": 216854,
+        "treeSha256": "8f942b256c0fce5ca1b380f47b71a0c26546603d6cd89e6df60207fd595af123",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-tools",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-tools/package.json"
+      },
+      {
+        "dir": "page-usage-board",
+        "name": "@magpie-community/page-usage-board",
+        "version": "0.2.3",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "ab47603d2ad0f63133c01149c219147a9e0cfd7e69262fbadd9e207dad7be518",
+        "fileCount": 26,
+        "bytes": 925078,
+        "treeSha256": "d0efe01d5c8a091e00d676accbd4bbe38e76f1ce5900ad032ddec7a5306193d6",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-usage-board",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-usage-board/package.json"
+      },
+      {
+        "dir": "page-usage-tree",
+        "name": "@magpie-community/page-usage-tree",
+        "version": "0.1.7",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "e3a7f9b309d38653158cf7cc8a68830cd005c405f170a69dedda483c4ceeb0d9",
+        "fileCount": 29,
+        "bytes": 233597,
+        "treeSha256": "6f14f8a5b17a8c6c56d436fb1ead5509871e15348b0a5f22fe06211d45205d39",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-usage-tree",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/page-usage-tree/package.json"
+      },
+      {
+        "dir": "param-override",
+        "name": "@magpie-community/middleware-param-override",
+        "version": "0.1.0",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "39fd7aecc1728d6487fceb88abf0cc2c814f4930d3e083bfa07f7cb385633cd5",
+        "fileCount": 5,
+        "bytes": 23999,
+        "treeSha256": "048d86e2cd178fc712fe37c20ff1d52a805c75f714922a566def9f17f9650951",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/param-override",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/param-override/package.json"
+      },
+      {
+        "dir": "pi-desktop",
+        "name": "@magpie-community/agent-pi-desktop",
+        "version": "0.2.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "a5d9698a2a848441cae2e6bcbcd1654dcf844b4a925bb5e4579719b987afa37c",
+        "fileCount": 6,
+        "bytes": 38749,
+        "treeSha256": "a1f65e504984cf57ca314350d867d482c33c8adbc14badb14252f1d786915d92",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/pi-desktop",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/pi-desktop/package.json"
+      },
+      {
+        "dir": "pig",
+        "name": "@magpie-community/agent-pig",
+        "version": "0.1.2",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "2ca134ba61bf6c7454502c16031c3788b333b50c298b2fd8983b8e2accf17e5b",
+        "fileCount": 4,
+        "bytes": 16504,
+        "treeSha256": "c3457b369e172cd8d597e88d11ea3305654dcfdd2c4aca12b4ffb3e1b49f0fa9",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/pig",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/pig/package.json"
+      },
+      {
+        "dir": "pine",
+        "name": "@magpie-community/agent-pine",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "724bfde81fe3be8f293a352a3eadc5962d5db45bcac5dfe1e1d95dfecdea9731",
+        "fileCount": 4,
+        "bytes": 13128,
+        "treeSha256": "fe0f5db33e4a54752199fd12e9498066efabcbe811dee3e1d2a67a4026ae8b8e",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/pine",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/pine/package.json"
+      },
+      {
+        "dir": "powercontext",
+        "name": "@magpie-community/gateway-powercontext",
+        "version": "0.2.1",
+        "primaryCategory": "hooks",
+        "roles": [
+          "hooks",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "82d959eba4e38c82b32282556010d2eaa9f7c07e9a7d4005860956740153f003",
+        "fileCount": 13,
+        "bytes": 240148,
+        "treeSha256": "db3506e663f854dc820b307e337304cdc605e4f8cce51808d8c59946811e36fa",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/powercontext",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/powercontext/package.json"
+      },
+      {
+        "dir": "privacy-gate",
+        "name": "@magpie-community/middleware-privacy-gate",
+        "version": "0.4.1",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware",
+          "page",
+          "actions",
+          "panels"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "07aa678d3d1ee3d74cb88eea5c66334d813d21333c873a16a4250d2662ac6702",
+        "fileCount": 24,
+        "bytes": 250792,
+        "treeSha256": "8bbb29350daa0bfccc53cd05955462c99831a8698e4fc27bc3da4c5514a43df2",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/privacy-gate",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/privacy-gate/package.json"
+      },
+      {
+        "dir": "qoder",
+        "name": "@magpie-community/opencode-qoder-auth",
+        "version": "0.2.108",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "qoder",
+          "qoder-cn",
+          "qoder-team",
+          "qwenwork",
+          "qwenwork-enterprise"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "qoder",
+          "qoder-cn",
+          "qoder-team",
+          "qwenwork",
+          "qwenwork-enterprise"
+        ],
+        "packageJsonSha256": "a000a320dcc6e44514590f2e4864685fc7f177989935c2f6b02cdd3d33bb3fc7",
+        "fileCount": 67,
+        "bytes": 947400,
+        "treeSha256": "62881bb6126fe6addd3410b110ef40f3dbc9a201d881bcf9c80d79b21d4922c2",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/qoder",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/qoder/package.json"
+      },
+      {
+        "dir": "qwen-token-plan-cookie",
+        "name": "@magpie-community/opencode-qwen-token-plan-cookie-auth",
+        "version": "0.4.1",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "qwen-token-plan-cookie"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "qwen-token-plan-cookie"
+        ],
+        "packageJsonSha256": "f395523955fd5d4c2df2e7c015876397a177da3854413edc85f4b00f391c4bea",
+        "fileCount": 8,
+        "bytes": 97983,
+        "treeSha256": "49f669e407333d20951b92bcb62732ff34e31c584c6bcc3499f259d19bba5608",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/qwen-token-plan-cookie",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/qwen-token-plan-cookie/package.json"
+      },
+      {
+        "dir": "raccoon",
+        "name": "@magpie-community/opencode-raccoon-auth",
+        "version": "0.1.34",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "raccoon"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "raccoon"
+        ],
+        "packageJsonSha256": "56645d8865c72d6ddeb4ccede54c3ff17ceaed31266f0ba6b598ce41715c2488",
+        "fileCount": 10,
+        "bytes": 333191,
+        "treeSha256": "6a51639066f6a1eef714fa43d73886a6e84af51c1a1057b7f3434780b385abd3",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/raccoon",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/raccoon/package.json"
+      },
+      {
+        "dir": "reasonix-desktop",
+        "name": "@magpie-community/agent-reasonix-desktop",
+        "version": "0.1.1",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "379d76c5616a6cd8f6f9c9dd9d4a24d435e0fc7cdd4dbf06b0e10426d3d1a95b",
+        "fileCount": 17,
+        "bytes": 121192,
+        "treeSha256": "affd8350f665575ca144ec5f122b9daa15744b804ac62b3034790748196d77e0",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/reasonix-desktop",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/reasonix-desktop/package.json"
+      },
+      {
+        "dir": "reeve",
+        "name": "@magpie-community/agent-reeve",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "39cf94650b3db7253bfbbe92145ed3b6ad760861e9919cee8f8e881d3fd98bd5",
+        "fileCount": 5,
+        "bytes": 10724,
+        "treeSha256": "4d682fcabff6ddb12dddff5ff61166bc6159efb305e3a81459552d97ad949ce7",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/reeve",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/reeve/package.json"
+      },
+      {
+        "dir": "required-array",
+        "name": "@magpie-community/middleware-required-array",
+        "version": "0.1.0",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "a5e1da1a245a7c8d6b50c4ce8a6fab287b2c9fb0d3f0357f473573ef5da95414",
+        "fileCount": 4,
+        "bytes": 8136,
+        "treeSha256": "63b1f27b1e68b3ddf247c436d6f798d9488138047beb8cb07e1e4f7ef746170c",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/required-array",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/required-array/package.json"
+      },
+      {
+        "dir": "reserve",
+        "name": "@magpie-community/middleware-reserve",
+        "version": "0.1.0",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "401119a0e6290366b81498880f553f3f18794e547046d482753ffe4e1d0272d5",
+        "fileCount": 5,
+        "bytes": 9715,
+        "treeSha256": "a4c02540f5085920806d8f372cf9e9efa8a0350d03d67d2e6496739f68ab645f",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/reserve",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/reserve/package.json"
+      },
+      {
+        "dir": "respire-memory",
+        "name": "@magpie-community/gateway-respire-memory",
+        "version": "0.3.16",
+        "primaryCategory": "hooks",
+        "roles": [
+          "hooks",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "19172eead7c941e3fe31604e220ebc31c79a1d590b3284198bbdc8f8cdaf39ec",
+        "fileCount": 28,
+        "bytes": 184699,
+        "treeSha256": "3fa3c940c129f06b9e88d0e4a91b7205bbfc972008102278163a3569d94f235e",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/respire-memory",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/respire-memory/package.json"
+      },
+      {
+        "dir": "rhino9-ai",
+        "name": "@magpie-community/agent-rhino9-ai",
+        "version": "0.3.2",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "450d7ff2e26b2a92ed696e409dd0190f96de1e789be4b8ff96b58cb6b0e91f99",
+        "fileCount": 4,
+        "bytes": 6419,
+        "treeSha256": "de312b6087d6e169d559719c2ff3cb26f82f66656bb06640ee5fda8c66e882f3",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/rhino9-ai",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/rhino9-ai/package.json"
+      },
+      {
+        "dir": "river",
+        "name": "@magpie-community/opencode-river-auth",
+        "version": "0.1.2",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "river"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "river"
+        ],
+        "packageJsonSha256": "1bef0e4899c5f7c2eb4895e0f0f5f9a72aa23a59c13ed6f2769971e20c8953ca",
+        "fileCount": 7,
+        "bytes": 52646,
+        "treeSha256": "ef8879256bc77b6bf509a5e63f52746cd67a914e542fea9c4b11669364825b0d",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/river",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/river/package.json"
+      },
+      {
+        "dir": "sakana",
+        "name": "@magpie-community/opencode-sakana-auth",
+        "version": "0.1.1",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "sakana"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "sakana"
+        ],
+        "packageJsonSha256": "47967d76407195782446b89e70968c26403ab40fedaedab89a94d593918d487a",
+        "fileCount": 15,
+        "bytes": 113995,
+        "treeSha256": "be0b3bd07d42614c6d36117b8eeb77a7193cf247abbd818b77e42bbd08b77443",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/sakana",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/sakana/package.json"
+      },
+      {
+        "dir": "sap-aicore",
+        "name": "@magpie-community/opencode-sap-aicore-auth",
+        "version": "0.3.3",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "sap-aicore"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "sap-aicore"
+        ],
+        "packageJsonSha256": "4e16b9fa788ecd657b65de19cf80309e3de403634589874a6525636236d490f2",
+        "fileCount": 32,
+        "bytes": 521192,
+        "treeSha256": "f8977d53dd851e8512f958ad535b2e267620bd80e2369f65986b0e0910ee833e",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/sap-aicore",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/sap-aicore/package.json"
+      },
+      {
+        "dir": "search1api",
+        "name": "@magpie-community/tools-search1api",
+        "version": "0.1.5",
+        "primaryCategory": "tools",
+        "roles": [
+          "tools"
+        ],
+        "providerIds": [],
+        "registryKind": "tools",
+        "registryProviders": null,
+        "packageJsonSha256": "77336d23f1c9a5814c77b3b10d09b138d46c45b8b733a27ba62c751bc9af5cdc",
+        "fileCount": 24,
+        "bytes": 146179,
+        "treeSha256": "ca5623897e2327955a595c29610c638429c47305ae7339b5cfe1ed3f4f01c22e",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/search1api",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/search1api/package.json"
+      },
+      {
+        "dir": "searchapi",
+        "name": "@magpie-community/tools-searchapi",
+        "version": "0.1.0",
+        "primaryCategory": "tools",
+        "roles": [
+          "tools"
+        ],
+        "providerIds": [],
+        "registryKind": "tools",
+        "registryProviders": null,
+        "packageJsonSha256": "8298222106f0f52623fb3397be2dcfdb388d0c9ccfbc870a180cc498b5dfeeb2",
+        "fileCount": 5,
+        "bytes": 12212,
+        "treeSha256": "af3d2b5882c3a96d992b11931e1a0eabed73ac32d9b88ee89b28e34a0ec163a1",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/searchapi",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/searchapi/package.json"
+      },
+      {
+        "dir": "sensenova",
+        "name": "@magpie-community/opencode-sensenova-auth",
+        "version": "0.3.4",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "sensenova-token-plan"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "sensenova-token-plan"
+        ],
+        "packageJsonSha256": "1f9864a05844058ab34ff6e4787622a86100b0ead7da18507dd2fa69290493d0",
+        "fileCount": 33,
+        "bytes": 525659,
+        "treeSha256": "2f0392be6c7fb6968c07f763283be8346d46ff2d204c18b471a0ffb9bd81b6bd",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/sensenova",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/sensenova/package.json"
+      },
+      {
+        "dir": "service-tier",
+        "name": "@magpie-community/middleware-service-tier",
+        "version": "0.2.0",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "af69eb68a85e0fa4d9596a431f2734c3cc1f7d3fe3f1676b0feb22dddcbf585d",
+        "fileCount": 11,
+        "bytes": 52093,
+        "treeSha256": "b9376ef6d82ef6588ee530be6be2425a07024863d7c4ad0be5a392ab613956ba",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/service-tier",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/service-tier/package.json"
+      },
+      {
+        "dir": "session-title",
+        "name": "@magpie-community/middleware-session-title",
+        "version": "0.2.1",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware",
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "3f755c2293451ccba74859d345d22a14d3e1cbff302e2bd56382682ce09184d1",
+        "fileCount": 12,
+        "bytes": 204735,
+        "treeSha256": "191a9dcb633e9beb94a56185ea9e38fed64c0645bd6925b53537f12c37ef96c6",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/session-title",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/session-title/package.json"
+      },
+      {
+        "dir": "specstream",
+        "name": "@magpie-community/tools-specstream",
+        "version": "0.1.0",
+        "primaryCategory": "tools",
+        "roles": [
+          "tools"
+        ],
+        "providerIds": [],
+        "registryKind": "tools",
+        "registryProviders": null,
+        "packageJsonSha256": "24d6c31e851152d94e0ab78331d6f17933f66979388f6c3e056d35031a81283a",
+        "fileCount": 5,
+        "bytes": 11076,
+        "treeSha256": "289b141e15d656699d999272da785f24725024bcf59d8d192f248029f072fa98",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/specstream",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/specstream/package.json"
+      },
+      {
+        "dir": "stepcode",
+        "name": "@magpie-community/opencode-stepcode-auth",
+        "version": "0.2.4",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "stepcode"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "stepcode"
+        ],
+        "packageJsonSha256": "22195c8678b7b9491508ba995184737fe383e0905664ae596f2e4b8104a54f01",
+        "fileCount": 7,
+        "bytes": 125926,
+        "treeSha256": "d93feb12ddbf0acfc52264a833021e83bf4beb8b37887313449ed3b113d515a6",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/stepcode",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/stepcode/package.json"
+      },
+      {
+        "dir": "stepfun-studio",
+        "name": "@magpie-community/opencode-stepfun-studio-auth",
+        "version": "0.5.3",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "stepfun-studio"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "stepfun-studio"
+        ],
+        "packageJsonSha256": "1f8cf5c9f8424dd832dce5bd831f94dcd1667769612b66756e4d65f39c5230a6",
+        "fileCount": 7,
+        "bytes": 216002,
+        "treeSha256": "de12c6ad7fe2bd23b7251eeebf010648c8e4390e3da2dc8b6ffeaaba3f37546f",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/stepfun-studio",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/stepfun-studio/package.json"
+      },
+      {
+        "dir": "sub2api-account",
+        "name": "@magpie-community/opencode-sub2api-account-auth",
+        "version": "0.1.0",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "sub2api-account"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "sub2api-account"
+        ],
+        "packageJsonSha256": "b09368e2f9ad9c772a58af0f71ad7877a3ac6e45e3dd7aaa23e64b5715a19947",
+        "fileCount": 7,
+        "bytes": 47367,
+        "treeSha256": "2c7d68af2a5e01b00aa60f2b1b721d96657dd4a0827615ae3f4485cad53baf0d",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/sub2api-account",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/sub2api-account/package.json"
+      },
+      {
+        "dir": "subq",
+        "name": "@magpie-community/opencode-subq-auth",
+        "version": "0.1.1",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "subq"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "subq"
+        ],
+        "packageJsonSha256": "2349fc074d4491b8058be414e6544786e2f56c96450c6aa00eecab5e0d0c81e4",
+        "fileCount": 8,
+        "bytes": 75796,
+        "treeSha256": "b8a6e2391310db0c3f5386d616c7cbd30f5fabdc93049fcd52bbd43aafd037c0",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/subq",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/subq/package.json"
+      },
+      {
+        "dir": "system-prompt",
+        "name": "@magpie-community/middleware-system-prompt",
+        "version": "0.2.1",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "d9946c0a35322c61634f97af74e29ddb92917b3d2076ac472b87156cdb454344",
+        "fileCount": 5,
+        "bytes": 30364,
+        "treeSha256": "692d58ac30493fed82a2db7c079f4f5818a9d76dc64948baaf5456f9add14dff",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/system-prompt",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/system-prompt/package.json"
+      },
+      {
+        "dir": "tabbit",
+        "name": "@magpie-community/opencode-tabbit-auth",
+        "version": "0.1.8",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "tabbit"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "tabbit"
+        ],
+        "packageJsonSha256": "6288a3573a41371331ffe1149f506cf10bbb69e2d05c4e6966bad2761f0583b2",
+        "fileCount": 18,
+        "bytes": 194951,
+        "treeSha256": "626e8d8d13484ea212f0a65ed0ed0d1565eeb25c6d209a548a9457f39c8d0984",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/tabbit",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/tabbit/package.json"
+      },
+      {
+        "dir": "think-tags",
+        "name": "@magpie-community/middleware-think-tags",
+        "version": "0.1.2",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "7d30b5effffc75b565b23ddc06e2b91625f959fdee991ffc9167483f26d4e8a8",
+        "fileCount": 5,
+        "bytes": 25291,
+        "treeSha256": "1ced098e0499e620d8554197a6f46ed5264690d9ec574e8eb65769e53688563b",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/think-tags",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/think-tags/package.json"
+      },
+      {
+        "dir": "tool-choice",
+        "name": "@magpie-community/middleware-tool-choice",
+        "version": "0.1.0",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "caa23b5865ae8d275e7005e29e4f0a84a558a46a2ce771379f97da6c59ce8733",
+        "fileCount": 5,
+        "bytes": 23702,
+        "treeSha256": "9a46b046226e77b2d1da360f5d54b28e076d637329a1bbcf61e6a654643f3152",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/tool-choice",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/tool-choice/package.json"
+      },
+      {
+        "dir": "tool-summary",
+        "name": "@magpie-community/middleware-tool-summary",
+        "version": "0.1.0",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "b1f11be125bb579ae7737e93c70cfb646f67f98d870e5905fd57e341e874281f",
+        "fileCount": 5,
+        "bytes": 11714,
+        "treeSha256": "8b9b98eaf9feccd572ab14891dbf1602f382a2a83248aa99c4d7864fd73c77ce",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/tool-summary",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/tool-summary/package.json"
+      },
+      {
+        "dir": "trae",
+        "name": "@magpie-community/opencode-trae-auth",
+        "version": "0.2.78",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "trae-cn",
+          "trae-global"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "trae-cn",
+          "trae-global"
+        ],
+        "packageJsonSha256": "6dfc17197148de87989503f86d3677cd04504a4182af8692d3a710cceb1179f2",
+        "fileCount": 41,
+        "bytes": 908246,
+        "treeSha256": "269df1ec1bf05f042d85a9f7eeb07696187ac239b4a9c475d04489563bab5e4e",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/trae",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/trae/package.json"
+      },
+      {
+        "dir": "type4me",
+        "name": "@magpie-community/agent-type4me",
+        "version": "0.1.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "373cdec949eee565bec0c2501e3803e4448d004ae17764508b05c9aefc62a539",
+        "fileCount": 4,
+        "bytes": 5590,
+        "treeSha256": "c8fb8be330ffd59429aed21615e74cfb14ebd78d8a031e25d33aa1f9f254def2",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/type4me",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/type4me/package.json"
+      },
+      {
+        "dir": "ua-switcher",
+        "name": "@magpie-community/page-ua-switcher",
+        "version": "0.1.1",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "df2aae1ae67a717ab90e6840a2a71122b3202083d0f8fec9160287df5f901607",
+        "fileCount": 9,
+        "bytes": 171879,
+        "treeSha256": "f33c84ed3a030c7d350bfa7613e6c50306bdac9c9a10b809cb9058cc700e91ae",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/ua-switcher",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/ua-switcher/package.json"
+      },
+      {
+        "dir": "uebox",
+        "name": "@magpie-community/agent-uebox",
+        "version": "0.1.3",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "635bdbc591f90f022b22a23f2f822827ff62bc3a9dfeab968351f6a7dd3237ad",
+        "fileCount": 8,
+        "bytes": 63681,
+        "treeSha256": "1edc0c28c9cc0da3972ccfb4e41c0fa66f1f71bbf13e7ee305e720ae6f9c36ce",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/uebox",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/uebox/package.json"
+      },
+      {
+        "dir": "uos-ai",
+        "name": "@magpie-community/agent-uos-ai",
+        "version": "0.1.1",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "5dcf18165dc0d12107ae19fd6445758ac334f622cb504267980c2523d74e00db",
+        "fileCount": 11,
+        "bytes": 73262,
+        "treeSha256": "3aa910ad56cd58ad75a43b2cef4999984d77a24eae1418c9576a3a5f0d6ce7b8",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/uos-ai",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/uos-ai/package.json"
+      },
+      {
+        "dir": "usage",
+        "name": "@magpie-community/page-usage",
+        "version": "0.1.2",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "cfbcb24d8eb19d46cc7caef088d7729e1655e8da99b2cf67af400b1c161c037c",
+        "fileCount": 8,
+        "bytes": 21478,
+        "treeSha256": "bea5c0c91026c53ad74c15c6511e8005a68b0e7c1eefa219dbbe9bbf1ef8787a",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/usage",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/usage/package.json"
+      },
+      {
+        "dir": "v0",
+        "name": "@magpie-community/opencode-v0-auth",
+        "version": "0.1.3",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "v0"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "v0"
+        ],
+        "packageJsonSha256": "c266ccd62b9ecbb55e4af2f37cf0d9bf7c3eecd5fff472824bdbd4f45283a778",
+        "fileCount": 6,
+        "bytes": 45199,
+        "treeSha256": "954a2eb59b48631f51441b9bdcb411906e68d167f18834844b1ec18863e39822",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/v0",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/v0/package.json"
+      },
+      {
+        "dir": "warp",
+        "name": "@magpie-community/opencode-warp-auth",
+        "version": "0.1.2",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "warp"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "warp"
+        ],
+        "packageJsonSha256": "ab862b027a74d5b603d252fe5f991f70156550bdfd57e923c6e4d51d64b30d40",
+        "fileCount": 17,
+        "bytes": 161018,
+        "treeSha256": "41c008a63ca162830d6c4ff8d73749606a0a62a00b7933839169a5f9204d091f",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/warp",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/warp/package.json"
+      },
+      {
+        "dir": "wave",
+        "name": "@magpie-community/agent-wave",
+        "version": "0.1.1",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "f6fd51128160fae935b10b0d567071d9382c1eed97f6e5cedae8ca3ef6e5c802",
+        "fileCount": 4,
+        "bytes": 6320,
+        "treeSha256": "f733ada0fa0406903f4dd66b33ba69f05f817feeed0c08a64e7ef6c1445ab3ad",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/wave",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/wave/package.json"
+      },
+      {
+        "dir": "window-warmup",
+        "name": "@magpie-community/page-window-warmup",
+        "version": "0.1.11",
+        "primaryCategory": "page",
+        "roles": [
+          "page"
+        ],
+        "providerIds": [],
+        "registryKind": "page",
+        "registryProviders": null,
+        "packageJsonSha256": "2ba415c35bee6c2269aca8aa43632e30d974760f9cc527ce6e5fa36839301abb",
+        "fileCount": 46,
+        "bytes": 779975,
+        "treeSha256": "283321d837ee386f67c7745677c8f45cfc6d52e6b8a0451069ce9f443346a8aa",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/window-warmup",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/window-warmup/package.json"
+      },
+      {
+        "dir": "winfetch",
+        "name": "@magpie-community/tools-winfetch",
+        "version": "0.1.0",
+        "primaryCategory": "tools",
+        "roles": [
+          "tools"
+        ],
+        "providerIds": [],
+        "registryKind": "tools",
+        "registryProviders": null,
+        "packageJsonSha256": "088528191fa1af9ea92f5d5e5162422a2ff2b580ea265583435aa7a532ce6c21",
+        "fileCount": 6,
+        "bytes": 24892,
+        "treeSha256": "afd8d85abb42c5f7559e26591dfeeeb076171bf8a3f0f180e4661fbb5409d5d4",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/winfetch",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/winfetch/package.json"
+      },
+      {
+        "dir": "word-guard",
+        "name": "@magpie-community/middleware-word-guard",
+        "version": "0.1.2",
+        "primaryCategory": "middleware",
+        "roles": [
+          "middleware"
+        ],
+        "providerIds": [],
+        "registryKind": "middleware",
+        "registryProviders": null,
+        "packageJsonSha256": "51088cad4850ffa089b2280984e305975410c8720c1a46db115042628811c4fe",
+        "fileCount": 5,
+        "bytes": 15743,
+        "treeSha256": "f19df597630569d6e7e4e3b0d00e4a80b1ed09522685742195505ca359337d8d",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/word-guard",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/word-guard/package.json"
+      },
+      {
+        "dir": "workbuddy",
+        "name": "@magpie-community/opencode-workbuddy-auth",
+        "version": "0.2.76",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "workbuddy",
+          "workbuddy-ai"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "workbuddy",
+          "workbuddy-ai"
+        ],
+        "packageJsonSha256": "031b75da67dc1f879f41c1a4869fa494d4750ff8249d9f8435a53e7342506661",
+        "fileCount": 65,
+        "bytes": 1089486,
+        "treeSha256": "80516055d137bf085f425dabf69224f9bafb791283060ad18f74f1f90f162e07",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/workbuddy",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/workbuddy/package.json"
+      },
+      {
+        "dir": "zcode",
+        "name": "@magpie-community/opencode-zcode-auth",
+        "version": "0.1.84",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "zcode"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "zcode"
+        ],
+        "packageJsonSha256": "ee18aa7b98b0843a501080fcfe25cdb80cbbd9fb060e6d2fb1df396e5c3e4ba5",
+        "fileCount": 34,
+        "bytes": 721366,
+        "treeSha256": "1eebf64f224626a05b9d648e76981df7a12e3d802bc35abab97970d288aaa72b",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/zcode",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/zcode/package.json"
+      },
+      {
+        "dir": "zed",
+        "name": "@magpie-community/opencode-zed-auth",
+        "version": "0.1.21",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "zed"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "zed"
+        ],
+        "packageJsonSha256": "4aa7d14a5a631dce1c2fc5b7bad8b05275f7da250bd7c06007f6c24324fbb51e",
+        "fileCount": 19,
+        "bytes": 180716,
+        "treeSha256": "4ffb8b700da4941cbee3cebbb829d1645bb2e7b8cf1231689f5d02b758806434",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/zed",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/zed/package.json"
+      },
+      {
+        "dir": "zen-free",
+        "name": "@magpie-community/opencode-zen-free-auth",
+        "version": "0.1.35",
+        "primaryCategory": "provider",
+        "roles": [
+          "provider"
+        ],
+        "providerIds": [
+          "opencode-zen-free"
+        ],
+        "registryKind": null,
+        "registryProviders": [
+          "opencode-zen-free"
+        ],
+        "packageJsonSha256": "cbcd0a64e2191f169b6bd29167b8606e1df52a416fc55a10b6ebfd32dd29a8c0",
+        "fileCount": 20,
+        "bytes": 328082,
+        "treeSha256": "3f5170531965259862b84de81f6ef260a5279fc2eec73ac8f875870ce3dbd2a9",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/zen-free",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/zen-free/package.json"
+      },
+      {
+        "dir": "zycode",
+        "name": "@magpie-community/agent-zycode",
+        "version": "0.2.0",
+        "primaryCategory": "agent",
+        "roles": [
+          "agent"
+        ],
+        "providerIds": [],
+        "registryKind": "agent",
+        "registryProviders": null,
+        "packageJsonSha256": "139bba7c20ebcf217004b91ef16a9e258b5a1f7da1a734390e07367c03a9770e",
+        "fileCount": 7,
+        "bytes": 56717,
+        "treeSha256": "915a8df943d7b4bfc0a1a4616df55225c67d0cddc931b807809ee2319f5b0bed",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/zycode",
+        "packageJsonUrl": "https://github.com/magpie-community/plugins/blob/e66e09178e9407326fd5fc881a0d1284f09badd0/packages/zycode/package.json"
+      }
+    ],
+    "skills": [
+      {
+        "name": "magpie-api",
+        "dir": "skills/magpie-api",
+        "files": [
+          "SKILL.md"
+        ],
+        "fileCount": 1,
+        "bytes": 6074,
+        "treeSha256": "36ad0be1956ffe702290df2a3aee7e216ed45439e73d609a370d00a7ca208c74",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/skills/magpie-api",
+        "note": "Instruction-only skill (SKILL.md); no package.json and no package version."
+      },
+      {
+        "name": "magpie-quota",
+        "dir": "skills/magpie-quota",
+        "files": [
+          "SKILL.md"
+        ],
+        "fileCount": 1,
+        "bytes": 3399,
+        "treeSha256": "711082835410bea3e73ec08fe087cc5274df1b8640c2bb2cdea3459cd91a9c28",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/skills/magpie-quota",
+        "note": "Instruction-only skill (SKILL.md); no package.json and no package version."
+      },
+      {
+        "name": "magpie-sessions",
+        "dir": "skills/magpie-sessions",
+        "files": [
+          "SKILL.md"
+        ],
+        "fileCount": 1,
+        "bytes": 3701,
+        "treeSha256": "5465d552fdec9d559a39ba99ac7ae42208df2a6e1ef47216471cda95970b0f7e",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/skills/magpie-sessions",
+        "note": "Instruction-only skill (SKILL.md); no package.json and no package version."
+      },
+      {
+        "name": "magpie-setup",
+        "dir": "skills/magpie-setup",
+        "files": [
+          "SKILL.md"
+        ],
+        "fileCount": 1,
+        "bytes": 14910,
+        "treeSha256": "9f81b352129a39ddf61da6b56b2f86ce0f00f0ed60bf92686501d6b2a633c024",
+        "sourceUrl": "https://github.com/magpie-community/plugins/tree/e66e09178e9407326fd5fc881a0d1284f09badd0/skills/magpie-setup",
+        "note": "Instruction-only skill (SKILL.md); no package.json and no package version."
+      }
+    ]
+  }
+}
