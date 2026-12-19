@@ -1,6 +1,7 @@
 //! Magpie provenance separation: distinguishes directory selector, immutable Git
 //! revision, delivered artifact proof, install instance, and per-provider protocol.
 //! Never accepts a Git commit ID or self-reported digest as delivered artifact proof.
+#![allow(dead_code)] // Scaffolding modules are unit-tested before catalog/install wiring.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

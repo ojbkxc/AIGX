@@ -146,6 +146,7 @@ pub(super) struct PrivateCustodyAuthority;
 
 impl Authority for PrivateCustodyAuthority {
     fn current(&self, tx: &Transaction<'_>, id: Uuid) -> Result<(Grant, Binding)> {
+        #[allow(clippy::type_complexity)]
         let (
             instance_bytes,
             operator_bytes,

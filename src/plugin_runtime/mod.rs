@@ -28,8 +28,8 @@ use tokio::sync::Notify;
 
 pub mod assembly;
 pub mod auth;
-pub(crate) mod checkin_policy;
 pub mod catalog_store;
+pub(crate) mod checkin_policy;
 pub mod codearts_host;
 pub mod collector;
 pub mod compat;

@@ -81,11 +81,8 @@ mod tests {
             ),
             Err(CheckinRouteRefusal::WorkBuddyIntlHostActivityForbiddenOnGeneric)
         );
-        assert!(validate_generic_upstream_checkin(
-            "workbuddy-cn",
-            CheckinKind::Daily,
-            &policy
-        )
-        .is_ok());
+        assert!(
+            validate_generic_upstream_checkin("workbuddy-cn", CheckinKind::Daily, &policy).is_ok()
+        );
     }
 }
