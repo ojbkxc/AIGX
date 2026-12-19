@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PluginOverview from './PluginOverview';
+import matrixJson from '../lib/plugin-compatibility.json';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -133,7 +134,7 @@ function healthyBackend(overrides: Partial<Record<string, Reply>> = {}) {
           account_id: accountId, account_revision: 3, instance_id: '00000000-0000-4000-8000-000000000002',
           source_lock: sourceLock, catalog_revision: 2, model_ids: ['Claude/Model'], origin: 'manual_staging',
           state: 'draft', approved_model_ids: [], approved_aliases: [],
-          sync_state: 'stale', sync_error: 'upstream_timeout',
+          sync_state: 'stale', sync_error: 'not_refreshed',
           route_preflight: [{ model_id: 'Claude/Model', route_eligible: false, reason: 'model_not_approved' }],
           publication_blockers: ['model_not_approved', 'catalog_stale'],
           published: false, customer_visible: false, route_eligible: false, route_version: 0, published_models: [],
@@ -220,6 +221,9 @@ describe('PluginOverview unified states', () => {
       .toBeTruthy();
 
     expect(screen.getByText('已记录 {{count}} 条来源固定证据。')).toBeTruthy();
+    const compatSummary = screen.getByTestId('overview-compat-summary');
+    expect(compatSummary.textContent).toContain(`原包行数：${matrixJson.rows.length}`);
+    expect(compatSummary.textContent).toContain('通过：0');
     expect(screen.getByTestId('overview-endpoint-sources').textContent).toContain('已读取');
     expect(screen.getByTestId('overview-endpoint-source-locks').textContent).toContain('/api/plugins/package/source-locks');
   });

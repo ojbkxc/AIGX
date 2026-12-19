@@ -1,6 +1,12 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import PluginAccountPreEnrollments, { readPublicationBlockers, routeReasonText } from './PluginAccountPreEnrollments';
+import PluginAccountPreEnrollments, {
+  CATALOG_LIMITS,
+  parseAliasLines,
+  readPublicationBlockers,
+  routeReasonText,
+  validIds,
+} from './PluginAccountPreEnrollments';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -25,6 +31,25 @@ describe('plugin catalog publication blockers', () => {
     expect(routeReasonText('channel_account_disabled')).toBe('路由渠道中的账号已停用');
     expect(routeReasonText('validation_missing')).toBe('缺少原包运行验收');
     expect(routeReasonText('unknown')).toBe('不可用');
+  });
+
+  it('matches the raised account catalog bounds and alias limits', () => {
+    expect(CATALOG_LIMITS).toEqual({ models: 1024, modelIdBytes: 512, totalBytes: 256 * 1024, aliases: 1024, revision: 4096 });
+    expect(validIds(Array.from({ length: 1024 }, (_, index) => `m${index}`))).toBe(true);
+    expect(validIds(Array.from({ length: 1025 }, (_, index) => `m${index}`))).toBe(false);
+    expect(validIds(['a'.repeat(512)])).toBe(true);
+    expect(validIds(['a'.repeat(513)])).toBe(false);
+    const full = Array.from({ length: 512 }, (_, index) => `${String(index).padStart(4, '0')}${'b'.repeat(508)}`);
+    expect(full.every(id => id.length === 512)).toBe(true);
+    expect(validIds(full)).toBe(true);
+    expect(validIds([...full, 'extra'])).toBe(false);
+    expect(parseAliasLines(Array.from({ length: 1024 }, (_, index) => `alias${index} => m1`).join('\n')).valid).toBe(true);
+    expect(parseAliasLines(Array.from({ length: 1025 }, (_, index) => `alias${index} => m1`).join('\n')).valid).toBe(false);
+    const longAlias = 'a'.repeat(508);
+    expect(parseAliasLines(Array.from({ length: 512 }, (_, index) =>
+      `${String(index).padStart(4, '0')}${longAlias} => m1`).join('\n')).valid).toBe(true);
+    expect(parseAliasLines(Array.from({ length: 513 }, (_, index) =>
+      `${String(index).padStart(4, '0')}${longAlias} => m1`).join('\n')).valid).toBe(false);
   });
 });
 
