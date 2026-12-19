@@ -123,7 +123,8 @@ impl HostBridge for FixtureHost {
             state.calls.push(request.method.clone());
             match (self.scenario, method) {
                 (Fixture::Math, "task.storage_set")
-                    if is_cube && request.params.get("value").and_then(Value::as_str) == Some("27") =>
+                    if is_cube
+                        && request.params.get("value").and_then(Value::as_str) == Some("27") =>
                 {
                     state.cube = Some("27".to_owned());
                     return Ok(json!(true));
@@ -167,16 +168,28 @@ fn check_pins() -> Result<()> {
     let pins = fs::read_to_string("/fixture/pins")?;
     ensure!(pins.len() < 256, "unexpected image proof size");
     let values: Vec<_> = pins.lines().collect();
-    ensure!(values.len() == 2, "expected only the two baked executable pins");
-    ensure!(file_sha256(Path::new(WORKER))? == values[0], "worker pin changed");
-    ensure!(file_sha256(Path::new(CONTROLLER))? == values[1], "controller pin changed");
+    ensure!(
+        values.len() == 2,
+        "expected only the two baked executable pins"
+    );
+    ensure!(
+        file_sha256(Path::new(WORKER))? == values[0],
+        "worker pin changed"
+    );
+    ensure!(
+        file_sha256(Path::new(CONTROLLER))? == values[1],
+        "controller pin changed"
+    );
     Ok(())
 }
 
 fn check_sandbox() -> Result<()> {
     let status = fs::read_to_string("/proc/self/status")?;
     let field = |key: &str| -> Option<&str> {
-        status.lines().find_map(|line| line.strip_prefix(key)).map(str::trim)
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(str::trim)
     };
     ensure!(
         field("Uid:").is_some_and(|row| {
@@ -190,18 +203,27 @@ fn check_sandbox() -> Result<()> {
         "fixture requires a non-root OCI process, default seccomp and no capabilities"
     );
     ensure!(
-        std::env::vars_os().all(|(name, _)| {
-            name == "HOME" || name == "PATH" || name == "HOSTNAME"
-        }) && std::env::var("HOME").ok().as_deref() == Some("/nonexistent"),
+        std::env::vars_os()
+            .all(|(name, _)| { name == "HOME" || name == "PATH" || name == "HOSTNAME" })
+            && std::env::var("HOME").ok().as_deref() == Some("/nonexistent"),
         "unexpected fixture environment"
     );
     let interfaces = fs::read_to_string("/proc/net/dev")?;
-    let names: Vec<_> = interfaces.lines().skip(2).filter_map(|line| line.split_once(':'))
-        .map(|(name, _)| name.trim()).collect();
-    ensure!(names == ["lo"], "fixture must have only the private loopback interface");
+    let names: Vec<_> = interfaces
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, _)| name.trim())
+        .collect();
+    ensure!(
+        names == ["lo"],
+        "fixture must have only the private loopback interface"
+    );
 
     let read_limit = |name: &str| -> Result<String> {
-        Ok(fs::read_to_string(format!("/sys/fs/cgroup/{name}"))?.trim().to_owned())
+        Ok(fs::read_to_string(format!("/sys/fs/cgroup/{name}"))?
+            .trim()
+            .to_owned())
     };
     ensure!(
         read_limit("pids.max")? == "32"
@@ -210,14 +232,24 @@ fn check_sandbox() -> Result<()> {
         "unexpected fixture cgroup limits"
     );
     let cpu_max = read_limit("cpu.max")?;
-    let cpu: Vec<u64> = cpu_max.split_whitespace().map(str::parse).collect::<Result<_, _>>()?;
+    let cpu: Vec<u64> = cpu_max
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()?;
     ensure!(
         cpu.len() == 2 && cpu[0] > 0 && cpu[0] <= cpu[1],
         "fixture CPU limit is missing or too large"
     );
 
-    for path in ["/var/run/docker.sock", "/run/containerd/containerd.sock", "/run/secrets"] {
-        ensure!(!Path::new(path).exists(), "unexpected host control or secret path");
+    for path in [
+        "/var/run/docker.sock",
+        "/run/containerd/containerd.sock",
+        "/run/secrets",
+    ] {
+        ensure!(
+            !Path::new(path).exists(),
+            "unexpected host control or secret path"
+        );
     }
 
     let mounts = fs::read_to_string("/proc/self/mountinfo")?;
@@ -234,14 +266,31 @@ fn check_sandbox() -> Result<()> {
         ensure!(
             matches!(
                 path,
-                "/" | "/proc" | "/dev" | "/dev/pts" | "/dev/mqueue" | "/dev/shm"
-                    | "/sys" | "/sys/fs/cgroup"
-                    | "/etc/hostname" | "/etc/hosts" | "/etc/resolv.conf"
-                    | "/proc/bus" | "/proc/fs" | "/proc/irq" | "/proc/sys"
-                    | "/proc/sysrq-trigger" | "/proc/acpi" | "/proc/interrupts"
-                    | "/proc/kcore" | "/proc/keys" | "/proc/latency_stats"
-                    | "/proc/timer_list" | "/proc/scsi" | "/proc/sched_debug"
-                    | "/sys/firmware" | "/sys/devices/virtual/powercap"
+                "/" | "/proc"
+                    | "/dev"
+                    | "/dev/pts"
+                    | "/dev/mqueue"
+                    | "/dev/shm"
+                    | "/sys"
+                    | "/sys/fs/cgroup"
+                    | "/etc/hostname"
+                    | "/etc/hosts"
+                    | "/etc/resolv.conf"
+                    | "/proc/bus"
+                    | "/proc/fs"
+                    | "/proc/irq"
+                    | "/proc/sys"
+                    | "/proc/sysrq-trigger"
+                    | "/proc/acpi"
+                    | "/proc/interrupts"
+                    | "/proc/kcore"
+                    | "/proc/keys"
+                    | "/proc/latency_stats"
+                    | "/proc/timer_list"
+                    | "/proc/scsi"
+                    | "/proc/sched_debug"
+                    | "/sys/firmware"
+                    | "/sys/devices/virtual/powercap"
             ) || (path.starts_with("/sys/devices/system/cpu/")
                 && path.ends_with("/thermal_throttle")),
             "unexpected guest mount target {path}"
@@ -275,6 +324,7 @@ async fn run_fixture(
         timeout,
         cancel,
         host,
+        None,
         HEARTBEAT_WINDOW,
         None,
     )
@@ -282,7 +332,10 @@ async fn run_fixture(
     finish_child(&mut child, result.is_ok()).await;
     let exit = child.try_wait()?.context("fixture worker was not reaped")?;
     if result.is_ok() {
-        ensure!(exit.success(), "successful fixture worker exit was not clean");
+        ensure!(
+            exit.success(),
+            "successful fixture worker exit was not clean"
+        );
     }
     Ok(result)
 }
@@ -293,41 +346,81 @@ async fn synthetic_quickjs_real_worker_in_pinned_oci() -> Result<()> {
     check_sandbox()?;
     let host = FixtureHost::new(Fixture::Math);
     let result = run_fixture(Fixture::Math, host.clone(), None, Duration::from_secs(2)).await??;
-    ensure!(result == json!({ "stored": "27" }), "synthetic IPC result mismatch");
+    ensure!(
+        result == json!({ "stored": "27" }),
+        "synthetic IPC result mismatch"
+    );
     {
-        let state = host.state.lock().map_err(|_| anyhow::anyhow!("fixture state unavailable"))?;
+        let state = host
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("fixture state unavailable"))?;
         ensure!(state.cube.is_none(), "fixture state remained");
         ensure!(
-            state.calls == ["task.storage_set", "task.storage_get", "task.storage_delete", "task.log"],
+            state.calls
+                == [
+                    "task.storage_set",
+                    "task.storage_get",
+                    "task.storage_delete",
+                    "task.log"
+                ],
             "synthetic worker host calls differed"
         );
     }
 
     let denied = FixtureHost::new(Fixture::Denied);
-    let result = run_fixture(Fixture::Denied, denied.clone(), None, Duration::from_secs(2)).await??;
-    ensure!(result == json!({ "denied": 3 }), "fixture unexpectedly obtained a host capability");
+    let result = run_fixture(
+        Fixture::Denied,
+        denied.clone(),
+        None,
+        Duration::from_secs(2),
+    )
+    .await??;
     ensure!(
-        denied.state.lock().map_err(|_| anyhow::anyhow!("fixture state unavailable"))?.calls
+        result == json!({ "denied": 3 }),
+        "fixture unexpectedly obtained a host capability"
+    );
+    ensure!(
+        denied
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("fixture state unavailable"))?
+            .calls
             == ["task.http", "task.notify", "task.captcha"],
         "fixture denied call accounting differed"
     );
 
     let pending = FixtureHost::new(Fixture::Cancel);
     let cancel = CancelHandle::new();
-    let invocation = run_fixture(Fixture::Cancel, pending.clone(), Some(cancel.clone()), Duration::from_secs(2));
+    let invocation = run_fixture(
+        Fixture::Cancel,
+        pending.clone(),
+        Some(cancel.clone()),
+        Duration::from_secs(2),
+    );
     let signal = async {
         tokio::time::timeout(Duration::from_secs(1), pending.started.notified()).await?;
         cancel.cancel();
         Ok::<(), anyhow::Error>(())
     };
     let (result, _) = tokio::try_join!(invocation, signal)?;
-    let stopped = result.err().context("fixture cancel unexpectedly returned output")?;
-    ensure!(stopped.code == failure_code::CANCELLED, "fixture cancellation was not preserved");
+    let stopped = result
+        .err()
+        .context("fixture cancel unexpectedly returned output")?;
+    ensure!(
+        stopped.code == failure_code::CANCELLED,
+        "fixture cancellation was not preserved"
+    );
 
     let spin = FixtureHost::new(Fixture::Spin);
     let result = run_fixture(Fixture::Spin, spin, None, Duration::from_millis(500)).await?;
-    let timed_out = result.err().context("fixture spin unexpectedly returned output")?;
-    ensure!(timed_out.code == failure_code::TIMEOUT, "fixture timeout was not preserved");
+    let timed_out = result
+        .err()
+        .context("fixture spin unexpectedly returned output")?;
+    ensure!(
+        timed_out.code == failure_code::TIMEOUT,
+        "fixture timeout was not preserved"
+    );
     println!("synthetic-quickjs-worker-oci-verified network=none original_executed=false runtime_authorized=false");
     Ok(())
 }
