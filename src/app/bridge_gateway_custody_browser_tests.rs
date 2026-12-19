@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 
 pub(crate) static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) const CHILD: &str =
@@ -16,7 +17,10 @@ async fn isolated_browser_child() -> anyhow::Result<()> {
     run_child(&ACTIVE, "synthetic-custody-browser-passed").await
 }
 
-pub(crate) async fn exercise(state: AppState, config: &crate::config::AppConfig) -> anyhow::Result<()> {
+pub(crate) async fn exercise(
+    state: AppState,
+    config: &crate::config::AppConfig,
+) -> anyhow::Result<()> {
     require_disposable_fixture()?;
     let home = std::env::current_dir()?.canonicalize()?;
     anyhow::ensure!(state.data_dir.canonicalize()?.starts_with(&home));
@@ -27,6 +31,20 @@ pub(crate) async fn exercise(state: AppState, config: &crate::config::AppConfig)
     assert!(registry.list_installs()?.is_empty());
     crate::plugin_package::center::official_task::browser_fixture::seed(&registry);
 
+    let first_pass = format!("E2e-{}aA!", uuid::Uuid::new_v4().simple());
+    let second_pass = format!("E2e-{}aA!", uuid::Uuid::new_v4().simple());
+    state.user_store.create(
+        "custody-admin@example.test",
+        &first_pass,
+        crate::user::Role::Admin,
+        0,
+    )?;
+    state.user_store.create(
+        "custody-reviewer@example.test",
+        &second_pass,
+        crate::user::Role::Admin,
+        0,
+    )?;
     let app = build_router(state, config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
@@ -35,11 +53,28 @@ pub(crate) async fn exercise(state: AppState, config: &crate::config::AppConfig)
         let executable = std::path::PathBuf::from(std::env::var_os("AIGX_CUSTODY_BROWSER_NODE")
             .ok_or_else(|| anyhow::anyhow!("missing browser runner Node executable"))?);
         anyhow::ensure!(executable.is_absolute());
-        let status = Command::new(executable)
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/frontend/e2e/custody-real-router.mjs"))
+        let mut child = Command::new(executable)
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/frontend/e2e/custody-real-router.mjs"
+            ))
             .arg(base)
-            .arg(home.join("fixture-output"))
-            .status()?;
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let sent = (|| -> anyhow::Result<()> {
+            let mut stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("missing child stdin"))?;
+            serde_json::to_writer(
+                &mut stdin,
+                &json!({"firstPass": first_pass, "secondPass": second_pass}),
+            )?;
+            stdin.flush()?;
+            Ok(())
+        })();
+        if sent.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        sent?;
         anyhow::ensure!(status.success(), "admin browser fixture failed");
         Ok::<_, anyhow::Error>(())
     }).await?;

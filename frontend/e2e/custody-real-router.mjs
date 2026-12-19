@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { chromium, expect } from '@playwright/test';
 
-const [base, log] = process.argv.slice(2);
+const [base] = process.argv.slice(2);
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
-const initial = readFileSync(log, 'utf8').match(/Aigx-[A-Za-z0-9_-]{24}/)?.[0];
-assert.ok(initial, 'fixture startup password missing');
-const pass = () => 'E2e-' + randomBytes(18).toString('base64url');
-const first = 'admin@gmail.com', second = 'custody-reviewer@example.test';
-const firstPass = pass(), secondPass = pass();
+const { firstPass, secondPass } = JSON.parse(readFileSync(0, 'utf8'));
+const first = 'custody-admin@example.test', second = 'custody-reviewer@example.test';
 async function call(path, body, token) {
   const res = await fetch(base + path, {
     method: 'POST', redirect: 'error',
@@ -26,10 +22,7 @@ const login = async (email, password) => {
   assert.ok(token, 'no genuine login token returned');
   return token;
 };
-const bootstrap = await login(first, initial);
-await call('/api/auth/change-password', { old_password: initial, new_password: firstPass }, bootstrap);
 const admin = await login(first, firstPass);
-await call('/api/users', { email: second, password: secondPass, quota: 0, role: 'admin' }, admin);
 const reviewer = await login(second, secondPass);
 assert.notEqual(admin, reviewer);
 
