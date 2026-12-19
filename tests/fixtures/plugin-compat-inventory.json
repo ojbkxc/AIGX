@@ -16,6 +16,7 @@
       "commit": "d11b649bac0042cc5afbe8e0b36de5fedfd6f8db",
       "manifestSource": "desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs",
       "manifestUrl": "https://github.com/aimod-cc/Agent2API/blob/d11b649bac0042cc5afbe8e0b36de5fedfd6f8db/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs",
+      "manifestSha256": "b9acbebd967934d3edba7c1e88472b581567a41a5a8e5d86398a7d512c103700",
       "retiredCapabilities": [
         "credentials.legacy-import.v1",
         "credential.codearts-refresh.v1"
@@ -25,7 +26,9 @@
       "repository": "https://github.com/magpie-community/plugins",
       "commit": "e66e09178e9407326fd5fc881a0d1284f09badd0",
       "commitDate": "2026-12-19T03:21:30Z",
-      "tarballUrl": "https://codeload.github.com/magpie-community/plugins/tar.gz/e66e09178e9407326fd5fc881a0d1284f09badd0"
+      "tarballUrl": "https://codeload.github.com/magpie-community/plugins/tar.gz/e66e09178e9407326fd5fc881a0d1284f09badd0",
+      "tarballBytes": 19230962,
+      "tarballSha256": "243a95d1dac7f91c1b062a770bd66b77820800a7cdb478a1c79b7047d6f3f6bb"
     }
   },
   "digestAlgorithms": {
@@ -35,6 +38,7 @@
   "implementationBaselines": {
     "modelCatalog": {
       "reference": "task #31 commit a211cf54fd270dd4b1ed3526fe542ab7cb97380a",
+      "integratedOnMain": "f1f508e59e6ca0d629a28f0be03d9fc1397ec594",
       "source": "src/plugin_package/account_registry.rs, src/plugin_package/catalog_runtime.rs",
       "limits": {
         "maxModelsPerAccount": 1024,
@@ -48,7 +52,22 @@
         "not_refreshed",
         "incomplete"
       ],
-      "note": "Replaces the older 32 models / 128 B model id / 2048 B total bytes / 32 aliases / 256 revision limits. The overview page first-screen read cap of 32 active accounts is a UI read bound, not a catalog limit."
+      "errorCodeSemantics": {
+        "not_refreshed": "models.refresh returned refreshed=false without readingPending or incomplete",
+        "incomplete": "models.refresh returned refreshed=false with readingPending=true or incomplete=true"
+      },
+      "syncFailureCodes": [
+        "account_unavailable",
+        "runner_unavailable",
+        "forbidden",
+        "protocol",
+        "timeout",
+        "worker_failed",
+        "invalid_models",
+        "not_refreshed",
+        "incomplete"
+      ],
+      "note": "Replaces the older 32 models / 128 B model id / 2048 B total bytes / 32 aliases / 256 revision limits (those older values remained in main at 02008f048 and were replaced when feat/plugin-compat-routing merged as f1f508e59). The overview page first-screen read cap of 32 active accounts is a UI read bound, not a catalog limit."
     }
   },
   "agent2providers": [
@@ -837,6 +856,98 @@
       "service-tier",
       "session-title"
     ],
+    "classification": {
+      "basis": "primaryCategory from package name plus package.json magpie/keywords; registry.json kind is coarse (all hooks packages are kind middleware) and is recorded for reference only.",
+      "registryCoverage": {
+        "coveredPackages": 159,
+        "missingPackageDirs": [
+          "antigravity",
+          "block-patterns"
+        ]
+      },
+      "registryKindMismatches": [
+        {
+          "dir": "aelios",
+          "primaryCategory": "hooks",
+          "registryKind": "middleware"
+        },
+        {
+          "dir": "mail-watch",
+          "primaryCategory": "hooks",
+          "registryKind": "middleware"
+        },
+        {
+          "dir": "notify",
+          "primaryCategory": "hooks",
+          "registryKind": "middleware"
+        },
+        {
+          "dir": "nowledge-mem",
+          "primaryCategory": "hooks",
+          "registryKind": "middleware"
+        },
+        {
+          "dir": "powercontext",
+          "primaryCategory": "hooks",
+          "registryKind": "middleware"
+        },
+        {
+          "dir": "respire-memory",
+          "primaryCategory": "hooks",
+          "registryKind": "middleware"
+        }
+      ],
+      "readmeCoverage": {
+        "linkedPackageDirs": 136,
+        "unlistedPackageDirs": [
+          "agent-agy",
+          "autoclaw",
+          "block-patterns",
+          "cloudflare-workers-ai",
+          "cowork",
+          "deveco",
+          "fix-tool-args",
+          "fovea",
+          "goanyapi",
+          "layerfs",
+          "mail-watch",
+          "meoo",
+          "mobook",
+          "orcaterm",
+          "page-skill-usage",
+          "privacy-gate",
+          "required-array",
+          "service-tier",
+          "sub2api-account",
+          "tabbit",
+          "uebox",
+          "uos-ai",
+          "v0",
+          "warp",
+          "wave"
+        ],
+        "unlistedProviderDirs": [
+          "autoclaw",
+          "cloudflare-workers-ai",
+          "deveco",
+          "meoo",
+          "mobook",
+          "orcaterm",
+          "sub2api-account",
+          "tabbit",
+          "v0",
+          "warp"
+        ]
+      },
+      "providerIds": "registry.json providers; antigravity provider id filled from the README table",
+      "multiRole": {
+        "corePackages": 19,
+        "includingActionsAndPanels": 20,
+        "actionsPanelsOnly": [
+          "fingerprint"
+        ]
+      }
+    },
     "packages": [
       {
         "dir": "aelios",

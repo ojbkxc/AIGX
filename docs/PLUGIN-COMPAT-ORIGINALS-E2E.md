@@ -1,6 +1,6 @@
 # 5 个 Agent2Providers 原包安装/装配/生命周期 E2E
 
-状态：真实后端 E2E 覆盖（`tests/e2e/plugin-lifecycle.mjs` 第 6b 节），
+状态：真实后端 E2E 脚本覆盖（`tests/e2e/plugin-lifecycle.mjs` 第 6b 节；需 `workflow_dispatch` 下载固定 ZIP 后运行，2026-12-19 复核时尚未记录对应 CI 运行），
 上游发布包固定为 `ProvidersPlugin/Agent2Providers` `v3.5.0-beta.2`。
 本文件说明固定证据、运行方式、覆盖范围与已知阻塞，不代表所有原包已经
 在上游 v3.7.2 严格校验下“兼容通过”。
@@ -75,18 +75,16 @@ AtomCode 原包用例相同）。这只证明真实原包字节与目录签名�
 
 ## 运行策略依赖与阻塞
 
-`src/plugin_runtime/policy.rs` 的 `PROVIDER_CAPABILITIES` 在 origin/main 上
-尚未包含：
+`src/plugin_runtime/policy.rs` 已在 #25（分支提交 `22c48692d`，合入 `9c535719f`）中包含：
 
-- `credentials.legacy-import.v1`（workbuddy、workbuddy-intl、raccoon）
-- `credential.codearts-refresh.v1`（codearts）
+- `credentials.legacy-import.v1`（仅允许 raccoon / autoclaw / autoclaw-intl / catpaw / workbuddy / workbuddy-intl）
+- `credential.codearts-refresh.v1`、`http.codearts-session.v1`、`login.codearts.v1`（仅允许 codearts）
 
-因此这些包可以完成 verify/approve（预览不校验运行能力白名单），但在
-enable 装配 runner 时会被策略以“unknown or unsupported capability”
-fail-closed 拒绝；Loomy 声明的能力当前均受支持。任务 #25 扩展策略后才可
-通过 enable 断言（`plugin-runtime` 负责 `policy.rs`，本任务不改该文件）。
-另外上游 A2A v3.7.2 严格校验已将上述 3 个包标记为 retired 能力拒绝；
-AIGX 仅在显式兼容策略下接受它们，不应宣称为上游严格兼容。
+因此 5 个原包在本地 main `5702d6993` 上可以完成 verify/approve/enable 装配，e2e 对全部 5 个包断言 enable 后 `runner_attached=true`、`runtime_authorized=true`。Loomy 声明的能力均受支持。CodeArts 的宿主 DPoP 刷新交换仍未启用，`credential.codearts.refresh` 固定 fail-closed 为 `codearts_refresh_unavailable`（不伪装成功）；Raccoon 的 `mode=external` 仍需 `callbackOrigin` 回环回调端口（尚未提供）。
+
+上游 A2A v3.7.2 严格校验仍将 WorkBuddy 国内/国际、Raccoon 的 `credentials.legacy-import.v1` 与 CodeArts 的 `credential.codearts-refresh.v1` 标记为 retired 拒绝；AIGX 仅在显式兼容策略下接受它们，不应宣称为上游严格兼容。
+
+CI 证据仍待补齐：本段仅在 `workflow_dispatch` 且 `plugin_original_e2e=true` 时下载固定 ZIP 并运行；2026-12-19 复核未记录对应 CI 运行（运行链接加入前，兼容矩阵 lifecycle 仍保持 `untested`，不写成通过）。
 
 ## 测试补充
 

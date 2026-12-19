@@ -2,7 +2,8 @@
 
 - 审计日期：2026-12-18
 - 兼容清单更新：2026-12-19（5 个 Agent2Providers 原包 + Magpie 社区 161 个包/4 个 skill 固定清单；见 §1.5）
-- 代码基线：`origin/main` `074403d5ccb355142873a33d8dac939ecfff1554`（分支 `feat/plugin-ga-baseline`，worktree `D:/tmp/aigx-team-plugin/baseline`）
+- 合并后复核：2026-12-19 本地 main `5702d6993af07fa265d979a638559a30eb406ef0`（#25/#26/#27/#31/#32 已合入；§2/§3 保留 `074403d5c` 审计快照，最新现状见 §5）
+- 代码基线（历史快照）：`origin/main` `074403d5ccb355142873a33d8dac939ecfff1554`（分支 `feat/plugin-ga-baseline`，worktree `D:/tmp/aigx-team-plugin/baseline`）
 - 兼容基线：Agent2API v3.7.2 `d11b649bac0042cc5afbe8e0b36de5fedfd6f8db`；Magpie 契约 `2cf5f35ef09add4d86eb5d5bdf613897b12688be`
 - 口径：只记录本仓库/固定上游源码与 CI 中可核对的事实。**现状是离线预览、元数据预登记与只读证据，不是可用的插件系统**；预览、预登记、查询、预演均不等于安装、真实登录、签到或转发。
 
@@ -61,7 +62,7 @@
 
 ### 1.5 上游兼容清单与固定证据补齐（2026-12-19）
 
-- 来源与固定：Agent2Providers `v3.5.0-beta.2`（tag commit `694d5d95e2ad721dc0980bf114997d507e5997fa`，5 个 ZIP 均与 release API digest 及 `sha256sum` 核对一致）；Magpie 社区 `magpie-community/plugins` commit `e66e09178e9407326fd5fc881a0d1284f09badd0`；Agent2API v3.7.2 `d11b649` 的 `manifest.rs`。所有常量/摘要/能力声明/源码树摘要记录在 `tests/fixtures/plugin-compat-inventory.json`（不存原包字节，不生成运行时代码）。
+- 来源与固定：Agent2Providers `v3.5.0-beta.2`（tag commit `694d5d95e2ad721dc0980bf114997d507e5997fa`，5 个 ZIP 均与 release API digest 及 `sha256sum` 核对一致）；Magpie 社区 `magpie-community/plugins` commit `e66e09178e9407326fd5fc881a0d1284f09badd0`（tarball 19,230,962 B，SHA-256 `243a95d1dac7f91c1b062a770bd66b77820800a7cdb478a1c79b7047d6f3f6bb`）；Agent2API v3.7.2 `d11b649` 的 `manifest.rs`（SHA-256 `b9acbebd967934d3edba7c1e88472b581567a41a5a8e5d86398a7d512c103700`）。所有常量/摘要/能力声明/源码树摘要记录在 `tests/fixtures/plugin-compat-inventory.json`（不存原包字节，不生成运行时代码）。
 - **Agent2Providers 5 个原包清单审计**（`wasm.json` 能力声明 + A2A v3.7.2 `manifest.rs` 规则）：
 
 | 包 | 版本 | ZIP / wasm 摘要前缀 | 能力数 | 退役能力 | helpers | 上游审计 |
@@ -72,26 +73,27 @@
 | `agent2api-wasm-loomy` | `0.1.0-beta.1` | `0727877e…` / `800da96e…` | 20 | 无 | `desktop.credentials.loomy.v1` | **format_supported** |
 | `agent2api-wasm-codearts` | `0.1.0-beta.1` | `ba0df16b…` / `fbc3af1c…` | 18 | `credential.codearts-refresh.v1` | 无 | **rejected** |
 
-- 结论：只有 Loomy 通过 A2A v3.7.2 清单校验；WorkBuddy 国内/国际、Raccoon、CodeArts 因退役能力被上游拒绝（AIGX 矩阵记为 `blocked/upstream_rejected`）。AIGX 当前 `src/plugin_runtime/policy.rs` 尚未包含两个退役能力；#25 如扩展需单独记录，不能宣称上游兼容。5 个发布 ZIP 的 `pack.json` 均内嵌 ed25519 `signature`（`keyId=official-2026`），但源码 `pack.json` 不含签名，且官方公钥不在 AIGX 信任列表内；预览不得把内嵌签名显示为 verified，E2E 自定义源需使用可验证的 detached catalog 签名（#26 已采用临时 ed25519 密钥方案，不声称上游发布者身份）。
+- 结论：只有 Loomy 通过 A2A v3.7.2 清单校验；WorkBuddy 国内/国际、Raccoon、CodeArts 因退役能力被上游拒绝（AIGX 矩阵记为 `blocked/upstream_rejected`）。AIGX #25 已在 `src/plugin_runtime/policy.rs` 中按 provider 作用域显式接受这两个退役能力（`credential.codearts-refresh.v1` 仅 codearts；`credentials.legacy-import.v1` 仅 raccoon/autoclaw/autoclaw-intl/catpaw/workbuddy/workbuddy-intl），这是本地兼容策略，不改变上游 rejected 结论，不能宣称上游兼容。5 个发布 ZIP 的 `pack.json` 均内嵌 ed25519 `signature`（`keyId=official-2026`），但源码 `pack.json` 不含签名，且官方公钥不在 AIGX 信任列表内；预览不得把内嵌签名显示为 verified，E2E 自定义源需使用可验证的 detached catalog 签名（#26 已采用临时 ed25519 密钥方案，不声称上游发布者身份）。
 - 登录/续期宿主约束（供 #27/#32）：Loomy 使用 `login.sms.v1`+`login.interaction.v1`（SMS `admin.action` 的 `login.sms.send/verify` 要求 `payload.methodIndex` 匹配当前任务）；Raccoon 的 `login.start` 在 `mode=external` 时由宿主注入 `callbackOrigin`，并有 `desktop.credentials`/`desktop.refresh` helpers；WorkBuddy 国内/国际使用 `login.interaction.v1` + 各自 helper；CodeArts 使用宿主管理 `login.codearts.*`（browser、`methodIndex=1`、本地 `/oauth/callback`、无 state 路径绑定）与 `http.codearts-session.v1`/`sessions.v1`，WASM 内调用宿主 `credential.codearts.refresh`。未做真实账号验收。
-- **Magpie 社区固定清单**（`e66e0917…`）：161 个包 = provider 67、middleware 23、hooks 6、tools 10、agents 33、pages 22；另有 4 个仅 `SKILL.md` 的 skills（`magpie-api/quota/sessions/setup`，无 `package.json`/版本）。19 个包为多角色（fixture 同时记录 `primaryCategory` 与 `roles`）；分类依据包名 + `magpie`/keywords + `registry.json`（registry 覆盖 159 包，缺 `middleware-block-patterns`、`opencode-antigravity-auth`），README 表格不完整（25 个目录未列出，含 10 个 provider 目录）。每个包记录 `packageJsonSha256`、`fileCount`、`bytes`、`treeSha256`（排序后的 `<file_sha256>  <bytes>  <relative_path>\n` 行拼接摘要）及固定提交 URL。
+- **Magpie 社区固定清单**（`e66e0917…`）：161 个包 = provider 67、middleware 23、hooks 6、tools 10、agents 33、pages 22；另有 4 个仅 `SKILL.md` 的 skills（`magpie-api/quota/sessions/setup`，无 `package.json`/版本）。19 个包有多个核心角色（另有 `fingerprint` 为 page+actions，合计 20 个含 actions/panels；fixture 同时记录 `primaryCategory` 与 `roles`）；分类依据包名 + `magpie`/keywords + `registry.json`（registry 覆盖 159 包，缺 `antigravity`/`opencode-antigravity-auth` 与 `block-patterns`/`middleware-block-patterns`；其 `kind` 粒度较粗，6 个 `magpie.hooks` 包被标成 middleware，主类别仍以 package.json 为准，差异写入 fixture `magpieCommunity.classification`）。README 表格不完整（25 个目录未列出，含 10 个 provider 目录）。每个包记录 `packageJsonSha256`、`fileCount`、`bytes`、`treeSha256`（排序后的 `<file_sha256>  <bytes>  <relative_path>\n` 行拼接摘要）及固定提交 URL。
 - 矩阵新增行：`workbuddy`/`workbuddy-intl`/`raccoon` 为 `blocked/upstream_rejected`，`loomy` 为 `unverified`；`magpie-community-provider`（代表 `@magpie-community/opencode-atomcode-auth` `0.3.5`）为 `unverified`；`magpie-session-title`（middleware 代表）与 `magpie-community-hooks/tools/agents/pages` 为 `not_applicable`（A2A script host 要求 provider 的原包依据）。四态汇总为 17 行：通过 0、不适用 5、未验证 6、阻塞 6。
 - 证据/产物类型扩展：`evidence.kind=release`（`scope=original`，固定 release 资产 URL 与 SHA-256）用于 5 个 Agent2Providers ZIP；`artifact.kind=source_tree` + `status=source_bytes_verified` 用于固定提交的喜鹊源码树（`sha256=treeSha256`，`bytes` 为目录总字节）。`pluginCompatibilityMatrix.ts` 四态判定无需改动；管理台展示文案由 #29 更新。
 
 ### 1.6 模型目录/同步限额与错误码口径（#31，`a211cf54f`）
 
-#31 已提升账号模型目录限额并新增同步错误码；后续文档、接口与测试不得沿用旧的 ≤32 模型 / 128 B model id / 2048 B 总字节 / 32 别名 / 256 revision 口径：
+#31 已提升账号模型目录限额并新增同步错误码；该变更已随 `f1f508e59`（merge `feat/plugin-compat-routing`）合入本地 main `5702d6993`（合并前 `02008f048` 仍是旧口径）。后续文档、接口与测试不得沿用旧的 ≤32 模型 / 128 B model id / 2048 B 总字节 / 32 别名 / 256 revision 口径：
 
 | 项目 | 新口径 | 旧口径（已废弃） |
 |---|---:|---:|
 | 每账号模型数 `MAX_MODELS` | 1024 | 32 |
 | 单个 model id 最大字节 | 512 B | 128 B |
 | 目录总字节 | 256 KiB（262,144 B） | 2048 B |
-| 每账号别名数 | 1024 | 32 |
+| 每账号别名数 `MAX_ALIASES` | 1024（= `MAX_MODELS`） | 32 |
+| 别名总字节 `MAX_ALIAS_BYTES` | 256 KiB（262,144 B） | 2048 B（共用 `MAX_MODEL_BYTES`） |
 | catalog revision 上限 | 4096 | 256 |
-| `catalog/sync` 固定错误码 | `not_refreshed`、`incomplete` | 无 |
+| `catalog/sync` 新增固定错误码 | `not_refreshed`（refreshed=false 且非 pending/incomplete）、`incomplete`（refreshed=false 且 `readingPending` 或 `incomplete` 为 true） | 无 |
 
-> 注：管理台总览「首屏最多读取 32 个活跃账号」是页面读取分页上限，与账号模型目录限额无关。以上常量亦记录在 `tests/fixtures/plugin-compat-inventory.json` 的 `implementationBaselines.modelCatalog`。
+> 注：同步路径的完整固定错误码集合为 `account_unavailable`、`runner_unavailable`、`forbidden`、`protocol`、`timeout`、`worker_failed`、`invalid_models`、`not_refreshed`、`incomplete`（不泄漏内部错误）。管理台总览「首屏最多读取 32 个活跃账号」是页面读取分页上限，与账号模型目录限额无关。以上常量与错误码语义亦记录在 `tests/fixtures/plugin-compat-inventory.json` 的 `implementationBaselines.modelCatalog`。
 
 ### 1.3 历史喜鹊目录（仅历史证据，当前 main 不可用）
 
@@ -100,10 +102,12 @@
 ### 1.4 本地/环境可获得性（阻塞事实）
 
 - 仓库内没有 Agent2API v3.7.2 源码、没有原包 ZIP/tarball。仅能按固定 URL 在 CI 中下载并校验摘要（`stage-pinned.sh`、各 workflow）。
-- 本机 `D:/GitHub/Agent2API` 为 v3.5.1，不能当作 v3.7.2 源码；本机 `D:/tmp` 未见与固定摘要匹配的原包缓存。
+- 本机 `D:/GitHub/Agent2API` 为 v3.5.1，不能当作 v3.7.2 源码；本次复核在临时目录 `D:/tmp/aigx-plugin-compat/upstream` 下载并核对了 5 个 ZIP 与 Magpie tarball（不入库，重新下载摘要一致）。
 - 因此**任何本机离线原包验收都缺少原包字节**；要么联网在隔离环境按固定 URL 下载校验，要么由运维提供已验摘要的离线包。不得用合成包顶替原包证据。
 
 ## 2. 当前 main 已实现能力与验收证据核对
+
+> 2026-12-18 审计快照（`074403d5c`）。`02008f048` 已包含后续 W2 能力，2026-12-19 兼容波次合并后的现状与证据见 §5；本节历史结论不覆写。
 
 ### 2.1 真实存在的管理接口（`src/app/router.rs`）
 
@@ -230,6 +234,7 @@
 
 ## 3. 六大交付线缺口矩阵
 
+> 本节为 2026-12-18 合并前审计快照（`074403d5c`）；2026-12-19 合并后的实现与剩余阻塞见 §5。
 > 负责人为团队成员名（对应任务 P2–P8）。状态口径：未实现 / 仅预览 / 仅离线证据 / 合成测试 / 部分 / 阻塞。
 
 ### 3.1 插件中心（负责人：plugin-center · 任务 P2）
@@ -310,6 +315,8 @@
 
 ## 4. 近期可执行的下一步（按阻塞优先级）
 
+> 以下为 2026-12-18 建议；合并后现状与剩余阻塞以 §5 为准。
+
 1. **先修 `origin/main` 红灯**（否则所有验收结论失效；P1b 复核结果见 §2.4）：
    - `build frontend`：`i18n key consistency check` 已在 `b2be6df2b` 修复并绿；但该提交未重建 `static/`，`97e76e13e` 现失败在 `Verify static/ matches source`。需在 `frontend` 运行 `npm run sync:static` 并把 `static/` 与源码放进同一提交；
    - `e2e-browser`：`97e76e13e` 按语义字段比较 `route_preflight` 后已 success（run `50308422153`）；
@@ -318,3 +325,30 @@
 3. **运行器与插件中心先做最小闭环**：原包（先 AtomCode 或 Magpie LiteLLM 二选一，按能否获得本地/CI 固定字节）→ 安装审批 → 启停/回滚 → 账号登录 → 只读状态 → 手动签到 → 模型同步/审核 → 路由预演 → 真实转发；每步用独立隔离账号与模拟上游，不以预览/合成替代。
 4. **持久化与 fencing 统一**：把预登记的 revision/代次语义推广到插件安装、账号登录/续期/撤销与签到槽；继续由 PostgreSQL 契约承担多实例验收，SQLite 仅单实例元数据。
 5. **兼容矩阵页面化**：把 `plugin-compatibility.json` 提升为管理台可见页面，逐原包显示版本/结果/证据/阻塞，绝不让合成样本或只读预览被读成安装/运行/签到/转发。
+
+## 5. 兼容波次合并后复核（2026-12-19，本地 main `5702d6993`）
+
+本地 main `5702d6993af07fa265d979a638559a30eb406ef0`（VERSION 仍为 `1.0.235`）已合入：#24 inventory（`fe8e447d8`）、#25 runtime（`9c535719f`）、#26 center/E2E（`4fdbe13d8`）、#27 accounts（`64517c55a`）、#31 routing（`f1f508e59`）、#32 checkin（`5702d6993`）。尚未合入：Magpie 社区脚本宿主（`feat/plugin-compat-magpie`）、管理台新展示（`feat/plugin-compat-ui` `54043ace1`）与 rollout/验收（#30）。
+
+### 5.1 已合入交付线与剩余阻塞
+
+| 交付线 | 合并提交 / 分支提交 | 已落地（可核对） | 仍未验证 / 阻塞 |
+|---|---|---|---|
+| #25 运行时 | `9c535719f` / `22c48692d` | `src/plugin_runtime/policy.rs` 显式接受两个退役能力（provider 作用域）；`host.rs` 补齐 clock/http/state/session/ledger/settings/catalog/lock/resources/protocol/native helpers/desktop credentials/codearts 方法；`docs/PLUGIN-COMPAT-RUNTIME.md` | CodeArts 宿主 DPoP 刷新未启用（一次性机会 + `codearts_refresh_unavailable` fail-closed）；Raccoon `mode=external` 缺 `callbackOrigin` 回环端口；desktop credential 固定读取器仅 workbuddy/workbuddy-intl/raccoon/loomy；catalog 快照与 account 作用域状态为进程内；非标准上游协议扩展字段可能被忽略；真实账号运行未验收 |
+| #26 插件中心 / 原包 E2E | `4fdbe13d8` / `a2386af3a`、`2cd49421c` | `tests/e2e/plugin-lifecycle.mjs` 6b 节覆盖 5 个固定原包 verify/approve/enable/disable/re-enable/uninstall + 卸载后 login 409 fail-closed；`tests/e2e/original-plugins.json` 固定 ZIP/wasm 摘要（与 inventory fixture 逐项一致）；runner assembly 单测；`docs/PLUGIN-COMPAT-ORIGINALS-E2E.md` | 仅有 `workflow_dispatch` + `plugin_original_e2e` 才下载固定 ZIP 运行，本次复核无该 CI 运行链接；原包仅单版本，升级/回滚 `SKIP`（仅合成包覆盖）；临时 ed25519 detached catalog 签名不代表上游发布者身份；矩阵 lifecycle 保持 untested |
+| #27 账号登录/续期 | `64517c55a` / `42a1d661d` | 新增 `GET /api/plugins/provider-accounts/:id/login-methods`、`POST .../:id/import`；`sessions/:id/step` 动作 `submit|poll|callback|sms_send|sms_verify`；renew 自更新与 revision/generation fence；凭据信封 `crypto::secret` 服务端保管，浏览器不返回凭据/登录上下文；前后端测试 | 未做真实账号与真实上游登录/续期验收；刷新/过期/撤销 fencing 由单测与 e2e 桩覆盖；`runner_unavailable` 等阻塞状态仍为真实默认 |
+| #31 模型目录 / 断流 | `f1f508e59` / `a211cf54f` | `models.refresh` + 有界 `models.list` 回退；WorkBuddy account-scoped union 追加读取；新限额与错误码（§1.6、fixture `implementationBaselines.modelCatalog`）；桥接拒绝无 finish/DONE/终止标记的流；e2e 截断流断言 | 未对真实上游账号做目录同步；别名/账号绑定/定价/发布链路未接入；截断流为桩验收 |
+| #32 签到 / 任务能力 | `5702d6993` / `259b03e37` | 签到与 `claim.*`/`tasks.v1`/只读状态查询分离；claims/tasks-only 不当作签到且不派发/不自动排程；从已批准安装版本读取 manifest 能力；移除 CodeArts 硬编码 `upstream_rejected`；从 sealed 账号解析 provider/account/generation/source-lock；单账号损坏不阻塞其他账号；管理台能力展示 zh/en/zh-Hant | 真实上游签到未验收；自动签到默认关闭（需显式开启）；未做真实账号端到端；运行器须就绪（否则 `runner_unavailable`/`provider_account_unavailable`） |
+
+### 5.2 端点与前端/夹具一致性
+
+- 本地 main 的插件路由共 50 处（`src/app/router.rs`，含 sources/installs、provider-accounts、checkins、pre-enrollments、package/preview 等）；#27 新增 `login-methods`/`import` 与 `step` 五种动作；#32 使用既有 `capability`/`run`/`schedule`/`verify` 端点。
+- 已完成交叉核对（无需改前端数据）：
+  - `frontend/src/lib/plugin-compatibility.json` 的 17 行、四态（0/5/6/6）、lifecycle 状态与 `tests/fixtures/plugin-compat-inventory.json` 一致；5 个 Agent2Providers 与 6 个 Magpie 代表行的 `sha256`/`bytes` 与 fixture 完全匹配；`baselines.agent2api` 固定为 `3.7.2/d11b649…`。
+  - `tests/e2e/original-plugins.json` 的 5 个包 ZIP/wasm 摘要、大小、requires/origins/helpers 计数与 fixture 逐项一致。
+  - 本次合并未改变矩阵四态，故 `frontend/src/lib/plugin-compatibility.json` 与 `static/` 不需要重建；`feat/plugin-compat-ui` 合入时再统一扩展展示。
+- fixture 本次补充（`tests/fixtures/plugin-compat-inventory.json`）：
+  - `sources.agent2api.manifestSha256` 与 `sources.magpieCommunity.tarballBytes/tarballSha256`（均已对远端/重新下载核对）；
+  - `magpieCommunity.classification`：registry 覆盖与缺失、6 个 `registryKind` 与主类别差异（hooks vs registry middleware）、README 未列出目录与 provider 目录、19 个核心多角色 + `fingerprint` page+actions；
+  - `implementationBaselines.modelCatalog`：`errorCodeSemantics`、完整 `syncFailureCodes`、`integratedOnMain=f1f508e59`。
+- 待 verifier 补齐：上述合并提交的 CI 运行链接、原包 E2E 真跑结果、真实账号/上游验收；在 CI 结果落库前，兼容矩阵保持既有四态与 lifecycle `untested`。
