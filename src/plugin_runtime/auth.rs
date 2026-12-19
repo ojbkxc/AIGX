@@ -69,7 +69,6 @@ pub const PROVIDER_AUTH_METHODS: &[&str] = &[
     METHOD_ACCOUNT_NORMALIZE,
     METHOD_ACCOUNT_VIEW,
     METHOD_ACCOUNT_IDENTITY,
-    METHOD_ADMIN_ACTION,
 ];
 
 /// Upstream checkin methods exposed through [`invoke_provider_checkin`].
@@ -1215,6 +1214,7 @@ mod tests {
                 "login.callback",
                 "login.cancel",
                 "login.interaction",
+                "admin.action",
                 "token.ensure",
                 "token.refresh",
                 "token.expiring",
