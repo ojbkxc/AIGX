@@ -409,7 +409,7 @@ export default function PluginCenter(): JSX.Element {
               <section className="plugin-center-section" aria-labelledby={`${prefix}-catalog`}>
                 <h4 id={`${prefix}-catalog`}>{t('目录条目')} · {activeSource.id}</h4>
                 {!snapshot ? <p>{t('尚无目录快照，请先刷新目录。')}</p> : snapshot.upstream_discovery !== undefined
-                  ? <PluginSourceDiscovery key={activeSource.id} value={snapshot.upstream_discovery} snapshotRevision={snapshot.revision}/>
+                  ? <PluginSourceDiscovery key={JSON.stringify([activeSource.id,activeSource.revision,snapshot.revision,snapshot.catalog_sha256])} value={snapshot.upstream_discovery} snapshotRevision={snapshot.revision} source={pending?undefined:activeSource}/>
                   : (
                   <>
                     <p className="form-hint">
