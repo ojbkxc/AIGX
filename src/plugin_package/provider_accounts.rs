@@ -39,6 +39,7 @@ const MAX_CAS_EXPECT_BYTES: usize = 256 * 1024;
 const MAX_SESSION_TTL_MS: u64 = 30 * 60 * 1000;
 const DEFAULT_SESSION_TTL_MS: u64 = 10 * 60 * 1000;
 const MAX_POLL_AFTER_MS: u32 = 60_000;
+const MAX_CALLBACK_URL_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 pub(crate) enum Refusal {
@@ -548,6 +549,38 @@ pub(crate) struct AccountView {
 }
 
 impl AccountView {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn tenant_id(&self) -> &str {
+        &self.tenant_id
+    }
+
+    pub(crate) fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub(crate) fn source_lock(&self) -> &Lock {
+        &self.source_lock
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn status(&self) -> Status {
+        self.status
+    }
+
+    pub(crate) fn credential_present(&self) -> bool {
+        self.credential.present
+    }
+
+    pub(crate) fn dispatch_eligible(&self) -> bool {
+        self.dispatch.eligible
+    }
+
     fn from_book(book: &Book, account: &Account, now_ms: u64) -> Self {
         let credential = match &account.credential {
             Some(credential) => CredentialStatus {
@@ -1701,6 +1734,7 @@ pub(crate) struct LoginDriverStart {
 pub(crate) enum LoginAction {
     Submit,
     Poll,
+    Callback,
 }
 
 #[allow(dead_code)] // Fields are consumed by the runner adapter integration.
@@ -1711,6 +1745,9 @@ pub(crate) struct LoginDriverStep {
     pub(crate) action: LoginAction,
     /// Raw manual form input for this step; never persisted or logged.
     pub(crate) form_values: BTreeMap<String, String>,
+    /// Callback URL or authorization code input for [`LoginAction::Callback`];
+    /// server-only and never persisted or logged.
+    pub(crate) callback_url: Option<String>,
     pub(crate) cancel: CancelSignal,
 }
 
@@ -1945,6 +1982,7 @@ pub(crate) struct StepInput {
     pub(crate) actor: String,
     pub(crate) action: LoginAction,
     pub(crate) form_values: BTreeMap<String, String>,
+    pub(crate) callback_url: Option<String>,
 }
 
 /// Result of a CAS-protected credential update.
@@ -2041,15 +2079,181 @@ fn cas_json_object(
     Ok(parsed)
 }
 
+/// Decoded server-side login context: plugin flow id plus optional current
+/// interaction id. Persisted only sealed inside the login session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LoginContext {
+    pub(crate) flow: String,
+    pub(crate) interaction: Option<String>,
+}
+
+fn valid_context_tag(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+
+/// Encodes flow plus optional interaction id. Without an interaction the
+/// original plain flow string is kept for compatibility; JSON is used only
+/// when an interaction is present or the flow itself starts with `{`.
+pub(crate) fn encode_login_context(flow: &str, interaction: Option<&str>) -> String {
+    if interaction.is_none() && !flow.starts_with('{') {
+        flow.to_owned()
+    } else {
+        json!({"flow": flow, "interaction": interaction}).to_string()
+    }
+}
+
+pub(crate) fn decode_login_context(context: &str) -> Result<LoginContext, Refusal> {
+    if context.is_empty() || context.len() > MAX_CONTEXT_BYTES {
+        return Err(Refusal::Input);
+    }
+    if !context.starts_with('{') {
+        return if valid_context_tag(context) {
+            Ok(LoginContext {
+                flow: context.to_owned(),
+                interaction: None,
+            })
+        } else {
+            Err(Refusal::Input)
+        };
+    }
+    let parsed: Value = serde_json::from_str(context).map_err(|_| Refusal::Input)?;
+    let object = parsed.as_object().ok_or(Refusal::Input)?;
+    if object.len() > 2
+        || object
+            .keys()
+            .any(|key| key != "flow" && key != "interaction")
+    {
+        return Err(Refusal::Input);
+    }
+    let flow = object
+        .get("flow")
+        .and_then(Value::as_str)
+        .ok_or(Refusal::Input)?;
+    if !valid_context_tag(flow) {
+        return Err(Refusal::Input);
+    }
+    let interaction = match object.get("interaction") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if valid_context_tag(id) => Some(id.clone()),
+        Some(_) => return Err(Refusal::Input),
+    };
+    Ok(LoginContext {
+        flow: flow.to_owned(),
+        interaction,
+    })
+}
+
+/// Validated callback input: extracted authorization code plus the original
+/// trimmed callback URL/code string passed to the plugin.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CallbackInput {
+    pub(crate) code: String,
+    pub(crate) url: String,
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "[::1]"
+}
+
+fn looks_like_other_scheme(value: &str) -> bool {
+    value.split_once(':').is_some_and(|(scheme, _)| {
+        let mut chars = scheme.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
+}
+
+fn parse_callback_url(input: &str, flow: &str) -> Option<CallbackInput> {
+    let trimmed = input.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_CALLBACK_URL_BYTES
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let url_form =
+        lower.starts_with("https://") || lower.starts_with("http://") || trimmed.starts_with('/');
+    if !url_form {
+        if trimmed.contains("://")
+            || looks_like_other_scheme(trimmed)
+            || trimmed.chars().any(char::is_whitespace)
+        {
+            return None;
+        }
+        return Some(CallbackInput {
+            code: trimmed.to_owned(),
+            url: trimmed.to_owned(),
+        });
+    }
+    if trimmed.starts_with("//") {
+        return None;
+    }
+    let parsed = if trimmed.starts_with('/') {
+        url::Url::parse(&format!("https://localhost{trimmed}")).ok()?
+    } else {
+        url::Url::parse(trimmed).ok()?
+    };
+    match parsed.scheme() {
+        "https" => {}
+        "http" => {
+            if !parsed.host_str().is_some_and(is_loopback_host) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let mut states = Vec::new();
+    let mut codes = Vec::new();
+    for (key, value) in parsed.query_pairs() {
+        match key.as_ref() {
+            "state" => states.push(value.into_owned()),
+            "code" => codes.push(value.into_owned()),
+            _ => {}
+        }
+    }
+    if states.len() != 1 || states[0] != flow || codes.len() != 1 {
+        return None;
+    }
+    let code = codes.pop()?;
+    if code.is_empty() || code.len() > MAX_CALLBACK_URL_BYTES || code.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(CallbackInput {
+        code,
+        url: trimmed.to_owned(),
+    })
+}
+
+/// Accepts either a callback URL (https, loopback http or a local relative
+/// path) whose single `state` equals the server-side flow and whose single
+/// `code` is non-empty, or a bare non-empty authorization code string.
+pub(crate) fn parse_callback_input(input: &str, flow: &str) -> Result<CallbackInput, Refusal> {
+    if !valid_context_tag(flow) {
+        return Err(Refusal::Input);
+    }
+    parse_callback_url(input, flow).ok_or(Refusal::Input)
+}
+
 fn validate_step(
     action: LoginAction,
     challenge: &LoginChallenge,
     values: &BTreeMap<String, String>,
+    callback_url: Option<&str>,
+    flow: &str,
 ) -> anyhow::Result<()> {
     let mut total = 0usize;
+    let callback_present = callback_url.is_some();
     match action {
-        LoginAction::Poll => anyhow::ensure!(values.is_empty(), Refusal::Input),
+        LoginAction::Poll => {
+            anyhow::ensure!(values.is_empty() && !callback_present, Refusal::Input);
+        }
         LoginAction::Submit => {
+            anyhow::ensure!(!callback_present, Refusal::Input);
             anyhow::ensure!(challenge.kind == ChallengeKind::Form, Refusal::Input);
             anyhow::ensure!(values.len() <= MAX_FIELDS, Refusal::Input);
             for (name, value) in values {
@@ -2075,6 +2279,14 @@ fn validate_step(
                         .is_some_and(|value| !value.is_empty())),
                 Refusal::Input
             );
+        }
+        LoginAction::Callback => {
+            anyhow::ensure!(values.is_empty(), Refusal::Input);
+            anyhow::ensure!(
+                challenge.kind == ChallengeKind::AwaitingCallback,
+                Refusal::Input
+            );
+            parse_callback_input(callback_url.ok_or(Refusal::Input)?, flow)?;
         }
     }
     Ok(())
@@ -2213,8 +2425,10 @@ impl ProviderAccounts<'_> {
             actor,
             action,
             form_values,
+            callback_url,
         } = input;
-        let flow_account = {
+        let callback_url = callback_url.filter(|url| !url.trim().is_empty());
+        let (flow_account, challenge) = {
             let book = self.read_book().map_err(flow_error)?;
             let account = book
                 .find_tenant_account(tenant_id, account_id)
@@ -2240,12 +2454,20 @@ impl ProviderAccounts<'_> {
             {
                 return Err(FlowError::Refusal(Refusal::Conflict));
             }
-            validate_step(action, &session.challenge, &form_values).map_err(flow_error)?;
-            flow_account_of(account)
+            (flow_account_of(account), session.challenge.clone())
         };
         let context = self
             .session_context(tenant_id, account_id, session_id, options.now_ms)
             .map_err(flow_error)?;
+        let decoded = decode_login_context(&context).map_err(FlowError::Refusal)?;
+        validate_step(
+            action,
+            &challenge,
+            &form_values,
+            callback_url.as_deref(),
+            &decoded.flow,
+        )
+        .map_err(flow_error)?;
         let guard = InflightGuard::acquire(account_id)?;
         let call = call_driver(
             driver.step_login(LoginDriverStep {
@@ -2253,6 +2475,7 @@ impl ProviderAccounts<'_> {
                 context,
                 action,
                 form_values,
+                callback_url,
                 cancel: guard.signal().clone(),
             }),
             guard.signal(),
@@ -2791,6 +3014,38 @@ impl ProviderAccountBook {
         }
         Ok(material.as_str().to_owned())
     }
+
+    /// Server-side CAS update for the runtime `account.update` host call.
+    /// Returns `Ok(true)` on commit, `Ok(false)` when the expected secret does
+    /// not match, and a fixed non-leaking error string for every other failure.
+    pub(crate) fn update_credential_material_at(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        account_generation: u64,
+        expect: Value,
+        secret: Value,
+        public: Value,
+        now_ms: u64,
+    ) -> Result<bool, String> {
+        const FAILED: &str = "provider account credential update failed";
+        let accounts = ProviderAccounts::new(&self.store, self.data_dir.clone())
+            .map_err(|_| FAILED.to_owned())?;
+        let outcome = accounts
+            .update_credential_cas(
+                tenant_id,
+                account_id,
+                CasUpdateInput {
+                    expected_generation: account_generation,
+                    expect_secret: expect,
+                    secret,
+                    public,
+                },
+                now_ms,
+            )
+            .map_err(|_| FAILED.to_owned())?;
+        Ok(matches!(outcome, CasUpdateOutcome::Updated(_)))
+    }
 }
 
 impl crate::plugin_runtime::SealedProviderAccountBook for ProviderAccountBook {
@@ -2821,6 +3076,26 @@ impl crate::plugin_runtime::SealedProviderAccountBook for ProviderAccountBook {
             account_id,
             expected_generation,
             runtime_now_ms(),
+        )
+    }
+
+    fn update_credential_material(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        account_generation: u64,
+        expect: Value,
+        secret: Value,
+        public: Value,
+    ) -> Result<bool, String> {
+        self.update_credential_material_at(
+            tenant_id,
+            account_id,
+            account_generation,
+            expect,
+            secret,
+            public,
+            crate::clock::now_ms() as u64,
         )
     }
 }
