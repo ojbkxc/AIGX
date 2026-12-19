@@ -13,9 +13,10 @@ use crate::plugin_package::{
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-const TABLE: &str = "plugin_official_task_receipt_revocation_v1";
+pub(super) const LEDGER_TABLE: &str = "plugin_official_task_receipt_revocation_v1";
+pub(super) const AUTHORITY_TABLE: &str = "plugin_official_task_install_authority_v1";
 const MAX_RECEIPT_BYTES: i64 = 8192;
-const CREATE_REVOCATIONS: &str = "
+pub(super) const CREATE_REVOCATIONS: &str = "
     CREATE TABLE IF NOT EXISTS plugin_official_task_receipt_revocation_v1 (
         plugin_id TEXT NOT NULL,
         version TEXT NOT NULL,
@@ -180,11 +181,49 @@ fn validate_selector(source_id: &str, receipt: &CustodyReceiptInput) -> anyhow::
     Ok(())
 }
 
+pub(super) struct AuthoritativeReceipt {
+    pub(super) approval: CustodyApproval,
+    pub(super) receipt_sha256: String,
+    pub(super) revocation_revision: u64,
+}
+
+pub(super) fn authority_book(conn: &Connection) -> anyhow::Result<Book> {
+    let raw: String = conn
+        .query_row("SELECT value FROM kv WHERE key=?1", [KEY], |row| row.get(0))
+        .optional()?
+        .ok_or(Refusal::NotFound)?;
+    let book: Book = serde_json::from_str(&raw)?;
+    book.validate()?;
+    Ok(book)
+}
+
 fn review_receipt(
     conn: &Connection,
     source_id: &str,
     input: &CustodyReceiptInput,
 ) -> anyhow::Result<CustodyRevocationReview> {
+    let book = authority_book(conn)?;
+    let receipt = authoritative_receipt(conn, &book.instance_id, Some(source_id), input)?;
+    let binding = receipt.approval.binding;
+    Ok(CustodyRevocationReview {
+        receipt_sha256: receipt.receipt_sha256,
+        approval_revision: receipt.approval.approval_revision,
+        revocation_revision: receipt.revocation_revision,
+        source_id: binding.source_id,
+        plugin_id: binding.plugin_id,
+        version: binding.version,
+        stage_sha256: receipt.approval.stage_sha256,
+        archive_sha256: binding.archive_sha256,
+        publisher_key_sha256: binding.publisher_key_sha256,
+    })
+}
+
+pub(super) fn authoritative_receipt(
+    conn: &Connection,
+    instance_id: &str,
+    source_id: Option<&str>,
+    input: &CustodyReceiptInput,
+) -> anyhow::Result<AuthoritativeReceipt> {
     let id = &input.plugin_id;
     let version = &input.version;
     anyhow::ensure!(
@@ -201,15 +240,16 @@ fn review_receipt(
     let raw = raw.ok_or(CustodyRevocationRefusal::InvalidReceipt)?;
     let approval: CustodyApproval =
         serde_json::from_str(&raw).map_err(|_| CustodyRevocationRefusal::InvalidReceipt)?;
-    let binding = approval.binding;
+    let binding = &approval.binding;
     // Only the original owning source can address this receipt. Revoking never
     // requires that the source or its publisher is still trusted or reachable.
     anyhow::ensure!(
-        binding.source_id == source_id,
+        source_id.is_none_or(|source_id| binding.source_id == source_id),
         CustodyRevocationRefusal::ReceiptNotFound
     );
     anyhow::ensure!(
         approval.approval_revision == 1
+            && valid_slug_id(&binding.source_id)
             && valid_actor_id(&approval.approved_by)
             && approval.approved_at_utc_ms > 0
             && canonical_sha256(&approval.stage_sha256)
@@ -234,13 +274,9 @@ fn review_receipt(
             .all(|value| canonical_sha256(value)),
         CustodyRevocationRefusal::InvalidReceipt
     );
-    let book: String =
-        conn.query_row("SELECT value FROM kv WHERE key=?1", [KEY], |row| row.get(0))?;
-    let book: Book = serde_json::from_str(&book)?;
-    book.validate()?;
     let mut hash = Sha256::new();
     hash.update(b"aigx-official-task-revocation-receipt-v1\0");
-    hash.update(book.instance_id.as_bytes());
+    hash.update(instance_id.as_bytes());
     hash.update(b"\0");
     hash.update(raw.as_bytes());
     let receipt_sha256 = hex::encode(hash.finalize());
@@ -249,17 +285,19 @@ fn review_receipt(
         Some((1, pin)) if pin == receipt_sha256 => 1,
         Some(_) => return Err(CustodyRevocationRefusal::InvalidReceipt.into()),
     };
-    Ok(CustodyRevocationReview {
+    Ok(AuthoritativeReceipt {
+        approval,
         receipt_sha256,
-        approval_revision: approval.approval_revision,
         revocation_revision,
-        source_id: binding.source_id,
-        plugin_id: binding.plugin_id,
-        version: binding.version,
-        stage_sha256: approval.stage_sha256,
-        archive_sha256: binding.archive_sha256,
-        publisher_key_sha256: binding.publisher_key_sha256,
     })
+}
+
+pub(super) fn table_exists(conn: &Connection, name: &str) -> anyhow::Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name],
+        |row| row.get(0),
+    )?)
 }
 
 fn stored_revocation(
@@ -267,14 +305,13 @@ fn stored_revocation(
     id: &str,
     version: &str,
 ) -> anyhow::Result<Option<(i64, String)>> {
-    let table_exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-        [TABLE],
-        |row| row.get(0),
-    )?;
-    if !table_exists {
-        // No runtime relies on this lazy v1 ledger. A future install/lease
-        // authority must require explicit ledger bootstrap before any grants.
+    if !table_exists(conn, LEDGER_TABLE)? {
+        // Legacy approval-only databases can lack the ledger. Once an install
+        // authority was initialized, a missing table is a fault, not a clean deny view.
+        anyhow::ensure!(
+            !table_exists(conn, AUTHORITY_TABLE)?,
+            CustodyRevocationRefusal::InvalidReceipt
+        );
         return Ok(None);
     }
     Ok(conn
