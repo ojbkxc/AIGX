@@ -189,7 +189,11 @@ pub(crate) async fn handle_inspect_package(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, request.headers()).await?;
     let kind = package_kind(request.headers(), true)?;
-    let inspection = inspect_package_upload(&state, request, kind, Ok).await?;
+    let (inspection, member) = inspect_package_upload(&state, request, kind, |inspection, bytes| {
+        let member = plugin_package::provider_member::evidence(&inspection, bytes);
+        Ok((inspection, member))
+    })
+    .await?;
     Ok(Json(json!({
         "success": true,
         "data": {
@@ -201,6 +205,7 @@ pub(crate) async fn handle_inspect_package(
             "publisher_signature": "not_checked",
             "authorization": "not_granted",
             "inspection": inspection,
+            "providerMemberEvidence": member,
         },
     })))
 }
@@ -714,7 +719,9 @@ async fn inspect_package_upload<T, F>(
 ) -> Result<T, (StatusCode, Json<Value>)>
 where
     T: Send + 'static,
-    F: FnOnce(plugin_package::Inspection) -> Result<T, (StatusCode, Json<Value>)> + Send + 'static,
+    F: FnOnce(plugin_package::Inspection, &[u8]) -> Result<T, (StatusCode, Json<Value>)>
+        + Send
+        + 'static,
 {
     let content_type = request
         .headers()
@@ -784,8 +791,7 @@ where
         .ok_or_else(|| {
             error_response("Plugin input is too large", StatusCode::PAYLOAD_TOO_LARGE)
         })?;
-        drop(bytes);
-        finish(inspection)
+        finish(inspection, &bytes)
     })
     .await
     .map_err(|_| {
@@ -813,7 +819,7 @@ pub(crate) async fn handle_save_package_receipt(
         // AppState shares this FileStore with other admin metadata. Receipts use their own key.
         let store = state.alert_store.clone();
         let kind = package_kind(request.headers(), false)?;
-        let receipt = inspect_package_upload(&state, request, kind, move |inspection| {
+        let receipt = inspect_package_upload(&state, request, kind, move |inspection, _| {
             plugin_package::receipts::record(&store, &inspection).map_err(receipt_error)
         })
         .await?;
