@@ -145,7 +145,25 @@ async fn call_registry<T: Send + 'static>(
 
 #[cfg(feature = "sqlite-kv")]
 fn center_error(error: &anyhow::Error) -> ReplyError {
-    use crate::plugin_package::center::Refusal;
+    use crate::plugin_package::center::{official_task::StageRefusal, Refusal};
+
+    if let Some(refusal) = error.downcast_ref::<StageRefusal>() {
+        return match refusal {
+            StageRefusal::InvalidProof => error_response(
+                "Official task did not pass archive and publisher verification; no bytes staged",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            StageRefusal::AlreadyStagedAtOtherEpoch => error_response(
+                "This release was staged under another source or snapshot; prior evidence preserved",
+                StatusCode::CONFLICT,
+            ),
+            StageRefusal::Capacity => error_response(
+                "Official task custody storage is full; prior release pins preserved",
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            StageRefusal::Inconsistent => internal_error(),
+        };
+    }
     match error.downcast_ref::<Refusal>() {
         Some(Refusal::Storage) => unavailable(),
         Some(Refusal::Input) => {
@@ -583,6 +601,46 @@ pub(crate) async fn verify_official_task_read_only(
         Ok(reply(json!({
             "mode": "official_a2a_task_verification_read_only",
             "evidence": evidence,
+            "preview_saved": false,
+            "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn stage_official_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::VerifyOfficialTaskInput;
+
+        let input: VerifyOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
+        let permit = acquire(
+            &PACKAGE_VERIFY,
+            "Another plugin package verification is in progress",
+        )?;
+        let target = call_registry(&state, None, move |registry| {
+            registry.prepare_official_task(&id, input)
+        })
+        .await?;
+        let bytes = target.download().await.map_err(official_fetch_error)?;
+        let staged = call_registry(&state, Some(permit), move |registry| {
+            registry.stage_official_task(target, &bytes, &actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_staged_only",
+            "staged": staged,
+            "artifact_staged": true,
             "preview_saved": false,
             "install_approved": false,
             "runtime_authorized": false,

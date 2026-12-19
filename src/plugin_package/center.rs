@@ -1124,7 +1124,11 @@ impl<'a> Registry<'a> {
         actor: String,
     ) -> anyhow::Result<PreviewRecord> {
         anyhow::ensure!(valid_actor_id(&actor), Refusal::Input);
-        let (mut draft, module_bytes) = verify_package_bytes(&target, package_bytes)?;
+        let PackageInspection {
+            preview: mut draft,
+            module_bytes,
+            ..
+        } = verify_package_bytes(&target, package_bytes)?;
         let artifacts = self.artifacts.as_ref().filter(|_| draft.installable());
         if let Some(artifacts) = artifacts {
             let archive_sha256 = draft
@@ -2153,10 +2157,26 @@ fn interface_version(object: &Map<String, Value>, field: &str) -> Option<u64> {
     }
 }
 
+struct PackageInspection {
+    preview: PreviewRecord,
+    module_bytes: Option<Vec<u8>>,
+    publisher: Option<a2a_task_signature::VerifiedPublisher>,
+}
+
+impl PackageInspection {
+    fn not_verified(preview: PreviewRecord) -> Self {
+        Self {
+            preview,
+            module_bytes: None,
+            publisher: None,
+        }
+    }
+}
+
 fn verify_package_bytes(
     target: &PackageTarget,
     bytes: &[u8],
-) -> Result<(PreviewRecord, Option<Vec<u8>>), Refusal> {
+) -> Result<PackageInspection, Refusal> {
     if bytes.len() > target.kind.max_bytes() {
         return Err(Refusal::PackageTooLarge);
     }
@@ -2198,7 +2218,7 @@ fn verify_package_bytes(
     };
     if digest_state != DigestState::Matched {
         preview.signature_detail = "not_checked_digest_mismatch".to_owned();
-        return Ok((preview, None));
+        return Ok(PackageInspection::not_verified(preview));
     }
     preview.archive_sha256 = Some(digest_hex);
     preview.archive_bytes = Some(bytes.len() as u64);
@@ -2210,14 +2230,14 @@ fn verify_package_bytes(
         preview.verification_state = VerificationState::LayoutRejected;
         preview.signature_state = SignatureState::NotChecked;
         preview.signature_detail = "not_checked_layout_rejected".to_owned();
-        return Ok((preview, None));
+        return Ok(PackageInspection::not_verified(preview));
     }
     if !identity_matches(&inspection, target) {
         preview.layout_findings = vec!["package_identity_mismatch".to_owned()];
         preview.verification_state = VerificationState::LayoutRejected;
         preview.signature_state = SignatureState::NotChecked;
         preview.signature_detail = "not_checked_identity_mismatch".to_owned();
-        return Ok((preview, None));
+        return Ok(PackageInspection::not_verified(preview));
     }
     let (module_sha256, module_byte_count, module_bytes) =
         extract_module(bytes, target.kind, &inspection).map_err(|_| Refusal::NotInstallable)?;
@@ -2232,12 +2252,13 @@ fn verify_package_bytes(
         preview.verification_state = VerificationState::DigestMismatch;
         preview.signature_state = SignatureState::NotChecked;
         preview.signature_detail = "not_checked_module_digest_mismatch".to_owned();
-        return Ok((preview, None));
+        return Ok(PackageInspection::not_verified(preview));
     }
     let permissions = permission_set(target.kind, &inspection)?;
     let permissions_digest = permission_digest(&permissions)?;
     preview.permissions_digest = Some(permissions_digest);
     preview.permissions = Some(permissions);
+    let mut publisher = None;
     let (signature_state, signature_detail) = match target.signature_format {
         SourceSignatureFormat::DetachedZipSha256 => classify_signature(
             &target.declared_signature,
@@ -2253,7 +2274,10 @@ fn verify_package_bytes(
             &target.trusted_keys,
             &target.declared_signature,
         ) {
-            Ok(()) => (SignatureState::Verified, "verified_a2a_task_v1".to_owned()),
+            Ok(verified) => {
+                publisher = Some(verified);
+                (SignatureState::Verified, "verified_a2a_task_v1".to_owned())
+            }
             Err(reason) => (SignatureState::SignatureInvalid, reason.to_owned()),
         },
     };
@@ -2266,7 +2290,11 @@ fn verify_package_bytes(
             VerificationState::SignatureInvalid
         }
     };
-    Ok((preview, Some(module_bytes)))
+    Ok(PackageInspection {
+        preview,
+        module_bytes: Some(module_bytes),
+        publisher,
+    })
 }
 
 fn identity_matches(inspection: &Inspection, target: &PackageTarget) -> bool {

@@ -240,7 +240,7 @@ impl Registry<'_> {
     ) -> anyhow::Result<OfficialTaskEvidence> {
         // Do not use record_verify: that creates an approval token and admits
         // bytes to the content store. This path only returns detached evidence.
-        let (preview, _) = verify_package_bytes(&incoming.package, archive)?;
+        let preview = verify_package_bytes(&incoming.package, archive)?.preview;
         // Read the published source, snapshot and conflict fences again after
         // fetching/verifying. A concurrently changed epoch cannot obtain proof.
         let current = self.prepare_official_task(&incoming.package.source_id, incoming.selected)?;
@@ -426,6 +426,9 @@ async fn fetch(
     .await
     .map_err(|_| FetchError::Timeout)?
 }
+
+mod staging;
+pub(crate) use staging::StageRefusal;
 
 #[cfg(test)]
 mod tests;

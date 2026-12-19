@@ -431,3 +431,234 @@ async fn fixed_public_status_watch_reaches_read_only_bridge_through_pinned_tls()
     assert!(registry.list_installs().unwrap().is_empty());
     eprintln!("official-a2a-task-bridge-verified preview_saved=false runtime_authorized=false");
 }
+
+fn custody_contents(
+    store: &FileStore,
+    id: &str,
+    version: &str,
+) -> (String, Vec<u8>, Vec<u8>) {
+    store
+        .with_sqlite(|conn| {
+            conn.query_row(
+                "SELECT evidence, archive, module FROM plugin_official_task_custody_v1
+                 WHERE plugin_id = ?1 AND version = ?2",
+                rusqlite::params![id, version],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+        })
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn stages_exact_bytes_once_and_rejects_released_version_replacement_after_restart() {
+    const ID: &str = "new-durable-official-task";
+    const VERSION: &str = "9.1.0";
+    const TAG: &str = "v9.1.0";
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().to_owned();
+    let module = embedded_task_script(ID, VERSION);
+    let archive = zip(ID, VERSION);
+    let pin = hex::encode(Sha256::digest(&archive));
+    let immutable = {
+        let store = FileStore::open(path.clone()).unwrap();
+        let registry = Registry::with_artifacts(&store, &path).unwrap();
+        let source = source(&registry, Some(SourceSignatureFormat::A2aTaskV1));
+        let valid_feed = feed(ID, 5, &[release(ID, TAG, VERSION, &archive)]);
+        let first = refresh(&registry, source.revision, valid_feed);
+        let request = input(&first, ID, VERSION, TAG, &pin);
+        let target = || registry.prepare_official_task(SOURCE, request.clone()).unwrap();
+        let staged = registry.stage_official_task(target(), &archive, ACTOR).unwrap();
+        let repeated = registry
+            .stage_official_task(target(), &archive, "different-admin")
+            .unwrap();
+        let value = serde_json::to_value(&staged).unwrap();
+        assert_eq!(serde_json::to_value(&repeated).unwrap(), value);
+        assert_eq!(value["staged_by"], ACTOR);
+        assert_eq!(value["binding"]["format"], "a2a_task_publisher_bound_v1");
+        assert_eq!(value["binding"]["archive_sha256"], pin);
+        assert_eq!(value["binding"]["publisher_key_id"], "task-ci-key");
+        assert_eq!(value["binding"]["module_sha256"], hex::encode(Sha256::digest(&module)));
+        let configured_key = hex::decode(public_key_input("task-ci-key").public_key).unwrap();
+        let expected_key_pin = hex::encode(Sha256::digest(&configured_key));
+        assert_eq!(value["binding"]["publisher_key_sha256"], expected_key_pin);
+        assert!(registry.load_book().unwrap().unwrap().previews.is_empty());
+        assert!(registry.list_installs().unwrap().is_empty());
+        assert!(super::super::ArtifactStore::new(&path)
+            .read_archive(&pin, PackageKind::ScheduledTask)
+            .is_err());
+        let persisted = custody_contents(&store, ID, VERSION);
+        assert_eq!(persisted.1, archive);
+        assert_eq!(persisted.2, module);
+        (first.revision, persisted)
+    };
+
+    let store = FileStore::open(path).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let repeated_feed = feed(ID, 6, &[release(ID, TAG, VERSION, &archive)]);
+    let reissued = refresh(&registry, immutable.0, repeated_feed);
+    let issued = registry
+        .prepare_official_task(SOURCE, input(&reissued, ID, VERSION, TAG, &pin))
+        .unwrap();
+    let stale_record = registry.stage_official_task(issued, &archive, ACTOR).unwrap_err();
+    assert!(matches!(
+        stale_record.downcast::<StageRefusal>(),
+        Ok(StageRefusal::AlreadyStagedAtOtherEpoch)
+    ));
+
+    // A valid publisher signature is not permission to overwrite this
+    // immutable original for the same package and release version.
+    let mut new_module = module.clone();
+    new_module.extend_from_slice(b"// synthetic replacement\n");
+    let new_signature = sign_embedded_task(ID, VERSION, &new_module);
+    let new_archive = embedded_task_archive(ID, VERSION, &new_module, Some(new_signature));
+    let changed_pin = hex::encode(Sha256::digest(&new_archive));
+    let changed_feed = feed(ID, 7, &[release(ID, TAG, VERSION, &new_archive)]);
+    let changed = refresh(&registry, immutable.0, changed_feed);
+    let changed_target = registry
+        .prepare_official_task(SOURCE, input(&changed, ID, VERSION, TAG, &changed_pin))
+        .unwrap();
+    let conflict = registry
+        .stage_official_task(changed_target, &new_archive, ACTOR)
+        .unwrap_err();
+    assert!(matches!(
+        conflict.downcast::<Refusal>(),
+        Ok(Refusal::VersionEvidenceConflict)
+    ));
+    assert_eq!(custody_contents(&store, ID, VERSION), immutable.1);
+
+    let next_version = "9.2.0";
+    let upgrade = zip(ID, next_version);
+    let upgrade_tag = "v9.2.0";
+    let upgrade_pin = hex::encode(Sha256::digest(&upgrade));
+    let newer_feed = feed(ID, 8, &[release(ID, upgrade_tag, next_version, &upgrade)]);
+    let newer = refresh(&registry, immutable.0, newer_feed);
+    let newer_target = registry
+        .prepare_official_task(
+            SOURCE,
+            input(&newer, ID, next_version, upgrade_tag, &upgrade_pin),
+        )
+        .unwrap();
+    registry.stage_official_task(newer_target, &upgrade, ACTOR).unwrap();
+    assert_eq!(custody_contents(&store, ID, next_version).1, upgrade);
+    assert!(registry.load_book().unwrap().unwrap().previews.is_empty());
+    let approve = registry
+        .approve(
+            ID.to_owned(),
+            ApproveInput {
+                source_id: SOURCE.to_owned(),
+                version: VERSION.to_owned(),
+                expected_install_revision: 0,
+                expected_preview_revision: 1,
+                acknowledge_unsigned: false,
+                confirm_permission_change: false,
+            },
+            ACTOR.to_owned(),
+        )
+        .unwrap_err();
+    assert!(matches!(approve.downcast::<Refusal>(), Ok(Refusal::PreviewMissing)));
+    assert!(registry.list_installs().unwrap().is_empty());
+}
+
+#[test]
+fn staging_rechecks_trust_after_download_and_leaves_no_custody_on_refusal() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = FileStore::open(directory.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let source = source(&registry, Some(SourceSignatureFormat::A2aTaskV1));
+    let archive = zip("future-task", "1.0");
+    let pin = hex::encode(Sha256::digest(&archive));
+    let raw = feed("future-task", 1, &[release("future-task", "v1.0", "1.0", &archive)]);
+    let published = refresh(&registry, source.revision, raw);
+    let request = input(&published, "future-task", "1.0", "v1.0", &pin);
+    let prepare = || registry.prepare_official_task(SOURCE, request.clone()).unwrap();
+
+    let mismatched = registry
+        .stage_official_task(prepare(), b"not the archive", ACTOR)
+        .unwrap_err();
+    assert!(matches!(
+        mismatched.downcast::<StageRefusal>(),
+        Ok(StageRefusal::InvalidProof)
+    ));
+    let issued_before_rotation = prepare();
+    registry
+        .save_source(
+            SOURCE.to_owned(),
+            SourceInput {
+                url: CATALOG_URL.to_owned(),
+                trusted_keys: vec![public_key_input("rotated-key-id")],
+                signature_format: None,
+                expected_revision: source.revision,
+            },
+            ACTOR.to_owned(),
+        )
+        .unwrap();
+    let stale = registry
+        .stage_official_task(issued_before_rotation, &archive, ACTOR)
+        .unwrap_err();
+    assert!(matches!(stale.downcast::<Refusal>(), Ok(Refusal::Conflict)));
+    let tables: i64 = store
+        .with_sqlite(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'plugin_official_task_custody_v1'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(tables, 0);
+}
+
+#[test]
+fn source_alias_cannot_reassign_custody_of_an_official_release() {
+    const ID: &str = "official-alias-fixture";
+    const VERSION: &str = "4.0";
+    const TAG: &str = "v4.0";
+    let directory = tempfile::tempdir().unwrap();
+    let store = FileStore::open(directory.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let configured = source(&registry, Some(SourceSignatureFormat::A2aTaskV1));
+    let archive = zip(ID, VERSION);
+    let pin = hex::encode(Sha256::digest(&archive));
+    let raw = feed(ID, 1, &[release(ID, TAG, VERSION, &archive)]);
+    let initial = refresh(&registry, configured.revision, raw.clone());
+    let first = registry
+        .prepare_official_task(SOURCE, input(&initial, ID, VERSION, TAG, &pin))
+        .unwrap();
+    registry.stage_official_task(first, &archive, ACTOR).unwrap();
+
+    let alias = registry
+        .save_source(
+            "official-alias".to_owned(),
+            SourceInput {
+                url: CATALOG_URL.to_owned(),
+                trusted_keys: vec![public_key_input("task-ci-key")],
+                signature_format: Some(SourceSignatureFormat::A2aTaskV1),
+                expected_revision: 0,
+            },
+            ACTOR.to_owned(),
+        )
+        .unwrap();
+    let fetch = registry
+        .prepare_refresh(
+            "official-alias",
+            RefreshInput {
+                expected_revision: alias.revision,
+            },
+        )
+        .unwrap();
+    let second = registry
+        .record_official_task_refresh(fetch, DirectCatalog(raw), ACTOR.to_owned())
+        .unwrap();
+    let issued = registry
+        .prepare_official_task("official-alias", input(&second, ID, VERSION, TAG, &pin))
+        .unwrap();
+    let err = registry.stage_official_task(issued, &archive, ACTOR).unwrap_err();
+    assert!(matches!(
+        err.downcast::<StageRefusal>(),
+        Ok(StageRefusal::AlreadyStagedAtOtherEpoch)
+    ));
+}
+

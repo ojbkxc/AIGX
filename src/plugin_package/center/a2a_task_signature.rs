@@ -4,7 +4,7 @@
 //! may reach this adapter. Trust is passed in from the explicitly configured
 //! source. No fallback to detached signatures and no implicit publisher key.
 use base64::Engine as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{DeclaredSignature, SignatureDeclarationState, TrustedKey};
@@ -28,6 +28,13 @@ struct EmbeddedSignature {
     value: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VerifiedPublisher {
+    pub(super) key_id: String,
+    pub(super) public_key_sha256: String,
+}
+
 pub(super) fn verify(
     archive: &[u8],
     module: &[u8],
@@ -35,7 +42,7 @@ pub(super) fn verify(
     expected_version: &str,
     trusted: &[TrustedKey],
     declared: &DeclaredSignature,
-) -> Result<(), &'static str> {
+) -> Result<VerifiedPublisher, &'static str> {
     // Source configuration chooses one protocol, never try another on failure.
     if declared.state != SignatureDeclarationState::Absent {
         return Err("a2a_task_signature_mixed_formats");
@@ -90,5 +97,8 @@ pub(super) fn verify(
     // Parse only the bounded declaration with the same policy parser used on
     // enable, before evidence can be approved. Never initialize a JS runtime.
     crate::plugin_runtime::task::TaskSpec::parse(script).map_err(|_| "a2a_task_invalid_policy")?;
-    Ok(())
+    Ok(VerifiedPublisher {
+        key_id: signature.key_id,
+        public_key_sha256: hex::encode(Sha256::digest(&public_key)),
+    })
 }
