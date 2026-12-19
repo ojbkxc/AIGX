@@ -192,3 +192,6 @@ pub(super) fn dispatch<S: Isolated>(
 pub(super) mod authority;
 #[cfg(test)]
 pub(super) mod fixture;
+
+#[cfg(test)]
+pub(crate) mod real_custody_probe;
