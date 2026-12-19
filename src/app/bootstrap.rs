@@ -637,7 +637,19 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     ));
     crate::proxy_pool::install_egress(egress.clone());
 
+    // 已批准插件制品与启动运行器装配：仅本地 SQLite 元数据模式启用；单插件
+    // 失败只告警，不阻塞网关启动，且不会伪造可用运行器。
+    #[cfg(feature = "sqlite-kv")]
+    if !config.database.is_enabled() && store.is_local_sqlite() {
+        let startup =
+            crate::plugin_package::runner_install::install_enabled_installs(&store, &data_dir);
+        if let Err(error) = startup {
+            tracing::warn!("plugin runner startup sync failed: {error}");
+        }
+    }
+
     let state = AppState {
+        data_dir: data_dir.clone(),
         api_client,
         model_mapper,
         model_metadata,

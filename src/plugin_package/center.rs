@@ -22,6 +22,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::artifacts::ArtifactStore;
 use super::{Finding, Inspection, PackageKind};
 use crate::storage::FileStore;
 
@@ -99,7 +100,7 @@ pub(crate) enum SignatureState {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum DigestState {
+pub(crate) enum DigestState {
     NotChecked,
     Matched,
     Mismatch,
@@ -107,7 +108,7 @@ enum DigestState {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum ModuleDigestState {
+pub(crate) enum ModuleDigestState {
     NotChecked,
     MatchedCatalog,
     ComputedBinding,
@@ -126,7 +127,7 @@ pub(crate) enum VerificationState {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum PluginState {
+pub(crate) enum PluginState {
     Approved,
     Enabled,
     Disabled,
@@ -135,7 +136,7 @@ enum PluginState {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Category {
+pub(crate) enum Category {
     Agent,
     Web,
     ScheduledTask,
@@ -156,7 +157,7 @@ impl Category {
         }
     }
 
-    fn max_bytes(self) -> u64 {
+    pub(crate) fn max_bytes(self) -> u64 {
         match self {
             Self::ScheduledTask => 2 * 1024 * 1024,
             Self::LocalCollector => 16 * 1024 * 1024,
@@ -164,14 +165,14 @@ impl Category {
         }
     }
 
-    fn target(self) -> &'static str {
+    pub(crate) fn target(self) -> &'static str {
         match self {
             Self::ScheduledTask => "task-script",
             Self::LocalCollector | Self::Agent | Self::Web => "wasm32-unknown-unknown",
         }
     }
 
-    fn package_kind(self) -> PackageKind {
+    pub(crate) fn package_kind(self) -> PackageKind {
         match self {
             Self::ScheduledTask => PackageKind::ScheduledTask,
             Self::LocalCollector => PackageKind::LocalCollector,
@@ -179,7 +180,7 @@ impl Category {
         }
     }
 
-    fn package_kind_name(self) -> &'static str {
+    pub(crate) fn package_kind_name(self) -> &'static str {
         match self {
             Self::ScheduledTask => "scheduled_task",
             Self::LocalCollector => "local_collector",
@@ -205,51 +206,51 @@ pub(crate) struct TrustedKeyInput {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceInput {
-    url: String,
+    pub(crate) url: String,
     #[serde(default)]
-    trusted_keys: Vec<TrustedKeyInput>,
-    expected_revision: u64,
+    pub(crate) trusted_keys: Vec<TrustedKeyInput>,
+    pub(crate) expected_revision: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RevisionInput {
-    expected_revision: u64,
+    pub(crate) expected_revision: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RefreshInput {
-    expected_revision: u64,
+    pub(crate) expected_revision: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VerifyInput {
-    plugin_id: String,
-    version: String,
-    expected_source_revision: u64,
-    expected_snapshot_revision: u64,
+    pub(crate) plugin_id: String,
+    pub(crate) version: String,
+    pub(crate) expected_source_revision: u64,
+    pub(crate) expected_snapshot_revision: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApproveInput {
-    source_id: String,
-    version: String,
-    expected_install_revision: u64,
-    expected_preview_revision: u64,
+    pub(crate) source_id: String,
+    pub(crate) version: String,
+    pub(crate) expected_install_revision: u64,
+    pub(crate) expected_preview_revision: u64,
     #[serde(default)]
-    acknowledge_unsigned: bool,
+    pub(crate) acknowledge_unsigned: bool,
     #[serde(default)]
-    confirm_permission_change: bool,
+    pub(crate) confirm_permission_change: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VersionActionInput {
-    version: String,
-    expected_revision: u64,
+    pub(crate) version: String,
+    pub(crate) expected_revision: u64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -278,7 +279,7 @@ struct CatalogRelease {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct CatalogEntry {
+pub(crate) struct CatalogEntry {
     id: String,
     name: Option<String>,
     category: Category,
@@ -290,19 +291,19 @@ struct CatalogEntry {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Snapshot {
-    revision: u64,
-    source_revision: u64,
-    catalog_sha256: String,
-    fetched_at_utc_ms: i64,
-    schema_version: u8,
-    entries: Vec<CatalogEntry>,
-    omitted_entries: usize,
+pub(crate) struct Snapshot {
+    pub(crate) revision: u64,
+    pub(crate) source_revision: u64,
+    pub(crate) catalog_sha256: String,
+    pub(crate) fetched_at_utc_ms: i64,
+    pub(crate) schema_version: u8,
+    pub(crate) entries: Vec<CatalogEntry>,
+    pub(crate) omitted_entries: usize,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct PermissionSet {
+pub(crate) struct PermissionSet {
     #[serde(default)]
     requires: Vec<String>,
     #[serde(default)]
@@ -330,31 +331,31 @@ struct PermissionSet {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PreviewRecord {
-    source_id: String,
-    plugin_id: String,
-    version: String,
-    preview_revision: u64,
-    source_revision: u64,
-    snapshot_revision: u64,
-    catalog_sha256: String,
-    package_kind: String,
-    category: Category,
-    target: String,
-    archive_sha256: Option<String>,
-    archive_bytes: Option<u64>,
-    declared_sha256: String,
-    declared_bytes: u64,
-    module_sha256: Option<String>,
-    module_bytes: Option<u64>,
-    digest_state: DigestState,
-    module_digest_state: ModuleDigestState,
-    signature_state: SignatureState,
-    signature_detail: String,
-    verification_state: VerificationState,
-    permissions: Option<PermissionSet>,
-    permissions_digest: Option<String>,
-    layout_findings: Vec<String>,
-    verified_at_utc_ms: i64,
+    pub(crate) source_id: String,
+    pub(crate) plugin_id: String,
+    pub(crate) version: String,
+    pub(crate) preview_revision: u64,
+    pub(crate) source_revision: u64,
+    pub(crate) snapshot_revision: u64,
+    pub(crate) catalog_sha256: String,
+    pub(crate) package_kind: String,
+    pub(crate) category: Category,
+    pub(crate) target: String,
+    pub(crate) archive_sha256: Option<String>,
+    pub(crate) archive_bytes: Option<u64>,
+    pub(crate) declared_sha256: String,
+    pub(crate) declared_bytes: u64,
+    pub(crate) module_sha256: Option<String>,
+    pub(crate) module_bytes: Option<u64>,
+    pub(crate) digest_state: DigestState,
+    pub(crate) module_digest_state: ModuleDigestState,
+    pub(crate) signature_state: SignatureState,
+    pub(crate) signature_detail: String,
+    pub(crate) verification_state: VerificationState,
+    pub(crate) permissions: Option<PermissionSet>,
+    pub(crate) permissions_digest: Option<String>,
+    pub(crate) layout_findings: Vec<String>,
+    pub(crate) verified_at_utc_ms: i64,
 }
 
 impl PreviewRecord {
@@ -372,52 +373,52 @@ impl PreviewRecord {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ApprovalRecord {
-    approved_by: String,
-    approved_at_utc_ms: i64,
-    revision: u64,
-    permissions_digest: String,
-    archive_sha256: String,
-    module_sha256: String,
-    signature_state: SignatureState,
-    permission_change_confirmed: bool,
+pub(crate) struct ApprovalRecord {
+    pub(crate) approved_by: String,
+    pub(crate) approved_at_utc_ms: i64,
+    pub(crate) revision: u64,
+    pub(crate) permissions_digest: String,
+    pub(crate) archive_sha256: String,
+    pub(crate) module_sha256: String,
+    pub(crate) signature_state: SignatureState,
+    pub(crate) permission_change_confirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    permission_change_from: Option<String>,
+    pub(crate) permission_change_from: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct VersionRecord {
-    version: String,
-    package_kind: String,
-    category: Category,
-    source_id: String,
-    source_revision: u64,
-    snapshot_revision: u64,
-    catalog_sha256: String,
-    archive_sha256: String,
-    archive_bytes: u64,
-    module_sha256: String,
-    module_bytes: u64,
-    signature_state: SignatureState,
-    signature_detail: String,
-    verification_state: VerificationState,
-    permissions: PermissionSet,
-    permissions_digest: String,
-    approval: ApprovalRecord,
-    installed: bool,
-    installed_at_utc_ms: Option<i64>,
-    last_activated_at_utc_ms: Option<i64>,
+pub(crate) struct VersionRecord {
+    pub(crate) version: String,
+    pub(crate) package_kind: String,
+    pub(crate) category: Category,
+    pub(crate) source_id: String,
+    pub(crate) source_revision: u64,
+    pub(crate) snapshot_revision: u64,
+    pub(crate) catalog_sha256: String,
+    pub(crate) archive_sha256: String,
+    pub(crate) archive_bytes: u64,
+    pub(crate) module_sha256: String,
+    pub(crate) module_bytes: u64,
+    pub(crate) signature_state: SignatureState,
+    pub(crate) signature_detail: String,
+    pub(crate) verification_state: VerificationState,
+    pub(crate) permissions: PermissionSet,
+    pub(crate) permissions_digest: String,
+    pub(crate) approval: ApprovalRecord,
+    pub(crate) installed: bool,
+    pub(crate) installed_at_utc_ms: Option<i64>,
+    pub(crate) last_activated_at_utc_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InstallRecord {
-    plugin_id: String,
-    revision: u64,
-    state: PluginState,
-    active_version: Option<String>,
-    versions: BTreeMap<String, VersionRecord>,
+    pub(crate) plugin_id: String,
+    pub(crate) revision: u64,
+    pub(crate) state: PluginState,
+    pub(crate) active_version: Option<String>,
+    pub(crate) versions: BTreeMap<String, VersionRecord>,
 }
 
 impl InstallRecord {
@@ -627,18 +628,20 @@ pub(crate) enum Refusal {
     Capacity,
     #[error("plugin package exceeds size limits")]
     PackageTooLarge,
+    #[error("plugin package artifact could not be stored")]
+    Artifact,
     #[error("plugin center metadata integrity error")]
     Corrupt,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SourceView {
-    id: String,
-    url: String,
-    revision: u64,
-    trusted_keys: Vec<TrustedKey>,
+    pub(crate) id: String,
+    pub(crate) url: String,
+    pub(crate) revision: u64,
+    pub(crate) trusted_keys: Vec<TrustedKey>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    snapshot: Option<Snapshot>,
+    pub(crate) snapshot: Option<Snapshot>,
 }
 
 impl SourceView {
@@ -696,12 +699,27 @@ impl PackageTarget {
 
 pub(crate) struct Registry<'a> {
     store: &'a FileStore,
+    artifacts: Option<ArtifactStore>,
 }
 
 impl<'a> Registry<'a> {
     pub(crate) fn new(store: &'a FileStore) -> anyhow::Result<Self> {
         anyhow::ensure!(store.is_local_sqlite(), Refusal::Storage);
-        Ok(Self { store })
+        Ok(Self {
+            store,
+            artifacts: None,
+        })
+    }
+
+    pub(crate) fn with_artifacts(
+        store: &'a FileStore,
+        data_dir: impl AsRef<std::path::Path>,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(store.is_local_sqlite(), Refusal::Storage);
+        Ok(Self {
+            store,
+            artifacts: Some(ArtifactStore::new(data_dir.as_ref())),
+        })
     }
 
     fn load_book(&self) -> anyhow::Result<Option<Book>> {
@@ -947,7 +965,35 @@ impl<'a> Registry<'a> {
         actor: String,
     ) -> anyhow::Result<PreviewRecord> {
         anyhow::ensure!(valid_actor_id(&actor), Refusal::Input);
-        let mut draft = verify_package_bytes(&target, package_bytes)?;
+        let (mut draft, module_bytes) = verify_package_bytes(&target, package_bytes)?;
+        let artifacts = self.artifacts.as_ref().filter(|_| draft.installable());
+        if let Some(artifacts) = artifacts {
+            let archive_sha256 = draft
+                .archive_sha256
+                .as_deref()
+                .ok_or(Refusal::NotInstallable)?;
+            let archive_bytes = draft.archive_bytes.ok_or(Refusal::NotInstallable)?;
+            let module_sha256 = draft
+                .module_sha256
+                .as_deref()
+                .ok_or(Refusal::NotInstallable)?;
+            let module_len = draft.module_bytes.ok_or(Refusal::NotInstallable)?;
+            let module_slice = module_bytes.as_deref().ok_or(Refusal::NotInstallable)?;
+            let stored_archive = artifacts
+                .put_archive(package_bytes, target.kind)
+                .map_err(|_| Refusal::Artifact)?;
+            anyhow::ensure!(
+                stored_archive == archive_sha256 && package_bytes.len() as u64 == archive_bytes,
+                Refusal::Artifact
+            );
+            let stored_module = artifacts
+                .put_module(module_slice, target.kind)
+                .map_err(|_| Refusal::Artifact)?;
+            anyhow::ensure!(
+                stored_module == module_sha256 && module_slice.len() as u64 == module_len,
+                Refusal::Artifact
+            );
+        }
         let key = preview_key(&target.source_id, &target.plugin_id, &target.version);
         let return_key = key.clone();
         let book = self
@@ -1052,6 +1098,7 @@ impl<'a> Registry<'a> {
             Refusal::Input
         );
         let return_id = plugin_id.clone();
+        let artifacts = self.artifacts.clone();
         let book = self
             .store
             .mutate_with_writes(KEY, move |prior: Option<Book>| {
@@ -1120,6 +1167,15 @@ impl<'a> Registry<'a> {
                     .permissions_digest
                     .clone()
                     .ok_or(Refusal::NotInstallable)?;
+                if let Some(artifacts) = &artifacts {
+                    let kind = preview.category.package_kind();
+                    artifacts
+                        .verify_archive(&archive_sha256, archive_bytes, kind)
+                        .map_err(|_| Refusal::NotInstallable)?;
+                    artifacts
+                        .verify_module(&module_sha256, module_bytes, kind)
+                        .map_err(|_| Refusal::NotInstallable)?;
+                }
 
                 let existing = book.installs.get(&plugin_id).cloned();
                 if let Some(record) = &existing {
@@ -1589,7 +1645,7 @@ impl<'a> Registry<'a> {
     }
 }
 
-fn check_approval(version: &VersionRecord) -> anyhow::Result<()> {
+pub(crate) fn check_approval(version: &VersionRecord) -> anyhow::Result<()> {
     if !matches!(
         version.verification_state,
         VerificationState::Verified | VerificationState::Unsigned
@@ -1893,7 +1949,10 @@ fn interface_version(object: &Map<String, Value>, field: &str) -> Option<u64> {
     }
 }
 
-fn verify_package_bytes(target: &PackageTarget, bytes: &[u8]) -> Result<PreviewRecord, Refusal> {
+fn verify_package_bytes(
+    target: &PackageTarget,
+    bytes: &[u8],
+) -> Result<(PreviewRecord, Option<Vec<u8>>), Refusal> {
     if bytes.len() > target.kind.max_bytes() {
         return Err(Refusal::PackageTooLarge);
     }
@@ -1934,7 +1993,7 @@ fn verify_package_bytes(target: &PackageTarget, bytes: &[u8]) -> Result<PreviewR
     };
     if digest_state != DigestState::Matched {
         preview.signature_detail = "not_checked_digest_mismatch".to_owned();
-        return Ok(preview);
+        return Ok((preview, None));
     }
     preview.archive_sha256 = Some(digest_hex);
     preview.archive_bytes = Some(bytes.len() as u64);
@@ -1946,19 +2005,19 @@ fn verify_package_bytes(target: &PackageTarget, bytes: &[u8]) -> Result<PreviewR
         preview.verification_state = VerificationState::LayoutRejected;
         preview.signature_state = SignatureState::NotChecked;
         preview.signature_detail = "not_checked_layout_rejected".to_owned();
-        return Ok(preview);
+        return Ok((preview, None));
     }
     if !identity_matches(&inspection, target) {
         preview.layout_findings = vec!["package_identity_mismatch".to_owned()];
         preview.verification_state = VerificationState::LayoutRejected;
         preview.signature_state = SignatureState::NotChecked;
         preview.signature_detail = "not_checked_identity_mismatch".to_owned();
-        return Ok(preview);
+        return Ok((preview, None));
     }
-    let (module_sha256, module_bytes) =
-        module_digest(bytes, target.kind, &inspection).map_err(|_| Refusal::NotInstallable)?;
+    let (module_sha256, module_byte_count, module_bytes) =
+        extract_module(bytes, target.kind, &inspection).map_err(|_| Refusal::NotInstallable)?;
     preview.module_sha256 = Some(module_sha256.clone());
-    preview.module_bytes = Some(module_bytes);
+    preview.module_bytes = Some(module_byte_count);
     preview.module_digest_state = match &target.declared_module_sha256 {
         Some(expected) if expected == &module_sha256 => ModuleDigestState::MatchedCatalog,
         Some(_) => ModuleDigestState::Mismatch,
@@ -1968,7 +2027,7 @@ fn verify_package_bytes(target: &PackageTarget, bytes: &[u8]) -> Result<PreviewR
         preview.verification_state = VerificationState::DigestMismatch;
         preview.signature_state = SignatureState::NotChecked;
         preview.signature_detail = "not_checked_module_digest_mismatch".to_owned();
-        return Ok(preview);
+        return Ok((preview, None));
     }
     let permissions = permission_set(target.kind, &inspection)?;
     let permissions_digest = permission_digest(&permissions)?;
@@ -1990,7 +2049,7 @@ fn verify_package_bytes(target: &PackageTarget, bytes: &[u8]) -> Result<PreviewR
             VerificationState::SignatureInvalid
         }
     };
-    Ok(preview)
+    Ok((preview, Some(module_bytes)))
 }
 
 fn identity_matches(inspection: &Inspection, target: &PackageTarget) -> bool {
@@ -2021,12 +2080,12 @@ fn identity_matches(inspection: &Inspection, target: &PackageTarget) -> bool {
     }
 }
 
-fn module_digest(
+fn extract_module(
     bytes: &[u8],
     kind: PackageKind,
     inspection: &Inspection,
-) -> Result<(String, u64), Refusal> {
-    match kind {
+) -> Result<(String, u64, Vec<u8>), Refusal> {
+    let module_bytes = match kind {
         PackageKind::ProviderWasm => {
             let pack = inspection.pack.as_ref().ok_or(Refusal::NotInstallable)?;
             let path = pack
@@ -2035,7 +2094,7 @@ fn module_digest(
                 .ok_or(Refusal::NotInstallable)?;
             let mut archive = super::open_checked_archive(bytes, kind.max_declared_bytes())
                 .map_err(|_| Refusal::NotInstallable)?;
-            hash_archive_entry(&mut archive, path, super::MAX_WASM_BYTES)
+            read_archive_entry(&mut archive, path, super::MAX_WASM_BYTES)?
         }
         PackageKind::LocalCollector => {
             #[derive(Deserialize)]
@@ -2055,7 +2114,7 @@ fn module_digest(
                 .entry
                 .get(super::TARGET)
                 .ok_or(Refusal::NotInstallable)?;
-            hash_archive_entry(&mut archive, path, super::MAX_WASM_BYTES)
+            read_archive_entry(&mut archive, path, super::MAX_WASM_BYTES)?
         }
         PackageKind::ScheduledTask => {
             let mut archive = super::open_checked_archive(bytes, kind.max_declared_bytes())
@@ -2068,16 +2127,19 @@ fn module_digest(
                 }
             }
             let path = path.ok_or(Refusal::NotInstallable)?;
-            hash_archive_entry(&mut archive, path, super::TASK_SCRIPT_MAX_BYTES as u64)
+            read_archive_entry(&mut archive, path, super::TASK_SCRIPT_MAX_BYTES as u64)?
         }
-    }
+    };
+    let digest: [u8; 32] = Sha256::digest(&module_bytes).into();
+    let len = module_bytes.len() as u64;
+    Ok((hex::encode(digest), len, module_bytes))
 }
 
-fn hash_archive_entry(
+fn read_archive_entry(
     archive: &mut super::Archive<'_>,
     name: &str,
     max_bytes: u64,
-) -> Result<(String, u64), Refusal> {
+) -> Result<Vec<u8>, Refusal> {
     let entry = archive.by_name(name).map_err(|_| Refusal::NotInstallable)?;
     if entry.is_dir() {
         return Err(Refusal::NotInstallable);
@@ -2086,27 +2148,15 @@ fn hash_archive_entry(
     if declared == 0 || declared > max_bytes {
         return Err(Refusal::NotInstallable);
     }
-    let mut limited = entry.take(max_bytes + 1);
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 16 * 1024];
-    let mut total = 0_u64;
-    loop {
-        let read = limited
-            .read(&mut buffer)
-            .map_err(|_| Refusal::NotInstallable)?;
-        if read == 0 {
-            break;
-        }
-        total += read as u64;
-        if total > declared || total > max_bytes {
-            return Err(Refusal::NotInstallable);
-        }
-        hasher.update(&buffer[..read]);
-    }
-    if total != declared || total == 0 {
+    let mut bytes = Vec::new();
+    let read = entry
+        .take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Refusal::NotInstallable)?;
+    if read as u64 != declared || read as u64 > max_bytes || bytes.is_empty() {
         return Err(Refusal::NotInstallable);
     }
-    Ok((hex::encode(hasher.finalize()), total))
+    Ok(bytes)
 }
 
 fn permission_set(kind: PackageKind, inspection: &Inspection) -> Result<PermissionSet, Refusal> {
@@ -2196,7 +2246,7 @@ fn permission_set(kind: PackageKind, inspection: &Inspection) -> Result<Permissi
     }
 }
 
-fn permission_digest(permissions: &PermissionSet) -> Result<String, Refusal> {
+pub(crate) fn permission_digest(permissions: &PermissionSet) -> Result<String, Refusal> {
     let bytes = serde_json::to_vec(permissions).map_err(|_| Refusal::NotInstallable)?;
     Ok(hex::encode(Sha256::digest(bytes)))
 }
@@ -2478,6 +2528,10 @@ fn normalize_public_key(raw: &str) -> Result<String, Refusal> {
 }
 
 fn validate_https_url(raw: &str) -> Result<(), Refusal> {
+    validate_https_url_with(raw, super::e2e_loopback_source_enabled())
+}
+
+fn validate_https_url_with(raw: &str, allow_loopback: bool) -> Result<(), Refusal> {
     if raw.is_empty()
         || raw.len() > MAX_URL_BYTES
         || raw.trim() != raw
@@ -2486,6 +2540,9 @@ fn validate_https_url(raw: &str) -> Result<(), Refusal> {
         return Err(Refusal::InvalidUrl);
     }
     let parsed = url::Url::parse(raw).map_err(|_| Refusal::InvalidUrl)?;
+    if allow_loopback && super::is_e2e_loopback_http_url(&parsed) {
+        return Ok(());
+    }
     if parsed.scheme() != "https"
         || !parsed.username().is_empty()
         || parsed.password().is_some()
