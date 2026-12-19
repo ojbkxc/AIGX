@@ -50,14 +50,15 @@ impl Book {
         ready: bool,
         rollback_from: Option<u64>,
     ) -> anyhow::Result<String> {
-        let bytes = serde_json::to_vec(&("route-impact-v1", self, proposed, ready))?;
-        let token = format!("{:x}", Sha256::digest(bytes));
-        // Keep #106 ordinary draft tokens unchanged. Rollback CAS additionally
-        // names the selected historical revision, not just equivalent settings.
-        Ok(match rollback_from {
-            Some(revision) => format!("rollback:{revision}:{token}"),
-            None => token,
-        })
+        // Keep ordinary draft tokens unchanged. A restore binds both its
+        // purpose and selected history revision inside the snapshot digest.
+        let bytes = match rollback_from {
+            Some(revision) => {
+                serde_json::to_vec(&("channel-rollback-v1", self, proposed, ready, revision))?
+            }
+            None => serde_json::to_vec(&("route-impact-v1", self, proposed, ready))?,
+        };
+        Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 }
 

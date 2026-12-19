@@ -2491,9 +2491,15 @@ try {
     const restoreAt = (version) => ({ target_revision: 1, expected_revision: 2, expected_route_version: version });
     const priorProposal = await api(base, 'POST', `${restorePath}/preview`, restoreAt(4), adminToken);
     const priorImpact = priorProposal.body?.data?.impact;
+    const sameSettings = { ...draftChange(true, true), expected_revision: 2, expected_route_version: 4 };
+    const ordinaryRestoreDraft = await routeImpact(sameSettings, adminToken);
+    const ordinaryAsRollback = await api(base, 'POST', restorePath, {
+      ...restoreAt(4), expected_impact_token: ordinaryRestoreDraft.body?.data?.impact?.impact_token,
+    }, adminToken);
     if (![401, 403].includes(historyAnonymous.status) || !historyBefore.ok ||
         prior?.revisions?.length !== 1 || prior.current_revision !== 2 ||
         prior.revisions[0].revision !== 1 || prior.revisions[0].accounts.some((a) => !a.available) ||
+        !ordinaryRestoreDraft.ok || ordinaryAsRollback.status !== 409 ||
         !priorProposal.ok || priorImpact?.kind !== 'rollback_impact' ||
         priorImpact.forced_unavailable.length !== 0 ||
         !priorImpact.changed_models.some((model) => model.public_model === publicModel && model.after_eligible_count === 2)) {
