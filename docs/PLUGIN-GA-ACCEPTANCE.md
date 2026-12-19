@@ -24,8 +24,8 @@
    `models.list` 并校验模型清单（失败固定码 `account_unavailable`/
    `runner_unavailable` 等）；`account.update` CAS 宿主桥与 `login.interaction`/
    `login.callback`（含 API `callback_url`）已接线；`state.*` 仍为 `unimplemented`。
-   前端登录挑战已支持 `awaiting_callback` 的继续检查与表单输入，但回调 URL 提交
-   按钮/真实后端插件管理页点击流仍未补。
+   前端登录挑战已支持 `awaiting_callback` 粘贴回调 URL 提交 `callback`（含单测），
+   但真实后端插件管理页浏览器点击流仍未补。
 3. ~~**真实后端 e2e 覆盖缺口**~~（2026-12-19 部分解除）：
    `tests/e2e/plugin-lifecycle.mjs` 已在 `e2e-browser` 真实后端覆盖
    `/api/plugins/sources*`、`/installs*`、`/provider-accounts*`、`/checkins*`、

@@ -257,6 +257,47 @@ describe('plugin provider accounts', () => {
     ]);
   });
 
+  it('submits a pasted callback URL for awaiting_callback challenges', async () => {
+    const session = {
+      id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+      created_at_ms: 1100, expires_at_ms: 61100,
+      challenge: {
+        kind: 'awaiting_callback',
+        instructions: 'Sign in, then paste the final callback URL from the address bar.',
+      },
+      failure_code: null,
+    };
+    let current: Record<string, unknown> = account(pendingId, 'tenant-a', { login_session: session });
+    const writes: Array<{ url: string; body: unknown }> = [];
+    const fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        writes.push({ url, body });
+        current = active(pendingId, 'tenant-a');
+        return ok({ outcome: 'authorized', account: current });
+      }
+      return ok({ accounts: [current] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    await screen.findByText('Sign in, then paste the final callback URL from the address bar.');
+    const callbackInput = screen.getByLabelText(/地址栏回调地址/) as HTMLInputElement;
+    const submit = screen.getByRole('button', { name: '提交回调地址' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(callbackInput, { target: { value: 'https://app.example/cb?code=abc&state=flow-1' } });
+    fireEvent.click(submit);
+    await screen.findByText('授权登录已完成，服务端凭据已保存。');
+    expect(writes).toEqual([{
+      url: `/api/plugins/provider-accounts/${pendingId}/sessions/${sessionId}/step`,
+      body: {
+        expected_revision: 1,
+        action: 'callback',
+        callback_url: 'https://app.example/cb?code=abc&state=flow-1',
+      },
+    }]);
+  });
+
   it('applies direct authorized login and renewal receipts', async () => {
     let current: Record<string, unknown> = account(pendingId, 'tenant-a');
     let renewals = 0;

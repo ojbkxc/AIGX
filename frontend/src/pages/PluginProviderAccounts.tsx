@@ -240,17 +240,20 @@ async function loadChannels(signal: AbortSignal): Promise<{ id: string; provider
   return channels;
 }
 
-function ChallengeBox({ session, disabled, onStep }: {
+function ChallengeBox({ session, disabled, onStep, onCallback }: {
   session: Session;
   disabled: boolean;
   onStep: (action: 'submit' | 'poll', values: Record<string, string>) => void;
+  onCallback: (callbackUrl: string) => void;
 }): JSX.Element {
   const { t } = useTranslation();
   const [values, setValues] = useState<Record<string, string>>({});
+  const [callbackUrl, setCallbackUrl] = useState('');
   const fields = session.challenge.fields ?? [];
   const fieldSignature = fields.map(field => field.name).join('|');
   useEffect(() => {
     setValues({});
+    setCallbackUrl('');
   }, [session.id, session.challenge.kind, session.challenge.instructions, fieldSignature]);
   return (
     <section aria-label={t('登录提示')} className="my-2 grid gap-1">
@@ -292,6 +295,32 @@ function ChallengeBox({ session, disabled, onStep }: {
           </Button>
         </div>
       </>}
+      {session.challenge.kind === 'awaiting_callback' && (
+        <div className="grid gap-1">
+          <label htmlFor={`plugin-callback-${session.id}`} className="grid gap-1">
+            <span>{t('远程部署：登录完成后把地址栏回调地址粘到这里')}</span>
+            <input
+              id={`plugin-callback-${session.id}`}
+              className="rounded border px-2 py-1"
+              type="url"
+              autoComplete="off"
+              value={callbackUrl}
+              disabled={disabled}
+              onChange={event => setCallbackUrl(event.target.value)}
+            />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={disabled || callbackUrl.trim() === ''}
+              onClick={() => onCallback(callbackUrl.trim())}
+            >
+              {t('提交回调地址')}
+            </Button>
+          </div>
+        </div>
+      )}
       {fields.length === 0 && (
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" disabled={disabled} onClick={() => onStep('poll', {})}>
@@ -467,13 +496,22 @@ export default function PluginProviderAccounts(): JSX.Element {
     });
   };
 
-  const runStep = (account: Account, session: Session, action: 'submit' | 'poll', values: Record<string, string>) => {
+  const runStep = (
+    account: Account,
+    session: Session,
+    action: 'submit' | 'poll' | 'callback',
+    values: Record<string, string>,
+    callbackUrl?: string,
+  ) => {
     void mutate(async signal => {
       try {
+        const body = action === 'callback'
+          ? { expected_revision: account.revision, action, callback_url: callbackUrl }
+          : { expected_revision: account.revision, action, form_values: values };
         const data = await request(
           signal,
           `${PATH}/${encodeURIComponent(account.id)}/sessions/${encodeURIComponent(session.id)}/step`,
-          { expected_revision: account.revision, action, form_values: values },
+          body,
         );
         if (data.outcome === 'challenge') {
           if (!isSession(data.session) || data.session.id !== session.id ||
@@ -600,6 +638,9 @@ export default function PluginProviderAccounts(): JSX.Element {
                     disabled={pending}
                     onStep={(action, values) => {
                       if (account.login_session) runStep(account, account.login_session, action, values);
+                    }}
+                    onCallback={callbackUrl => {
+                      if (account.login_session) runStep(account, account.login_session, 'callback', {}, callbackUrl);
                     }}
                   />
                 )}
