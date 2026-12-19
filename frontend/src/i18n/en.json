@@ -1,4 +1,8 @@
 {
+  "签到视图": "Check-in views",
+  "账号签到": "Account check-ins",
+  "按插件筛选": "Filter by plugin",
+  "筛选隐藏了部分已选账号。请清空选择或改回筛选条件，再执行。": "Some selected accounts are hidden by the filters. Clear the selection or change the filters before continuing.",
   "无法读取账号列表。": "Could not load the account list.",
   "配置已变化。请取消编辑并刷新路由网络，再重新应用修改。": "The configuration changed. Cancel editing, refresh the route network, and reapply your changes.",
   "按统一别名查看不同账号的候选模型。": "View candidate models across accounts by public alias.",

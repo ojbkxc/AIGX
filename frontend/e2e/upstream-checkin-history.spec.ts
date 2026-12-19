@@ -21,7 +21,7 @@ test('admin history keeps the full server cursor and labels retained records on 
         occurrence_day:'2026-12-19',outcome:pages===1?'confirmed':'rejected'}}]}}});
   });
   await page.goto('/channels/checkins');
-  await page.getByRole('button',{name:'跨账号签到历史'}).click();
+  await page.getByRole('link',{name:'签到记录',exact:true}).click();
   expect(pages).toBe(0);
   const history=page.getByRole('region',{name:'跨账号签到历史'});
   await history.getByLabel('插件',{exact:true}).selectOption('history-fixture');
