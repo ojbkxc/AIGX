@@ -11,7 +11,9 @@ use super::{
 use crate::plugin_package::{artifacts::module_limit, PackageKind};
 
 mod installation;
-pub(crate) use installation::{PrivateInstallInput, PrivateInstallRefusal};
+pub(crate) use installation::{
+    manual_custody_snapshot, PrivateInstallInput, PrivateInstallRefusal,
+};
 mod revocation;
 use revocation::ensure_not_revoked;
 pub(crate) use revocation::{

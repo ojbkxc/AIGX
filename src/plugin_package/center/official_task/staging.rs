@@ -12,7 +12,7 @@ use super::{target, OfficialTaskTarget, SignatureState, VerificationState};
 
 mod approval;
 pub(crate) use approval::{
-    ApproveOfficialTaskInput, CustodyApprovalRefusal, CustodyReceiptInput,
+    manual_custody_snapshot, ApproveOfficialTaskInput, CustodyApprovalRefusal, CustodyReceiptInput,
     CustodyRevocationRefusal, PrivateInstallInput, PrivateInstallRefusal, RevokeOfficialTaskInput,
 };
 
