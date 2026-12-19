@@ -88,25 +88,30 @@ fn approve(
     )
 }
 
+fn sync_ok(models: &[&str]) -> SyncOutcome {
+    SyncOutcome::Synced {
+        model_ids: models.iter().map(|model| (*model).to_owned()).collect(),
+    }
+}
+
+fn sync_err(code: &str) -> SyncOutcome {
+    SyncOutcome::Failed {
+        error_code: code.to_owned(),
+    }
+}
+
 fn sync(
     registry: &Registry<'_>,
     account: &Account,
     revision: u16,
-    outcome: Value,
+    outcome: SyncOutcome,
 ) -> anyhow::Result<Catalog> {
-    let body = json!({
+    let input: SyncInput = serde_json::from_value(json!({
         "expected_account_revision": 1,
         "expected_catalog_revision": revision,
-        "plugin_id": PLUGIN_ID,
-        "plugin_version": PLUGIN_VERSION,
-        "account_id": account.id,
-        "outcome": outcome,
-    });
-    registry.sync_catalog(
-        account.id.clone(),
-        serde_json::from_value(body)?,
-        ACTOR.into(),
-    )
+    }))?;
+    let target = registry.catalog_sync_target(&account.id, &input)?;
+    registry.sync_catalog(account.id.clone(), input, target, outcome, ACTOR.into())
 }
 
 #[test]
@@ -289,16 +294,9 @@ fn sync_failure_keeps_last_success_draft_stale_and_blocks_publication() {
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::open(dir.path().to_owned()).unwrap();
     let account = enroll(&store);
-    let other = enroll(&store);
     let registry = Registry::new(&store).unwrap();
 
-    let failed = sync(
-        &registry,
-        &account,
-        0,
-        json!({"state": "failed", "error_code": "upstream_unreachable"}),
-    )
-    .unwrap();
+    let failed = sync(&registry, &account, 0, sync_err("upstream_unreachable")).unwrap();
     assert_eq!(failed.catalog_revision, 1);
     assert_eq!(failed.origin, "plugin_sync");
     assert_eq!(failed.sync_state, "stale");
@@ -306,26 +304,14 @@ fn sync_failure_keeps_last_success_draft_stale_and_blocks_publication() {
     assert!(failed.model_ids.is_empty());
     assert_eq!(failed.state, "draft");
 
-    let synced = sync(
-        &registry,
-        &account,
-        1,
-        json!({"state": "synced", "model_ids": ["Model-1", "Model-2"]}),
-    )
-    .unwrap();
+    let synced = sync(&registry, &account, 1, sync_ok(&["Model-1", "Model-2"])).unwrap();
     assert_eq!(synced.catalog_revision, 2);
     assert_eq!(synced.sync_state, "fresh");
     assert!(synced.sync_error.is_none());
     assert_eq!(synced.model_ids, ["Model-1", "Model-2"]);
     assert_eq!(synced.state, "draft");
 
-    let same = sync(
-        &registry,
-        &account,
-        2,
-        json!({"state": "synced", "model_ids": ["Model-1", "Model-2"]}),
-    )
-    .unwrap();
+    let same = sync(&registry, &account, 2, sync_ok(&["Model-1", "Model-2"])).unwrap();
     assert_eq!(same.catalog_revision, 2);
 
     let approved = change(
@@ -347,13 +333,7 @@ fn sync_failure_keeps_last_success_draft_stale_and_blocks_publication() {
 
     // A later sync failure keeps the last successful draft and approval, marks
     // it stale, and blocks a new publication.
-    let stale = sync(
-        &registry,
-        &account,
-        3,
-        json!({"state": "failed", "error_code": "timeout"}),
-    )
-    .unwrap();
+    let stale = sync(&registry, &account, 3, sync_err("timeout")).unwrap();
     assert_eq!(stale.catalog_revision, 4);
     assert_eq!(stale.sync_state, "stale");
     assert_eq!(stale.sync_error.as_deref(), Some("timeout"));
@@ -373,13 +353,7 @@ fn sync_failure_keeps_last_success_draft_stale_and_blocks_publication() {
     // A fresh successful sync with the same models preserves the existing
     // approval; publication remains truthfully blocked while runner,
     // validation and shared authority are unavailable.
-    let refreshed = sync(
-        &registry,
-        &account,
-        4,
-        json!({"state": "synced", "model_ids": ["Model-1", "Model-2"]}),
-    )
-    .unwrap();
+    let refreshed = sync(&registry, &account, 4, sync_ok(&["Model-1", "Model-2"])).unwrap();
     assert_eq!(refreshed.catalog_revision, 5);
     assert_eq!(refreshed.sync_state, "fresh");
     assert_eq!(refreshed.state, "approved");
@@ -401,13 +375,7 @@ fn sync_failure_keeps_last_success_draft_stale_and_blocks_publication() {
 
     // A successful sync with a different model list resets the approval to a
     // private draft.
-    let changed = sync(
-        &registry,
-        &account,
-        5,
-        json!({"state": "synced", "model_ids": ["Model-1", "Model-3"]}),
-    )
-    .unwrap();
+    let changed = sync(&registry, &account, 5, sync_ok(&["Model-1", "Model-3"])).unwrap();
     assert_eq!(changed.catalog_revision, 6);
     assert_eq!(changed.state, "draft");
     assert!(!changed.published);
@@ -428,18 +396,32 @@ fn sync_failure_keeps_last_success_draft_stale_and_blocks_publication() {
         ]
     );
 
-    // Source-lock, account binding, revision and input validation.
+    // Source-lock, account binding, revision and input validation. Callers
+    // cannot supply plugin identity, account id or outcome over HTTP.
+    assert!(serde_json::from_value::<SyncInput>(json!({
+        "expected_account_revision": 1,
+        "expected_catalog_revision": 6,
+        "plugin_id": PLUGIN_ID,
+        "plugin_version": PLUGIN_VERSION,
+        "account_id": account.id,
+        "outcome": {"state": "synced", "model_ids": ["Model-1"]},
+    }))
+    .is_err());
+    let input: SyncInput = serde_json::from_value(json!({
+        "expected_account_revision": 1,
+        "expected_catalog_revision": 6,
+    }))
+    .unwrap();
+    let target = registry.catalog_sync_target(&account.id, &input).unwrap();
+    assert_eq!(target.plugin_id, PLUGIN_ID);
+    assert_eq!(target.plugin_version, PLUGIN_VERSION);
+    let mut wrong_target = target.clone();
+    wrong_target.plugin_version = "2.0.0".into();
     let wrong_version = registry.sync_catalog(
         account.id.clone(),
-        serde_json::from_value(json!({
-            "expected_account_revision": 1,
-            "expected_catalog_revision": 6,
-            "plugin_id": PLUGIN_ID,
-            "plugin_version": "2.0.0",
-            "account_id": account.id,
-            "outcome": {"state": "synced", "model_ids": ["Model-1"]},
-        }))
-        .unwrap(),
+        input.clone(),
+        wrong_target,
+        sync_ok(&["Model-1"]),
         ACTOR.into(),
     );
     assert!(matches!(
@@ -447,48 +429,31 @@ fn sync_failure_keeps_last_success_draft_stale_and_blocks_publication() {
         Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Conflict))
     ));
     let wrong_account = registry.sync_catalog(
-        account.id.clone(),
-        serde_json::from_value(json!({
-            "expected_account_revision": 1,
-            "expected_catalog_revision": 6,
-            "plugin_id": PLUGIN_ID,
-            "plugin_version": PLUGIN_VERSION,
-            "account_id": other.id,
-            "outcome": {"state": "synced", "model_ids": ["Model-1"]},
-        }))
-        .unwrap(),
+        "00000000-0000-4000-8000-000000000099".into(),
+        input.clone(),
+        target.clone(),
+        sync_ok(&["Model-1"]),
         ACTOR.into(),
     );
     assert!(matches!(
         wrong_account,
+        Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::NotFound))
+    ));
+    assert!(matches!(
+        registry.catalog_sync_target("not-a-uuid", &input),
         Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Input))
     ));
-    let stale_revision = sync(
-        &registry,
-        &account,
-        5,
-        json!({"state": "synced", "model_ids": ["Model-1"]}),
-    );
+    let stale_revision = sync(&registry, &account, 5, sync_ok(&["Model-1"]));
     assert!(matches!(
         stale_revision,
         Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Conflict))
     ));
-    let bad_error = sync(
-        &registry,
-        &account,
-        6,
-        json!({"state": "failed", "error_code": "Bad Code!"}),
-    );
+    let bad_error = sync(&registry, &account, 6, sync_err("Bad Code!"));
     assert!(matches!(
         bad_error,
         Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Input))
     ));
-    let bad_models = sync(
-        &registry,
-        &account,
-        6,
-        json!({"state": "synced", "model_ids": ["ok", "ok"]}),
-    );
+    let bad_models = sync(&registry, &account, 6, sync_ok(&["ok", "ok"]));
     assert!(matches!(
         bad_models,
         Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Input))
@@ -501,13 +466,7 @@ fn account_revocation_clears_staged_catalog_and_rejects_late_sync() {
     let store = FileStore::open(dir.path().to_owned()).unwrap();
     let account = enroll(&store);
     let registry = Registry::new(&store).unwrap();
-    sync(
-        &registry,
-        &account,
-        0,
-        json!({"state": "synced", "model_ids": ["Model"]}),
-    )
-    .unwrap();
+    sync(&registry, &account, 0, sync_ok(&["Model"])).unwrap();
     approve(&registry, &account.id, 1, &["Model"]).unwrap();
     let blocked = change(&registry, &account.id, 2, "publish", json!({})).unwrap_err();
     assert!(matches!(
@@ -534,12 +493,7 @@ fn account_revocation_clears_staged_catalog_and_rejects_late_sync() {
     assert!(book.routes.published.is_empty());
     assert_eq!(book.routes.version, 0);
     assert!(book.catalogs.is_empty());
-    let late = sync(
-        &registry,
-        &account,
-        3,
-        json!({"state": "synced", "model_ids": ["Model"]}),
-    );
+    let late = sync(&registry, &account, 3, sync_ok(&["Model"]));
     assert!(matches!(
         late,
         Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Conflict))
@@ -1012,4 +966,212 @@ fn route_preflight_is_exact_and_blocked_without_fake_publication() {
             {"model_id": "model", "route_eligible": false, "reason": "review_revoked"}
         ])
     );
+}
+
+#[test]
+fn sync_target_derives_source_lock_and_maps_runtime_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let account = enroll(&store);
+    let registry = Registry::new(&store).unwrap();
+
+    assert!(serde_json::from_value::<SyncInput>(json!({
+        "expected_account_revision": 1,
+        "expected_catalog_revision": 0,
+        "outcome": {"state": "synced", "model_ids": ["A"]},
+    }))
+    .is_err());
+
+    let input: SyncInput = serde_json::from_value(json!({
+        "expected_account_revision": 1,
+        "expected_catalog_revision": 0,
+    }))
+    .unwrap();
+    let target = registry.catalog_sync_target(&account.id, &input).unwrap();
+    assert_eq!(target.plugin_id, PLUGIN_ID);
+    assert_eq!(target.plugin_version, PLUGIN_VERSION);
+
+    // Runtime success maps to a fresh plugin-sync draft.
+    let fresh = registry
+        .sync_catalog(
+            account.id.clone(),
+            input,
+            target,
+            sync_ok(&["A", "B"]),
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(fresh.catalog_revision, 1);
+    assert_eq!(fresh.origin, "plugin_sync");
+    assert_eq!(fresh.sync_state, "fresh");
+    assert_eq!(fresh.state, "draft");
+    assert_eq!(fresh.model_ids, ["A", "B"]);
+
+    // Runtime failure keeps the last successful model list and marks stale.
+    let failure_input: SyncInput = serde_json::from_value(json!({
+        "expected_account_revision": 1,
+        "expected_catalog_revision": 1,
+    }))
+    .unwrap();
+    let failure_target = registry
+        .catalog_sync_target(&account.id, &failure_input)
+        .unwrap();
+    let stale = registry
+        .sync_catalog(
+            account.id.clone(),
+            failure_input,
+            failure_target,
+            sync_err("runner_unavailable"),
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(stale.catalog_revision, 2);
+    assert_eq!(stale.sync_state, "stale");
+    assert_eq!(stale.sync_error.as_deref(), Some("runner_unavailable"));
+    assert_eq!(stale.model_ids, ["A", "B"]);
+    assert_eq!(stale.state, "draft");
+}
+
+#[test]
+fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let empty = Registry::new(&store).unwrap();
+    let start = store.get_calls();
+    assert!(empty.eligible_bindings().unwrap().is_empty());
+    assert_eq!(store.get_calls(), start + 1, "empty book is queried once");
+    assert!(empty.eligible_bindings().unwrap().is_empty());
+    assert!(empty.published_bindings_for("missing").unwrap().is_empty());
+    assert!(empty.route_network().unwrap().channels.is_empty());
+    assert!(empty
+        .route_dispatch_plan(None)
+        .unwrap()
+        .candidates
+        .is_empty());
+    assert_eq!(
+        store.get_calls(),
+        start + 1,
+        "empty book cache avoids repeated SELECTs"
+    );
+
+    let account = enroll(&store);
+    let registry = Registry::new(&store).unwrap();
+    let before = store.get_calls();
+    assert!(registry.eligible_bindings().unwrap().is_empty());
+    assert_eq!(
+        store.get_calls(),
+        before + 1,
+        "create invalidated the previous cache entry"
+    );
+    assert_eq!(registry.list().unwrap().len(), 1);
+    assert_eq!(registry.get(&account.id).unwrap().id, account.id);
+    assert!(registry.catalog(&account.id).is_ok());
+    assert!(registry.eligible_bindings().unwrap().is_empty());
+    assert!(registry.route_network().is_ok());
+    assert_eq!(
+        store.get_calls(),
+        before + 1,
+        "hot read paths reuse the cached validated book"
+    );
+
+    stage(&registry, &account.id, 0, &["A"]);
+    let after_stage = store.get_calls();
+    assert!(registry.catalog(&account.id).is_ok());
+    assert_eq!(
+        store.get_calls(),
+        after_stage + 1,
+        "stage write invalidated the cache once"
+    );
+    assert!(registry.catalog(&account.id).is_ok());
+    assert_eq!(store.get_calls(), after_stage + 1);
+
+    configure_channel(
+        &registry,
+        "route-cache",
+        0,
+        PluginRouteMode::Ordinary,
+        vec![route_account(
+            &account.id,
+            PluginRouteRole::Primary,
+            1,
+            1,
+            true,
+        )],
+    )
+    .unwrap();
+    let after_configure = store.get_calls();
+    assert!(registry.route_network().is_ok());
+    assert_eq!(
+        store.get_calls(),
+        after_configure + 1,
+        "channel write invalidated the cache once"
+    );
+    assert!(registry.route_network().is_ok());
+    assert!(registry.route_dispatch_plan(Some("A")).is_ok());
+    assert!(registry.published_bindings_for("A").is_ok());
+    assert!(registry
+        .recheck_route_channel(&account.id, 999, "A", "A", PLUGIN_ID)
+        .is_err());
+    assert_eq!(
+        store.get_calls(),
+        after_configure + 1,
+        "route read paths and recheck reuse the cached book"
+    );
+
+    let with_runtime = Registry::with_runtime(&store, true).unwrap();
+    assert!(with_runtime.route_network().unwrap().runner_ready);
+    assert_eq!(
+        store.get_calls(),
+        after_configure + 1,
+        "runtime_ready is per Registry and not part of the cached book"
+    );
+
+    registry
+        .revoke(
+            account.id.clone(),
+            RevokeInput {
+                expected_revision: 1,
+            },
+            ACTOR.into(),
+        )
+        .unwrap();
+    let after_revoke = store.get_calls();
+    let accounts = registry.list().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].status, Status::Revoked);
+    assert_eq!(
+        store.get_calls(),
+        after_revoke + 1,
+        "revoke invalidated the cache once"
+    );
+    assert_eq!(registry.list().unwrap().len(), 1);
+    assert_eq!(store.get_calls(), after_revoke + 1);
+}
+
+#[test]
+fn book_cache_is_isolated_per_store_instance() {
+    let first_dir = tempfile::tempdir().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    let first = FileStore::open(first_dir.path().to_owned()).unwrap();
+    let second = FileStore::open(second_dir.path().to_owned()).unwrap();
+    assert_ne!(first.cache_id(), second.cache_id());
+    let first_registry = Registry::with_runtime(&first, true).unwrap();
+    let second_registry = Registry::new(&second).unwrap();
+
+    let first_start = first.get_calls();
+    let second_start = second.get_calls();
+    assert!(first_registry.eligible_bindings().unwrap().is_empty());
+    assert_eq!(first.get_calls(), first_start + 1);
+    assert_eq!(
+        second.get_calls(),
+        second_start,
+        "reading one store must not populate another store cache"
+    );
+    assert!(second_registry.eligible_bindings().unwrap().is_empty());
+    assert_eq!(second.get_calls(), second_start + 1);
+
+    assert!(first_registry.eligible_bindings().unwrap().is_empty());
+    assert!(second_registry.eligible_bindings().unwrap().is_empty());
+    assert_eq!(first.get_calls(), first_start + 1);
+    assert_eq!(second.get_calls(), second_start + 1);
 }

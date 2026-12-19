@@ -495,8 +495,22 @@ impl JsonFileStore {
 /// - `--no-default-features`（配合 SeaORM）：降级为 JSON 文件后端。
 /// - 同时启用 `postgres` + `database.url`：FileStore 内部改用 PgStore。
 #[cfg(feature = "sqlite-kv")]
+static NEXT_FILE_STORE_CACHE_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(feature = "sqlite-kv")]
+fn next_file_store_cache_id() -> u64 {
+    NEXT_FILE_STORE_CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(feature = "sqlite-kv")]
 pub struct FileStore {
     inner: FileStoreInner,
+    /// 进程内唯一实例标识：供上层按 store 实例隔离只读缓存。
+    cache_id: u64,
+    /// 仅测试读取的 `get` 调用计数，用于验证读缓存不会重复查库。
+    #[allow(dead_code)]
+    get_calls: std::sync::atomic::AtomicU64,
 }
 
 /// 统一后端枚举：SQLite（默认）或 PostgreSQL（database.url 配置后启用）。
@@ -512,6 +526,16 @@ enum FileStoreInner {
 
 #[cfg(feature = "sqlite-kv")]
 impl FileStore {
+    /// Stable process-local identity for this concrete FileStore instance.
+    pub(crate) fn cache_id(&self) -> u64 {
+        self.cache_id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn get_calls(&self) -> u64 {
+        self.get_calls.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn is_local_sqlite(&self) -> bool {
         #[cfg(feature = "postgres")]
         {
@@ -536,6 +560,8 @@ impl FileStore {
         }
         Ok(Self {
             inner: FileStoreInner::Sqlite(inner),
+            cache_id: next_file_store_cache_id(),
+            get_calls: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -560,6 +586,8 @@ impl FileStore {
         let inner = postgres::PgStore::new(url, max_connections)?;
         let store = Self {
             inner: FileStoreInner::Postgres(inner),
+            cache_id: next_file_store_cache_id(),
+            get_calls: std::sync::atomic::AtomicU64::new(0),
         };
         migrate_sqlite_to_pg(&store, sqlite_dirs);
         Ok(store)
@@ -567,6 +595,9 @@ impl FileStore {
 
     /// 读取 JSON 值
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> anyhow::Result<Option<T>> {
+        #[cfg(test)]
+        self.get_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match &self.inner {
             FileStoreInner::Sqlite(s) => s.get(key),
             #[cfg(feature = "postgres")]

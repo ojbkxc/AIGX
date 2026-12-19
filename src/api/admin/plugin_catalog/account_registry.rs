@@ -152,9 +152,43 @@ pub(crate) async fn sync_catalog(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let input = read_json(request, 8 * 1024).await?;
+        use crate::plugin_package::account_registry::{Registry, SyncInput, SyncOutcome};
+        let input: SyncInput = read_json(request, 8 * 1024).await?;
+        let runtime_ready = state.plugin_transport.ready();
+        // Resolve plugin_id/plugin_version from the account's immutable source
+        // lock before touching the runtime, and never accept them from HTTP.
+        let target = {
+            let store = state.alert_store.clone();
+            let account_id = id.clone();
+            let input = input.clone();
+            tokio::task::spawn_blocking(move || {
+                Registry::with_runtime(&store, runtime_ready)?
+                    .catalog_sync_target(&account_id, &input)
+            })
+            .await
+            .map_err(|_| registry_error(&anyhow::anyhow!("account metadata task failed")))?
+            .map_err(|error| registry_error(&error))?
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let outcome = match crate::plugin_package::catalog_runtime::sync_models_for_pre_enrollment(
+            state.alert_store.clone(),
+            state.data_dir.clone(),
+            id.clone(),
+            target.plugin_id.clone(),
+            target.plugin_version.clone(),
+            now_ms,
+        )
+        .await
+        {
+            Ok(model_ids) => SyncOutcome::Synced { model_ids },
+            Err(error_code) => SyncOutcome::Failed {
+                error_code: error_code.to_string(),
+            },
+        };
         run(state, move |registry| {
-            Ok(serde_json::json!({"catalog": registry.sync_catalog(id, input, actor)?}))
+            Ok(serde_json::json!({
+                "catalog": registry.sync_catalog(id, input, target, outcome, actor)?
+            }))
         })
         .await
     }
