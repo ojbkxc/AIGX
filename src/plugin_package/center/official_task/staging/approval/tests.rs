@@ -288,3 +288,5 @@ fn tampered_custody_and_unknown_request_fields_are_refused() {
     }))
     .is_err());
 }
+
+mod private_install;
