@@ -47,12 +47,23 @@ impl Example {
         })
     }
 
+    pub(in crate::plugin_runtime::supervisor) fn reset_fixture(
+        script: &str,
+        pin: [u8; 32],
+        id: u128,
+    ) -> Result<Self> {
+        let mut fixture = Self::new(script, pin)?;
+        fixture.grant.id = Uuid::from_u128(id);
+        fixture.grant.action = "reset_baseline".into();
+        Ok(fixture)
+    }
+
     pub(in crate::plugin_runtime::supervisor) fn request(&self) -> Request<'_> {
         Request {
             instance: self.grant.instance,
             operator: self.grant.operator,
             grant: self.grant.id,
-            action: "cube",
+            action: &self.grant.action,
         }
     }
 }
@@ -139,6 +150,13 @@ impl IntentAuthority {
         );
         Ok(())
     }
+    pub(in crate::plugin_runtime::supervisor) fn confirm_reset(
+        &self,
+        db: &mut Connection,
+    ) -> Result<()> {
+        self.confirm(db, self.0.grant.operator, "reset_baseline")
+    }
+
     pub(in crate::plugin_runtime::supervisor) fn confirm_cube(
         &self,
         db: &mut Connection,
