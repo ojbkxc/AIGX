@@ -17,6 +17,9 @@ use serde_json::Value;
 
 use super::{failure_code, EventSender, InvocationRequest, PluginFamily, RuntimeFailure};
 
+#[cfg(all(test, feature = "sqlite-kv"))]
+pub(crate) mod publication_probe;
+
 pub const DEFAULT_FAILURE_THRESHOLD: u32 = 3;
 pub const DEFAULT_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
 
@@ -139,6 +142,8 @@ struct RegistryInner {
     plugins: HashMap<String, PluginEntry>,
     cooldown: Duration,
     failure_threshold: u32,
+    #[cfg(all(test, feature = "sqlite-kv"))]
+    publication_epoch: Arc<()>,
 }
 
 impl Default for RegistryInner {
@@ -147,6 +152,8 @@ impl Default for RegistryInner {
             plugins: HashMap::new(),
             cooldown: DEFAULT_FAILURE_COOLDOWN,
             failure_threshold: DEFAULT_FAILURE_THRESHOLD,
+            #[cfg(all(test, feature = "sqlite-kv"))]
+            publication_epoch: Arc::new(()),
         }
     }
 }
@@ -171,6 +178,20 @@ impl Default for RunnerRegistry {
 }
 
 impl RunnerRegistry {
+    #[inline]
+    fn write_inner(&self) -> parking_lot::RwLockWriteGuard<'_, RegistryInner> {
+        let guard = self.inner.write();
+        #[cfg(all(test, feature = "sqlite-kv"))]
+        let mut guard = guard;
+        #[cfg(all(test, feature = "sqlite-kv"))]
+        {
+            // Coarse and deliberately conservative in the experiment: even
+            // failed or unrelated mutations cannot cause a witness to revive.
+            guard.publication_epoch = Arc::new(());
+        }
+        guard
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Arc::new(RwLock::new(RegistryInner::default())),
@@ -180,7 +201,7 @@ impl RunnerRegistry {
     pub fn with_policy(cooldown: Duration, failure_threshold: u32) -> Self {
         let registry = Self::new();
         {
-            let mut inner = registry.inner.write();
+            let mut inner = registry.write_inner();
             inner.cooldown = cooldown;
             inner.failure_threshold = failure_threshold.max(1);
         }
@@ -195,7 +216,7 @@ impl RunnerRegistry {
         generation: u64,
         runner: Arc<dyn PluginRunner>,
     ) -> Result<(), RuntimeFailure> {
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         Self::install_locked(&mut inner, plugin_id, version, generation, runner)
     }
 
@@ -208,7 +229,7 @@ impl RunnerRegistry {
         generation: u64,
         runner: Arc<dyn PluginRunner>,
     ) -> Result<(), RuntimeFailure> {
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         Self::install_locked(&mut inner, plugin_id, version, generation, runner)?;
         Self::activate_locked(&mut inner, plugin_id, version, generation)
     }
@@ -310,7 +331,7 @@ impl RunnerRegistry {
         version: &str,
         generation: u64,
     ) -> Result<(), RuntimeFailure> {
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         Self::activate_locked(&mut inner, plugin_id, version, generation)
     }
 
@@ -384,7 +405,7 @@ impl RunnerRegistry {
     }
 
     fn acquire_at(&self, plugin_id: &str, now: Instant) -> Result<PinnedLease, RuntimeFailure> {
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         let cooldown = inner.cooldown;
         let Some(entry) = inner.plugins.get_mut(plugin_id) else {
             return Err(RuntimeFailure::not_ready("plugin runner is not installed"));
@@ -460,7 +481,7 @@ impl RunnerRegistry {
 
     /// Disable new acquisitions; existing leases keep draining normally.
     pub fn disable(&self, plugin_id: &str) -> Result<(), RuntimeFailure> {
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         let entry = inner
             .plugins
             .get_mut(plugin_id)
@@ -478,7 +499,7 @@ impl RunnerRegistry {
 
     /// Re-enable acquisitions for the current version.
     pub fn enable(&self, plugin_id: &str) -> Result<(), RuntimeFailure> {
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         let entry = inner
             .plugins
             .get_mut(plugin_id)
@@ -516,7 +537,7 @@ impl RunnerRegistry {
     /// still active. Existing leases keep the pinned runner until dropped;
     /// `activate` or a fresh upgrade clears the drain state.
     pub fn drain(&self, plugin_id: &str) -> Result<DrainOutcome, RuntimeFailure> {
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         let entry = inner
             .plugins
             .get_mut(plugin_id)
@@ -538,7 +559,7 @@ impl RunnerRegistry {
     /// Remove a plugin entry immediately. Fails closed while any lease is
     /// active; use [`uninstall`](Self::uninstall) for graceful draining.
     pub fn remove(&self, plugin_id: &str) -> Result<bool, RuntimeFailure> {
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         let Some(entry) = inner.plugins.get(plugin_id) else {
             return Ok(false);
         };
@@ -558,7 +579,7 @@ impl RunnerRegistry {
     /// and remove the plugin entry immediately when no lease is active or as
     /// soon as the last active lease is dropped.
     pub fn uninstall(&self, plugin_id: &str) -> Result<UninstallOutcome, RuntimeFailure> {
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         let Some(entry) = inner.plugins.get_mut(plugin_id) else {
             return Ok(UninstallOutcome {
                 removed: false,
@@ -662,7 +683,7 @@ impl RunnerRegistry {
     }
 
     fn release(&self, plugin_id: &str, key: &VersionKey) {
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         let Some(entry) = inner.plugins.get_mut(plugin_id) else {
             return;
         };
@@ -692,7 +713,7 @@ impl RunnerRegistry {
         result: &Result<Value, RuntimeFailure>,
     ) {
         let now = Instant::now();
-        let mut inner = self.inner.write();
+        let mut inner = self.write_inner();
         let threshold = inner.failure_threshold.max(1);
         let Some(entry) = inner.plugins.get_mut(plugin_id) else {
             return;

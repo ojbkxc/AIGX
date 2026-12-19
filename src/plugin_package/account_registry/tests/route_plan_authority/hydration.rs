@@ -6,6 +6,8 @@ use crate::plugin_package::provider_accounts::route_plan_probe::{
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+mod publication;
+
 struct LocalPlanHydrator {
     store: Arc<FileStore>,
     slot: Arc<Semaphore>,
