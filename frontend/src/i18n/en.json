@@ -10281,5 +10281,22 @@
   "当前没有有效模型发布": "No currently valid model publication",
   "模型目录或运行验收已过期": "Model catalog or runtime verification expired",
   "返回选择版本": "Back to revision selection",
-  "确认恢复并创建新版本": "Confirm restore as a new revision"
+  "确认恢复并创建新版本": "Confirm restore as a new revision",
+  "私有禁用安装": "Private disabled installation",
+  "只在本地建立禁用记录，不启用、不运行、不排程。": "Records a disabled installation locally. Nothing is enabled, run, or scheduled.",
+  "复核禁用安装": "Review disabled installation",
+  "记录已变，请重新复核。不自动重试。": "The record changed. Review again; nothing was retried.",
+  "此环境未开启私有禁用安装。": "Private disabled installation is unavailable here.",
+  "无法确认结果，请复核后再操作。": "Could not confirm the result. Review before trying again.",
+  "保管回执": "Custody receipt",
+  "暂存摘要": "Stage digest",
+  "权限摘要": "Permissions digest",
+  "安装版本": "Installation revision",
+  "批准版本": "Approval revision",
+  "已有私有禁用记录；运行未获授权。": "A private disabled record already exists. Runtime is not authorized.",
+  "我已核对回执，只建立禁用记录。": "I checked this receipt and want only a disabled record.",
+  "建立禁用记录": "Record disabled installation",
+  "已建立私有禁用记录。运行未获授权。": "Private disabled record created. Runtime is not authorized.",
+  "核实私有禁用安装资格": "Check private disabled install eligibility",
+  "此版本当前无法使用私有禁用安装。": "Private disabled installation is not available for this version."
 }

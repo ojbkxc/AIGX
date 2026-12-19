@@ -44,7 +44,7 @@ function bound(row:Record<string,unknown>,target:Target) {
     row.plugin_id===c.plugin_id && row.version===c.version && row.release_ref===c.release_ref &&
     row.archive_sha256===c.archive_sha256 && row.archive_bytes===target.bytes;
 }
-function stageProof(binding:unknown,stageHash:unknown,target:Target):Stage {
+export function stageProof(binding:unknown,stageHash:unknown,target:Target):Stage {
   const row=obj(binding);
   assert(bound(row,target) && row.format==='a2a_task_publisher_bound_v1' && hash(row.module_sha256) && positive(row.module_bytes) &&
     hash(row.permissions_sha256) && hash(row.publisher_key_sha256) && typeof row.publisher_key_id==='string' &&
@@ -54,7 +54,7 @@ function stageProof(binding:unknown,stageHash:unknown,target:Target):Stage {
 export function canConfirm(review:Review): boolean {
   return review.revision===0 && review.permissions.uninspected_permission_fields===0 && !review.permissions.additional_fields.length;
 }
-const permissionKeys=new Set(['requires','origins','helpers','domains','notify','captcha','memory_mib','concurrency','additional_fields','roots','uninspected_permission_fields']);
+export const permissionKeys=new Set(['requires','origins','helpers','domains','notify','captcha','memory_mib','concurrency','additional_fields','roots','uninspected_permission_fields']);
 export async function custody(action:Action,target:Target,signal:AbortSignal,review?:Review):Promise<CustodyResult> {
   assert(slug.test(target.source));
   const c=target.candidate;
