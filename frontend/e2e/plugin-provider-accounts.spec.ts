@@ -51,12 +51,22 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
   await loginAsAdmin(page);
   let current: Record<string, unknown> = baseAccount;
   const writes: Array<{ path: string; body: unknown }> = [];
+  const calls: string[] = [];
   await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?$/, async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (request.method() === 'GET' && path === root) {
       return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
     }
+    // The legacy challenge fixtures support no enumerated login methods.
+    // Keep this GET distinct from the revision-fenced lifecycle writes.
+    if (request.method() === 'GET' && path === `${root}/${accountId}/login-methods`) {
+      expect(request.postData()).toBeNull();
+      calls.push('GET ' + path);
+      return route.fulfill({ json: { success: true, data: { methods: [] } } });
+    }
+    expect(request.method()).toBe('POST');
+    calls.push('POST ' + path);
     const body = request.postDataJSON();
     writes.push({ path, body });
     if (request.method() === 'POST' && path === `${root}/${accountId}/login`) {
@@ -91,6 +101,7 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
 
   await page.goto('/channels?tab=provider-accounts');
   await expect(page.getByText(accountId)).toBeVisible();
+  expect(calls).toEqual([]);
   await page.getByRole('button', { name: '授权登录' }).click();
   await expect(page.getByText('已开始授权登录，请按页面提示手动操作。')).toBeVisible();
   await expect(page.getByText('Enter one-time code <b>manually</b><script>window.__pluginChallenge=1</script>')).toBeVisible();
@@ -118,6 +129,10 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
     },
     { path: `${root}/${accountId}/renew`, body: { expected_revision: 2 } },
   ]);
+  expect(calls).toEqual([
+    `GET ${root}/${accountId}/login-methods`,
+    ...writes.map(({ path }) => 'POST ' + path),
+  ]);
   expect(await page.content()).not.toContain('driver-context');
 });
 
@@ -131,12 +146,22 @@ test('cancels a login session and reports the unavailable runner blocker honestl
     },
   };
   const writes: Array<{ path: string; body: unknown }> = [];
+  const calls: string[] = [];
   await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?$/, async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (request.method() === 'GET' && path === root) {
       return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
     }
+    // The legacy challenge fixtures support no enumerated login methods.
+    // Keep this GET distinct from the revision-fenced lifecycle writes.
+    if (request.method() === 'GET' && path === `${root}/${accountId}/login-methods`) {
+      expect(request.postData()).toBeNull();
+      calls.push('GET ' + path);
+      return route.fulfill({ json: { success: true, data: { methods: [] } } });
+    }
+    expect(request.method()).toBe('POST');
+    calls.push('POST ' + path);
     const body = request.postDataJSON();
     writes.push({ path, body });
     if (request.method() === 'POST' && path === `${root}/${accountId}/sessions/${sessionId}/cancel`) {
@@ -164,6 +189,7 @@ test('cancels a login session and reports the unavailable runner blocker honestl
 
   await page.goto('/channels?tab=provider-accounts');
   await expect(page.getByText('Open the upstream page manually.')).toBeVisible();
+  expect(calls).toEqual([]);
   await page.getByRole('button', { name: '取消登录', exact: true }).click();
   await expect(page.getByText('登录会话已取消。')).toBeVisible();
   await expect(page.getByRole('button', { name: '提交', exact: true })).toHaveCount(0);
@@ -173,5 +199,10 @@ test('cancels a login session and reports the unavailable runner blocker honestl
   expect(writes).toEqual([
     { path: `${root}/${accountId}/sessions/${sessionId}/cancel`, body: { expected_revision: 1 } },
     { path: `${root}/${accountId}/login`, body: { expected_revision: 1 } },
+  ]);
+  expect(calls).toEqual([
+    `POST ${root}/${accountId}/sessions/${sessionId}/cancel`,
+    `GET ${root}/${accountId}/login-methods`,
+    `POST ${root}/${accountId}/login`,
   ]);
 });
