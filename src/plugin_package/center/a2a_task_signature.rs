@@ -16,7 +16,7 @@ struct Manifest {
     version: String,
     category: String,
     target: String,
-    entry: String,
+    entry: Option<String>,
     signature: Option<EmbeddedSignature>,
 }
 
@@ -57,7 +57,7 @@ pub(super) fn verify(
         || manifest.version != expected_version
         || manifest.category != "scheduled_task"
         || manifest.target != "task-script"
-        || manifest.entry != "script.js"
+        || manifest.entry.as_deref().is_some_and(|entry| entry != "script.js")
         || zip.by_name("script.js").is_err()
     {
         return Err("a2a_task_invalid_signed_identity");
@@ -86,7 +86,6 @@ pub(super) fn verify(
     }
     // Parse only the bounded declaration with the same policy parser used on
     // enable, before evidence can be approved. Never initialize a JS runtime.
-    crate::plugin_runtime::task::TaskSpec::parse(script)
-        .map_err(|_| "a2a_task_invalid_policy")?;
+    crate::plugin_runtime::task::TaskSpec::parse(script).map_err(|_| "a2a_task_invalid_policy")?;
     Ok(())
 }
