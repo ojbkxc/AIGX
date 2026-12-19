@@ -428,7 +428,7 @@ async fn fetch(
 }
 
 mod staging;
-pub(crate) use staging::StageRefusal;
+pub(crate) use staging::{ApproveOfficialTaskInput, CustodyApprovalRefusal, StageRefusal};
 
 #[cfg(test)]
 mod tests;

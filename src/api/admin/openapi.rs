@@ -1673,6 +1673,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/sources/{id}/upstream-task/stage": {
             "post": op_body("插件", "保存已验证的官方任务原包与证据到独立保管表；不创建审批预览、不启用", "plugin_id, version, release_ref, archive_sha256, expected_source_revision, expected_snapshot_revision, expected_catalog_sha256")
         },
+        "/api/plugins/sources/{id}/upstream-task/approval-review": {
+            "post": op_body("插件", "读取本地官方任务暂存证据和权限，不联网、不审批", "plugin_id, version, release_ref, archive_sha256, expected_source_revision, expected_snapshot_revision, expected_catalog_sha256")
+        },
+        "/api/plugins/sources/{id}/upstream-task/approve": {
+            "post": op_body("插件", "仅批准已核验的官方任务保管记录，生成不可变回执，不批准安装或执行", "candidate, expected_stage_sha256, expected_permissions_sha256, expected_approval_revision, confirm_permissions")
+        },
         "/api/plugins/installs": {
             "get": op("插件", "列出插件已批准版本、启用状态与修订号（不表示运行器已接入）")
         },
@@ -2207,6 +2213,8 @@ mod tests {
         add("/api/plugins/sources/{id}/verify", &["post"]);
         add("/api/plugins/sources/{id}/upstream-task/verify", &["post"]);
         add("/api/plugins/sources/{id}/upstream-task/stage", &["post"]);
+        add("/api/plugins/sources/{id}/upstream-task/approval-review", &["post"]);
+        add("/api/plugins/sources/{id}/upstream-task/approve", &["post"]);
         add("/api/plugins/installs", &["get"]);
         add("/api/plugins/installs/audit", &["get"]);
         add("/api/plugins/installs/{plugin_id}/approve", &["post"]);

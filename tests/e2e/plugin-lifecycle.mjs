@@ -548,6 +548,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(snapshot.revision, 1);
   const officialTaskPath = `${sourcePath(SOURCE_ID)}/upstream-task/verify`;
   const officialStagePath = `${sourcePath(SOURCE_ID)}/upstream-task/stage`;
+  const custodyReviewPath = `${sourcePath(SOURCE_ID)}/upstream-task/approval-review`;
+  const custodyApprovePath = `${sourcePath(SOURCE_ID)}/upstream-task/approve`;
   const officialShape = {
     plugin_id: FIXTURE_ID, version: VERSION_100, release_ref: 'fixture-1.0',
     archive_sha256: '1'.repeat(64), expected_source_revision: source.revision,
@@ -562,6 +564,19 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(stagedUrlRefused.status, 400, 'official custody must not accept a caller download URL');
   const defaultStageRefused = await request('POST', officialStagePath, officialShape);
   assert.equal(defaultStageRefused.status, 422, 'a default catalog cannot create an official custody record');
+  const custodyApprovalShape = {
+    candidate: officialShape, expected_stage_sha256: '2'.repeat(64),
+    expected_permissions_sha256: '3'.repeat(64), expected_approval_revision: 0,
+    confirm_permissions: true,
+  };
+  const custodyReviewRefused = await request('POST', custodyReviewPath, officialShape);
+  assert.equal(custodyReviewRefused.status, 422, 'non-official source cannot review staged custody');
+  const custodyApproveRefused = await request('POST', custodyApprovePath, custodyApprovalShape);
+  assert.equal(custodyApproveRefused.status, 422, 'non-official source cannot approve staged custody');
+  const blankApproval = await request('POST', custodyApprovePath, {
+    ...custodyApprovalShape, confirm_permissions: false,
+  });
+  assert.equal(blankApproval.status, 409, 'custody approval requires explicit permissions confirmation');
   assert.deepEqual(fixture.state(), unchangedSourceCounts, 'refused requests must not download');
   const fixtureEntry = snapshot.entries.find((entry) => entry.id === FIXTURE_ID);
   assert.ok(fixtureEntry?.releases?.some((release) => release.version === VERSION_100));
@@ -1212,6 +1227,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['GET', '/api/plugins/sources'],
     ['POST', officialTaskPath, officialShape],
     ['POST', officialStagePath, officialShape],
+    ['POST', custodyReviewPath, officialShape],
+    ['POST', custodyApprovePath, custodyApprovalShape],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
     ['GET', activityPath],

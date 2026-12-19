@@ -10,10 +10,10 @@ use crate::plugin_package::center::{
 };
 use crate::storage::FileStore;
 
-const SOURCE: &str = "official";
-const ACTOR: &str = "fixture-admin";
+pub(super) const SOURCE: &str = "official";
+pub(super) const ACTOR: &str = "fixture-admin";
 
-fn source(registry: &Registry<'_>, format: Option<SourceSignatureFormat>) -> SourceView {
+pub(super) fn source(registry: &Registry<'_>, format: Option<SourceSignatureFormat>) -> SourceView {
     registry
         .save_source(
             SOURCE.to_owned(),
@@ -28,7 +28,7 @@ fn source(registry: &Registry<'_>, format: Option<SourceSignatureFormat>) -> Sou
         .unwrap()
 }
 
-fn release(id: &str, tag: &str, version: &str, archive: &[u8]) -> Value {
+pub(super) fn release(id: &str, tag: &str, version: &str, archive: &[u8]) -> Value {
     json!({
         "tag_name": tag,
         "draft": false,
@@ -43,7 +43,7 @@ fn release(id: &str, tag: &str, version: &str, archive: &[u8]) -> Value {
     })
 }
 
-fn feed(id: &str, revision: u64, releases: &[Value]) -> Vec<u8> {
+pub(super) fn feed(id: &str, revision: u64, releases: &[Value]) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "schema": 1,
         "revision": revision,
@@ -60,7 +60,7 @@ fn feed(id: &str, revision: u64, releases: &[Value]) -> Vec<u8> {
     .unwrap()
 }
 
-fn refresh(registry: &Registry<'_>, expected_revision: u64, bytes: Vec<u8>) -> SourceView {
+pub(super) fn refresh(registry: &Registry<'_>, expected_revision: u64, bytes: Vec<u8>) -> SourceView {
     let target = registry
         .prepare_refresh(SOURCE, RefreshInput { expected_revision })
         .unwrap();
@@ -70,7 +70,7 @@ fn refresh(registry: &Registry<'_>, expected_revision: u64, bytes: Vec<u8>) -> S
         .unwrap()
 }
 
-fn input(source: &SourceView, id: &str, v: &str, tag: &str, sha: &str) -> VerifyOfficialTaskInput {
+pub(super) fn input(source: &SourceView, id: &str, v: &str, tag: &str, sha: &str) -> VerifyOfficialTaskInput {
     let snapshot = source.snapshot.as_ref().unwrap();
     VerifyOfficialTaskInput {
         plugin_id: id.to_owned(),
@@ -83,7 +83,7 @@ fn input(source: &SourceView, id: &str, v: &str, tag: &str, sha: &str) -> Verify
     }
 }
 
-fn zip(id: &str, v: &str) -> Vec<u8> {
+pub(super) fn zip(id: &str, v: &str) -> Vec<u8> {
     let script = embedded_task_script(id, v);
     let signature = sign_embedded_task(id, v, &script);
     embedded_task_archive(id, v, &script, Some(signature))

@@ -145,7 +145,35 @@ async fn call_registry<T: Send + 'static>(
 
 #[cfg(feature = "sqlite-kv")]
 fn center_error(error: &anyhow::Error) -> ReplyError {
-    use crate::plugin_package::center::{official_task::StageRefusal, Refusal};
+    use crate::plugin_package::center::{
+        official_task::{CustodyApprovalRefusal, StageRefusal},
+        Refusal,
+    };
+
+    if let Some(refusal) = error.downcast_ref::<CustodyApprovalRefusal>() {
+        return match refusal {
+            CustodyApprovalRefusal::NotStaged => error_response(
+                "Official task has not been staged; no custody approval exists",
+                StatusCode::NOT_FOUND,
+            ),
+            CustodyApprovalRefusal::StaleCustody => error_response(
+                "Staged official task evidence is from another source or snapshot epoch",
+                StatusCode::CONFLICT,
+            ),
+            CustodyApprovalRefusal::ReviewMismatch => error_response(
+                "Review and explicitly confirm the exact staged evidence and permissions",
+                StatusCode::CONFLICT,
+            ),
+            CustodyApprovalRefusal::RevisionConflict => error_response(
+                "Official task custody approval revision conflict; no receipt changed",
+                StatusCode::CONFLICT,
+            ),
+            CustodyApprovalRefusal::InvalidCustody => error_response(
+                "Official task custody bytes did not pass re-verification",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        };
+    }
 
     if let Some(refusal) = error.downcast_ref::<StageRefusal>() {
         return match refusal {
@@ -637,11 +665,81 @@ pub(crate) async fn stage_official_task(
             registry.stage_official_task(target, &bytes, &actor)
         })
         .await?;
+        let stage_sha256 = staged.evidence_sha256().map_err(|_| internal_error())?;
         Ok(reply(json!({
             "mode": "official_a2a_task_staged_only",
             "staged": staged,
+            "stage_sha256": stage_sha256,
             "artifact_staged": true,
             "preview_saved": false,
+            "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn review_official_task_custody(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::VerifyOfficialTaskInput;
+
+        let input: VerifyOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
+        let permit = acquire(
+            &PACKAGE_VERIFY,
+            "Another plugin package verification is in progress",
+        )?;
+        let review = call_registry(&state, Some(permit), move |registry| {
+            registry.review_official_task_custody(&id, input)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_custody_review_read_only",
+            "review": review,
+            "approval_issued": false,
+            "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn approve_official_task_custody(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::ApproveOfficialTaskInput;
+
+        let input: ApproveOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
+        let permit = acquire(
+            &PACKAGE_VERIFY,
+            "Another plugin package verification is in progress",
+        )?;
+        let approval = call_registry(&state, Some(permit), move |registry| {
+            registry.approve_official_task_custody(&id, input, &actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_custody_approved_only",
+            "approval": approval,
+            "custody_approved": true,
             "install_approved": false,
             "runtime_authorized": false,
         })))
