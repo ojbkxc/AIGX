@@ -36,6 +36,8 @@ const TOY_REPLY = Buffer.from(JSON.stringify({
       secret: { token: 'fixture-token' },
       public: { name: 'Fixture' },
     },
+    refreshed: true,
+    count: 1,
     models: [{ id: 'deepseek-chat' }],
     meta: { remote: true, refreshed_at: 1700000000000 },
     token: 'fixture-token',
@@ -719,7 +721,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   });
   assert.equal(resetApprove.catalog.catalog_revision, 2);
   assert.equal(resetApprove.catalog.state, 'approved');
-  const resetSynced = await data('POST', `${preAccountPath(resetPre.id)}/catalog/sync`, {
+  const resetSynced = await data('POST', `${preAccountPath(resetPre.id)}/catalog/refresh`, {
     expected_account_revision: resetPre.revision,
     expected_catalog_revision: 2,
   });
@@ -1022,6 +1024,10 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['GET', '/api/plugins/sources'],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
+    ['POST', `${preAccountPath(resetPre.id)}/catalog/refresh`, {
+      expected_account_revision: resetPre.revision,
+      expected_catalog_revision: resetCatalog.catalog_revision,
+    }],
     ['POST', inspectPath, {
       expected_account_revision: mappedPre.revision,
       expected_catalog_revision: syncedCatalog.catalog_revision,

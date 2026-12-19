@@ -162,6 +162,16 @@ fn plugin_account_catalog_change_op() -> Value {
     endpoint
 }
 
+fn plugin_account_catalog_refresh_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "A2A v3.7.3：调用 models.refresh，以同次远端快照和明确刷新结果更新私有草稿",
+        "expected_account_revision, expected_catalog_revision",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
 fn plugin_account_catalog_inspect_op() -> Value {
     let mut endpoint = op_body(
         "插件",
@@ -175,7 +185,7 @@ fn plugin_account_catalog_inspect_op() -> Value {
 fn plugin_account_catalog_sync_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "调用该账号的 models.refresh；仅带远端证据的结果写入私有草稿，失败保留上次成功草稿并标记过期",
+        "AIGX v1 兼容：调用该账号的 models.list，仅接受标记为远端快照的私有目录",
         "expected_account_revision, expected_catalog_revision",
     );
     endpoint["parameters"] = json!([path_param("id")]);
@@ -1482,6 +1492,9 @@ fn paths_settings_ops() -> Value {
             "put": plugin_account_catalog_stage_op(),
             "post": plugin_account_catalog_change_op()
         },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/refresh": {
+            "post": plugin_account_catalog_refresh_op()
+        },
         "/api/plugins/accounts/pre-enrollments/{id}/catalog/inspect": {
             "post": plugin_account_catalog_inspect_op()
         },
@@ -2048,6 +2061,10 @@ mod tests {
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/catalog",
             &["get", "post", "put"],
+        );
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/refresh",
+            &["post"],
         );
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/catalog/inspect",

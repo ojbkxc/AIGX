@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::login_runtime::binding_source_lock;
 use super::provider_accounts::{ProviderAccounts, Status};
@@ -59,13 +59,14 @@ fn map_runtime_failure(failure: &RuntimeFailure) -> &'static str {
 
 #[derive(Clone, Copy)]
 pub(crate) enum CatalogRead {
+    LegacySync,
     Inspect,
     Refresh,
 }
 
 /// Inspect (`models.list`) and refresh (`models.refresh`) never fall back
-/// to one another. Only a refresh with explicit remote evidence can update
-/// the private catalog; a static list can only be shown for inspection.
+/// to one another. AIGX v1 legacy sync alone selects the old remote-list
+/// dialect explicitly. Static model arrays can only be shown for inspection.
 ///
 /// Error codes are fixed and non-leaking: `account_unavailable`,
 /// `runner_unavailable`, `forbidden`, `protocol`, `timeout`, `worker_failed`
@@ -121,13 +122,16 @@ pub(crate) async fn read_models_for_pre_enrollment(
         package_sha256: Some(lock.archive_sha256().to_owned()),
         source_lock: binding_source_lock(lock),
     };
-    let params = json!({
+    let mut params = json!({
         "provider": view.provider(),
         "account": provider_account_id.as_str(),
     });
     let method = match mode {
-        CatalogRead::Inspect => METHOD_MODELS_LIST,
-        CatalogRead::Refresh => METHOD_MODELS_REFRESH,
+        CatalogRead::LegacySync | CatalogRead::Inspect => METHOD_MODELS_LIST,
+        CatalogRead::Refresh => {
+            params["force"] = json!(true);
+            METHOD_MODELS_REFRESH
+        }
     };
     let started = std::time::Instant::now();
     let call = ProviderAuthCall::new(binding, method, params, MODELS_TIMEOUT);
@@ -136,7 +140,22 @@ pub(crate) async fn read_models_for_pre_enrollment(
         .map_err(|failure| map_runtime_failure(&failure))?;
     let ids = match mode {
         CatalogRead::Inspect => parse_declared_model_ids(&outcome.result),
-        CatalogRead::Refresh => parse_models_list(&outcome.result),
+        CatalogRead::LegacySync => parse_models_list(&outcome.result),
+        CatalogRead::Refresh => {
+            let receipt = &outcome.result;
+            match receipt.get("refreshed").and_then(Value::as_bool) {
+                Some(true) => {}
+                Some(false) => return Err("not_refreshed"),
+                None => return Err("protocol"),
+            }
+            let ids = parse_models_list(&outcome.result)
+                .map_err(|failure| map_runtime_failure(&failure))?;
+            let count = receipt.get("count").and_then(Value::as_u64);
+            if count != Some(ids.len() as u64) {
+                return Err("protocol");
+            }
+            Ok(ids)
+        }
     }
     .map_err(|failure| map_runtime_failure(&failure))?;
     if !valid_models(&ids) {
@@ -165,7 +184,6 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use serde_json::{json, Value};
     use uuid::Uuid;
 
     use crate::plugin_package::provider_accounts::{
@@ -187,6 +205,8 @@ mod tests {
 
     fn models_json(ids: &[String]) -> Value {
         json!({
+            "refreshed": true,
+            "count": ids.len(),
             "models": ids
                 .iter()
                 .map(|id| json!({"id": id.as_str()}))
@@ -427,7 +447,7 @@ mod tests {
         assert_eq!(seen[0].method, METHOD_MODELS_REFRESH);
         assert_eq!(
             seen[0].params,
-            json!({"provider": "provider-a", "account": fixture.account_id.as_str()})
+            json!({"provider": "provider-a", "account": fixture.account_id.as_str(), "force": true})
         );
         let context = seen[0].context.as_ref().unwrap();
         assert_eq!(context.tenant_id, "tenant-a");
@@ -465,6 +485,50 @@ mod tests {
         assert_eq!(seen[0].method, METHOD_MODELS_LIST);
         assert_eq!(seen[1].method, METHOD_MODELS_REFRESH);
         assert_eq!(seen[2].method, METHOD_MODELS_REFRESH);
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn refresh_requires_same_response_receipt_but_legacy_remote_list_still_works() {
+        let fixture = setup(true, None).await;
+        let remote = json!({
+            "models": [{"id": "legacy"}],
+            "meta": {"remote": true, "refreshed_at": 23}
+        });
+        let runner = Arc::new(ModelsTestRunner::new(Ok(remote.clone())));
+        install(&fixture, runner.clone());
+        assert_eq!(
+            read_models_for_pre_enrollment(
+                fixture.store.clone(),
+                fixture.data_dir.clone(),
+                fixture.pre_enroll_id.clone(),
+                &fixture.lock,
+                2_000,
+                CatalogRead::LegacySync,
+            )
+            .await,
+            Ok(model_ids(&["legacy"]))
+        );
+        assert_eq!(sync(&fixture, 2_000).await, Err("protocol"));
+        for (receipt, expected) in [
+            (json!({"refreshed": true}), "protocol"),
+            (json!({"refreshed": true, "count": 9}), "protocol"),
+            (json!({"refreshed": false, "count": 1}), "not_refreshed"),
+        ] {
+            let mut result = remote.clone();
+            for (field, value) in receipt.as_object().unwrap() {
+                result[field.as_str()] = value.clone();
+            }
+            runner.set_result(Ok(result));
+            assert_eq!(sync(&fixture, 2_000).await, Err(expected));
+        }
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 5);
+        assert_eq!(seen[0].method, METHOD_MODELS_LIST);
+        assert!(seen[0].params.get("force").is_none());
+        for call in &seen[1..] {
+            assert_eq!(call.method, METHOD_MODELS_REFRESH);
+        }
         cleanup(&fixture);
     }
 

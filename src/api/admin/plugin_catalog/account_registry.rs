@@ -149,7 +149,7 @@ pub(crate) async fn sync_catalog(
     Path(id): Path<String>,
     request: Request,
 ) -> Reply {
-    catalog_read(state, id, request, false).await
+    catalog_read(state, id, request, CatalogOperation::LegacySync).await
 }
 
 /// Explicit operator action. Never called implicitly by listing accounts.
@@ -158,10 +158,31 @@ pub(crate) async fn inspect_catalog(
     Path(id): Path<String>,
     request: Request,
 ) -> Reply {
-    catalog_read(state, id, request, true).await
+    catalog_read(state, id, request, CatalogOperation::Inspect).await
 }
 
-async fn catalog_read(state: AppState, id: String, request: Request, inspect: bool) -> Reply {
+/// Explicit A2A v3.7.3 refresh; the legacy sync route retains its old dialect.
+pub(crate) async fn refresh_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    catalog_read(state, id, request, CatalogOperation::Refresh).await
+}
+
+#[derive(Clone, Copy)]
+enum CatalogOperation {
+    Inspect,
+    LegacySync,
+    Refresh,
+}
+
+async fn catalog_read(
+    state: AppState,
+    id: String,
+    request: Request,
+    op: CatalogOperation,
+) -> Reply {
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
@@ -190,14 +211,14 @@ async fn catalog_read(state: AppState, id: String, request: Request, inspect: bo
             id.clone(),
             &target.source_lock,
             now_ms,
-            if inspect {
-                CatalogRead::Inspect
-            } else {
-                CatalogRead::Refresh
+            match op {
+                CatalogOperation::Inspect => CatalogRead::Inspect,
+                CatalogOperation::LegacySync => CatalogRead::LegacySync,
+                CatalogOperation::Refresh => CatalogRead::Refresh,
             },
         )
         .await;
-        if inspect {
+        if matches!(op, CatalogOperation::Inspect) {
             return run(state, move |registry| {
                 // Refuse to return a result for a superseded enrollment/catalog.
                 registry.catalog_sync_target(&id, &input)?;
@@ -233,7 +254,7 @@ async fn catalog_read(state: AppState, id: String, request: Request, inspect: bo
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (actor, id, inspect);
+        let _ = (actor, id, op);
         Err(unavailable())
     }
 }
