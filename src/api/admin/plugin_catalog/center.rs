@@ -29,7 +29,10 @@ const PACKAGE_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(feature = "sqlite-kv")]
 static PRIVATE_TASK_INSTALL_INGRESS: LazyLock<bool> = LazyLock::new(|| {
-    matches!(std::env::var("AIGX_EXPERIMENTAL_PRIVATE_TASK_INSTALL").as_deref(), Ok("enabled"))
+    matches!(
+        std::env::var("AIGX_EXPERIMENTAL_PRIVATE_TASK_INSTALL").as_deref(),
+        Ok("enabled")
+    )
 });
 
 #[cfg(feature = "sqlite-kv")]
@@ -886,7 +889,10 @@ pub(crate) async fn review_private_official_task_install(
 
         private_install_ingress()?;
         let input: VerifyOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
-        let permit = acquire(&PACKAGE_VERIFY, "Another plugin package verification is in progress")?;
+        let permit = acquire(
+            &PACKAGE_VERIFY,
+            "Another plugin package verification is in progress",
+        )?;
         let review = call_registry(&state, Some(permit), move |registry| {
             registry.review_private_official_task_install(&id, input)
         })
@@ -917,7 +923,10 @@ pub(crate) async fn install_official_task_privately(
 
         private_install_ingress()?;
         let input: PrivateInstallInput = read_json(request, VERIFY_LIMIT).await?;
-        let permit = acquire(&PACKAGE_VERIFY, "Another plugin package verification is in progress")?;
+        let permit = acquire(
+            &PACKAGE_VERIFY,
+            "Another plugin package verification is in progress",
+        )?;
         let installation = call_registry(&state, Some(permit), move |registry| {
             registry.install_official_task_privately(&id, input, &actor)
         })

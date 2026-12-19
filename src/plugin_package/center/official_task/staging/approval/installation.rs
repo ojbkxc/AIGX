@@ -17,7 +17,13 @@ use super::{
 const INSTALL_TABLE: &str = "plugin_official_task_private_install_v1";
 const AUDIT_TABLE: &str = "plugin_official_task_private_install_audit_v1";
 
-#[cfg_attr(not(test), allow(dead_code, reason = "only separate explicit authority migration initializes tables"))]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "only separate explicit authority migration initializes tables"
+    )
+)]
 const CREATE_AUTHORITY: &str = "
     CREATE TABLE plugin_official_task_private_install_v1 (
         plugin_id TEXT PRIMARY KEY,
@@ -124,7 +130,11 @@ impl Registry<'_> {
                     .optional()?;
                 let install_revision = match installed {
                     None => 0,
-                    Some((1, pin, stage)) if pin == receipt.receipt_sha256 && stage == stage_sha256 => 1,
+                    Some((1, pin, stage))
+                        if pin == receipt.receipt_sha256 && stage == stage_sha256 =>
+                    {
+                        1
+                    }
                     Some(_) => return Err(PrivateInstallRefusal::RevisionConflict.into()),
                 };
                 tx.commit()?;
@@ -141,7 +151,10 @@ impl Registry<'_> {
     }
 
     /// Separate trusted migration; installation never initializes its own authority.
-    #[cfg_attr(not(test), allow(dead_code, reason = "no live bootstrap command in this patch"))]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "no live bootstrap command in this patch")
+    )]
     pub(crate) fn initialize_official_task_private_authority(
         &self,
         actor: &str,
@@ -276,7 +289,8 @@ fn current_install_custody(
         plugin_id: stage.plugin_id.clone(),
         version: stage.version.clone(),
     };
-    let receipt = authoritative_receipt(conn, &book.instance_id, Some(&stage.source_id), &selector)?;
+    let receipt =
+        authoritative_receipt(conn, &book.instance_id, Some(&stage.source_id), &selector)?;
     anyhow::ensure!(
         receipt.revocation_revision == 0,
         CustodyRevocationRefusal::Revoked
@@ -315,7 +329,13 @@ fn require_ready(conn: &Connection, instance_id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "only separate explicit authority migration checks old denials"))]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "only separate explicit authority migration checks old denials"
+    )
+)]
 fn validate_existing_denials(conn: &Connection, instance_id: &str) -> anyhow::Result<()> {
     let mut listed = conn.prepare(
         "SELECT plugin_id, version FROM plugin_official_task_receipt_revocation_v1
