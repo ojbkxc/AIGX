@@ -237,6 +237,7 @@ pub(super) struct PrivateCustodyAuthority;
 
 impl Authority for PrivateCustodyAuthority {
     fn current(&self, tx: &Transaction<'_>, id: Uuid) -> Result<(Grant, Binding)> {
+        #[allow(clippy::type_complexity)]
         let (
             instance_bytes,
             operator_bytes,
@@ -360,6 +361,7 @@ mod tests {
     use crate::plugin_runtime::supervisor::manual_quickjs::{
         dispatch, Isolated, Request, CREATE_SPENDS,
     };
+    use rusqlite::Connection;
     use std::cell::Cell;
 
     struct MockIsolated {

@@ -1,6 +1,7 @@
 //! Publisher-supported signature and protocol evidence verification for
 //! Agent/Web WASM and Usage Collector original artifacts.
 //! Never marks unsigned packages as trusted and never invents custom signature formats.
+#![allow(dead_code)] // Scaffolding modules are unit-tested before preview wiring.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
