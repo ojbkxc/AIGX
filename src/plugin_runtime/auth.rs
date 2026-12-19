@@ -695,6 +695,18 @@ pub fn parse_models_list(result: &Value) -> Result<Vec<String>, RuntimeFailure> 
     {
         return Err(err());
     }
+    parse_declared_model_ids(result)
+}
+
+/// Decode a provider list for inspection. Unlike `parse_models_list`, this
+/// accepts a static array and makes no claim about freshness or provenance.
+pub(crate) fn parse_declared_model_ids(result: &Value) -> Result<Vec<String>, RuntimeFailure> {
+    let err = models_list_protocol_error;
+    let models = result
+        .as_array()
+        .or_else(|| result.get("models").and_then(Value::as_array))
+        .filter(|models| models.len() <= 4096)
+        .ok_or_else(err)?;
     let mut ids = Vec::with_capacity(models.len());
     for model in models {
         let Some(model) = model.as_object() else {

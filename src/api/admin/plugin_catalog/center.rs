@@ -145,7 +145,77 @@ async fn call_registry<T: Send + 'static>(
 
 #[cfg(feature = "sqlite-kv")]
 fn center_error(error: &anyhow::Error) -> ReplyError {
-    use crate::plugin_package::center::Refusal;
+    use crate::plugin_package::center::{
+        official_task::{CustodyApprovalRefusal, CustodyRevocationRefusal, StageRefusal},
+        Refusal,
+    };
+
+    if let Some(refusal) = error.downcast_ref::<CustodyRevocationRefusal>() {
+        return match refusal {
+            CustodyRevocationRefusal::ReceiptNotFound => {
+                error_response("Custody receipt not found", StatusCode::NOT_FOUND)
+            }
+            CustodyRevocationRefusal::InvalidReceipt => error_response(
+                "Custody receipt cannot be confirmed",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            CustodyRevocationRefusal::ReceiptMismatch => error_response(
+                "Review and confirm the exact custody receipt before revoking",
+                StatusCode::CONFLICT,
+            ),
+            CustodyRevocationRefusal::Revoked => error_response(
+                "The custody receipt is revoked and cannot be reused",
+                StatusCode::CONFLICT,
+            ),
+            CustodyRevocationRefusal::RevisionConflict => error_response(
+                "Custody revocation revision conflict; no receipt changed",
+                StatusCode::CONFLICT,
+            ),
+        };
+    }
+
+    if let Some(refusal) = error.downcast_ref::<CustodyApprovalRefusal>() {
+        return match refusal {
+            CustodyApprovalRefusal::NotStaged => error_response(
+                "Official task has not been staged; no custody approval exists",
+                StatusCode::NOT_FOUND,
+            ),
+            CustodyApprovalRefusal::StaleCustody => error_response(
+                "Staged official task evidence is from another source or snapshot epoch",
+                StatusCode::CONFLICT,
+            ),
+            CustodyApprovalRefusal::ReviewMismatch => error_response(
+                "Review and explicitly confirm the exact staged evidence and permissions",
+                StatusCode::CONFLICT,
+            ),
+            CustodyApprovalRefusal::RevisionConflict => error_response(
+                "Official task custody approval revision conflict; no receipt changed",
+                StatusCode::CONFLICT,
+            ),
+            CustodyApprovalRefusal::InvalidCustody => error_response(
+                "Official task custody bytes did not pass re-verification",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        };
+    }
+
+    if let Some(refusal) = error.downcast_ref::<StageRefusal>() {
+        return match refusal {
+            StageRefusal::InvalidProof => error_response(
+                "Official task did not pass archive and publisher verification; no bytes staged",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            StageRefusal::AlreadyStagedAtOtherEpoch => error_response(
+                "This release was staged under another source or snapshot; prior evidence preserved",
+                StatusCode::CONFLICT,
+            ),
+            StageRefusal::Capacity => error_response(
+                "Official task custody storage is full; prior release pins preserved",
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            StageRefusal::Inconsistent => internal_error(),
+        };
+    }
     match error.downcast_ref::<Refusal>() {
         Some(Refusal::Storage) => unavailable(),
         Some(Refusal::Input) => {
@@ -493,23 +563,268 @@ pub(crate) async fn refresh_source(
             registry.prepare_refresh(&prepare_id, input)
         })
         .await?;
-        let url = target.source_url().to_owned();
-        let bytes = fetch_https_bounded(
-            url,
-            crate::plugin_package::center::MAX_CATALOG_BYTES,
-            CATALOG_FETCH_TIMEOUT,
-        )
-        .await?;
-        let source = call_registry(&state, Some(permit), move |registry| {
-            registry.record_refresh(target, &bytes, actor)
-        })
-        .await?;
+        let source = if target.needs_official_task_transport() {
+            let catalog = crate::plugin_package::center::official_task::download_catalog()
+                .await
+                .map_err(official_fetch_error)?;
+            call_registry(&state, Some(permit), move |registry| {
+                registry.record_official_task_refresh(target, catalog, actor)
+            })
+            .await?
+        } else {
+            let url = target.source_url().to_owned();
+            let bytes = fetch_https_bounded(
+                url,
+                crate::plugin_package::center::MAX_CATALOG_BYTES,
+                CATALOG_FETCH_TIMEOUT,
+            )
+            .await?;
+            call_registry(&state, Some(permit), move |registry| {
+                registry.record_refresh(target, &bytes, actor)
+            })
+            .await?
+        };
         let (_, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
             "mode": "plugin_source_catalog_snapshot",
             "install_approved": false,
             "runtime_authorized": runtime_authorized,
             "source": source,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn official_fetch_error(
+    error: crate::plugin_package::center::official_task::FetchError,
+) -> ReplyError {
+    use crate::plugin_package::center::official_task::FetchError;
+    let (text, status) = match error {
+        FetchError::Address => (
+            "Official plugin address did not pass direct connection policy",
+            StatusCode::BAD_GATEWAY,
+        ),
+        FetchError::Transport | FetchError::RejectedResponse => (
+            "Official plugin source did not return a direct response",
+            StatusCode::BAD_GATEWAY,
+        ),
+        FetchError::Size => (
+            "Official plugin response did not match the required size",
+            StatusCode::BAD_GATEWAY,
+        ),
+        FetchError::Timeout => (
+            "Official plugin request timed out",
+            StatusCode::GATEWAY_TIMEOUT,
+        ),
+    };
+    error_response(text, status)
+}
+
+pub(crate) async fn verify_official_task_read_only(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let _ = actor;
+        use crate::plugin_package::center::official_task::VerifyOfficialTaskInput;
+
+        let input: VerifyOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
+        let permit = acquire(
+            &PACKAGE_VERIFY,
+            "Another plugin package verification is in progress",
+        )?;
+        let target = call_registry(&state, None, move |registry| {
+            registry.prepare_official_task(&id, input)
+        })
+        .await?;
+        let bytes = target.download().await.map_err(official_fetch_error)?;
+        let evidence = call_registry(&state, Some(permit), move |registry| {
+            registry.verify_official_task_read_only(target, &bytes)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_verification_read_only",
+            "evidence": evidence,
+            "preview_saved": false,
+            "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn stage_official_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::VerifyOfficialTaskInput;
+
+        let input: VerifyOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
+        let permit = acquire(
+            &PACKAGE_VERIFY,
+            "Another plugin package verification is in progress",
+        )?;
+        let target = call_registry(&state, None, move |registry| {
+            registry.prepare_official_task(&id, input)
+        })
+        .await?;
+        let bytes = target.download().await.map_err(official_fetch_error)?;
+        let staged = call_registry(&state, Some(permit), move |registry| {
+            registry.stage_official_task(target, &bytes, &actor)
+        })
+        .await?;
+        let stage_sha256 = staged.evidence_sha256().map_err(|_| internal_error())?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_staged_only",
+            "staged": staged,
+            "stage_sha256": stage_sha256,
+            "artifact_staged": true,
+            "preview_saved": false,
+            "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn review_official_task_custody(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::VerifyOfficialTaskInput;
+
+        let input: VerifyOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
+        let permit = acquire(
+            &PACKAGE_VERIFY,
+            "Another plugin package verification is in progress",
+        )?;
+        let review = call_registry(&state, Some(permit), move |registry| {
+            registry.review_official_task_custody(&id, input)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_custody_review_read_only",
+            "review": review,
+            "approval_issued": false,
+            "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn approve_official_task_custody(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::ApproveOfficialTaskInput;
+
+        let input: ApproveOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
+        let permit = acquire(
+            &PACKAGE_VERIFY,
+            "Another plugin package verification is in progress",
+        )?;
+        let approval = call_registry(&state, Some(permit), move |registry| {
+            registry.approve_official_task_custody(&id, input, &actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_custody_approved_only",
+            "approval": approval,
+            "custody_approved": true,
+            "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn review_official_task_revocation(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::CustodyReceiptInput;
+
+        let input: CustodyReceiptInput = read_json(request, VERIFY_LIMIT).await?;
+        let review = call_registry(&state, None, move |registry| {
+            registry.review_official_task_revocation(&id, input)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_revocation_review_read_only",
+            "review": review,
+            "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn revoke_official_task_custody(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::RevokeOfficialTaskInput;
+
+        let input: RevokeOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
+        let revocation = call_registry(&state, None, move |registry| {
+            registry.revoke_official_task_custody(&id, input, &actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_custody_revoked_only",
+            "revocation": revocation,
+            "custody_revoked": true,
+            "install_approved": false,
+            "runtime_authorized": false,
         })))
     }
     #[cfg(not(feature = "sqlite-kv"))]

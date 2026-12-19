@@ -317,6 +317,61 @@ describe('Routing 页冒烟', () => {
     expect(await screen.findByRole('heading', { name: 'row/log' })).toBeTruthy();
   });
 
+  it('插件别名直达：按服务端区分账号候选，选择已有账号，带上真实版本保存', async () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const other = '00000000-0000-4000-8000-000000000002';
+    const channel = {channel_id:'channel-A', name:'工作账号', mode:'ordinary', revision:7, accounts:[
+      {account_id:id, role:'primary', priority:10, weight:1, available:true, account_status:'pre_enrolled', reason:null}
+    ]};
+    const candidate = { public_model:'shared-alias', model_id:'upstream/123', account_id:id, plugin_id:'WorkBuddy', plugin_version:'1.2',
+      channel_id:'channel-A', channel_name:'工作账号', eligible:true, reason:'eligible' };
+    const network = { route_version:11, runner_ready:true, channels:[channel], models:[{public_model:'shared-alias', candidates:[
+      candidate,{...candidate, account_id:other, eligible:false,reason:'runner_unavailable'},
+      {...candidate, account_id:'invalid-id', eligible:false,reason:'account_revoked'}
+    ]}] };
+    const fetcher = vi.spyOn(globalThis,'fetch').mockImplementation(async (input) => {
+      const data = String(input).endsWith('/preview') ? {impact:{kind:'draft_impact',scope:'plugin_routes_only',channel_id:'channel-A',base_channel_revision:7,base_route_version:11,impact_token:'c'.repeat(64),changed_models:[
+        {public_model:'shared-alias',before_eligible_count:1,after_eligible_count:2,lost_last_eligible_plugin_route:false,candidates:[
+          {...candidate,role:'primary'},{...candidate,model_id:'different',account_id:other,role:'backup'}]}
+      ]}} : String(input).endsWith('/pre-enrollments') ? {accounts:[
+        {id, status:'pre_enrolled', source_lock:{id:'workbuddy', version:'1.2'}},
+        {id:other, status:'pre_enrolled', source_lock:{id:'loomy', version:'1.2'}}
+      ]} : {network};
+      return new Response(JSON.stringify({success:true,data}));
+    });
+    try {
+      renderRouting('/routing?tab=plugins&model=not-found');
+      expect(await screen.findByText('没有与此别名匹配的已审核模型。')).toBeTruthy();
+      expect(screen.queryByText('upstream/123')).toBeNull();
+      fireEvent.change(screen.getByLabelText('统一模型别名'),{target:{value:'shared-alias'}});
+      expect(await screen.findByRole('heading',{name:'可参与路由 (1)'})).toBeTruthy();
+      expect(screen.getByRole('heading',{name:'已排除 (2)'})).toBeTruthy();
+      expect(screen.getByText('账号已撤销')).toBeTruthy();
+      expect(screen.getByText(/账号：workbuddy@1.2/)).toBeTruthy();
+      expect(screen.getAllByRole('link', { name:'签到记录' }).map(link => link.getAttribute('href')))
+        .toEqual(['/channels/checkins?account=' + id, '/channels/checkins?account=' + other]);
+      fireEvent.click(screen.getByRole('button',{name:'编辑该渠道'}));
+      fireEvent.change(screen.getByRole('combobox',{name:'选择账号'}),{target:{value:other}});
+      fireEvent.click(screen.getByRole('button',{name:'添加账号'}));
+      fireEvent.change(screen.getAllByLabelText('角色')[1],{target:{value:'backup'}});
+      fireEvent.click(screen.getByRole('button',{name:'预演草稿影响'}));
+      expect(await screen.findByText('可用备用')).toBeTruthy();
+      expect(fetcher.mock.calls.filter(([,opts]) => opts?.method === 'PUT')).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button',{name:'返回修改'}));
+      expect(screen.queryByRole('button',{name:'确认并保存草稿'})).toBeNull();
+      fireEvent.change(screen.getByLabelText('渠道名称'),{target:{value:'changed'}});
+      fireEvent.click(screen.getByRole('button',{name:'预演草稿影响'}));
+      fireEvent.click(await screen.findByRole('button',{name:'确认并保存草稿'}));
+      expect(await screen.findByText('路由渠道已保存。')).toBeTruthy();
+      const saved=fetcher.mock.calls.find(([url]) => url === '/api/plugins/route-channels/channel-A');
+      expect(saved?.[1]?.method).toBe('PUT');
+      expect(JSON.parse(String(saved?.[1]?.body))).toMatchObject({ name:'changed',expected_revision:7,expected_route_version:11,expected_impact_token:'c'.repeat(64),accounts:[
+        {account_id:id,role:'primary', priority:10},{account_id:other,role:'backup',weight:1}
+      ]});
+      expect(apiMock.getRoutingPolicy).not.toHaveBeenCalled();
+    } finally { fetcher.mockRestore(); }
+  });
+
   it('代理直达不加载路由档案或回放，键盘可以返回配置', async () => {
     renderRouting('/routing?tab=proxy&from=settings');
     expect(screen.getByRole('heading', { level: 1, name: '路由网络' })).toBeTruthy();

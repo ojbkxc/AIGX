@@ -23,6 +23,8 @@ use super::source_match::source_locks::{self, Lock};
 use crate::storage::FileStore;
 
 #[cfg(test)]
+pub(super) mod route_plan_probe;
+#[cfg(test)]
 mod tests;
 
 const KEY: &str = "plugin_provider_accounts:v1";
@@ -720,6 +722,18 @@ impl AccountView {
         self.generation
     }
 
+    pub(crate) fn catalog_credential_fence(&self) -> Option<CatalogCredentialFence> {
+        Some(CatalogCredentialFence {
+            pre_enrollment_id: self.pre_enroll_account_id.clone()?,
+            account_id: self.id.clone(),
+            tenant_id: self.tenant_id.clone(),
+            provider: self.provider.clone(),
+            revision: self.revision,
+            generation: self.generation,
+            source_lock: self.source_lock.clone(),
+        })
+    }
+
     pub(crate) fn status(&self) -> Status {
         self.status
     }
@@ -821,6 +835,78 @@ impl CredentialMaterial {
 pub(crate) struct CompleteInput {
     pub(crate) credential: CredentialMaterial,
     pub(crate) expires_at_ms: Option<u64>,
+}
+
+/// Server-derived receipt binding; contains no credential material and isn't
+/// accepted from an HTTP or guest payload.
+#[derive(Clone, Debug)]
+pub(crate) struct CatalogCredentialFence {
+    pre_enrollment_id: String,
+    account_id: String,
+    tenant_id: String,
+    provider: String,
+    revision: u64,
+    generation: u64,
+    source_lock: Lock,
+}
+
+impl CatalogCredentialFence {
+    pub(crate) fn matches_target(&self, pre_enrollment_id: &str, lock: &Lock) -> bool {
+        self.pre_enrollment_id == pre_enrollment_id && self.source_lock == *lock
+    }
+
+    /// Reads only sealed-account metadata, under the primary draft's SQLite
+    /// write transaction. It never unseals credentials or enters another store.
+    pub(crate) fn mutate_guarding_catalog<T, F>(
+        self,
+        store: &FileStore,
+        catalog_key: &str,
+        f: F,
+    ) -> anyhow::Result<T>
+    where
+        T: serde::de::DeserializeOwned + Serialize,
+        F: FnOnce(Option<T>, bool) -> anyhow::Result<(T, Vec<(String, Value)>)>,
+    {
+        store.mutate_local_with_read_dependency(
+            catalog_key,
+            KEY,
+            move |prior, provider_book: Option<Book>| {
+                let unchanged = provider_book
+                    .as_ref()
+                    .and_then(|book| {
+                        book.validate().ok()?;
+                        view_for_pre_enrollment(book, &self.pre_enrollment_id, runtime_now_ms())
+                            .ok()
+                    })
+                    .is_some_and(|view| {
+                        view.id == self.account_id
+                            && view.tenant_id == self.tenant_id
+                            && view.provider == self.provider
+                            && view.revision == self.revision
+                            && view.generation == self.generation
+                            && view.source_lock == self.source_lock
+                            && view.status() == Status::Active
+                            && view.credential_present()
+                            && view.dispatch_eligible()
+                    });
+                f(prior, unchanged)
+            },
+        )
+    }
+}
+
+fn view_for_pre_enrollment(
+    book: &Book,
+    pre_enroll_account_id: &str,
+    now_ms: u64,
+) -> anyhow::Result<AccountView> {
+    let mut matches = book
+        .accounts
+        .iter()
+        .filter(|account| account.pre_enroll_account_id.as_deref() == Some(pre_enroll_account_id));
+    let account = matches.next().ok_or(Refusal::NotFound)?;
+    anyhow::ensure!(matches.next().is_none(), Refusal::Corrupt);
+    Ok(AccountView::from_book(book, account, now_ms))
 }
 
 pub(crate) struct ProviderAccounts<'a> {
@@ -941,12 +1027,7 @@ impl<'a> ProviderAccounts<'a> {
     ) -> anyhow::Result<AccountView> {
         anyhow::ensure!(canonical_uuid(pre_enroll_account_id), Refusal::Input);
         let book = self.read_book()?;
-        let mut matches = book.accounts.iter().filter(|account| {
-            account.pre_enroll_account_id.as_deref() == Some(pre_enroll_account_id)
-        });
-        let account = matches.next().ok_or(Refusal::NotFound)?;
-        anyhow::ensure!(matches.next().is_none(), Refusal::Corrupt);
-        Ok(AccountView::from_book(&book, account, now_ms))
+        view_for_pre_enrollment(&book, pre_enroll_account_id, now_ms)
     }
 
     pub(crate) fn login_preconditions(

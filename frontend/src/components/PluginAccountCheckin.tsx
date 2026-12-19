@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Input, SkeletonList, Switch } from './ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import CheckinActionStatus from './CheckinActionStatus';
+import CheckinCalendarWindow from './CheckinCalendarWindow';
 import './PluginAccountCheckin.css';
 
 const BASE = '/api/plugins/checkins';
@@ -205,6 +207,8 @@ async function request(signal: AbortSignal, path: string, body?: object, method 
   return data;
 }
 
+export { request as requestCheckin };
+
 function runMessage(result: RunResult, t: (key: string) => string): string {
   switch (result.outcome) {
     case 'confirmed':
@@ -324,11 +328,19 @@ function historyOutcomeText(outcome: string, t: (key: string) => string): string
   }
 }
 
-export default function PluginAccountCheckin({ accountId, disabled = false }: {
-  accountId: string; disabled?: boolean;
+export async function fetchCheckinIndex(signal: AbortSignal) {
+  const data = await request(signal, BASE);
+  if (data.mode !== 'admin_upstream_checkin' || !Array.isArray(data.accounts) ||
+      typeof data.host_available !== 'boolean' || data.customer_checkin_separate !== true)
+    throw new Error('Invalid upstream check-in index');
+  return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available };
+}
+
+export default function PluginAccountCheckin({ accountId, disabled = false, standalone = false, hostAvailable = true }: {
+  accountId: string; disabled?: boolean; standalone?: boolean; hostAvailable?: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(standalone);
   const [view, setView] = useState<AccountView | null>(null);
   const [history, setHistory] = useState<HistoryEvent[]>([]);
   const [loading, setLoading] = useState(false);
@@ -344,18 +356,21 @@ export default function PluginAccountCheckin({ accountId, disabled = false }: {
 
   useEffect(() => () => controller.current?.abort(), []);
 
-  const applyDetail = (detail: Detail) => {
+  const applyDetail = useCallback((detail: Detail) => {
     setView(detail.account);
     setHistory(detail.history);
     setCron(detail.account.plan.cron);
     setTimezone(detail.account.plan.timezone);
     setAutoEnabled(detail.account.plan.auto_enabled);
-  };
+  }, []);
 
-  const fetchDetail = async (signal: AbortSignal): Promise<Detail> =>
-    readDetail(await request(signal, path));
+  const fetchDetail = useCallback(async (signal: AbortSignal): Promise<Detail> => {
+    const detail = readDetail(await request(signal, path));
+    if (detail.account.account_id !== accountId) throw new Error('Unexpected check-in account');
+    return detail;
+  }, [accountId, path]);
 
-  const load = async (signal: AbortSignal) => {
+  const load = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setFailed(false);
     try {
@@ -366,7 +381,15 @@ export default function PluginAccountCheckin({ accountId, disabled = false }: {
     } finally {
       if (!signal.aborted) setLoading(false);
     }
-  };
+  }, [applyDetail, fetchDetail]);
+
+  useEffect(() => {
+    if (!standalone) return;
+    const active = new AbortController();
+    controller.current = active;
+    void load(active.signal);
+    return () => active.abort();
+  }, [standalone, load]);
 
   const toggle = () => {
     if (open) {
@@ -453,6 +476,7 @@ export default function PluginAccountCheckin({ accountId, disabled = false }: {
         auto_enabled: autoEnabled,
       }, 'PUT');
       const next = readAccount(data.account);
+      if (next.account_id !== accountId) throw new Error('Unexpected check-in account');
       if (signal.aborted) return;
       setView(next);
       setCron(next.plan.cron);
@@ -479,9 +503,9 @@ export default function PluginAccountCheckin({ accountId, disabled = false }: {
     : false;
 
   return <>
-    <Button variant="outline" size="sm" disabled={disabled} aria-expanded={open} onClick={toggle}>
+    {!standalone && <Button variant="outline" size="sm" disabled={disabled} aria-expanded={open} onClick={toggle}>
       {open ? t('收起上游签到') : t('上游签到')}
-    </Button>
+    </Button>}
     {open && <section className="plugin-account-checkin basis-full" aria-label={t('上游签到')}>
       <p>{t('仅管理员管理上游账号的签到，与客户每日领额度签到完全分离。')}</p>
       {loading && !view && <SkeletonList rows={1} />}
@@ -493,7 +517,9 @@ export default function PluginAccountCheckin({ accountId, disabled = false }: {
             ? (view.capability.reason === 'manifest_declares_checkin'
               ? t('插件清单声明支持签到（checkin.claim）。')
               : t('插件声明支持签到（checkin.claim）。'))
-            : t('不支持签到') + '：' + capabilityReasonText(view.capability.reason, t)}
+            : view.capability.state === 'unsupported'
+              ? t('不支持签到') + '：' + capabilityReasonText(view.capability.reason, t)
+              : t('尚未确认插件是否支持签到。')}
         </p>
         <p>{tasksSupported ? t('任务能力：支持（tasks.v1）。') : t('任务能力：不支持。')}</p>
         <p>{claimsSupported ? t('积分/奖励领取：支持（不等于签到）。') : t('积分/奖励领取：不支持。')}</p>
@@ -506,13 +532,20 @@ export default function PluginAccountCheckin({ accountId, disabled = false }: {
           {view.latest.verification && <p>{verificationText(view.latest.verification, t)}</p>}
         </div>}
         <div className="flex flex-wrap items-center gap-2">
-          {view.account_active && supported && <Button size="sm" loading={busy} disabled={controlsDisabled} onClick={runNow}>
+          {view.account_active && supported && <Button size="sm" loading={busy} disabled={controlsDisabled || !hostAvailable} onClick={runNow}>
             {t('手动签到')}
           </Button>}
-          {unconfirmed && <Button variant="outline" size="sm" disabled={controlsDisabled} onClick={verifyNow}>
+          {unconfirmed && <Button variant="outline" size="sm" disabled={controlsDisabled || !hostAvailable} onClick={verifyNow}>
             {t('核对上游状态（不补签）')}
           </Button>}
         </div>
+        {standalone && <CheckinActionStatus account={view} read={request} />}
+        {standalone && <CheckinCalendarWindow accountId={accountId} accountRevision={view.account_revision}
+          planRevision={view.plan.revision} timezone={view.plan.timezone} legacyEnabled={view.plan.auto_enabled}
+          mayEnable={active && supported} disabled={controlsDisabled} refreshAccount={() => {
+            const signal = controller.current?.signal;
+            if (signal && !signal.aborted) void load(signal);
+          }} />}
         <details className="plugin-account-checkin-advanced">
           <summary>{t('高级设置')}</summary>
           <p>{t('自动签到只对已确认支持签到的管理员上游账号开放，且默认关闭。')}</p>

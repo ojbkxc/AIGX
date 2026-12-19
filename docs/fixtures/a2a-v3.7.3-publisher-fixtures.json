@@ -1,0 +1,128 @@
+{
+  "atomcode": {
+    "id": "agent2api-wasm-atomcode",
+    "version": "0.1.2",
+    "category": null,
+    "protocol": 1,
+    "collector": null,
+    "entry": {
+      "wasm32-unknown-unknown": "atomcode.wasm"
+    },
+    "members": [
+      [
+        "pack.json",
+        769
+      ],
+      [
+        "wasm.json",
+        575
+      ],
+      [
+        "atomcode.wasm",
+        554434
+      ],
+      [
+        "assets/logo.png",
+        66478
+      ],
+      [
+        "licenses/magpie-atomcode-MIT.txt",
+        1085
+      ],
+      [
+        "licenses/SOURCES.json",
+        881
+      ]
+    ],
+    "sha_pins": {
+      "pack.json": "e34c49eccd478df127f979d270d34f18b615f9f3aa4934ae6e61de55eb1f2bf3",
+      "wasm.json": "755e1e4eb9fe01771cb0296c47b9fe97923e49a6c96a57a32e6c2e18efeb5ffb",
+      "atomcode.wasm": "f5b631e7b9217b1aee27c5fe9982d933f3c13b904ff35b64c4b5878ca78c6c20"
+    },
+    "signature": {
+      "algorithm": "ed25519",
+      "keyId": "official-2026",
+      "target": "wasm32-unknown-unknown"
+    },
+    "signature_size": 64,
+    "url": "https://agent2api.dev/downloads/plugins/agent2api-wasm-atomcode/wasm-atomcode-v0.1.2/agent2api-wasm-atomcode-0.1.2-wasm32-unknown-unknown.zip",
+    "archive_bytes": 624898,
+    "archive_sha256": "aee3657f533a2add713a306f421c6a06ae5048a2f36d8f1223385b27348d4755"
+  },
+  "task": {
+    "id": "agent2api-task-ai-status-watch",
+    "version": "1.0.0",
+    "category": "scheduled_task",
+    "protocol": null,
+    "collector": null,
+    "entry": "script.js",
+    "members": [
+      [
+        "pack.json",
+        648
+      ],
+      [
+        "script.js",
+        31048
+      ],
+      [
+        "icon.svg",
+        1159
+      ]
+    ],
+    "sha_pins": {
+      "pack.json": "fa09c330d3d326c98e2e6d1e2a55b56db9e2705259db4cef0040a2f735698b92",
+      "script.js": "a40a225d578f8d2f79c7e747ae374c0b059ad3eaee491447b2a5c3ae9690c5c8"
+    },
+    "signature": {
+      "algorithm": "ed25519",
+      "key_id": "official-2026"
+    },
+    "signature_size": 64,
+    "url": "https://agent2api.dev/downloads/plugins/agent2api-task-ai-status-watch/task-ai-status-watch-v1.0.0/agent2api-task-ai-status-watch-1.0.0-task-script.zip",
+    "archive_bytes": 10625,
+    "archive_sha256": "06eb45d958cf3e5f67d464aa27e1fa91ea353d48582d191870d1a286d0149256"
+  },
+  "collector": {
+    "id": "agent2api-collector-claude-code",
+    "version": "0.1.0",
+    "category": "local_collector",
+    "protocol": 1,
+    "collector": "claude-code",
+    "entry": {
+      "wasm32-unknown-unknown": "claude_code.wasm"
+    },
+    "members": [
+      [
+        "pack.json",
+        957
+      ],
+      [
+        "wasm.json",
+        506
+      ],
+      [
+        "claude_code.wasm",
+        194293
+      ],
+      [
+        "assets/icon.svg",
+        424
+      ]
+    ],
+    "sha_pins": {
+      "pack.json": "637355d0985cf006c26e3a8d1b66397ad63a3f80d72d6163d38c340b80dba977",
+      "wasm.json": "abb62cb89b2cba9d8e6830a3aa9424103601196a901509479adba4698a01931a",
+      "claude_code.wasm": "ce7c467281e63440a79a631dfa99ca2d70dd59a74f5f2849f5052c079008ff4f"
+    },
+    "signature": {
+      "algorithm": "ed25519",
+      "keyId": "official-2026",
+      "target": "wasm32-unknown-unknown"
+    },
+    "signature_size": 64,
+    "url": "https://agent2api.dev/downloads/plugins/agent2api-collector-claude-code/collector-claude-code-v0.1.0/agent2api-collector-claude-code-0.1.0-wasm32-unknown-unknown.zip",
+    "archive_bytes": 80614,
+    "archive_sha256": "ae5985249832a56878688ca6a3bb644c935905465fcb7ceaca1faf94ea705bf1"
+  }
+}

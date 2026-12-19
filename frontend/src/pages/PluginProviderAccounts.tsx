@@ -97,6 +97,7 @@ type Dispatch = {
 };
 type Account = {
   id: string;
+  pre_enroll_account_id?: string | null;
   tenant_id: string;
   channel_id: string;
   provider: string;
@@ -110,7 +111,7 @@ type Account = {
   created_at_ms: number;
   updated_at_ms: number;
 };
-type Accounts = { kind: 'loading' | 'disabled' | 'error' } | { kind: 'ready'; accounts: Account[] };
+type Accounts = { kind: 'loading' | 'disabled' | 'error' } | { kind: 'ready'; accounts: Account[]; unsupported: Set<string> };
 type CreateState =
   | { kind: 'closed' }
   | { kind: 'loading' }
@@ -270,15 +271,19 @@ function isLoginMethod(value: unknown): value is LoginMethodInfo {
   });
 }
 
-function isSession(value: unknown): value is Session {
+function validSessionEnvelope(value: unknown): boolean {
   const row = object(value);
   return !!row && typeof row.id === 'string' && UUID.test(row.id) &&
     ['login', 'renewal'].includes(String(row.kind)) &&
     ['pending', 'completed', 'cancelled', 'revoked', 'expired', 'failed'].includes(String(row.phase)) &&
     integer(row.expected_revision, 1) && integer(row.expected_generation, 1) &&
     integer(row.created_at_ms) && integer(row.expires_at_ms) &&
-    row.expires_at_ms > row.created_at_ms && isChallenge(row.challenge) &&
+    row.expires_at_ms > row.created_at_ms &&
     (row.failure_code === null || (typeof row.failure_code === 'string' && /^[a-z0-9_]{1,64}$/.test(row.failure_code)));
+}
+
+function isSession(value: unknown): value is Session {
+  return validSessionEnvelope(value) && isChallenge(object(value)?.challenge);
 }
 
 function isCredential(value: unknown): value is CredentialStatus {
@@ -308,6 +313,7 @@ function isAccount(value: unknown): value is Account {
       typeof tenantId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(tenantId) ||
       typeof channelId !== 'string' || !SLUG.test(channelId) ||
       typeof provider !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(provider) ||
+      (row.pre_enroll_account_id != null && (typeof row.pre_enroll_account_id !== 'string' || !UUID.test(row.pre_enroll_account_id))) ||
       !isSourceEvidence(row.source_lock) || !integer(revision, 1) || !integer(generation, 1) ||
       !['pending_login', 'active', 'disabled', 'revoked'].includes(String(row.status)) ||
       !isCredential(row.credential) || !isDispatch(row.dispatch, id) ||
@@ -398,7 +404,7 @@ function ChallengeBox({ session, disabled, onStep, onCallback }: {
     setSmsPhone(smsDefaultPhone);
     setSmsCountry(smsDefaultCountry);
     setSmsCode('');
-  }, [session.id, session.challenge.kind, session.challenge.instructions, fieldSignature, smsSignature, smsDefaultPhone, smsDefaultCountry]);
+  }, [session.id, session.phase, session.challenge.kind, session.challenge.instructions, fieldSignature, smsSignature, smsDefaultPhone, smsDefaultCountry]);
   const submitValues = () => {
     const payload: Record<string, string> = {};
     for (const field of fields) {
@@ -410,6 +416,13 @@ function ChallengeBox({ session, disabled, onStep, onCallback }: {
     }
     onStep('submit', payload);
   };
+  if (session.phase !== 'pending') {
+    return (
+      <section aria-label={t('登录提示')} className="my-2 grid gap-1">
+        <p role="status">{t(SESSION_KIND_TEXT[session.kind])} · {t(SESSION_PHASE_TEXT[session.phase])}</p>
+      </section>
+    );
+  }
   return (
     <section aria-label={t('登录提示')} className="my-2 grid gap-1">
       <p>
@@ -701,12 +714,23 @@ export default function PluginProviderAccounts(): JSX.Element {
     const generation = ++refreshed.current;
     setState({ kind: 'loading' });
     try {
-      const { accounts } = await request(signal);
+      const data = await request(signal);
+      if (!Array.isArray(data.accounts) || data.accounts.length > 128) throw new Error('Invalid account list');
+      const unsupported = new Set<string>();
+      const accounts = data.accounts.map(raw => {
+        const row = object(raw), session = object(row?.login_session), challenge = object(session?.challenge);
+        if (!row || typeof row.id !== 'string' || !session || !challenge ||
+            typeof challenge.kind !== 'string' || ['awaiting_authorization', 'form', 'awaiting_callback'].includes(challenge.kind)) return raw;
+        // Never pass unsupported instructions, fields or URLs to the renderer.
+        if (!validSessionEnvelope(session) || session.expected_revision !== row.revision || session.expected_generation !== row.generation) return raw;
+        unsupported.add(row.id);
+        return { ...row, login_session: null };
+      });
       if (!Array.isArray(accounts) || accounts.length > 128 || !accounts.every(isAccount) ||
           new Set(accounts.map(row => row.id)).size !== accounts.length) {
         throw new Error('Invalid provider account list');
       }
-      if (!signal.aborted && generation === refreshed.current) setState({ kind: 'ready', accounts });
+      if (!signal.aborted && generation === refreshed.current) setState({ kind: 'ready', accounts, unsupported });
     } catch (error) {
       if (!signal.aborted && generation === refreshed.current) {
         setState({ kind: status(error) === 503 ? 'disabled' : 'error' });
@@ -1068,7 +1092,9 @@ export default function PluginProviderAccounts(): JSX.Element {
                     <dd>{t(DISPATCH_REASON_TEXT[account.dispatch.reason] ?? '未知派发资格')}</dd>
                   </dl>
                 </details>
-                {account.login_session && (
+                {account.pre_enroll_account_id && <a href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}`}>{t('查看此账号的模型')}</a>}
+                {state.unsupported.has(account.id) && <p role="status">{t('当前页面不支持此登录方式。其他账号不受影响。')}</p>}
+                {!state.unsupported.has(account.id) && account.login_session && (
                   <ChallengeBox
                     key={`${account.id}:${account.login_session.id}:${account.login_session.challenge.kind}:${account.login_session.challenge.instructions}`}
                     session={account.login_session}
@@ -1091,7 +1117,7 @@ export default function PluginProviderAccounts(): JSX.Element {
                     onClose={() => setMethodsFor(null)}
                   />
                 )}
-                {account.status !== 'revoked' && <>
+                {!state.unsupported.has(account.id) && account.status !== 'revoked' && <>
                   <Button variant="outline" size="sm" disabled={pending} onClick={() => openLogin(account)}>
                     {t('授权登录')}
                   </Button>

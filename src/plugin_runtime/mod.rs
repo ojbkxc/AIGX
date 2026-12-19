@@ -37,6 +37,8 @@ pub mod host;
 pub mod host_protocol;
 pub mod ipc;
 pub mod limits;
+mod magpie_identity_contract;
+mod magpie_session;
 pub mod policy;
 pub mod registry;
 pub mod supervisor;

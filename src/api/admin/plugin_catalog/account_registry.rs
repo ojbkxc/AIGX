@@ -149,14 +149,49 @@ pub(crate) async fn sync_catalog(
     Path(id): Path<String>,
     request: Request,
 ) -> Reply {
+    catalog_read(state, id, request, CatalogOperation::LegacySync).await
+}
+
+/// Explicit operator action. Never called implicitly by listing accounts.
+pub(crate) async fn inspect_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    catalog_read(state, id, request, CatalogOperation::Inspect).await
+}
+
+/// Explicit A2A v3.7.3 refresh; the legacy sync route retains its old dialect.
+pub(crate) async fn refresh_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    catalog_read(state, id, request, CatalogOperation::Refresh).await
+}
+
+#[derive(Clone, Copy)]
+enum CatalogOperation {
+    Inspect,
+    LegacySync,
+    Refresh,
+}
+
+async fn catalog_read(
+    state: AppState,
+    id: String,
+    request: Request,
+    op: CatalogOperation,
+) -> Reply {
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        use crate::plugin_package::account_registry::{Registry, SyncInput, SyncOutcome};
+        use crate::plugin_package::account_registry::{Registry, SyncInput};
+        use crate::plugin_package::catalog_runtime::{read_models_for_pre_enrollment, CatalogRead};
         let input: SyncInput = read_json(request, 8 * 1024).await?;
         let runtime_ready = state.plugin_transport.ready();
-        // Resolve plugin_id/plugin_version from the account's immutable source
-        // lock before touching the runtime, and never accept them from HTTP.
+        // Carry the entire server-derived source lock across the account mapping.
+        // Matching only the ID and version does not identify the original package.
         let target = {
             let store = state.alert_store.clone();
             let account_id = id.clone();
@@ -170,31 +205,50 @@ pub(crate) async fn sync_catalog(
             .map_err(|error| registry_error(&error))?
         };
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let outcome = match crate::plugin_package::catalog_runtime::sync_models_for_pre_enrollment(
+        let result = read_models_for_pre_enrollment(
             state.alert_store.clone(),
             state.data_dir.clone(),
             id.clone(),
-            target.plugin_id.clone(),
-            target.plugin_version.clone(),
+            &target.source_lock,
             now_ms,
-        )
-        .await
-        {
-            Ok(model_ids) => SyncOutcome::Synced { model_ids },
-            Err(error_code) => SyncOutcome::Failed {
-                error_code: error_code.to_string(),
+            match op {
+                CatalogOperation::Inspect => CatalogRead::Inspect,
+                CatalogOperation::LegacySync => CatalogRead::LegacySync,
+                CatalogOperation::Refresh => CatalogRead::Refresh,
             },
-        };
+        )
+        .await;
+        if matches!(op, CatalogOperation::Inspect) {
+            return run(state, move |registry| {
+                // Refuse to return a result for a superseded enrollment/catalog.
+                registry.catalog_sync_target(&id, &input)?;
+                let (ids, error) = match result {
+                    Ok(list) => (Some(list.into_model_ids()), None),
+                    Err(code) => (None, Some(code)),
+                };
+                Ok(serde_json::json!({"inspection": {
+                    "account_id": id,
+                    "account_revision": input.expected_account_revision,
+                    "catalog_revision": input.expected_catalog_revision,
+                    "method": "models.list",
+                    "model_ids": ids,
+                    "error_code": error,
+                    "remote_refresh_verified": false,
+                    "catalog_changed": false
+                }}))
+            })
+            .await;
+        }
         run(state, move |registry| {
             Ok(serde_json::json!({
-                "catalog": registry.sync_catalog(id, input, target, outcome, actor)?
+                "catalog": registry.sync_runtime_catalog(id, input, target, result, actor)?
             }))
         })
         .await
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (actor, id);
+        let _ = (actor, id, op);
         Err(unavailable())
     }
 }
@@ -287,6 +341,84 @@ pub(crate) async fn route_preview(
     #[cfg(not(feature = "sqlite-kv"))]
     {
         let _ = query;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn preview_route_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input = read_json(request, 16 * 1024).await?;
+        run(state, move |registry| {
+            Ok(serde_json::json!({"impact": registry.preview_channel(id, input)?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = id;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn route_channel_history(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        run(state, move |registry| {
+            Ok(serde_json::json!({"history": registry.route_history(&id)?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = id;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn preview_rollback_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    route_rollback(state, id, request, false).await
+}
+
+pub(crate) async fn rollback_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    route_rollback(state, id, request, true).await
+}
+
+async fn route_rollback(state: AppState, id: String, request: Request, apply: bool) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input = read_json(request, 1024).await?;
+        run(state, move |registry| {
+            if apply {
+                Ok(serde_json::json!({"network": registry.rollback_channel(id, input, actor)?}))
+            } else {
+                Ok(serde_json::json!({"impact": registry.preview_rollback(id, input)?}))
+            }
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, apply);
         Err(unavailable())
     }
 }

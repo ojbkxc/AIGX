@@ -42,7 +42,7 @@ export type CatalogRelease = {
 export type CatalogEntry = {
   id: string;
   name: string | null;
-  category: Category;
+  category: string;
   enabled: boolean;
   releases: CatalogRelease[];
   omitted_releases: number;
@@ -55,12 +55,15 @@ export type PluginSnapshot = {
   schema_version: 1 | 2;
   entries: CatalogEntry[];
   omitted_entries: number;
+  upstream_discovery?: unknown;
+  official_task_transport?: boolean;
 };
 export type PluginSource = {
   id: string;
   url: string;
   revision: number;
   trusted_keys: TrustedKey[];
+  signature_format?: string;
   snapshot: PluginSnapshot | null;
 };
 
@@ -216,11 +219,15 @@ function isCatalogRelease(value: unknown): value is CatalogRelease {
     && isDeclaredSignature(row.signature);
 }
 
+export function supportsCatalogCategory(category: string): boolean {
+  return oneOf(CATEGORIES, category);
+}
+
 function isCatalogEntry(value: unknown): value is CatalogEntry {
   const row = objectOf(value);
   return !!row && typeof row.id === 'string' && SLUG.test(row.id)
     && (row.name === null || typeof row.name === 'string')
-    && oneOf(CATEGORIES, row.category) && typeof row.enabled === 'boolean'
+    && typeof row.category === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(row.category) && typeof row.enabled === 'boolean'
     && Array.isArray(row.releases) && row.releases.length <= 32 && row.releases.every(isCatalogRelease)
     && nonNegativeInt(row.omitted_releases);
 }
@@ -243,7 +250,7 @@ function isSource(value: unknown): value is PluginSource {
     && (row.snapshot === undefined || row.snapshot === null || isSnapshot(row.snapshot));
 }
 
-function isPermissionSet(value: unknown): value is PermissionSet {
+export function isPermissionSet(value: unknown): value is PermissionSet {
   const row = objectOf(value);
   if (!row || !stringArray(row.requires) || !stringArray(row.origins) || !stringArray(row.helpers)
       || !stringArray(row.domains) || !stringArray(row.additional_fields)
@@ -509,3 +516,6 @@ export function permissionChangeRequired(install: PluginInstall | undefined, per
   const other = Object.values(install.versions).find(version => version.permissions_digest !== permissionsDigest);
   return other ? other.version : null;
 }
+
+// Reuse the same-origin, no-redirect admin transport in the separate custody contract.
+export { request as requestPluginCenter };

@@ -34,6 +34,9 @@ use super::{
     InvocationRequest, PluginFamily, RuntimeFailure,
 };
 
+#[cfg(all(test, target_os = "linux"))]
+mod hosted_quickjs;
+
 pub(crate) const WORKER_ARG: &str = "--internal-aigx-plugin-worker-v1";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const HEARTBEAT_WINDOW: Duration = Duration::from_secs(10);

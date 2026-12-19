@@ -12,6 +12,7 @@
 // - env 注入 AIGX_E2E_BASE / AIGX_E2E_USER / AIGX_E2E_PASS / CHROME_PATH
 //
 // 失败时把 server.log 尾部打印到 stdout，并复制到 AIGX_E2E_ARTIFACT_DIR（如设置）。
+// --native-discovery-only 使用完全独立的空数据库，不启动或允许 HTTP 插件测试源。
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -24,6 +25,7 @@ import { verifyWalletRenewalExpiry } from './wallet-renewal-expiry.mjs';
 import { verifyImageSizeDispatch } from './image-size-dispatch.mjs';
 import { verifyOriginalDeepSeekWebPreview } from './deepseek-web-original-preview.mjs';
 import { verifyRawTaskPreview } from './quickjs-raw-preview.mjs';
+import { verifyLocalQuickJsZip } from './quickjs-local-zip.mjs';
 import { usagePackPlanIds, verifyUsagePacks } from './usage-packs.mjs';
 import { verifyPricingGaAcceptance } from './pricing-ga-acceptance.mjs';
 import {
@@ -31,10 +33,12 @@ import {
   startPluginLifecycleServer,
   verifyPluginLifecycle,
 } from './plugin-lifecycle.mjs';
+import { verifyNativeDiscovery } from './plugin-native-discovery.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
-const AIGX_BIN = process.argv[2] || path.join(REPO, 'target', 'debug', 'aigx');
+const nativeDiscoveryOnly = process.argv[2] === '--native-discovery-only';
+const AIGX_BIN = process.argv[nativeDiscoveryOnly ? 3 : 2] || path.join(REPO, 'target', 'debug', 'aigx');
 const ARTIFACT_DIR = process.env.AIGX_E2E_ARTIFACT_DIR || '';
 
 // 测试密码每次运行随机生成（不回写仓库；run-e2e.mjs 通过 env 拿到）
@@ -42,6 +46,7 @@ const E2E_PASS = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
 
 const log = (msg) => console.log(`[runner] ${msg}`);
 const die = (msg) => {
+  if (nativeDiscoveryOnly) throw new Error(msg);
   console.error(`[runner] FATAL: ${msg}`);
   process.exit(1);
 };
@@ -150,49 +155,54 @@ const children = [];
 let workdir = '';
 let pluginLifecycle = null;
 
-try {
+suite: try {
   if (!fs.existsSync(AIGX_BIN)) {
     die(`aigx 二进制不存在: ${AIGX_BIN}（先 cargo build）`);
   }
 
-  // ── mock 上游 ──
-  const mockPort = await freePort();
-  const mock = spawn(process.execPath, [path.join(HERE, 'mock-upstream.mjs')], {
-    cwd: HERE,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  children.push(mock);
-  mock.stderr.on('data', (d) => console.error('[mock]', String(d)));
-  const mockInfo = await readFirstLine(mock);
-  if (mockInfo.port !== mockPort) {
-    // mock 自报端口以它实际 bind 的为准（防竞态）
-    log(`mock 端口以子进程自报为准: ${mockInfo.port}（预选 ${mockPort}）`);
+  let mockInfo;
+  let pluginUpstreamUrl;
+  if (!nativeDiscoveryOnly) {
+    // ── mock 上游 ──
+    const mockPort = await freePort();
+    const mock = spawn(process.execPath, [path.join(HERE, 'mock-upstream.mjs')], {
+      cwd: HERE,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(mock);
+    mock.stderr.on('data', (d) => console.error('[mock]', String(d)));
+    mockInfo = await readFirstLine(mock);
+    if (mockInfo.port !== mockPort) {
+      // mock 自报端口以它实际 bind 的为准（防竞态）
+      log(`mock 端口以子进程自报为准: ${mockInfo.port}（预选 ${mockPort}）`);
+    }
+    log(`mock upstream 就绪: http://127.0.0.1:${mockInfo.port}`);
+
+    // ── isolated plugin route upstream (injectable PluginTransport) ──
+    const pluginUpstream = spawn(process.execPath, [path.join(HERE, 'plugin-route-upstream.mjs')], {
+      cwd: HERE,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(pluginUpstream);
+    pluginUpstream.stderr.on('data', (d) => console.error('[plugin-upstream]', String(d)));
+    const pluginUpstreamInfo = await readFirstLine(pluginUpstream);
+    pluginUpstreamUrl = `http://127.0.0.1:${pluginUpstreamInfo.port}`;
+    log(`plugin route isolated upstream 就绪: ${pluginUpstreamUrl}`);
+
+    // ── in-process loopback plugin source (catalog + synthetic packages) ──
+    pluginLifecycle = await startPluginLifecycleServer({
+      originalZipPath: process.env.AIGX_E2E_ORIGINAL_ATOMCODE_ZIP || '',
+      originalPackagePaths: originalPackagePathsFromEnv(),
+    });
+    log(`plugin lifecycle source 就绪: ${pluginLifecycle.url}` +
+      `（AtomCode 原包: ${pluginLifecycle.original ? '已加载' : '未设置，跳过'}; ` +
+      `兼容原包: ${pluginLifecycle.originals?.length ?? 0}/5）`);
   }
-  log(`mock upstream 就绪: http://127.0.0.1:${mockInfo.port}`);
-
-  // ── isolated plugin route upstream (injectable PluginTransport) ──
-  const pluginUpstream = spawn(process.execPath, [path.join(HERE, 'plugin-route-upstream.mjs')], {
-    cwd: HERE,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  children.push(pluginUpstream);
-  pluginUpstream.stderr.on('data', (d) => console.error('[plugin-upstream]', String(d)));
-  const pluginUpstreamInfo = await readFirstLine(pluginUpstream);
-  const pluginUpstreamUrl = `http://127.0.0.1:${pluginUpstreamInfo.port}`;
-  log(`plugin route isolated upstream 就绪: ${pluginUpstreamUrl}`);
-
-  // ── in-process loopback plugin source (catalog + synthetic packages) ──
-  pluginLifecycle = await startPluginLifecycleServer({
-    originalZipPath: process.env.AIGX_E2E_ORIGINAL_ATOMCODE_ZIP || '',
-    originalPackagePaths: originalPackagePathsFromEnv(),
-  });
-  log(`plugin lifecycle source 就绪: ${pluginLifecycle.url}` +
-    `（AtomCode 原包: ${pluginLifecycle.original ? '已加载' : '未设置，跳过'}; ` +
-    `兼容原包: ${pluginLifecycle.originals?.length ?? 0}/5）`);
 
   // ── 起后端（499 spawn_server 姿势）──
   const port = await freePort();
-  workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'aigx-browser-e2e-'));
+  const workdirPrefix = nativeDiscoveryOnly ? 'aigx-browser-e2e-native-discovery-' : 'aigx-browser-e2e-';
+  workdir = fs.mkdtempSync(path.join(os.tmpdir(), workdirPrefix));
   const dataDir = path.join(workdir, 'data');
   const aigxDir = path.join(workdir, '.aigx');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -200,7 +210,7 @@ try {
   const cfgDataDir = dataDir.replace(/\\/g, '/');
   fs.writeFileSync(
     path.join(aigxDir, 'config.toml'),
-    `[server]\nhost = "127.0.0.1"\nport = ${port}\ndata_dir = "${cfgDataDir}"\n[usage]\nallow_internal_upstream = true\n[agent]\nenabled = true\nmodel = "deepseek-chat"\n`,
+    `[server]\nhost = "127.0.0.1"\nport = ${port}\ndata_dir = "${cfgDataDir}"\n[usage]\nallow_internal_upstream = ${!nativeDiscoveryOnly}\n[agent]\nenabled = ${!nativeDiscoveryOnly}\nmodel = "deepseek-chat"\n`,
   );
   const serverLog = path.join(workdir, 'server.log');
   const logStream = fs.openSync(serverLog, 'a');
@@ -210,7 +220,19 @@ try {
   delete aigxEnv.AIGX_DATABASE__URL;
   aigxEnv.AIGX_PLUGIN_ACCOUNT_REGISTRY = 'local_metadata_single_instance';
   delete aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL;
-  if (process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL = '1';
+  if (!nativeDiscoveryOnly && process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') {
+    aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL = '1';
+  }
+  if (nativeDiscoveryOnly) {
+    // Do not inherit fixture allowances even if the caller exported them.
+    delete aigxEnv.AIGX_E2E_LOOPBACK_PLUGIN_SOURCE;
+    delete aigxEnv.AIGX_PLUGIN_ROUTE_UPSTREAM;
+    aigxEnv.AIGX_USAGE__ALLOW_INTERNAL_UPSTREAM = 'false';
+    aigxEnv.AIGX_AGENT__ENABLED = 'false';
+  } else {
+    aigxEnv.AIGX_E2E_LOOPBACK_PLUGIN_SOURCE = '1';
+    aigxEnv.AIGX_PLUGIN_ROUTE_UPSTREAM = pluginUpstreamUrl;
+  }
   for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
     delete aigxEnv[k];
   }
@@ -222,8 +244,6 @@ try {
     AIGX_SERVER__HOST: '127.0.0.1',
     AIGX_PLUS_USAGE_PLAN_ID: usagePackPlanIds.plus,
     AIGX_PRO_USAGE_PLAN_ID: usagePackPlanIds.pro,
-    AIGX_PLUGIN_ROUTE_UPSTREAM: pluginUpstreamUrl,
-    AIGX_E2E_LOOPBACK_PLUGIN_SOURCE: '1',
   });
   const aigx = spawn(AIGX_BIN, [], {
     // cwd 必须 = REPO：find_static_dir()（src/web/mod.rs）的候选全是
@@ -292,9 +312,27 @@ try {
     die(`改密后重登失败: ${relogin.text.slice(0, 300)}`);
   }
   log('管理员改密完成，测试密码就绪');
+  if (nativeDiscoveryOnly) {
+    const email = 'native-discovery-viewer@example.test';
+    const password = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
+    const created = await api(base, 'POST', '/api/users', {
+      email, password, quota: 0, role: 'user',
+    }, adminToken);
+    if (!created.ok || !created.body?.data?.id) {
+      throw new Error(`创建原生目录测试用户失败: HTTP ${created.status}`);
+    }
+    const session = await login(password, email);
+    const customerToken = session.body?.data?.token ?? session.body?.token;
+    if (!session.ok || !customerToken || customerToken === adminToken) {
+      throw new Error('原生目录验收必须使用独立的普通用户会话');
+    }
+    await verifyNativeDiscovery({ workdir, dataDir, base, api, adminToken, customerToken, log });
+    break suite;
+  }
   await verifyUsagePacks({ base, mockPort: mockInfo.port, api, login, adminToken, log });
   await verifyPricingGaAcceptance({ base, mockPort: mockInfo.port, api, login, adminToken, log });
   await verifyRawTaskPreview({ base, adminToken });
+  await verifyLocalQuickJsZip({ base, api, adminToken });
   await verifyOriginalDeepSeekWebPreview({ base, adminToken });
   log('单文件定时脚本离线检查通过（没有执行或落回执）');
 
@@ -2325,6 +2363,41 @@ try {
         !routePlan.candidates.every((candidate) => candidate.eligible)) {
       throw new Error('路由网络与预演须按主备/优先级/权重展示统一资格');
     }
+    // Admin draft preview must neither publish changes nor invoke any provider.
+    const routeDraftPath = `/api/plugins/route-channels/${channelId}`;
+    const draftChange = (primary, backup) => ({
+      expected_revision: 1, expected_route_version: routeVersion,
+      name: 'Route E2E', mode: 'ordinary', accounts: channelAccounts(primary, backup),
+    });
+    const routeImpact = (body, token) => api(base, 'POST', `${routeDraftPath}/preview`, body, token);
+    const draftCalls = (await pluginState()).calls.length;
+    const anonymousImpact = await routeImpact(draftChange(false, false));
+    const staleImpact = await routeImpact({ ...draftChange(false, true), expected_route_version: 1 }, adminToken);
+    const backupDraft = await routeImpact(draftChange(false, true), adminToken);
+    const lostDraft = await routeImpact(draftChange(false, false), adminToken);
+    const impact = backupDraft.body?.data?.impact;
+    const backupDelta = impact?.changed_models?.find((row) => row.public_model === publicModel);
+    const lostDelta = lostDraft.body?.data?.impact?.changed_models?.find((row) => row.public_model === publicModel);
+    if (![401, 403].includes(anonymousImpact.status) || staleImpact.status !== 409 ||
+        !backupDraft.ok || !lostDraft.ok || impact?.kind !== 'draft_impact' ||
+        impact.scope !== 'plugin_routes_only' || impact.base_route_version !== routeVersion ||
+        impact.base_channel_revision !== 1 || !/^[0-9a-f]{64}$/.test(impact.impact_token) ||
+        backupDelta?.before_eligible_count !== 2 || backupDelta.after_eligible_count !== 1 ||
+        backupDelta.lost_last_eligible_plugin_route !== false ||
+        !backupDelta.candidates.some((row) => row.account_id === routeB.id && row.role === 'backup' && row.eligible) ||
+        !backupDelta.candidates.some((row) => row.account_id === routeA.id && !row.eligible && row.reason === 'channel_account_disabled') ||
+        lostDelta?.lost_last_eligible_plugin_route !== true || lostDelta.after_eligible_count !== 0) {
+      throw new Error('草稿预演必须区分失去最后插件线路和可用备用，并返回排除原因与版本');
+    }
+    const wrongDraft = await api(base, 'PUT', routeDraftPath, {
+      ...draftChange(false, false), expected_impact_token: impact.impact_token,
+    }, adminToken);
+    const afterPreviews = await api(base, 'GET', '/api/plugins/route-network', undefined, adminToken);
+    if (wrongDraft.status !== 409 || !afterPreviews.ok ||
+        JSON.stringify(afterPreviews.body?.data?.network) !== JSON.stringify(routeNetwork) ||
+        (await pluginState()).calls.length !== draftCalls) {
+      throw new Error('预演及错误草稿 token 不得写入路由或触达上游');
+    }
     const publicModelsList = await api(base, 'GET', '/v1/models', undefined, ordinary.key);
     const availableModelsList = await api(base, 'GET', '/api/models/available', undefined, adminToken);
     const publicModelDetail = await api(base, 'GET', `/v1/models/${encodeURIComponent(publicModel)}`, undefined, ordinary.key);
@@ -2378,6 +2451,23 @@ try {
         (await pluginState()).calls.length !== 1) {
       throw new Error('隔离上游成功必须只扣一次账且只计一次来源请求');
     }
+    const routeEvidencePath = `/api/routing/trace/request?${new URLSearchParams({
+      id: billedRouteRow.id, ts: String(billedRouteRow.created_at), view: 'plugin',
+    })}`;
+    const liveBeforeTrace = (await pluginState()).calls.length;
+    const forbiddenTrace = await api(base, 'GET', routeEvidencePath, undefined, inviteeToken);
+    const anonymousTrace = await api(base, 'GET', routeEvidencePath);
+    const storedTrace = await api(base, 'GET', routeEvidencePath, undefined, adminToken);
+    const recorded = storedTrace.body?.data;
+    const safeTrace = storedTrace.text;
+    if (forbiddenTrace.status !== 403 || anonymousTrace.status !== 401 || !storedTrace.ok ||
+        recorded?.source !== 'terminal_request_log' || recorded.evidence !== 'recorded' ||
+        recorded.statusCode !== 200 || recorded.loggedTarget?.accountId !== routeA.id ||
+        recorded.loggedTarget?.routeVersion !== routeVersion ||
+        /route-success|plugin reply|credential|authorization|error_msg|request_body|response_body|api_key/.test(safeTrace) ||
+        (await pluginState()).calls.length !== liveBeforeTrace) {
+      throw new Error('只允许管理员查看脱敏历史插件路由证据；不得上游重放或返回请求正文');
+    }
     log('PASS — 插件路由统一资格、主备/权重、精确版本绑定与只在成功时单次计费');
 
     const retryStream = await api(base, 'POST', '/v1/chat/completions', {
@@ -2429,7 +2519,20 @@ try {
       throw new Error('全失败不得留下残余预扣或钱包兜底扣费: ' +
         JSON.stringify({ status: failChat.status, beforeFailUsed, afterFailUsed, calls: failCalls.length }));
     }
-    const disabledPrimary = await configureRoute(1, channelAccounts(false, true));
+    // Account/catalog rows can change without incrementing either routing revision.
+    // An exact review is invalidated even in that case; no old grant is restored.
+    await enrollRouteAccount();
+    const obsoleteDraft = await api(base, 'PUT', routeDraftPath, {
+      ...draftChange(false, true), expected_impact_token: impact.impact_token,
+    }, adminToken);
+    const currentDraft = await routeImpact(draftChange(false, true), adminToken);
+    const freshToken = currentDraft.body?.data?.impact?.impact_token;
+    if (obsoleteDraft.status !== 409 || !currentDraft.ok || !freshToken || freshToken === impact.impact_token) {
+      throw new Error('账号元数据变化后，即使路由版本未变也须拒绝旧预演并重新核算');
+    }
+    const disabledPrimary = await api(base, 'PUT', routeDraftPath, {
+      ...draftChange(false, true), expected_impact_token: freshToken,
+    }, adminToken);
     if (!disabledPrimary.ok) throw new Error('路由渠道停用主账号失败');
     const disabledPreview = await api(base, 'GET',
       `/api/plugins/route-preview?model=${encodeURIComponent(publicModel)}`, undefined, adminToken);
@@ -2450,6 +2553,28 @@ try {
         backupCall.binding.route_version !== 4) {
       throw new Error('停用主账号后新派发必须绑定备用账号与新路由版本');
     }
+    const historyPath = `${routeDraftPath}/history`;
+    const restorePath = `${routeDraftPath}/rollback`;
+    const historyBefore = await api(base, 'GET', historyPath, undefined, adminToken);
+    const prior = historyBefore.body?.data?.history;
+    const historyAnonymous = await api(base, 'GET', historyPath);
+    const restoreAt = (version) => ({ target_revision: 1, expected_revision: 2, expected_route_version: version });
+    const priorProposal = await api(base, 'POST', `${restorePath}/preview`, restoreAt(4), adminToken);
+    const priorImpact = priorProposal.body?.data?.impact;
+    const sameSettings = { ...draftChange(true, true), expected_revision: 2, expected_route_version: 4 };
+    const ordinaryRestoreDraft = await routeImpact(sameSettings, adminToken);
+    const ordinaryAsRollback = await api(base, 'POST', restorePath, {
+      ...restoreAt(4), expected_impact_token: ordinaryRestoreDraft.body?.data?.impact?.impact_token,
+    }, adminToken);
+    if (![401, 403].includes(historyAnonymous.status) || !historyBefore.ok ||
+        prior?.revisions?.length !== 1 || prior.current_revision !== 2 ||
+        prior.revisions[0].revision !== 1 || prior.revisions[0].accounts.some((a) => !a.available) ||
+        !ordinaryRestoreDraft.ok || ordinaryAsRollback.status !== 409 ||
+        !priorProposal.ok || priorImpact?.kind !== 'rollback_impact' ||
+        priorImpact.forced_unavailable.length !== 0 ||
+        !priorImpact.changed_models.some((model) => model.public_model === publicModel && model.after_eligible_count === 2)) {
+      throw new Error('历史可读但不生效；有当前资格的主用账号应能在回滚预演中恢复');
+    }
     const unpublishBackup = await api(base, 'POST', draftPath(routeB), {
       expected_account_revision: 1, expected_catalog_revision: 3, action: 'unpublish',
     }, adminToken);
@@ -2469,6 +2594,52 @@ try {
         revokedView?.reason !== 'account_revoked') {
       throw new Error('撤销账号后路由网络必须显示撤销排除原因');
     }
+    const historic = await api(base, 'GET', routeEvidencePath, undefined, adminToken);
+    if (!historic.ok || JSON.stringify(historic.body?.data) !== JSON.stringify(recorded) ||
+        (await pluginState()).calls.length !== beforeBlockedCalls) {
+      throw new Error('保存/撤销后的当前状态不得改写旧请求路由证据或触发重放');
+    }
+    log('PASS — 插件路由终态证据按管理员授权只读，撤销后不改写历史、不重放');
+    const staleApply = await api(base, 'PUT', routeDraftPath, {
+      ...draftChange(false, true), expected_revision: 2,
+      expected_route_version: revokedNetwork.body?.data?.network?.route_version,
+      expected_impact_token: impact.impact_token,
+    }, adminToken);
+    if (staleApply.status !== 409) throw new Error('过期预演不能在撤销后重用');
+    // Roll back the saved channel members only. The old snapshot had two enabled
+    // accounts; current revocation and unpublication must win over that state.
+    const fenced = restoreAt(revokedNetwork.body.data.network.route_version);
+    const staleRestore = await api(base, 'POST', restorePath, {
+      ...fenced, expected_impact_token: priorImpact.impact_token,
+    }, adminToken);
+    const missingToken = await api(base, 'POST', restorePath, fenced, adminToken);
+    const nowPreview = await api(base, 'POST', `${restorePath}/preview`, fenced, adminToken);
+    const restore = nowPreview.body?.data?.impact;
+    if (staleRestore.status !== 409 || missingToken.status !== 400 || !nowPreview.ok ||
+        !restore?.forced_unavailable.some((r) => r.account_id === routeA.id && r.reason === 'account_revoked') ||
+        !restore.forced_unavailable.some((r) => r.account_id === routeB.id && r.reason === 'no_current_publication')) {
+      throw new Error('修订/确认码和当前授权必须优先于历史配置');
+    }
+    const submit = () => api(base, 'POST', restorePath, { ...fenced, expected_impact_token: restore.impact_token }, adminToken);
+    const both = await Promise.all([submit(), submit()]);
+    const restored = both.find((r) => r.ok)?.body?.data?.network?.channels?.find((r) => r.channel_id === channelId);
+    if (both.map((r) => r.status).sort().join(',') !== '200,409' || restored?.revision !== 3 ||
+        restored.accounts.some((a) => a.available) || (await pluginState()).calls.length !== beforeBlockedCalls) {
+      throw new Error('并发回滚必须只提交一次新修订，不能恢复已撤销账号或已下架发布');
+    }
+    for (let revision = 3; revision < 12; revision++) {
+      const saved = await configureRoute(revision, channelAccounts(false, false));
+      if (!saved.ok) throw new Error('测试历史保留窗口时写入失败');
+    }
+    const boundedHistory = (await api(base, 'GET', historyPath, undefined, adminToken)).body?.data?.history;
+    const evicted = await api(base, 'POST', `${restorePath}/preview`, {
+      target_revision: 1, expected_revision: 12, expected_route_version: boundedHistory?.route_version,
+    }, adminToken);
+    if (boundedHistory?.retention !== 8 || boundedHistory.current_revision !== 12 ||
+        boundedHistory.revisions.map((r) => r.revision).join(',') !== '11,10,9,8,7,6,5,4' ||
+        evicted.status !== 404) throw new Error('回滚清单和操作必须遵守相同的保留边界');
+    log('PASS — 路由配置历史限八版，回滚基于当前资格，撤销/下架不复活、并发只生效一次');
+    log('PASS — 路由草稿无副作用、备用与最后线路判断、精确草稿校验及撤销后拒绝重放');
     log('PASS — 停用/下架/撤销立即阻断新派发，失败回滚无残余预扣');
 
     await verifyPluginLifecycle({ base, api, login, adminToken, fixture: pluginLifecycle, log });
@@ -2507,8 +2678,8 @@ try {
   } else if (workdir && ARTIFACT_DIR) {
     try {
       fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
-      for (const f of fs.readdirSync(workdir)) {
-        fs.copyFileSync(path.join(workdir, f), path.join(ARTIFACT_DIR, f));
+      for (const f of fs.readdirSync(workdir, { withFileTypes: true })) {
+        if (f.isFile()) fs.copyFileSync(path.join(workdir, f.name), path.join(ARTIFACT_DIR, f.name));
       }
       log(`失败工件已复制到 ${ARTIFACT_DIR}`);
     } catch {

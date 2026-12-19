@@ -67,6 +67,33 @@ pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> R
     }
 }
 
+// Authentication precedes body parsing and applies equally to read-only previews.
+pub(crate) async fn batch_preview(State(state): State<AppState>, request: Request) -> Reply {
+    let _actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::batch_preview(&state, request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = request;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn batch_run(State(state): State<AppState>, request: Request) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::batch_run(&state, request, actor).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (request, actor);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn detail(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -80,6 +107,27 @@ pub(crate) async fn detail(
     #[cfg(not(feature = "sqlite-kv"))]
     {
         let _ = (state, id);
+        Err(unavailable())
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[path = "checkin_history.rs"]
+mod history_page;
+
+#[cfg(feature = "sqlite-kv")]
+#[path = "checkin_activity_reference.rs"]
+mod activity_reference;
+
+pub(crate) async fn history_index(State(state): State<AppState>, request: Request) -> Reply {
+    let _actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        history_page::page(&state, request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = request;
         Err(unavailable())
     }
 }
@@ -132,6 +180,40 @@ pub(crate) async fn schedule(
     #[cfg(not(feature = "sqlite-kv"))]
     {
         let _ = (state, id, request, actor);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn calendar(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::calendar(&state, id, request, actor).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id, request, actor);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn activity_capability(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::activity_capability(&state, &id)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id);
         Err(unavailable())
     }
 }
@@ -390,6 +472,114 @@ mod enabled {
         })))
     }
 
+    const MAX_BATCH: usize = 16;
+    const PER_BATCH: usize = 4;
+    // This API is refused unless the server uses the local single-instance registry.
+    // Separate simultaneous HTTP calls must not multiply in-flight provider work.
+    static BATCH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Batch {
+        accounts: Vec<Selection>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Selection {
+        account_id: String,
+        excluded: bool,
+        fence: Option<checkin::ManualFence>,
+    }
+
+    fn bad_batch() -> (StatusCode, Json<Value>) {
+        error_response("Invalid plugin check-in batch", StatusCode::BAD_REQUEST)
+    }
+
+    async fn selection(
+        request: Request,
+        run: bool,
+    ) -> Result<Vec<Selection>, (StatusCode, Json<Value>)> {
+        let batch: Batch = read_json(request, 16 * 1024).await?;
+        if batch.accounts.is_empty() || batch.accounts.len() > MAX_BATCH {
+            return Err(bad_batch());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for row in &batch.accounts {
+            if !uuid::Uuid::parse_str(&row.account_id)
+                .is_ok_and(|u| u.to_string() == row.account_id)
+                || !seen.insert(&row.account_id)
+                || (row.fence.is_some() != (run && !row.excluded))
+            {
+                return Err(bad_batch());
+            }
+        }
+        Ok(batch.accounts)
+    }
+
+    pub(super) async fn batch_preview(state: &AppState, request: Request) -> Reply {
+        let rows = selection(request, false).await?;
+        let store = state.alert_store.as_ref();
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (outcome, fence) = if row.excluded {
+                ("excluded", None)
+            } else {
+                match load_account(store, &row.account_id) {
+                    Ok(account) => {
+                        checkin::manual_preview(store, &account_authority(&account), now)
+                            .map_err(|error| map_error(&error))?
+                    }
+                    Err((StatusCode::NOT_FOUND, _)) => ("account_not_found", None),
+                    Err(error) => return Err(error),
+                }
+            };
+            results.push(serde_json::json!({"account_id": row.account_id, "outcome": outcome, "fence": fence}));
+        }
+        Ok(no_store(
+            serde_json::json!({"mode": "manual_preview", "as_of_utc_ms": now, "results": results}),
+        ))
+    }
+
+    pub(super) async fn batch_run(state: &AppState, request: Request, actor: String) -> Reply {
+        use futures::{stream, StreamExt};
+        let rows = selection(request, true).await?;
+        let store = &state.alert_store;
+        let mut results = stream::iter(rows.into_iter().enumerate())
+            .map(|(i, row)| {
+                let actor = actor.clone();
+                async move {
+                    let id = row.account_id;
+                    let output = match row.fence {
+                        None => serde_json::json!({"account_id": id, "outcome": "excluded"}),
+                        Some(fence) => {
+                            let Ok(_permit) = BATCH_SLOTS.try_acquire() else {
+                                return (i, serde_json::json!({"account_id": id, "outcome": "busy"}));
+                            };
+                            match load_account(store.as_ref(), &id) {
+                                Ok(account) => match checkin::run_reviewed_manual(store.clone(), account_authority(&account), actor, fence).await {
+                                    Ok(result) => serde_json::json!(result),
+                                    Err(err) => serde_json::json!({"account_id": id, "outcome": if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Conflict)) { "stale_preview" } else { "unconfirmed" }}),
+                                },
+                                Err((StatusCode::NOT_FOUND, _)) => serde_json::json!({"account_id": id, "outcome": "account_not_found"}),
+                                Err(_) => serde_json::json!({"account_id": id, "outcome": "storage_unavailable"}),
+                            }
+                        }
+                    };
+                    (i, output)
+                }
+            })
+            .buffer_unordered(PER_BATCH)
+            .collect::<Vec<_>>()
+            .await;
+        results.sort_by_key(|(index, _)| *index);
+        let results: Vec<_> = results.into_iter().map(|(_, value)| value).collect();
+        Ok(no_store(
+            serde_json::json!({"mode": "manual_run", "results": results}),
+        ))
+    }
+
     pub(super) async fn detail(state: &AppState, id: &str) -> Reply {
         let store = state.alert_store.clone();
         let account = load_account(store.as_ref(), id)?;
@@ -460,6 +650,104 @@ mod enabled {
         )
         .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!({"account": view})))
+    }
+
+    pub(super) async fn calendar(
+        state: &AppState,
+        id: String,
+        request: Request,
+        actor: String,
+    ) -> Reply {
+        use crate::plugin_package::checkin::calendar_window as calendar;
+        let store = state.alert_store.as_ref();
+        let account = load_account(store, &id)?;
+        let auth = account_authority(&account);
+        let cal = if request.method() == axum::http::Method::GET {
+            calendar::current(store, &auth).map_err(|err| map_error(&err))?
+        } else {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                expected_account_revision: u64,
+                expected_plan_revision: u64,
+                enabled: bool,
+                timezone: String,
+                window: calendar::Window,
+            }
+            let input: Input = read_json(request, 4 * 1024).await?;
+            ensure_revision(&account, input.expected_account_revision)?;
+            Some(
+                calendar::set(
+                    store,
+                    &auth,
+                    input.expected_plan_revision,
+                    &input.timezone,
+                    input.window,
+                    input.enabled,
+                    actor,
+                )
+                .map_err(|err| map_error(&err))?,
+            )
+        };
+        let status = match &cal {
+            None => "no_current_window",
+            Some(c) if !c.enabled => "disabled",
+            Some(c)
+                if c.next.as_ref().is_some_and(|slot| {
+                    slot.at_utc_ms.saturating_add(60_000) <= chrono::Utc::now().timestamp_millis()
+                }) =>
+            {
+                "past_slot_awaiting_rollover"
+            }
+            Some(_) => "planned",
+        };
+        Ok(no_store(
+            serde_json::json!({"mode":"fixed_local_calendar_window", "status":status, "calendar":cal,
+            "rolling_windows_supported":false, "catch_up":false}),
+        ))
+    }
+
+    pub(super) fn activity_capability(state: &AppState, id: &str) -> Reply {
+        let account = load_account(state.alert_store.as_ref(), id)?;
+        let authority = account_authority(&account);
+        let reference = activity_reference::find(
+            &authority.plugin_id,
+            &authority.plugin_version,
+            &authority.package_digest,
+        );
+        let daily = checkin::daily_operations_view(
+            state.alert_store.as_ref(),
+            &authority,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .map_err(|err| map_error(&err))?;
+        // Neither an account declaration nor a known package opens a reward
+        // execution path. A generic claims bit cannot identify any reward.
+        Ok(no_store(serde_json::json!({
+            "mode": "read_only_provider_activity_reference",
+            "account_id": authority.account_id,
+            "account_active": authority.active,
+            "plugin_id": authority.plugin_id,
+            "plugin_version": authority.plugin_version,
+            "archive_sha256": authority.package_digest,
+            "evidence": if reference.is_some() { "pinned_publisher_reference" } else { "unreviewed_release" },
+            "reference": reference,
+            "runtime_verified": false,
+            "manual_reward_claim_supported": false,
+            "scheduled_reward_claim_supported": false,
+            "actions": {
+                "daily": daily,
+                "independent_activity": {
+                    "reference_evidence": if reference.is_some() { "reference_only" } else { "not_observed" },
+                    "execution": "not_implemented",
+                },
+                "reward_claim": {
+                    "manual": "not_implemented",
+                    "schedule": "not_implemented",
+                },
+            },
+            "customer_checkin_separate": true,
+        })))
     }
 
     pub(super) async fn capability(

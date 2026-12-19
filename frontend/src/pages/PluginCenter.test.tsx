@@ -78,6 +78,67 @@ function buttonOf(text: string): HTMLButtonElement {
 }
 
 describe('plugin center lifecycle UI', () => {
+  it('lists newly discovered upstream releases after explicit server refresh, without offering download or install', async () => {
+    const future = {id:'previously-unknown-provider',name:'Future Provider',family:'agent',enabled:true,require_signed:true,status:'listed_only',
+      releases:[{release_ref:'vendor-tag-without-guessed-version',prerelease:false,artifact:{version:'2.3.4',target:'wasm32-unknown-unknown',size:203,sha256:digest('f')}}]};
+    const old={...future,id:'known-upstream',name:'Known Provider',status:'unsupported_protocol',releases:[{release_ref:'unsupported',prerelease:false}]};
+    let packages=[old];
+    const discovery=()=>({...source,id:'official',url:'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json',snapshot:{
+      ...source.snapshot,entries:[],upstream_discovery:{feed_kind:'official',packages,reported_revision:2}}});
+    const fetch=vi.fn(async (input:RequestInfo|URL,init?:RequestInit)=>{
+      switch(String(input)){
+        case '/api/plugins/sources': return envelope({mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,sources:[discovery(),source]});
+        case '/api/plugins/sources/official/refresh': {
+          expect(init?.method).toBe('POST');packages=[old,future];
+          return envelope({mode:'plugin_source_catalog_snapshot',install_approved:false,runtime_authorized:false,source:discovery()});
+        }
+        case '/api/plugins/installs': return envelope({mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[]});
+        case '/api/plugins/installs/audit': return envelope({mode:'plugin_center_audit',events:[]});
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch',fetch);
+    render(<PluginCenter/>);
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(buttonOf('打开插件中心'));
+    await screen.findByText('Known Provider');
+    expect(screen.getByText('暂不支持此协议')).toBeTruthy();
+    expect(screen.queryByText('Future Provider')).toBeNull();
+    expect(screen.queryByText('校验版本')).toBeNull();
+    fireEvent.click(screen.getAllByRole('button',{name:'刷新目录'})[0]);
+    expect(await screen.findByText('Future Provider')).toBeTruthy();
+    expect(screen.getByText('A2A 官方目录')).toBeTruthy();
+    expect(screen.getByText(/上游声明的包（未下载）/)).toBeTruthy();
+    expect(screen.queryByText('批准安装此版本')).toBeNull();
+    fireEvent.change(screen.getByRole('searchbox',{name:'筛选上游插件'}),{target:{value:'known-upstream'}});
+    expect(screen.queryByText('Future Provider')).toBeNull();
+    expect(screen.getByText('Known Provider')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button',{name:'查看目录'})[1]);
+    expect(buttonOf('校验版本').disabled).toBe(false);
+    expect(fetch.mock.calls.filter(([,opts])=>opts?.method==='POST').map(([url])=>url)).toEqual(['/api/plugins/sources/official/refresh']);
+  });
+
+  it('keeps unfamiliar catalog families visible without offering execution or verification', async () => {
+    const unknown = { ...source.snapshot.entries[0], id: 'community-package', category: 'community_provider' };
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      switch (String(input)) {
+        case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false,
+          runtime_authorized: false, sources: [{ ...source, snapshot: { ...source.snapshot, entries: [unknown, ...source.snapshot.entries] } }] });
+        case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [] });
+        case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter />);
+    expect(screen.getByText('查看插件兼容性与验证证据').getAttribute('href')).toBe('/plugin-compatibility');
+    fireEvent.click(buttonOf('打开插件中心'));
+    await screen.findByText('community-package');
+    const buttons = screen.getAllByText('校验版本').map(node => node.closest('button'));
+    expect(buttons.map(button => button?.disabled)).toEqual([true, false]);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('separates verification preview, explicit approval and enable actions', async () => {
     let installs: unknown[] = [];
     const events: unknown[] = [];
@@ -145,7 +206,7 @@ describe('plugin center lifecycle UI', () => {
     expect(screen.getByText('已批准')).toBeTruthy();
 
     fireEvent.click(buttonOf('启用此版本'));
-    await screen.findByText('已启用');
+    await screen.findByText('配置已启用');
     expect(calls.find(call => call.url === '/api/plugins/installs/fixture/enable')?.body).toEqual({
       expected_revision: 1, version: '1.0.0',
     });

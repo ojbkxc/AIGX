@@ -162,11 +162,31 @@ fn plugin_account_catalog_change_op() -> Value {
     endpoint
 }
 
+fn plugin_account_catalog_refresh_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "A2A v3.7.3：调用 models.refresh，以同次远端快照和明确刷新结果更新私有草稿",
+        "expected_account_revision, expected_catalog_revision",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
+fn plugin_account_catalog_inspect_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "显式调用账号的 models.list，仅查看模型列表，不修改草稿或发布状态",
+        "expected_account_revision, expected_catalog_revision",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
 fn plugin_account_catalog_sync_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "按账号记录插件模型目录同步结果（成功写私有草稿，失败保留上次成功草稿并标记过期）",
-        "expected_account_revision, expected_catalog_revision, plugin_id, plugin_version, account_id, outcome: {state: synced, model_ids} | {state: failed, error_code}",
+        "AIGX v1 兼容：调用该账号的 models.list，仅接受标记为远端快照的私有目录",
+        "expected_account_revision, expected_catalog_revision",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint["responses"]["409"] = json!({
@@ -185,14 +205,41 @@ fn plugin_account_catalog_validate_op() -> Value {
     endpoint
 }
 
-fn plugin_route_channel_op() -> Value {
+fn plugin_route_rollback_op(apply: bool) -> Value {
     let mut endpoint = op_body(
         "插件",
-        "按账号配置插件路由渠道：普通多账号/单键原地重试/上游托管模式及主备、优先级、权重与可用状态",
-        "expected_revision, name, mode: ordinary|single_key|upstream_managed, accounts: [{account_id, role: primary|backup, priority, weight, available}]",
+        if apply {
+            "恢复已预演的渠道历史配置为新修订；不恢复任何资格或凭据"
+        } else {
+            "按当前账号、目录与批准记录预演历史渠道配置，不写入"
+        },
+        if apply {
+            "target_revision, expected_revision, expected_route_version, expected_impact_token"
+        } else {
+            "target_revision, expected_revision, expected_route_version"
+        },
     );
     endpoint["parameters"] = json!([path_param("id")]);
-    endpoint["responses"]["409"] = json!({"description": "渠道配置版本已变化"});
+    endpoint
+}
+
+fn plugin_route_channel_op(preview: bool) -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        if preview {
+            "只读预演渠道草稿，返回变更模型、备用、排除原因及 impact_token；不是调用证明"
+        } else {
+            "按账号配置插件路由渠道及主备、优先级、权重与可用状态"
+        },
+        if preview {
+            "expected_revision, expected_route_version, name, mode, accounts (same format as PUT)"
+        } else {
+            "expected_revision, expected_route_version?, expected_impact_token? (from the same draft preview), name, mode: ordinary|single_key|upstream_managed, accounts: [{account_id, role: primary|backup, priority, weight, available}]"
+        },
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint["responses"]["409"] =
+        json!({"description": "渠道、路由版本或草稿预演依据已变化，需重新预演"});
     endpoint
 }
 
@@ -1284,7 +1331,8 @@ fn paths_settings_ops() -> Value {
         "/api/routing/trace/request": {
             "get": op_params("路由", "单条请求详情（含 routeConfig/filteredChannels/accountSkips/attemptDetails/stickyHits/对话与调试标志）", &[
                 query_param("id", "string", "日志 id 或 request_id"),
-                query_param("ts", "integer", "可选 unix 秒（同 id 多条时定位）")
+                query_param("ts", "integer", "可选 unix 秒（同 id 多条时定位）"),
+                query_param("view", "string", "plugin 仅返回历史插件账号、路由修订、状态和白名单排除码（无正文）")
             ])
         },
         "/api/routing/replays": {
@@ -1491,6 +1539,12 @@ fn paths_settings_ops() -> Value {
             "put": plugin_account_catalog_stage_op(),
             "post": plugin_account_catalog_change_op()
         },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/refresh": {
+            "post": plugin_account_catalog_refresh_op()
+        },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/inspect": {
+            "post": plugin_account_catalog_inspect_op()
+        },
         "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync": {
             "post": plugin_account_catalog_sync_op()
         },
@@ -1537,6 +1591,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins": {
             "get": op("插件", "列出管理员管理上游账号的签到状态与能力（与客户钱包签到分离）")
         },
+        "/api/plugins/checkins/batch/preview": {
+            "post": op_body("插件", "预检明确选择的上游账号；不签到、不修改计划，不写入历史。每批 1 至 16 个不重复账号", "{accounts:[{account_id,excluded}]}")
+        },
+        "/api/plugins/checkins/batch/run": {
+            "post": op_body("插件", "仅按预检版本和当地日期手动派发；未排除的账号须提交自己的 fence；逐项返回结果", "{accounts:[{account_id,excluded,fence?}]}")
+        },
         "/api/plugins/checkins/accounts/{id}": {
             "get": op_params("插件", "读取上游账号签到能力、计划、最近状态与历史（不会派发）", &[path_param("id")])
         },
@@ -1546,11 +1606,26 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins/accounts/{id}/schedule": {
             "put": op_body("插件", "保存上游账号签到计划；自动签到默认关闭，仅支持签到的账号可开启", "{expected_account_revision, expected_plan_revision, cron, timezone, auto_enabled}")
         },
+        "/api/plugins/checkins/accounts/{id}/calendar-window": {
+            "get": op_params("插件", "读取此账号实际保存的日历窗口与下次执行时间；不是 Cron 预测", &[path_param("id")]),
+            "put": op_body("插件", "明确启用/关闭日历签到窗口；按账号本地日期分散执行，错过不补签；不处理滚动奖励", "{expected_account_revision,expected_plan_revision,timezone,enabled,window:{start_minute,end_minute}}")
+        },
+        "/api/plugins/checkins/accounts/{id}/activity-capability": {
+            "get": op_params("插件", "只读返回账号日签预检与排程配置，以及已核对原包的独立活动参考；不联网、不领福利、不调度", &[path_param("id")])
+        },
         "/api/plugins/checkins/accounts/{id}/capability": {
             "put": op_body("插件", "记录观察到的 provider.info 签到能力声明（不是运行授权）", "{expected_account_revision, declared_checkin, declared_claims, declared_tasks?}")
         },
         "/api/plugins/checkins/accounts/{id}/verify": {
             "post": op_body("插件", "对未确认结果只查询上游状态并记录核对，不重派、不计为签到成功", "{expected_account_revision, occurrence_day?}")
+        },
+        "/api/plugins/checkins/history": {
+            "get": op_params("插件", "只读分页查询上游账号保留的签到历史，新到旧；传回完整三元游标以继续", &[
+                query_param("account_id", "string", "精确账号 ID"), query_param("plugin_id", "string", "账号当前的插件 ID"),
+                query_param("source", "string", "manual / scheduled / configuration"), query_param("outcome", "string", "事件结果"),
+                query_param("from_utc_ms", "integer", "起始时间，包含"), query_param("through_utc_ms", "integer", "截止时间，包含"),
+                query_param("before_utc_ms", "integer", "游标时间"), query_param("before_account_id", "string", "游标账号"), query_param("before_seq", "integer", "游标序号"),
+                query_param("limit", "integer", "页大小，默认 25，最多 100")])
         },
         "/api/plugins/checkins/accounts/{id}/history": {
             "get": op_params("插件", "读取上游账号签到历史（最新在前，最多 200 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限")])
@@ -1563,8 +1638,20 @@ fn paths_settings_ops() -> Value {
                 query_param("model", "string", "对外模型别名（省略返回全部已审核模型）"),
             ])
         },
+        "/api/plugins/route-channels/{id}/history": {
+            "get": op_params("插件", "按新到旧读取最近八个已替换渠道修订；仅配置，不含凭据和授权", &[path_param("id")])
+        },
+        "/api/plugins/route-channels/{id}/rollback/preview": {
+            "post": plugin_route_rollback_op(false)
+        },
+        "/api/plugins/route-channels/{id}/rollback": {
+            "post": plugin_route_rollback_op(true)
+        },
+        "/api/plugins/route-channels/{id}/preview": {
+            "post": plugin_route_channel_op(true)
+        },
         "/api/plugins/route-channels/{id}": {
-            "put": plugin_route_channel_op()
+            "put": plugin_route_channel_op(false)
         },
         "/api/plugins/script/manifest/preview": {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
@@ -1597,13 +1684,31 @@ fn paths_settings_ops() -> Value {
             "get": op("插件", "列出管理员配置的 HTTPS 插件源、可信公钥与目录快照（不批准安装）")
         },
         "/api/plugins/sources/{id}": {
-            "put": op_body("插件", "创建或修订 HTTPS 插件源配置（需 expected_revision）", "url, trusted_keys[], expected_revision")
+            "put": op_body("插件", "创建或修订 HTTPS 插件源配置（签名模式仅创建时选择，需 expected_revision）", "url, trusted_keys[], signature_format?, expected_revision")
         },
         "/api/plugins/sources/{id}/refresh": {
             "post": op_body("插件", "服务端拉取并保存源目录快照（单进程配额、大小上限与超时）", "expected_revision")
         },
         "/api/plugins/sources/{id}/verify": {
             "post": op_body("插件", "下载并校验指定版本的包/模块摘要与签名状态，仅预览不安装", "plugin_id, version, expected_source_revision, expected_snapshot_revision")
+        },
+        "/api/plugins/sources/{id}/upstream-task/verify": {
+            "post": op_body("插件", "只读校验固定官方目录任务原包和发布者签名；不保存审批预览、不安装、不执行", "plugin_id, version, release_ref, archive_sha256, expected_source_revision, expected_snapshot_revision, expected_catalog_sha256")
+        },
+        "/api/plugins/sources/{id}/upstream-task/stage": {
+            "post": op_body("插件", "保存已验证的官方任务原包与证据到独立保管表；不创建审批预览、不启用", "plugin_id, version, release_ref, archive_sha256, expected_source_revision, expected_snapshot_revision, expected_catalog_sha256")
+        },
+        "/api/plugins/sources/{id}/upstream-task/approval-review": {
+            "post": op_body("插件", "读取本地官方任务暂存证据和权限，不联网、不审批", "plugin_id, version, release_ref, archive_sha256, expected_source_revision, expected_snapshot_revision, expected_catalog_sha256")
+        },
+        "/api/plugins/sources/{id}/upstream-task/approve": {
+            "post": op_body("插件", "仅批准已核验的官方任务保管记录，生成不可变回执，不批准安装或执行", "candidate, expected_stage_sha256, expected_permissions_sha256, expected_approval_revision, confirm_permissions")
+        },
+        "/api/plugins/sources/{id}/upstream-task/revocation-review": {
+            "post": op_body("插件", "只读确认官方任务保管批准回执，不联网或撤销", "plugin_id, version")
+        },
+        "/api/plugins/sources/{id}/upstream-task/revoke": {
+            "post": op_body("插件", "明确撤销指定保管批准回执，不安装、启用或执行", "receipt, expected_receipt_sha256, expected_approval_revision, expected_revocation_revision, confirm_revocation, reason")
         },
         "/api/plugins/installs": {
             "get": op("插件", "列出插件已批准版本、启用状态与修订号（不表示运行器已接入）")
@@ -2062,6 +2167,14 @@ mod tests {
             &["get", "post", "put"],
         );
         add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/refresh",
+            &["post"],
+        );
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/inspect",
+            &["post"],
+        );
+        add(
             "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync",
             &["post"],
         );
@@ -2095,15 +2208,33 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/checkins", &["get"]);
+        add("/api/plugins/checkins/batch/preview", &["post"]);
+        add("/api/plugins/checkins/batch/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}", &["get"]);
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
         add("/api/plugins/checkins/accounts/{id}/capability", &["put"]);
+        add(
+            "/api/plugins/checkins/accounts/{id}/activity-capability",
+            &["get"],
+        );
+        add(
+            "/api/plugins/checkins/accounts/{id}/calendar-window",
+            &["get", "put"],
+        );
         add("/api/plugins/checkins/accounts/{id}/verify", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/history", &["get"]);
+        add("/api/plugins/checkins/history", &["get"]);
         add("/api/plugins/route-network", &["get"]);
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);
+        add("/api/plugins/route-channels/{id}/preview", &["post"]);
+        add("/api/plugins/route-channels/{id}/history", &["get"]);
+        add(
+            "/api/plugins/route-channels/{id}/rollback/preview",
+            &["post"],
+        );
+        add("/api/plugins/route-channels/{id}/rollback", &["post"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);
@@ -2116,6 +2247,18 @@ mod tests {
         add("/api/plugins/sources/{id}", &["put"]);
         add("/api/plugins/sources/{id}/refresh", &["post"]);
         add("/api/plugins/sources/{id}/verify", &["post"]);
+        add("/api/plugins/sources/{id}/upstream-task/verify", &["post"]);
+        add("/api/plugins/sources/{id}/upstream-task/stage", &["post"]);
+        add(
+            "/api/plugins/sources/{id}/upstream-task/approval-review",
+            &["post"],
+        );
+        add("/api/plugins/sources/{id}/upstream-task/approve", &["post"]);
+        add(
+            "/api/plugins/sources/{id}/upstream-task/revocation-review",
+            &["post"],
+        );
+        add("/api/plugins/sources/{id}/upstream-task/revoke", &["post"]);
         add("/api/plugins/installs", &["get"]);
         add("/api/plugins/installs/audit", &["get"]);
         add("/api/plugins/installs/{plugin_id}/approve", &["post"]);

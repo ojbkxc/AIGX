@@ -22,6 +22,7 @@ import {
   type NextStep,
 } from '../lib/pluginStatus';
 import './PluginOverview.css';
+import { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
 
 type Loaded<T> =
   | { kind: 'loading' }
@@ -99,7 +100,7 @@ type SourceRow = {
   id: string;
   url: string;
   revision: number;
-  snapshot: { revision: number; catalogSha256: string; schemaVersion: number; entries: number } | null;
+  snapshot: { revision: number; catalogSha256: string; schemaVersion: number; entries: number; discovered: number | null | undefined } | null;
 };
 
 function parseSources(data: Record<string, unknown>): SourceRow[] | null {
@@ -118,6 +119,7 @@ function parseSources(data: Record<string, unknown>): SourceRow[] | null {
         catalogSha256: str(snap.catalog_sha256) ?? '',
         schemaVersion: num(snap.schema_version) ?? 0,
         entries: Array.isArray(snap.entries) ? snap.entries.length : 0,
+        discovered: snap.upstream_discovery === undefined ? undefined : discoverySummary(snap.upstream_discovery) ?? null,
       } : null,
     });
   }
@@ -470,7 +472,9 @@ function PluginCenterSection({ sources, installs }: {
                   <summary>{t('源详情')}</summary>
                   <dl className="plugin-overview-meta">
                     <div><dt>{t('目录格式')}</dt><dd>{source.snapshot ? source.snapshot.schemaVersion : '—'}</dd></div>
-                    <div><dt>{t('目录条目数')}</dt><dd>{source.snapshot ? source.snapshot.entries : '—'}</dd></div>
+                    {source.snapshot?.discovered !== undefined
+                      ? <div><dt>{t('仅发现')}</dt><dd>{source.snapshot.discovered ?? '—'}</dd></div>
+                      : <div><dt>{t('目录条目数')}</dt><dd>{source.snapshot ? source.snapshot.entries : '—'}</dd></div>}
                     <div className="plugin-overview-wide">
                       <dt>{t('目录 SHA-256')}</dt>
                       <dd><code className="plugin-overview-hash">{source.snapshot?.catalogSha256 || '—'}</code></dd>
@@ -489,23 +493,22 @@ function PluginCenterSection({ sources, installs }: {
       {installs.kind === 'ready' && (
         <>
           <p className="plugin-overview-notice">
-            {t('运行器状态：')}
+            {t('全局运行器：')}
             {installs.value.runnerAttached || installs.value.runtimeAuthorized
               ? <Badge tone="success">{t('运行器已接入')}</Badge>
               : <Badge tone="warning">{t('运行器未就绪（不参与路由）')}</Badge>}
             <span className="plugin-overview-gap" />
-            {t('待审核或已批准安装不会自动显示为启用。')}
+            {t('全局运行器状态不能证明单个插件版本可用。')}
           </p>
           {installs.value.installs.length === 0 ? <p>{t('暂无插件安装记录。')}</p> : (
             <ul className="plugin-overview-list">
               {installs.value.installs.map(install => {
-                const runtimeAuthorized = installs.value.runtimeAuthorized;
-                const label = installStateLabel(install.state, runtimeAuthorized, t);
-                const tone = install.state === 'enabled' && runtimeAuthorized
-                  ? 'success'
-                  : install.state === 'approved' ? 'warning'
-                    : install.state === 'disabled' ? 'neutral'
-                      : install.state === 'uninstalled' ? 'neutral' : 'info';
+                // The list envelope covers the entire runner registry, not this version.
+                const label = install.state === 'enabled' && installs.value.runtimeAuthorized
+                  ? t('配置已启用 · 此版本运行状态未核验')
+                  : installStateLabel(install.state, false, t);
+                const tone = install.state === 'approved' ? 'warning'
+                  : install.state === 'disabled' || install.state === 'uninstalled' ? 'neutral' : 'info';
                 const active = install.versions.find(version => version.version === install.activeVersion);
                 return (
                   <li key={install.pluginId} data-testid={`overview-install-${install.pluginId}`}>

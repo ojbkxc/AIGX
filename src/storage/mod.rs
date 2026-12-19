@@ -925,6 +925,45 @@ impl FileStore {
         }
     }
 
+    /// Local plugin registry only. The dependency is not re-read through a
+    /// second store transaction and its row cannot be updated by the callback.
+    pub(crate) fn mutate_local_with_read_dependency<T, D, F>(
+        &self,
+        key: &str,
+        dependency_key: &str,
+        f: F,
+    ) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        D: DeserializeOwned,
+        F: FnOnce(Option<T>, Option<D>) -> anyhow::Result<(T, AtomicKvWrites)>,
+    {
+        match &self.inner {
+            FileStoreInner::Sqlite(s) => s.mutate_with_read_dependency(key, dependency_key, f),
+            #[cfg(feature = "postgres")]
+            FileStoreInner::Postgres(_) => anyhow::bail!("local plugin metadata unavailable"),
+        }
+    }
+
+    /// Local plugin registry only: strict insert-only audit/snapshot writes,
+    /// plus eviction of one prior configuration (never of audit entries).
+    pub(crate) fn mutate_with_pruned_history<T, F>(
+        &self,
+        key: &str,
+        prune: Option<&str>,
+        f: F,
+    ) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce(Option<T>) -> anyhow::Result<(T, AtomicKvWrites)>,
+    {
+        match &self.inner {
+            FileStoreInner::Sqlite(s) => s.mutate_with_pruned_history(key, f, prune),
+            #[cfg(feature = "postgres")]
+            FileStoreInner::Postgres(_) => anyhow::bail!("local plugin history unavailable"),
+        }
+    }
+
     /// Like [`Self::mutate_with_writes`], but the auxiliary writes may replace
     /// existing keys (credential tombstones). Journal-style callers should use
     /// the insert-only method above.

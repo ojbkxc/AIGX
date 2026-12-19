@@ -12,6 +12,7 @@ import {
   pluginPreviewInstallable,
   refreshPluginSource,
   savePluginSource,
+  supportsCatalogCategory,
   verifyPluginRelease,
   type InstallAction,
   type PluginAuditEvent,
@@ -20,6 +21,7 @@ import {
   type PluginSource,
   type TrustedKey,
 } from '../api/pluginCenter';
+import PluginSourceDiscovery, { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
 import './PluginCenter.css';
 
 type LoadState = 'closed' | 'loading' | 'ready' | 'disabled' | 'error';
@@ -200,17 +202,20 @@ export default function PluginCenter(): JSX.Element {
     void perform(`refresh:${source.id}`, async signal => {
       const refreshed = await refreshPluginSource(source.id, source.revision, signal);
       if (signal.aborted) return;
-      await reloadAfter(signal);
-      if (signal.aborted) return;
+      // The refresh response commits a new snapshot. Drop the old preview even
+      // if reloading the separate install/audit lists subsequently fails.
+      setSources(rows => rows.map(row => row.id === refreshed.id ? refreshed : row));
       setSelectedSourceId(refreshed.id);
       setPreview(null);
+      await reloadAfter(signal);
+      if (signal.aborted) return;
       setNotice(t('目录快照已刷新。'));
     });
   };
 
   const verifyRelease = (source: PluginSource, pluginId: string, version: string): void => {
     const snapshotRevision = source.snapshot?.revision;
-    if (!snapshotRevision) return;
+    if (!snapshotRevision || source.snapshot?.upstream_discovery !== undefined) return;
     const label = `verify:${pluginId}:${version}`;
     void perform(label, async signal => {
       const verified = await verifyPluginRelease(source.id, {
@@ -299,7 +304,7 @@ export default function PluginCenter(): JSX.Element {
 
   const stateLabel = (stateValue: PluginInstall['state']): string => {
     switch (stateValue) {
-      case 'enabled': return t('已启用');
+      case 'enabled': return t('配置已启用');
       case 'approved': return t('已批准');
       case 'disabled': return t('已禁用');
       default: return t('已卸载');
@@ -313,6 +318,12 @@ export default function PluginCenter(): JSX.Element {
         <p className="form-hint">
           {t('管理员配置 HTTPS 插件源、目录快照、包校验预览与安装生命周期。校验只是预览，批准安装与启用分开；不改变原生请求。')}
         </p>
+        <details className="plugin-center-entry">
+          <summary>{t('Magpie 社区插件能在哪里使用？')}</summary>
+          <p>{t('这里管理 HTTPS 目录源。npm 包名（如 @scope/name）、目录条目标识和插件提供的供应商标识是不同字段，请勿互相替代。')}</p>
+          <p>{t('此页不提供 Magpie 社区包安装。清单预览不代表已验签、已授权或运行器可用。')}</p>
+          <a href="/plugin-compatibility">{t('查看插件兼容性与验证证据')}</a>
+        </details>
         {state === 'closed' && (
           <>
             <p className="form-hint">{t('插件中心默认收起；打开后才会读取插件源、校验预览与安装状态。')}</p>
@@ -373,9 +384,11 @@ export default function PluginCenter(): JSX.Element {
                         <strong>{source.id}</strong> <span className="form-hint">{t('修订 {{revision}}', { revision: source.revision })}</span>
                         <br /><code>{source.url}</code>
                         <br /><span className="form-hint">
-                          {source.snapshot
-                            ? t('目录修订 {{revision}} · 条目 {{count}}', { revision: source.snapshot.revision, count: source.snapshot.entries.length })
-                            : t('尚无目录快照')}
+                          {source.snapshot?.upstream_discovery !== undefined
+                            ? t('目录发现 · {{entries}} 项', { entries: discoverySummary(source.snapshot.upstream_discovery) ?? '—' })
+                            : source.snapshot
+                              ? t('目录修订 {{revision}} · 条目 {{count}}', { revision: source.snapshot.revision, count: source.snapshot.entries.length })
+                              : t('尚无目录快照')}
                         </span>
                         {source.snapshot && <><br /><code className="plugin-center-digest">{source.snapshot.catalog_sha256}</code></>}
                       </div>
@@ -395,7 +408,9 @@ export default function PluginCenter(): JSX.Element {
             {activeSource && (
               <section className="plugin-center-section" aria-labelledby={`${prefix}-catalog`}>
                 <h4 id={`${prefix}-catalog`}>{t('目录条目')} · {activeSource.id}</h4>
-                {!snapshot ? <p>{t('尚无目录快照，请先刷新目录。')}</p> : (
+                {!snapshot ? <p>{t('尚无目录快照，请先刷新目录。')}</p> : snapshot.upstream_discovery !== undefined
+                  ? <PluginSourceDiscovery key={JSON.stringify([activeSource.id,activeSource.revision,snapshot.revision,snapshot.catalog_sha256])} value={snapshot.upstream_discovery} snapshotRevision={snapshot.revision} source={pending?undefined:activeSource}/>
+                  : (
                   <>
                     <p className="form-hint">
                       {t('目录快照 {{revision}} · {{count}} 项 · 只按明确选择的版本校验，不自动挑选版本。', {
@@ -413,6 +428,7 @@ export default function PluginCenter(): JSX.Element {
                               {' '}<code>{entry.category}</code>
                               {!entry.enabled && <> <Badge tone="warning">{t('已禁用')}</Badge></>}
                             </summary>
+                            {!supportsCatalogCategory(entry.category) && <p className="form-hint">{t('此插件类别仅供查看，当前不能校验或安装。')}</p>}
                             {entry.omitted_releases > 0 && <p className="form-hint">{t('部分版本声明未通过目录校验，已省略。')}</p>}
                             {entry.releases.length === 0 ? <p>{t('没有可校验的版本声明。')}</p> : (
                               <ul className="plugin-center-list">
@@ -427,7 +443,7 @@ export default function PluginCenter(): JSX.Element {
                                     <div className="plugin-center-actions">
                                       <Button variant="outline" size="sm"
                                         loading={busy === `verify:${entry.id}:${release.version}`}
-                                        disabled={pending || !entry.enabled || !release.enabled}
+                                        disabled={pending || !supportsCatalogCategory(entry.category) || !entry.enabled || !release.enabled}
                                         onClick={() => verifyRelease(activeSource, entry.id, release.version)}>
                                         {t('校验版本')}
                                       </Button>
@@ -516,7 +532,7 @@ export default function PluginCenter(): JSX.Element {
 
             <section className="plugin-center-section" aria-labelledby={`${prefix}-installs`}>
               <h4 id={`${prefix}-installs`}>{t('已安装插件与版本')}</h4>
-              <p className="form-hint">{t('运行器尚未接入；启用只记录生命周期状态，不影响原生请求。')}</p>
+              <p className="form-hint">{t('此处显示安装配置，不代表此版本已通过运行验收或可参与路由。')}</p>
               {installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : (
                 <div className="plugin-center-installs">
                   {installs.map(install => (
@@ -524,7 +540,7 @@ export default function PluginCenter(): JSX.Element {
                       <header className="plugin-center-heading">
                         <div>
                           <strong>{install.plugin_id}</strong>{' '}
-                          <Badge tone={install.state === 'enabled' ? 'success' : install.state === 'disabled' ? 'warning' : 'neutral'}>
+                          <Badge tone={install.state === 'enabled' ? 'info' : install.state === 'disabled' ? 'warning' : 'neutral'}>
                             {stateLabel(install.state)}
                           </Badge>
                           <span className="form-hint"> · {t('修订 {{revision}}', { revision: install.revision })}</span>

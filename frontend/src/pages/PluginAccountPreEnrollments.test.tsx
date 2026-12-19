@@ -29,7 +29,7 @@ describe('plugin catalog publication blockers', () => {
 });
 
 describe('plugin route network', () => {
-  it('shows channel ordering and exclusion reasons and saves versioned channel config', async () => {
+  it('keeps the saved read-only view and links channel editing to the canonical workspace', async () => {
     const accountId = '00000000-0000-4000-8000-000000000001';
     const network = (routeVersion: number, revision: number, available: boolean) => ({
       route_version: routeVersion, runner_ready: true,
@@ -72,19 +72,10 @@ describe('plugin route network', () => {
     await screen.findByText('Route E2E');
     expect(screen.getAllByText(/路由渠道中的账号已停用/).length).toBeGreaterThan(0);
     expect(screen.getByText('路由快照版本').nextSibling?.textContent).toBe('4');
-    fireEvent.click(screen.getByRole('button', { name: '编辑该渠道' }));
-    fireEvent.click(screen.getByRole('button', { name: '保存路由渠道' }));
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(
-      '/api/plugins/route-channels/route-e2e',
-      expect.objectContaining({ method: 'PUT' }),
-    ));
-    const call = fetch.mock.calls.find(([url]) => url === '/api/plugins/route-channels/route-e2e')!;
-    const body = JSON.parse(String(call[1]?.body));
-    expect(body).toEqual({
-      expected_revision: 2, name: 'Route E2E', mode: 'ordinary',
-      accounts: [{ account_id: accountId, role: 'primary', priority: 10, weight: 2, available: false }],
-    });
-    await screen.findByText('路由渠道已保存。');
+    expect(screen.getByRole('link', {name:'编辑该渠道'}).getAttribute('href')).toBe('/routing?tab=plugins&channel=route-e2e');
+    expect(screen.getByRole('link', {name:'打开插件路由工作区'}).getAttribute('href')).toBe('/routing?tab=plugins');
+    expect(screen.queryByRole('button', {name:'保存路由渠道'})).toBeNull();
+    expect(fetch.mock.calls.some(([,init]) => init?.method === 'PUT')).toBe(false);
   });
 });
 
@@ -120,6 +111,44 @@ describe('plugin account lifecycle', () => {
     expect(screen.queryByRole('button', { name: /登录|刷新凭据/ })).toBeNull();
     expect(fetch.mock.calls).toHaveLength(1);
     expect(fetch).toHaveBeenCalledWith('/api/plugins/accounts/pre-enrollments', expect.objectContaining({ method: 'GET' }));
+  });
+
+  it('synchronizes only the selected account revisions without publishing', async () => {
+    const source = {
+      id: 'agent2api-wasm-atomcode', version: '0.1.0-beta.2', target: 'wasm32-unknown-unknown',
+      catalog_sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), archive_bytes: 1234,
+    };
+    const account = {
+      id: '00000000-0000-4000-8000-000000000001', instance_id: '00000000-0000-4000-8000-000000000003',
+      revision: 1, status: 'pre_enrolled', runtime_authorized: false, source_lock: source,
+    };
+    let catalog: Record<string, unknown> = {
+      instance_id: account.instance_id, account_id: account.id, account_revision: 1,
+      source_lock: source, catalog_revision: 1, model_ids: ['m1'], origin: 'manual_staging',
+      state: 'draft', approved_model_ids: [], approved_aliases: [], sync_state: 'manual', sync_error: null,
+      route_preflight: [{ model_id: 'm1', route_eligible: false, reason: 'model_not_approved' }],
+      publication_blockers: ['model_not_approved'], published: false, customer_visible: false,
+      route_eligible: false, route_version: 0, published_models: [],
+    };
+    const data = (value: unknown) => ({ success: true, data: value });
+    const writes: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/sync')) {
+        writes.push(JSON.parse(String(init?.body)));
+        catalog = { ...catalog, catalog_revision: 2, origin: 'plugin_sync', model_ids: ['account-model'], sync_state: 'fresh' };
+      }
+      return { ok: true, status: 200, json: async () => data(url.endsWith('pre-enrollments') ? { accounts: [account] } : { catalog }) };
+    }));
+    render(<PluginAccountPreEnrollments />);
+    fireEvent.click(await screen.findByRole('button', { name: '模型草稿' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: '同步方式' }), { target: { value: 'sync' } });
+    const sync = await screen.findByRole('button', { name: '同步此账号的模型' });
+    expect((sync as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: /从此账号同步/ }));
+    fireEvent.click(sync);
+    await screen.findByText('已同步此账号的上游模型，请核对草稿。');
+    expect(writes).toEqual([{ expected_account_revision: 1, expected_catalog_revision: 1 }]);
+    expect((screen.getByRole('button', { name: '同步此账号的模型' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('shows the route preflight and requires explicit review before publishing', async () => {

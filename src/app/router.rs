@@ -675,6 +675,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
                 .post(api::admin::plugin_catalog::account_registry::change_catalog),
         )
         .route(
+            "/api/plugins/accounts/pre-enrollments/:id/catalog/refresh",
+            post(api::admin::plugin_catalog::account_registry::refresh_catalog),
+        )
+        .route(
+            "/api/plugins/accounts/pre-enrollments/:id/catalog/inspect",
+            post(api::admin::plugin_catalog::account_registry::inspect_catalog),
+        )
+        .route(
             "/api/plugins/accounts/pre-enrollments/:id/catalog/sync",
             post(api::admin::plugin_catalog::account_registry::sync_catalog),
         )
@@ -736,6 +744,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::checkin::list),
         )
         .route(
+            "/api/plugins/checkins/batch/preview",
+            post(api::admin::plugin_catalog::checkin::batch_preview),
+        )
+        .route(
+            "/api/plugins/checkins/batch/run",
+            post(api::admin::plugin_catalog::checkin::batch_run),
+        )
+        .route(
             "/api/plugins/checkins/accounts/:id",
             get(api::admin::plugin_catalog::checkin::detail),
         )
@@ -748,12 +764,25 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             put(api::admin::plugin_catalog::checkin::schedule),
         )
         .route(
+            "/api/plugins/checkins/accounts/:id/calendar-window",
+            get(api::admin::plugin_catalog::checkin::calendar)
+                .put(api::admin::plugin_catalog::checkin::calendar),
+        )
+        .route(
+            "/api/plugins/checkins/accounts/:id/activity-capability",
+            get(api::admin::plugin_catalog::checkin::activity_capability),
+        )
+        .route(
             "/api/plugins/checkins/accounts/:id/capability",
             put(api::admin::plugin_catalog::checkin::capability),
         )
         .route(
             "/api/plugins/checkins/accounts/:id/verify",
             post(api::admin::plugin_catalog::checkin::verify),
+        )
+        .route(
+            "/api/plugins/checkins/history",
+            get(api::admin::plugin_catalog::checkin::history_index),
         )
         .route(
             "/api/plugins/checkins/accounts/:id/history",
@@ -766,6 +795,22 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/route-preview",
             get(api::admin::plugin_catalog::account_registry::route_preview),
+        )
+        .route(
+            "/api/plugins/route-channels/:id/history",
+            get(api::admin::plugin_catalog::account_registry::route_channel_history),
+        )
+        .route(
+            "/api/plugins/route-channels/:id/rollback/preview",
+            post(api::admin::plugin_catalog::account_registry::preview_rollback_channel),
+        )
+        .route(
+            "/api/plugins/route-channels/:id/rollback",
+            post(api::admin::plugin_catalog::account_registry::rollback_channel),
+        )
+        .route(
+            "/api/plugins/route-channels/:id/preview",
+            post(api::admin::plugin_catalog::account_registry::preview_route_channel),
         )
         .route(
             "/api/plugins/route-channels/:id",
@@ -822,6 +867,30 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/sources/:id/verify",
             post(api::admin::plugin_catalog::center::verify_release),
+        )
+        .route(
+            "/api/plugins/sources/:id/upstream-task/verify",
+            post(api::admin::plugin_catalog::center::verify_official_task_read_only),
+        )
+        .route(
+            "/api/plugins/sources/:id/upstream-task/stage",
+            post(api::admin::plugin_catalog::center::stage_official_task),
+        )
+        .route(
+            "/api/plugins/sources/:id/upstream-task/approval-review",
+            post(api::admin::plugin_catalog::center::review_official_task_custody),
+        )
+        .route(
+            "/api/plugins/sources/:id/upstream-task/approve",
+            post(api::admin::plugin_catalog::center::approve_official_task_custody),
+        )
+        .route(
+            "/api/plugins/sources/:id/upstream-task/revocation-review",
+            post(api::admin::plugin_catalog::center::review_official_task_revocation),
+        )
+        .route(
+            "/api/plugins/sources/:id/upstream-task/revoke",
+            post(api::admin::plugin_catalog::center::revoke_official_task_custody),
         )
         .route(
             "/api/plugins/installs",

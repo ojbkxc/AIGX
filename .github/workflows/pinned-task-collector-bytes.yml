@@ -1,0 +1,47 @@
+name: Pinned task and collector package bytes
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/pinned-task-collector-bytes.yml
+      - tools/verify_pinned_task_collector.py
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/pinned-task-collector-bytes.yml
+      - tools/verify_pinned_task_collector.py
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check exact publisher bytes without extracting or running guests
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --retry 2 --connect-timeout 10 --max-time 35 --max-filesize "$2" "$3" \
+              | python3 tools/verify_pinned_task_collector.py "$1"
+          }
+          base='https://agent2api.dev/downloads/plugins'
+          verify task 10625 "$base/agent2api-task-ai-status-watch/task-ai-status-watch-v1.0.0/agent2api-task-ai-status-watch-1.0.0-task-script.zip"
+          verify collector 80614 "$base/agent2api-collector-claude-code/collector-claude-code-v0.1.0/agent2api-collector-claude-code-0.1.0-wasm32-unknown-unknown.zip"
+      - name: A short ZIP-like input must not be accepted as evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          for family in task collector; do
+            if printf 'PK' | python3 tools/verify_pinned_task_collector.py "$family"; then
+              exit 1
+            fi
+          done
