@@ -1,0 +1,49 @@
+name: Magpie synthetic OCI transport
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/magpie-synthetic-transport.yml
+      - tests/magpie-discovery/synthetic-transport.*
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/magpie-synthetic-transport.yml
+      - tests/magpie-discovery/synthetic-transport.*
+
+permissions:
+  contents: read
+
+jobs:
+  transport:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      OCI_BASE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Bind no host files and exchange synthetic stdio descriptors with fixed Bun
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-magpie-transport.XXXXXX")"
+          tag="aigx-magpie-transport:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'docker image rm "$tag" >/dev/null 2>&1 || true; rm -rf -- "$stage"' EXIT
+          mkdir "$stage/image"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 100 --max-filesize 52000000 -o "$stage/bun.zip" \
+            'https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip'
+          printf '%s  %s\n' 94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb \
+            "$stage/bun.zip" | sha256sum --check --strict
+          unzip -p "$stage/bun.zip" bun-linux-x64/bun > "$stage/image/bun"
+          install -m 0444 tests/magpie-discovery/synthetic-transport.mjs "$stage/image/probe.mjs"
+          printf 'FROM %s\nCOPY --chmod=0555 bun /fixture/bun\nCOPY --chmod=0444 probe.mjs /fixture/probe.mjs\n' \
+            "$OCI_BASE" > "$stage/image/Dockerfile"
+          docker pull --platform linux/amd64 "$OCI_BASE"
+          docker build --platform linux/amd64 --network none --pull=false -t "$tag" "$stage/image"
+          image="$(docker image inspect --format '{{.Id}}' "$tag")"
+          python3 -I tests/magpie-discovery/synthetic-transport.py "$image"
