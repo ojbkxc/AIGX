@@ -941,6 +941,8 @@ impl<'a> Registry<'a> {
                     }
                     if previous.source_revision == source_revision
                         && previous.catalog_sha256 == parsed.catalog_sha256
+                        && previous.upstream_discovery.as_ref().map(|row| row.feed_kind)
+                            == parsed.upstream_discovery.as_ref().map(|row| row.feed_kind)
                     {
                         // Identical payload doesn't invalidate review tokens.
                         return Ok((book, Vec::new()));
