@@ -81,8 +81,28 @@ describe('plugin provider accounts', () => {
     expect(within(row).getByText(/当前页面不支持此登录方式/)).toBeTruthy();
     expect(screen.queryByText('secret-unsupported-payload')).toBeNull();
     expect(screen.getByRole('link', { name: '查看此账号的模型' }).getAttribute('href'))
-      .toBe('/channels?tab=plugin-accounts&account=' + disabledId);
+      .toBe('/channels?tab=plugin-accounts&account=' + disabledId + '&fromProvider=' + activeId);
     expect(screen.getByRole('button', { name: '续期' })).toBeTruthy();
+  });
+
+  it.each([
+    ['exact pair', disabledId, activeId, true],
+    ['swapped identifiers', activeId, disabledId, false],
+    ['unrelated provider', disabledId, pendingId, false],
+    ['invalid catalog account', 'invalid', activeId, false],
+  ] as const)('validates account navigation: %s', async (_, catalog, provider, valid) => {
+    const url = window.location.href;
+    try {
+      window.history.replaceState({}, '', '/channels?tab=provider-accounts&catalogAccount=' + catalog + '&providerAccount=' + provider);
+      vi.stubGlobal('fetch', vi.fn(async () => ok({ accounts: [
+        account(pendingId, 'tenant-a'), { ...active(activeId, 'tenant-b'), pre_enroll_account_id: disabledId },
+      ] })));
+      render(<PluginProviderAccounts />);
+      await screen.findByText('正在查看指定账号。');
+      expect(!!screen.queryByText(activeId)).toBe(valid);
+      expect(screen.queryByText(pendingId)).toBeNull();
+      expect(!!screen.queryByText('无法唯一确认关联的插件账号。')).toBe(!valid);
+    } finally { window.history.replaceState({}, '', url); }
   });
 
   it('shows server-side status and renders challenges as inert text', async () => {
@@ -192,7 +212,7 @@ describe('plugin provider accounts', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '撤销上游账号' }));
     await waitFor(() => expect(screen.getByText('账号已撤销，服务端凭据已销毁。')).toBeTruthy());
     await waitFor(() => expect(screen.queryByRole('button', { name: '授权登录' })).toBeNull());
-    expect(screen.getByText('已撤销')).toBeTruthy();
+    expect(within(screen.getByTestId('plugin-provider-account-results')).getByText('已撤销')).toBeTruthy();
   });
 
   it('rejects inconsistent dispatch receipts instead of rendering them', async () => {
@@ -260,7 +280,7 @@ describe('plugin provider accounts', () => {
     fireEvent.click(screen.getByRole('button', { name: '继续检查' }));
     await screen.findByText('授权登录已完成，服务端凭据已保存。');
     await screen.findByRole('button', { name: '续期' });
-    expect(screen.getByText('已授权')).toBeTruthy();
+    expect(within(screen.getByTestId('plugin-provider-account-results')).getByText('已授权')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '提交' })).toBeNull();
     expect(container.querySelector('script')).toBeNull();
     expect(container.innerHTML).not.toContain('driver-context');
@@ -395,7 +415,7 @@ describe('plugin provider accounts', () => {
       await screen.findByText(reply.notice);
     }
     expect(index).toBe(4);
-    expect(screen.getByText('已授权')).toBeTruthy();
+    expect(within(screen.getByTestId('plugin-provider-account-results')).getByText('已授权')).toBeTruthy();
   });
 
   it('reports cancelled login steps and an unavailable login runner', async () => {
@@ -428,10 +448,10 @@ describe('plugin provider accounts', () => {
     await screen.findByText('Open the upstream page manually.');
     fireEvent.click(screen.getByRole('button', { name: '继续检查' }));
     await screen.findByText('登录已取消，未保存凭据。');
-    expect(screen.getByText('待登录')).toBeTruthy();
+    expect(within(screen.getByTestId('plugin-provider-account-results')).getByText('待登录')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '授权登录' }));
     await screen.findByText('运行器尚未就绪，无法开始授权登录。');
-    expect(screen.getByText('待登录')).toBeTruthy();
+    expect(within(screen.getByTestId('plugin-provider-account-results')).getByText('待登录')).toBeTruthy();
   });
 
   it('renders sms challenges and sends and verifies codes', async () => {

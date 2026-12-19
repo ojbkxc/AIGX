@@ -1,0 +1,63 @@
+import { expect, loginAsAdmin, loginAsUser, test } from './fixtures';
+import { emptyPluginState, installPluginMock } from './pluginFixtures';
+
+// Browser navigation contracts only: these are local API fixtures, not evidence
+// that any upstream package, supplier account or customer route actually works.
+const workspaces = [
+  ['插件安装管理', '/plugin-installations'],
+  ['插件账号', '/channels?tab=provider-accounts'],
+  ['插件账号预登记与模型审核', '/channels?tab=plugin-accounts'],
+  ['模型管理', '/model-manage'],
+  ['路由网络', '/routing'],
+  ['上游签到', '/channels/checkins'],
+] as const;
+
+test('admin can traverse all plugin workspaces without submitting changes or invoking a model', async ({ page }) => {
+  await loginAsAdmin(page);
+  const state = emptyPluginState();
+  state.checkins = [{
+    account_id: 'fixture-account', plugin_id: 'fixture-provider', plugin_version: '1.0',
+    package_digest: 'b'.repeat(64), account_revision: 1, account_active: true,
+    capability: { state: 'unsupported', reason: 'provider_declares_no_checkin', method: null, declared: null },
+    plan: { cron: '0 8 * * *', timezone: 'Asia/Shanghai', auto_enabled: false, revision: 0, exists: false, updated_utc_ms: null },
+    latest: null, history_count: 0,
+  }];
+  await installPluginMock(page, state);
+  const unexpected: string[] = [];
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname;
+    if ((path.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method())) || path.startsWith('/v1/'))
+      unexpected.push(req.method() + ' ' + path);
+  });
+  await page.goto('/plugin-center');
+  for (const [label, url] of workspaces) {
+    const link = page.getByTestId('plugin-overview-page').getByRole('link', { name: label, exact: true }).first();
+    await expect(link).toHaveAttribute('href', url);
+    await link.click();
+    await expect(page).toHaveURL(current => current.pathname + current.search === url);
+    await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
+    if (url === '/channels/checkins') {
+      const row = page.getByRole('link', { name: 'fixture-provider · fixture-account' });
+      await expect(row.locator('..')).toContainText('不支持签到');
+      await expect(row.locator('..')).toContainText('自动签到关闭');
+    }
+    await page.goBack();
+    await expect(page.getByTestId('plugin-overview-page')).toBeVisible();
+  }
+  expect(unexpected).toEqual([]);
+});
+
+test('customer direct links to plugin management never load private plugin data', async ({ page }) => {
+  await loginAsUser(page);
+  const privateRequests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/plugins/')) privateRequests.push(path);
+  });
+  for (const path of ['/plugin-center', '/plugin-installations', '/channels?tab=provider-accounts',
+    '/channels?tab=plugin-accounts', '/routing?tab=plugins', '/channels/checkins?account=fixture-account']) {
+    await page.goto(path);
+    await expect(page.getByRole('heading', { name: '无权访问' })).toBeVisible();
+  }
+  expect(privateRequests).toEqual([]);
+});

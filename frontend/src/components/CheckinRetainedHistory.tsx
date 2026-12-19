@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
@@ -49,8 +49,7 @@ async function query(q:URLSearchParams,signal:AbortSignal){
 }
 function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
 export default function CheckinRetainedHistory({plugins}:{plugins:string[]}){
-  const {t}=useTranslation(),id=useId();
-  const [open,setOpen]=useState(false);
+  const {t}=useTranslation();
   const [plugin,setPlugin]=useState('');
   const [source,setSource]=useState('');
   const [outcome,setOutcome]=useState('');
@@ -104,10 +103,7 @@ export default function CheckinRetainedHistory({plugins}:{plugins:string[]}){
     }finally{if(!ctrl.signal.aborted){inflight.current=null;setLoading(false);}}
   };
   const edit=()=>{setPage(null);setFilters(null);setError('');};
-  return <div className="space-y-3">
-    <Button size="sm" variant="outline" aria-expanded={open} aria-controls={id} disabled={loading}
-      onClick={()=>setOpen(v=>!v)}>{t('跨账号签到历史')}</Button>
-    {open&&<section id={id} aria-label={t('跨账号签到历史')} className="space-y-3">
+  return <section aria-label={t('跨账号签到历史')} className="space-y-3">
       <form className="space-y-2" onSubmit={e=>{e.preventDefault();void load(false);}}>
         <div className="grid gap-2 sm:grid-cols-3">
           <Select label={t('插件')} value={plugin} disabled={loading} onChange={e=>{edit();setPlugin(e.target.value);}}>
@@ -131,13 +127,12 @@ export default function CheckinRetainedHistory({plugins}:{plugins:string[]}){
         {!page.rows.length&&<p>{t('筛选范围内没有已保留的签到记录。')}</p>}
         <ul className="divide-y">{page.rows.map(r=><li key={eventKey(r)} className="flex flex-wrap items-center gap-2 py-2">
           <time dateTime={new Date(r.event.at_utc_ms).toISOString()}>{new Date(r.event.at_utc_ms).toISOString().slice(0,16).replace('T',' ')} UTC</time>
-          <Link className="break-all underline" to={'?account='+encodeURIComponent(r.account_id)}>{r.current_plugin_id} · {r.account_id}</Link>
+          <Link className="break-all underline" to={'?tab=history&account='+encodeURIComponent(r.account_id)}>{r.current_plugin_id} · {r.account_id}</Link>
           <span>{r.event.trigger==='manual'?t('手动签到'):r.event.trigger==='scheduled'?t('定时计划'):t('配置变更')}</span>
           <span>{Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}</span>
           {r.event.occurrence_day&&<span>{t('账号本地日期')} {r.event.occurrence_day}</span>}
         </li>)}</ul>
         {page.cursor&&<Button size="sm" variant="outline" loading={loading} onClick={()=>void load(true)}>{t('加载更多记录')}</Button>}
       </>}
-    </section>}
-  </div>;
+    </section>;
 }

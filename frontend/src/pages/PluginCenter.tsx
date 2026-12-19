@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Badge, Button, Input } from '../components/ui';
@@ -313,6 +313,7 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
     entry.id, entry.name ?? '', entry.category, ...entry.releases.map(release => release.version),
   ])) ?? [];
   const installQuery = installSearch.trim().toLowerCase();
+  const installByPlugin = useMemo(() => new Map(installs.map(item => [item.plugin_id, item])), [installs]);
   const visibleInstalls = installQuery ? installs.filter(install =>
     [install.plugin_id, ...Object.values(install.versions).flatMap(record => [record.version, record.source_id])]
       .some(field => field.toLowerCase().includes(installQuery))) : installs;
@@ -452,13 +453,31 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
                             {entry.omitted_releases > 0 && <p className="form-hint">{t('部分版本声明未通过目录校验，已省略。')}</p>}
                             {entry.releases.length === 0 ? <p>{t('没有可校验的版本声明。')}</p> : (
                               <ul className="plugin-center-list">
-                                {entry.releases.map(release => (
+                                {entry.releases.map(release => {
+                                  const install = installByPlugin.get(entry.id);
+                                  const record = install?.versions[release.version];
+                                  const matches = record?.version === release.version && record.source_id === activeSource.id
+                                    && record.archive_sha256 === release.sha256 && record.archive_bytes === release.size;
+                                  return (
                                   <li key={release.version} className="plugin-center-row">
                                     <div className="plugin-center-row-main">
                                       <code>{release.version}</code>
                                       {release.prerelease && <> <Badge tone="neutral">{t('预发布')}</Badge></>}
                                       {!release.enabled && <> <Badge tone="warning">{t('已禁用')}</Badge></>}
-                                      <br /><span className="form-hint">{release.target} · {release.size} B · {release.sha256.slice(0, 16)}…</span>
+                                      <details className="plugin-version-origin">
+                                        <summary>{t('版本详情')}</summary>
+                                        <dl>
+                                          <dt>{t('来源')}</dt><dd>{activeSource.id}</dd>
+                                          <dt>{t('目标')}</dt><dd>{release.target}</dd>
+                                          <dt>SHA-256 · {release.size} B</dt><dd><code style={{ overflowWrap: 'anywhere' }}>{release.sha256}</code></dd>
+                                          <dt>{t('版本记录')}</dt><dd>{!matches ? t('没有与此来源和归档匹配的记录')
+                                            : install?.state === 'uninstalled' ? t('已卸载')
+                                            : !record.installed ? t('已批准，未安装')
+                                            : install?.state === 'enabled' && install.active_version === release.version
+                                              ? t('已安装，配置已启用') : t('已安装，配置未启用')}</dd>
+                                        </dl>
+                                        <p className="form-hint">{t('目录和安装记录不能证明插件正在运行。')}</p>
+                                      </details>
                                     </div>
                                     <div className="plugin-center-actions">
                                       <Button variant="outline" size="sm"
@@ -469,7 +488,8 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
                                       </Button>
                                     </div>
                                   </li>
-                                ))}
+                                  );
+                                })}
                               </ul>
                             )}
                           </details>

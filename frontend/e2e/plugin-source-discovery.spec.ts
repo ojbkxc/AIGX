@@ -94,3 +94,31 @@ test('常规插件中心拒绝 E2E 专用的非 HTTPS 源', async ({page,pageErr
   await expect(center.getByRole('button',{name:'查看目录',exact:true})).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });
+
+test('插件安装页按精确版本显示来源与归档，查看详情不修改配置', async ({page,pageErrors}) => {
+  await loginAsAdmin(page);
+  const sha='c'.repeat(64);
+  const source={id:'custom',url:'https://plugins.example.test/catalog.json',revision:1,trusted_keys:[],snapshot:{
+    revision:1,source_revision:1,catalog_sha256:'b'.repeat(64),fetched_at_utc_ms:1,schema_version:2,omitted_entries:0,
+    entries:[{id:'fixture',name:'Fixture',category:'agent',enabled:true,omitted_releases:0,releases:[{
+      version:'1.0.0',enabled:true,prerelease:false,target:'wasm32-unknown-unknown',asset_url:'https://plugins.example.test/package.zip',
+      size:10,sha256:sha,signature:{state:'absent'},
+    }]}],
+  }};
+  const writes:string[]=[];
+  page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/plugins/')&&r.method()!=='GET') writes.push(r.url());});
+  await page.route('**/api/plugins/sources',r=>r.fulfill({json:{success:true,data:{
+    mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,sources:[source]}}}));
+  await page.route('**/api/plugins/installs',r=>r.fulfill({json:{success:true,data:{
+    mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[]}}}));
+  await page.route('**/api/plugins/installs/audit',r=>r.fulfill({json:{success:true,data:{mode:'plugin_center_audit',events:[]}}}));
+  await page.goto('/plugin-installations');
+  const catalog=page.getByRole('region',{name:'目录条目 · custom'});
+  await catalog.locator('summary').filter({hasText:'Fixture'}).click();
+  await catalog.getByText('版本详情',{exact:true}).click();
+  await expect(catalog.getByText(sha,{exact:true})).toBeVisible();
+  await expect(catalog.getByText('没有与此来源和归档匹配的记录')).toBeVisible();
+  await expect(catalog.getByText('目录和安装记录不能证明插件正在运行。')).toBeVisible();
+  expect(writes).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

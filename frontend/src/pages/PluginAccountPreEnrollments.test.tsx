@@ -125,6 +125,7 @@ describe('plugin account lifecycle', () => {
     render(<PluginAccountPreEnrollments />);
     const row = (await screen.findByText(first.id)).closest('li')!;
     const revokedRow = screen.getByText(second.id).closest('li')!;
+    expect(within(row).getByRole('link', { name: '查看关联的插件账号' }).getAttribute('href')).toBe('/channels?tab=provider-accounts&catalogAccount=' + first.id);
     fireEvent.click(within(row).getByText('账号详情'));
     fireEvent.click(within(revokedRow).getByText('账号详情'));
     expect(within(row).getByText(source.archive_sha256)).toBeTruthy();

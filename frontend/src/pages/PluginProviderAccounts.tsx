@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
+import { PluginProviderAccountExplorer } from '../components/plugins/PluginProviderAccountExplorer';
 import { Button, Card, Select, SkeletonList } from '../components/ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../api/pluginPreview';
@@ -1052,6 +1053,17 @@ export default function PluginProviderAccounts(): JSX.Element {
   const boundChannel = readyCreate && selectedChannel !== '' ? readyCreate.channels[Number(selectedChannel)] : undefined;
   const boundLock = readyCreate && selectedLock !== '' ? readyCreate.locks[Number(selectedLock)] : undefined;
 
+  const params = new URLSearchParams(window.location.search);
+  const catalog = params.get('catalogAccount');
+  const origin = params.get('providerAccount');
+  const focused = catalog !== null || origin !== null;
+  const accounts = state.kind === 'ready' ? state.accounts : [];
+  const matches = !focused ? accounts : accounts.filter(a =>
+    catalog !== null && UUID.test(catalog) && params.getAll('catalogAccount').length === 1 &&
+    params.getAll('providerAccount').length <= 1 && a.pre_enroll_account_id === catalog &&
+    (origin === null || (UUID.test(origin) && a.id === origin)));
+  const visible = focused && matches.length !== 1 ? [] : matches;
+
   return (
     <Card>
       <h2 className="mb-1 text-base font-semibold">{t('插件账号')}</h2>
@@ -1067,9 +1079,10 @@ export default function PluginProviderAccounts(): JSX.Element {
         }}>{t('刷新列表')}</Button>
       )}
       {state.kind === 'ready' && <>
-        {state.accounts.length === 0 ? <p>{t('暂无插件上游账号。')}</p> : (
-          <ul className="my-3 flex list-none flex-col gap-3 p-0">
-            {state.accounts.map(account => (
+        {focused && <p>{t('正在查看指定账号。')} <a href="/channels?tab=provider-accounts">{t('查看所有账号')}</a></p>}
+        {visible.length === 0 ? <p>{focused ? t('无法唯一确认关联的插件账号。') : t('暂无插件上游账号。')}</p> : (
+          <PluginProviderAccountExplorer key={JSON.stringify([focused, catalog, origin])} accounts={visible}>
+            {account => (
               <li key={account.id} className="flex flex-wrap items-center gap-2 border-b pb-3">
                 <div className="min-w-0 flex-1 basis-60 break-words">
                   <strong>{account.source_lock.id} · {account.source_lock.version}</strong><br />
@@ -1092,7 +1105,7 @@ export default function PluginProviderAccounts(): JSX.Element {
                     <dd>{t(DISPATCH_REASON_TEXT[account.dispatch.reason] ?? '未知派发资格')}</dd>
                   </dl>
                 </details>
-                {account.pre_enroll_account_id && <a href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}`}>{t('查看此账号的模型')}</a>}
+                {account.pre_enroll_account_id && <a href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看此账号的模型')}</a>}
                 {state.unsupported.has(account.id) && <p role="status">{t('当前页面不支持此登录方式。其他账号不受影响。')}</p>}
                 {!state.unsupported.has(account.id) && account.login_session && (
                   <ChallengeBox
@@ -1146,8 +1159,8 @@ export default function PluginProviderAccounts(): JSX.Element {
                   </Button>
                 </>}
               </li>
-            ))}
-          </ul>
+            )}
+          </PluginProviderAccountExplorer>
         )}
         {create.kind === 'closed' && (
           <Button variant="outline" size="sm" disabled={pending} onClick={() => void loadCreateOptions()}>

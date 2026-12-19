@@ -12,7 +12,6 @@ const cursor={before_utc_ms:1797638400000,before_account_id:id,before_seq:2};
 const reply=(events:unknown[],next_cursor:unknown,status=200)=>({status,ok:status===200,json:async()=>({success:true,
   data:{events,next_cursor,retained_per_account:200}})});
 const mount=()=>render(<MemoryRouter initialEntries={['/channels/checkins']}><CheckinRetainedHistory plugins={['workbuddy']} /></MemoryRouter>);
-const open=()=>fireEvent.click(screen.getByRole('button',{name:'跨账号签到历史'}));
 const search=()=>fireEvent.click(screen.getByRole('button',{name:'查询签到记录'}));
 describe('retained upstream history',()=>{
   it('sends all cursor fields with the original filters, preserves equal timestamps and displays retention',async()=>{
@@ -25,7 +24,7 @@ describe('retained upstream history',()=>{
       expect(q.get('before_seq')).toBe('2');expect(q.get('before_utc_ms')).toBe(String(cursor.before_utc_ms));expect(q.get('before_account_id')).toBe(id);
       return reply([event(1)],null);
     });
-    vi.stubGlobal('fetch',fetch);mount();open();expect(fetch).not.toHaveBeenCalled();
+    vi.stubGlobal('fetch',fetch);mount();expect(fetch).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('插件'),{target:{value:'workbuddy'}});
     fireEvent.change(screen.getByLabelText('执行来源'),{target:{value:'manual'}});
     search();
@@ -38,7 +37,7 @@ describe('retained upstream history',()=>{
     expect(fetch).toHaveBeenCalledTimes(2);
   });
   it('reports busy and invalid dates without automatic retries or a false empty result',async()=>{
-    const fetch=vi.fn(async()=>reply([],null,429));vi.stubGlobal('fetch',fetch);mount();open();
+    const fetch=vi.fn(async()=>reply([],null,429));vi.stubGlobal('fetch',fetch);mount();
     fireEvent.change(screen.getByLabelText('起始日期（UTC）'),{target:{value:'2026-12-20'}});
     fireEvent.change(screen.getByLabelText('结束日期（UTC）'),{target:{value:'2026-12-19'}});
     search();expect(screen.getByRole('alert').textContent).toBe('请选择有效的 UTC 日期范围。');expect(fetch).not.toHaveBeenCalled();

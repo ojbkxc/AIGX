@@ -158,6 +158,32 @@ describe('plugin center lifecycle UI', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ['matching archive', {}, '已安装，配置已启用'],
+    ['another source', { source_id: 'other' }, '没有与此来源和归档匹配的记录'],
+    ['repacked archive', { archive_sha256: digest('f') }, '没有与此来源和归档匹配的记录'],
+    ['different declared size', { archive_bytes: 27 }, '没有与此来源和归档匹配的记录'],
+  ] as const)('reads version details without mutations: %s', async (_label, change, expected) => {
+    const base = enabledInstall.versions['1.0.0'];
+    const install = { ...enabledInstall, versions: { '1.0.0': { ...base, ...change } } };
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.method).toBe('GET');
+      switch (String(input)) {
+        case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
+        case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [install] });
+        case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    const catalog = await screen.findByRole('region', { name: '目录条目 · custom' });
+    fireEvent.click(within(catalog).getByText('版本详情'));
+    expect(within(catalog).getByText(expected)).toBeTruthy();
+    expect(within(catalog).getByText('目录和安装记录不能证明插件正在运行。')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps unfamiliar catalog families visible without offering execution or verification', async () => {
     const unknown = { ...source.snapshot.entries[0], id: 'community-package', category: 'community_provider' };
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -218,7 +244,7 @@ describe('plugin center lifecycle UI', () => {
     render(<PluginCenter />);
     expect(fetch).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('打开插件中心'));
-    await screen.findByText('custom');
+    await screen.findByRole('region', { name: '目录条目 · custom' });
     expect(screen.getByText('fixture')).toBeTruthy();
     expect(screen.queryByText('批准安装此版本')).toBeNull();
 

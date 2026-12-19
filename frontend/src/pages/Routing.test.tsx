@@ -348,6 +348,8 @@ describe('Routing 页冒烟', () => {
       expect(screen.getByRole('heading',{name:'已排除 (2)'})).toBeTruthy();
       expect(screen.getByText('账号已撤销')).toBeTruthy();
       expect(screen.getByText(/账号：workbuddy@1.2/)).toBeTruthy();
+      expect(screen.getAllByRole('link', { name:'查看此账号的模型' }).map(link => link.getAttribute('href')))
+        .toEqual(['/channels?tab=plugin-accounts&account=' + id, '/channels?tab=plugin-accounts&account=' + other]);
       expect(screen.getAllByRole('link', { name:'签到记录' }).map(link => link.getAttribute('href')))
         .toEqual(['/channels/checkins?account=' + id, '/channels/checkins?account=' + other]);
       fireEvent.click(screen.getByRole('button',{name:'编辑该渠道'}));
