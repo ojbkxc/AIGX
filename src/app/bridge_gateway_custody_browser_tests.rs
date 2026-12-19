@@ -55,8 +55,10 @@ pub(crate) async fn exercise(
     let base = format!("http://{}", listener.local_addr()?);
     let serve = tokio::spawn(async move { axum::serve(listener, app).await });
     let driver = tokio::task::spawn_blocking(move || {
-        let executable = std::path::PathBuf::from(std::env::var_os("AIGX_CUSTODY_BROWSER_NODE")
-            .ok_or_else(|| anyhow::anyhow!("missing browser runner Node executable"))?);
+        let executable = std::path::PathBuf::from(
+            std::env::var_os("AIGX_CUSTODY_BROWSER_NODE")
+                .ok_or_else(|| anyhow::anyhow!("missing browser runner Node executable"))?,
+        );
         anyhow::ensure!(executable.is_absolute());
         let mut child = Command::new(executable)
             .arg(concat!(
@@ -67,7 +69,10 @@ pub(crate) async fn exercise(
             .stdin(Stdio::piped())
             .spawn()?;
         let sent = (|| -> anyhow::Result<()> {
-            let mut stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("missing child stdin"))?;
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("missing child stdin"))?;
             serde_json::to_writer(
                 &mut stdin,
                 &json!({"firstPass": first_pass, "secondPass": second_pass}),
@@ -82,16 +87,27 @@ pub(crate) async fn exercise(
         sent?;
         anyhow::ensure!(status.success(), "admin browser fixture failed");
         Ok::<_, anyhow::Error>(())
-    }).await?;
+    })
+    .await?;
     serve.abort();
     driver?;
     assert!(registry.list_installs()?.is_empty());
-    let (stage, approval) = store.with_sqlite(|db| -> anyhow::Result<(i64, i64)> {
-        Ok((
-            db.query_row("SELECT count(*) FROM plugin_official_task_custody_v1", [], |r| r.get(0))?,
-            db.query_row("SELECT count(*) FROM plugin_official_task_approval_v1", [], |r| r.get(0))?,
-        ))
-    }).ok_or_else(|| anyhow::anyhow!("missing fixture SQLite database"))??;
+    let (stage, approval) = store
+        .with_sqlite(|db| -> anyhow::Result<(i64, i64)> {
+            Ok((
+                db.query_row(
+                    "SELECT count(*) FROM plugin_official_task_custody_v1",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row(
+                    "SELECT count(*) FROM plugin_official_task_approval_v1",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .ok_or_else(|| anyhow::anyhow!("missing fixture SQLite database"))??;
     assert_eq!((stage, approval), (1, 1));
     Ok(())
 }

@@ -458,15 +458,23 @@ pub(crate) mod browser_fixture {
         assert!(FIXTURE.set((digest, archive)).is_ok());
     }
 
-    pub(super) fn download(input: &VerifyOfficialTaskInput, sizes: u64) -> Option<Result<Vec<u8>, FetchError>> {
+    pub(super) fn download(
+        input: &VerifyOfficialTaskInput,
+        sizes: u64,
+    ) -> Option<Result<Vec<u8>, FetchError>> {
         let (catalog, bytes) = FIXTURE.get()?;
-        Some(if input.plugin_id == ID && input.version == VERSION && input.release_ref == TAG
-            && input.expected_catalog_sha256 == *catalog && sizes == bytes.len() as u64
-            && input.archive_sha256 == hex::encode(Sha256::digest(bytes))
-        {
-            Ok(bytes.clone())
-        } else {
-            Err(FetchError::Address)
-        })
+        Some(
+            if input.plugin_id == ID
+                && input.version == VERSION
+                && input.release_ref == TAG
+                && input.expected_catalog_sha256 == *catalog
+                && sizes == bytes.len() as u64
+                && input.archive_sha256 == hex::encode(Sha256::digest(bytes))
+            {
+                Ok(bytes.clone())
+            } else {
+                Err(FetchError::Address)
+            },
+        )
     }
 }
