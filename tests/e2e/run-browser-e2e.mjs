@@ -2406,6 +2406,15 @@ try {
         brokenCalls.length !== 1 || brokenCalls[0].binding.account_id !== routeA.id) {
       throw new Error('开始输出后的中断必须报告错误、不发 [DONE] 且不得换账号重放');
     }
+    const truncatedStream = await api(base, 'POST', '/v1/chat/completions', {
+      model: publicModel, stream: true, messages: [{ role: 'user', content: 'truncated-stream' }],
+    }, ordinary.key);
+    const truncatedCalls = (await pluginState()).calls.filter((call) => call.content === 'truncated-stream');
+    if (!truncatedStream.ok || !truncatedStream.text.includes('partial truncated output') ||
+        truncatedStream.text.includes('[DONE]') || !truncatedStream.text.includes('event: error') ||
+        truncatedCalls.length !== 1 || truncatedCalls[0].binding.account_id !== routeA.id) {
+      throw new Error('缺少完成标记的断流必须报告错误、不发 [DONE] 且不得换账号重放');
+    }
     log('PASS — 首字前预算内切换、SSE 心跳隔离与输出后中断不重放');
 
     const beforeFailUsed = await usedQuotaOf(ordinary.id);
