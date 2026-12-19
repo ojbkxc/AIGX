@@ -240,11 +240,14 @@ function buildToyPackage(version) {
   ]);
 }
 
-function originalSigner() {
+// This detached signature attests test-operator custody of immutable ZIP bytes,
+// not the upstream publisher's embedded signature or identity.
+function originalArtifactOperatorSigner() {
+  const keyId = 'e2e-original-artifact-operator';
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
   const rawPublic = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
   return {
-    trustedKey: { key_id: 'official-2026', public_key: rawPublic.toString('hex') },
+    trustedKey: { key_id: keyId, public_key: rawPublic.toString('hex') },
     sign(bytes) {
       const signature = crypto.sign(
         null,
@@ -253,7 +256,7 @@ function originalSigner() {
       );
       return {
         algorithm: 'ed25519',
-        key_id: 'official-2026',
+        key_id: keyId,
         signature: signature.toString('hex'),
       };
     },
@@ -270,7 +273,7 @@ export async function startPluginLifecycleServer({
   // public key. Exercise the real bytes with a detached catalog signature over
   // the archive digest using an ephemeral test key that the source trusts
   // (same shape as a production source with trusted_keys).
-  const signer = originalZipPath || hasCompatOriginals ? originalSigner() : null;
+  const signer = originalZipPath || hasCompatOriginals ? originalArtifactOperatorSigner() : null;
   let original = null;
   if (originalZipPath) {
     const bytes = fs.readFileSync(originalZipPath);
