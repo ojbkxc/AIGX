@@ -91,9 +91,22 @@ describe('standalone check-in: explicit reviewed batch',()=>{
     act(() => boxes.slice(0, 16).forEach(box => fireEvent.click(box)));
     expect(boxes[16].disabled).toBe(true);
 
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'provider13' } });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '预检所选账号' })); });
-    expect(screen.getByRole('button', { name: '确认执行签到 (16)' })).toBeTruthy();
+    const search = screen.getByRole('searchbox');
+    const previewButton = screen.getByRole<HTMLButtonElement>('button', { name: '预检所选账号' });
+    fireEvent.change(search, { target: { value: 'provider13' } });
+    expect(previewButton.disabled).toBe(true);
+    fireEvent.click(previewButton);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /确认执行签到/ })).toBeNull();
+
+    fireEvent.change(search, { target: { value: '' } });
+    await act(async () => { fireEvent.click(previewButton); });
+    const confirm = screen.getByRole<HTMLButtonElement>('button', { name: '确认执行签到 (16)' });
+    expect(confirm.disabled).toBe(false);
+    fireEvent.change(search, { target: { value: 'provider13' } });
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
+    expect(fetch).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByLabelText('选择账号 ' + ids[13]));
     expect(screen.queryByRole('button', { name: /确认执行签到/ })).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(2);
