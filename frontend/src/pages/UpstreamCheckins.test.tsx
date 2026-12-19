@@ -33,6 +33,23 @@ describe('upstream check-in workspace', () => {
     expect((await screen.findByRole('button', { name: '手动签到' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/^签到历史/)).toBeTruthy();
   });
+  it('filters the latest occurrence and searches accounts without writing or refetching', async () => {
+    const fetch = vi.fn(async () => ({
+      ok: true, status: 200, json: async () => ({ success: true, data: {
+        mode: 'admin_upstream_checkin', accounts: [row], host_available: false, customer_checkin_separate: true,
+      } }),
+    }));
+    vi.stubGlobal('fetch', fetch);
+    mount('/channels/checkins');
+    await screen.findByRole('link', { name: /fixture/ });
+    fireEvent.change(screen.getByLabelText('最近一次签到状态'), { target: { value: 'confirmed' } });
+    expect(screen.getByText('没有匹配的上游账号。')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('最近一次签到状态'), { target: { value: 'none' } });
+    expect(screen.getByRole('link', { name: /fixture/ })).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'other-plugin' } });
+    expect(screen.queryByRole('link', { name: /fixture/ })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it('never treats an unavailable index as an empty account list', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok:false, status:503, json:async () => ({}) })));
     mount('/channels/checkins');

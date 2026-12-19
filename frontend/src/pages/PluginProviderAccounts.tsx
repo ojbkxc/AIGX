@@ -260,7 +260,14 @@ function ChallengeBox({ session, disabled, onStep, onCallback }: {
   useEffect(() => {
     setValues({});
     setCallbackUrl('');
-  }, [session.id, session.challenge.kind, session.challenge.instructions, fieldSignature]);
+  }, [session.id, session.phase, session.challenge.kind, session.challenge.instructions, fieldSignature]);
+  if (session.phase !== 'pending') {
+    return (
+      <section aria-label={t('登录提示')} className="my-2 grid gap-1">
+        <p role="status">{t(SESSION_KIND_TEXT[session.kind])} · {t(SESSION_PHASE_TEXT[session.phase])}</p>
+      </section>
+    );
+  }
   return (
     <section aria-label={t('登录提示')} className="my-2 grid gap-1">
       <p>

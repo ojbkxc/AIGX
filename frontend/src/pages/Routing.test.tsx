@@ -326,12 +326,13 @@ describe('Routing 页冒烟', () => {
     const candidate = { public_model:'shared-alias', model_id:'upstream/123', account_id:id, plugin_id:'WorkBuddy', plugin_version:'1.2',
       channel_id:'channel-A', channel_name:'工作账号', eligible:true, reason:'eligible' };
     const network = { route_version:11, runner_ready:true, channels:[channel], models:[{public_model:'shared-alias', candidates:[
-      candidate,{...candidate, account_id:other, eligible:false,reason:'account_revoked'}
+      candidate,{...candidate, account_id:other, eligible:false,reason:'runner_unavailable'},
+      {...candidate, account_id:'invalid-id', eligible:false,reason:'account_revoked'}
     ]}] };
     const fetcher = vi.spyOn(globalThis,'fetch').mockImplementation(async (input) => {
       const data = String(input).endsWith('/pre-enrollments') ? {accounts:[
-        {id, status:'pre_enrolled', source_lock:{id:'WorkBuddy'}},
-        {id:other, status:'pre_enrolled', source_lock:{id:'Loomy'}}
+        {id, status:'pre_enrolled', source_lock:{id:'workbuddy', version:'1.2'}},
+        {id:other, status:'pre_enrolled', source_lock:{id:'loomy', version:'1.2'}}
       ]} : {network};
       return new Response(JSON.stringify({success:true,data}));
     });
@@ -341,8 +342,11 @@ describe('Routing 页冒烟', () => {
       expect(screen.queryByText('upstream/123')).toBeNull();
       fireEvent.change(screen.getByLabelText('统一模型别名'),{target:{value:'shared-alias'}});
       expect(await screen.findByRole('heading',{name:'可参与路由 (1)'})).toBeTruthy();
-      expect(screen.getByRole('heading',{name:'已排除 (1)'})).toBeTruthy();
+      expect(screen.getByRole('heading',{name:'已排除 (2)'})).toBeTruthy();
       expect(screen.getByText('账号已撤销')).toBeTruthy();
+      expect(screen.getByText(/账号：workbuddy@1.2/)).toBeTruthy();
+      expect(screen.getAllByRole('link', { name:'签到记录' }).map(link => link.getAttribute('href')))
+        .toEqual(['/channels/checkins?account=' + id, '/channels/checkins?account=' + other]);
       fireEvent.click(screen.getByRole('button',{name:'编辑该渠道'}));
       fireEvent.change(screen.getByRole('combobox',{name:'选择账号'}),{target:{value:other}});
       fireEvent.click(screen.getByRole('button',{name:'添加账号'}));
