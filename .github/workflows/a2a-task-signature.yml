@@ -41,6 +41,54 @@ jobs:
             --ignored --nocapture 2>&1 | tee "$stage/test.log"
           grep -Fx 'official-status-watch-a2a-task-verified runtime_authorized=false' "$stage/test.log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$stage/test.log"
+          python3 - "$AIGX_TEST_PINNED_SIGNED_TASK_ZIP" <<'PY'
+          # Report literal observations only. Never parse the package as code,
+          # import it, invoke a JS runtime, extract to disk, or print its source.
+          import hashlib
+          import io
+          import json
+          import re
+          import sys
+          import zipfile
+
+          with open(sys.argv[1], "rb") as asset:
+              archive = asset.read(10626)
+          assert len(archive) == 10625
+          assert hashlib.sha256(archive).hexdigest() == "06eb45d958cf3e5f67d464aa27e1fa91ea353d48582d191870d1a286d0149256"
+          with zipfile.ZipFile(io.BytesIO(archive)) as parsed:
+              entries = parsed.infolist()
+              assert len(entries) <= 16
+              scripts = [item for item in entries if not item.is_dir() and item.filename.endswith(".js")]
+              assert len(scripts) == 1 and 0 < scripts[0].file_size <= 65536
+              with parsed.open(scripts[0]) as member:
+                  script = member.read(65537)
+          assert len(script) == scripts[0].file_size
+          assert hashlib.sha256(script).hexdigest() == "a40a225d578f8d2f79c7e747ae374c0b059ad3eaee491447b2a5c3ae9690c5c8"
+          lines = script.decode("utf-8-sig", errors="strict").splitlines()
+          exports = [index for index, line in enumerate(lines) if re.match(
+              r"\s*export\s+(?:async\s+)?function\s+onAction\b", line)]
+          export_end = next((i for i in range(exports[0] + 1, len(lines))
+                            if re.match(r"^export\b", lines[i])), len(lines)) if len(exports) == 1 else 0
+          selector = re.compile(r"""^\s*(?:case\s+["']reset_baseline["']\s*:|if\s*\([^/\n]{0,100}(?:===|==)\s*["']reset_baseline["'])""")
+          branches = [i for i in range(exports[0] + 1, export_end) if selector.search(lines[i])] if len(exports) == 1 else []
+          report = {"action": "reset_baseline", "on_action_export_lines": len(exports),
+                    "matching_selector_lines": len(branches), "guest_executed": False}
+          if len(branches) == 1:
+              start = branches[0]
+              prefix = len(lines[start]) - len(lines[start].lstrip())
+              end = next((i for i in range(start + 1, min(export_end, start + 24))
+                          if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= prefix), None)
+              if end is not None:
+                  branch = "\n".join(lines[start:end])
+                  storage = re.compile(r"""\bctx\.storage\.(get|set|delete)\s*\(\s*["']([A-Za-z][A-Za-z0-9_.:-]{0,63})["']""")
+                  report["literal_storage_sites"] = storage.findall(branch)[:8]
+                  report["literal_log_call_sites"] = len(re.findall(r"\bctx\.log\s*\(", branch))
+                  report["literal_external_host_sites"] = len(re.findall(r"\bctx\.(?:http|notify|captcha)\b", branch))
+                  report["return_field_names"] = re.findall(r"(?m)\breturn\s*\{\s*([A-Za-z][A-Za-z0-9_]{0,31})\s*:", branch)[:8]
+                  report["window_capped_and_bounded"] = True
+          # This does not prove reachability or transitive effects of helpers.
+          print("official-status-watch-static-literals", json.dumps(report, sort_keys=True))
+          PY
       - name: Read an exact official release using the pinned source and artifact transport
         run: |
           set -euo pipefail
