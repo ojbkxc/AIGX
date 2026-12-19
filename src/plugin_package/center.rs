@@ -328,6 +328,14 @@ pub(crate) struct PermissionSet {
     uninspected_permission_fields: u64,
 }
 
+impl PermissionSet {
+    /// Manifest capability tokens (`wasm.json` `requires`) of an approved version.
+    #[allow(dead_code)] // Consumed by local check-in capability classification (sqlite-kv).
+    pub(crate) fn requires(&self) -> &[String] {
+        &self.requires
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PreviewRecord {

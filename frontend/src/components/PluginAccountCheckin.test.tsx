@@ -195,4 +195,100 @@ describe('plugin upstream check-in panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '手动签到' }));
     await screen.findByText('运行器未就绪，未发起签到（不视为成功）。');
   });
+
+  it('shows check-in, claims, tasks and status-query capabilities separately (WorkBuddy CN)', async () => {
+    const capability = {
+      state: 'supported',
+      reason: 'provider_declares_checkin',
+      method: 'checkin.claim',
+      declared: { checkin: true, claims: true, tasks: true },
+      claims: true,
+      tasks: true,
+      status_query: true,
+    };
+    const fetch = vi.fn(async () => reply({ account: view({ capability }), history: [] }));
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginAccountCheckin accountId={ACCOUNT_ID} />);
+    fireEvent.click(screen.getByRole('button', { name: '上游签到' }));
+    await screen.findByText('插件声明支持签到（checkin.claim）。');
+    expect(screen.getByText('任务能力：支持（tasks.v1）。')).toBeTruthy();
+    expect(screen.getByText('积分/奖励领取：支持（不等于签到）。')).toBeTruthy();
+    expect(screen.getByText('状态查询：支持（只读，不等于签到）。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '手动签到' })).toBeTruthy();
+  });
+
+  it('shows claims-only plugins as unsupported check-in with explicit task/claim/status lines (WorkBuddy intl)', async () => {
+    const capability = {
+      state: 'unsupported',
+      reason: 'claims_only_not_checkin',
+      method: null,
+      declared: { checkin: false, claims: true, tasks: false },
+      claims: true,
+      tasks: false,
+      status_query: true,
+    };
+    const fetch = vi.fn(async () => reply({ account: view({ capability }), history: [] }));
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginAccountCheckin accountId={ACCOUNT_ID} />);
+    fireEvent.click(screen.getByRole('button', { name: '上游签到' }));
+    await screen.findByText('不支持签到：插件仅声明积分/奖励领取，不提供每日签到。');
+    expect(screen.getByText('任务能力：不支持。')).toBeTruthy();
+    expect(screen.getByText('积分/奖励领取：支持（不等于签到）。')).toBeTruthy();
+    expect(screen.getByText('状态查询：支持（只读，不等于签到）。')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '手动签到' })).toBeNull();
+  });
+
+  it('shows manifest tasks-only plugins as unsupported check-in and never offers run', async () => {
+    const capability = {
+      state: 'unsupported',
+      reason: 'tasks_only_not_checkin',
+      method: null,
+      declared: null,
+      claims: false,
+      tasks: true,
+      status_query: false,
+    };
+    const fetch = vi.fn(async () => reply({ account: view({ capability }), history: [] }));
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginAccountCheckin accountId={ACCOUNT_ID} />);
+    fireEvent.click(screen.getByRole('button', { name: '上游签到' }));
+    await screen.findByText('不支持签到：插件仅声明任务能力（tasks.v1），不提供每日签到。');
+    expect(screen.getByText('任务能力：支持（tasks.v1）。')).toBeTruthy();
+    expect(screen.getByText('积分/奖励领取：不支持。')).toBeTruthy();
+    expect(screen.getByText('状态查询：不支持。')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '手动签到' })).toBeNull();
+    expect(screen.getByRole('switch', { name: '自动签到' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('shows manifest-declared check-in support and unmapped provider account refusal', async () => {
+    const capability = {
+      state: 'supported',
+      reason: 'manifest_declares_checkin',
+      method: 'checkin.claim',
+      declared: null,
+      claims: false,
+      tasks: true,
+      status_query: true,
+    };
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/run')) {
+        return reply({
+          account_id: ACCOUNT_ID,
+          outcome: 'ineligible',
+          checked_in: false,
+          reason: 'provider_account_unavailable',
+          capability,
+          plan: view().plan,
+          occurrence: null,
+        });
+      }
+      return reply({ account: view({ capability }), history: [] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginAccountCheckin accountId={ACCOUNT_ID} />);
+    fireEvent.click(screen.getByRole('button', { name: '上游签到' }));
+    await screen.findByText('插件清单声明支持签到（checkin.claim）。');
+    fireEvent.click(screen.getByRole('button', { name: '手动签到' }));
+    await screen.findByText('供应账号尚未绑定或不可用，未发起签到。');
+  });
 });

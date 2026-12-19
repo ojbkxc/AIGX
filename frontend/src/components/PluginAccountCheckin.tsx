@@ -14,7 +14,10 @@ type Capability = {
   state: typeof CAPABILITY_STATES[number];
   reason: string;
   method: string | null;
-  declared?: { checkin: boolean; claims: boolean } | null;
+  declared?: { checkin: boolean; claims: boolean; tasks?: boolean } | null;
+  claims?: boolean;
+  tasks?: boolean;
+  status_query?: boolean;
 };
 type Verification = { outcome: typeof VERIFICATIONS[number]; at_utc_ms: number };
 type Occurrence = {
@@ -83,13 +86,19 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function optionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === 'boolean';
+}
+
 function isCapability(value: unknown): value is Capability {
   const row = object(value);
   if (!row || !CAPABILITY_STATES.some(state => state === row.state) || typeof row.reason !== 'string' ||
       (row.method !== null && typeof row.method !== 'string') || row.reason.length > 128 || row.reason.length === 0) return false;
+  if (!optionalBoolean(row.claims) || !optionalBoolean(row.tasks) || !optionalBoolean(row.status_query)) return false;
   if (row.declared === undefined || row.declared === null) return true;
   const declared = object(row.declared);
-  return !!declared && typeof declared.checkin === 'boolean' && typeof declared.claims === 'boolean';
+  return !!declared && typeof declared.checkin === 'boolean' && typeof declared.claims === 'boolean' &&
+    (declared.tasks === undefined || typeof declared.tasks === 'boolean');
 }
 
 function isPlan(value: unknown): value is Plan {
@@ -209,16 +218,24 @@ function runMessage(result: RunResult, t: (key: string) => string): string {
     case 'unsupported':
       return t('此插件不支持签到。');
     case 'runtime_unavailable':
-      return t('运行器未就绪，未发起签到（不视为成功）。');
+      return result.reason === 'provider_account_unavailable'
+        ? t('供应账号尚未绑定或不可用，未发起签到。')
+        : t('运行器未就绪，未发起签到（不视为成功）。');
     case 'ineligible':
-      return t('当前状态不允许签到。');
+      return result.reason === 'provider_account_unavailable'
+        ? t('供应账号尚未绑定或不可用，未发起签到。')
+        : t('当前状态不允许签到。');
     default:
       return t('无法确认操作结果，请核对状态。');
   }
 }
 
 function verifyMessage(result: VerifyResult, t: (key: string) => string): string {
-  if (result.outcome === 'runtime_unavailable') return t('运行器未就绪，未查询状态。');
+  if (result.outcome === 'runtime_unavailable') {
+    return result.reason === 'provider_account_unavailable'
+      ? t('供应账号尚未绑定或不可用，未查询状态。')
+      : t('运行器未就绪，未查询状态。');
+  }
   switch (result.verification) {
     case 'checked_in':
       return t('状态查询：上游显示今日已签到（仅核对记录，未重新派发，不计为新签到成功）。');
@@ -233,6 +250,8 @@ export function capabilityReasonText(reason: string, t: (key: string) => string)
   switch (reason) {
     case 'claims_only_not_checkin':
       return t('插件仅声明积分/奖励领取，不提供每日签到。');
+    case 'tasks_only_not_checkin':
+      return t('插件仅声明任务能力（tasks.v1），不提供每日签到。');
     case 'provider_declares_no_checkin':
       return t('插件声明不提供签到。');
     case 'not_provider_checkin_contract':
@@ -449,6 +468,15 @@ export default function PluginAccountCheckin({ accountId, disabled = false }: {
   const active = view?.account_active === true;
   const unconfirmed = view?.latest?.status === 'started' || view?.latest?.status === 'indeterminate';
   const controlsDisabled = disabled || busy || loading;
+  const claimsSupported = view
+    ? (view.capability.claims ?? view.capability.declared?.claims ?? false)
+    : false;
+  const tasksSupported = view
+    ? (view.capability.tasks ?? view.capability.declared?.tasks ?? false)
+    : false;
+  const statusQuerySupported = view
+    ? (view.capability.status_query ?? (supported || claimsSupported))
+    : false;
 
   return <>
     <Button variant="outline" size="sm" disabled={disabled} aria-expanded={open} onClick={toggle}>
@@ -462,9 +490,14 @@ export default function PluginAccountCheckin({ accountId, disabled = false }: {
       {view && <>
         <p>
           {view.capability.state === 'supported'
-            ? t('插件声明支持签到（checkin.claim）。')
+            ? (view.capability.reason === 'manifest_declares_checkin'
+              ? t('插件清单声明支持签到（checkin.claim）。')
+              : t('插件声明支持签到（checkin.claim）。'))
             : t('不支持签到') + '：' + capabilityReasonText(view.capability.reason, t)}
         </p>
+        <p>{tasksSupported ? t('任务能力：支持（tasks.v1）。') : t('任务能力：不支持。')}</p>
+        <p>{claimsSupported ? t('积分/奖励领取：支持（不等于签到）。') : t('积分/奖励领取：不支持。')}</p>
+        <p>{statusQuerySupported ? t('状态查询：支持（只读，不等于签到）。') : t('状态查询：不支持。')}</p>
         {!view.account_active && <p>{t('账号已撤销，不能签到。')}</p>}
         {view.latest && <div>
           <p>

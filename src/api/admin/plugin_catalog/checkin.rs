@@ -204,6 +204,8 @@ mod enabled {
         expected_account_revision: u64,
         declared_checkin: bool,
         declared_claims: bool,
+        #[serde(default)]
+        declared_tasks: Option<bool>,
     }
 
     #[derive(serde::Deserialize)]
@@ -242,15 +244,52 @@ mod enabled {
             .map_err(|_| error_response("Invalid plugin check-in input", StatusCode::BAD_REQUEST))
     }
 
-    fn account_authority(account: &Account) -> AccountAuthority {
+    /// Builds the server-side authority snapshot for one pre-enrollment
+    /// account. Manifest capability tokens and the mapped provider account
+    /// (id/generation/source-lock evidence) come only from local approved
+    /// metadata and the sealed account store; browser input never grants them.
+    fn account_authority(state: &AppState, account: &Account, now_ms: i64) -> AccountAuthority {
+        let plugin_id = account.source_lock.id().to_owned();
+        let plugin_version = account.source_lock.version().to_owned();
+        let package_digest = account.source_lock.archive_sha256().to_owned();
+        let store = state.alert_store.as_ref();
+        let manifest_requires = checkin::manifest_requires_for(
+            store,
+            &state.data_dir,
+            &plugin_id,
+            &plugin_version,
+            &package_digest,
+        );
+        let mapping = checkin::resolve_provider_account(
+            store,
+            &state.data_dir,
+            &account.id,
+            &plugin_id,
+            &plugin_version,
+            &package_digest,
+            u64::try_from(now_ms).unwrap_or(0),
+        );
+        let (provider_account_id, tenant_id, account_generation, source_lock) = match mapping {
+            Some(mapping) => (
+                Some(mapping.provider_account_id),
+                mapping.tenant_id,
+                mapping.account_generation,
+                mapping.source_lock,
+            ),
+            None => (None, String::new(), 0, None),
+        };
         AccountAuthority {
             account_id: account.id.clone(),
-            plugin_id: account.source_lock.id().to_owned(),
-            plugin_version: account.source_lock.version().to_owned(),
-            package_digest: account.source_lock.archive_sha256().to_owned(),
+            plugin_id,
+            plugin_version,
+            package_digest,
             account_revision: account.revision,
-            account_generation: 1,
+            account_generation,
             active: account.status == Status::PreEnrolled,
+            provider_account_id,
+            tenant_id,
+            source_lock,
+            manifest_requires,
         }
     }
 
@@ -334,9 +373,10 @@ mod enabled {
         let store = state.alert_store.clone();
         let registry = Registry::new(store.as_ref()).map_err(|error| map_error(&error))?;
         let accounts = registry.list().map_err(|error| map_error(&error))?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let mut views = Vec::with_capacity(accounts.len());
         for account in accounts {
-            let authority = account_authority(&account);
+            let authority = account_authority(state, &account, now_ms);
             let view = checkin::account_view(store.as_ref(), &authority)
                 .map_err(|error| map_error(&error))?;
             views.push(view);
@@ -353,7 +393,7 @@ mod enabled {
     pub(super) async fn detail(state: &AppState, id: &str) -> Reply {
         let store = state.alert_store.clone();
         let account = load_account(store.as_ref(), id)?;
-        let authority = account_authority(&account);
+        let authority = account_authority(state, &account, chrono::Utc::now().timestamp_millis());
         let view =
             checkin::account_view(store.as_ref(), &authority).map_err(|error| map_error(&error))?;
         let events =
@@ -378,14 +418,15 @@ mod enabled {
         let store = state.alert_store.clone();
         let account = load_account(store.as_ref(), &id)?;
         ensure_revision(&account, input.expected_account_revision)?;
-        let authority = account_authority(&account);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let authority = account_authority(&state, &account, now_ms);
         let result = checkin::run_checkin(
             store,
             checkin::host(),
             authority,
             Trigger::Manual,
             Some(actor),
-            chrono::Utc::now().timestamp_millis(),
+            now_ms,
         )
         .await
         .map_err(|error| map_error(&error))?;
@@ -403,7 +444,8 @@ mod enabled {
         let account = load_account(store.as_ref(), &id)?;
         ensure_revision(&account, input.expected_account_revision)?;
         ensure_active(&account)?;
-        let authority = account_authority(&account);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let authority = account_authority(&state, &account, now_ms);
         let view = checkin::set_schedule(
             store.as_ref(),
             &authority,
@@ -414,7 +456,7 @@ mod enabled {
                 auto_enabled: input.auto_enabled,
             },
             Some(actor),
-            chrono::Utc::now().timestamp_millis(),
+            now_ms,
         )
         .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!({"account": view})))
@@ -431,16 +473,18 @@ mod enabled {
         let account = load_account(store.as_ref(), &id)?;
         ensure_revision(&account, input.expected_account_revision)?;
         ensure_active(&account)?;
-        let authority = account_authority(&account);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let authority = account_authority(&state, &account, now_ms);
         let view = checkin::set_capability(
             store.as_ref(),
             &authority,
             DeclaredCapability {
                 checkin: input.declared_checkin,
                 claims: input.declared_claims,
+                tasks: input.declared_tasks.unwrap_or(false),
             },
             Some(actor),
-            chrono::Utc::now().timestamp_millis(),
+            now_ms,
         )
         .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!({"account": view})))
@@ -456,13 +500,14 @@ mod enabled {
         let store = state.alert_store.clone();
         let account = load_account(store.as_ref(), &id)?;
         ensure_revision(&account, input.expected_account_revision)?;
-        let authority = account_authority(&account);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let authority = account_authority(&state, &account, now_ms);
         let result = checkin::verify_checkin(
             store,
             checkin::host(),
             authority,
             input.occurrence_day,
-            chrono::Utc::now().timestamp_millis(),
+            now_ms,
         )
         .await
         .map_err(|error| map_error(&error))?;
