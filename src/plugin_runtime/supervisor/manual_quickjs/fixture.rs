@@ -217,7 +217,7 @@ impl IntentAuthority {
             "INSERT INTO fixture_install VALUES(?1,?2,?3,?4,0)",
             rusqlite::params![
                 &b.installation.as_bytes()[..],
-                b.revision,
+                i64::try_from(b.revision)?,
                 &b.receipt[..],
                 &b.permissions[..]
             ],
@@ -254,7 +254,7 @@ impl IntentAuthority {
         let g = &self.0.grant;
         let b = &self.0.active;
         let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM fixture_receipt r JOIN fixture_install i ON i.receipt=r.digest
-          WHERE r.instance=?1 AND r.digest=?2 AND r.live=1 AND i.id=?3 AND i.revision=?4 AND i.permissions=?5 AND i.enabled=0)",rusqlite::params![&g.instance.as_bytes()[..],&b.receipt[..],&b.installation.as_bytes()[..], b.revision, &b.permissions[..]],|r|r.get(0))?;
+          WHERE r.instance=?1 AND r.digest=?2 AND r.live=1 AND i.id=?3 AND i.revision=?4 AND i.permissions=?5 AND i.enabled=0)",rusqlite::params![&g.instance.as_bytes()[..],&b.receipt[..],&b.installation.as_bytes()[..], i64::try_from(b.revision)?, &b.permissions[..]],|r|r.get(0))?;
         ensure!(
             live,
             "exact disabled custody record and live receipt unavailable"
