@@ -28,7 +28,7 @@ on:
         type: boolean
         default: false
       plugin_original_e2e:
-        description: 'Download the pinned AtomCode ZIP and exercise its install lifecycle'
+        description: 'Download pinned Agent2Providers originals and exercise install lifecycle'
         type: boolean
         default: false
 
@@ -82,6 +82,34 @@ jobs:
           printf '%s  %s\n' 3a507e30bc32df58335e904c961f57f08203fe48dd159f363b70b4ced781c3ce \
             "$dest" | sha256sum --check --strict
           echo "AIGX_E2E_ORIGINAL_ATOMCODE_ZIP=$dest" >> "$GITHUB_ENV"
+      - name: Download pinned Agent2Providers compat originals
+        if: github.event_name == 'workflow_dispatch' && inputs.plugin_original_e2e
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/aigx-e2e-originals"
+          mkdir -p "$dir"
+          python3 - <<'PY' > "$RUNNER_TEMP/aigx-e2e-originals.tsv"
+          import json
+          with open('tests/e2e/original-plugins.json', encoding='utf-8') as handle:
+              for package in json.load(handle)['packages']:
+                  print('\t'.join([
+                      package['env'], package['asset'], package['url'],
+                      package['zip_sha256'], str(package['zip_size']),
+                  ]))
+          PY
+          while IFS=$'\t' read -r env_name asset url sha size; do
+            dest="$dir/$asset"
+            curl --silent --show-error --fail --location \
+              --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
+              --max-filesize 4194304 -o "$dest" "$url"
+            printf '%s  %s\n' "$sha" "$dest" | sha256sum --check --strict
+            if [[ "$(wc -c < "$dest" | tr -d ' ')" != "$size" ]]; then
+              echo "unexpected size for $asset" >&2
+              exit 1
+            fi
+            echo "${env_name}=$dest" >> "$GITHUB_ENV"
+          done < "$RUNNER_TEMP/aigx-e2e-originals.tsv"
       - name: Run browser E2E (spawn aigx + mock upstream)
         env:
           AIGX_E2E_ARTIFACT_DIR: ${{ github.workspace }}/tests/e2e/e2e-run
@@ -101,10 +129,13 @@ jobs:
           printf '%s  %s\n' a40a225d578f8d2f79c7e747ae374c0b059ad3eaee491447b2a5c3ae9690c5c8 \
             "$AIGX_E2E_ORIGINAL_QUICKJS_FILE" | sha256sum --strict --check
           node tests/e2e/run-browser-e2e.mjs
-      - name: Remove pinned AtomCode original package
+      - name: Remove pinned original packages
         if: always()
         shell: bash
-        run: rm -f -- "${RUNNER_TEMP}/aigx-e2e-original-atomcode.zip"
+        run: |
+          rm -f -- "${RUNNER_TEMP}/aigx-e2e-original-atomcode.zip" \
+            "${RUNNER_TEMP}/aigx-e2e-originals.tsv"
+          rm -rf -- "${RUNNER_TEMP}/aigx-e2e-originals"
       # Reuse the test binary already built above. Only run the pinned
       # third-party server probe when requested, never against a live gateway.
       - name: Verify AIGX → Agent2API cancellation on loopback

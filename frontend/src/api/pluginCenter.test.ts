@@ -206,6 +206,26 @@ it('approves installation and runs revision-protected lifecycle actions', async 
     ['/api/plugins/installs/fixture/disable', { expected_revision: 2 }],
     ['/api/plugins/installs/fixture/rollback', { expected_revision: 3, version: '1.0.0' }],
   ]);
+
+  // A real runner reports attached+authorized on enable/disable/uninstall.
+  fetch.mockReset().mockResolvedValueOnce(envelope({
+    mode: 'plugin_install_lifecycle', runner_attached: true,
+    runtime_authorized: true, install: approved,
+  })).mockResolvedValueOnce(envelope({
+    mode: 'plugin_install_lifecycle', runner_attached: true,
+    runtime_authorized: false, install: approved,
+  }));
+  await expect(pluginInstallAction('fixture', 'enable', { expected_revision: 1, version: '1.0.0' }, signal))
+    .resolves.toEqual(approved);
+  await expect(pluginInstallAction('fixture', 'disable', { expected_revision: 2 }, signal))
+    .resolves.toEqual(approved);
+  fetch.mockResolvedValueOnce(envelope({
+    mode: 'plugin_install_lifecycle', runner_attached: true,
+    runtime_authorized: 'yes', install: approved,
+  }));
+  await expect(pluginInstallAction('fixture', 'enable', { expected_revision: 1, version: '1.0.0' }, signal))
+    .rejects.toThrow('Invalid plugin install lifecycle response');
+
   fetch.mockResolvedValueOnce(envelope({
     mode: 'plugin_install_approval', install_approved: true, enabled: true,
     runner_attached: false, runtime_authorized: false, install: { ...approved, plugin_id: 'other' },
