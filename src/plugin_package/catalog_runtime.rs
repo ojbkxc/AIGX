@@ -516,7 +516,9 @@ mod tests {
             "expected_catalog_revision": 0,
         }))
         .unwrap();
-        let target = registry.catalog_sync_target(&fixture.pre_enroll_id, &input).unwrap();
+        let target = registry
+            .catalog_sync_target(&fixture.pre_enroll_id, &input)
+            .unwrap();
         let error = registry
             .sync_runtime_catalog(
                 fixture.pre_enroll_id.clone(),
@@ -789,13 +791,64 @@ mod tests {
         assert_eq!(serde_json::to_value(read_back).unwrap(), prior);
         assert_eq!(runner.seen().len(), 1);
 
+        // Disable/re-enable can change the account revision without rotating
+        // its credential generation. This old view is also unsafe to commit.
+        let stale_revision = super::read_models_for_pre_enrollment(
+            fixture.store.clone(),
+            fixture.data_dir.clone(),
+            fixture.pre_enroll_id.clone(),
+            &fixture.lock,
+            2_002,
+            CatalogRead::Refresh,
+        )
+        .await
+        .unwrap();
+        independent_accounts
+            .disable(
+                "tenant-a",
+                &fixture.account_id,
+                ActionInput {
+                    expected_revision: 3,
+                    actor: actor.to_owned(),
+                },
+                2_003,
+            )
+            .unwrap();
+        let enabled = independent_accounts
+            .enable(
+                "tenant-a",
+                &fixture.account_id,
+                ActionInput {
+                    expected_revision: 4,
+                    actor: actor.to_owned(),
+                },
+                2_004,
+            )
+            .unwrap();
+        assert_eq!(enabled.generation(), 3);
+        let error = registry
+            .sync_runtime_catalog(
+                fixture.pre_enroll_id.clone(),
+                input.clone(),
+                target.clone(),
+                Ok(stale_revision),
+                actor.to_owned(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Refusal>(),
+            Some(Refusal::Conflict)
+        ));
+        assert_eq!(independent.list(audit_prefix).unwrap(), prior_audit);
+        assert_eq!(runner.seen().len(), 2);
+
         runner.set_result(Ok(models_json(&model_ids(&["new-generation"]))));
         let current = super::read_models_for_pre_enrollment(
             fixture.store.clone(),
             fixture.data_dir.clone(),
             fixture.pre_enroll_id.clone(),
             &fixture.lock,
-            2_002,
+            2_005,
             CatalogRead::Refresh,
         )
         .await;
@@ -817,9 +870,9 @@ mod tests {
             prior_audit.len() + 1
         );
         let seen = runner.seen();
-        assert_eq!(seen.len(), 2);
-        assert_eq!(seen[1].method, METHOD_MODELS_REFRESH);
-        let context = seen[1].context.as_ref().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[2].method, METHOD_MODELS_REFRESH);
+        let context = seen[2].context.as_ref().unwrap();
         assert_eq!(context.account_id, fixture.account_id);
         assert_eq!(context.account_generation, 3);
         cleanup(&fixture);

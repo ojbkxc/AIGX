@@ -575,6 +575,7 @@ impl AccountView {
             account_id: self.id.clone(),
             tenant_id: self.tenant_id.clone(),
             provider: self.provider.clone(),
+            revision: self.revision,
             generation: self.generation,
             source_lock: self.source_lock.clone(),
         })
@@ -691,6 +692,7 @@ pub(crate) struct CatalogCredentialFence {
     account_id: String,
     tenant_id: String,
     provider: String,
+    revision: u64,
     generation: u64,
     source_lock: Lock,
 }
@@ -727,6 +729,7 @@ impl CatalogCredentialFence {
                         view.id == self.account_id
                             && view.tenant_id == self.tenant_id
                             && view.provider == self.provider
+                            && view.revision == self.revision
                             && view.generation == self.generation
                             && view.source_lock == self.source_lock
                             && view.status() == Status::Active
