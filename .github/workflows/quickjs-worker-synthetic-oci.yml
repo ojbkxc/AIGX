@@ -1,0 +1,118 @@
+name: QuickJS synthetic worker OCI
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/quickjs-worker-synthetic-oci.yml
+      - src/plugin_runtime/supervisor.rs
+      - src/plugin_runtime/supervisor/hosted_quickjs.rs
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/quickjs-worker-synthetic-oci.yml
+      - src/plugin_runtime/supervisor.rs
+      - src/plugin_runtime/supervisor/hosted_quickjs.rs
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-worker:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      OCI_BASE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build pinned test executables and run only compiled-in synthetic scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d "$RUNNER_TEMP/aigx-quickjs-worker.XXXXXX")"
+          tag="aigx-quickjs-worker:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          id=''
+          built=0
+          cleanup() {
+            result=$?
+            trap - EXIT
+            set +e
+            if [[ -n "$id" ]]; then
+              timeout 15s docker rm --force "$id" >/dev/null || result=1
+              remaining="$(timeout 10s docker ps -aq --filter "id=$id")" || result=1
+              [[ -z "$remaining" ]] || result=1
+            fi
+            if [[ "$built" == 1 ]]; then
+              timeout 20s docker image rm "$tag" >/dev/null || result=1
+            fi
+            rm -rf -- "$stage" || result=1
+            exit "$result"
+          }
+          trap cleanup EXIT
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir "$stage/image"
+          cargo build --locked --bin aigx --message-format=json-render-diagnostics > "$stage/worker.jsonl"
+          cargo test --locked --bin aigx --no-run --message-format=json-render-diagnostics > "$stage/controller.jsonl"
+          python3 - "$stage" <<'PY'
+          import hashlib, json, pathlib, shutil, sys
+
+          stage = pathlib.Path(sys.argv[1])
+          target = pathlib.Path("target").resolve(strict=True)
+          hashes = []
+          for source, output, test in (("worker", "aigx", False), ("controller", "controller", True)):
+              with (stage / f"{source}.jsonl").open() as rows:
+                  records = map(json.loads, rows)
+                  [record] = [
+                      r for r in records if r.get("reason") == "compiler-artifact"
+                      and r.get("target", {}).get("name") == "aigx"
+                      and r.get("target", {}).get("kind") == ["bin"]
+                      and r.get("profile", {}).get("test") is test
+                      and r.get("executable")
+                  ]
+              exe = pathlib.Path(record["executable"]).resolve(strict=True)
+              assert exe.is_relative_to(target) and exe.is_file()
+              out = stage / "image" / output
+              shutil.copyfile(exe, out)
+              with out.open("rb") as file:
+                  hashes.append(hashlib.file_digest(file, "sha256").hexdigest())
+          (stage / "image" / "pins").write_text("\n".join(hashes) + "\n", encoding="ascii")
+          PY
+          printf 'FROM %s\nCOPY --chmod=0555 aigx /fixture/aigx\nCOPY --chmod=0555 controller /fixture/controller\nCOPY --chmod=0444 pins /fixture/pins\n' \
+            "$OCI_BASE" > "$stage/image/Dockerfile"
+          docker pull --platform linux/amd64 "$OCI_BASE"
+          docker build --platform linux/amd64 --network none --pull=false -t "$tag" "$stage/image"
+          built=1
+          image="$(docker image inspect --format '{{.Id}}' "$tag")"
+          name='plugin_runtime::supervisor::hosted_quickjs::synthetic_quickjs_real_worker_in_pinned_oci'
+          id="$(docker create --platform linux/amd64 --pull never --network none --ipc none --cgroupns private \
+            --read-only --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges=true \
+            --pids-limit 32 --cpus 1 --memory 384m --memory-swap 384m --no-healthcheck \
+            --env HOME=/nonexistent --entrypoint /fixture/controller "$image" \
+            --exact "$name" --ignored --nocapture --test-threads=1)"
+          docker inspect "$id" | python3 -c '
+          import json, sys
+          [d] = json.load(sys.stdin)
+          h, c = d["HostConfig"], d["Config"]
+          assert d["Image"] == sys.argv[1] and not d["Mounts"]
+          assert c["User"] == "65534:65534" and not c["OpenStdin"] and not c["Tty"]
+          assert c["Entrypoint"] == ["/fixture/controller"]
+          assert c["Cmd"] == ["--exact", sys.argv[2], "--ignored", "--nocapture", "--test-threads=1"]
+          env = dict(item.split("=", 1) for item in c["Env"])
+          assert set(env) == {"HOME", "PATH"} and env["HOME"] == "/nonexistent"
+          assert h["NetworkMode"] == h["IpcMode"] == "none"
+          assert h["CgroupnsMode"] == "private" and h["PidMode"] != "host"
+          assert not h["Privileged"] and h["ReadonlyRootfs"]
+          assert not h["Binds"] and not h["Devices"] and not h["PortBindings"]
+          assert h["CapDrop"] == ["ALL"] and not h["CapAdd"]
+          assert set(h["SecurityOpt"]) == {"no-new-privileges=true"}
+          assert h["PidsLimit"] == 32 and h["NanoCpus"] == 10**9
+          assert h["Memory"] == h["MemorySwap"] == 384 * 1024**2
+          ' "$image" "$name"
+          timeout --kill-after=3s 18s docker start --attach "$id" | tee "$stage/result"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$id")" = 'exited 0 false'
+          grep -Fx 'synthetic-quickjs-worker-oci-verified network=none original_executed=false runtime_authorized=false' "$stage/result"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$stage/result"
