@@ -2064,3 +2064,5 @@ fn weight_and_priority_can_reorder_candidates_without_refreshing_authority() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].account_id, b.id);
 }
+
+mod alias_epoch;
