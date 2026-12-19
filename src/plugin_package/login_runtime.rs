@@ -37,8 +37,8 @@ use super::provider_accounts::{
 };
 use super::source_match::source_locks::Lock;
 use crate::plugin_runtime::auth::{
-    parse_login_interaction, ProviderLoginInteraction, METHOD_LOGIN_CALLBACK, METHOD_LOGIN_POLL,
-    METHOD_LOGIN_START, METHOD_LOGIN_SUBMIT, METHOD_TOKEN_REFRESH,
+    parse_login_interaction, ProviderLoginInteraction, METHOD_LOGIN_CALLBACK, METHOD_LOGIN_CANCEL,
+    METHOD_LOGIN_POLL, METHOD_LOGIN_START, METHOD_LOGIN_SUBMIT, METHOD_TOKEN_REFRESH,
 };
 use crate::plugin_runtime::{
     build_runtime_account_record, failure_code, global_registry, invoke_provider_auth,
