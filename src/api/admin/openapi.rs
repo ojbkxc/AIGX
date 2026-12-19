@@ -1584,6 +1584,9 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "读取此账号实际保存的日历窗口与下次执行时间；不是 Cron 预测", &[path_param("id")]),
             "put": op_body("插件", "明确启用/关闭日历签到窗口；按账号本地日期分散执行，错过不补签；不处理滚动奖励", "{expected_account_revision,expected_plan_revision,timezone,enabled,window:{start_minute,end_minute}}")
         },
+        "/api/plugins/checkins/accounts/{id}/activity-capability": {
+            "get": op_params("插件", "只读识别已核对发布包的每日签到与独立活动能力；不联网、不领福利、不调度", &[path_param("id")])
+        },
         "/api/plugins/checkins/accounts/{id}/capability": {
             "put": op_body("插件", "记录观察到的 provider.info 签到能力声明（不是运行授权）", "{expected_account_revision, declared_checkin, declared_claims}")
         },
@@ -2162,6 +2165,10 @@ mod tests {
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
         add("/api/plugins/checkins/accounts/{id}/capability", &["put"]);
+        add(
+            "/api/plugins/checkins/accounts/{id}/activity-capability",
+            &["get"],
+        );
         add(
             "/api/plugins/checkins/accounts/{id}/calendar-window",
             &["get", "put"],

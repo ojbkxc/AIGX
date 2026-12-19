@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Input, SkeletonList, Switch } from './ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import CheckinCalendarWindow from './CheckinCalendarWindow';
 import './PluginAccountCheckin.css';
 
 const BASE = '/api/plugins/checkins';
@@ -498,6 +499,12 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
             {t('核对上游状态（不补签）')}
           </Button>}
         </div>
+        {standalone && <CheckinCalendarWindow accountId={accountId} accountRevision={view.account_revision}
+          planRevision={view.plan.revision} timezone={view.plan.timezone} legacyEnabled={view.plan.auto_enabled}
+          mayEnable={active && supported} disabled={controlsDisabled} refreshAccount={() => {
+            const signal = controller.current?.signal;
+            if (signal && !signal.aborted) void load(signal);
+          }} />}
         <details className="plugin-account-checkin-advanced">
           <summary>{t('高级设置')}</summary>
           <p>{t('自动签到只对已确认支持签到的管理员上游账号开放，且默认关闭。')}</p>
