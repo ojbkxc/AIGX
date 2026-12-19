@@ -615,7 +615,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(renewed.id, lifecycleAccount.id);
   log('PASS — 插件源/校验/批准/启用真实装配 runner，供应账号真实 login 轮询/续期且响应不泄密');
 
-  // ── 3. Pre-enrollment mapping, real models.list sync, failure codes ───
+  // ── 3. Pre-enrollment mapping, real models.refresh sync, failure codes ───
   const mappedPre = (await data('POST', preEnrollPath, lock)).account;
   assert.ok(mappedPre.id);
   assert.equal(mappedPre.revision, 1);
@@ -669,6 +669,20 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     expected_catalog_revision: 0,
   });
   assert.equal(lateSync.status, 409, 'stale catalog revision must conflict');
+
+  const inspectPath = `${preAccountPath(mappedPre.id)}/catalog/inspect`;
+  const inspected = await data('POST', inspectPath, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: 1,
+  });
+  assert.equal(inspected.inspection.account_id, mappedPre.id);
+  assert.equal(inspected.inspection.method, 'models.list');
+  assert.equal(inspected.inspection.remote_refresh_verified, false);
+  assert.equal(inspected.inspection.catalog_changed, false);
+  assert.equal(inspected.inspection.error_code, null);
+  assert.deepEqual(inspected.inspection.model_ids, ['deepseek-chat']);
+  const afterInspect = await data('GET', `${preAccountPath(mappedPre.id)}/catalog`);
+  assert.deepEqual(afterInspect.catalog, untouched.catalog);
 
   const synced = await data('POST', syncPath, {
     expected_account_revision: mappedPre.revision,
@@ -841,7 +855,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     });
   assert.equal(verifyWithoutPending.status, 404,
     'verify must not fabricate success for an already confirmed occurrence');
-  log('PASS — 来源锁、映射账号 models.list 同步/无映射失败固定码、签到能力/计划/手动去重/历史');
+  log('PASS — 来源锁、映射账号 models.refresh 同步/无映射失败固定码、签到能力/计划/手动去重/历史');
 
   // ── 5. Disable/enable fence, upgrade, rollback, uninstall ────────────
   const gateAccount = await createProviderAccount(channel.id, 'tenant-gate');
@@ -1008,6 +1022,10 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['GET', '/api/plugins/sources'],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
+    ['POST', inspectPath, {
+      expected_account_revision: mappedPre.revision,
+      expected_catalog_revision: syncedCatalog.catalog_revision,
+    }],
     ['PUT', `${sourcePath('e2e-forbidden-source')}`, { url: sourceUrl, expected_revision: 0 }],
     ['POST', `${installPath(FIXTURE_ID)}/enable`, { version: VERSION_100, expected_revision: 1 }],
     ['POST', `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/run`, {

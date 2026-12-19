@@ -162,11 +162,21 @@ fn plugin_account_catalog_change_op() -> Value {
     endpoint
 }
 
+fn plugin_account_catalog_inspect_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "显式调用账号的 models.list，仅查看模型列表，不修改草稿或发布状态",
+        "expected_account_revision, expected_catalog_revision",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
 fn plugin_account_catalog_sync_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "按账号记录插件模型目录同步结果（成功写私有草稿，失败保留上次成功草稿并标记过期）",
-        "expected_account_revision, expected_catalog_revision, plugin_id, plugin_version, account_id, outcome: {state: synced, model_ids} | {state: failed, error_code}",
+        "调用该账号的 models.refresh；仅带远端证据的结果写入私有草稿，失败保留上次成功草稿并标记过期",
+        "expected_account_revision, expected_catalog_revision",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint["responses"]["409"] = json!({
@@ -1472,6 +1482,9 @@ fn paths_settings_ops() -> Value {
             "put": plugin_account_catalog_stage_op(),
             "post": plugin_account_catalog_change_op()
         },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/inspect": {
+            "post": plugin_account_catalog_inspect_op()
+        },
         "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync": {
             "post": plugin_account_catalog_sync_op()
         },
@@ -2035,6 +2048,10 @@ mod tests {
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/catalog",
             &["get", "post", "put"],
+        );
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/inspect",
+            &["post"],
         );
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync",
