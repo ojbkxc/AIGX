@@ -33,7 +33,7 @@ pub(crate) mod calendar_window;
 
 const KEY_PREFIX: &str = "plugin_checkin:v1:ledger:";
 const LEDGER_SCHEMA: u8 = 1;
-const MAX_HISTORY: usize = 200;
+pub(crate) const MAX_HISTORY: usize = 200;
 const MAX_OCCURRENCES: usize = 370;
 const MAX_ACCOUNT_ID_BYTES: usize = 96;
 const MAX_TEXT_BYTES: usize = 128;

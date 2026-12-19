@@ -1564,6 +1564,14 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins/accounts/{id}/verify": {
             "post": op_body("插件", "对未确认结果只查询上游状态并记录核对，不重派、不计为签到成功", "{expected_account_revision, occurrence_day?}")
         },
+        "/api/plugins/checkins/history": {
+            "get": op_params("插件", "只读分页查询上游账号保留的签到历史，新到旧；传回完整三元游标以继续", &[
+                query_param("account_id", "string", "精确账号 ID"), query_param("plugin_id", "string", "账号当前的插件 ID"),
+                query_param("source", "string", "manual / scheduled / configuration"), query_param("outcome", "string", "事件结果"),
+                query_param("from_utc_ms", "integer", "起始时间，包含"), query_param("through_utc_ms", "integer", "截止时间，包含"),
+                query_param("before_utc_ms", "integer", "游标时间"), query_param("before_account_id", "string", "游标账号"), query_param("before_seq", "integer", "游标序号"),
+                query_param("limit", "integer", "页大小，默认 25，最多 100")])
+        },
         "/api/plugins/checkins/accounts/{id}/history": {
             "get": op_params("插件", "读取上游账号签到历史（最新在前，最多 200 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限")])
         },
@@ -2126,6 +2134,7 @@ mod tests {
         );
         add("/api/plugins/checkins/accounts/{id}/verify", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/history", &["get"]);
+        add("/api/plugins/checkins/history", &["get"]);
         add("/api/plugins/route-network", &["get"]);
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);
