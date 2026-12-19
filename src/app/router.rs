@@ -768,6 +768,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::account_registry::route_preview),
         )
         .route(
+            "/api/plugins/route-channels/:id/preview",
+            post(api::admin::plugin_catalog::account_registry::preview_route_channel),
+        )
+        .route(
             "/api/plugins/route-channels/:id",
             put(api::admin::plugin_catalog::account_registry::configure_route_channel),
         )

@@ -185,14 +185,23 @@ fn plugin_account_catalog_validate_op() -> Value {
     endpoint
 }
 
-fn plugin_route_channel_op() -> Value {
+fn plugin_route_channel_op(preview: bool) -> Value {
     let mut endpoint = op_body(
         "插件",
-        "按账号配置插件路由渠道：普通多账号/单键原地重试/上游托管模式及主备、优先级、权重与可用状态",
-        "expected_revision, name, mode: ordinary|single_key|upstream_managed, accounts: [{account_id, role: primary|backup, priority, weight, available}]",
+        if preview {
+            "只读预演渠道草稿，返回变更模型、备用、排除原因及 impact_token；不是调用证明"
+        } else {
+            "按账号配置插件路由渠道及主备、优先级、权重与可用状态"
+        },
+        if preview {
+            "expected_revision, expected_route_version, name, mode, accounts (same format as PUT)"
+        } else {
+            "expected_revision, expected_route_version?, expected_impact_token? (from the same draft preview), name, mode: ordinary|single_key|upstream_managed, accounts: [{account_id, role: primary|backup, priority, weight, available}]"
+        },
     );
     endpoint["parameters"] = json!([path_param("id")]);
-    endpoint["responses"]["409"] = json!({"description": "渠道配置版本已变化"});
+    endpoint["responses"]["409"] =
+        json!({"description": "渠道、路由版本或草稿预演依据已变化，需重新预演"});
     endpoint
 }
 
@@ -1544,8 +1553,11 @@ fn paths_settings_ops() -> Value {
                 query_param("model", "string", "对外模型别名（省略返回全部已审核模型）"),
             ])
         },
+        "/api/plugins/route-channels/{id}/preview": {
+            "post": plugin_route_channel_op(true)
+        },
         "/api/plugins/route-channels/{id}": {
-            "put": plugin_route_channel_op()
+            "put": plugin_route_channel_op(false)
         },
         "/api/plugins/script/manifest/preview": {
             "post": op_body("插件", "预览 Magpie / OpenCode 清单声明（不读取脚本）", "package.json: name, version, main, exports")
@@ -2082,6 +2094,7 @@ mod tests {
         add("/api/plugins/route-network", &["get"]);
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);
+        add("/api/plugins/route-channels/{id}/preview", &["post"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);
