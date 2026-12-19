@@ -1099,27 +1099,26 @@ fn payload_full(state: &AppState, fresh_skills: bool, fresh_models: bool) -> Val
         crate::purge::fallback_plan::DEFAULT_RECOMMEND,
     );
     let gateway_prompt = state.gateway_prompt.snapshot();
-    let mut warning_items =
-        crate::purge::config_warning_items_with(&settings, Some(view.as_ref()), &main_model);
-    warning_items.extend(crate::purge::gateway_prompt_overlap_warnings(
-        &settings,
-        &gateway_prompt,
-    ));
-    let warnings = warning_items
-        .iter()
-        .map(|item| item.message.clone())
-        .collect::<Vec<_>>();
-    let warning_items = warning_items
-        .into_iter()
-        .map(|item| {
-            let severity = crate::purge::severity_of(item.code);
-            json!({
-                "code": item.code,
-                "message": item.message,
-                "severity": severity,
+    let overlap = crate::purge::gateway_prompt_overlap_warnings(&settings, &gateway_prompt);
+    // 字符串形态（旧前端兼容）与带 code/severity 的形态必须同一份清单：
+    // 前者调 config_warnings_with（它自己会调 config_warning_items_with），再补
+    // 网关「两处同文」告警；后者在带视图的 items 上追加同一条。
+    let mut warnings =
+        crate::purge::config_warnings_with(&settings, Some(view.as_ref()), &main_model);
+    warnings.extend(overlap.iter().map(|item| item.message.clone()));
+    let warning_items =
+        crate::purge::config_warning_items_with(&settings, Some(view.as_ref()), &main_model)
+            .into_iter()
+            .chain(overlap)
+            .map(|item| {
+                let severity = crate::purge::severity_of(item.code);
+                json!({
+                    "code": item.code,
+                    "message": item.message,
+                    "severity": severity,
+                })
             })
-        })
-        .collect::<Vec<_>>();
+            .collect::<Vec<_>>();
     json!({
         "success": true,
         "data": {
