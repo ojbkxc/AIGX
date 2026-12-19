@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Select, SkeletonList, Textarea } from '../components/ui';
-import { object, request, PUBLICATION_BLOCKER_TEXT, ROUTE_REASON_TEXT, MODE_TEXT, readNetwork, routeReasonText, type AccountLine, type NetworkChannel, type RouteNetwork, type PublicationBlocker, type RouteReason } from '../api/pluginRouteNetwork';
+import { object, request, PUBLICATION_BLOCKER_TEXT, ROUTE_REASON_TEXT, MODE_TEXT, readNetwork, routeReasonText, type RouteNetwork, type PublicationBlocker, type RouteReason } from '../api/pluginRouteNetwork';
 export { routeReasonText } from '../api/pluginRouteNetwork';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../api/pluginPreview';
 import './PluginAccountPreEnrollments.css';
@@ -467,42 +467,12 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   </>;
 }
 
-function parseAccountLines(input: string): AccountLine[] | null {
-  const lines = input.split('\n').map(line => line.trim()).filter(line => line !== '');
-  if (lines.length === 0 || lines.length > 64) return null;
-  const accounts: AccountLine[] = [];
-  const seen = new Set<string>();
-  for (const line of lines) {
-    const parts = line.split(',').map(part => part.trim());
-    if (parts.length !== 5) return null;
-    const [account_id, role, priorityText, weightText, availableText] = parts;
-    if (!UUID.test(account_id) || seen.has(account_id)) return null;
-    if (role !== 'primary' && role !== 'backup') return null;
-    const priority = Number(priorityText);
-    const weight = Number(weightText);
-    if (!Number.isInteger(priority) || Math.abs(priority) > 1_000_000) return null;
-    if (!Number.isInteger(weight) || weight < 1 || weight > 1000) return null;
-    if (availableText !== 'true' && availableText !== 'false') return null;
-    seen.add(account_id);
-    accounts.push({
-      account_id, role, priority, weight, available: availableText === 'true',
-    });
-  }
-  return accounts;
-}
-
 function RouteNetworkPanel(): JSX.Element {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [network, setNetwork] = useState<RouteNetwork | null>(null);
   const [notice, setNotice] = useState('');
-  const [channelId, setChannelId] = useState('');
-  const [name, setName] = useState('');
-  const [mode, setMode] = useState<NetworkChannel['mode']>('ordinary');
-  const [expectedRevision, setExpectedRevision] = useState(0);
-  const [accountsInput, setAccountsInput] = useState('');
-
   const load = async () => {
     setBusy(true);
     setNotice('');
@@ -516,37 +486,13 @@ function RouteNetworkPanel(): JSX.Element {
     }
   };
 
-  const editChannel = (channel: NetworkChannel) => {
-    setChannelId(channel.channel_id);
-    setName(channel.name);
-    setMode(channel.mode);
-    setExpectedRevision(channel.revision);
-    setAccountsInput(channel.accounts.map(account =>
-      `${account.account_id}, ${account.role}, ${account.priority}, ${account.weight}, ${account.available}`).join('\n'));
+  const workspace = (id?:string) => {
+    const query = new URLSearchParams({tab:'plugins'});
+    const here = new URLSearchParams(window.location.search);
+    for (const key of ['account','model']) { const value = here.get(key); if (value) query.set(key, value); }
+    if (id) query.set('channel',id);
+    return '/routing?' + query.toString();
   };
-
-  const save = async () => {
-    const accounts = parseAccountLines(accountsInput);
-    const id = channelId.trim();
-    if (!id || !/^[A-Za-z0-9_.-]{1,64}$/.test(id) || !name.trim() || name.trim().length > 128 || !accounts) {
-      setNotice(t('路由渠道配置无效：请检查渠道标识、名称与账号行。'));
-      return;
-    }
-    setBusy(true);
-    setNotice('');
-    try {
-      const data = await request(new AbortController().signal,
-        `/api/plugins/route-channels/${encodeURIComponent(id)}`,
-        { expected_revision: expectedRevision, name: name.trim(), mode, accounts }, 'PUT');
-      setNetwork(readNetwork(data));
-      setNotice(t('路由渠道已保存。'));
-    } catch {
-      setNotice(t('无法保存路由渠道配置，请核对版本与账号。'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const toggle = () => {
     setOpen(previous => !previous);
     if (!open && !network) void load();
@@ -572,7 +518,7 @@ function RouteNetworkPanel(): JSX.Element {
           <ul className="plugin-route-list">
             {network.channels.map(channel => <li key={channel.channel_id}>
               <strong>{channel.name}</strong> <code>{channel.channel_id}</code> · {t(MODE_TEXT[channel.mode])} · {t('版本')} {channel.revision}
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => editChannel(channel)}>{t('编辑该渠道')}</Button>
+              <a href={workspace(channel.channel_id)}>{t('编辑该渠道')}</a>
               <ul>
                 {channel.accounts.map(account => <li key={account.account_id}>
                   <code>{account.account_id}</code> · {account.role === 'primary' ? t('主') : t('备')} · {t('优先级')} {account.priority} · {t('权重')} {account.weight} · {account.available ? t('可用') : t('停用')} · {account.reason ? t(routeReasonText(account.reason)) : t('就绪')}
@@ -599,33 +545,7 @@ function RouteNetworkPanel(): JSX.Element {
           </ul>
         )}
       </>}
-      <fieldset className="plugin-route-editor">
-        <legend>{t('配置路由渠道')}</legend>
-        <label>{t('渠道标识')}
-          <input value={channelId} disabled={busy} onChange={event => setChannelId(event.target.value)} spellCheck={false} />
-        </label>
-        <label>{t('渠道名称')}
-          <input value={name} disabled={busy} onChange={event => setName(event.target.value)} spellCheck={false} />
-        </label>
-        <Select label={t('路由模式')} value={mode} disabled={busy} onChange={event => setMode(event.target.value as NetworkChannel['mode'])}>
-          <option value="ordinary">{t(MODE_TEXT.ordinary)}</option>
-          <option value="single_key">{t(MODE_TEXT.single_key)}</option>
-          <option value="upstream_managed">{t(MODE_TEXT.upstream_managed)}</option>
-        </Select>
-        <label>{t('配置版本（新建填 0）')}
-          <input type="number" min={0} value={expectedRevision} disabled={busy} onChange={event => setExpectedRevision(Number(event.target.value))} />
-        </label>
-        <Textarea
-          label={t('账号配置（每行：账号ID, primary或backup, 优先级, 权重, 是否可用）')}
-          hint={t('例如：00000000-0000-4000-8000-000000000001, primary, 10, 1, true')}
-          value={accountsInput}
-          disabled={busy}
-          onChange={event => setAccountsInput(event.target.value)}
-          rows={4}
-          spellCheck={false}
-        />
-        <Button size="sm" loading={busy} disabled={busy} onClick={() => void save()}>{t('保存路由渠道')}</Button>
-      </fieldset>
+      <a href={workspace()}>{t('打开插件路由工作区')}</a>
     </section>}
   </>;
 }
