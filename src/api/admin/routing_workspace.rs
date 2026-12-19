@@ -37,7 +37,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Map as JsonMap, Value};
 
@@ -49,6 +50,8 @@ use crate::channel::routing_policy::{
 use crate::channel::ChannelType;
 use crate::log::inflight::InflightEntry;
 use crate::log::{RequestLog, RequestLogStore};
+
+mod plugin_evidence;
 
 // ── 有界口径（冷路径护栏：宁可标注 sampled，也不扫穿）──────────────────
 
@@ -1625,9 +1628,14 @@ pub async fn handle_get_routing_trace_request(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
 
+    let plugin_only = match params.get("view").map(String::as_str) {
+        None => false,
+        Some("plugin") => true,
+        Some(_) => return Err(bad_request("未知的请求详情视图")),
+    };
     let id = params.get("id").map(|value| value.trim()).unwrap_or("");
     if id.is_empty() {
         return Err(bad_request("请求 ID 不能为空"));
@@ -1655,11 +1663,16 @@ pub async fn handle_get_routing_trace_request(
             Json(json!({ "success": false, "error": "请求记录已删除或超过留存范围" })),
         ));
     };
-    let meta = channel_meta_map(&state);
-    Ok(Json(json!({
-        "success": true,
-        "data": trace_detail_json(&log, &meta),
-    })))
+    let data = if plugin_only {
+        plugin_evidence::project(&log)
+    } else {
+        trace_detail_json(&log, &channel_meta_map(&state))
+    };
+    let mut response = Json(json!({ "success": true, "data": data })).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 // ── GET /api/routing/replays ────────────────────────────────────────
