@@ -245,9 +245,13 @@ fn raccoon_selected() -> Result<PathBuf, HostFailure> {
         return Ok(root.join("config/auth.json"));
     }
     let home = home()?;
-    let mut roots = vec![app_data()?.join("office-raccoon")];
+    let roots = vec![app_data()?.join("office-raccoon")];
     #[cfg(windows)]
-    roots.push(home.join(".office-raccoon"));
+    let roots = {
+        let mut roots = roots;
+        roots.push(home.join(".office-raccoon"));
+        roots
+    };
     let marker = ".raccoon-lab-client.json";
     if roots
         .first()
@@ -337,12 +341,13 @@ fn loomy_root() -> Result<PathBuf, HostFailure> {
 
 fn loomy() -> Result<Value, HostFailure> {
     let root = loomy_root()?;
-    let mut candidates = vec![
+    let candidates = vec![
         root.join("auth-session.json"),
         root.join("userData/auth-session.json"),
     ];
     #[cfg(windows)]
-    {
+    let candidates = {
+        let mut candidates = candidates;
         if let Some(username) = std::env::var("USERNAME")
             .ok()
             .filter(|name| {
@@ -368,7 +373,8 @@ fn loomy() -> Result<Value, HostFailure> {
                     .join("userData/auth-session.json"),
             );
         }
-    }
+        candidates
+    };
     for path in candidates {
         if !path.exists() {
             continue;

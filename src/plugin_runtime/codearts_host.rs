@@ -491,7 +491,8 @@ impl LoginProtocol {
             "user_id": user_id,
             "user_name": user_name,
         });
-        Ok((secret, identity_public(&secret)))
+        let public = identity_public(&secret);
+        Ok((secret, public))
     }
 
     async fn ticket(
@@ -531,7 +532,8 @@ impl LoginProtocol {
             "login_type": "WEB",
             "refresh_token": "",
         });
-        Ok(Some((secret_value, identity_public(&secret_value))))
+        let public = identity_public(&secret_value);
+        Ok(Some((secret_value, public)))
     }
 }
 

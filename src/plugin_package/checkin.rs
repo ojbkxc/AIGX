@@ -3431,6 +3431,7 @@ mod tests {
         ledger.capability = Some(DeclaredCapability {
             checkin: true,
             claims: true,
+            tasks: false,
         });
         ledger.effective_plan_maintenance();
         let (day, due) = manual_occurrence(None, now).unwrap();

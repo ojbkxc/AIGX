@@ -742,6 +742,10 @@ impl AccountView {
         self.credential.present
     }
 
+    pub(crate) fn credential_expires_at_ms(&self) -> Option<u64> {
+        self.credential.expires_at_ms
+    }
+
     pub(crate) fn dispatch_eligible(&self) -> bool {
         self.dispatch.eligible
     }

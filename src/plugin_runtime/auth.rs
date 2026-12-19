@@ -50,7 +50,6 @@ pub const METHOD_CHECKIN_CLAIM: &str = "checkin.claim";
 pub const METHOD_CLAIM: &str = "claim";
 pub const METHOD_CLAIM_STATUS: &str = "claim.status";
 pub const METHOD_USAGE_QUERY: &str = "usage.query";
-pub const METHOD_ADMIN_ACTION: &str = "admin.action";
 
 /// Exact provider methods exposed through [`invoke_provider_auth`]. Routing
 /// methods (`conversation`, `classify`, ...) are intentionally excluded.
