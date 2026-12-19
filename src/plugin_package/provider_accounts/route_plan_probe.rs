@@ -54,8 +54,8 @@ impl ProviderSnapshot {
 // Reject malformed/oversized imported rows without copying them across the
 // connection boundary. The provider metadata row can contain sealed login
 // session contexts, but never individual sealed credential payload rows.
-const MAX_ROUTE_BOOK_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PROVIDER_BOOK_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ROUTE_BOOK_BYTES: i64 = 8 * 1024 * 1024;
+const MAX_PROVIDER_BOOK_BYTES: i64 = 32 * 1024 * 1024;
 
 pub(in crate::plugin_package) struct PairedStamp {
     route: String,
