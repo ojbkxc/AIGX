@@ -1,0 +1,55 @@
+name: A2A publisher fixtures
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/a2a-publisher-fixtures.yml
+      - tools/verify_a2a_publisher_fixtures.py
+      - docs/fixtures/a2a-v3.7.3-publisher-fixtures.json
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/a2a-publisher-fixtures.yml
+      - tools/verify_a2a_publisher_fixtures.py
+      - docs/fixtures/a2a-v3.7.3-publisher-fixtures.json
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+      - name: Verify fixed public signatures without extracting or running guests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for fixture in task collector atomcode; do
+            row="$(python3 -I -c '
+          import json, re, sys
+          row = json.load(open("docs/fixtures/a2a-v3.7.3-publisher-fixtures.json"))[sys.argv[1]]
+          assert 0 < row["archive_bytes"] < 2000000
+          assert re.fullmatch(r"https://agent2api\.dev/downloads/plugins/(?:[A-Za-z0-9._-]+/){2}[A-Za-z0-9._-]+\.zip", row["url"])
+          print(row["archive_bytes"], row["url"])
+          ' "$fixture")"
+            read -r size url <<< "$row"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --retry 2 --connect-timeout 15 --max-time 45 --max-filesize "$size" "$url" \
+              | python3 -I tools/verify_a2a_publisher_fixtures.py "$fixture"
+          done
+      - name: Refuse incompletely staged ZIP bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if printf PK | python3 -I tools/verify_a2a_publisher_fixtures.py task; then
+            exit 1
+          fi

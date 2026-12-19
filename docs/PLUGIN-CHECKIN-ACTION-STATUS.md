@@ -1,0 +1,10 @@
+# Read-only provider account action statuses
+
+The administrator-only `GET /api/plugins/checkins/accounts/{id}/activity-capability` keeps its existing account/package reference fields and has an additive `actions` section:
+
+- `daily.manual_preview` is the local disposition of that account's existing daily action (for example `eligible`, `already_claimed`, `account_inactive`, `authority_changed`, or a capability/runtime reason). It is not an execution token. A caller must still use the ordinary revision-bound preview and run flow. In particular, `eligible` says neither that an account can authenticate to the vendor nor that a check-in succeeded.
+- `daily.capability_evidence` is `admin_recorded` or `not_observed`. The current daily action is based on existing administrator-recorded metadata, not authenticated automatic observation.
+- `daily.schedule_configuration` is `not_available`, `not_configured`, `configured_disabled`, `legacy_cron_enabled`, or `calendar_window_enabled`. This reports the persisted configuration, not the next real outcome. Consult the existing calendar-window endpoint for the persisted local-date execution slot. No plan is created or executed by either GET.
+- `independent_activity.reference_evidence` is `reference_only` or `not_observed`. The static reference never controls admission or overrides daily capability, and an unseen release is not judged unsupported from a missing row. Its `execution` and `reward_claim.manual` / `reward_claim.schedule` all remain `not_implemented`.
+
+Evidence from a different package, revision, generation, or inactive account is not eligible. No part of this response invokes a provider, verifies a live account, enables activities, or affects customer check-in/credits. The missing prerequisite for a dynamic independent activity capability is a trusted accountless metadata capture path for the approved package and provider, plus account applicability evidence. Mutation still requires separately authorized and idempotent activity execution.

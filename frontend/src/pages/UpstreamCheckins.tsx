@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import CheckinBatch from '../components/CheckinBatch';
+import CheckinRetainedHistory from '../components/CheckinRetainedHistory';
 import PluginAccountCheckin, { fetchCheckinIndex } from '../components/PluginAccountCheckin';
 import { Badge, Button, Card, Input, Select, SkeletonList } from '../components/ui';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../lib/pluginStatus';
@@ -47,6 +49,7 @@ export default function UpstreamCheckins() {
         </> : <p role="alert">{t('未找到该上游账号。')}</p> :
         index.accounts.length === 0 ? <p>{t('暂无上游签到账号。')}</p> :
         <>
+          <CheckinRetainedHistory plugins={[...new Set(index.accounts.map(row => row.plugin_id))].sort()} />
           <div className="grid gap-2 sm:grid-cols-2">
             <Input type="search" label={t('按账号或插件搜索')} value={query} onChange={event => setQuery(event.target.value)} />
             <Select label={t('最近一次签到状态')} value={outcome} onChange={event => setOutcome(event.target.value)}>
@@ -56,7 +59,7 @@ export default function UpstreamCheckins() {
             </Select>
           </div>
           {visible.length === 0 && <p role="status">{t('没有匹配的上游账号。')}</p>}
-          <ul className="divide-y">{visible.map(row => <li key={row.account_id} className="flex flex-wrap items-center gap-2 py-3">
+          <CheckinBatch accounts={index.accounts} visible={visible}>{row => <>
           <Link to={'?account=' + encodeURIComponent(row.account_id)} className="break-all underline">
             {row.plugin_id} · <code>{row.account_id}</code></Link>
           <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
@@ -64,7 +67,7 @@ export default function UpstreamCheckins() {
           <span>{row.plan.auto_enabled ? t('自动签到已开启') : t('自动签到关闭')}</span>
           {row.latest && <span>{row.latest.occurrence_day} · {checkinOccurrenceLabel(row.latest.status, t)}</span>}
           {row.latest?.verification && <span>{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}
-        </li>)}</ul>
+        </>}</CheckinBatch>
         </>}
       </Card>}
   </div>;

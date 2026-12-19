@@ -111,6 +111,27 @@ pub(crate) async fn detail(
     }
 }
 
+#[cfg(feature = "sqlite-kv")]
+#[path = "checkin_history.rs"]
+mod history_page;
+
+#[cfg(feature = "sqlite-kv")]
+#[path = "checkin_activity_reference.rs"]
+mod activity_reference;
+
+pub(crate) async fn history_index(State(state): State<AppState>, request: Request) -> Reply {
+    let _actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        history_page::page(&state, request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = request;
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn history(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -159,6 +180,40 @@ pub(crate) async fn schedule(
     #[cfg(not(feature = "sqlite-kv"))]
     {
         let _ = (state, id, request, actor);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn calendar(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::calendar(&state, id, request, actor).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id, request, actor);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn activity_capability(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::activity_capability(&state, &id)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id);
         Err(unavailable())
     }
 }
@@ -553,6 +608,104 @@ mod enabled {
         )
         .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!({"account": view})))
+    }
+
+    pub(super) async fn calendar(
+        state: &AppState,
+        id: String,
+        request: Request,
+        actor: String,
+    ) -> Reply {
+        use crate::plugin_package::checkin::calendar_window as calendar;
+        let store = state.alert_store.as_ref();
+        let account = load_account(store, &id)?;
+        let auth = account_authority(&account);
+        let cal = if request.method() == axum::http::Method::GET {
+            calendar::current(store, &auth).map_err(|err| map_error(&err))?
+        } else {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                expected_account_revision: u64,
+                expected_plan_revision: u64,
+                enabled: bool,
+                timezone: String,
+                window: calendar::Window,
+            }
+            let input: Input = read_json(request, 4 * 1024).await?;
+            ensure_revision(&account, input.expected_account_revision)?;
+            Some(
+                calendar::set(
+                    store,
+                    &auth,
+                    input.expected_plan_revision,
+                    &input.timezone,
+                    input.window,
+                    input.enabled,
+                    actor,
+                )
+                .map_err(|err| map_error(&err))?,
+            )
+        };
+        let status = match &cal {
+            None => "no_current_window",
+            Some(c) if !c.enabled => "disabled",
+            Some(c)
+                if c.next.as_ref().is_some_and(|slot| {
+                    slot.at_utc_ms.saturating_add(60_000) <= chrono::Utc::now().timestamp_millis()
+                }) =>
+            {
+                "past_slot_awaiting_rollover"
+            }
+            Some(_) => "planned",
+        };
+        Ok(no_store(
+            serde_json::json!({"mode":"fixed_local_calendar_window", "status":status, "calendar":cal,
+            "rolling_windows_supported":false, "catch_up":false}),
+        ))
+    }
+
+    pub(super) fn activity_capability(state: &AppState, id: &str) -> Reply {
+        let account = load_account(state.alert_store.as_ref(), id)?;
+        let authority = account_authority(&account);
+        let reference = activity_reference::find(
+            &authority.plugin_id,
+            &authority.plugin_version,
+            &authority.package_digest,
+        );
+        let daily = checkin::daily_operations_view(
+            state.alert_store.as_ref(),
+            &authority,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .map_err(|err| map_error(&err))?;
+        // Neither an account declaration nor a known package opens a reward
+        // execution path. A generic claims bit cannot identify any reward.
+        Ok(no_store(serde_json::json!({
+            "mode": "read_only_provider_activity_reference",
+            "account_id": authority.account_id,
+            "account_active": authority.active,
+            "plugin_id": authority.plugin_id,
+            "plugin_version": authority.plugin_version,
+            "archive_sha256": authority.package_digest,
+            "evidence": if reference.is_some() { "pinned_publisher_reference" } else { "unreviewed_release" },
+            "reference": reference,
+            "runtime_verified": false,
+            "manual_reward_claim_supported": false,
+            "scheduled_reward_claim_supported": false,
+            "actions": {
+                "daily": daily,
+                "independent_activity": {
+                    "reference_evidence": if reference.is_some() { "reference_only" } else { "not_observed" },
+                    "execution": "not_implemented",
+                },
+                "reward_claim": {
+                    "manual": "not_implemented",
+                    "schedule": "not_implemented",
+                },
+            },
+            "customer_checkin_separate": true,
+        })))
     }
 
     pub(super) async fn capability(

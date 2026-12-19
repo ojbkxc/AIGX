@@ -44,5 +44,7 @@ test('插件渠道：键盘预演仅草稿、最后线路警告、冲突后不�
   await page.getByRole('button',{name:'放弃草稿并重新读取'}).click();
   await expect(page.getByText(/路由快照版本 4/)).toBeVisible();
   expect(writes).toHaveLength(1);
-  expect(pageErrors).toEqual([]);
+  // Chromium reports the deliberately mocked 409 as one console resource error.
+  // Still fail on any additional page or console error.
+  expect(pageErrors).toEqual(['console: Failed to load resource: the server responded with a status of 409 (Conflict)']);
 });

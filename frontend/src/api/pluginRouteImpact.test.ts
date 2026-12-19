@@ -10,6 +10,10 @@ describe('route impact confirmation receipt', () => {
     for (const bad of [{kind:'rollback_impact'},{scope:'all_routes'},{channel_id:'other'},{base_channel_revision:0},{base_route_version:3},{impact_token:null}])
       expect(() => readImpact({impact:{...receipt,...bad}},'test',draft)).toThrow();
   });
+  it('preserves distinct non-ASCII aliases, matching the gateway ASCII fold', () => {
+    const changed_models=[{...change,public_model:'Å-v1'},{...change,public_model:'å-v1'}];
+    expect(readImpact({impact:{...receipt,changed_models}},'test',draft).changes.map(c=>c.alias)).toEqual(['Å-v1','å-v1']);
+  });
   it('cannot suppress a last-plugin-route warning or count ineligible accounts as backups', () => {
     for (const changed_models of [[{...change,lost_last_eligible_plugin_route:false}],
       [{...change,after_eligible_count:1,lost_last_eligible_plugin_route:false}], [change,{...change,public_model:'Alias'}]])

@@ -5,10 +5,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+use super::catalog_runtime::RuntimeCatalogModels;
+use super::provider_accounts::CatalogCredentialFence;
 use super::source_match::source_locks::{self, Lock};
 use crate::bridge::plugin::{PluginRouteBinding, PluginRouteMode, PluginRouteRole};
 use crate::storage::FileStore;
 
+mod route_history;
 mod route_impact;
 #[cfg(test)]
 mod tests;
@@ -251,7 +254,7 @@ pub(crate) struct RouteDispatchPlanView {
 /// Server-computed result of a runtime model sync attempt. Never accepted
 /// from HTTP request bodies.
 #[derive(Clone, Debug)]
-pub(crate) enum SyncOutcome {
+enum SyncOutcome {
     Synced { model_ids: Vec<String> },
     Failed { error_code: String },
 }
@@ -1478,12 +1481,52 @@ impl<'a> Registry<'a> {
         Ok(Catalog::from_book(&book, account, self.runtime_ready))
     }
 
-    pub(crate) fn sync_catalog(
+    pub(crate) fn sync_runtime_catalog(
+        &self,
+        account_id: String,
+        input: SyncInput,
+        target: CatalogSyncTarget,
+        result: Result<RuntimeCatalogModels, &'static str>,
+        actor: String,
+    ) -> anyhow::Result<Catalog> {
+        let (outcome, fence) = match result {
+            Ok(models) => {
+                let (model_ids, fence) = models.into_fenced_models().ok_or(Refusal::Conflict)?;
+                anyhow::ensure!(
+                    fence.matches_target(&account_id, &target.source_lock),
+                    Refusal::Conflict
+                );
+                (SyncOutcome::Synced { model_ids }, Some(fence))
+            }
+            Err(error) => (
+                SyncOutcome::Failed {
+                    error_code: error.to_owned(),
+                },
+                None,
+            ),
+        };
+        self.sync_catalog_inner(account_id, input, target, outcome, fence, actor)
+    }
+
+    #[cfg(test)]
+    fn sync_catalog(
         &self,
         account_id: String,
         input: SyncInput,
         target: CatalogSyncTarget,
         outcome: SyncOutcome,
+        actor: String,
+    ) -> anyhow::Result<Catalog> {
+        self.sync_catalog_inner(account_id, input, target, outcome, None, actor)
+    }
+
+    fn sync_catalog_inner(
+        &self,
+        account_id: String,
+        input: SyncInput,
+        target: CatalogSyncTarget,
+        outcome: SyncOutcome,
+        fence: Option<CatalogCredentialFence>,
         actor: String,
     ) -> anyhow::Result<Catalog> {
         anyhow::ensure!(
@@ -1500,120 +1543,136 @@ impl<'a> Registry<'a> {
             Refusal::Input
         );
         let return_id = account_id.clone();
-        let book = self
-            .store
-            .mutate_with_writes(KEY, move |prior: Option<Book>| {
-                let mut book = prior.ok_or(Refusal::NotFound)?;
-                book.validate()?;
-                let account = book.catalog_account(&account_id)?.clone();
-                anyhow::ensure!(
-                    account.revision == input.expected_account_revision
-                        && account.id == target.account_id
-                        && account.source_lock == target.source_lock,
-                    Refusal::Conflict
-                );
-                let existing = book.catalogs.get(&account_id).cloned();
-                let prior_rev = existing
-                    .as_ref()
-                    .map_or(0, |record| record.catalog_revision);
-                anyhow::ensure!(
-                    prior_rev == input.expected_catalog_revision,
-                    Refusal::Conflict
-                );
-                match outcome {
-                    SyncOutcome::Synced { model_ids } => {
-                        if existing.as_ref().is_some_and(|record| {
-                            record.model_ids == model_ids
-                                && record.origin == CatalogOrigin::PluginSync
-                                && record.sync_state == CatalogSyncState::Fresh
-                                && record.sync_error.is_none()
-                        }) {
-                            return Ok((book, Vec::new()));
-                        }
-                        let new_rev = next_catalog_revision(prior_rev)?;
-                        let mut review = existing
-                            .as_ref()
-                            .map(|record| record.review.clone())
-                            .unwrap_or_default();
-                        if existing
-                            .as_ref()
-                            .is_none_or(|record| record.model_ids != model_ids)
+        let book = self.commit_catalog_sync(fence, move |prior: Option<Book>| {
+            let mut book = prior.ok_or(Refusal::NotFound)?;
+            book.validate()?;
+            let account = book.catalog_account(&account_id)?.clone();
+            anyhow::ensure!(
+                account.revision == input.expected_account_revision
+                    && account.id == target.account_id
+                    && account.source_lock == target.source_lock,
+                Refusal::Conflict
+            );
+            let existing = book.catalogs.get(&account_id).cloned();
+            let prior_rev = existing
+                .as_ref()
+                .map_or(0, |record| record.catalog_revision);
+            anyhow::ensure!(
+                prior_rev == input.expected_catalog_revision,
+                Refusal::Conflict
+            );
+            match outcome {
+                SyncOutcome::Synced { model_ids } => {
+                    if existing.as_ref().is_some_and(|record| {
+                        record.model_ids == model_ids
+                            && record.origin == CatalogOrigin::PluginSync
+                            && record.sync_state == CatalogSyncState::Fresh
+                            && record.sync_error.is_none()
+                    }) {
+                        return Ok((book, Vec::new()));
+                    }
+                    let new_rev = next_catalog_revision(prior_rev)?;
+                    let mut review = existing
+                        .as_ref()
+                        .map(|record| record.review.clone())
+                        .unwrap_or_default();
+                    if existing
+                        .as_ref()
+                        .is_none_or(|record| record.model_ids != model_ids)
+                    {
+                        review = CatalogReview::Draft;
+                    } else if let CatalogReview::Approved {
+                        model_ids: approved,
+                        aliases,
+                        account_id: bound,
+                    } = &review
+                    {
+                        if !valid_approval(approved, &model_ids)
+                            || !valid_aliases(aliases, approved)
+                            || (!bound.is_empty() && bound != &account_id)
                         {
                             review = CatalogReview::Draft;
-                        } else if let CatalogReview::Approved {
-                            model_ids: approved,
-                            aliases,
-                            account_id: bound,
-                        } = &review
-                        {
-                            if !valid_approval(approved, &model_ids)
-                                || !valid_aliases(aliases, approved)
-                                || (!bound.is_empty() && bound != &account_id)
-                            {
-                                review = CatalogReview::Draft;
-                            }
                         }
-                        let attempt = existing
-                            .as_ref()
-                            .map_or(0, |record| record.sync_attempt)
-                            .checked_add(1)
-                            .ok_or(Refusal::Exhausted)?;
-                        let count = model_ids.len();
-                        let event =
-                            catalog_audit(&account, &actor, "catalog_synced", new_rev, count);
-                        book.catalogs.insert(
-                            account_id,
-                            CatalogDraft {
-                                catalog_revision: new_rev,
-                                model_ids,
-                                review,
-                                origin: CatalogOrigin::PluginSync,
-                                sync_state: CatalogSyncState::Fresh,
-                                sync_error: None,
-                                sync_attempt: attempt,
-                                last_success_revision: new_rev,
-                            },
-                        );
-                        Ok((book, vec![event]))
                     }
-                    SyncOutcome::Failed { error_code } => {
-                        if existing.as_ref().is_some_and(|record| {
-                            record.origin == CatalogOrigin::PluginSync
-                                && record.sync_state == CatalogSyncState::Stale
-                                && record.sync_error.as_deref() == Some(error_code.as_str())
-                        }) {
-                            return Ok((book, Vec::new()));
-                        }
-                        let new_rev = next_catalog_revision(prior_rev)?;
-                        let mut draft = existing.unwrap_or(CatalogDraft {
-                            catalog_revision: 0,
-                            model_ids: Vec::new(),
-                            review: CatalogReview::Draft,
+                    let attempt = existing
+                        .as_ref()
+                        .map_or(0, |record| record.sync_attempt)
+                        .checked_add(1)
+                        .ok_or(Refusal::Exhausted)?;
+                    let count = model_ids.len();
+                    let event = catalog_audit(&account, &actor, "catalog_synced", new_rev, count);
+                    book.catalogs.insert(
+                        account_id,
+                        CatalogDraft {
+                            catalog_revision: new_rev,
+                            model_ids,
+                            review,
                             origin: CatalogOrigin::PluginSync,
-                            sync_state: CatalogSyncState::Stale,
+                            sync_state: CatalogSyncState::Fresh,
                             sync_error: None,
-                            sync_attempt: 0,
-                            last_success_revision: 0,
-                        });
-                        draft.catalog_revision = new_rev;
-                        draft.origin = CatalogOrigin::PluginSync;
-                        draft.sync_state = CatalogSyncState::Stale;
-                        draft.sync_attempt = draft
-                            .sync_attempt
-                            .checked_add(1)
-                            .ok_or(Refusal::Exhausted)?;
-                        draft.sync_error = Some(error_code);
-                        let count = draft.model_ids.len();
-                        let event =
-                            catalog_audit(&account, &actor, "catalog_sync_failed", new_rev, count);
-                        book.catalogs.insert(account_id, draft);
-                        Ok((book, vec![event]))
-                    }
+                            sync_attempt: attempt,
+                            last_success_revision: new_rev,
+                        },
+                    );
+                    Ok((book, vec![event]))
                 }
-            })?;
+                SyncOutcome::Failed { error_code } => {
+                    if existing.as_ref().is_some_and(|record| {
+                        record.origin == CatalogOrigin::PluginSync
+                            && record.sync_state == CatalogSyncState::Stale
+                            && record.sync_error.as_deref() == Some(error_code.as_str())
+                    }) {
+                        return Ok((book, Vec::new()));
+                    }
+                    let new_rev = next_catalog_revision(prior_rev)?;
+                    let mut draft = existing.unwrap_or(CatalogDraft {
+                        catalog_revision: 0,
+                        model_ids: Vec::new(),
+                        review: CatalogReview::Draft,
+                        origin: CatalogOrigin::PluginSync,
+                        sync_state: CatalogSyncState::Stale,
+                        sync_error: None,
+                        sync_attempt: 0,
+                        last_success_revision: 0,
+                    });
+                    draft.catalog_revision = new_rev;
+                    draft.origin = CatalogOrigin::PluginSync;
+                    draft.sync_state = CatalogSyncState::Stale;
+                    draft.sync_attempt = draft
+                        .sync_attempt
+                        .checked_add(1)
+                        .ok_or(Refusal::Exhausted)?;
+                    draft.sync_error = Some(error_code);
+                    let count = draft.model_ids.len();
+                    let event =
+                        catalog_audit(&account, &actor, "catalog_sync_failed", new_rev, count);
+                    book.catalogs.insert(account_id, draft);
+                    Ok((book, vec![event]))
+                }
+            }
+        })?;
         self.invalidate_book_cache();
         let account = book.catalog_account(&return_id)?;
         Ok(Catalog::from_book(&book, account, self.runtime_ready))
+    }
+
+    fn commit_catalog_sync<F>(
+        &self,
+        fence: Option<CatalogCredentialFence>,
+        f: F,
+    ) -> anyhow::Result<Book>
+    where
+        F: FnOnce(Option<Book>) -> anyhow::Result<(Book, Vec<(String, serde_json::Value)>)>
+            + Send
+            + 'static,
+    {
+        match fence {
+            Some(fence) => fence.mutate_guarding_catalog(self.store, KEY, |prior, unchanged| {
+                anyhow::ensure!(unchanged, Refusal::Conflict);
+                f(prior)
+            }),
+            None => self.store.mutate_with_writes(KEY, f),
+        }
     }
 
     pub(crate) fn change_catalog(
@@ -1773,38 +1832,73 @@ impl<'a> Registry<'a> {
         input: RouteChannelInput,
         actor: String,
     ) -> anyhow::Result<RouteNetworkView> {
+        self.apply_channel(channel_id, input, actor, None)
+    }
+
+    fn apply_channel(
+        &self,
+        channel_id: String,
+        input: RouteChannelInput,
+        actor: String,
+        rollback_from: Option<u64>,
+    ) -> anyhow::Result<RouteNetworkView> {
         anyhow::ensure!(actor_valid(&actor), Refusal::Input);
         let runtime_ready = self.runtime_ready;
-        let book = self
-            .store
-            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+        let snapshot = self.cached_book()?.ok_or(Refusal::NotFound)?;
+        let instance = &snapshot.instance_id;
+        let evicted = input
+            .expected_revision
+            .checked_sub(route_history::LIMIT)
+            .filter(|revision| *revision > 0)
+            .map(|revision| route_history::key(instance, &channel_id, revision));
+        let book = self.store.mutate_with_pruned_history(
+            KEY,
+            evicted.as_deref(),
+            |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
+                anyhow::ensure!(book.instance_id == *instance, Refusal::Conflict);
                 let channel = book.proposed_route_channel(&channel_id, &input)?;
                 if let Some(expected) = &input.expected_impact_token {
                     anyhow::ensure!(
-                        *expected == book.impact_token(&channel, runtime_ready)?,
+                        *expected == book.review_token(&channel, runtime_ready, rollback_from)?,
                         Refusal::Conflict
                     );
                 }
                 let revision = channel.revision;
                 let account_count = channel.accounts.len() as u64;
-                book.routes.channels.insert(channel_id.clone(), channel);
+                let old = book.routes.channels.insert(channel_id.clone(), channel);
                 book.routes.version = book
                     .routes
                     .version
                     .checked_add(1)
                     .ok_or(Refusal::Exhausted)?;
-                let event = route_audit(
+                let mut event = route_audit(
                     &book.instance_id,
                     &channel_id,
                     revision,
                     &actor,
-                    "route_channel_configured",
+                    if rollback_from.is_some() {
+                        "route_channel_rolled_back"
+                    } else {
+                        "route_channel_configured"
+                    },
                     account_count,
                 );
-                Ok((book, vec![event]))
-            })?;
+                if let Some(restored) = rollback_from {
+                    event.1["restored_from_revision"] = json!(restored);
+                    event.1["replaced_revision"] = json!(input.expected_revision);
+                }
+                let mut writes = vec![event];
+                if let Some(old) = old {
+                    writes.push((
+                        route_history::key(instance, &channel_id, old.revision),
+                        serde_json::to_value(old)?,
+                    ));
+                }
+                Ok((book, writes))
+            },
+        )?;
         self.invalidate_book_cache();
         Ok(route_network_from_book(&book, runtime_ready))
     }
