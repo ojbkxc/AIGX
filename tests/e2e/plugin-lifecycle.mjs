@@ -1,0 +1,995 @@
+// W2-e real-backend plugin lifecycle acceptance.
+//
+// Starts an in-process loopback HTTP plugin source that serves a synthetic
+// provider package (a minimal hand-encoded wasm32 A2A module plus manifests),
+// optionally the pinned AtomCode original ZIP when
+// AIGX_E2E_ORIGINAL_ATOMCODE_ZIP is provided, and drives the real plugin-center
+// / provider-account / model-sync / check-in APIs against the isolated gateway.
+// Nothing here touches production, real customer accounts or external hosts.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+
+const FIXTURE_ID = 'e2e-fixture-provider';
+const FIXTURE_PROVIDER = 'e2e-fixture';
+const VERSION_100 = '1.0.0';
+const VERSION_101 = '1.0.1';
+const TARGET = 'wasm32-unknown-unknown';
+
+const SOURCE_ID = 'e2e-source';
+const ORIGINAL_SOURCE_ID = 'e2e-original-plugin-source';
+const ATOMCODE_ID = 'agent2api-wasm-atomcode';
+const ATOMCODE_VERSION = '0.1.0-beta.2';
+const ATOMCODE_SHA256 = '3a507e30bc32df58335e904c961f57f08203fe48dd159f363b70b4ced781c3ce';
+
+const TOY_REPLY = Buffer.from(JSON.stringify({
+  result: {
+    flow: 'flow-1',
+    url: 'https://plugins.example.test/login',
+    instructions: 'Complete fixture login',
+    poll_interval_ms: 1,
+    external_browser: false,
+    allowed_hosts: [],
+    state: 'done',
+    account: {
+      secret: { token: 'fixture-token' },
+      public: { name: 'Fixture' },
+    },
+    models: [{ id: 'deepseek-chat' }],
+    meta: { remote: true, refreshed_at: 1700000000000 },
+    token: 'fixture-token',
+    outcome: 'claimed',
+    credit: '1',
+  },
+}), 'utf8');
+
+const sha256Hex = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+
+function unsignedLeb(value) {
+  let n = BigInt(value);
+  const out = [];
+  do {
+    let byte = Number(n & 0x7fn);
+    n >>= 7n;
+    if (n !== 0n) byte |= 0x80;
+    out.push(byte);
+  } while (n !== 0n);
+  return out;
+}
+
+function signedLeb(value) {
+  let n = BigInt(value);
+  const out = [];
+  for (;;) {
+    const byte = Number(n & 0x7fn);
+    n >>= 7n;
+    const sign = byte & 0x40;
+    const done = (n === 0n && sign === 0) || (n === -1n && sign !== 0);
+    out.push(done ? byte : byte | 0x80);
+    if (done) return out;
+  }
+}
+
+function blob(bytes) {
+  return [...unsignedLeb(bytes.length), ...bytes];
+}
+
+function wasmSection(id, content) {
+  return [id, ...blob(content)];
+}
+
+function wasmExport(name, kind, index) {
+  const nameBytes = Buffer.from(name, 'utf8');
+  return [...unsignedLeb(nameBytes.length), ...nameBytes, kind, index];
+}
+
+// Hand-encoded minimal A2A v1 module (no imports): exports memory,
+// a2a_abi_version()->1, a2a_alloc(i32)->1024 and a2a_call(i32,i32)->fixed
+// packed ptr|len pointing at the fixed JSON reply in a data segment. The same
+// reply satisfies login.start, login.poll(done), models.list, token.refresh and
+// checkin.claim/claim.status for the fixture.
+function buildToyWasm(reply) {
+  const INPUT_PTR = 1024;
+  const OUTPUT_PTR = 32768;
+  const packed = (BigInt(reply.length) << 32n) | BigInt(OUTPUT_PTR);
+  let bytes = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+  bytes.push(...wasmSection(1, [
+    3,
+    0x60, 0, 1, 0x7f, // () -> i32
+    0x60, 1, 0x7f, 1, 0x7f, // (i32) -> i32
+    0x60, 2, 0x7f, 0x7f, 1, 0x7e, // (i32, i32) -> i64
+  ]));
+  bytes.push(...wasmSection(3, [3, 0, 1, 2]));
+  bytes.push(...wasmSection(5, [1, 1, 4, 4])); // 1 memory, min 4 max 4 pages
+  bytes.push(...wasmSection(7, [
+    4,
+    ...wasmExport('memory', 2, 0),
+    ...wasmExport('a2a_abi_version', 0, 0),
+    ...wasmExport('a2a_alloc', 0, 1),
+    ...wasmExport('a2a_call', 0, 2),
+  ]));
+  const abiBody = blob([0, 0x41, 1, 0x0b]);
+  const allocBody = blob([0, 0x41, ...signedLeb(INPUT_PTR), 0x0b]);
+  const callBody = blob([0, 0x42, ...signedLeb(packed), 0x0b]);
+  bytes.push(...wasmSection(10, [3, ...abiBody, ...allocBody, ...callBody]));
+  bytes.push(...wasmSection(11, [
+    1,
+    0, // active data segment for memory 0
+    0x41, ...signedLeb(OUTPUT_PTR), 0x0b,
+    ...blob([...reply]),
+  ]));
+  return Buffer.from(bytes);
+}
+
+const TOY_WASM = buildToyWasm(TOY_REPLY);
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1; // 2026-01-01
+
+// Minimal stored-only ZIP writer accepted by the bounded classic ZIP reader.
+function buildZip(entries) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const { name, data } of entries) {
+    const nameBytes = Buffer.from(name, 'utf8');
+    const crc = crc32(data);
+    const local = Buffer.alloc(30 + nameBytes.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(DOS_DATE, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBytes.copy(local, 30);
+    parts.push(local, data);
+
+    const header = Buffer.alloc(46 + nameBytes.length);
+    header.writeUInt32LE(0x02014b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(20, 6);
+    header.writeUInt16LE(0, 8);
+    header.writeUInt16LE(0, 10);
+    header.writeUInt16LE(0, 12);
+    header.writeUInt16LE(DOS_DATE, 14);
+    header.writeUInt32LE(crc, 16);
+    header.writeUInt32LE(data.length, 20);
+    header.writeUInt32LE(data.length, 24);
+    header.writeUInt16LE(nameBytes.length, 28);
+    header.writeUInt16LE(0, 30);
+    header.writeUInt16LE(0, 32);
+    header.writeUInt16LE(0, 34);
+    header.writeUInt16LE(0, 36);
+    header.writeUInt32LE(0, 38);
+    header.writeUInt32LE(offset, 42);
+    nameBytes.copy(header, 46);
+    central.push(header);
+    offset += local.length + data.length;
+  }
+  const centralBytes = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBytes.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...parts, centralBytes, eocd]);
+}
+
+function buildToyPackage(version) {
+  const pack = {
+    id: FIXTURE_ID,
+    version,
+    protocol: 1,
+    provider_category: 'agent',
+    providers: [{ id: FIXTURE_PROVIDER }],
+    entry: { [TARGET]: 'fixture.wasm' },
+  };
+  const permissions = {
+    abi: 1,
+    requires: [],
+    origins: [],
+    memory_mib: 64,
+    concurrency: 4,
+  };
+  return buildZip([
+    { name: 'pack.json', data: Buffer.from(JSON.stringify(pack)) },
+    { name: 'wasm.json', data: Buffer.from(JSON.stringify(permissions)) },
+    { name: 'fixture.wasm', data: TOY_WASM },
+  ]);
+}
+
+export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) {
+  let original = null;
+  if (originalZipPath) {
+    const bytes = fs.readFileSync(originalZipPath);
+    const digest = sha256Hex(bytes);
+    assert.equal(digest, ATOMCODE_SHA256,
+      `AIGX_E2E_ORIGINAL_ATOMCODE_ZIP 摘要不符: ${digest}`);
+    original = { bytes, sha256: digest, size: bytes.length };
+  }
+  const toy100 = buildToyPackage(VERSION_100);
+  const toy101 = buildToyPackage(VERSION_101);
+  const toy100Sha = sha256Hex(toy100);
+  const toy101Sha = sha256Hex(toy101);
+  const counts = { catalog: 0, fixture100: 0, fixture101: 0, atomcode: 0 };
+  let catalogBytes = null;
+
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    if (req.method !== 'GET') {
+      res.writeHead(405, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'method not allowed' }));
+    }
+    const send = (bytes, type) => {
+      res.writeHead(200, { 'content-type': type, 'content-length': bytes.length });
+      res.end(bytes);
+    };
+    if (pathname === '/catalog.json') {
+      counts.catalog++;
+      if (!catalogBytes) {
+        res.writeHead(503);
+        return res.end();
+      }
+      return send(catalogBytes, 'application/json');
+    }
+    if (pathname === '/fixture-1.0.0.zip' || pathname === '/fixture.zip') {
+      counts.fixture100++;
+      return send(toy100, 'application/zip');
+    }
+    if (pathname === '/fixture-1.0.1.zip') {
+      counts.fixture101++;
+      return send(toy101, 'application/zip');
+    }
+    if (pathname === '/atomcode.zip' && original) {
+      counts.atomcode++;
+      return send(original.bytes, 'application/zip');
+    }
+    if (pathname === '/test/state') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ...counts, original: !!original }));
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not found' }));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = server.address();
+  const url = `http://127.0.0.1:${port}`;
+  const entries = [{
+    id: FIXTURE_ID,
+    name: 'E2E fixture provider',
+    category: 'agent',
+    releases: [
+      { version: VERSION_100, asset: { url: `${url}/fixture-1.0.0.zip`, size: toy100.length, sha256: toy100Sha, target: TARGET } },
+      { version: VERSION_101, asset: { url: `${url}/fixture-1.0.1.zip`, size: toy101.length, sha256: toy101Sha, target: TARGET } },
+    ],
+  }];
+  if (original) {
+    entries.push({
+      id: ATOMCODE_ID,
+      name: 'AtomCode (pinned original)',
+      category: 'agent',
+      version: ATOMCODE_VERSION,
+      asset: { url: `${url}/atomcode.zip`, size: original.size, sha256: original.sha256, target: TARGET },
+    });
+  }
+  catalogBytes = Buffer.from(JSON.stringify({ schemaVersion: 2, plugins: entries }), 'utf8');
+  return {
+    url,
+    port,
+    catalogBytes,
+    toy100,
+    toy101,
+    toy100Sha,
+    toy101Sha,
+    original,
+    state: () => ({ ...counts }),
+    close: () => new Promise((resolve) => {
+      server.close(() => resolve());
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    }),
+  };
+}
+
+function errorText(result) {
+  const value = result.body?.error ?? result.body?.message ?? result.text;
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+const SECRET_MARKERS = ['fixture-token', 'enc1:', 'context_envelope', '"secret"'];
+function assertNoSecretLeak(text, label) {
+  for (const marker of SECRET_MARKERS) {
+    assert.ok(!text.includes(marker), `${label}: response leaked ${marker}`);
+  }
+}
+
+async function uploadSourceLock(base, adminToken, catalogBytes, zipBytes, id, version) {
+  const form = new FormData();
+  form.append('catalog', new Blob([catalogBytes], { type: 'application/json' }), 'catalog.json');
+  form.append('package', new Blob([zipBytes], { type: 'application/zip' }), `${id}-${version}.zip`);
+  const response = await fetch(`${base}/api/plugins/package/source-locks`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${adminToken}`,
+      'x-plugin-catalog-sha256': sha256Hex(catalogBytes),
+      'x-plugin-id': id,
+      'x-plugin-version': version,
+    },
+    body: form,
+  });
+  const text = await response.text();
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = text;
+  }
+  assert.ok(response.ok && body?.success === true,
+    `source-locks upload ${id}@${version}: HTTP ${response.status} ${text.slice(0, 300)}`);
+  return body.data.lock;
+}
+
+export async function verifyPluginLifecycle({ base, api, login, adminToken, fixture, log }) {
+  assert.equal(new URL(base).hostname, '127.0.0.1', 'plugin lifecycle requires a loopback gateway');
+  assert.ok(fixture?.url, 'plugin lifecycle fixture server is required');
+  const request = (method, path, body, token = adminToken) => api(base, method, path, body, token);
+  const data = async (method, path, body, token = adminToken) => {
+    const result = await request(method, path, body, token);
+    assert.ok(result.ok && result.body?.success === true,
+      `${method} ${path}: HTTP ${result.status} ${errorText(result)}`);
+    return result.body.data;
+  };
+  const installPath = (id) => `/api/plugins/installs/${encodeURIComponent(id)}`;
+  const sourcePath = (id) => `/api/plugins/sources/${encodeURIComponent(id)}`;
+  const preEnrollPath = '/api/plugins/accounts/pre-enrollments';
+  const preAccountPath = (id) => `${preEnrollPath}/${encodeURIComponent(id)}`;
+
+  // runner_attached reflects registry attachment; runtime_authorized reflects
+  // a Ready descriptor. Disable keeps the descriptor attached but not ready.
+  const assertRunner = (payload, expected, label) => {
+    if ('runner_attached' in payload) {
+      assert.equal(payload.runner_attached, expected.attached, `${label}: runner_attached=${payload.runner_attached}`);
+    }
+    if ('runtime_authorized' in payload) {
+      assert.equal(payload.runtime_authorized, expected.authorized,
+        `${label}: runtime_authorized=${payload.runtime_authorized}`);
+    }
+  };
+
+  const verifyRelease = (sourceId, source, snapshot, pluginId, version) => data(
+    'POST', `${sourcePath(sourceId)}/verify`, {
+      plugin_id: pluginId,
+      version,
+      expected_source_revision: source.revision,
+      expected_snapshot_revision: snapshot.revision,
+    },
+  );
+  const approveInstall = (pluginId, sourceId, version, expectedInstallRevision, previewRevision) => data(
+    'POST', `${installPath(pluginId)}/approve`, {
+      source_id: sourceId,
+      version,
+      expected_install_revision: expectedInstallRevision,
+      expected_preview_revision: previewRevision,
+      acknowledge_unsigned: true,
+    },
+  );
+  const enableInstall = (pluginId, version, expectedRevision) => data(
+    'POST', `${installPath(pluginId)}/enable`, { version, expected_revision: expectedRevision },
+  );
+  const disableInstall = (pluginId, expectedRevision) => data(
+    'POST', `${installPath(pluginId)}/disable`, { expected_revision: expectedRevision },
+  );
+  const upgradeInstall = (pluginId, version, expectedRevision) => data(
+    'POST', `${installPath(pluginId)}/upgrade`, { version, expected_revision: expectedRevision },
+  );
+  const rollbackInstall = (pluginId, version, expectedRevision) => data(
+    'POST', `${installPath(pluginId)}/rollback`, { version, expected_revision: expectedRevision },
+  );
+  const uninstallPlugin = (pluginId, expectedRevision) => data(
+    'POST', `${installPath(pluginId)}/uninstall`, { expected_revision: expectedRevision },
+  );
+
+  const attemptLogin = async (accountId, expectedRevision, label) => {
+    let last = await request('POST', `/api/plugins/provider-accounts/${accountId}/login`, {
+      expected_revision: expectedRevision,
+    });
+    assertNoSecretLeak(last.text, `${label} start`);
+    if (!last.ok || last.body?.success !== true) return last;
+    let outcome = last.body.data;
+    for (let attempt = 0; outcome?.outcome === 'challenge' && attempt < 5; attempt++) {
+      const session = outcome.session;
+      assert.ok(session?.id && session?.challenge, `${label}: challenge session is malformed`);
+      last = await request('POST',
+        `/api/plugins/provider-accounts/${accountId}/sessions/${encodeURIComponent(session.id)}/step`,
+        { expected_revision: expectedRevision, action: 'poll' });
+      assertNoSecretLeak(last.text, `${label} poll`);
+      assert.ok(last.ok && last.body?.success === true,
+        `${label}: challenge poll: HTTP ${last.status} ${errorText(last)}`);
+      outcome = last.body.data;
+    }
+    assert.equal(outcome?.outcome, 'authorized', `${label}: expected authorized`);
+    return last;
+  };
+  const loginActive = async (accountId, expectedRevision, label) => {
+    const result = await attemptLogin(accountId, expectedRevision, label);
+    assert.ok(result.ok && result.body?.success === true,
+      `${label}: HTTP ${result.status} ${errorText(result)}`);
+    assertNoSecretLeak(result.text, label);
+    const outcome = result.body.data;
+    assert.equal(outcome.outcome, 'authorized', `${label}: outcome`);
+    const account = outcome.account;
+    assert.ok(account?.id && account.status === 'active', `${label}: account must be active`);
+    assert.equal(account.credential?.present, true, `${label}: credential present`);
+    assert.equal(account.dispatch?.eligible, true, `${label}: dispatch eligible`);
+    assert.ok(account.generation > 1, `${label}: generation must increment on authorization`);
+    assert.ok(account.revision > 1, `${label}: revision must increment on authorization`);
+    return account;
+  };
+  const renewAccount = async (account, label) => {
+    const result = await request('POST', `/api/plugins/provider-accounts/${account.id}/renew`, {
+      expected_revision: account.revision,
+    });
+    assert.ok(result.ok && result.body?.success === true,
+      `${label}: HTTP ${result.status} ${errorText(result)}`);
+    assertNoSecretLeak(result.text, label);
+    const renewed = result.body.data.account;
+    assert.equal(renewed.status, 'active', `${label}: status`);
+    assert.equal(renewed.credential?.present, true, `${label}: credential present`);
+    assert.ok(renewed.generation > account.generation, `${label}: generation must advance`);
+    assert.ok(renewed.revision > account.revision, `${label}: revision must advance`);
+    return renewed;
+  };
+  const createProviderAccount = async (channelId, tenantId, preEnrollAccountId = undefined) => {
+    const body = { channel_id: channelId, source_lock: fixture.lock, tenant_id: tenantId };
+    if (preEnrollAccountId) body.pre_enroll_account_id = preEnrollAccountId;
+    const created = await data('POST', '/api/plugins/provider-accounts', body);
+    return created.account;
+  };
+
+  // ── 1. Source → refresh → verify → approve → enable (toy package) ─────
+  const sourceUrl = `${fixture.url}/catalog.json`;
+  const saved = await data('PUT', sourcePath(SOURCE_ID), {
+    url: sourceUrl, trusted_keys: [], expected_revision: 0,
+  });
+  assert.equal(saved.mode, 'plugin_source_configuration');
+  assert.equal(saved.install_approved, false);
+  assert.equal(saved.source.id, SOURCE_ID);
+  assert.equal(saved.source.revision, 1);
+  assert.equal(saved.source.url, sourceUrl);
+  assert.equal(saved.source.snapshot ?? null, null);
+  const sources = await data('GET', '/api/plugins/sources');
+  assert.ok(sources.sources.some((row) => row.id === SOURCE_ID && row.revision === 1));
+  const staleRefresh = await request('POST', `${sourcePath(SOURCE_ID)}/refresh`, { expected_revision: 0 });
+  assert.equal(staleRefresh.status, 409, 'stale source refresh must conflict');
+  const refreshed = await data('POST', `${sourcePath(SOURCE_ID)}/refresh`, {
+    expected_revision: saved.source.revision,
+  });
+  const source = refreshed.source;
+  const snapshot = source.snapshot;
+  assert.ok(snapshot, 'refresh must store a catalog snapshot');
+  assert.equal(snapshot.source_revision, source.revision);
+  assert.equal(snapshot.revision, 1);
+  const fixtureEntry = snapshot.entries.find((entry) => entry.id === FIXTURE_ID);
+  assert.ok(fixtureEntry?.releases?.some((release) => release.version === VERSION_100));
+  assert.ok(fixtureEntry?.releases?.some((release) => release.version === VERSION_101));
+
+  const toyPreview = await verifyRelease(SOURCE_ID, source, snapshot, FIXTURE_ID, VERSION_100);
+  const preview100 = toyPreview.preview;
+  assert.equal(toyPreview.mode, 'package_verification_preview');
+  assert.equal(toyPreview.install_approved, false);
+  assert.equal(preview100.plugin_id, FIXTURE_ID);
+  assert.equal(preview100.version, VERSION_100);
+  assert.equal(preview100.package_kind, 'provider_wasm');
+  assert.equal(preview100.category, 'agent');
+  assert.equal(preview100.digest_state, 'matched');
+  assert.equal(preview100.signature_state, 'unsigned');
+  assert.equal(preview100.verification_state, 'unsigned');
+  assert.equal(preview100.archive_sha256, fixture.toy100Sha);
+  assert.equal(preview100.archive_bytes, fixture.toy100.length);
+  assert.ok(preview100.preview_revision >= 1);
+  assert.deepEqual(preview100.permissions?.requires, []);
+  assert.deepEqual(preview100.permissions?.origins, []);
+  assert.equal(preview100.permissions?.memory_mib, 64);
+  assert.equal(preview100.permissions?.concurrency, 4);
+  assert.ok(fixture.state().catalog >= 1 && fixture.state().fixture100 >= 1,
+    'source refresh and verify must fetch from the loopback source');
+
+  const noAck = await request('POST', `${installPath(FIXTURE_ID)}/approve`, {
+    source_id: SOURCE_ID,
+    version: VERSION_100,
+    expected_install_revision: 0,
+    expected_preview_revision: preview100.preview_revision,
+  });
+  assert.equal(noAck.status, 409, 'unsigned package without acknowledgement must be rejected');
+  assert.equal(noAck.body?.code, 'unsigned_acknowledgement_required');
+
+  const approved = await approveInstall(FIXTURE_ID, SOURCE_ID, VERSION_100, 0, preview100.preview_revision);
+  const installApproved = approved.install;
+  assert.equal(approved.mode, 'plugin_install_approval');
+  assert.equal(approved.install_approved, true);
+  assert.equal(approved.enabled, false);
+  assert.equal(installApproved.plugin_id, FIXTURE_ID);
+  assert.equal(installApproved.revision, 1);
+  assert.equal(installApproved.state, 'approved');
+  assert.equal(installApproved.active_version, null);
+  assert.equal(installApproved.versions[VERSION_100]?.installed, false);
+  assertRunner(approved, { attached: false, authorized: false }, 'approve');
+
+  const enabled = await enableInstall(FIXTURE_ID, VERSION_100, installApproved.revision);
+  assert.equal(enabled.mode, 'plugin_install_lifecycle');
+  let installRecord = enabled.install;
+  assert.equal(installRecord.revision, installApproved.revision + 1);
+  assert.equal(installRecord.state, 'enabled');
+  assert.equal(installRecord.active_version, VERSION_100);
+  assert.equal(installRecord.versions[VERSION_100]?.installed, true);
+  assertRunner(enabled, { attached: true, authorized: true }, 'enable 1.0.0');
+
+  // ── 2. Source lock upload + provider account real login/renew ─────────
+  const lock = await uploadSourceLock(base, adminToken, fixture.catalogBytes, fixture.toy100, FIXTURE_ID, VERSION_100);
+  assert.deepEqual(lock, {
+    id: FIXTURE_ID,
+    version: VERSION_100,
+    target: TARGET,
+    catalog_sha256: sha256Hex(fixture.catalogBytes),
+    archive_sha256: fixture.toy100Sha,
+    archive_bytes: fixture.toy100.length,
+  });
+  const lockerList = await data('GET', '/api/plugins/package/source-locks');
+  const recordedLock = lockerList.locks.find((row) => row.id === FIXTURE_ID && row.version === VERSION_100);
+  assert.deepEqual(recordedLock, lock, 'recorded source lock must be listed exactly');
+  fixture.lock = lock;
+
+  const channel = await data('POST', '/api/channels', {
+    name: 'e2e-plugin-lifecycle-channel',
+    channel_type: 'plugin',
+    plugin_provider: FIXTURE_PROVIDER,
+    status: 'disabled',
+    models: [],
+  });
+  assert.ok(channel.id);
+  const lifecycleAccount = await createProviderAccount(channel.id, 'tenant-lifecycle');
+  assert.equal(lifecycleAccount.status, 'pending_login');
+  assert.equal(lifecycleAccount.revision, 1);
+  assert.equal(lifecycleAccount.generation, 1);
+  assert.equal(lifecycleAccount.credential?.present, false);
+  assert.equal(lifecycleAccount.dispatch?.eligible, false);
+  assert.equal(lifecycleAccount.provider, FIXTURE_PROVIDER);
+
+  const loggedIn = await loginActive(lifecycleAccount.id, lifecycleAccount.revision, 'provider login');
+  assert.equal(loggedIn.id, lifecycleAccount.id);
+  const renewed = await renewAccount(loggedIn, 'provider renew');
+  assert.equal(renewed.id, lifecycleAccount.id);
+  log('PASS — 插件源/校验/批准/启用真实装配 runner，供应账号真实 login 轮询/续期且响应不泄密');
+
+  // ── 3. Pre-enrollment mapping, real models.list sync, failure codes ───
+  const mappedPre = (await data('POST', preEnrollPath, lock)).account;
+  assert.ok(mappedPre.id);
+  assert.equal(mappedPre.revision, 1);
+  assert.equal(mappedPre.status, 'pre_enrolled');
+  assert.equal(mappedPre.runtime_authorized, false);
+  const mappedProvider = await createProviderAccount(channel.id, 'tenant-mapped', mappedPre.id);
+  assert.equal(mappedProvider.pre_enroll_account_id, mappedPre.id);
+  const mappedLoggedIn = await loginActive(mappedProvider.id, mappedProvider.revision, 'mapped provider login');
+  assert.equal(mappedLoggedIn.status, 'active');
+
+  const staged = await data('PUT', `${preAccountPath(mappedPre.id)}/catalog`, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: 0,
+    model_ids: ['staged-before-sync'],
+  });
+  assert.equal(staged.catalog.catalog_revision, 1);
+  assert.equal(staged.catalog.origin, 'manual_staging');
+  assert.equal(staged.catalog.state, 'draft');
+  assert.deepEqual(staged.catalog.model_ids, ['staged-before-sync']);
+
+  // New contract: only the two revisions are accepted; caller outcomes and
+  // plugin/account identity fields are rejected by deny_unknown_fields.
+  const syncPath = `${preAccountPath(mappedPre.id)}/catalog/sync`;
+  const legacyOutcomeSync = await request('POST', syncPath, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: 1,
+    plugin_id: FIXTURE_ID,
+    plugin_version: VERSION_100,
+    account_id: mappedPre.id,
+    outcome: { state: 'synced', model_ids: ['caller-supplied'] },
+  });
+  assert.equal(legacyOutcomeSync.status, 400, 'caller-supplied sync outcome/identity fields must be rejected');
+  const extraPluginSync = await request('POST', syncPath, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: 1,
+    plugin_id: FIXTURE_ID,
+  });
+  assert.equal(extraPluginSync.status, 400);
+  const lateSync = await request('POST', syncPath, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: 0,
+  });
+  assert.equal(lateSync.status, 409, 'stale catalog revision must conflict');
+
+  const synced = await data('POST', syncPath, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: 1,
+  });
+  const syncedCatalog = synced.catalog;
+  assert.equal(syncedCatalog.catalog_revision, 2);
+  assert.equal(syncedCatalog.origin, 'plugin_sync');
+  assert.equal(syncedCatalog.sync_state, 'fresh');
+  assert.equal(syncedCatalog.sync_error, null);
+  assert.equal(syncedCatalog.state, 'draft');
+  assert.deepEqual(syncedCatalog.model_ids, ['deepseek-chat']);
+
+  // A server-driven model list change resets an approved review to a draft and
+  // keeps per-model preflight accurate.
+  const resetPre = (await data('POST', preEnrollPath, lock)).account;
+  const resetProvider = await createProviderAccount(channel.id, 'tenant-reset', resetPre.id);
+  await loginActive(resetProvider.id, resetProvider.revision, 'reset provider login');
+  const resetModels = ['deepseek-chat', 'retired-model'];
+  const resetAliases = resetModels.map((model_id) => ({ alias: model_id, model_id }));
+  const resetStage = await data('PUT', `${preAccountPath(resetPre.id)}/catalog`, {
+    expected_account_revision: resetPre.revision,
+    expected_catalog_revision: 0,
+    model_ids: resetModels,
+  });
+  assert.equal(resetStage.catalog.catalog_revision, 1);
+  const resetApprove = await data('POST', `${preAccountPath(resetPre.id)}/catalog`, {
+    expected_account_revision: resetPre.revision,
+    expected_catalog_revision: 1,
+    action: 'approve',
+    model_ids: resetModels,
+    aliases: resetAliases,
+    account_id: resetPre.id,
+  });
+  assert.equal(resetApprove.catalog.catalog_revision, 2);
+  assert.equal(resetApprove.catalog.state, 'approved');
+  const resetSynced = await data('POST', `${preAccountPath(resetPre.id)}/catalog/sync`, {
+    expected_account_revision: resetPre.revision,
+    expected_catalog_revision: 2,
+  });
+  const resetCatalog = resetSynced.catalog;
+  assert.equal(resetCatalog.catalog_revision, 3);
+  assert.equal(resetCatalog.origin, 'plugin_sync');
+  assert.equal(resetCatalog.sync_state, 'fresh');
+  assert.equal(resetCatalog.sync_error, null);
+  assert.equal(resetCatalog.state, 'draft');
+  assert.deepEqual(resetCatalog.model_ids, ['deepseek-chat']);
+  assert.equal(resetCatalog.published, false);
+  assert.equal(resetCatalog.route_eligible, false);
+  assert.deepEqual(resetCatalog.route_preflight, [
+    { model_id: 'deepseek-chat', route_eligible: false, reason: 'model_not_approved' },
+  ]);
+  assert.deepEqual(resetCatalog.publication_blockers, ['model_not_approved']);
+
+  const unmappedPre = (await data('POST', preEnrollPath, lock)).account;
+  const unmappedSync = await data('POST', `${preAccountPath(unmappedPre.id)}/catalog/sync`, {
+    expected_account_revision: unmappedPre.revision,
+    expected_catalog_revision: 0,
+  });
+  const unmappedCatalog = unmappedSync.catalog;
+  assert.equal(unmappedCatalog.origin, 'plugin_sync');
+  assert.equal(unmappedCatalog.sync_state, 'stale');
+  assert.equal(unmappedCatalog.sync_error, 'account_unavailable');
+  assert.equal(unmappedCatalog.catalog_revision, 1);
+  assert.deepEqual(unmappedCatalog.model_ids, []);
+
+  // ── 4. Real check-in API on the pre-enrollment account ────────────────
+  const checkinList = await data('GET', '/api/plugins/checkins');
+  assert.equal(checkinList.mode, 'admin_upstream_checkin');
+  assert.equal(checkinList.customer_checkin_separate, true);
+  assert.equal(checkinList.auto_checkin_default, false);
+  const initialView = checkinList.accounts.find((row) => row.account_id === mappedPre.id);
+  assert.ok(initialView, 'check-in list must include the pre-enrolled account');
+  assert.equal(initialView.plugin_id, FIXTURE_ID);
+  assert.equal(initialView.plugin_version, VERSION_100);
+  assert.equal(initialView.package_digest, lock.archive_sha256);
+  assert.equal(initialView.account_active, true);
+  assert.equal(initialView.plan.exists, false);
+  assert.equal(initialView.plan.revision, 0);
+
+  const initialDetail = await data('GET', `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}`);
+  assert.equal(initialDetail.account.account_id, mappedPre.id);
+  assert.ok(Array.isArray(initialDetail.history));
+
+  const unsupportedCapability = await data('PUT',
+    `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/capability`, {
+      expected_account_revision: mappedPre.revision,
+      declared_checkin: false,
+      declared_claims: true,
+    });
+  assert.equal(unsupportedCapability.account.capability.state, 'unsupported');
+  assert.equal(unsupportedCapability.account.capability.reason, 'claims_only_not_checkin');
+  const blockedAuto = await request('PUT',
+    `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/schedule`, {
+      expected_account_revision: mappedPre.revision,
+      expected_plan_revision: 0,
+      cron: '59 23 31 12 *',
+      timezone: 'UTC',
+      auto_enabled: true,
+    });
+  assert.equal(blockedAuto.status, 409, 'auto check-in must be refused while capability is unsupported');
+
+  const supportedCapability = await data('PUT',
+    `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/capability`, {
+      expected_account_revision: mappedPre.revision,
+      declared_checkin: true,
+      declared_claims: true,
+    });
+  assert.equal(supportedCapability.account.capability.state, 'supported');
+  assert.equal(supportedCapability.account.capability.reason, 'provider_declares_checkin');
+  assert.equal(supportedCapability.account.capability.method, 'checkin.claim');
+
+  const schedulePath = `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/schedule`;
+  const scheduleOn = await data('PUT', schedulePath, {
+    expected_account_revision: mappedPre.revision,
+    expected_plan_revision: 0,
+    cron: '59 23 31 12 *',
+    timezone: 'UTC',
+    auto_enabled: true,
+  });
+  assert.equal(scheduleOn.account.plan.exists, true);
+  assert.equal(scheduleOn.account.plan.auto_enabled, true);
+  assert.equal(scheduleOn.account.plan.revision, 1);
+  assert.equal(scheduleOn.account.plan.cron, '59 23 31 12 *');
+  assert.equal(scheduleOn.account.plan.timezone, 'UTC');
+  const staleSchedule = await request('PUT', schedulePath, {
+    expected_account_revision: mappedPre.revision,
+    expected_plan_revision: 0,
+    cron: '59 23 31 12 *',
+    timezone: 'UTC',
+    auto_enabled: false,
+  });
+  assert.equal(staleSchedule.status, 409, 'stale plan revision must conflict');
+  const scheduleOff = await data('PUT', schedulePath, {
+    expected_account_revision: mappedPre.revision,
+    expected_plan_revision: 1,
+    cron: '59 23 31 12 *',
+    timezone: 'UTC',
+    auto_enabled: false,
+  });
+  assert.equal(scheduleOff.account.plan.auto_enabled, false);
+  assert.equal(scheduleOff.account.plan.revision, 2);
+  assert.equal(scheduleOff.account.plan.exists, true);
+
+  const runPath = `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/run`;
+  const manualRun = await data('POST', runPath, { expected_account_revision: mappedPre.revision });
+  assert.equal(manualRun.account_id, mappedPre.id);
+  assert.equal(manualRun.outcome, 'confirmed');
+  assert.equal(manualRun.checked_in, true);
+  assert.equal(manualRun.reason, null);
+  assert.equal(manualRun.capability?.state, 'supported');
+  assert.equal(manualRun.occurrence?.status, 'confirmed');
+  assert.equal(manualRun.occurrence?.trigger, 'manual');
+  const duplicateRun = await data('POST', runPath, { expected_account_revision: mappedPre.revision });
+  assert.equal(duplicateRun.outcome, 'already_claimed');
+  assert.equal(duplicateRun.checked_in, true);
+  assert.equal(duplicateRun.reason, 'same_day_already_claimed');
+
+  const detailAfterRun = await data('GET', `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}`);
+  assert.equal(detailAfterRun.account.latest?.status, 'confirmed');
+  assert.ok(detailAfterRun.history.some((event) => event.outcome === 'confirmed'));
+  assert.ok(detailAfterRun.history.some((event) => event.outcome === 'already_claimed'));
+  const history = await data('GET',
+    `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/history?limit=50`);
+  assert.ok(history.history.length >= 2);
+  assert.ok(history.history.some((event) => event.outcome === 'confirmed'));
+  const verifyWithoutPending = await request('POST',
+    `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/verify`, {
+      expected_account_revision: mappedPre.revision,
+    });
+  assert.equal(verifyWithoutPending.status, 404,
+    'verify must not fabricate success for an already confirmed occurrence');
+  log('PASS — 来源锁、映射账号 models.list 同步/无映射失败固定码、签到能力/计划/手动去重/历史');
+
+  // ── 5. Disable/enable fence, upgrade, rollback, uninstall ────────────
+  const gateAccount = await createProviderAccount(channel.id, 'tenant-gate');
+  assert.equal(gateAccount.status, 'pending_login');
+
+  const disabled = await disableInstall(FIXTURE_ID, installRecord.revision);
+  installRecord = disabled.install;
+  assert.equal(installRecord.state, 'disabled');
+  assert.equal(installRecord.active_version, VERSION_100);
+  assertRunner(disabled, { attached: true, authorized: false }, 'disable 1.0.0');
+  const blockedLogin = await request('POST', `/api/plugins/provider-accounts/${gateAccount.id}/login`, {
+    expected_revision: gateAccount.revision,
+  });
+  assert.equal(blockedLogin.status, 409, 'disabled runner must fail closed for new logins');
+  assert.deepEqual(blockedLogin.body?.blockers, ['plugin_login_failed']);
+  assert.equal(blockedLogin.body?.plugin_error_code, 'not_ready');
+  assertNoSecretLeak(blockedLogin.text, 'disabled login');
+
+  const reenabled = await enableInstall(FIXTURE_ID, VERSION_100, installRecord.revision);
+  installRecord = reenabled.install;
+  assert.equal(installRecord.state, 'enabled');
+  assert.equal(installRecord.active_version, VERSION_100);
+  assertRunner(reenabled, { attached: true, authorized: true }, 're-enable 1.0.0');
+  const gateActive = await loginActive(gateAccount.id, gateAccount.revision, 'login after re-enable');
+
+  const preview101 = (await verifyRelease(SOURCE_ID, source, snapshot, FIXTURE_ID, VERSION_101)).preview;
+  assert.equal(preview101.plugin_id, FIXTURE_ID);
+  assert.equal(preview101.version, VERSION_101);
+  assert.equal(preview101.digest_state, 'matched');
+  assert.equal(preview101.signature_state, 'unsigned');
+  assert.equal(preview101.verification_state, 'unsigned');
+  assert.equal(preview101.archive_sha256, fixture.toy101Sha);
+  assert.equal(preview101.archive_bytes, fixture.toy101.length);
+  assert.ok(fixture.state().fixture101 >= 1, 'verify 1.0.1 must fetch from the loopback source');
+
+  const approved101 = await approveInstall(
+    FIXTURE_ID, SOURCE_ID, VERSION_101, installRecord.revision, preview101.preview_revision,
+  );
+  assert.equal(approved101.install.revision, installRecord.revision + 1);
+  assert.equal(approved101.install.state, 'enabled');
+  assert.equal(approved101.install.active_version, VERSION_100);
+  assert.equal(approved101.install.versions[VERSION_101]?.installed, false);
+  assertRunner(approved101, { attached: true, authorized: true }, 'approve 1.0.1');
+  installRecord = approved101.install;
+
+  const upgraded = await upgradeInstall(FIXTURE_ID, VERSION_101, installRecord.revision);
+  installRecord = upgraded.install;
+  assert.equal(installRecord.state, 'enabled');
+  assert.equal(installRecord.active_version, VERSION_101);
+  assert.equal(installRecord.versions[VERSION_101]?.installed, true);
+  assertRunner(upgraded, { attached: true, authorized: true }, 'upgrade 1.0.1');
+
+  const rolledBack = await rollbackInstall(FIXTURE_ID, VERSION_100, installRecord.revision);
+  installRecord = rolledBack.install;
+  assert.equal(installRecord.state, 'enabled');
+  assert.equal(installRecord.active_version, VERSION_100);
+  assertRunner(rolledBack, { attached: true, authorized: true }, 'rollback 1.0.0');
+  const gateRenewed = await renewAccount(gateActive, 'renew after rollback');
+  assert.equal(gateRenewed.id, gateAccount.id);
+
+  const uninstalled = await uninstallPlugin(FIXTURE_ID, installRecord.revision);
+  installRecord = uninstalled.install;
+  assert.equal(installRecord.state, 'uninstalled');
+  assert.equal(installRecord.active_version, null);
+  assert.deepEqual(installRecord.versions, {});
+  assertRunner(uninstalled, { attached: false, authorized: false }, 'uninstall');
+  const installs = await data('GET', '/api/plugins/installs');
+  assert.equal(installs.installs.find((row) => row.plugin_id === FIXTURE_ID)?.state, 'uninstalled');
+
+  // After uninstall: mapped sync records the fixed runner_unavailable code and
+  // a fresh login fails closed.
+  const noRunnerSync = await data('POST', syncPath, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: syncedCatalog.catalog_revision,
+  });
+  const noRunnerCatalog = noRunnerSync.catalog;
+  assert.equal(noRunnerCatalog.catalog_revision, syncedCatalog.catalog_revision + 1);
+  assert.equal(noRunnerCatalog.origin, 'plugin_sync');
+  assert.equal(noRunnerCatalog.sync_state, 'stale');
+  assert.equal(noRunnerCatalog.sync_error, 'runner_unavailable');
+  assert.deepEqual(noRunnerCatalog.model_ids, ['deepseek-chat']);
+  const afterUninstallAccount = await createProviderAccount(channel.id, 'tenant-after-uninstall');
+  const afterUninstallLogin = await request('POST',
+    `/api/plugins/provider-accounts/${afterUninstallAccount.id}/login`, {
+      expected_revision: afterUninstallAccount.revision,
+    });
+  assert.equal(afterUninstallLogin.status, 409);
+  assert.deepEqual(afterUninstallLogin.body?.blockers, ['plugin_login_failed']);
+  assert.equal(afterUninstallLogin.body?.plugin_error_code, 'not_ready');
+  assertNoSecretLeak(afterUninstallLogin.text, 'login after uninstall');
+  log('PASS — disable/enable 围栏、1.0.1 升级/回滚与卸载 fail-closed');
+
+  // ── 6. Optional pinned AtomCode original ZIP install lifecycle ────────
+  if (fixture.original) {
+    const originalUrl = `${fixture.url}/catalog.json`;
+    const savedOriginal = await data('PUT', sourcePath(ORIGINAL_SOURCE_ID), {
+      url: originalUrl, trusted_keys: [], expected_revision: 0,
+    });
+    assert.equal(savedOriginal.source.revision, 1);
+    const refreshedOriginal = await data('POST', `${sourcePath(ORIGINAL_SOURCE_ID)}/refresh`, {
+      expected_revision: savedOriginal.source.revision,
+    });
+    const originalSource = refreshedOriginal.source;
+    const originalSnapshot = originalSource.snapshot;
+    assert.ok(originalSnapshot?.entries.some((entry) => entry.id === ATOMCODE_ID &&
+      entry.releases?.some((release) => release.version === ATOMCODE_VERSION)));
+    const originalVerify = await verifyRelease(
+      ORIGINAL_SOURCE_ID, originalSource, originalSnapshot, ATOMCODE_ID, ATOMCODE_VERSION,
+    );
+    const originalPreview = originalVerify.preview;
+    assert.equal(originalPreview.plugin_id, ATOMCODE_ID);
+    assert.equal(originalPreview.version, ATOMCODE_VERSION);
+    assert.equal(originalPreview.package_kind, 'provider_wasm');
+    assert.equal(originalPreview.category, 'agent');
+    assert.equal(originalPreview.digest_state, 'matched');
+    assert.equal(originalPreview.archive_sha256, ATOMCODE_SHA256);
+    assert.equal(originalPreview.archive_bytes, fixture.original.size);
+    assert.ok(['unsigned', 'verified'].includes(originalPreview.signature_state),
+      `AtomCode signature_state=${originalPreview.signature_state}`);
+    assert.equal(originalPreview.verification_state, originalPreview.signature_state);
+    assert.equal(originalPreview.permissions?.requires?.length, 16, 'AtomCode manifest declares 16 capabilities');
+    assert.equal(originalPreview.permissions?.origins?.length, 4, 'AtomCode manifest declares 4 origins');
+    assert.equal(originalPreview.permissions?.memory_mib, 64);
+    assert.equal(originalPreview.permissions?.concurrency, 8);
+    assert.ok(fixture.state().atomcode >= 1, 'AtomCode verify must fetch the pinned ZIP from loopback');
+
+    const originalApproved = await approveInstall(
+      ATOMCODE_ID, ORIGINAL_SOURCE_ID, ATOMCODE_VERSION, 0, originalPreview.preview_revision,
+    );
+    assert.equal(originalApproved.install.state, 'approved');
+    assert.equal(originalApproved.install.active_version, null);
+    assertRunner(originalApproved, { attached: false, authorized: false }, 'approve AtomCode');
+    let originalInstall = originalApproved.install;
+    const originalEnabled = await enableInstall(ATOMCODE_ID, ATOMCODE_VERSION, originalInstall.revision);
+    originalInstall = originalEnabled.install;
+    assert.equal(originalInstall.state, 'enabled');
+    assert.equal(originalInstall.active_version, ATOMCODE_VERSION);
+    assertRunner(originalEnabled, { attached: true, authorized: true }, 'enable AtomCode');
+    const originalDisabled = await disableInstall(ATOMCODE_ID, originalInstall.revision);
+    originalInstall = originalDisabled.install;
+    assert.equal(originalInstall.state, 'disabled');
+    assertRunner(originalDisabled, { attached: true, authorized: false }, 'disable AtomCode');
+    const originalReenabled = await enableInstall(ATOMCODE_ID, ATOMCODE_VERSION, originalInstall.revision);
+    originalInstall = originalReenabled.install;
+    assert.equal(originalInstall.state, 'enabled');
+    assertRunner(originalReenabled, { attached: true, authorized: true }, 're-enable AtomCode');
+    const originalUninstalled = await uninstallPlugin(ATOMCODE_ID, originalInstall.revision);
+    assert.equal(originalUninstalled.install.state, 'uninstalled');
+    assert.equal(originalUninstalled.install.active_version, null);
+    assertRunner(originalUninstalled, { attached: false, authorized: false }, 'uninstall AtomCode');
+    log('PASS — 真实 AtomCode 原包（固定 SHA-256）经源/校验/批准/启用/停用/卸载真实运行器装配');
+  } else {
+    log('SKIP — 未设置 AIGX_E2E_ORIGINAL_ATOMCODE_ZIP，跳过真实 AtomCode 原包安装链路');
+  }
+
+  // ── 7. Admin-only boundary on real plugin endpoints ───────────────────
+  const email = `plugin-lifecycle-${crypto.randomBytes(4).toString('hex')}@example.test`;
+  const password = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
+  const ordinary = await data('POST', '/api/users', { email, password, role: 'user', quota: 1000, group: 'default' });
+  assert.ok(ordinary.id);
+  const session = await login(password, email);
+  const ordinaryToken = session.body?.data?.token ?? session.body?.token;
+  assert.ok(session.ok && ordinaryToken, `ordinary plugin boundary user login: HTTP ${session.status}`);
+  const restricted = [
+    ['GET', '/api/plugins/sources'],
+    ['GET', '/api/plugins/installs'],
+    ['GET', '/api/plugins/checkins'],
+    ['PUT', `${sourcePath('e2e-forbidden-source')}`, { url: sourceUrl, expected_revision: 0 }],
+    ['POST', `${installPath(FIXTURE_ID)}/enable`, { version: VERSION_100, expected_revision: 1 }],
+    ['POST', `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/run`, {
+      expected_account_revision: mappedPre.revision,
+    }],
+  ];
+  for (const [method, path, body] of restricted) {
+    const anonymous = await request(method, path, body, '');
+    assert.ok([401, 403].includes(anonymous.status),
+      `anonymous ${method} ${path}: HTTP ${anonymous.status}`);
+    const userResult = await request(method, path, body, ordinaryToken);
+    assert.ok([401, 403].includes(userResult.status),
+      `ordinary user ${method} ${path}: HTTP ${userResult.status}`);
+  }
+  // Cleanup the synthetic plugin channel (disabled; no production impact).
+  const disabledChannel = await request('PATCH', `/api/channels/${encodeURIComponent(channel.id)}`, {
+    status: 'disabled',
+  });
+  assert.ok(disabledChannel.ok, `cleanup plugin channel: HTTP ${disabledChannel.status}`);
+  log('PASS — sources/installs/checkins 真实端点匿名与普通用户 401/403');
+}

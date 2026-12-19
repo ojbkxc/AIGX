@@ -26,6 +26,7 @@ import { verifyOriginalDeepSeekWebPreview } from './deepseek-web-original-previe
 import { verifyRawTaskPreview } from './quickjs-raw-preview.mjs';
 import { usagePackPlanIds, verifyUsagePacks } from './usage-packs.mjs';
 import { verifyPricingGaAcceptance } from './pricing-ga-acceptance.mjs';
+import { startPluginLifecycleServer, verifyPluginLifecycle } from './plugin-lifecycle.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -143,6 +144,7 @@ function killTree(child) {
 
 const children = [];
 let workdir = '';
+let pluginLifecycle = null;
 
 try {
   if (!fs.existsSync(AIGX_BIN)) {
@@ -174,6 +176,13 @@ try {
   const pluginUpstreamInfo = await readFirstLine(pluginUpstream);
   const pluginUpstreamUrl = `http://127.0.0.1:${pluginUpstreamInfo.port}`;
   log(`plugin route isolated upstream 就绪: ${pluginUpstreamUrl}`);
+
+  // ── in-process loopback plugin source (catalog + synthetic packages) ──
+  pluginLifecycle = await startPluginLifecycleServer({
+    originalZipPath: process.env.AIGX_E2E_ORIGINAL_ATOMCODE_ZIP || '',
+  });
+  log(`plugin lifecycle source 就绪: ${pluginLifecycle.url}` +
+    `（AtomCode 原包: ${pluginLifecycle.original ? '已加载' : '未设置，跳过'}）`);
 
   // ── 起后端（499 spawn_server 姿势）──
   const port = await freePort();
@@ -208,6 +217,7 @@ try {
     AIGX_PLUS_USAGE_PLAN_ID: usagePackPlanIds.plus,
     AIGX_PRO_USAGE_PLAN_ID: usagePackPlanIds.pro,
     AIGX_PLUGIN_ROUTE_UPSTREAM: pluginUpstreamUrl,
+    AIGX_E2E_LOOPBACK_PLUGIN_SOURCE: '1',
   });
   const aigx = spawn(AIGX_BIN, [], {
     // cwd 必须 = REPO：find_static_dir()（src/web/mod.rs）的候选全是
@@ -1882,16 +1892,12 @@ try {
       base, 'POST', draftPath(account),
       { expected_account_revision: account.revision, expected_catalog_revision: revision, action, ...extra }, token,
     );
-    const syncCatalog = (account, revision, outcome, extra = {}, token = adminToken) => api(
+    const syncCatalog = (account, revision, extra = {}, token = adminToken) => api(
       base, 'POST', `${draftPath(account)}/sync`,
       {
         expected_account_revision: account.revision,
         expected_catalog_revision: revision,
-        plugin_id: account.source_lock.id,
-        plugin_version: account.source_lock.version,
-        account_id: account.id,
         ...extra,
-        outcome,
       }, token,
     );
     const identityAliases = (models) => models.map((model_id) => ({ alias: model_id, model_id }));
@@ -2049,41 +2055,43 @@ try {
     }
     log('PASS — 发布条件未就绪时真实保持 publication_blocked，不伪造快照且客户目录保持不变');
 
-    const failedSync = await syncCatalog(other, 2, { state: 'failed', error_code: 'upstream_unreachable' });
+    const failedSync = await syncCatalog(other, 2);
     const staleOther = failedSync.body?.data?.catalog;
     const blockedPublish = await changeCatalog(other, 3, 'publish');
-    if (!failedSync.ok || staleOther?.catalog_revision !== 3 || staleOther.sync_state !== 'stale' ||
-        staleOther.sync_error !== 'upstream_unreachable' ||
+    if (!failedSync.ok || staleOther?.catalog_revision !== 3 || staleOther.origin !== 'plugin_sync' ||
+        staleOther.sync_state !== 'stale' || staleOther.sync_error !== 'account_unavailable' ||
         JSON.stringify(staleOther.model_ids) !== JSON.stringify(['deepseek-chat']) ||
         staleOther.state !== 'approved' ||
         JSON.stringify(staleOther.publication_blockers) !== JSON.stringify(['catalog_stale']) ||
         blockedPublish.status !== 409 ||
         JSON.stringify(blockedPublish.body?.publication_blockers) !== JSON.stringify(['catalog_stale'])) {
-      throw new Error('同步失败必须保留上次成功草稿、标记过期并阻止发布');
+      throw new Error('无映射账号的同步失败必须保留上次成功草稿、标记过期并阻止发布');
     }
-    const refreshedSync = await syncCatalog(other, 3, { state: 'synced', model_ids: ['deepseek-chat'] });
-    const refreshedOther = refreshedSync.body?.data?.catalog;
-    if (!refreshedSync.ok || refreshedOther?.catalog_revision !== 4 || refreshedOther.sync_state !== 'fresh' ||
-        refreshedOther.sync_error !== null || refreshedOther.state !== 'approved' ||
-        JSON.stringify(refreshedOther.publication_blockers) !== JSON.stringify(publicationBlockedReasons)) {
-      throw new Error('重新同步成功应清除过期并保留未变化模型的审核，同时真实报告发布条件未就绪');
+    const legacyOutcomeSync = await syncCatalog(other, 3, {
+      plugin_id: other.source_lock.id,
+      plugin_version: other.source_lock.version,
+      account_id: other.id,
+      outcome: { state: 'synced', model_ids: ['deepseek-chat'] },
+    });
+    const extraPluginSync = await syncCatalog(other, 3, { plugin_id: other.source_lock.id });
+    const wrongVersionSync = await syncCatalog(other, 3, { plugin_version: '9.9.9' });
+    const wrongAccountSync = await syncCatalog(other, 3, { account_id: row.id });
+    const badOutcomeSync = await syncCatalog(other, 3, { outcome: { state: 'failed', error_code: 'Bad Code!' } });
+    const lateSync = await syncCatalog(other, 2);
+    const wrongAccountRevisionSync = await api(base, 'POST', `${draftPath(other)}/sync`, {
+      expected_account_revision: other.revision + 1,
+      expected_catalog_revision: 3,
+    }, adminToken);
+    if (legacyOutcomeSync.status !== 400 || extraPluginSync.status !== 400 ||
+        wrongVersionSync.status !== 400 || wrongAccountSync.status !== 400 ||
+        badOutcomeSync.status !== 400 || lateSync.status !== 409 ||
+        wrongAccountRevisionSync.status !== 409) {
+      throw new Error('模型同步仅接受账号与草稿修订号，拒绝调用方结果/身份字段并保留版本围栏');
     }
-    const blockedOtherPublish = await changeCatalog(other, 4, 'publish');
-    if (blockedOtherPublish.status !== 409 ||
-        JSON.stringify(blockedOtherPublish.body?.publication_blockers) !== JSON.stringify(publicationBlockedReasons)) {
-      throw new Error('发布条件未就绪时第二个账号也不得伪造发布成功');
-    }
-    const lateSync = await syncCatalog(other, 2, { state: 'synced', model_ids: ['deepseek-chat'] });
-    const wrongVersionSync = await syncCatalog(other, 4, { state: 'synced', model_ids: ['deepseek-chat'] }, { plugin_version: '9.9.9' });
-    const wrongAccountSync = await syncCatalog(other, 4, { state: 'synced', model_ids: ['deepseek-chat'] }, { account_id: row.id });
-    const badCodeSync = await syncCatalog(other, 4, { state: 'failed', error_code: 'Bad Code!' });
-    if (lateSync.status !== 409 || wrongVersionSync.status !== 409 ||
-        wrongAccountSync.status !== 400 || badCodeSync.status !== 400) {
-      throw new Error('同步写入必须绑定账号、原包版本与最新草稿版本');
-    }
-    const changedSync = await syncCatalog(other, 4, { state: 'synced', model_ids: ['deepseek-chat', 'other-only'] });
+    const changedSync = await putDraft(other, 3, ['deepseek-chat', 'other-only']);
     const changedOther = changedSync.body?.data?.catalog;
-    if (!changedSync.ok || changedOther?.catalog_revision !== 5 || changedOther.state !== 'draft' ||
+    if (!changedSync.ok || changedOther?.catalog_revision !== 4 || changedOther.state !== 'draft' ||
+        changedOther.origin !== 'manual_staging' || changedOther.sync_state !== 'manual' ||
         changedOther.published !== false || changedOther.published_models?.length !== 0 ||
         JSON.stringify(preflightOf(changedOther)) !== JSON.stringify([
           { model_id: 'deepseek-chat', route_eligible: false, reason: 'model_not_approved' },
@@ -2091,7 +2099,7 @@ try {
         ])) {
       throw new Error('模型列表变更须回到私有草稿并保持逐模型预演准确');
     }
-    log('PASS — 模型同步成功/失败、过期标记、版本绑定与草稿隔离生效');
+    log('PASS — 模型同步无映射固定失败码、过期保留、仅修订号请求与草稿隔离生效');
 
     const withdrawn = await changeCatalog(row, 2, 'revoke');
     const withdrawnReview = withdrawn.body?.data?.catalog;
@@ -2129,7 +2137,7 @@ try {
     log('PASS — 插件供应账号可预登记及并发撤销，不授予运行权限');
     const retiredDraft = await api(base, 'GET', draftPath(row), undefined, adminToken);
     const [overlappingDraft, overlappingRevoke] = await Promise.all([
-      putDraft(other, 5, [onlyDraft]),
+      putDraft(other, 4, [onlyDraft]),
       api(base, 'POST', `${accountPath(other)}/revoke`, { expected_revision: other.revision }, adminToken),
     ]);
     const racedDraft = await api(base, 'GET', draftPath(other), undefined, adminToken);
@@ -2448,6 +2456,8 @@ try {
     }
     log('PASS — 停用/下架/撤销立即阻断新派发，失败回滚无残余预扣');
 
+    await verifyPluginLifecycle({ base, api, login, adminToken, fixture: pluginLifecycle, log });
+
     await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
     const evidenceFixture = await renewalFixture.enable();
     await verifyWalletRenewalExpiry({
@@ -2469,6 +2479,13 @@ try {
   console.error(`[runner] 异常: ${e.stack || e.message}`);
   process.exitCode = 1;
 } finally {
+  if (pluginLifecycle) {
+    try {
+      await pluginLifecycle.close();
+    } catch {
+      // ignore shutdown errors on the way out
+    }
+  }
   for (const c of children.reverse()) killTree(c);
   if (workdir && process.exitCode === undefined) {
     fs.rmSync(workdir, { recursive: true, force: true });

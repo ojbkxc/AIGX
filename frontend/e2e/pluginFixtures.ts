@@ -643,28 +643,57 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
         if (method === 'GET') return ok(route, catalogResponse(catalog));
         if (method === 'POST' && suffix === 'catalog/sync') {
           const body = await bodyJson(route);
-          const outcome = body.outcome !== null && typeof body.outcome === 'object' ? body.outcome as Json : {};
+          const keys = Object.keys(body).sort().join(',');
+          if (keys !== 'expected_account_revision,expected_catalog_revision' ||
+              typeof body.expected_account_revision !== 'number' ||
+              typeof body.expected_catalog_revision !== 'number') {
+            return fail(route, 400, 'invalid sync input');
+          }
+          if (body.expected_account_revision !== account.revision) {
+            return fail(route, 409, 'account revision conflict');
+          }
+          if (body.expected_catalog_revision !== catalog.catalog_revision) {
+            return fail(route, 409, 'catalog revision conflict');
+          }
+          // The server derives plugin identity from the immutable source lock
+          // and runs models.list itself; the browser never supplies outcomes.
+          const syncedModels = account.source_lock.id === 'agent2api-wasm-atomcode'
+            ? ['claude-3-5-sonnet'] : null;
           catalog.catalog_revision += 1;
           catalog.origin = 'plugin_sync';
-          if (outcome.state === 'synced' && Array.isArray(outcome.model_ids)) {
-            catalog.model_ids = outcome.model_ids.filter((id): id is string => typeof id === 'string');
-            catalog.state = catalog.model_ids.length > 0 ? 'draft' : 'not_staged';
+          if (syncedModels) {
+            catalog.model_ids = syncedModels;
+            catalog.state = 'draft';
             catalog.sync_state = 'fresh';
             catalog.sync_error = null;
+            catalog.approved_model_ids = [];
+            catalog.approved_aliases = [];
+            catalog.route_preflight = catalog.model_ids.map(id => ({
+              model_id: id, route_eligible: false, reason: 'model_not_approved',
+            }));
+            catalog.publication_blockers = catalog.model_ids.length > 0 ? ['model_not_approved'] : ['not_staged'];
           } else {
             catalog.sync_state = 'stale';
-            catalog.sync_error = typeof outcome.error_code === 'string' ? outcome.error_code : 'sync_failed';
+            catalog.sync_error = 'account_unavailable';
+            if (catalog.state === 'approved') {
+              catalog.route_preflight = catalog.model_ids.map(id => ({
+                model_id: id, route_eligible: false, reason: 'publication_blocked',
+              }));
+              catalog.publication_blockers = ['catalog_stale'];
+            } else {
+              catalog.state = 'draft';
+              catalog.approved_model_ids = [];
+              catalog.approved_aliases = [];
+              catalog.route_preflight = catalog.model_ids.map(id => ({
+                model_id: id, route_eligible: false, reason: 'model_not_approved',
+              }));
+              catalog.publication_blockers = catalog.model_ids.length > 0 ? ['model_not_approved'] : ['not_staged'];
+            }
           }
           catalog.published = false;
           catalog.customer_visible = false;
           catalog.route_eligible = false;
-          catalog.approved_model_ids = [];
-          catalog.approved_aliases = [];
           catalog.published_models = [];
-          catalog.route_preflight = catalog.model_ids.map(id => ({
-            model_id: id, route_eligible: false, reason: 'model_not_approved',
-          }));
-          catalog.publication_blockers = catalog.model_ids.length > 0 ? ['model_not_approved'] : ['not_staged'];
           return ok(route, catalogResponse(catalog));
         }
         if (method === 'PUT') {

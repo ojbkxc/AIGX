@@ -27,6 +27,10 @@ on:
         description: 'Verify the explicitly enabled built-in admin worker trial'
         type: boolean
         default: false
+      plugin_original_e2e:
+        description: 'Download the pinned AtomCode ZIP and exercise its install lifecycle'
+        type: boolean
+        default: false
 
 jobs:
   e2e-browser:
@@ -65,6 +69,19 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: npm run build
+      - name: Download pinned AtomCode original package
+        if: github.event_name == 'workflow_dispatch' && inputs.plugin_original_e2e
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/aigx-e2e-original-atomcode.zip"
+          curl --silent --show-error --fail --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
+            --max-filesize 4194304 -o "$dest" \
+            'https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-atomcode-0.1.0-beta.2-wasm32-unknown-unknown.zip'
+          printf '%s  %s\n' 3a507e30bc32df58335e904c961f57f08203fe48dd159f363b70b4ced781c3ce \
+            "$dest" | sha256sum --check --strict
+          echo "AIGX_E2E_ORIGINAL_ATOMCODE_ZIP=$dest" >> "$GITHUB_ENV"
       - name: Run browser E2E (spawn aigx + mock upstream)
         env:
           AIGX_E2E_ARTIFACT_DIR: ${{ github.workspace }}/tests/e2e/e2e-run
@@ -84,6 +101,10 @@ jobs:
           printf '%s  %s\n' a40a225d578f8d2f79c7e747ae374c0b059ad3eaee491447b2a5c3ae9690c5c8 \
             "$AIGX_E2E_ORIGINAL_QUICKJS_FILE" | sha256sum --strict --check
           node tests/e2e/run-browser-e2e.mjs
+      - name: Remove pinned AtomCode original package
+        if: always()
+        shell: bash
+        run: rm -f -- "${RUNNER_TEMP}/aigx-e2e-original-atomcode.zip"
       # Reuse the test binary already built above. Only run the pinned
       # third-party server probe when requested, never against a live gateway.
       - name: Verify AIGX → Agent2API cancellation on loopback
