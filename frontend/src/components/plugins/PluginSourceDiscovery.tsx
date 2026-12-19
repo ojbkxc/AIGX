@@ -4,6 +4,7 @@ import { Badge, Button } from '../ui';
 import { officialTarget, type Release } from '../../api/officialTaskCustody';
 import type { PluginSource } from '../../api/pluginCenter';
 import OfficialTaskCustody from './OfficialTaskCustody';
+import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory } from './PluginCatalogControls';
 
 const KIND = {
   official:'A2A 官方目录',
@@ -61,14 +62,15 @@ export function discoverySummary(data:unknown) {
 
 export default function PluginSourceDiscovery({value,snapshotRevision,source}:{value:unknown;snapshotRevision:number;source?:PluginSource}) {
   const {t,i18n}=useTranslation();
-  const [search,setSearch]=useState('');
+  const [filter,setFilter]=useState(DEFAULT_CATALOG_FILTER);
   const [openRelease,setOpenRelease]=useState('');
   const feed=useMemo(()=>parse(value),[value]);
   if(!feed) return <p role="status">{t('无法读取上游发现结果；不会把未知数据用于安装。')}</p>;
   const hasCustody=feed.packages.some(p=>p.releases.some(r=>officialTarget(source,feed.feed_kind,p,r)!==null));
   const english=i18n?.language?.startsWith('en');
-  const query=search.trim().toLowerCase();
-  const rows=feed.packages.filter(p=>!query || [p.id,p.name,p.family].some(v=>v.toLowerCase().includes(query)));
+  const rows=feed.packages.filter(p=>matchesPluginCatalog(filter,p.family,[
+    p.id,p.name,p.family,...p.releases.flatMap(r=>r.artifact?[r.release_ref,r.artifact.version]:[r.release_ref]),
+  ]));
   return <>
     <h5>{t(KIND[feed.feed_kind])}</h5>
     <p className="form-hint">{hasCustody
@@ -76,12 +78,12 @@ export default function PluginSourceDiscovery({value,snapshotRevision,source}:{v
       : t('目录快照 {{revision}} · {{count}} 项，仅供发现，不能从此目录校验、安装或启用。',{revision:snapshotRevision,count:feed.packages.length})}
       {feed.reported_revision!==undefined && <> · {t('上游版本标记 {{revision}}',{revision:feed.reported_revision})}</>}
     </p>
-    <label>{t('筛选上游插件')} <input type="search" value={search} onChange={e=>setSearch(e.target.value)} /></label>
+    <PluginCatalogControls filter={filter} onChange={setFilter} searchLabel={t('筛选上游插件')} />
     {!rows.length && <p>{t('没有匹配的上游插件。')}</p>}
     <div className="plugin-center-entries">
       {rows.map(p=><details key={p.id} className="plugin-center-entry">
         <summary><strong>{p.name}</strong>{p.name!==p.id && <> · <code>{p.id}</code></>}{' '}
-          <code>{p.family}</code>{' '}<Badge tone={p.status==='listed_only'?'neutral':'warning'}>{t(STATE[p.status])}</Badge>
+          <PluginCatalogCategory category={p.family} />{' '}<Badge tone={p.status==='listed_only'?'neutral':'warning'}>{t(STATE[p.status])}</Badge>
         </summary>
         {p.require_signed===true && <p className="form-hint">{hasCustody ? (english?'Publisher signature required; a directory entry is not verification.':'上游要求签名；目录声明不是验签结果。') : t('上游要求签名；此处未验签。')}</p>}
         {p.releases.length===0 ? <p>{t('暂无上游版本声明。')}</p> : <ul className="plugin-center-list">

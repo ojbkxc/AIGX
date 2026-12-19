@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Badge, Button } from '../components/ui';
+import { Badge, Button, Input } from '../components/ui';
 import {
   approvePluginInstall,
   listPluginAudit,
@@ -22,6 +22,7 @@ import {
   type TrustedKey,
 } from '../api/pluginCenter';
 import PluginSourceDiscovery, { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
+import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory, type CatalogFilter } from '../components/plugins/PluginCatalogControls';
 import './PluginCenter.css';
 
 type LoadState = 'closed' | 'loading' | 'ready' | 'disabled' | 'error';
@@ -69,6 +70,8 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
   const [installs, setInstalls] = useState<PluginInstall[]>([]);
   const [events, setEvents] = useState<PluginAuditEvent[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState('');
+  const [catalogSearch, setCatalogSearch] = useState<{source: string; filter: CatalogFilter} | null>(null);
+  const [installSearch, setInstallSearch] = useState('');
   const [form, setForm] = useState<SourceForm>({ id: '', url: '', keys: '', expected_revision: 0 });
   const [preview, setPreview] = useState<PreviewState>(null);
   const [ackUnsigned, setAckUnsigned] = useState(false);
@@ -304,6 +307,16 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
 
   const activeSource = sources.find(source => source.id === selectedSourceId) ?? sources[0];
   const snapshot = activeSource?.snapshot ?? null;
+  const catalogFilter = catalogSearch && catalogSearch.source === activeSource?.id
+    ? catalogSearch.filter : DEFAULT_CATALOG_FILTER;
+  const catalogEntries = snapshot?.entries.filter(entry => matchesPluginCatalog(catalogFilter, entry.category, [
+    entry.id, entry.name ?? '', entry.category, ...entry.releases.map(release => release.version),
+  ])) ?? [];
+  const installQuery = installSearch.trim().toLowerCase();
+  const visibleInstalls = installQuery ? installs.filter(install =>
+    [install.plugin_id, ...Object.values(install.versions).flatMap(record => [record.version, record.source_id])]
+      .some(field => field.toLowerCase().includes(installQuery))) : installs;
+
   const pending = !!busy;
 
   const stateLabel = (stateValue: PluginInstall['state']): string => {
@@ -422,14 +435,17 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
                       })}
                     </p>
                     {snapshot.omitted_entries > 0 && <p className="form-hint">{t('部分目录条目未通过校验，已省略。')}</p>}
-                    {snapshot.entries.length === 0 ? <p>{t('暂无目录条目。')}</p> : (
+                    <PluginCatalogControls filter={catalogFilter} searchLabel={t('搜索目录插件或版本')}
+                      onChange={filter => setCatalogSearch({ source: activeSource.id, filter })} />
+                    {snapshot.entries.length === 0 ? <p>{t('暂无目录条目。')}</p> : !catalogEntries.length
+                      ? <p role="status">{t('没有匹配的目录插件。')}</p> : (
                       <div className="plugin-center-entries">
-                        {snapshot.entries.map(entry => (
+                        {catalogEntries.map(entry => (
                           <details key={entry.id} className="plugin-center-entry">
                             <summary>
                               <strong>{entry.id}</strong>
                               {entry.name && entry.name !== entry.id && <> · {entry.name}</>}
-                              {' '}<code>{entry.category}</code>
+                              {' '}<PluginCatalogCategory category={entry.category} />
                               {!entry.enabled && <> <Badge tone="warning">{t('已禁用')}</Badge></>}
                             </summary>
                             {!supportsCatalogCategory(entry.category) && <p className="form-hint">{t('此插件类别仅供查看，当前不能校验或安装。')}</p>}
@@ -537,9 +553,12 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
             <section className="plugin-center-section" aria-labelledby={`${prefix}-installs`}>
               <h4 id={`${prefix}-installs`}>{t('已安装插件与版本')}</h4>
               <p className="form-hint">{t('此处显示安装配置，不代表此版本已通过运行验收或可参与路由。')}</p>
-              {installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : (
+              {installs.length > 0 && <Input type="search" label={t('搜索安装记录（插件、版本或来源）')}
+                value={installSearch} onChange={event => setInstallSearch(event.currentTarget.value)} />}
+              {installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : !visibleInstalls.length
+                ? <p role="status">{t('没有匹配的安装记录。')}</p> : (
                 <div className="plugin-center-installs">
-                  {installs.map(install => (
+                  {visibleInstalls.map(install => (
                     <article key={install.plugin_id} className="plugin-center-install">
                       <header className="plugin-center-heading">
                         <div>
@@ -579,7 +598,7 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
                             <div className="plugin-center-row-main">
                               <code>{record.version}</code>{' '}<Badge tone="neutral">{record.installed ? t('已安装') : t('未安装')}</Badge>
                               <br /><span className="form-hint">
-                                {t('签名状态')}: <code>{record.signature_state}</code> · <code>{record.permissions_digest.slice(0, 16)}…</code>
+                                {t('插件源')}: <code>{record.source_id}</code> · {t('签名状态')}: <code>{record.signature_state}</code> · <code>{record.permissions_digest.slice(0, 16)}…</code>
                               </span>
                             </div>
                             <div className="plugin-center-actions">

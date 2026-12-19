@@ -63,6 +63,11 @@ test('A2A 源刷新后显示新条目和不支持原因，发现不触发安装'
   await expect(center.getByRole('button',{
     name:/^(校验版本|批准安装此版本|启用此版本)$/,includeHidden:true,
   })).toHaveCount(0);
+  const types = catalog.getByLabel('筛选插件类型', { exact: true });
+  await types.selectOption('scheduled_task');
+  await expect(futureRow).toHaveCount(0);
+  await types.selectOption('agent');
+  await expect(futureRow).toBeVisible();
   await catalog.getByRole('searchbox',{name:'筛选上游插件',exact:true}).fill('future-official-row');
   await expect(catalog.getByText('Prior Native Fixture',{exact:true})).toHaveCount(0);
   await expect(futureRow).toBeVisible();

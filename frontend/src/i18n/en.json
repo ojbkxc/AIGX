@@ -1,4 +1,11 @@
 {
+  "其他插件类型": "Other plugin types",
+  "用量采集插件": "Usage collector plugins",
+  "筛选插件类型": "Filter by plugin type",
+  "搜索目录插件或版本": "Search directory plugins or versions",
+  "没有匹配的目录插件。": "No matching plugins in this directory.",
+  "搜索安装记录（插件、版本或来源）": "Search install records by plugin, version, or source",
+  "没有匹配的安装记录。": "No matching install records.",
   "插件总览": "Plugin overview",
   "插件安装管理": "Plugin installation management",
   "前往安装管理": "Go to installation management",
