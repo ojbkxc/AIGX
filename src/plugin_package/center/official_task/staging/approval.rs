@@ -10,12 +10,10 @@ use super::{
 };
 use crate::plugin_package::{artifacts::module_limit, PackageKind};
 
-// No HTTP or runtime consumer exists until the lifecycle review explicitly wires one.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "private install primitive has no caller yet")
-)]
 mod installation;
+pub(crate) use installation::{
+    manual_custody_snapshot, PrivateInstallInput, PrivateInstallRefusal,
+};
 mod revocation;
 use revocation::ensure_not_revoked;
 pub(crate) use revocation::{

@@ -103,20 +103,43 @@ impl PairedStamp {
         route_key: &str,
     ) -> anyhow::Result<bool> {
         store
-            .with_sqlite(|conn| {
-                // Compare inside the live FileStore connection. A leased
-                // standalone reader may be on a different file after replacement.
-                Ok(conn
-                    .prepare_cached(
-                        "SELECT EXISTS(SELECT 1 FROM kv WHERE key = ?1 AND value = ?3)
-                            AND EXISTS(SELECT 1 FROM kv WHERE key = ?2 AND value = ?4)",
-                    )?
-                    .query_row(
-                        rusqlite::params![route_key, KEY, self.route, self.provider],
-                        |row| row.get::<_, bool>(0),
-                    )?)
-            })
+            .with_sqlite(|conn| self.matches_on_connection(conn, route_key))
             .ok_or(Refusal::Storage)?
+    }
+
+    pub(in crate::plugin_package) fn with_current_under_writer<T>(
+        &self,
+        store: &FileStore,
+        route_key: &str,
+        observe: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        store.test_local_writer_fence(|conn| {
+            anyhow::ensure!(
+                self.matches_on_connection(conn, route_key)?,
+                "durable plugin authority changed before publication"
+            );
+            // The caller may observe, but must not publish an unguarded cache
+            // or perform storage, runner mutations, or acquire/invoke here.
+            observe()
+        })
+    }
+
+    fn matches_on_connection(
+        &self,
+        conn: &rusqlite::Connection,
+        route_key: &str,
+    ) -> anyhow::Result<bool> {
+        // Compare against the active database; a prepared read may have used
+        // a separate read-only handle. Each compare covers both rows.
+        Ok(conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM kv WHERE key = ?1 AND value = ?3)
+                    AND EXISTS(SELECT 1 FROM kv WHERE key = ?2 AND value = ?4)",
+            )?
+            .query_row(
+                rusqlite::params![route_key, KEY, self.route, self.provider],
+                |row| row.get::<_, bool>(0),
+            )?)
     }
 }
 

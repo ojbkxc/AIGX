@@ -102,6 +102,12 @@ const server = http.createServer((req, res) => {
       write({ type: 'error', code: 'stream_failed', message: 'isolated stream interrupted', status: 502 });
       return res.end();
     }
+    if (content.includes('truncated-stream')) {
+      // No finish/terminated marker: the bridge must report a truncation
+      // instead of treating the partial stream as a successful completion.
+      write({ type: 'delta', content: 'partial truncated output' });
+      return res.end();
+    }
     write({ type: 'delta', content: `plugin stream reply ${call.binding.account_id}` });
     write({ type: 'finish', finish_reason: 'stop' });
     write({ type: 'usage', usage: USAGE });

@@ -20,7 +20,7 @@ const byId = (id: string) => {
 describe('plugin compatibility matrix classification', () => {
   it('never marks any current original package as passed', () => {
     const summary = summarizeMatrix(matrix.rows, matrix.evidence);
-    expect(summary).toEqual({ total: 8, passed: 0, notApplicable: 1, unverified: 4, blocked: 3 });
+    expect(summary).toEqual({ total: 17, passed: 0, notApplicable: 5, unverified: 6, blocked: 6 });
     for (const row of matrix.rows) {
       expect(analyzeRow(row, matrix.evidence).verdict).not.toBe('passed');
       for (const step of LIFECYCLE_STEPS) {
@@ -39,6 +39,28 @@ describe('plugin compatibility matrix classification', () => {
     const litellm = analyzeRow(byId('magpie-litellm'), matrix.evidence);
     expect(litellm.verdict).toBe('unverified');
     expect(litellm.partialSteps).toEqual(['configure', 'run']);
+  });
+
+  it('classifies the new Agent2Providers and Magpie community rows without promotion', () => {
+    for (const id of ['workbuddy', 'workbuddy-intl', 'raccoon']) {
+      const analysis = analyzeRow(byId(id), matrix.evidence);
+      expect(analysis.verdict).toBe('blocked');
+      expect(analysis.blocker).toBe('upstream_rejected');
+      expect(analysis.passedSteps).toEqual([]);
+    }
+    const loomy = analyzeRow(byId('loomy'), matrix.evidence);
+    expect(loomy.verdict).toBe('unverified');
+    expect(loomy.passedSteps).toEqual([]);
+    const provider = analyzeRow(byId('magpie-community-provider'), matrix.evidence);
+    expect(provider.verdict).toBe('unverified');
+    expect(provider.passedSteps).toEqual([]);
+    for (const id of ['magpie-community-hooks', 'magpie-community-tools', 'magpie-community-agents', 'magpie-community-pages']) {
+      const row = byId(id);
+      const analysis = analyzeRow(row, matrix.evidence);
+      expect(analysis.verdict).toBe('not_applicable');
+      expect(hasNotApplicableBasis(row, matrix.evidence)).toBe(true);
+      for (const step of LIFECYCLE_STEPS) expect(analysis.steps[step]).toBe('not_applicable');
+    }
   });
 
   it('marks rejected upstream packages and missing original bytes as blocked with evidence', () => {

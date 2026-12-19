@@ -925,6 +925,20 @@ impl FileStore {
         }
     }
 
+    /// Publication probe only. Uses the actual SQLite writer reservation;
+    /// there is no PostgreSQL fallback or production caller.
+    #[cfg(test)]
+    pub(crate) fn test_local_writer_fence<R>(
+        &self,
+        f: impl FnOnce(&rusqlite::Connection) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        match &self.inner {
+            FileStoreInner::Sqlite(s) => s.transaction(f),
+            #[cfg(feature = "postgres")]
+            FileStoreInner::Postgres(_) => anyhow::bail!("local plugin writer unavailable"),
+        }
+    }
+
     /// Local plugin registry only. The dependency is not re-read through a
     /// second store transaction and its row cannot be updated by the callback.
     pub(crate) fn mutate_local_with_read_dependency<T, D, F>(

@@ -12,8 +12,8 @@ use super::{target, OfficialTaskTarget, SignatureState, VerificationState};
 
 mod approval;
 pub(crate) use approval::{
-    ApproveOfficialTaskInput, CustodyApprovalRefusal, CustodyReceiptInput,
-    CustodyRevocationRefusal, RevokeOfficialTaskInput,
+    manual_custody_snapshot, ApproveOfficialTaskInput, CustodyApprovalRefusal, CustodyReceiptInput,
+    CustodyRevocationRefusal, PrivateInstallInput, PrivateInstallRefusal, RevokeOfficialTaskInput,
 };
 
 const MAX_STAGED_RELEASES: i64 = 128;

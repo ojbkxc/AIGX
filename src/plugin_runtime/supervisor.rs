@@ -39,6 +39,8 @@ mod hosted_provider_info;
 
 #[cfg(all(test, target_os = "linux"))]
 mod hosted_quickjs;
+#[cfg(feature = "sqlite-kv")]
+mod manual_quickjs;
 
 pub(crate) const WORKER_ARG: &str = "--internal-aigx-plugin-worker-v1";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -484,6 +486,12 @@ where
     if cancel.as_ref().is_some_and(CancelHandle::is_cancelled) {
         return Err(RuntimeFailure::cancelled());
     }
+    let context = context.map(|mut context| {
+        if context.invocation_id.is_empty() {
+            context.invocation_id = uuid::Uuid::new_v4().to_string();
+        }
+        context
+    });
     let frame_limits = job_frame_limits(&job);
     let control = FrameLimits::control();
     let started = Instant::now();

@@ -84,6 +84,7 @@ fn private_install_bootstrap_then_exact_disabled_cas_and_audit_survive_restart()
         confirm_install: true,
     };
     let pin = input.expected_receipt_sha256.clone();
+    let candidate = input.candidate.clone();
     let package_pin = input.candidate.archive_sha256.clone();
     let before = serde_json::to_vec(&registry.load_book().unwrap().unwrap()).unwrap();
     let not_ready = registry
@@ -102,6 +103,15 @@ fn private_install_bootstrap_then_exact_disabled_cas_and_audit_survive_restart()
     other
         .initialize_official_task_private_authority("second-admin")
         .unwrap();
+    let review = registry
+        .review_private_official_task_install(SOURCE, candidate.clone())
+        .unwrap();
+    assert_eq!(review.install_revision, 0);
+    assert_eq!(review.receipt_sha256, pin);
+    assert_eq!(
+        review.binding.permissions_sha256,
+        input.expected_permissions_sha256
+    );
     let mut retry = retry_input();
     retry.expected_install_revision = 1;
     assert!(matches!(
@@ -149,6 +159,13 @@ fn private_install_bootstrap_then_exact_disabled_cas_and_audit_survive_restart()
     assert_eq!(installed.receipt_sha256, pin);
     assert_eq!(installed.binding.archive_sha256, package_pin);
     assert_eq!(persisted_rows(&second), (1, 1));
+    assert_eq!(
+        other
+            .review_private_official_task_install(SOURCE, candidate)
+            .unwrap()
+            .install_revision,
+        1
+    );
     assert_eq!(
         before,
         serde_json::to_vec(&registry.load_book().unwrap().unwrap()).unwrap()
@@ -341,4 +358,41 @@ fn verified_install_with_stale_catalog_changed_bytes_or_failed_audit_writes_noth
         assert_eq!(persisted_rows(&other), (0, 0));
         assert!(registry.list_installs().unwrap().is_empty());
     }
+}
+
+#[test]
+fn manual_snapshot_uses_real_disabled_install_and_live_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    let store = FileStore::open(path.clone()).unwrap();
+    let other_store = FileStore::open(path.clone()).unwrap();
+    let registry = Registry::with_artifacts(&store, &path).unwrap();
+    let other = Registry::new(&other_store).unwrap();
+    let (input, receipt, _) = prepare_inputs(&registry);
+    let instance = registry.load_book().unwrap().unwrap().instance_id;
+    let probe = |instance: &str| {
+        store
+            .with_sqlite(|conn| {
+                let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+                manual_custody_snapshot(&tx, instance, ID)
+            })
+            .unwrap()
+    };
+    assert!(probe(&instance).is_err());
+    registry
+        .initialize_official_task_private_authority(ACTOR)
+        .unwrap();
+    assert!(probe(&instance).is_err());
+    let installed = registry
+        .install_official_task_privately(SOURCE, input, ACTOR)
+        .unwrap();
+    let snapshot = probe(&instance).unwrap();
+    assert_eq!(snapshot.installation, installed.installation_id);
+    assert_eq!(snapshot.receipt, receipt.receipt_sha256);
+    assert_eq!(snapshot.entry, installed.binding.module_sha256);
+    assert!(probe(&uuid::Uuid::new_v4().to_string()).is_err());
+    other
+        .revoke_official_task_custody(SOURCE, revoke_input(&receipt), "test-revoker")
+        .unwrap();
+    assert!(probe(&instance).is_err());
 }
