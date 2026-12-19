@@ -34,6 +34,20 @@ const MAX_OCCURRENCES: usize = 370;
 const MAX_ACCOUNT_ID_BYTES: usize = 96;
 const MAX_TEXT_BYTES: usize = 128;
 const MINUTE_MS: i64 = 60_000;
+
+// Echoed by an administrator after preflight. This is a compare-and-set
+// condition, never an authorization token or proof of upstream readiness.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManualFence {
+    account_id: String,
+    account_revision: u64,
+    account_generation: u64,
+    authority_revision: u64,
+    plan_revision: u64,
+    package_digest: String,
+    occurrence_day: String,
+}
 const MIN_DUE_MS: i64 = 946_684_800_000;
 const MAX_DUE_MS: i64 = 4_102_444_800_000;
 /// Runtime invocations reject zero timeouts and anything over 300s.
@@ -884,7 +898,8 @@ fn authorize_start(
         return false;
     };
     let in_window = now_ms >= current.due_utc_ms && now_ms < current.due_utc_ms + MINUTE_MS;
-    let matches = current.status == OccStatus::Claimed
+    let matches = in_window
+        && current.status == OccStatus::Claimed
         && current.owner == owner
         && current.trigger == trigger
         && current.authority_revision == ledger.authority_revision
@@ -1248,8 +1263,60 @@ async fn run_checkin_with_timeout(
     now_ms: i64,
     timeout_ms: u64,
 ) -> anyhow::Result<RunResult> {
+    run_fenced_checkin(
+        store, host, authority, trigger, actor, now_ms, timeout_ms, None,
+    )
+    .await
+}
+
+#[cfg(feature = "sqlite-kv")]
+pub(crate) async fn run_reviewed_manual(
+    store: Arc<FileStore>,
+    authority: AccountAuthority,
+    actor: String,
+    fence: ManualFence,
+) -> anyhow::Result<RunResult> {
+    let now_ms = Utc::now().timestamp_millis();
+    run_fenced_checkin(
+        store,
+        host(),
+        authority,
+        Trigger::Manual,
+        Some(actor),
+        now_ms,
+        DEFAULT_CLAIM_TIMEOUT_MS,
+        Some(fence),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_fenced_checkin(
+    store: Arc<FileStore>,
+    host: Arc<dyn CheckinHost>,
+    authority: AccountAuthority,
+    trigger: Trigger,
+    actor: Option<String>,
+    now_ms: i64,
+    timeout_ms: u64,
+    fence: Option<ManualFence>,
+) -> anyhow::Result<RunResult> {
+    let elapsed = std::time::Instant::now();
     let timeout_ms = timeout_ms.clamp(1, MAX_HOST_TIMEOUT_MS);
-    let ledger = sync_authority(store.as_ref(), &authority, now_ms)?;
+    // A queued bulk action must never write an older authority snapshot back.
+    let ledger = if let Some(expected) = &fence {
+        let ledger: Ledger = store
+            .get(&ledger_key(&authority.account_id))?
+            .ok_or(Refusal::Conflict)?;
+        ledger.validate()?;
+        anyhow::ensure!(
+            manual_fence(&ledger, &authority, now_ms)? == *expected,
+            Refusal::Conflict
+        );
+        ledger
+    } else {
+        sync_authority(store.as_ref(), &authority, now_ms)?
+    };
     let capability = capability_view(&authority.plugin_id, ledger.capability.as_ref());
     let allowed = authority.active && capability.state == "supported";
     let plan = plan_view(ledger.plan.as_ref(), allowed);
@@ -1338,7 +1405,15 @@ async fn run_checkin_with_timeout(
 
     let day_for_claim = occurrence_day.clone();
     let actor_for_claim = actor.clone();
+    let auth_for_claim = authority.clone();
     let claim = mutate_ledger(store.as_ref(), &authority.account_id, move |ledger| {
+        if let Some(expected) = &fence {
+            // Recheck inside the same ledger transaction that spends the day.
+            anyhow::ensure!(
+                manual_fence(ledger, &auth_for_claim, Utc::now().timestamp_millis())? == *expected,
+                Refusal::Conflict
+            );
+        }
         claim_occurrence(
             ledger,
             trigger,
@@ -1374,7 +1449,7 @@ async fn run_checkin_with_timeout(
             &day_for_start,
             &owner_for_start,
             trigger,
-            now_ms,
+            now_ms.saturating_add(elapsed.elapsed().as_millis().min(i64::MAX as u128) as i64),
             actor_for_start.as_deref(),
         ))
     })?;
@@ -1838,6 +1913,75 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinVie
         latest,
         history_count: ledger.history.len(),
     }
+}
+
+fn manual_fence(
+    ledger: &Ledger,
+    authority: &AccountAuthority,
+    now_ms: i64,
+) -> anyhow::Result<ManualFence> {
+    anyhow::ensure!(
+        ledger.account_id == authority.account_id
+            && ledger.account_revision == authority.account_revision
+            && ledger.account_generation == authority.account_generation
+            && ledger.package_digest == authority.package_digest
+            && ledger.plugin_id == authority.plugin_id
+            && ledger.plugin_version == authority.plugin_version
+            && ledger.account_active
+            && authority.active
+            && ledger.checkin_enabled
+            && ledger.capability_supported(&authority.plugin_id),
+        Refusal::Conflict
+    );
+    Ok(ManualFence {
+        account_id: ledger.account_id.clone(),
+        account_revision: ledger.account_revision,
+        account_generation: ledger.account_generation,
+        authority_revision: ledger.authority_revision,
+        plan_revision: ledger.plan.as_ref().map_or(0, |plan| plan.revision),
+        package_digest: ledger.package_digest.clone(),
+        occurrence_day: manual_occurrence(ledger.plan.as_ref(), now_ms)?.0,
+    })
+}
+
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn manual_preview(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    now_ms: i64,
+) -> anyhow::Result<(&'static str, Option<ManualFence>)> {
+    if !authority.active {
+        return Ok(("account_inactive", None));
+    }
+    let Some(ledger) = store.get::<Ledger>(&ledger_key(&authority.account_id))? else {
+        return Ok(("capability_not_observed", None));
+    };
+    ledger.validate()?;
+    if ledger.package_digest != authority.package_digest
+        || ledger.plugin_version != authority.plugin_version
+        || ledger.plugin_id != authority.plugin_id
+        || ledger.account_revision != authority.account_revision
+        || ledger.account_generation != authority.account_generation
+        || !ledger.account_active
+    {
+        return Ok(("authority_changed", None));
+    }
+    let capability = capability_view(&authority.plugin_id, ledger.capability.as_ref());
+    if capability.state != "supported" {
+        return Ok((capability.reason, None));
+    }
+    let fence = manual_fence(&ledger, authority, now_ms)?;
+    if ledger.occurrences.contains_key(&fence.occurrence_day) {
+        return Ok(("already_claimed", None));
+    }
+    if !host().ready_for(
+        &authority.plugin_id,
+        &authority.plugin_version,
+        &authority.package_digest,
+    ) {
+        return Ok(("runtime_unavailable", None));
+    }
+    Ok(("eligible", Some(fence)))
 }
 
 pub(crate) fn account_view(
@@ -2484,6 +2628,37 @@ mod tests {
         assert_eq!(view.latest.unwrap().status, OccStatus::Confirmed);
         let events = history(reopened.as_ref(), &authority.account_id, MAX_HISTORY).unwrap();
         assert!(events.iter().any(|event| event.outcome == "confirmed"));
+    }
+
+    #[test]
+    fn start_cannot_escape_the_claimed_minute() {
+        let auth = authority();
+        let now = 1_800_000_000_000i64;
+        let mut ledger = Ledger::new(&auth);
+        ledger.capability = Some(DeclaredCapability {
+            checkin: true,
+            claims: true,
+        });
+        ledger.effective_plan_maintenance();
+        let (day, due) = manual_occurrence(None, now).unwrap();
+        let ClaimOutcome::Claimed(occurrence) =
+            claim_occurrence(&mut ledger, Trigger::Manual, &day, due, now, None).unwrap()
+        else {
+            panic!("expected new claim")
+        };
+        assert!(!authorize_start(
+            &mut ledger,
+            &day,
+            &occurrence.owner,
+            Trigger::Manual,
+            due + MINUTE_MS,
+            None
+        ));
+        assert_eq!(ledger.occurrences[&day].started_utc_ms, None);
+        assert_eq!(
+            ledger.history.last().unwrap().detail.as_deref(),
+            Some("outside_due_window")
+        );
     }
 
     #[tokio::test]

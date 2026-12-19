@@ -1539,6 +1539,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins": {
             "get": op("插件", "列出管理员管理上游账号的签到状态与能力（与客户钱包签到分离）")
         },
+        "/api/plugins/checkins/batch/preview": {
+            "post": op_body("插件", "预检明确选择的上游账号；不签到、不修改计划，不写入历史。每批 1 至 16 个不重复账号", "{accounts:[{account_id,excluded}]}")
+        },
+        "/api/plugins/checkins/batch/run": {
+            "post": op_body("插件", "仅按预检版本和当地日期手动派发；未排除的账号须提交自己的 fence；逐项返回结果", "{accounts:[{account_id,excluded,fence?}]}")
+        },
         "/api/plugins/checkins/accounts/{id}": {
             "get": op_params("插件", "读取上游账号签到能力、计划、最近状态与历史（不会派发）", &[path_param("id")])
         },
@@ -2104,6 +2110,8 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/checkins", &["get"]);
+        add("/api/plugins/checkins/batch/preview", &["post"]);
+        add("/api/plugins/checkins/batch/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}", &["get"]);
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
