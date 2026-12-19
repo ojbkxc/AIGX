@@ -1882,3 +1882,185 @@ fn channel_display_rename_keeps_old_route_authority_but_not_old_admin_revisions(
         Err("route_version_changed")
     );
 }
+
+#[test]
+fn weight_and_priority_can_reorder_candidates_without_refreshing_authority() {
+    use std::io::Write;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    let a = enroll(&store);
+    let b = enroll(&store);
+    for account in [&a, &b] {
+        stage(&registry, &account.id, 0, &["shared"]);
+        shared_approval(&registry, &account.id, 1);
+    }
+    let members = |a_priority, b_priority| {
+        vec![
+            route_account(&a.id, PluginRouteRole::Primary, a_priority, 2, true),
+            route_account(&b.id, PluginRouteRole::Primary, b_priority, 7, true),
+        ]
+    };
+    configure_channel(
+        &registry,
+        "tuning",
+        0,
+        PluginRouteMode::Ordinary,
+        members(10, 5),
+    )
+    .unwrap();
+    configure_channel(
+        &registry,
+        "alternative",
+        0,
+        PluginRouteMode::UpstreamManaged,
+        vec![route_account(&a.id, PluginRouteRole::Primary, 8, 1, true)],
+    )
+    .unwrap();
+    for account in [&a, &b] {
+        validate_catalog(&registry, &account.id, 2);
+        change(&registry, &account.id, 2, "publish", json!({})).unwrap();
+    }
+    let original = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(original[0].account_id, a.id);
+    let rv = original[0].route_version;
+    let edit = |revision, expected_impact_token, accounts| RouteChannelInput {
+        expected_revision: revision,
+        expected_route_version: Some(rv),
+        expected_impact_token,
+        name: "Route tuning".into(),
+        mode: PluginRouteMode::Ordinary,
+        accounts,
+    };
+    let mut adjusted = members(9, 15);
+    adjusted[1].weight = 15;
+    let impact = registry
+        .preview_channel("tuning".into(), edit(1, None, adjusted.clone()))
+        .unwrap();
+    let token = impact["impact_token"].as_str().unwrap().to_owned();
+    let applied = registry
+        .configure_channel(
+            "tuning".into(),
+            edit(1, Some(token.clone()), adjusted.clone()),
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(applied.route_version, rv);
+    let reordered = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(reordered[0].account_id, b.id);
+    assert_eq!(reordered[0].weight, 15);
+    for binding in &original {
+        assert_eq!(registry.recheck_binding(binding), Ok(()));
+    }
+    let stale = registry.configure_channel(
+        "tuning".into(),
+        edit(2, Some(token), adjusted.clone()),
+        ACTOR.into(),
+    );
+    assert!(matches!(
+        stale.err().unwrap().downcast_ref::<Refusal>(),
+        Some(Refusal::Conflict)
+    ));
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let r = &registry;
+        let worker = scope.spawn(move || {
+            r.book_writer().mutate_with_pruned_history(
+                None,
+                UpdateScope::RankOnly("tuning"),
+                |prior| {
+                    let mut book = prior.unwrap();
+                    let channel = book.routes.channels.get_mut("tuning").unwrap();
+                    channel.accounts[1].weight += 1;
+                    channel.revision += 1;
+                    entered_tx.send(()).unwrap();
+                    finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok((book, Vec::new()))
+                },
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let held = Instant::now();
+        let reads = store.get_calls();
+        for _ in 0..16 {
+            assert_eq!(
+                registry.published_bindings_for("shared-public").unwrap(),
+                reordered
+            );
+            for binding in &original {
+                assert_eq!(registry.recheck_binding(binding), Ok(()));
+            }
+        }
+        assert_eq!(store.get_calls(), reads);
+        writeln!(
+            std::io::stderr().lock(),
+            "plugin ranking-only transition: selections=16 rechecks=32 denied=0 registry_reads=0 controller_hold_us={}",
+            held.elapsed().as_micros()
+        )
+        .unwrap();
+        finish_tx.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+    });
+
+    // Lower A beneath its other channel: rank-looking input changes A's
+    // effective execution mode, so the off-path proof refuses the narrow
+    // shape and no old authority can escape through it.
+    let widened = registry.book_writer().mutate_with_pruned_history(
+        None,
+        UpdateScope::RankOnly("tuning"),
+        |prior| {
+            let mut book = prior.unwrap();
+            let channel = book.routes.channels.get_mut("tuning").unwrap();
+            channel.accounts[0].priority = 7;
+            channel.revision += 1;
+            Ok((book, Vec::new()))
+        },
+    );
+    assert!(matches!(
+        widened.err().unwrap().downcast_ref::<Refusal>(),
+        Some(Refusal::Corrupt)
+    ));
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    registry.warm_route_snapshot().unwrap();
+    let rerouted = registry
+        .configure_channel("tuning".into(), edit(3, None, members(7, 15)), ACTOR.into())
+        .unwrap();
+    assert_eq!(rerouted.route_version, rv + 1);
+    assert_eq!(
+        registry.recheck_binding(&original[0]),
+        Err("route_version_changed")
+    );
+    let a_binding = registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .into_iter()
+        .find(|binding| binding.account_id == a.id)
+        .unwrap();
+    assert_eq!(a_binding.channel_id, "alternative");
+    assert_eq!(a_binding.mode, PluginRouteMode::UpstreamManaged);
+
+    registry
+        .revoke(
+            a.id.clone(),
+            RevokeInput {
+                expected_revision: 1,
+            },
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(
+        registry.recheck_binding(&a_binding),
+        Err("route_version_changed")
+    );
+    let remaining = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].account_id, b.id);
+}
