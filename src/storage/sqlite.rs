@@ -474,7 +474,7 @@ impl SqliteStore {
         T: DeserializeOwned + Serialize,
         F: FnOnce(Option<T>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
     {
-        self.mutate_with_writes_inner(key, f, false)
+        self.mutate_with_writes_inner(key, f, false, None)
     }
 
     /// Atomic update where auxiliary writes may replace existing records
@@ -485,10 +485,29 @@ impl SqliteStore {
         T: DeserializeOwned + Serialize,
         F: FnOnce(Option<T>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
     {
-        self.mutate_with_writes_inner(key, f, true)
+        self.mutate_with_writes_inner(key, f, true, None)
     }
 
-    fn mutate_with_writes_inner<T, F>(&self, key: &str, f: F, replace: bool) -> anyhow::Result<T>
+    pub(super) fn mutate_with_pruned_history<T, F>(
+        &self,
+        key: &str,
+        f: F,
+        prune: Option<&str>,
+    ) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce(Option<T>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
+    {
+        self.mutate_with_writes_inner(key, f, false, prune)
+    }
+
+    fn mutate_with_writes_inner<T, F>(
+        &self,
+        key: &str,
+        f: F,
+        replace: bool,
+        prune: Option<&str>,
+    ) -> anyhow::Result<T>
     where
         T: DeserializeOwned + Serialize,
         F: FnOnce(Option<T>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
@@ -515,6 +534,10 @@ impl SqliteStore {
                         // sequence failure; rollback instead of silently overwriting history.
                         stmt.execute(rusqlite::params![key, serde_json::to_string(&value)?])?;
                     }
+                }
+                if let Some(expired) = prune {
+                    anyhow::ensure!(expired != key, "history key cannot be the active snapshot");
+                    conn.execute("DELETE FROM kv WHERE key = ?1", [expired])?;
                 }
                 Ok(next)
             })

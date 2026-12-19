@@ -761,6 +761,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::checkin::verify),
         )
         .route(
+            "/api/plugins/checkins/history",
+            get(api::admin::plugin_catalog::checkin::history_index),
+        )
+        .route(
             "/api/plugins/checkins/accounts/:id/history",
             get(api::admin::plugin_catalog::checkin::history),
         )
@@ -771,6 +775,18 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/route-preview",
             get(api::admin::plugin_catalog::account_registry::route_preview),
+        )
+        .route(
+            "/api/plugins/route-channels/:id/history",
+            get(api::admin::plugin_catalog::account_registry::route_channel_history),
+        )
+        .route(
+            "/api/plugins/route-channels/:id/rollback/preview",
+            post(api::admin::plugin_catalog::account_registry::preview_rollback_channel),
+        )
+        .route(
+            "/api/plugins/route-channels/:id/rollback",
+            post(api::admin::plugin_catalog::account_registry::rollback_channel),
         )
         .route(
             "/api/plugins/route-channels/:id/preview",

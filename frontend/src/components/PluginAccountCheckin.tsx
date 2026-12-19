@@ -197,6 +197,8 @@ async function request(signal: AbortSignal, path: string, body?: object, method 
   return data;
 }
 
+export { request as requestCheckin };
+
 function runMessage(result: RunResult, t: (key: string) => string): string {
   switch (result.outcome) {
     case 'confirmed':

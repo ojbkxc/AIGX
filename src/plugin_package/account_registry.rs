@@ -9,6 +9,7 @@ use super::source_match::source_locks::{self, Lock};
 use crate::bridge::plugin::{PluginRouteBinding, PluginRouteMode, PluginRouteRole};
 use crate::storage::FileStore;
 
+mod route_history;
 mod route_impact;
 #[cfg(test)]
 mod tests;
@@ -1773,38 +1774,73 @@ impl<'a> Registry<'a> {
         input: RouteChannelInput,
         actor: String,
     ) -> anyhow::Result<RouteNetworkView> {
+        self.apply_channel(channel_id, input, actor, None)
+    }
+
+    fn apply_channel(
+        &self,
+        channel_id: String,
+        input: RouteChannelInput,
+        actor: String,
+        rollback_from: Option<u64>,
+    ) -> anyhow::Result<RouteNetworkView> {
         anyhow::ensure!(actor_valid(&actor), Refusal::Input);
         let runtime_ready = self.runtime_ready;
-        let book = self
-            .store
-            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+        let snapshot = self.cached_book()?.ok_or(Refusal::NotFound)?;
+        let instance = &snapshot.instance_id;
+        let evicted = input
+            .expected_revision
+            .checked_sub(route_history::LIMIT)
+            .filter(|revision| *revision > 0)
+            .map(|revision| route_history::key(instance, &channel_id, revision));
+        let book = self.store.mutate_with_pruned_history(
+            KEY,
+            evicted.as_deref(),
+            |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
+                anyhow::ensure!(book.instance_id == *instance, Refusal::Conflict);
                 let channel = book.proposed_route_channel(&channel_id, &input)?;
                 if let Some(expected) = &input.expected_impact_token {
                     anyhow::ensure!(
-                        *expected == book.impact_token(&channel, runtime_ready)?,
+                        *expected == book.review_token(&channel, runtime_ready, rollback_from)?,
                         Refusal::Conflict
                     );
                 }
                 let revision = channel.revision;
                 let account_count = channel.accounts.len() as u64;
-                book.routes.channels.insert(channel_id.clone(), channel);
+                let old = book.routes.channels.insert(channel_id.clone(), channel);
                 book.routes.version = book
                     .routes
                     .version
                     .checked_add(1)
                     .ok_or(Refusal::Exhausted)?;
-                let event = route_audit(
+                let mut event = route_audit(
                     &book.instance_id,
                     &channel_id,
                     revision,
                     &actor,
-                    "route_channel_configured",
+                    if rollback_from.is_some() {
+                        "route_channel_rolled_back"
+                    } else {
+                        "route_channel_configured"
+                    },
                     account_count,
                 );
-                Ok((book, vec![event]))
-            })?;
+                if let Some(restored) = rollback_from {
+                    event.1["restored_from_revision"] = json!(restored);
+                    event.1["replaced_revision"] = json!(input.expected_revision);
+                }
+                let mut writes = vec![event];
+                if let Some(old) = old {
+                    writes.push((
+                        route_history::key(instance, &channel_id, old.revision),
+                        serde_json::to_value(old)?,
+                    ));
+                }
+                Ok((book, writes))
+            },
+        )?;
         self.invalidate_book_cache();
         Ok(route_network_from_book(&book, runtime_ready))
     }
