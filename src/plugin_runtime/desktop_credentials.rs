@@ -316,7 +316,7 @@ fn loomy_root() -> Result<PathBuf, HostFailure> {
     {
         let base = absolute_env("APPDATA").unwrap_or_else(|| {
             home()
-                .unwrap_or_else(|| PathBuf::from(""))
+                .unwrap_or_else(|_| PathBuf::from(""))
                 .join("AppData/Roaming")
         });
         Ok(base.join("Loomy"))
