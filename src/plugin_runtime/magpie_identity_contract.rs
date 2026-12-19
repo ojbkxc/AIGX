@@ -277,7 +277,7 @@ mod tests {
                 5 => package.aliases[0].1 = "west".into(),
                 6 => reports.packages[0].aliases[1].0 = "west".into(),
                 7 => package.execution_ids[0] = "east".into(),
-                8 | 9 | 10 => {
+                8..=10 => {
                     let id = ["native", "east", "custom-fixture"][case - 8];
                     package.aliases[0].1 = id.into();
                     package.providers[0] = id.into();
