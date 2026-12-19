@@ -472,6 +472,7 @@ impl WasmModule {
         events: Option<EventSender>,
         bridge: Arc<dyn HostBridge>,
     ) -> Result<Value, RuntimeFailure> {
+        super::require_guest_execution_allowed()?;
         validate_request(&request)?;
         let gate = MethodGate {
             family: self.family,
