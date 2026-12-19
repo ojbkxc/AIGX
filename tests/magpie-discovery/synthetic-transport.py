@@ -19,6 +19,7 @@ def inspect(container):
 
 def validate(doc, image):
     host, config = doc["HostConfig"], doc["Config"]
+    # Docker-managed system mounts are not represented in this field.
     assert doc["Image"] == image and not doc["Mounts"]
     assert config["User"] == "65534:65534" and config["OpenStdin"] and not config["Tty"]
     assert config["Entrypoint"] == ["/fixture/bun"]
@@ -79,7 +80,7 @@ def main(image):
     for bad in (frame(dict(request, archiveSha256="0" * 64)), struct.pack(">I", 65537), frame(request) + b"x"):
         refused = exchange(image, bad)
         assert refused.returncode == 1 and not refused.stdout
-    print("synthetic-magpie-transport-fixture-verified mounts=0 network=none runtime_authorized=false")
+    print("synthetic-magpie-transport-fixture-verified declared_mounts=0 network=none runtime_authorized=false")
 
 
 if __name__ == "__main__":
