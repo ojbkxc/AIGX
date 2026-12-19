@@ -1222,7 +1222,10 @@ fn route_rollback_journals_the_source_and_only_prunes_old_configurations() {
         write(revision);
     }
     let book = store.get::<Book>(KEY).unwrap().unwrap();
-    let config_prefix = format!("plugin_route_channel_history:v1:{}:history-test:", book.instance_id);
+    let config_prefix = format!(
+        "plugin_route_channel_history:v1:{}:history-test:",
+        book.instance_id
+    );
     assert_eq!(store.count_prefix(&config_prefix).unwrap(), 8);
     assert!(store
         .get::<RouteChannel>(&route_history::key(&book.instance_id, "history-test", 1))
@@ -1230,7 +1233,9 @@ fn route_rollback_journals_the_source_and_only_prunes_old_configurations() {
         .is_none());
     let audit_prefix = format!("{ROUTE_AUDIT}:{}:history-test:", book.instance_id);
     assert_eq!(store.count_prefix(&audit_prefix).unwrap(), 12);
-    let rows = store.list(&format!("{audit_prefix}3:route_channel_rolled_back:")).unwrap();
+    let rows = store
+        .list(&format!("{audit_prefix}3:route_channel_rolled_back:"))
+        .unwrap();
     assert_eq!(rows.len(), 1);
     let entry = store.get::<serde_json::Value>(&rows[0]).unwrap().unwrap();
     assert_eq!(entry["restored_from_revision"], 1);

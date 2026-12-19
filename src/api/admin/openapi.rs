@@ -2115,7 +2115,10 @@ mod tests {
         add("/api/plugins/route-channels/{id}", &["put"]);
         add("/api/plugins/route-channels/{id}/preview", &["post"]);
         add("/api/plugins/route-channels/{id}/history", &["get"]);
-        add("/api/plugins/route-channels/{id}/rollback/preview", &["post"]);
+        add(
+            "/api/plugins/route-channels/{id}/rollback/preview",
+            &["post"],
+        );
         add("/api/plugins/route-channels/{id}/rollback", &["post"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
