@@ -10,7 +10,7 @@ aigx --offline-init-private-official-task-authority /absolute/private/aigx.db < 
 
 先停掉共享同一库的实例并保留可恢复的备份。只允许现有、同一非 root 操作者拥有的私有数据库文件；绝对路径、私有目录、所有权、真实文件和副档均检查，SQLite 以不创建文件的方式打开。数据库有竞争、存在 WAL/SHM/回滚日志、路径有别名/符号链接或权限不足时，停下检查，不清理文件、不创建新库。SQLite 真实排它维护锁与同一写事务仍是授权边界；文件级锁仅补充约束，不用它替代 SQLite 锁。
 
-通过受控的只读本地检查取得中心实例 ID 和已批准的确切保管回执。输入必须包含 `source_id`、`candidate`（与官方原包核验完全相同的插件/版本、发布标识、ZIP 摘要、来源与目录快照三项保护字段）、`expected_instance_id`、`expected_receipt_sha256`、`expected_stage_sha256`、`expected_permissions_sha256`、`expected_approval_revision: 1` 和 `confirm_authority_bootstrap: true`。输入限 8 KiB，不读取密钥、密码、原包或任意 URL。
+通过受控的只读本地检查取得中心实例 ID 和已批准的确切保管回执。输入必须包含 `source_id`、`candidate`（与官方原包核验完全相同的插件/版本、发布标识、ZIP 摘要、来源与目录快照三项保护字段）、`expected_instance_id`、`expected_receipt_sha256`、`expected_stage_sha256`、`expected_permissions_sha256`、`expected_approval_revision: 1` 和 `confirm_authority_bootstrap: true`。标准输入限 8 KiB，不接收密钥、密码、包文件或 URL；原包来自已批准的本地保管。
 
 提交事务内重新核对中心实例、同一当前官方来源、公钥、未撤销回执及完全相同的本地 ZIP/脚本和权限；账户/模型/旧注册表已有同 ID、回执不存在、来源变更、撤销或数据异常均不写。没有现存私有安装或审计表才允许第一次初始化；保留可定位到确切历史回执的既有撤销。重复相同确认不改写权威标记；初始化以后缺失权威表时，不补造空表。不能用数据库旧备份恢复已撤销能力，也不支持多实例分别持有当地副本。
 

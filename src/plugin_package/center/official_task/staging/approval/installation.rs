@@ -128,7 +128,11 @@ impl Registry<'_> {
                     .optional()?;
                 let install_revision = match installed {
                     None => 0,
-                    Some((1, pin, stage)) if pin == receipt.receipt_sha256 && stage == stage_sha256 => 1,
+                    Some((1, pin, stage))
+                        if pin == receipt.receipt_sha256 && stage == stage_sha256 =>
+                    {
+                        1
+                    }
                     Some(_) => return Err(PrivateInstallRefusal::RevisionConflict.into()),
                 };
                 tx.commit()?;
@@ -147,7 +151,10 @@ impl Registry<'_> {
     /// The isolated browser/storage fixtures provision a temporary authority
     /// before staging. The live CLI must also approve its exact selected receipt.
     #[cfg(test)]
-    pub(crate) fn initialize_official_task_private_authority(&self, actor: &str) -> anyhow::Result<()> {
+    pub(crate) fn initialize_official_task_private_authority(
+        &self,
+        actor: &str,
+    ) -> anyhow::Result<()> {
         self.store
             .with_sqlite(|conn| {
                 let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
@@ -259,7 +266,8 @@ fn current_install_custody(
         plugin_id: stage.plugin_id.clone(),
         version: stage.version.clone(),
     };
-    let receipt = authoritative_receipt(conn, &book.instance_id, Some(&stage.source_id), &selector)?;
+    let receipt =
+        authoritative_receipt(conn, &book.instance_id, Some(&stage.source_id), &selector)?;
     anyhow::ensure!(
         receipt.revocation_revision == 0,
         CustodyRevocationRefusal::Revoked

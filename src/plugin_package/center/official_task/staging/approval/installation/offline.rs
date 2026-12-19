@@ -15,11 +15,11 @@ use rustix::{
 };
 use serde::Deserialize;
 
+use super::super::load_custody;
 use super::{
-    authority_book, authoritative_receipt, canonical_sha256, initialize_authority, target,
+    authoritative_receipt, authority_book, canonical_sha256, initialize_authority, target,
     Connection, CustodyReceiptInput, TransactionBehavior, VerifyOfficialTaskInput,
 };
-use super::super::load_custody;
 use crate::plugin_package::center::official_task::staging::{verify_binding, StagedOfficialTask};
 
 const DB_NAME: &str = "aigx.db";
@@ -101,7 +101,9 @@ fn maintain(path: &Path, uid: u32, input: AuthorityInput) -> Result<bool> {
     ensure!(
         path.is_absolute() && canonical == path && path.file_name() == Some(OsStr::new(DB_NAME))
     );
-    let parent = path.parent().ok_or_else(|| anyhow::anyhow!("no database directory"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("no database directory"))?;
     // Keep SQLite's named sidecars inside a real private directory. All
     // ancestors must be owned by root/operator, and cannot be writable by
     // other users unless a root-owned sticky parent protects child ownership.
@@ -117,7 +119,9 @@ fn maintain(path: &Path, uid: u32, input: AuthorityInput) -> Result<bool> {
     ensure!(directory.uid() == uid && directory.mode() & 0o077 == 0);
     let existing = path.symlink_metadata()?;
     ensure!(
-        existing.is_file() && existing.uid() == uid && existing.mode() & 0o077 == 0
+        existing.is_file()
+            && existing.uid() == uid
+            && existing.mode() & 0o077 == 0
             && existing.nlink() == 1
     );
     let file = fd_fs::open(
@@ -148,7 +152,8 @@ fn maintain(path: &Path, uid: u32, input: AuthorityInput) -> Result<bool> {
             | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE,
     )?;
     conn.busy_timeout(Duration::ZERO)?;
-    let lock_mode: String = conn.query_row("PRAGMA locking_mode=EXCLUSIVE", [], |row| row.get(0))?;
+    let lock_mode: String =
+        conn.query_row("PRAGMA locking_mode=EXCLUSIVE", [], |row| row.get(0))?;
     ensure!(lock_mode == "exclusive");
     conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
     apply(&mut conn, input, &format!("offline-uid-{uid}"))
@@ -157,15 +162,26 @@ fn maintain(path: &Path, uid: u32, input: AuthorityInput) -> Result<bool> {
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let usage = "usage: aigx --offline-init-private-official-task-authority /absolute/private/aigx.db < exact-authority.json";
     let path = PathBuf::from(args.next().ok_or_else(|| anyhow::anyhow!(usage))?);
-    ensure!(args.next().is_none() && !io::stdin().is_terminal(), "{usage}");
+    ensure!(
+        args.next().is_none() && !io::stdin().is_terminal(),
+        "{usage}"
+    );
     let uid = geteuid().as_raw();
-    ensure!(uid != 0 && uid == getuid().as_raw(), "offline maintenance requires the database's non-root owner");
+    ensure!(
+        uid != 0 && uid == getuid().as_raw(),
+        "offline maintenance requires the database's non-root owner"
+    );
     let input = read_input(io::stdin().lock())
         .map_err(|_| anyhow::anyhow!("private custody authority refused: invalid confirmation"))?;
-    let initialized = maintain(&path, uid, input)
-        .map_err(|_| anyhow::anyhow!("private custody authority refused: unavailable or exact evidence not current"))?;
+    let initialized = maintain(&path, uid, input).map_err(|_| {
+        anyhow::anyhow!(
+            "private custody authority refused: unavailable or exact evidence not current"
+        )
+    })?;
     if initialized {
-        println!("private custody authority initialized; install_enabled=false runtime_authorized=false");
+        println!(
+            "private custody authority initialized; install_enabled=false runtime_authorized=false"
+        );
     } else {
         println!("private custody authority already initialized; install_enabled=false runtime_authorized=false");
     }
@@ -207,7 +223,10 @@ mod tests {
         let receipt = registry
             .review_official_task_revocation(
                 SOURCE,
-                CustodyReceiptInput { plugin_id: ID.to_owned(), version: VERSION.to_owned() },
+                CustodyReceiptInput {
+                    plugin_id: ID.to_owned(),
+                    version: VERSION.to_owned(),
+                },
             )
             .unwrap();
         AuthorityInput {
@@ -239,13 +258,16 @@ mod tests {
             "expected_permissions_sha256": input.expected_permissions_sha256,
             "expected_approval_revision": input.expected_approval_revision,
             "confirm_authority_bootstrap": input.confirm_authority_bootstrap,
-        }).to_string().into_bytes()
+        })
+        .to_string()
+        .into_bytes()
     }
 
     fn no_authority(store: &FileStore) {
         assert!(!store
             .with_sqlite(|conn| super::super::super::revocation::table_exists(
-                conn, super::super::super::revocation::AUTHORITY_TABLE
+                conn,
+                super::super::super::revocation::AUTHORITY_TABLE
             ))
             .unwrap()
             .unwrap());
@@ -292,7 +314,13 @@ mod tests {
                             (SELECT count(*) FROM plugin_official_task_private_install_v1),
                             (SELECT count(*) FROM plugin_official_task_private_install_audit_v1)",
                     [],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    },
                 )
             })
             .unwrap()
@@ -311,8 +339,9 @@ mod tests {
         contender.busy_timeout(Duration::ZERO).unwrap();
         store
             .with_sqlite(|conn| {
-                let held = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
-                    .unwrap();
+                let held =
+                    rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+                        .unwrap();
                 let error = apply(&mut contender, input.clone(), ACTOR).unwrap_err();
                 assert!(matches!(
                     error.downcast_ref::<rusqlite::Error>(),
@@ -327,7 +356,10 @@ mod tests {
             .revoke_official_task_custody(
                 SOURCE,
                 RevokeOfficialTaskInput {
-                    receipt: CustodyReceiptInput { plugin_id: ID.to_owned(), version: VERSION.to_owned() },
+                    receipt: CustodyReceiptInput {
+                        plugin_id: ID.to_owned(),
+                        version: VERSION.to_owned(),
+                    },
                     expected_receipt_sha256: input.expected_receipt_sha256.clone(),
                     expected_approval_revision: 1,
                     expected_revocation_revision: 0,
