@@ -1,69 +1,12 @@
 //! Test-only proof of a per-alias dispatch fence. The production synthetic
 //! channel ID and recheck still use a global version; this never changes them.
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use parking_lot::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use crate::bridge::plugin_alias_route_id::AliasGenerationId;
+
 use super::*;
-
-#[derive(Debug, PartialEq, Eq)]
-struct AliasId {
-    boot: Uuid,
-    alias: String,
-    epoch: u64,
-    account: Uuid,
-}
-
-impl AliasId {
-    fn parse(raw: &str) -> Option<Self> {
-        let mut parts = raw.split(':');
-        if parts.next()? != "pr2" {
-            return None;
-        }
-        let boot = parts.next()?;
-        let epoch = parts.next()?;
-        let alias = parts.next()?;
-        let account = parts.next()?;
-        if parts.next().is_some() || !canonical_uuid(boot) || !canonical_uuid(account) {
-            return None;
-        }
-        // Catalog aliases are bounded at 128 bytes. Cap the input before
-        // decode, reject alternate encodings and require canonical casing.
-        if alias.len() > MAX_MODEL_ID_BYTES.div_ceil(3) * 4 {
-            return None;
-        }
-        let decoded = String::from_utf8(URL_SAFE_NO_PAD.decode(alias).ok()?).ok()?;
-        if URL_SAFE_NO_PAD.encode(&decoded) != alias
-            || decoded.is_empty()
-            || decoded.len() > MAX_MODEL_ID_BYTES
-            || decoded.trim() != decoded
-            || decoded.chars().any(char::is_control)
-            || decoded.to_ascii_lowercase() != decoded
-        {
-            return None;
-        }
-        let parsed_epoch: u64 = epoch.parse().ok()?;
-        if parsed_epoch == 0 || parsed_epoch.to_string() != epoch {
-            return None;
-        }
-        Some(Self {
-            boot: Uuid::parse_str(boot).ok()?,
-            alias: decoded,
-            epoch: parsed_epoch,
-            account: Uuid::parse_str(account).ok()?,
-        })
-    }
-
-    fn encode(&self) -> String {
-        format!(
-            "pr2:{}:{}:{}:{}",
-            self.boot,
-            self.epoch,
-            URL_SAFE_NO_PAD.encode(&self.alias),
-            self.account
-        )
-    }
-}
 
 #[derive(Clone)]
 struct Authority {
@@ -139,6 +82,7 @@ struct Plan {
 struct Fence<'a> {
     engine: &'a Engine,
     _exclusive: MutexGuard<'a, ()>,
+    expected_before: Vec<u8>,
     next: Option<View>,
 }
 
@@ -152,7 +96,99 @@ impl Drop for Fence<'_> {
     }
 }
 
+// A fixture-only proof record: the candidate bytes and alias epochs must
+// commit together. Production persistence/layout is not changed here.
+const WITNESS_KEY: &str = "test:alias_epoch:witness:v1";
+
+#[derive(Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+struct CommitWitness {
+    boot: String,
+    epochs: BTreeMap<String, u64>,
+    durable_book: Vec<u8>,
+}
+
+impl CommitWitness {
+    fn matches_book(&self, book: &Book) -> bool {
+        serde_json::to_vec(book).is_ok_and(|bytes| bytes == self.durable_book)
+    }
+}
+
 impl Fence<'_> {
+    fn witness(&self) -> anyhow::Result<CommitWitness> {
+        let next = self.next.as_ref().ok_or(Refusal::Conflict)?;
+        Ok(CommitWitness {
+            boot: self.engine.boot.to_string(),
+            epochs: next
+                .aliases
+                .iter()
+                .map(|(alias, view)| (alias.clone(), view.epoch))
+                .collect(),
+            durable_book: next.durable_book.clone(),
+        })
+    }
+
+    fn commit_fixture(
+        &self,
+        registry: &Registry<'_>,
+        channel_id: String,
+        input: RouteChannelInput,
+    ) -> anyhow::Result<Arc<Book>> {
+        let expected_before = self.expected_before.clone();
+        let witness = self.witness()?;
+        registry.book_writer().mutate_with_writes(move |prior| {
+            let mut book = prior.ok_or(Refusal::Conflict)?;
+            anyhow::ensure!(
+                serde_json::to_vec(&book)? == expected_before,
+                Refusal::Conflict
+            );
+            let replacement = book.proposed_route_channel(&channel_id, &input)?;
+            anyhow::ensure!(
+                input.expected_impact_token.as_ref()
+                    == Some(&book.review_token(&replacement, true, None)?),
+                Refusal::Conflict
+            );
+            let revision = replacement.revision;
+            let old = book
+                .routes
+                .channels
+                .insert(channel_id.clone(), replacement)
+                .ok_or(Refusal::Conflict)?;
+            book.routes.version = book
+                .routes
+                .version
+                .checked_add(1)
+                .ok_or(Refusal::Exhausted)?;
+            anyhow::ensure!(witness.matches_book(&book), Refusal::Conflict);
+            let history = (
+                route_history::key(&book.instance_id, &channel_id, old.revision),
+                serde_json::to_value(old)?,
+            );
+            let audit = route_audit(
+                &book.instance_id,
+                &channel_id,
+                revision,
+                ACTOR,
+                "test_alias_fence_applied",
+                1,
+            );
+            // Insert the witness last to exercise rollback of the earlier
+            // Book/history/audit changes when the witness cannot be inserted.
+            Ok((
+                book,
+                vec![
+                    history,
+                    audit,
+                    (WITNESS_KEY.into(), serde_json::to_value(witness)?),
+                ],
+            ))
+        })
+    }
+
+    fn publish_witness(self, book: &Book, durable: &CommitWitness) -> anyhow::Result<()> {
+        anyhow::ensure!(self.witness()? == *durable, Refusal::Conflict);
+        self.publish(book)
+    }
+
     fn publish(mut self, committed: &Book) -> anyhow::Result<()> {
         let candidate = self.next.as_ref().ok_or(Refusal::Conflict)?;
         anyhow::ensure!(
@@ -167,6 +203,39 @@ impl Fence<'_> {
 struct Issued {
     id: String,
     chosen: Authority,
+}
+
+/// A trusted request has one local, non-reconstructible permit per attempt.
+/// Checking a structural ID alone is never an authorization or a retry.
+struct AttemptPermit {
+    plan: Issued,
+    consumed: AtomicBool,
+}
+
+impl AttemptPermit {
+    fn new(plan: Issued) -> Self {
+        Self {
+            plan,
+            consumed: AtomicBool::new(false),
+        }
+    }
+
+    fn send_to_probe(
+        &self,
+        engine: &Engine,
+        requested_alias: &str,
+        dispatch: impl FnOnce(),
+    ) -> bool {
+        // Consume before checking the latest generation, so a suspended
+        // earlier attempt cannot accept a later generation by retrying.
+        if self.consumed.swap(true, Ordering::AcqRel)
+            || !engine.accepts(requested_alias, &self.plan)
+        {
+            return false;
+        }
+        dispatch();
+        true
+    }
 }
 
 impl Engine {
@@ -196,30 +265,34 @@ impl Engine {
         }
         let route = view.aliases.get(&alias)?;
         let chosen = route.accounts.get(account)?.clone();
-        let id = AliasId {
-            boot: self.boot,
-            alias,
-            epoch: route.epoch,
-            account: Uuid::parse_str(account).ok()?,
-        }
+        let id = AliasGenerationId::new(
+            self.boot,
+            route.epoch,
+            &alias,
+            Uuid::parse_str(account).ok()?,
+        )?
         .encode();
         Some(Issued { id, chosen })
     }
 
     fn accepts(&self, requested_alias: &str, plan: &Issued) -> bool {
-        let Some(id) = AliasId::parse(&plan.id) else {
+        let Some(id) = AliasGenerationId::decode(&plan.id) else {
             return false;
         };
-        if id.boot != self.boot || id.alias != requested_alias.to_ascii_lowercase() {
+        if id.boot() != self.boot
+            || id.alias() != requested_alias.to_ascii_lowercase()
+            || id.alias() != plan.chosen.binding.public_model.to_ascii_lowercase()
+            || id.account().to_string() != plan.chosen.binding.account_id
+        {
             return false;
         }
         self.view.load_full().is_some_and(|view| {
-            view.fenced.as_deref() != Some(id.alias.as_str())
-                && view.aliases.get(&id.alias).is_some_and(|route| {
-                    route.epoch == id.epoch
+            view.fenced.as_deref() != Some(id.alias())
+                && view.aliases.get(id.alias()).is_some_and(|route| {
+                    route.epoch == id.epoch()
                         && route
                             .accounts
-                            .get(&id.account.to_string())
+                            .get(&id.account().to_string())
                             .is_some_and(|now| same_authority(&plan.chosen, now))
                 })
         })
@@ -305,6 +378,7 @@ impl Engine {
         Ok(Fence {
             engine: self,
             _exclusive: exclusive,
+            expected_before: plan.before,
             next: Some(plan.after),
         })
     }
@@ -404,8 +478,10 @@ fn per_alias_prototype_preserves_other_alias_generation_across_real_commit() {
         beta_planned.chosen.binding.model_id
     );
     assert_eq!(
-        AliasId::parse(&alpha_planned.id).unwrap().epoch,
-        AliasId::parse(&beta_planned.id).unwrap().epoch
+        AliasGenerationId::decode(&alpha_planned.id)
+            .unwrap()
+            .epoch(),
+        AliasGenerationId::decode(&beta_planned.id).unwrap().epoch()
     );
     assert_ne!(alpha_planned.id, beta_planned.id);
     assert!(engine.accepts("ALPHA:MODEL", &alpha_planned));
@@ -532,7 +608,7 @@ fn per_alias_prototype_preserves_other_alias_generation_across_real_commit() {
 }
 
 #[test]
-fn per_alias_prototype_rejects_noncanonical_id_and_uncertain_publish() {
+fn per_alias_prototype_rejects_uncertain_publish() {
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::open(dir.path().to_owned()).unwrap();
     let registry = Registry::with_runtime(&store, true).unwrap();
@@ -551,13 +627,6 @@ fn per_alias_prototype_rejects_noncanonical_id_and_uncertain_publish() {
     let before = book(&store);
     let engine = Engine::boot(&before);
     let good = engine.issue("beta", &a.id).unwrap();
-    let mut noncanonical = AliasId::parse(&good.id).unwrap();
-    noncanonical.alias = "BETA".into();
-    assert!(AliasId::parse(&noncanonical.encode()).is_none());
-    noncanonical.alias = "beta".into();
-    noncanonical.epoch = 0;
-    assert!(AliasId::parse(&noncanonical.encode()).is_none());
-
     let mut candidate = before.clone();
     if let CatalogReview::Approved { aliases, .. } =
         &mut candidate.catalogs.get_mut(&a.id).unwrap().review
@@ -573,4 +642,164 @@ fn per_alias_prototype_rejects_noncanonical_id_and_uncertain_publish() {
     assert!(engine.accepts("beta", &good));
     assert!(held.publish(&before).is_err());
     assert!(!engine.accepts("beta", &good)); // wrong postcondition, no old fallback
+}
+
+#[test]
+fn authority_recheck_uses_committed_alias_witness_before_one_test_dispatch() {
+    use std::io::Write;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Barrier;
+
+    const A: &str = "alpha:durable";
+    const B: &str = "beta:durable";
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    let anchor = enroll(&store);
+    let retiring = enroll(&store);
+    for (account, id, aliases) in [
+        (&anchor, "anchor", [A, B].as_slice()),
+        (&retiring, "switch", [A].as_slice()),
+    ] {
+        seed_aliases(&registry, account, aliases);
+        configure_channel(
+            &registry,
+            id,
+            0,
+            PluginRouteMode::Ordinary,
+            vec![route_account(
+                &account.id,
+                PluginRouteRole::Primary,
+                10,
+                1,
+                true,
+            )],
+        )
+        .unwrap();
+        validate_catalog(&registry, &account.id, 2);
+        change(&registry, &account.id, 2, "publish", json!({})).unwrap();
+    }
+    let before = book(&store);
+    let input = |impact_token| RouteChannelInput {
+        expected_revision: 1,
+        expected_route_version: Some(before.routes.version),
+        expected_impact_token: impact_token,
+        name: "Route switch".into(),
+        mode: PluginRouteMode::Ordinary,
+        accounts: vec![route_account(
+            &retiring.id,
+            PluginRouteRole::Primary,
+            10,
+            1,
+            false,
+        )],
+    };
+    let review = registry
+        .preview_channel("switch".into(), input(None))
+        .unwrap();
+    let token = review["impact_token"].as_str().unwrap();
+    let candidate = toggled_book(&before, "switch", &input(Some(token.into())));
+
+    let failed = Engine::boot(&before);
+    let held = failed
+        .begin(failed.prepare(&before, &candidate).unwrap())
+        .unwrap();
+    let saved_history = route_history::key(&before.instance_id, "switch", 1);
+    let audit_prefix = format!(
+        "{ROUTE_AUDIT}:{}:switch:2:test_alias_fence_applied:",
+        before.instance_id
+    );
+    store.put(WITNESS_KEY, &"duplicate").unwrap();
+    assert!(held
+        .commit_fixture(&registry, "switch".into(), input(Some(token.into())))
+        .is_err());
+    drop(held);
+    assert!(failed.issue(B, &anchor.id).is_none());
+    assert_eq!(
+        serde_json::to_vec(&book(&store)).unwrap(),
+        serde_json::to_vec(&before).unwrap()
+    );
+    assert!(store.get::<RouteChannel>(&saved_history).unwrap().is_none());
+    assert_eq!(store.count_prefix(&audit_prefix).unwrap(), 0);
+    store.delete(WITNESS_KEY).unwrap();
+    registry.warm_route_snapshot().unwrap();
+
+    let engine = Engine::boot(&before);
+    let unaffected = AttemptPermit::new(engine.issue(B, &anchor.id).unwrap());
+    let affected = AttemptPermit::new(engine.issue(A, &anchor.id).unwrap());
+    let mut forged = engine.issue(A, &retiring.id).unwrap();
+    let visible_other =
+        AliasGenerationId::decode(&engine.issue(A, &anchor.id).unwrap().id).unwrap();
+    forged.id = visible_other.encode();
+    assert!(!engine.accepts(A, &forged)); // ID for another real candidate isn't proof
+    let mut wrong_model = engine.issue(B, &anchor.id).unwrap();
+    wrong_model.chosen.binding.model_id = "not-the-planned-upstream-model".into();
+    assert!(!engine.accepts(B, &wrong_model));
+    let held = engine
+        .begin(engine.prepare(&before, &candidate).unwrap())
+        .unwrap();
+    let committed = held
+        .commit_fixture(&registry, "switch".into(), input(Some(token.into())))
+        .unwrap();
+    let witness: CommitWitness = store.get(WITNESS_KEY).unwrap().unwrap();
+    assert!(witness.matches_book(&committed));
+    assert_eq!(store.count_prefix(&audit_prefix).unwrap(), 1);
+    assert!(store.get::<RouteChannel>(&saved_history).unwrap().is_some());
+
+    let transport = AtomicUsize::new(0);
+    assert!(!affected.send_to_probe(&engine, A, || {
+        transport.fetch_add(1, Ordering::Relaxed);
+    }));
+    held.publish_witness(&committed, &witness).unwrap();
+    assert!(engine.issue(A, &anchor.id).is_some()); // still a candidate, old intent still denied
+    assert!(!engine.accepts(A, &affected.plan));
+    assert!(!affected.send_to_probe(&engine, A, || {
+        transport.fetch_add(1, Ordering::Relaxed);
+    }));
+    let count = store.get_calls();
+    let go = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let dispatch = || {
+            go.wait();
+            unaffected.send_to_probe(&engine, B, || {
+                transport.fetch_add(1, Ordering::Relaxed);
+            })
+        };
+        let first = scope.spawn(dispatch);
+        let second = scope.spawn(dispatch);
+        assert_ne!(first.join().unwrap(), second.join().unwrap());
+    });
+    assert_eq!(transport.load(Ordering::Relaxed), 1);
+    assert_eq!(store.get_calls(), count);
+
+    // A real existing rollback is *not* a writer participating in this
+    // proposed witness protocol. Keep closed; the previous witness cannot be
+    // rehydrated against a later committed Book even with restored settings.
+    let rollback = json!({
+        "target_revision": 1, "expected_revision": 2,
+        "expected_route_version": committed.routes.version
+    });
+    let review = registry
+        .preview_rollback(
+            "switch".into(),
+            serde_json::from_value(rollback.clone()).unwrap(),
+        )
+        .unwrap();
+    let mut confirmed = rollback;
+    confirmed["expected_impact_token"] = review["impact_token"].clone();
+    engine.unsupported_authority_change();
+    registry
+        .rollback_channel(
+            "switch".into(),
+            serde_json::from_value(confirmed).unwrap(),
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert!(!witness.matches_book(&book(&store)));
+    assert!(engine.issue(B, &anchor.id).is_none());
+
+    writeln!(
+        std::io::stderr().lock(),
+        "alias pre-dispatch proof: atomic witness+history+audit, failed insert rolls back all, concurrent replay hits synthetic transport once, no request storage reads"
+    ).unwrap();
 }
