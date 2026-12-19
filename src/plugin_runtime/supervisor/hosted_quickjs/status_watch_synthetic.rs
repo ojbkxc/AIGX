@@ -1,8 +1,8 @@
 //! Always compiled-in synthetic JavaScript. This file cannot read original packages.
 use std::cell::Cell;
 
-use crate::plugin_runtime::supervisor::manual_quickjs::{dispatch, fixture, Isolated};
 use super::*;
+use crate::plugin_runtime::supervisor::manual_quickjs::{dispatch, fixture, Isolated};
 
 const KEY: &str = "ai_status_watch_state_v1";
 const MESSAGE: &str = "synthetic baseline reset";
@@ -29,17 +29,19 @@ struct ResetHost(StdMutex<Trace>);
 #[async_trait]
 impl HostBridge for ResetHost {
     async fn call(&self, request: HostCallRequest) -> Result<Value, HostFailure> {
-        let mut trace = self.0.lock()
+        let mut trace = self
+            .0
+            .lock()
             .map_err(|_| HostFailure::failed("synthetic trace unavailable"))?;
         match request.method.as_str() {
-            "task.storage_delete"
-                if trace.seeded && request.params == json!({ "key": KEY }) =>
-            {
+            "task.storage_delete" if trace.seeded && request.params == json!({ "key": KEY }) => {
                 trace.seeded = false;
                 trace.deletes = 1;
             }
-            "task.log" if trace.deletes == 1 && trace.logs == 0
-                && request.params == json!({ "level": "info", "message": MESSAGE }) =>
+            "task.log"
+                if trace.deletes == 1
+                    && trace.logs == 0
+                    && request.params == json!({ "level": "info", "message": MESSAGE }) =>
             {
                 trace.logs = 1;
             }
@@ -74,10 +76,16 @@ pub(super) async fn run() -> Result<()> {
     // Called only after the existing OCI attestation, including both binary pins.
     let mut pin = [0; 32];
     hex::decode_to_slice(
-        fs::read_to_string("/fixture/pins")?.lines().next().context("missing worker pin")?,
+        fs::read_to_string("/fixture/pins")?
+            .lines()
+            .next()
+            .context("missing worker pin")?,
         &mut pin,
     )?;
-    let sandbox = Launch { count: Cell::new(0), pin };
+    let sandbox = Launch {
+        count: Cell::new(0),
+        pin,
+    };
     let a = fixture::IntentAuthority(fixture::Example::reset_fixture(SCRIPT, pin, 31)?);
     let b = fixture::IntentAuthority(fixture::Example::reset_fixture(SCRIPT, pin, 32)?);
     let mut db = rusqlite::Connection::open_in_memory()?;
@@ -88,17 +96,33 @@ pub(super) async fn run() -> Result<()> {
     b.confirm_reset(&mut db)?;
     let (child, job) = dispatch(&mut db, Some(&a), Some(&sandbox), &request)?;
     ensure!(dispatch(&mut db, Some(&a), Some(&sandbox), &request).is_err());
-    let host = Arc::new(ResetHost(StdMutex::new(Trace { seeded: true, deletes: 0, logs: 0, refused: 0 })));
+    let host = Arc::new(ResetHost(StdMutex::new(Trace {
+        seeded: true,
+        deletes: 0,
+        logs: 0,
+        refused: 0,
+    })));
     let result = complete_worker(child, job, host.clone(), None, Duration::from_secs(2)).await??;
-    ensure!(result == json!({ "level": "info" }), "synthetic reset result mismatch");
+    ensure!(
+        result == json!({ "level": "info" }),
+        "synthetic reset result mismatch"
+    );
     {
-        let trace = host.0.lock().map_err(|_| anyhow::anyhow!("synthetic trace unavailable"))?;
-        ensure!(!trace.seeded && trace.deletes == 1 && trace.logs == 1 && trace.refused == 0,
-            "synthetic reset had unexpected state or host calls");
+        let trace = host
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("synthetic trace unavailable"))?;
+        ensure!(
+            !trace.seeded && trace.deletes == 1 && trace.logs == 1 && trace.refused == 0,
+            "synthetic reset had unexpected state or host calls"
+        );
     }
     db.execute("UPDATE fixture_receipt SET live=0", [])?;
     ensure!(dispatch(&mut db, Some(&b), Some(&sandbox), &b.0.request()).is_err());
-    ensure!(sandbox.count.get() == 1, "unexpected duplicate or post-revoke launch");
+    ensure!(
+        sandbox.count.get() == 1,
+        "unexpected duplicate or post-revoke launch"
+    );
     println!("synthetic-status-watch-reset-verified delete=1 info=1 refused=0 post_revoke_launch=0 original_executed=false");
     Ok(())
 }
