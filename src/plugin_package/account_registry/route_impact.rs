@@ -44,13 +44,20 @@ impl Book {
 
     // This is an optimistic concurrency precondition, NOT an authorization.
     // A catalog, validation or account may change without increasing routes.version.
-    pub(super) fn impact_token(
+    pub(super) fn review_token(
         &self,
         proposed: &RouteChannel,
         ready: bool,
+        rollback_from: Option<u64>,
     ) -> anyhow::Result<String> {
         let bytes = serde_json::to_vec(&("route-impact-v1", self, proposed, ready))?;
-        Ok(format!("{:x}", Sha256::digest(bytes)))
+        let token = format!("{:x}", Sha256::digest(bytes));
+        // Keep #106 ordinary draft tokens unchanged. Rollback CAS additionally
+        // names the selected historical revision, not just equivalent settings.
+        Ok(match rollback_from {
+            Some(revision) => format!("rollback:{revision}:{token}"),
+            None => token,
+        })
     }
 }
 
@@ -81,10 +88,20 @@ impl Registry<'_> {
             Refusal::Input
         );
         let book = self.cached_book()?.ok_or(Refusal::NotFound)?;
+        self.impact_at(&book, id, input, None)
+    }
+
+    pub(super) fn impact_at(
+        &self,
+        book: &Book,
+        id: String,
+        input: RouteChannelInput,
+        rollback_from: Option<u64>,
+    ) -> anyhow::Result<serde_json::Value> {
         let proposed = book.proposed_route_channel(&id, &input)?;
-        let token = book.impact_token(&proposed, self.runtime_ready)?;
-        let mut before = by_alias(route_network_from_book(&book, self.runtime_ready));
-        let mut draft = (*book).clone();
+        let token = book.review_token(&proposed, self.runtime_ready, rollback_from)?;
+        let mut before = by_alias(route_network_from_book(book, self.runtime_ready));
+        let mut draft = book.clone();
         draft.routes.channels.insert(id.clone(), proposed);
         // Keep the snapshot's actual global version. There is no newly saved version.
         let mut changes = Vec::new();

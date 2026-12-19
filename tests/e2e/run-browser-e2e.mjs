@@ -2483,6 +2483,22 @@ try {
         backupCall.binding.route_version !== 4) {
       throw new Error('停用主账号后新派发必须绑定备用账号与新路由版本');
     }
+    const historyPath = `${routeDraftPath}/history`;
+    const restorePath = `${routeDraftPath}/rollback`;
+    const historyBefore = await api(base, 'GET', historyPath, undefined, adminToken);
+    const prior = historyBefore.body?.data?.history;
+    const historyAnonymous = await api(base, 'GET', historyPath);
+    const restoreAt = (version) => ({ target_revision: 1, expected_revision: 2, expected_route_version: version });
+    const priorProposal = await api(base, 'POST', `${restorePath}/preview`, restoreAt(4), adminToken);
+    const priorImpact = priorProposal.body?.data?.impact;
+    if (![401, 403].includes(historyAnonymous.status) || !historyBefore.ok ||
+        prior?.revisions?.length !== 1 || prior.current_revision !== 2 ||
+        prior.revisions[0].revision !== 1 || prior.revisions[0].accounts.some((a) => !a.available) ||
+        !priorProposal.ok || priorImpact?.kind !== 'rollback_impact' ||
+        priorImpact.forced_unavailable.length !== 0 ||
+        !priorImpact.changed_models.some((model) => model.public_model === publicModel && model.after_eligible_count === 2)) {
+      throw new Error('历史可读但不生效；有当前资格的主用账号应能在回滚预演中恢复');
+    }
     const unpublishBackup = await api(base, 'POST', draftPath(routeB), {
       expected_account_revision: 1, expected_catalog_revision: 3, action: 'unpublish',
     }, adminToken);
@@ -2508,6 +2524,39 @@ try {
       expected_impact_token: impact.impact_token,
     }, adminToken);
     if (staleApply.status !== 409) throw new Error('过期预演不能在撤销后重用');
+    // Roll back the saved channel members only. The old snapshot had two enabled
+    // accounts; current revocation and unpublication must win over that state.
+    const fenced = restoreAt(revokedNetwork.body.data.network.route_version);
+    const staleRestore = await api(base, 'POST', restorePath, {
+      ...fenced, expected_impact_token: priorImpact.impact_token,
+    }, adminToken);
+    const missingToken = await api(base, 'POST', restorePath, fenced, adminToken);
+    const nowPreview = await api(base, 'POST', `${restorePath}/preview`, fenced, adminToken);
+    const restore = nowPreview.body?.data?.impact;
+    if (staleRestore.status !== 409 || missingToken.status !== 400 || !nowPreview.ok ||
+        !restore?.forced_unavailable.some((r) => r.account_id === routeA.id && r.reason === 'account_revoked') ||
+        !restore.forced_unavailable.some((r) => r.account_id === routeB.id && r.reason === 'no_current_publication')) {
+      throw new Error('修订/确认码和当前授权必须优先于历史配置');
+    }
+    const submit = () => api(base, 'POST', restorePath, { ...fenced, expected_impact_token: restore.impact_token }, adminToken);
+    const both = await Promise.all([submit(), submit()]);
+    const restored = both.find((r) => r.ok)?.body?.data?.network?.channels?.find((r) => r.channel_id === channelId);
+    if (both.map((r) => r.status).sort().join(',') !== '200,409' || restored?.revision !== 3 ||
+        restored.accounts.some((a) => a.available) || (await pluginState()).calls.length !== beforeBlockedCalls) {
+      throw new Error('并发回滚必须只提交一次新修订，不能恢复已撤销账号或已下架发布');
+    }
+    for (let revision = 3; revision < 12; revision++) {
+      const saved = await configureRoute(revision, channelAccounts(false, false));
+      if (!saved.ok) throw new Error('测试历史保留窗口时写入失败');
+    }
+    const boundedHistory = (await api(base, 'GET', historyPath, undefined, adminToken)).body?.data?.history;
+    const evicted = await api(base, 'POST', `${restorePath}/preview`, {
+      target_revision: 1, expected_revision: 12, expected_route_version: boundedHistory?.route_version,
+    }, adminToken);
+    if (boundedHistory?.retention !== 8 || boundedHistory.current_revision !== 12 ||
+        boundedHistory.revisions.map((r) => r.revision).join(',') !== '11,10,9,8,7,6,5,4' ||
+        evicted.status !== 404) throw new Error('回滚清单和操作必须遵守相同的保留边界');
+    log('PASS — 路由配置历史限八版，回滚基于当前资格，撤销/下架不复活、并发只生效一次');
     log('PASS — 路由草稿无副作用、备用与最后线路判断、精确草稿校验及撤销后拒绝重放');
     log('PASS — 停用/下架/撤销立即阻断新派发，失败回滚无残余预扣');
 

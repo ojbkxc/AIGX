@@ -1177,3 +1177,64 @@ fn book_cache_is_isolated_per_store_instance() {
     assert_eq!(first.get_calls(), first_start + 1);
     assert_eq!(second.get_calls(), second_start + 1);
 }
+
+#[test]
+fn route_rollback_journals_the_source_and_only_prunes_old_configurations() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let account = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    let write = |revision| {
+        configure_channel(
+            &registry,
+            "history-test",
+            revision,
+            PluginRouteMode::Ordinary,
+            vec![route_account(
+                &account.id,
+                PluginRouteRole::Primary,
+                1,
+                1,
+                false,
+            )],
+        )
+        .unwrap();
+    };
+    write(0);
+    write(1);
+    let args = json!({"expected_revision": 2, "expected_route_version": 2, "target_revision": 1});
+    let impact = registry
+        .preview_rollback(
+            "history-test".into(),
+            serde_json::from_value(args.clone()).unwrap(),
+        )
+        .unwrap();
+    let mut apply = args;
+    apply["expected_impact_token"] = impact["impact_token"].clone();
+    registry
+        .rollback_channel(
+            "history-test".into(),
+            serde_json::from_value(apply).unwrap(),
+            ACTOR.into(),
+        )
+        .unwrap();
+    for revision in 3..12 {
+        write(revision);
+    }
+    let book = store.get::<Book>(KEY).unwrap().unwrap();
+    let config_prefix = format!("plugin_route_channel_history:v1:{}:history-test:", book.instance_id);
+    assert_eq!(store.count_prefix(&config_prefix).unwrap(), 8);
+    assert!(store
+        .get::<RouteChannel>(&route_history::key(&book.instance_id, "history-test", 1))
+        .unwrap()
+        .is_none());
+    let audit_prefix = format!("{ROUTE_AUDIT}:{}:history-test:", book.instance_id);
+    assert_eq!(store.count_prefix(&audit_prefix).unwrap(), 12);
+    let rows = store.list(&format!("{audit_prefix}3:route_channel_rolled_back:")).unwrap();
+    assert_eq!(rows.len(), 1);
+    let entry = store.get::<serde_json::Value>(&rows[0]).unwrap().unwrap();
+    assert_eq!(entry["restored_from_revision"], 1);
+    assert_eq!(entry["replaced_revision"], 2);
+    assert_eq!(entry["revision"], 3);
+    assert_eq!(entry["actor_id"], ACTOR);
+}

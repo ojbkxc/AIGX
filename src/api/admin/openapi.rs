@@ -185,6 +185,24 @@ fn plugin_account_catalog_validate_op() -> Value {
     endpoint
 }
 
+fn plugin_route_rollback_op(apply: bool) -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        if apply {
+            "恢复已预演的渠道历史配置为新修订；不恢复任何资格或凭据"
+        } else {
+            "按当前账号、目录与批准记录预演历史渠道配置，不写入"
+        },
+        if apply {
+            "target_revision, expected_revision, expected_route_version, expected_impact_token"
+        } else {
+            "target_revision, expected_revision, expected_route_version"
+        },
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
 fn plugin_route_channel_op(preview: bool) -> Value {
     let mut endpoint = op_body(
         "插件",
@@ -1547,6 +1565,15 @@ fn paths_settings_ops() -> Value {
                 query_param("model", "string", "对外模型别名（省略返回全部已审核模型）"),
             ])
         },
+        "/api/plugins/route-channels/{id}/history": {
+            "get": op_params("插件", "按新到旧读取最近八个已替换渠道修订；仅配置，不含凭据和授权", &[path_param("id")])
+        },
+        "/api/plugins/route-channels/{id}/rollback/preview": {
+            "post": plugin_route_rollback_op(false)
+        },
+        "/api/plugins/route-channels/{id}/rollback": {
+            "post": plugin_route_rollback_op(true)
+        },
         "/api/plugins/route-channels/{id}/preview": {
             "post": plugin_route_channel_op(true)
         },
@@ -2087,6 +2114,9 @@ mod tests {
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);
         add("/api/plugins/route-channels/{id}/preview", &["post"]);
+        add("/api/plugins/route-channels/{id}/history", &["get"]);
+        add("/api/plugins/route-channels/{id}/rollback/preview", &["post"]);
+        add("/api/plugins/route-channels/{id}/rollback", &["post"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);
