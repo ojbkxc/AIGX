@@ -41,11 +41,34 @@ pub(crate) fn check(path: &str, instance: Uuid, plugin: &str, revoked: bool) -> 
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if revoked {
-        ensure!(issue_grant(&tx, &input).is_err(), "revoked receipt issued a grant");
+        ensure!(
+            issue_grant(&tx, &input).is_err(),
+            "revoked receipt issued a grant"
+        );
+        let (grant, actor): (Vec<u8>, Vec<u8>) = tx.query_row(
+            "SELECT g.grant_id, g.operator_id FROM manual_quickjs_grant_v1 g
+             WHERE NOT EXISTS (SELECT 1 FROM manual_quickjs_spend_v1 s
+                           WHERE s.instance_id=g.instance_id AND s.grant_id=g.grant_id)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        drop(tx);
+        let request = Request {
+            instance,
+            operator: Uuid::from_slice(&actor)?,
+            grant: Uuid::from_slice(&grant)?,
+            action: "reset_baseline",
+        };
+        ensure!(
+            dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&mock), &request).is_err(),
+            "revoked receipt admitted an unspent grant"
+        );
         ensure!(mock.0.get() == 0, "revoked receipt reached handoff");
         return Ok(());
     }
     let grant = issue_grant(&tx, &input)?;
+    // Keep a distinct unspent grant to prove revocation, not replay, denies it.
+    let _unspent = issue_grant(&tx, &input)?;
     tx.commit()?;
     let request = Request {
         instance,
@@ -53,7 +76,12 @@ pub(crate) fn check(path: &str, instance: Uuid, plugin: &str, revoked: bool) -> 
         grant: grant.id,
         action: "reset_baseline",
     };
-    dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&mock), &request)?;
+    dispatch(
+        &mut db,
+        Some(&PrivateCustodyAuthority),
+        Some(&mock),
+        &request,
+    )?;
     ensure!(
         dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&mock), &request).is_err(),
         "manual grant was replayed"
