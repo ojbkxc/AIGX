@@ -36,6 +36,8 @@ const TOY_REPLY = Buffer.from(JSON.stringify({
       secret: { token: 'fixture-token' },
       public: { name: 'Fixture' },
     },
+    refreshed: true,
+    count: 1,
     models: [{ id: 'deepseek-chat' }],
     meta: { remote: true, refreshed_at: 1700000000000 },
     token: 'fixture-token',
@@ -615,7 +617,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(renewed.id, lifecycleAccount.id);
   log('PASS — 插件源/校验/批准/启用真实装配 runner，供应账号真实 login 轮询/续期且响应不泄密');
 
-  // ── 3. Pre-enrollment mapping, real models.list sync, failure codes ───
+  // ── 3. Pre-enrollment mapping, real models.refresh sync, failure codes ───
   const mappedPre = (await data('POST', preEnrollPath, lock)).account;
   assert.ok(mappedPre.id);
   assert.equal(mappedPre.revision, 1);
@@ -670,6 +672,20 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   });
   assert.equal(lateSync.status, 409, 'stale catalog revision must conflict');
 
+  const inspectPath = `${preAccountPath(mappedPre.id)}/catalog/inspect`;
+  const inspected = await data('POST', inspectPath, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: 1,
+  });
+  assert.equal(inspected.inspection.account_id, mappedPre.id);
+  assert.equal(inspected.inspection.method, 'models.list');
+  assert.equal(inspected.inspection.remote_refresh_verified, false);
+  assert.equal(inspected.inspection.catalog_changed, false);
+  assert.equal(inspected.inspection.error_code, null);
+  assert.deepEqual(inspected.inspection.model_ids, ['deepseek-chat']);
+  const afterInspect = await data('GET', `${preAccountPath(mappedPre.id)}/catalog`);
+  assert.deepEqual(afterInspect.catalog, untouched.catalog);
+
   const synced = await data('POST', syncPath, {
     expected_account_revision: mappedPre.revision,
     expected_catalog_revision: 1,
@@ -705,7 +721,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   });
   assert.equal(resetApprove.catalog.catalog_revision, 2);
   assert.equal(resetApprove.catalog.state, 'approved');
-  const resetSynced = await data('POST', `${preAccountPath(resetPre.id)}/catalog/sync`, {
+  const resetSynced = await data('POST', `${preAccountPath(resetPre.id)}/catalog/refresh`, {
     expected_account_revision: resetPre.revision,
     expected_catalog_revision: 2,
   });
@@ -928,7 +944,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     });
   assert.equal(verifyWithoutPending.status, 404,
     'verify must not fabricate success for an already confirmed occurrence');
-  log('PASS — 来源锁、映射账号 models.list 同步/无映射失败固定码、签到能力/计划/手动去重/历史');
+  log('PASS — 来源锁、映射账号 models.refresh 同步/无映射失败固定码、签到能力/计划/手动去重/历史');
 
   const windowPath = `/api/plugins/checkins/accounts/${mappedPre.id}/calendar-window`;
   const windowBody = {
@@ -1130,7 +1146,18 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
       expected_account_revision: mappedPre.revision,
     }],
   ];
-  for (const [method, path, body] of restricted) {
+  // Independent catalog boundary cases leave the shared check-in list intact.
+  const catalogRestricted = [
+    ['POST', `${preAccountPath(resetPre.id)}/catalog/refresh`, {
+      expected_account_revision: resetPre.revision,
+      expected_catalog_revision: resetCatalog.catalog_revision,
+    }],
+    ['POST', inspectPath, {
+      expected_account_revision: mappedPre.revision,
+      expected_catalog_revision: syncedCatalog.catalog_revision,
+    }],
+  ];
+  for (const [method, path, body] of [...restricted, ...catalogRestricted]) {
     const anonymous = await request(method, path, body, '');
     assert.ok([401, 403].includes(anonymous.status),
       `anonymous ${method} ${path}: HTTP ${anonymous.status}`);
