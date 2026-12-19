@@ -22,8 +22,9 @@ concurrency:
 jobs:
   disposable-private-install:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
+      AIGX_BUILD_CUSTODY_QA: disabled-plugin-execution
       QA_CONFIRM: ${{ inputs.confirmation }}
       QA_EXPECTED_SHA: ${{ inputs.expected_sha }}
     steps:
@@ -43,15 +44,15 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Check hosted Linux tools and build the actual SQLite gateway
+      - name: Check hosted Linux tools and prove inert execution controls
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$QA_EXPECTED_SHA"
           test "$(id -u)" != 0
-          if [[ ! -x /usr/bin/strace ]]; then
+          if [[ ! -x /usr/bin/strace || ! -x /usr/sbin/nft || ! -x /usr/bin/slirp4netns ]]; then
             sudo -n apt-get -qq update
-            sudo -n apt-get -qq install -y --no-install-recommends strace
+            sudo -n apt-get -qq install -y --no-install-recommends strace nftables slirp4netns
           fi
           test -x /usr/bin/unshare
           test -x /usr/sbin/runuser
@@ -60,7 +61,18 @@ jobs:
           trace_probe="$(/usr/bin/strace -D -f -qq -e trace=execve,execveat -- /usr/bin/true 2>&1)"
           grep -Fq 'execve("/usr/bin/true"' <<< "$trace_probe"
           sudo -n unshare --net --pid --fork --kill-child --mount-proc /usr/bin/true
-          cargo build --locked --bin aigx
+          /usr/bin/slirp4netns --help 2>&1 | grep -F -- --disable-dns
+          /usr/bin/python3 tools/test_qa_official_task_network.py
+          sudo -n unshare --net --pid --fork --kill-child --mount-proc /usr/bin/python3 \
+            "$GITHUB_WORKSPACE/tools/test_qa_official_task_network.py" --kernel
+          # Neither this synthetic test nor the build touches official package URLs.
+          log="$(mktemp "$RUNNER_TEMP/custody-inert.XXXXXX")"
+          trap 'rm -f -- "$log"' EXIT
+          cargo test --locked --features custody-qa-inert --bin aigx custody_qa_inert_rejects_actual_in_process_task_entry \
+            -- --nocapture 2>&1 | tee "$log"
+          grep -F 'custody_qa_inert_rejects_actual_in_process_task_entry ... ok' "$log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$log"
+          cargo build --locked --features custody-qa-inert --bin aigx
       - name: Verify, approve and record one disabled install; never execute the package
         shell: bash
         run: |

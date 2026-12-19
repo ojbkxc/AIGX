@@ -181,6 +181,7 @@ pub(super) fn dispatch<S: Isolated>(
     isolated: Option<&S>,
     request: &Request<'_>,
 ) -> Result<S::Started> {
+    super::super::require_guest_execution_allowed()?;
     let source = authority.context("no manual grant authority")?;
     let isolated = isolated.context("no isolated manual worker")?;
     let pin = isolated.checked_pin()?;

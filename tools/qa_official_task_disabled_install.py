@@ -18,6 +18,8 @@ import tempfile
 import time
 import uuid
 
+import qa_official_task_network as network
+
 PLUGIN = "agent2api-task-ai-status-watch"
 VERSION = "1.0.0"
 TAG = "task-ai-status-watch-v1.0.0"
@@ -30,6 +32,7 @@ TASK_PATH = f"{SOURCE_PATH}/upstream-task/"
 CATALOG = "https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json"
 ADMIN = "admin@gmail.com"
 APPROVE_KIND = "install-disabled-status-watch-1.0.0"
+INERT_MESSAGE = "plugin guest execution disabled in custody QA build"
 DB_PATH = "fixture-data/data/aigx.db"
 AUTHORITY = "plugin_official_task_install_authority_v1"
 INSTALL = "plugin_official_task_private_install_v1"
@@ -272,7 +275,6 @@ def prepare(binary, home):
                 and receipt["archive_sha256"] == ARCHIVE and receipt["stage_sha256"] == review["stage_sha256"],
                 "approved receipt is not the exact staged original")
         server.no_global_install(admin)
-    print("official-status-watch-prepared signed=true custody_approved=true install_recorded=false", flush=True)
     return {"password": password, "binding": binding, "authority": {
         "source_id": SOURCE, "candidate": candidate, "expected_receipt_sha256": hex_pin(receipt["receipt_sha256"]),
         "expected_stage_sha256": review["stage_sha256"], "expected_permissions_sha256": permissions,
@@ -342,14 +344,25 @@ def persistent_proof(path, authority, binding, install_id=None, revoked=False, o
                     (PLUGIN, VERSION, authority["expected_receipt_sha256"], 1), "wrong receipt revoked")
 
 
+def fixture_is_ours(home, nonce):
+    require(home == home.resolve() and home.name.startswith("aigx-official-disabled-")
+            and home.stat().st_uid == os.getuid() and home.stat().st_mode & 0o077 == 0
+            and secrets.compare_digest((home / "fixture-marker").read_text(), nonce),
+            "not the newly created disposable fixture")
+
+
+def prepare_child(binary, home):
+    payload = json.loads(sys.stdin.buffer.read(8193))
+    fixture_is_ours(home, payload["nonce"])
+    network.require_child_namespace(payload["pins"])
+    print(json.dumps(prepare(binary, home)))
+
+
 def offline(binary, home):
     require(os.getuid() != 0 and os.getuid() == os.geteuid(), "expected same non-root fixture owner")
     require({name for _, name in socket.if_nameindex()} == {"lo"}, "offline namespace is not loopback-only")
     bundle = json.loads(sys.stdin.buffer.read(8193))
-    require(home == home.resolve() and home.name.startswith("aigx-official-disabled-")
-            and home.stat().st_uid == os.getuid() and home.stat().st_mode & 0o077 == 0
-            and secrets.compare_digest((home / "fixture-marker").read_text(), bundle.pop("nonce")),
-            "not the newly created disposable fixture")
+    fixture_is_ours(home, bundle.pop("nonce"))
     path = home / DB_PATH
     require(path.is_file() and path.resolve() == path and path.stat().st_uid == os.getuid(), "unexpected fixture database")
     authority, binding = bundle["authority"], bundle["binding"]
@@ -418,15 +431,16 @@ def offline(binary, home):
         require(server.schedules(admin) == before, "scheduler catalogue or activation changed")
         server.no_global_install(admin)
     persistent_proof(path, authority, binding, install_id, revoked=True, original=original)
-    print("official-status-watch-disabled-install-verified registry_rows=0 grants=0 extra_execs=0 "
+    print("official-status-watch-disabled-install-verified registry_rows=0 grants=0 extra_execs=0 guest_gate=compiled_deny "
           "schedule_unchanged=true runtime_authorized=false receipt_revoked=true", flush=True)
 
 
 def main():
     require(os.getuid() == os.geteuid() and os.getuid() != 0, "expected non-root GitHub-hosted execution")
     os.umask(0o077)
-    if len(sys.argv) == 4 and sys.argv[1] == "offline":
-        return offline(Path(sys.argv[2]), Path(sys.argv[3]))
+    if len(sys.argv) == 4 and sys.argv[1] in {"offline", "prepare-child"}:
+        action = offline if sys.argv[1] == "offline" else prepare_child
+        return action(Path(sys.argv[2]), Path(sys.argv[3]))
     require(len(sys.argv) == 2 and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and os.environ.get("GITHUB_REF") == "refs/heads/main"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
@@ -440,7 +454,16 @@ def main():
         home = Path(tmp)
         nonce = secrets.token_hex(32)
         (home / "fixture-marker").write_text(nonce)
-        data = prepare(binary, home)
+        # Before any publisher lookup, require the actual executable to refuse
+        # worker entry for the compile-time QA reason, without a job or IPC data.
+        inert = subprocess.run([str(binary), "--internal-aigx-plugin-worker-v1"],
+                               stdin=subprocess.DEVNULL, text=True, capture_output=True,
+                               env=isolated_env(home), cwd=home, timeout=10, check=False)
+        require(inert.returncode != 0 and INERT_MESSAGE in inert.stderr and not inert.stdout,
+                "binary lacks unconditional custody QA guest denial")
+        data = network.run_online(binary, home, {"nonce": nonce, "pins": network.official_pins()})
+        print("official-status-watch-prepared network=official_tls_only signed=true custody_approved=true",
+              flush=True)
         data["nonce"] = nonce
         # The only infrastructure action as root: create a fresh net namespace
         # and enable lo. Drop privileges before calling either real AIGX entry point.
@@ -450,7 +473,7 @@ def main():
                    "offline-private-task", pwd.getpwuid(os.getuid()).pw_name, str(Path(__file__).resolve()), str(binary), tmp]
         result = subprocess.run(command, input=json.dumps(data), text=True, capture_output=True,
                                 env=isolated_env(home), cwd=home, timeout=180, check=False)
-        marker = ("official-status-watch-disabled-install-verified registry_rows=0 grants=0 extra_execs=0 "
+        marker = ("official-status-watch-disabled-install-verified registry_rows=0 grants=0 extra_execs=0 guest_gate=compiled_deny "
                   "schedule_unchanged=true runtime_authorized=false receipt_revoked=true")
         if result.returncode != 0:
             # Only our fixed, deliberately sanitized diagnostics leave the fixture.

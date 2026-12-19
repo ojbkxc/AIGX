@@ -217,6 +217,7 @@ impl QuickJsTaskRunner {
         input: TaskRunInput,
         bridge: Arc<dyn HostBridge>,
     ) -> Result<Value, RuntimeFailure> {
+        super::require_guest_execution_allowed()?;
         if input.action.as_ref().is_some_and(|action| {
             action.is_empty()
                 || action.len() > 128
@@ -470,6 +471,7 @@ async fn run_in_quickjs(
     logs: Arc<Mutex<Vec<(String, String)>>>,
     deadline: Instant,
 ) -> Result<String, String> {
+    super::require_guest_execution_allowed().map_err(|error| error.message)?;
     let rt =
         AsyncRuntime::new().map_err(|error| format!("QuickJS runtime init failed: {error}"))?;
     rt.set_memory_limit(limits.memory_bytes).await;
@@ -1090,6 +1092,29 @@ mod tests {
         assert_eq!(bad_perm.code, failure_code::PROTOCOL);
         let too_big = "a".repeat(TASK_SCRIPT_MAX_BYTES + 1);
         assert!(TaskSpec::parse(&too_big).is_err());
+    }
+
+    #[cfg(feature = "custody-qa-inert")]
+    #[tokio::test]
+    async fn custody_qa_inert_rejects_actual_in_process_task_entry() {
+        if option_env!("AIGX_BUILD_CUSTODY_QA") != Some("disabled-plugin-execution") {
+            // Ordinary --all-features builds still retain normal plugin behavior.
+            assert!(super::super::require_guest_execution_allowed().is_ok());
+            return;
+        }
+        let runner = QuickJsTaskRunner::new(spec(
+            "export async function onSchedule(ctx) { return { evaluated: true }; }",
+        ));
+        let host = runner.task_host(BTreeMap::new());
+        let failure = runner
+            .run_task(TaskRunInput::schedule(BTreeMap::new(), json!({})), host)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, failure_code::FORBIDDEN);
+        assert_eq!(
+            failure.message,
+            "plugin guest execution disabled in custody QA build"
+        );
     }
 
     #[tokio::test]
