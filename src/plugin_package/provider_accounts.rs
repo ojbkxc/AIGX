@@ -742,6 +742,11 @@ impl AccountView {
         self.credential.present
     }
 
+    #[cfg(test)]
+    pub(crate) fn credential_expires_at_ms(&self) -> Option<u64> {
+        self.credential.expires_at_ms
+    }
+
     pub(crate) fn dispatch_eligible(&self) -> bool {
         self.dispatch.eligible
     }
@@ -2223,6 +2228,7 @@ impl DriverError {
 /// Outcome of one runner step. Contains server-only material and deliberately
 /// does not implement `Debug`/`Serialize`.
 #[allow(dead_code)] // consumed by the runtime login driver adapter
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum DriverStep {
     Challenge {
         challenge: LoginChallenge,
@@ -2481,6 +2487,7 @@ struct RevisionPin {
     generation: u64,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum DriverCall {
     Done(DriverStep),
     Cancelled,
@@ -2662,12 +2669,12 @@ impl LoginSmsState {
             sent: self.sent,
             expired,
             retry_after_seconds: if self.retry_at_ms > now_ms {
-                (self.retry_at_ms - now_ms + 999) / 1000
+                (self.retry_at_ms - now_ms).div_ceil(1000)
             } else {
                 0
             },
             expires_in_seconds: if self.sent && self.expires_at_ms > now_ms {
-                ((self.expires_at_ms - now_ms + 999) / 1000).min(900)
+                (self.expires_at_ms - now_ms).div_ceil(1000).min(900)
             } else {
                 0
             },
@@ -2858,11 +2865,8 @@ fn parse_callback_url(input: &str, flow: &str) -> Option<CallbackInput> {
             "state" => states.push(value),
             "code" | "authorization_code" => codes.push(value),
             "secret" => secrets.push(value),
-            "error" => {
-                if !value.trim().is_empty() {
-                    return None;
-                }
-            }
+            "error" if !value.trim().is_empty() => return None,
+            "error" => {}
             _ => {}
         }
     }
@@ -3044,6 +3048,7 @@ impl ProviderAccounts<'_> {
     /// session with the first structured challenge or applies an immediate
     /// authorized credential. A revoke/disable during the runner call makes
     /// the follow-up commit fail with `Conflict`.
+    #[cfg(test)]
     pub(crate) async fn start_login_flow(
         &self,
         tenant_id: &str,

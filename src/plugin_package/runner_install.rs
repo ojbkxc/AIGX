@@ -622,6 +622,7 @@ mod tests {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn register_and_enable_with_catalog(
         store: &Arc<FileStore>,
         dir: &Path,
@@ -1107,6 +1108,8 @@ mod tests {
             &["https://www.workbuddy.cn"],
             &[],
         );
+        let (trusted_keys, signature) = detached_signature(&archive);
+        let release = signed_release("1.0.0", &archive, signature);
         let (preview, install) = register_and_enable_with_catalog(
             &store,
             dir.path(),
@@ -1114,8 +1117,8 @@ mod tests {
             "1.0.0",
             &archive,
             "agent",
-            json!([]),
-            serde_json::Value::Null,
+            trusted_keys,
+            release,
         );
         assert!(preview.installable());
         assert_eq!(install.state, PluginState::Enabled);

@@ -2922,7 +2922,7 @@ async fn cas_update_refreshes_credential_expiry_from_rotated_secret() {
     {
         LoginFlowResult::Authorized(view) => {
             assert_eq!(view.generation, 2);
-            assert_eq!(view.credential.expires_at_ms, None);
+            assert_eq!(view.credential.expires_at_ms, Some(99_000));
         }
         LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
     }
@@ -3340,8 +3340,10 @@ async fn sms_challenge_flow_validates_and_commits_credential() {
     );
 }
 
+type SeenStart = (Option<u64>, Value, Option<String>, Option<String>);
+
 struct OptionsDriver {
-    seen: Arc<Mutex<Vec<(Option<u64>, Value, Option<String>, Option<String>)>>>,
+    seen: Arc<Mutex<Vec<SeenStart>>>,
     import_seen: Arc<Mutex<Vec<String>>>,
 }
 

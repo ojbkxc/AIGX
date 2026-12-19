@@ -151,8 +151,9 @@ fn workbuddy_intl_activities_cannot_become_a_generic_daily_claim() {
     let declared = DeclaredCapability {
         checkin: false,
         claims: true,
+        tasks: false,
     };
-    let local = capability_view(WORKBUDDY_INTL_PIN.0, Some(&declared));
+    let local = capability_view(WORKBUDDY_INTL_PIN.0, Some(&declared), &[]);
     assert_eq!(local.state, "unsupported");
     assert_eq!(local.reason, "claims_only_not_checkin");
     assert!(

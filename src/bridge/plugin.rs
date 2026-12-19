@@ -783,8 +783,6 @@ impl Bridge for PluginBridge {
                             // allowed to become visible model content.
                             PluginStreamEvent::Heartbeat => {}
                             PluginStreamEvent::Terminated => {
-                                completed = true;
-                                finished = true;
                                 return None;
                             }
                             PluginStreamEvent::Error {

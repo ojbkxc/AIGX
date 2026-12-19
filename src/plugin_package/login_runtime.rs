@@ -29,14 +29,16 @@ use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+#[cfg(test)]
+use super::provider_accounts::LoginStartOptions;
 use super::provider_accounts::{
     credential_expiry_ms, decode_login_context, encode_login_context,
     encode_login_context_with_sms, parse_callback_input, source_lock_evidence, CancelSignal,
     ChallengeKind, CredentialMaterial, DriverError, DriverStep, FlowAccount, ImportDriverRequest,
     ImportSource, LoginAction, LoginCallbackInput, LoginChallenge, LoginDriverStart,
     LoginDriverStep, LoginField, LoginFieldOption, LoginMethodInfo, LoginMethodKind,
-    LoginMethodPrompt, LoginMethodsRequest, LoginSmsChallenge, LoginSmsConfig, LoginSmsCountryCode,
-    LoginSmsState, LoginStartOptions, ProviderLoginDriver, RenewalDriverRequest,
+    LoginMethodPrompt, LoginMethodsRequest, LoginSmsConfig, LoginSmsCountryCode, LoginSmsState,
+    ProviderLoginDriver, RenewalDriverRequest,
 };
 use super::source_match::source_locks::Lock;
 use crate::plugin_runtime::auth::{
@@ -1450,7 +1452,7 @@ mod tests {
 
     use crate::plugin_package::provider_accounts::{
         ActionInput, BeginInput, CreateInput, FlowError, FlowOptions, LoginField, LoginFlowResult,
-        ProviderAccountBook, ProviderAccounts, Refusal, StepInput,
+        ProviderAccountBook, ProviderAccounts, Refusal, Status, StepInput,
     };
     use crate::plugin_runtime::{
         EventSender, InvocationContext, InvocationRequest, PluginFamily, PluginRunner,
@@ -2399,6 +2401,7 @@ mod tests {
             .start_login(LoginDriverStart {
                 account,
                 cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
             })
             .await
             .unwrap();
@@ -3641,10 +3644,10 @@ mod tests {
             LoginFlowResult::Authorized(view) => view,
             LoginFlowResult::Challenge(_) => panic!("expected sms authorization"),
         };
-        assert_eq!(view.status, Status::Active);
-        assert_eq!(view.credential.expires_at_ms, Some(123_000));
+        assert_eq!(view.status(), Status::Active);
+        assert_eq!(view.credential_expires_at_ms(), Some(123_000));
         let revealed = accounts
-            .reveal_credential("tenant-a", &account_id, view.generation)
+            .reveal_credential("tenant-a", &account_id, view.generation())
             .unwrap()
             .as_str()
             .to_owned();
@@ -3784,7 +3787,7 @@ mod tests {
             LoginFlowResult::Authorized(view) => view,
             LoginFlowResult::Challenge(_) => panic!("expected import authorization"),
         };
-        assert_eq!(view.status, Status::Active);
+        assert_eq!(view.status(), Status::Active);
         {
             let seen = runner.seen();
             let normalize = seen

@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(snapshot["a2aCommit"], json!(A2A_COMMIT));
         assert_eq!(snapshot["families"].as_array().unwrap().len(), 5);
         let unsupported = snapshot["unsupported"].as_array().unwrap();
-        assert!(unsupported.len() >= 1);
+        assert!(!unsupported.is_empty());
         assert!(!unsupported
             .iter()
             .any(|row| row["packageId"] == json!("agent2api-wasm-codearts")));

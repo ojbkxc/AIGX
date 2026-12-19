@@ -50,7 +50,6 @@ pub const METHOD_CHECKIN_CLAIM: &str = "checkin.claim";
 pub const METHOD_CLAIM: &str = "claim";
 pub const METHOD_CLAIM_STATUS: &str = "claim.status";
 pub const METHOD_USAGE_QUERY: &str = "usage.query";
-pub const METHOD_ADMIN_ACTION: &str = "admin.action";
 
 /// Exact provider methods exposed through [`invoke_provider_auth`]. Routing
 /// methods (`conversation`, `classify`, ...) are intentionally excluded.
@@ -70,7 +69,6 @@ pub const PROVIDER_AUTH_METHODS: &[&str] = &[
     METHOD_ACCOUNT_NORMALIZE,
     METHOD_ACCOUNT_VIEW,
     METHOD_ACCOUNT_IDENTITY,
-    METHOD_ADMIN_ACTION,
 ];
 
 /// Upstream checkin methods exposed through [`invoke_provider_checkin`].
@@ -1216,6 +1214,7 @@ mod tests {
                 "login.callback",
                 "login.cancel",
                 "login.interaction",
+                "admin.action",
                 "token.ensure",
                 "token.refresh",
                 "token.expiring",
