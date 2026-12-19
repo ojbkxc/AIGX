@@ -384,7 +384,7 @@ mod tests {
     }
 
     fn setup_db() -> (Connection, Uuid, Uuid, [u8; 32], String) {
-        let mut db = Connection::open_in_memory().unwrap();
+        let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE plugin_official_task_install_authority_v1 (
                 slot INTEGER PRIMARY KEY CHECK(slot=1),
@@ -420,8 +420,17 @@ mod tests {
         let instance = Uuid::new_v4();
         let installation = Uuid::new_v4();
         let pin = [7u8; 32];
-        let script =
-            r#"{"id":"status-watch","version":"1.0.0","policy":{"network":"none"}}"#.to_string();
+        let script = format!(
+            "/* @agent2api-task-plugin
+{}
+*/
+export async function onAction() {{ return 1; }}",
+            serde_json::json!({
+                "id": "status-watch",
+                "name": "Status Watch",
+                "version": "1.0.0"
+            })
+        );
         let entry_hex = hex::encode(Sha256::digest(script.as_bytes()));
         let receipt_hex = hex::encode([1u8; 32]);
         let stage_hex = hex::encode([2u8; 32]);
