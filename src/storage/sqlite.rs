@@ -529,7 +529,10 @@ impl SqliteStore {
         })
     }
 
-    fn read_snapshot<T: DeserializeOwned>(conn: &Connection, key: &str) -> anyhow::Result<Option<T>> {
+    fn read_snapshot<T: DeserializeOwned>(
+        conn: &Connection,
+        key: &str,
+    ) -> anyhow::Result<Option<T>> {
         let mut stmt = conn.prepare_cached("SELECT value FROM kv WHERE key = ?1")?;
         let previous = stmt
             .query_row([key], |row| row.get::<_, String>(0))
@@ -747,13 +750,9 @@ mod tests {
 
         // The read dependency never becomes a write target for the caller.
         assert!(store
-            .mutate_with_read_dependency(
-                "catalog",
-                "provider",
-                |_: Option<u64>, _: Option<u64>| {
-                    Ok((4, vec![("provider".to_owned(), serde_json::json!(4))]))
-                },
-            )
+            .mutate_with_read_dependency("catalog", "provider", |_: Option<u64>, _: Option<u64>| {
+                Ok((4, vec![("provider".to_owned(), serde_json::json!(4))]))
+            },)
             .is_err());
         assert_eq!(secondary.get::<u64>("catalog").unwrap(), Some(2));
         secondary.put("provider", &3_u64).unwrap();

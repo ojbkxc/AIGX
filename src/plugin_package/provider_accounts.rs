@@ -720,7 +720,8 @@ impl CatalogCredentialFence {
                     .as_ref()
                     .and_then(|book| {
                         book.validate().ok()?;
-                        view_for_pre_enrollment(book, &self.pre_enrollment_id, runtime_now_ms()).ok()
+                        view_for_pre_enrollment(book, &self.pre_enrollment_id, runtime_now_ms())
+                            .ok()
                     })
                     .is_some_and(|view| {
                         view.id == self.account_id
@@ -743,9 +744,10 @@ fn view_for_pre_enrollment(
     pre_enroll_account_id: &str,
     now_ms: u64,
 ) -> anyhow::Result<AccountView> {
-    let mut matches = book.accounts.iter().filter(|account| {
-        account.pre_enroll_account_id.as_deref() == Some(pre_enroll_account_id)
-    });
+    let mut matches = book
+        .accounts
+        .iter()
+        .filter(|account| account.pre_enroll_account_id.as_deref() == Some(pre_enroll_account_id));
     let account = matches.next().ok_or(Refusal::NotFound)?;
     anyhow::ensure!(matches.next().is_none(), Refusal::Corrupt);
     Ok(AccountView::from_book(book, account, now_ms))

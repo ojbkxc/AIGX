@@ -67,7 +67,7 @@ pub(crate) enum CatalogRead {
 #[derive(Debug)]
 pub(crate) struct RuntimeCatalogModels {
     model_ids: Vec<String>,
-    credential_fence: CatalogCredentialFence,
+    credential_fence: Option<CatalogCredentialFence>,
 }
 
 impl RuntimeCatalogModels {
@@ -75,8 +75,8 @@ impl RuntimeCatalogModels {
         self.model_ids
     }
 
-    pub(crate) fn into_fenced_models(self) -> (Vec<String>, CatalogCredentialFence) {
-        (self.model_ids, self.credential_fence)
+    pub(crate) fn into_fenced_models(self) -> Option<(Vec<String>, CatalogCredentialFence)> {
+        self.credential_fence.map(|fence| (self.model_ids, fence))
     }
 }
 
@@ -112,9 +112,12 @@ pub(crate) async fn read_models_for_pre_enrollment(
         return Err(ACCOUNT_UNAVAILABLE);
     }
 
-    let credential_fence = view
-        .catalog_credential_fence()
-        .ok_or(ACCOUNT_UNAVAILABLE)?;
+    let credential_fence = match mode {
+        CatalogRead::Inspect => None,
+        CatalogRead::LegacySync | CatalogRead::Refresh => {
+            Some(view.catalog_credential_fence().ok_or(ACCOUNT_UNAVAILABLE)?)
+        }
+    };
     let lease = global_registry()
         .acquire(lock.id())
         .map_err(|_| RUNNER_UNAVAILABLE)?;
@@ -489,21 +492,47 @@ mod tests {
 
     #[tokio::test]
     async fn static_model_array_is_inspectable_but_never_marks_a_remote_refresh_fresh() {
+        use crate::plugin_package::account_registry::{Refusal, Registry};
+
         let fixture = setup(true, None).await;
         let runner = Arc::new(ModelsTestRunner::new(Ok(json!([{"id": "listed-only"}]))));
         install(&fixture, runner.clone());
-        assert_eq!(
-            read_models_for_pre_enrollment(
-                fixture.store.clone(),
-                fixture.data_dir.clone(),
+        let inspected = read_models_for_pre_enrollment(
+            fixture.store.clone(),
+            fixture.data_dir.clone(),
+            fixture.pre_enroll_id.clone(),
+            &fixture.lock,
+            2_000,
+            CatalogRead::Inspect,
+        )
+        .await
+        .unwrap();
+        assert_eq!(inspected.model_ids, model_ids(&["listed-only"]));
+        let registry = Registry::new(&fixture.store).unwrap();
+        let original = registry.catalog(&fixture.pre_enroll_id).unwrap();
+        let before = serde_json::to_value(original).unwrap();
+        let input = serde_json::from_value(json!({
+            "expected_account_revision": 1,
+            "expected_catalog_revision": 0,
+        }))
+        .unwrap();
+        let target = registry.catalog_sync_target(&fixture.pre_enroll_id, &input).unwrap();
+        let error = registry
+            .sync_runtime_catalog(
                 fixture.pre_enroll_id.clone(),
-                &fixture.lock,
-                2_000,
-                CatalogRead::Inspect,
+                input,
+                target,
+                Ok(inspected),
+                "fixture-admin".to_owned(),
             )
-            .await
-            .map(RuntimeCatalogModels::into_model_ids),
-            Ok(model_ids(&["listed-only"]))
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Refusal>(),
+            Some(Refusal::Conflict)
+        ));
+        assert_eq!(
+            serde_json::to_value(registry.catalog(&fixture.pre_enroll_id).unwrap()).unwrap(),
+            before
         );
         assert_eq!(sync(&fixture, 2_000).await, Err("protocol"));
         runner.set_result(Err(RuntimeFailure::new("forbidden", "denied", false)));
@@ -700,7 +729,9 @@ mod tests {
         let target = registry
             .catalog_sync_target(&fixture.pre_enroll_id, &input)
             .unwrap();
-        let runner = Arc::new(ModelsTestRunner::new(Ok(models_json(&model_ids(&["stale"])))));
+        let runner = Arc::new(ModelsTestRunner::new(Ok(models_json(&model_ids(&[
+            "stale",
+        ])))));
         install(&fixture, runner.clone());
 
         let stale = super::read_models_for_pre_enrollment(
@@ -781,7 +812,10 @@ mod tests {
         assert_eq!(saved["model_ids"], json!(["new-generation"]));
         assert_eq!(saved["sync_state"], json!("fresh"));
         assert_eq!(saved["catalog_revision"], json!(2));
-        assert_eq!(independent.list(audit_prefix).unwrap().len(), prior_audit.len() + 1);
+        assert_eq!(
+            independent.list(audit_prefix).unwrap().len(),
+            prior_audit.len() + 1
+        );
         let seen = runner.seen();
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[1].method, METHOD_MODELS_REFRESH);
