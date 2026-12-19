@@ -1,4 +1,4 @@
-//! Runtime-backed `models.list` sync for pre-enrollment-mapped provider
+//! Runtime-backed model catalog reads for pre-enrollment-mapped provider
 //! accounts.
 //!
 //! The sync resolves the pre-enrollment UUID to its mapped provider account
@@ -11,12 +11,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::login_runtime::binding_source_lock;
 use super::provider_accounts::{ProviderAccounts, Status};
 use super::source_match::source_locks::Lock;
-use crate::plugin_runtime::auth::{parse_models_list, METHOD_MODELS_LIST};
+use crate::plugin_runtime::auth::{
+    parse_declared_model_ids, parse_models_list, METHOD_MODELS_LIST, METHOD_MODELS_REFRESH,
+};
 use crate::plugin_runtime::{
     failure_code, global_registry, invoke_provider_auth, ProviderAuthBinding, ProviderAuthCall,
     RuntimeFailure,
@@ -55,18 +57,27 @@ fn map_runtime_failure(failure: &RuntimeFailure) -> &'static str {
     }
 }
 
-/// Fetches the remote model ids for a mapped pre-enrollment account through
-/// the isolated plugin runtime's `models.list` method.
+#[derive(Clone, Copy)]
+pub(crate) enum CatalogRead {
+    LegacySync,
+    Inspect,
+    Refresh,
+}
+
+/// Inspect (`models.list`) and refresh (`models.refresh`) never fall back
+/// to one another. AIGX v1 legacy sync alone selects the old remote-list
+/// dialect explicitly. Static model arrays can only be shown for inspection.
 ///
 /// Error codes are fixed and non-leaking: `account_unavailable`,
 /// `runner_unavailable`, `forbidden`, `protocol`, `timeout`, `worker_failed`
 /// or `invalid_models`.
-pub(crate) async fn sync_models_for_pre_enrollment(
+pub(crate) async fn read_models_for_pre_enrollment(
     store: Arc<FileStore>,
     data_dir: PathBuf,
     pre_enroll_account_id: String,
     expected_lock: &Lock,
     now_ms: u64,
+    mode: CatalogRead,
 ) -> Result<Vec<String>, &'static str> {
     const ACCOUNT_UNAVAILABLE: &str = "account_unavailable";
     const RUNNER_UNAVAILABLE: &str = "runner_unavailable";
@@ -111,18 +122,57 @@ pub(crate) async fn sync_models_for_pre_enrollment(
         package_sha256: Some(lock.archive_sha256().to_owned()),
         source_lock: binding_source_lock(lock),
     };
-    let params = json!({
+    let mut params = json!({
         "provider": view.provider(),
         "account": provider_account_id.as_str(),
     });
-    let call = ProviderAuthCall::new(binding, METHOD_MODELS_LIST, params, MODELS_TIMEOUT);
+    let method = match mode {
+        CatalogRead::LegacySync | CatalogRead::Inspect => METHOD_MODELS_LIST,
+        CatalogRead::Refresh => {
+            params["force"] = json!(true);
+            METHOD_MODELS_REFRESH
+        }
+    };
+    let started = std::time::Instant::now();
+    let call = ProviderAuthCall::new(binding, method, params, MODELS_TIMEOUT);
     let outcome = invoke_provider_auth(&lease, call)
         .await
         .map_err(|failure| map_runtime_failure(&failure))?;
-    let ids =
-        parse_models_list(&outcome.result).map_err(|failure| map_runtime_failure(&failure))?;
+    let ids = match mode {
+        CatalogRead::Inspect => parse_declared_model_ids(&outcome.result),
+        CatalogRead::LegacySync => parse_models_list(&outcome.result),
+        CatalogRead::Refresh => {
+            let receipt = &outcome.result;
+            match receipt.get("refreshed").and_then(Value::as_bool) {
+                Some(true) => {}
+                Some(false) => return Err("not_refreshed"),
+                None => return Err("protocol"),
+            }
+            let ids = parse_models_list(&outcome.result)
+                .map_err(|failure| map_runtime_failure(&failure))?;
+            let count = receipt.get("count").and_then(Value::as_u64);
+            if count != Some(ids.len() as u64) {
+                return Err("protocol");
+            }
+            Ok(ids)
+        }
+    }
+    .map_err(|failure| map_runtime_failure(&failure))?;
     if !valid_models(&ids) {
         return Err("invalid_models");
+    }
+    // Recheck after the await: a credential may have been disabled, renewed
+    // or expired while the plugin was returning a syntactically valid list.
+    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let current = accounts
+        .find_by_pre_enrollment(&pre_enroll_account_id, now_ms.saturating_add(elapsed))
+        .map_err(|_| ACCOUNT_UNAVAILABLE)?;
+    if current.id() != view.id()
+        || current.generation() != view.generation()
+        || !current.dispatch_eligible()
+        || current.source_lock() != expected_lock
+    {
+        return Err(ACCOUNT_UNAVAILABLE);
     }
     Ok(ids)
 }
@@ -134,7 +184,6 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use serde_json::{json, Value};
     use uuid::Uuid;
 
     use crate::plugin_package::provider_accounts::{
@@ -156,6 +205,8 @@ mod tests {
 
     fn models_json(ids: &[String]) -> Value {
         json!({
+            "refreshed": true,
+            "count": ids.len(),
             "models": ids
                 .iter()
                 .map(|id| json!({"id": id.as_str()}))
@@ -176,6 +227,7 @@ mod tests {
         digest: Option<String>,
         result: Mutex<Result<Value, RuntimeFailure>>,
         seen: Mutex<Vec<SeenCall>>,
+        before_return: Option<Box<dyn Fn() + Send + Sync>>,
     }
 
     impl ModelsTestRunner {
@@ -185,6 +237,7 @@ mod tests {
                 digest: Some(digest()),
                 result: Mutex::new(result),
                 seen: Mutex::new(Vec::new()),
+                before_return: None,
             }
         }
 
@@ -227,6 +280,9 @@ mod tests {
                 params: request.params.clone(),
                 context: request.context.clone(),
             });
+            if let Some(hook) = &self.before_return {
+                hook();
+            }
             self.result.lock().unwrap().clone()
         }
     }
@@ -353,12 +409,13 @@ mod tests {
     }
 
     async fn sync(fixture: &Fixture, now_ms: u64) -> Result<Vec<String>, &'static str> {
-        sync_models_for_pre_enrollment(
+        read_models_for_pre_enrollment(
             fixture.store.clone(),
             fixture.data_dir.clone(),
             fixture.pre_enroll_id.clone(),
             &fixture.lock,
             now_ms,
+            CatalogRead::Refresh,
         )
         .await
     }
@@ -374,7 +431,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catalog_sync_models_list_binds_pre_enrollment_account_and_returns_ids() {
+    async fn catalog_refresh_binds_pre_enrollment_account_and_returns_ids() {
         let fixture = setup(true, None).await;
         let runner = Arc::new(ModelsTestRunner::new(Ok(models_json(&model_ids(&[
             "model-a", "model-b",
@@ -387,10 +444,10 @@ mod tests {
 
         let seen = runner.seen();
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].method, METHOD_MODELS_LIST);
+        assert_eq!(seen[0].method, METHOD_MODELS_REFRESH);
         assert_eq!(
             seen[0].params,
-            json!({"provider": "provider-a", "account": fixture.account_id.as_str()})
+            json!({"provider": "provider-a", "account": fixture.account_id.as_str(), "force": true})
         );
         let context = seen[0].context.as_ref().unwrap();
         assert_eq!(context.tenant_id, "tenant-a");
@@ -400,6 +457,106 @@ mod tests {
             context.source_lock.as_deref(),
             Some(expected_evidence.as_str())
         );
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn static_model_array_is_inspectable_but_never_marks_a_remote_refresh_fresh() {
+        let fixture = setup(true, None).await;
+        let runner = Arc::new(ModelsTestRunner::new(Ok(json!([{"id": "listed-only"}]))));
+        install(&fixture, runner.clone());
+        assert_eq!(
+            read_models_for_pre_enrollment(
+                fixture.store.clone(),
+                fixture.data_dir.clone(),
+                fixture.pre_enroll_id.clone(),
+                &fixture.lock,
+                2_000,
+                CatalogRead::Inspect,
+            )
+            .await,
+            Ok(model_ids(&["listed-only"]))
+        );
+        assert_eq!(sync(&fixture, 2_000).await, Err("protocol"));
+        runner.set_result(Err(RuntimeFailure::new("forbidden", "denied", false)));
+        assert_eq!(sync(&fixture, 2_000).await, Err("forbidden"));
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].method, METHOD_MODELS_LIST);
+        assert_eq!(seen[1].method, METHOD_MODELS_REFRESH);
+        assert_eq!(seen[2].method, METHOD_MODELS_REFRESH);
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn refresh_requires_same_response_receipt_but_legacy_remote_list_still_works() {
+        let fixture = setup(true, None).await;
+        let remote = json!({
+            "models": [{"id": "legacy"}],
+            "meta": {"remote": true, "refreshed_at": 23}
+        });
+        let runner = Arc::new(ModelsTestRunner::new(Ok(remote.clone())));
+        install(&fixture, runner.clone());
+        assert_eq!(
+            read_models_for_pre_enrollment(
+                fixture.store.clone(),
+                fixture.data_dir.clone(),
+                fixture.pre_enroll_id.clone(),
+                &fixture.lock,
+                2_000,
+                CatalogRead::LegacySync,
+            )
+            .await,
+            Ok(model_ids(&["legacy"]))
+        );
+        assert_eq!(sync(&fixture, 2_000).await, Err("protocol"));
+        for (receipt, expected) in [
+            (json!({"refreshed": true}), "protocol"),
+            (json!({"refreshed": true, "count": 9}), "protocol"),
+            (json!({"refreshed": false, "count": 1}), "not_refreshed"),
+        ] {
+            let mut result = remote.clone();
+            for (field, value) in receipt.as_object().unwrap() {
+                result[field.as_str()] = value.clone();
+            }
+            runner.set_result(Ok(result));
+            assert_eq!(sync(&fixture, 2_000).await, Err(expected));
+        }
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 5);
+        assert_eq!(seen[0].method, METHOD_MODELS_LIST);
+        assert!(seen[0].params.get("force").is_none());
+        for call in &seen[1..] {
+            assert_eq!(call.method, METHOD_MODELS_REFRESH);
+        }
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn late_models_after_provider_account_disable_are_not_returned() {
+        let fixture = setup(true, None).await;
+        let store = fixture.store.clone();
+        let dir = fixture.data_dir.clone();
+        let account_id = fixture.account_id.clone();
+        let mut runner = ModelsTestRunner::new(Ok(models_json(&model_ids(&["late"]))));
+        runner.before_return = Some(Box::new(move || {
+            ProviderAccounts::new(&store, dir.clone())
+                .unwrap()
+                .disable(
+                    "tenant-a",
+                    &account_id,
+                    ActionInput {
+                        expected_revision: 2,
+                        actor: "fixture-admin".to_owned(),
+                    },
+                    2_001,
+                )
+                .unwrap();
+        }));
+        let runner = Arc::new(runner);
+        install(&fixture, runner.clone());
+        assert_eq!(sync(&fixture, 2_000).await, Err("account_unavailable"));
+        assert_eq!(runner.seen().len(), 1);
         cleanup(&fixture);
     }
 
@@ -489,12 +646,13 @@ mod tests {
     async fn catalog_sync_models_fails_closed_without_account_or_matching_runner() {
         // Unknown pre-enrollment mapping.
         let fixture = setup(true, None).await;
-        let unknown = sync_models_for_pre_enrollment(
+        let unknown = read_models_for_pre_enrollment(
             fixture.store.clone(),
             fixture.data_dir.clone(),
             Uuid::new_v4().to_string(),
             &fixture.lock,
             2_000,
+            CatalogRead::Refresh,
         )
         .await;
         assert_eq!(unknown, Err("account_unavailable"));
@@ -513,12 +671,13 @@ mod tests {
             let mut evidence = serde_json::to_value(&fixture.lock).unwrap();
             evidence[field] = value;
             let mismatched = serde_json::from_value(evidence).unwrap();
-            let result = sync_models_for_pre_enrollment(
+            let result = read_models_for_pre_enrollment(
                 fixture.store.clone(),
                 fixture.data_dir.clone(),
                 fixture.pre_enroll_id.clone(),
                 &mismatched,
                 2_000,
+                CatalogRead::Refresh,
             )
             .await;
             assert_eq!(result, Err("account_unavailable"), "{field}");

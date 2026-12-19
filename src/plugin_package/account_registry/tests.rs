@@ -1267,3 +1267,128 @@ fn route_rollback_journals_the_source_and_only_prunes_old_configurations() {
     assert_eq!(entry["revision"], 3);
     assert_eq!(entry["actor_id"], ACTOR);
 }
+
+#[test]
+fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let first_account = {
+        let store = FileStore::open(dir.path().to_owned()).unwrap();
+        let account = enroll(&store);
+        let registry = Registry::with_runtime(&store, true).unwrap();
+        stage(&registry, &account.id, 0, &["shared"]);
+        shared_approval(&registry, &account.id, 1);
+        configure_channel(
+            &registry,
+            "request-io",
+            0,
+            PluginRouteMode::Ordinary,
+            vec![route_account(
+                &account.id,
+                PluginRouteRole::Primary,
+                1,
+                1,
+                true,
+            )],
+        )
+        .unwrap();
+        validate_catalog(&registry, &account.id, 2);
+        change(&registry, &account.id, 2, "publish", json!({})).unwrap();
+        account
+    };
+
+    // Reopen the same durable fixture with a new per-store cache identity.
+    // No list, catalog, route preview or other admin read warms this cache.
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    let select = || registry.published_bindings_for("shared-public").unwrap();
+    let recheck = |binding: &PluginRouteBinding| {
+        registry.recheck_route_channel(
+            &binding.account_id,
+            binding.route_version,
+            &binding.public_model,
+            &binding.model_id,
+            &binding.plugin_id,
+        )
+    };
+
+    let before = store.get_calls();
+    let first = select();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].account_id, first_account.id);
+    assert_eq!(recheck(&first[0]).unwrap(), first[0]);
+    let cold_reads = store.get_calls() - before;
+
+    let before = store.get_calls();
+    for _ in 0..20 {
+        assert_eq!(select(), first);
+        assert_eq!(recheck(&first[0]).unwrap(), first[0]);
+    }
+    let hot_reads = store.get_calls() - before;
+
+    let mut last_binding = first[0].clone();
+    let mut revision_reads = Vec::new();
+    for revision in 1..=8 {
+        let available = revision % 2 == 0;
+        configure_channel(
+            &registry,
+            "request-io",
+            revision,
+            PluginRouteMode::Ordinary,
+            vec![route_account(
+                &first_account.id,
+                PluginRouteRole::Primary,
+                1,
+                1,
+                available,
+            )],
+        )
+        .unwrap();
+        let before = store.get_calls();
+        // Fence the previous binding even when the account ID will be reused.
+        assert_eq!(recheck(&last_binding).unwrap_err(), "route_version_changed");
+        let current = select();
+        if available {
+            assert_eq!(current.len(), 1);
+            assert_eq!(recheck(&current[0]).unwrap(), current[0]);
+            last_binding = current[0].clone();
+        } else {
+            assert!(current.is_empty());
+        }
+        revision_reads.push(store.get_calls() - before);
+    }
+    registry
+        .revoke(
+            first_account.id.clone(),
+            RevokeInput {
+                expected_revision: 1,
+            },
+            ACTOR.into(),
+        )
+        .unwrap();
+    let before = store.get_calls();
+    assert!(recheck(&last_binding).is_err());
+    assert!(select().is_empty());
+    let revoked_reads = store.get_calls() - before;
+
+    eprintln!(
+        "plugin request registry reads: restart={cold_reads} steady={hot_reads} \
+         after_admin_revisions={revision_reads:?} after_revoke={revoked_reads}"
+    );
+    // Do not freeze the existing nonzero read counts into passing CI.
+    // Turn on the real zero-read rollout gate only on candidate implementations.
+    if std::env::var("AIGX_TEST_PLUGIN_ROUTE_ZERO_READS").as_deref() == Ok("1") {
+        assert_eq!(cold_reads, 0, "cold lookup touched plugin registry storage");
+        assert_eq!(
+            hot_reads, 0,
+            "steady lookup touched plugin registry storage"
+        );
+        assert!(
+            revision_reads.iter().all(|reads| *reads == 0),
+            "lookup after authoritative updates touched plugin registry storage"
+        );
+        assert_eq!(
+            revoked_reads, 0,
+            "post-revoke lookup touched registry storage"
+        );
+    }
+}

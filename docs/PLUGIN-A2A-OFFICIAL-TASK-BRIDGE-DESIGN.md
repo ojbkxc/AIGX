@@ -1,6 +1,12 @@
-# 设计草案：从 A2A 官方定时任务目录到 AIGX 验签预览
+# 从 A2A 官方定时任务目录到 AIGX 验签预览
 
-**仅设计，不启用路线。** 依赖 [#127](https://github.com/ojbkxc/AIGX/pull/127) 的只读发现、最后可用快照和修订围栏，以及 [#129](https://github.com/ojbkxc/AIGX/pull/129) 的显式 `a2a_task_v1` 验签。两者的共同契约完成独立评审并进入主分支前，不接入新的下载/准入实现。当前 UI 的目录卡仍只读，不能把“已发现”当作“可安装”。
+**阶段一为只读验签，不批准、不安装、不执行。** 基于 [#127](https://github.com/ojbkxc/AIGX/pull/127) 的目录发现和 [#129](https://github.com/ojbkxc/AIGX/pull/129) 的独立 `a2a_task_v1` 校验器。只有明确配置该格式和可信公钥的原样官方 CDN URL 会使用这里的直连收集路径；普通自定义/社区源保持现状。刷新会写入快照；下面的验签请求不写安装库、内容库、审批记录或任何执行状态。
+
+**管理员入口**：`POST /api/plugins/sources/{id}/upstream-task/verify`。JSON 接收 `plugin_id`、`version`、`release_ref`、`archive_sha256`、`expected_source_revision`、`expected_snapshot_revision`、`expected_catalog_sha256`，不接收 URL。必须先从原样官方 URL 重新刷新；以前没有 `official_task_transport` 的快照不适用。快照变更或来源修订变化时要求重新选择；坏刷新保留最后有效快照，但不能给旧的预览或旧修订补发新权限。代理、重定向、非直接 200、超限或无法绑定经过核查的 TLS 对端，均阻止获取，不尝试备用地址。
+
+响应模式为 `official_a2a_task_verification_read_only`，永久是 `preview_saved=false`、`install_approved=false`、`runtime_authorized=false`。申请的 ZIP pin 在 `declared_archive_sha256`，匹配时才返回 `archive_sha256`；只有实际 ZIP 大小/摘要、精确 ID/版本、原始脚本和受选发布者签名及任务权限声明通过，才返回模块摘要和 `module_binding=matched_publisher_signature`。失败查看 `verification_state`、`signature_state`、`signature_detail`。没有 `preview_revision`，不能把此响应提交给批准接口。当前 UI 的目录卡仍只读，不能把“已发现”或“验签证据”当作“可安装”。
+
+**阶段二仍未纳入本变更**：持久化独立的发布者模块绑定证据，校验精确 publisher key/来源快照/已固定版本/权限，并打通显式批准和启用。阶段一不记录每次只读请求，所以不保证跨重启记住“只核验、未批准”过的版本历史。已经保存的审批预览或已批准版本有不同 ZIP pin 时，阶段一会拒绝冲突候选。
 
 ## 已核对的输入
 
@@ -8,7 +14,7 @@
 - 此次三条官方定时任务均声明 `protocol=1`、`requireSigned=true`，发布资产提供版本化文件名、固定 release tag、大小、`sha256:<hex>` 和官方分发链接，没有给出独立的脚本 SHA-256。发现层可以预测 ZIP 的确切 pin，**不能拿它当作已知的脚本 pin**。
 - 已实测 [AI Status Watch 1.0.0 的官方直链](https://agent2api.dev/downloads/plugins/agent2api-task-ai-status-watch/task-ai-status-watch-v1.0.0/agent2api-task-ai-status-watch-1.0.0-task-script.zip)：不开启跟随跳转取得 10,625 字节，SHA-256 `06eb45d958cf3e5f67d464aa27e1fa91ea353d48582d191870d1a286d0149256`。[#129 原包验签预览](https://github.com/ojbkxc/AIGX/actions/runs/50458419489/job/155692149448)使用真实包和受选公钥通过；没有批准、启用或调用。不能以此假定任意将来直链都会返回 200 或任意候选具备兼容能力。
 
-## v1 范围与阶段
+## 完整桥接范围（含后续审批设计）
 
 1. **来源设定（管理员，一次）**：仅精确 `https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json`，显式、固定 `a2a_task_v1` 和经独立核对的信任密钥。没有内建自动信任，已有默认分离签名配置不会自动转换；发现来源可保持只读，需要一个明确配置的任务验签源。社区、脚本、非任务和未知协议沿用原有只读/阻塞状态。
 2. **发现（无下载）**：在上游条目已启用、明确要求签名、为 `scheduled_task` / 协议 v1、非草稿时，查找唯一、可表示的确切 ZIP 候选。候选由来源 ID/修订、快照号/摘要、插件 ID、版本、release tag、ZIP 大小/SHA-256 和**受控分发路径**一起识别。冲突项不得猜测、折叠为同一个最新版本或改用旧包。
@@ -47,4 +53,4 @@ https://agent2api.dev/downloads/plugins/{id}/{tag}/{id}-{version}-task-script.zi
 | 相同版本不同摘要；下载前后更新快照或来源密钥；重复提交同一预览 | 版本冲突或修订过期可见，不覆盖审批。已验证同一 pin 可安全重读，审批必须重新确认适用的确切证据。 |
 | 一般自定义、默认分离签名、社区、WASM、采集器和喜鹊 | 不扩大权限、不采用新模式，也不被静默归为可安装；维持各自的覆盖和负例。 |
 
-先合入并验证 #127 与 #129，再从上述窄范围实施。自动刷新可以另设只读策略，审批/启用不得默认自动化。更广泛的原包兼容和正式运行应独立验收。
+自动刷新可以另设只读策略，审批/启用不得默认自动化。更广泛的原包兼容和正式运行应独立验收。

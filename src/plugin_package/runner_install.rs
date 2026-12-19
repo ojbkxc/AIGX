@@ -512,6 +512,7 @@ mod tests {
                 SourceInput {
                     url: SOURCE_URL.to_owned(),
                     trusted_keys: vec![],
+                    signature_format: None,
                     expected_revision: 0,
                 },
                 "admin-a".to_owned(),

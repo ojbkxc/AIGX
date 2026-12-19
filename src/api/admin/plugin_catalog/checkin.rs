@@ -115,6 +115,10 @@ pub(crate) async fn detail(
 #[path = "checkin_history.rs"]
 mod history_page;
 
+#[cfg(feature = "sqlite-kv")]
+#[path = "checkin_activity_reference.rs"]
+mod activity_reference;
+
 pub(crate) async fn history_index(State(state): State<AppState>, request: Request) -> Reply {
     let _actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
@@ -193,6 +197,23 @@ pub(crate) async fn calendar(
     #[cfg(not(feature = "sqlite-kv"))]
     {
         let _ = (state, id, request, actor);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn activity_capability(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::activity_capability(&state, &id)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id);
         Err(unavailable())
     }
 }
@@ -642,6 +663,32 @@ mod enabled {
             serde_json::json!({"mode":"fixed_local_calendar_window", "status":status, "calendar":cal,
             "rolling_windows_supported":false, "catch_up":false}),
         ))
+    }
+
+    pub(super) fn activity_capability(state: &AppState, id: &str) -> Reply {
+        let account = load_account(state.alert_store.as_ref(), id)?;
+        let authority = account_authority(&account);
+        let reference = activity_reference::find(
+            &authority.plugin_id,
+            &authority.plugin_version,
+            &authority.package_digest,
+        );
+        // Neither an account declaration nor a known package opens a reward
+        // execution path. A generic claims bit cannot identify any reward.
+        Ok(no_store(serde_json::json!({
+            "mode": "read_only_provider_activity_reference",
+            "account_id": authority.account_id,
+            "account_active": authority.active,
+            "plugin_id": authority.plugin_id,
+            "plugin_version": authority.plugin_version,
+            "archive_sha256": authority.package_digest,
+            "evidence": if reference.is_some() { "pinned_publisher_reference" } else { "unreviewed_release" },
+            "reference": reference,
+            "runtime_verified": false,
+            "manual_reward_claim_supported": false,
+            "scheduled_reward_claim_supported": false,
+            "customer_checkin_separate": true,
+        })))
     }
 
     pub(super) async fn capability(

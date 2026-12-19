@@ -1,7 +1,8 @@
-//! Standalone test-only Magpie discovery contract. This module cannot publish a
+//! Magpie identity reconciliation shared by the read-only launch proof. It cannot publish a
 //! provider or acquire a runner. Runtime admission stays blocked until a trusted
 //! launcher can bind both reports to a verified worker/package generation.
 
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_PACKAGES: usize = 64;
@@ -9,42 +10,44 @@ const MAX_PROVIDERS_PER_PACKAGE: usize = 64;
 const MAX_PROVIDERS_TOTAL: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Session {
-    generation: u64,
-    nonce: [u8; 16],
+pub(super) struct Session {
+    pub(super) generation: u64,
+    pub(super) nonce: [u8; 16],
 }
 
-struct InitReport {
-    session: Session,
-    providers: Vec<String>,
+pub(super) struct InitReport {
+    pub(super) session: Session,
+    pub(super) providers: Vec<String>,
 }
 
-struct PackagesReport {
-    session: Session,
-    packages: Vec<Package>,
+pub(super) struct PackagesReport {
+    pub(super) session: Session,
+    pub(super) packages: Vec<Package>,
 }
 
-struct Package {
-    id: String, // Host-assigned install ID, not an npm name or provider ID.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Package {
+    pub(super) id: String, // Host-assigned install ID, not an npm name or provider ID.
     providers: Vec<String>,
     aliases: Vec<(String, String)>, // Raw ordered pairs, preserve duplicates.
     execution_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Owner {
+pub(super) struct Owner {
     package: String,
     original: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Snapshot {
-    generation: u64,
-    owners: BTreeMap<String, Owner>,
+pub(super) struct Snapshot {
+    pub(super) generation: u64,
+    pub(super) owners: BTreeMap<String, Owner>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Refusal {
+pub(super) enum Refusal {
     StaleSession,
     InvalidPackages,
     InvalidProviders,
@@ -66,7 +69,7 @@ fn ids(values: &[String]) -> Option<BTreeSet<&str>> {
     (unique.len() == values.len() && unique.iter().all(|id| valid_id(id))).then_some(unique)
 }
 
-fn reconcile(
+pub(super) fn reconcile(
     previous: &Snapshot,
     expected: Session,
     expected_packages: &BTreeSet<String>,

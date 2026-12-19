@@ -17,7 +17,7 @@ fn key_pair() -> ring::signature::Ed25519KeyPair {
     ring::signature::Ed25519KeyPair::from_seed_unchecked(&SEED).unwrap()
 }
 
-fn public_key_input(key_id: &str) -> TrustedKeyInput {
+pub(super) fn public_key_input(key_id: &str) -> TrustedKeyInput {
     TrustedKeyInput {
         key_id: key_id.to_owned(),
         public_key: hex::encode(key_pair().public_key().as_ref()),
@@ -98,6 +98,7 @@ fn install_source(
             SourceInput {
                 url: SOURCE_URL.to_owned(),
                 trusted_keys,
+                signature_format: None,
                 expected_revision: 0,
             },
             "admin-a".to_owned(),
@@ -174,6 +175,7 @@ fn source_configuration_enforces_https_domain_revision_and_persists() {
                     SourceInput {
                         url: url.to_owned(),
                         trusted_keys: vec![],
+                        signature_format: None,
                         expected_revision: 0,
                     },
                     "admin-a".to_owned(),
@@ -189,6 +191,7 @@ fn source_configuration_enforces_https_domain_revision_and_persists() {
             SourceInput {
                 url: SOURCE_URL.to_owned(),
                 trusted_keys: vec![public_key_input("release-key")],
+                signature_format: None,
                 expected_revision: 0,
             },
             "admin-a".to_owned(),
@@ -204,6 +207,7 @@ fn source_configuration_enforces_https_domain_revision_and_persists() {
                 SourceInput {
                     url: SOURCE_URL.to_owned(),
                     trusted_keys: vec![],
+                    signature_format: None,
                     expected_revision: 0,
                 },
                 "admin-a".to_owned(),
@@ -221,6 +225,7 @@ fn source_configuration_enforces_https_domain_revision_and_persists() {
                     public_key_input("second-key"),
                     public_key_input("first-key"),
                 ],
+                signature_format: None,
                 expected_revision: 1,
             },
             "admin-b".to_owned(),
@@ -242,6 +247,7 @@ fn source_configuration_enforces_https_domain_revision_and_persists() {
                 SourceInput {
                     url: SOURCE_URL.to_owned(),
                     trusted_keys: vec![],
+                    signature_format: None,
                     expected_revision: 1,
                 },
                 "admin-a".to_owned(),
@@ -706,15 +712,35 @@ fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
     let registry = Registry::new(&store).unwrap();
     let a_zip = perform_zip("alpha", "1.0.0", &["clock.v1"], &[]);
     let b_zip = perform_zip("beta", "2.0.0", &["clock.v1"], &[]);
+    let beta_entry = json!({
+        "id": "beta", "category": "agent", "version": "2.0.0",
+        "asset": release("2.0.0", &b_zip, Some(&module_sha256()), None)["asset"]
+    });
     let bytes = catalog(json!([
         {"id": "alpha", "category": "agent", "version": "1.0.0",
          "asset": release("1.0.0", &a_zip, Some(&module_sha256()), None)["asset"]},
-        {"id": "beta", "category": "agent", "version": "2.0.0",
-         "asset": release("2.0.0", &b_zip, Some(&module_sha256()), None)["asset"]}
+        beta_entry
     ]));
-    install_source(&store, "custom", vec![], &bytes);
+    let source = install_source(&store, "custom", vec![], &bytes);
     let alpha = verify_release(&registry, "custom", "alpha", "1.0.0", &a_zip).unwrap();
     let beta = verify_release(&registry, "custom", "beta", "2.0.0", &b_zip).unwrap();
+    // No review token should expire just because the same source returned identical bytes.
+    let target = registry
+        .prepare_refresh(
+            "custom",
+            RefreshInput {
+                expected_revision: source.revision,
+            },
+        )
+        .unwrap();
+    let unchanged = registry
+        .record_refresh(target, &bytes, "admin-a".to_owned())
+        .unwrap();
+    assert_eq!(unchanged.revision, source.revision);
+    let original = source.snapshot.unwrap();
+    let unchanged = unchanged.snapshot.unwrap();
+    assert_eq!(unchanged.revision, original.revision);
+    assert_eq!(unchanged.catalog_sha256, original.catalog_sha256);
     let approved_alpha = registry
         .approve(
             "alpha".to_owned(),
@@ -791,7 +817,7 @@ fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
     .unwrap();
     assert_eq!(beta_json_before, beta_json_after);
 
-    // A fresh preview after a catalog refresh invalidates the old preview revision.
+    // Removing the uninstalled entry changes the catalog without changing Beta's package.
     let mut sources = registry.list_sources().unwrap();
     let source = sources.remove(0);
     let target = registry
@@ -802,14 +828,14 @@ fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
             },
         )
         .unwrap();
-    registry
-        .record_refresh(target, &bytes, "admin-a".to_owned())
+    let changed_bytes = catalog(json!([beta_entry]));
+    let refreshed = registry
+        .record_refresh(target, &changed_bytes, "admin-a".to_owned())
+        .unwrap()
+        .snapshot
         .unwrap();
-    let mut sources = registry.list_sources().unwrap();
-    let refreshed = sources.remove(0).snapshot.unwrap();
     assert_eq!(refreshed.revision, 2);
-    let new_preview = verify_release(&registry, "custom", "beta", "2.0.0", &b_zip).unwrap();
-    assert_eq!(new_preview.preview_revision, 2);
+    assert_ne!(refreshed.catalog_sha256, original.catalog_sha256);
     let beta_revision = registry
         .list_installs()
         .unwrap()
@@ -817,19 +843,96 @@ fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
         .find(|install| install.plugin_id == "beta")
         .unwrap()
         .revision;
-    let mut stale = approve_input("2.0.0", &new_preview);
+    let mut stale = approve_input("2.0.0", &beta);
     stale.expected_install_revision = beta_revision;
-    stale.expected_preview_revision = 1;
     assert!(matches!(
         registry
             .approve("beta".to_owned(), stale, "admin-a".to_owned())
             .unwrap_err()
             .downcast::<Refusal>(),
-        Ok(Refusal::Conflict) | Ok(Refusal::VersionEvidenceConflict)
+        Ok(Refusal::Conflict)
     ));
+    let new_preview = verify_release(&registry, "custom", "beta", "2.0.0", &b_zip).unwrap();
+    assert_eq!(new_preview.preview_revision, 2);
+    let mut refreshed_approval = approve_input("2.0.0", &new_preview);
+    refreshed_approval.expected_install_revision = beta_revision;
+    assert_eq!(
+        registry
+            .approve("beta".to_owned(), refreshed_approval, "admin-a".to_owned())
+            .unwrap()
+            .revision,
+        beta_revision
+    );
 
     // Only the plugin-center book exists; no native data-plane keys were touched.
     assert_eq!(store.list("").unwrap(), vec![KEY.to_owned()]);
+}
+
+#[test]
+fn unchanged_catalog_does_not_keep_pending_approval_after_publisher_key_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let zip = perform_zip("fixture", "1.0.0", &[], &[]);
+    let signed = release(
+        "1.0.0",
+        &zip,
+        Some(&module_sha256()),
+        Some(signature_for(&zip, "release-key", &key_pair())),
+    );
+    let bytes = catalog(json!([{
+        "id": "fixture", "category": "agent", "releases": [signed]
+    }]));
+    let source = install_source(
+        &store,
+        "custom",
+        vec![public_key_input("release-key")],
+        &bytes,
+    );
+    let preview = verify_release(&registry, "custom", "fixture", "1.0.0", &zip).unwrap();
+    assert_eq!(preview.signature_state, SignatureState::Verified);
+    let revised_source = registry
+        .save_source(
+            "custom".to_owned(),
+            SourceInput {
+                url: SOURCE_URL.to_owned(),
+                trusted_keys: vec![],
+                signature_format: None,
+                expected_revision: source.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let target = registry
+        .prepare_refresh(
+            "custom",
+            RefreshInput {
+                expected_revision: revised_source.revision,
+            },
+        )
+        .unwrap();
+    let revised_snapshot = registry
+        .record_refresh(target, &bytes, "admin-a".to_owned())
+        .unwrap()
+        .snapshot
+        .unwrap();
+    assert_eq!(revised_snapshot.catalog_sha256, preview.catalog_sha256);
+    assert_eq!(revised_snapshot.source_revision, revised_source.revision);
+    assert_ne!(revised_snapshot.revision, preview.snapshot_revision);
+    assert!(matches!(
+        registry
+            .approve(
+                "fixture".to_owned(),
+                approve_input("1.0.0", &preview),
+                "admin-a".to_owned(),
+            )
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    let next = verify_release(&registry, "custom", "fixture", "1.0.0", &zip).unwrap();
+    assert_eq!(next.signature_state, SignatureState::SignatureInvalid);
+    assert!(registry.list_installs().unwrap().is_empty());
 }
 
 #[test]
@@ -1168,4 +1271,314 @@ fn pinned_original_atomcode_rejects_missing_detached_signature() {
     ));
     assert!(registry.list_installs().unwrap().is_empty());
     eprintln!("pinned-original-atomcode-admission-refused: detached publisher signature missing");
+}
+
+pub(super) fn embedded_task_archive(
+    id: &str,
+    version: &str,
+    script: &[u8],
+    signature: Option<Value>,
+) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("pack.json", options).unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({
+            "id": id,
+            "version": version,
+            "category": "scheduled_task",
+            "target": "task-script",
+            "entry": "script.js",
+            "signature": signature,
+        }),
+    )
+    .unwrap();
+    zip.start_file("script.js", options).unwrap();
+    zip.write_all(script).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+pub(super) fn embedded_task_script(id: &str, version: &str) -> Vec<u8> {
+    let header = json!({
+        "id": id,
+        "version": version,
+        "name": "Test-only future task",
+        "defaultCron": "0 1 * * *",
+        "defaultTimezone": "UTC",
+        "permissions": {"domains": [], "notify": false, "captcha": false}
+    });
+    format!("/* @agent2api-task-plugin\r\n{header}\r\n*/\r\n// inert fixture\r\n").into_bytes()
+}
+
+pub(super) fn sign_embedded_task(id: &str, version: &str, module: &[u8]) -> Value {
+    let digest = hex::encode(Sha256::digest(module));
+    let message = format!("task-script-v1\n{id}\n{version}\n{digest}");
+    json!({
+        "algorithm": "ed25519",
+        "key_id": "task-ci-key",
+        "value": general_purpose::STANDARD.encode(key_pair().sign(message.as_bytes()).as_ref())
+    })
+}
+
+fn signed_task_catalog_release(version: &str, archive: &[u8], module_sha: &str) -> Value {
+    let mut value = release(version, archive, Some(module_sha), None);
+    value["asset"]["target"] = json!("task-script");
+    value
+}
+
+fn stage_task_format_source(
+    registry: &Registry<'_>,
+    source_id: &str,
+    signature_format: Option<SourceSignatureFormat>,
+    trusted_keys: Vec<TrustedKeyInput>,
+    entries: Value,
+) {
+    let configured = registry
+        .save_source(
+            source_id.to_owned(),
+            SourceInput {
+                url: SOURCE_URL.to_owned(),
+                trusted_keys,
+                signature_format,
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let target = registry
+        .prepare_refresh(
+            source_id,
+            RefreshInput {
+                expected_revision: configured.revision,
+            },
+        )
+        .unwrap();
+    registry
+        .record_refresh(target, &catalog(entries), "admin-a".to_owned())
+        .unwrap();
+}
+
+#[test]
+fn explicit_a2a_task_format_verifies_future_identity_without_a_fallback_or_auto_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::with_artifacts(&store, dir.path()).unwrap();
+    let id = format!("task-ci-{}", uuid::Uuid::new_v4().simple());
+    let cases = [
+        ("8.1.0", "verified_a2a_task_v1"),
+        ("8.2.0", "a2a_task_missing_signature"),
+        ("8.3.0", "a2a_task_unknown_key"),
+        ("8.4.0", "a2a_task_bad_signature"),
+        ("8.5.0", "a2a_task_signature_mixed_formats"),
+    ];
+    let mut bundles = Vec::new();
+    let mut releases = Vec::new();
+    for (version, detail) in cases {
+        let script = embedded_task_script(&id, version);
+        let mut signature = sign_embedded_task(&id, version, &script);
+        if detail == "a2a_task_unknown_key" {
+            signature["key_id"] = json!("untrusted-key");
+        }
+        if detail == "a2a_task_bad_signature" {
+            signature = sign_embedded_task(&id, version, b"not the approved script");
+        }
+        let archive = embedded_task_archive(
+            &id,
+            version,
+            &script,
+            (detail != "a2a_task_missing_signature").then_some(signature),
+        );
+        let mut release =
+            signed_task_catalog_release(version, &archive, &hex::encode(Sha256::digest(&script)));
+        if detail == "a2a_task_signature_mixed_formats" {
+            release["signature"] = signature_for(&archive, "task-ci-key", &key_pair());
+        }
+        releases.push(release);
+        bundles.push((version, detail, archive));
+    }
+    let entries = json!([{"id": id, "category": "scheduled_task", "releases": releases}]);
+    for (source_id, format) in [
+        ("signed-task", Some(SourceSignatureFormat::A2aTaskV1)),
+        ("detached", None),
+    ] {
+        stage_task_format_source(
+            &registry,
+            source_id,
+            format,
+            vec![public_key_input("task-ci-key")],
+            entries.clone(),
+        );
+    }
+    let changed_configuration = |format| {
+        registry.save_source(
+            "signed-task".to_owned(),
+            SourceInput {
+                url: SOURCE_URL.to_owned(),
+                trusted_keys: vec![public_key_input("task-ci-key")],
+                signature_format: format,
+                expected_revision: 1,
+            },
+            "admin-a".to_owned(),
+        )
+    };
+    assert!(changed_configuration(Some(SourceSignatureFormat::DetachedZipSha256)).is_err());
+
+    for (version, detail, archive) in &bundles {
+        let preview = verify_release(&registry, "signed-task", &id, version, archive).unwrap();
+        assert_eq!(preview.signature_format, SourceSignatureFormat::A2aTaskV1);
+        assert_eq!(preview.signature_detail, *detail);
+        assert!(registry.list_installs().unwrap().is_empty());
+        if *detail != "verified_a2a_task_v1" {
+            assert_eq!(
+                preview.verification_state,
+                VerificationState::SignatureInvalid
+            );
+            assert!(registry
+                .approve(
+                    id.clone(),
+                    approve_input(version, &preview),
+                    "admin-a".to_owned()
+                )
+                .is_err());
+        }
+    }
+    let (version, _, archive) = &bundles[0];
+    let default_mode = verify_release(&registry, "detached", &id, version, archive).unwrap();
+    assert_eq!(
+        default_mode.verification_state,
+        VerificationState::SignatureInvalid
+    );
+    assert_eq!(
+        default_mode.signature_detail,
+        "package_signature_requires_catalog_detached_signature"
+    );
+    let changed = verify_release(&registry, "signed-task", &id, version, &bundles[1].2).unwrap();
+    assert_eq!(
+        changed.verification_state,
+        VerificationState::DigestMismatch
+    );
+    let preview = verify_release(&registry, "signed-task", &id, version, archive).unwrap();
+    assert_eq!(preview.verification_state, VerificationState::Verified);
+    assert_eq!(
+        preview.module_digest_state,
+        ModuleDigestState::MatchedCatalog
+    );
+    let mut approval = approve_input(version, &preview);
+    approval.acknowledge_unsigned = false;
+    let install = registry
+        .approve(id.clone(), approval, "admin-a".to_owned())
+        .unwrap();
+    assert_eq!(install.state, PluginState::Approved);
+    assert_eq!(install.active_version, None);
+    let enabled = registry
+        .enable(
+            id,
+            VersionActionInput {
+                expected_revision: install.revision,
+                version: (*version).to_owned(),
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(enabled.state, PluginState::Enabled);
+    assert_eq!(
+        enabled
+            .versions
+            .get(*version)
+            .unwrap()
+            .approval
+            .signature_format,
+        SourceSignatureFormat::A2aTaskV1
+    );
+}
+
+#[test]
+#[ignore = "read-only pinned publisher task fixture in hosted CI"]
+fn pinned_official_status_watch_verifies_with_explicit_a2a_task_format() {
+    const ID: &str = "agent2api-task-ai-status-watch";
+    const VERSION: &str = "1.0.0";
+    const ARCHIVE: &str = "06eb45d958cf3e5f67d464aa27e1fa91ea353d48582d191870d1a286d0149256";
+    const MODULE: &str = "a40a225d578f8d2f79c7e747ae374c0b059ad3eaee491447b2a5c3ae9690c5c8";
+    let archive = std::env::var_os("AIGX_TEST_PINNED_SIGNED_TASK_ZIP").unwrap();
+    let mut bytes = Vec::new();
+    use std::io::Read as _;
+    std::fs::File::open(archive)
+        .unwrap()
+        .take(10_626)
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes.len(), 10_625);
+    assert_eq!(hex::encode(Sha256::digest(&bytes)), ARCHIVE);
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    stage_task_format_source(
+        &registry,
+        "official-task-fixture",
+        Some(SourceSignatureFormat::A2aTaskV1),
+        vec![TrustedKeyInput {
+            key_id: "official-2026".to_owned(),
+            public_key: "7cdac378ff9bf23b72ae1b686f19859b3c802c26eed13c699f7df39f027352d6"
+                .to_owned(),
+        }],
+        json!([{
+            "id": ID, "category": "scheduled_task",
+            "releases": [signed_task_catalog_release(VERSION, &bytes, MODULE)],
+        }]),
+    );
+    let preview = verify_release(&registry, "official-task-fixture", ID, VERSION, &bytes).unwrap();
+    assert_eq!(preview.verification_state, VerificationState::Verified);
+    assert_eq!(preview.signature_detail, "verified_a2a_task_v1");
+    assert_eq!(preview.module_sha256.as_deref(), Some(MODULE));
+    assert!(registry.list_installs().unwrap().is_empty());
+    eprintln!("official-status-watch-a2a-task-verified runtime_authorized=false");
+}
+
+#[test]
+fn a2a_task_mode_requires_keys_and_a_pinned_scheduled_task_before_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    assert!(registry
+        .save_source(
+            "no-keys".to_owned(),
+            SourceInput {
+                url: SOURCE_URL.to_owned(),
+                trusted_keys: Vec::new(),
+                signature_format: Some(SourceSignatureFormat::A2aTaskV1),
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .is_err());
+    let id = "future-nontask";
+    let version = "1.2.3";
+    let archive = perform_zip(id, version, &[], &[]);
+    stage_task_format_source(
+        &registry,
+        "scoped",
+        Some(SourceSignatureFormat::A2aTaskV1),
+        vec![public_key_input("task-ci-key")],
+        json!([
+            {"id": id, "category": "agent", "releases": [release(version, &archive, Some(&module_sha256()), None)]},
+            {"id": "no-module-pin", "category": "scheduled_task", "releases": [{
+                "version": "1.2.3",
+                "asset": {"url": ASSET_URL, "size": 10, "sha256": "11".repeat(32), "target": "task-script"}
+            }]}
+        ]),
+    );
+    for plugin_id in [id, "no-module-pin"] {
+        assert!(registry
+            .prepare_verify(
+                "scoped".to_owned(),
+                VerifyInput {
+                    plugin_id: plugin_id.to_owned(),
+                    version: version.to_owned(),
+                    expected_source_revision: 1,
+                    expected_snapshot_revision: 1,
+                },
+            )
+            .is_err());
+    }
 }
