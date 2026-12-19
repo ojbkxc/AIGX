@@ -1,0 +1,68 @@
+name: Manual official Status Watch disabled install QA
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type install-disabled-status-watch-1.0.0 to approve this disposable QA only"
+        required: true
+        type: string
+      expected_sha:
+        description: "Exact reviewed main SHA (40 hex); not a deployment"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-official-status-watch-disabled-install
+  cancel-in-progress: false
+
+jobs:
+  disposable-private-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      QA_CONFIRM: ${{ inputs.confirmation }}
+      QA_EXPECTED_SHA: ${{ inputs.expected_sha }}
+    steps:
+      - name: Require exact reviewed main and explicit confirmation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$QA_CONFIRM" = install-disabled-status-watch-1.0.0
+          [[ "$QA_EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$QA_EXPECTED_SHA"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check hosted Linux tools and build the actual SQLite gateway
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QA_EXPECTED_SHA"
+          test "$(id -u)" != 0
+          if [[ ! -x /usr/bin/strace ]]; then
+            sudo -n apt-get -qq update
+            sudo -n apt-get -qq install -y --no-install-recommends strace
+          fi
+          test -x /usr/bin/unshare
+          test -x /usr/sbin/runuser
+          test -x /usr/bin/python3
+          command -v ip
+          trace_probe="$(/usr/bin/strace -D -f -qq -e trace=execve,execveat -- /usr/bin/true 2>&1)"
+          grep -Fq 'execve("/usr/bin/true"' <<< "$trace_probe"
+          sudo -n unshare --net --pid --fork --kill-child --mount-proc /usr/bin/true
+          cargo build --locked --bin aigx
+      - name: Verify, approve and record one disabled install; never execute the package
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 tools/qa_official_task_disabled_install.py "$GITHUB_WORKSPACE/target/debug/aigx"
