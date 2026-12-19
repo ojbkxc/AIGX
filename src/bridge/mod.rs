@@ -32,6 +32,10 @@ pub(crate) const PLUGIN_ROUTE_CHANNEL_PREFIX: &str = "plugin-route:";
 /// 插件路由桥：精确绑定账号/模型/插件版本/路由版本的注入式传输。
 #[cfg(feature = "sqlite-kv")]
 pub mod plugin;
+// Codec-only experiment; the production dispatcher still uses the legacy ID.
+#[cfg(any(test, feature = "experimental-plugin-alias-route-id"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod plugin_alias_route_id;
 /// 连接阶段失败分类（备用入口只在 DNS/连接失败时启用）
 pub mod reachability;
 /// 工具调用健壮解析（借鉴 ds-free-api tool_parser 的归一化/修复思路，独立实现）
