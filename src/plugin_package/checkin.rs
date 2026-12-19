@@ -487,6 +487,7 @@ impl Drop for CancelOnDrop {
 
 #[derive(Clone, Debug)]
 pub(crate) struct HostContext {
+    #[allow(dead_code)]
     pub(crate) account_id: String,
     /// Mapped provider account id used for runtime binding and params.
     pub(crate) provider_account_id: String,

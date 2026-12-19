@@ -134,7 +134,7 @@ fn convert_anthropic_tools(body: &Value) -> Option<Value> {
         );
         converted.push(Value::Object(item));
     }
-    (!converted.is_empty()).then(|| Value::Array(converted))
+    (!converted.is_empty()).then_some(Value::Array(converted))
 }
 
 fn openai_to_anthropic_request(body: &Value, model: &str) -> Result<Value, HostFailure> {

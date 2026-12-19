@@ -3340,8 +3340,10 @@ async fn sms_challenge_flow_validates_and_commits_credential() {
     );
 }
 
+type SeenStart = (Option<u64>, Value, Option<String>, Option<String>);
+
 struct OptionsDriver {
-    seen: Arc<Mutex<Vec<(Option<u64>, Value, Option<String>, Option<String>)>>>,
+    seen: Arc<Mutex<Vec<SeenStart>>>,
     import_seen: Arc<Mutex<Vec<String>>>,
 }
 

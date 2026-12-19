@@ -1326,7 +1326,7 @@ mod tests {
         assert_eq!(sync(&fixture, 2_000).await, Ok(long_ids));
 
         let max_id = "m".repeat(512);
-        runner.set_result(Ok(models_json(&[max_id.clone()])));
+        runner.set_result(Ok(models_json(std::slice::from_ref(&max_id))));
         assert_eq!(sync(&fixture, 2_000).await, Ok(vec![max_id]));
 
         let many_ids: Vec<String> = (0..crate::plugin_package::account_registry::MAX_MODELS)

@@ -622,6 +622,7 @@ mod tests {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn register_and_enable_with_catalog(
         store: &Arc<FileStore>,
         dir: &Path,
