@@ -20,6 +20,7 @@ use crate::user::UserStore;
 use crate::user_group::UserGroupStore;
 use axum::{http::StatusCode, Json};
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 // SeaORM 数据库连接（仅当启用 sea-orm feature 时可用）
@@ -91,6 +92,8 @@ pub struct AppState {
         std::sync::Arc<parking_lot::Mutex<crate::notify::alert::AlertRuleEvaluator>>,
     /// 底层 FileStore（告警规则/历史持久化等轻量 KV 用）
     pub alert_store: Arc<crate::storage::FileStore>,
+    /// 数据目录（插件制品 content-addressed 存储根目录父路径）
+    pub data_dir: PathBuf,
     /// Opt-in inactive plugin account metadata, never enabled on a DB fallback.
     pub(crate) plugin_account_registry_local: bool,
     /// Injectable isolated plugin route transport (SQLite-KV local mode only).

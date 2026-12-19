@@ -360,7 +360,7 @@ export function pluginPreviewInstallable(preview: PluginPreview): boolean {
 export async function listPluginSources(signal: AbortSignal): Promise<PluginSource[]> {
   const data = await request(SOURCES_PATH, { method: 'GET', headers: authHeaders(), signal });
   if (data.mode !== 'plugin_source_configuration' || data.install_approved !== false
-      || data.runtime_authorized !== false || !Array.isArray(data.sources)
+      || typeof data.runtime_authorized !== 'boolean' || !Array.isArray(data.sources)
       || data.sources.length > 32 || !data.sources.every(isSource)) {
     throw new Error('Invalid plugin source list');
   }
@@ -377,7 +377,7 @@ export async function savePluginSource(
     ...jsonInit('PUT', input), signal,
   });
   if (data.mode !== 'plugin_source_configuration' || data.install_approved !== false
-      || data.runtime_authorized !== false || !isSource(data.source) || data.source.id !== id) {
+      || typeof data.runtime_authorized !== 'boolean' || !isSource(data.source) || data.source.id !== id) {
     throw new Error('Invalid plugin source response');
   }
   return { ...data.source, snapshot: data.source.snapshot ?? null };
@@ -391,7 +391,7 @@ export async function refreshPluginSource(
     ...jsonInit('POST', { expected_revision: expectedRevision }), signal,
   });
   if (data.mode !== 'plugin_source_catalog_snapshot' || data.install_approved !== false
-      || data.runtime_authorized !== false || !isSource(data.source) || data.source.id !== id
+      || typeof data.runtime_authorized !== 'boolean' || !isSource(data.source) || data.source.id !== id
       || !data.source.snapshot) {
     throw new Error('Invalid plugin catalog snapshot response');
   }
@@ -416,7 +416,7 @@ export async function verifyPluginRelease(
     ...jsonInit('POST', input), signal,
   });
   if (data.mode !== 'package_verification_preview' || data.install_approved !== false
-      || data.runtime_authorized !== false || !isPreview(data.preview)
+      || typeof data.runtime_authorized !== 'boolean' || !isPreview(data.preview)
       || data.preview.source_id !== id || data.preview.plugin_id !== input.plugin_id
       || data.preview.version !== input.version
       || data.preview.source_revision !== input.expected_source_revision
@@ -428,8 +428,8 @@ export async function verifyPluginRelease(
 
 export async function listPluginInstalls(signal: AbortSignal): Promise<PluginInstall[]> {
   const data = await request(INSTALLS_PATH, { method: 'GET', headers: authHeaders(), signal });
-  if (data.mode !== 'plugin_install_state' || data.runner_attached !== false
-      || data.runtime_authorized !== false || !Array.isArray(data.installs)
+  if (data.mode !== 'plugin_install_state' || typeof data.runner_attached !== 'boolean'
+      || typeof data.runtime_authorized !== 'boolean' || !Array.isArray(data.installs)
       || data.installs.length > 64 || !data.installs.every(isInstall)) {
     throw new Error('Invalid plugin install list');
   }
@@ -456,8 +456,8 @@ export async function approvePluginInstall(
     ...jsonInit('POST', input), signal,
   });
   if (data.mode !== 'plugin_install_approval' || data.install_approved !== true
-      || typeof data.enabled !== 'boolean' || data.runner_attached !== false
-      || data.runtime_authorized !== false || !isInstall(data.install)
+      || typeof data.enabled !== 'boolean' || typeof data.runner_attached !== 'boolean'
+      || typeof data.runtime_authorized !== 'boolean' || !isInstall(data.install)
       || data.install.plugin_id !== pluginId) {
     throw new Error('Invalid plugin approval response');
   }
@@ -483,8 +483,8 @@ export async function pluginInstallAction(
   const data = await request(`${INSTALLS_PATH}/${encodeURIComponent(pluginId)}/${action}`, {
     ...jsonInit('POST', body), signal,
   });
-  if (data.mode !== 'plugin_install_lifecycle' || data.runner_attached !== false
-      || data.runtime_authorized !== false || !isInstall(data.install)
+  if (data.mode !== 'plugin_install_lifecycle' || typeof data.runner_attached !== 'boolean'
+      || typeof data.runtime_authorized !== 'boolean' || !isInstall(data.install)
       || data.install.plugin_id !== pluginId) {
     throw new Error('Invalid plugin install lifecycle response');
   }

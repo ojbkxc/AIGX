@@ -11,6 +11,8 @@ use zip::ZipArchive;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod account_registry;
 #[cfg(feature = "sqlite-kv")]
+pub(crate) mod artifacts;
+#[cfg(feature = "sqlite-kv")]
 pub(crate) mod center;
 pub(crate) mod checkin;
 pub(crate) mod checkin_runtime;
@@ -27,6 +29,8 @@ mod model_draft_fixture;
 pub(crate) mod provider_accounts;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod receipts;
+#[cfg(feature = "sqlite-kv")]
+pub(crate) mod runner_install;
 mod scheduled_task;
 pub(crate) mod source_match;
 pub(crate) mod task_calendar;
@@ -59,9 +63,9 @@ impl PackageKind {
 }
 
 const MAX_MANIFEST_BYTES: usize = 32 * 1024;
-const MAX_WASM_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_WASM_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 128;
-const TARGET: &str = "wasm32-unknown-unknown";
+pub(crate) const TARGET: &str = "wasm32-unknown-unknown";
 const WASM_V1_HEADER: [u8; 8] = *b"\0asm\x01\0\0\0";
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -179,6 +183,54 @@ pub(crate) fn parse_expected_digest(value: &str) -> Option<[u8; 32]> {
 }
 
 pub(crate) const TASK_SCRIPT_MAX_BYTES: usize = scheduled_task::MAX_SCRIPT_BYTES as usize;
+
+/// Test-harness-only override allowing `http://127.0.0.1:<port>/...` and
+/// `http://localhost:<port>/...` plugin sources when the real-backend e2e run
+/// explicitly opts in. Release builds and the default path keep strict HTTPS.
+pub(crate) fn e2e_loopback_source_enabled() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("AIGX_E2E_LOOPBACK_PLUGIN_SOURCE")
+            .ok()
+            .as_deref()
+            == Some("1")
+}
+
+/// Whether a parsed URL is an explicit loopback HTTP source URL eligible for
+/// the e2e override. Paths are unrestricted; credentials, fragments, missing
+/// ports and any non-loopback host stay rejected.
+pub(crate) fn is_e2e_loopback_http_url(parsed: &url::Url) -> bool {
+    if parsed.scheme() != "http"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+        || parsed.port().is_none()
+    {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        _ => false,
+    }
+}
+
+/// Read one bounded JSON manifest entry from an archive that already passed
+/// the checked layout/count validation.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn read_json_entry(
+    bytes: &[u8],
+    kind: PackageKind,
+    name: &str,
+) -> Option<serde_json::Value> {
+    let mut archive = open_checked_archive(bytes, kind.max_declared_bytes()).ok()?;
+    read_manifest(
+        &mut archive,
+        name,
+        Finding::MissingPack,
+        Finding::InvalidPack,
+    )
+    .ok()
+}
 
 fn inspection_for_bytes(bytes: &[u8], expected: Option<[u8; 32]>) -> Inspection {
     let hash: [u8; 32] = Sha256::digest(bytes).into();
@@ -496,6 +548,31 @@ mod tests {
             zip.write_all(contents).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn loopback_source_override_only_accepts_explicit_local_http_ports() {
+        for raw in [
+            "http://127.0.0.1:8080/catalog.json",
+            "http://localhost:18080/package.zip",
+        ] {
+            let parsed = url::Url::parse(raw).unwrap();
+            assert!(is_e2e_loopback_http_url(&parsed), "{raw}");
+        }
+        for raw in [
+            "http://127.0.0.1/catalog.json",
+            "http://localhost/catalog.json",
+            "http://127.0.0.2:8080/catalog.json",
+            "http://user@127.0.0.1:8080/catalog.json",
+            "http://127.0.0.1:8080/catalog.json#fragment",
+            "http://localhost.evil.test:8080/catalog.json",
+            "http://[::1]:8080/catalog.json",
+            "https://127.0.0.1:8080/catalog.json",
+            "https://localhost:8080/catalog.json",
+        ] {
+            let parsed = url::Url::parse(raw).unwrap();
+            assert!(!is_e2e_loopback_http_url(&parsed), "{raw}");
+        }
     }
 
     #[test]

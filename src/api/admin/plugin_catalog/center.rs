@@ -129,11 +129,13 @@ async fn call_registry<T: Send + 'static>(
         .try_acquire_owned()
         .map_err(|_| error_response("Plugin center is busy", StatusCode::TOO_MANY_REQUESTS))?;
     let store = state.alert_store.clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let _held = held;
-        operation(crate::plugin_package::center::Registry::new(
+        operation(crate::plugin_package::center::Registry::with_artifacts(
             store.as_ref(),
+            &data_dir,
         )?)
     })
     .await
@@ -216,8 +218,57 @@ fn center_error(error: &anyhow::Error) -> ReplyError {
             "Plugin package exceeds size limits",
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
+        Some(Refusal::Artifact) => error_response(
+            "Could not persist plugin package artifact",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
         _ => internal_error(),
     }
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn sync_plugin_runner(state: &AppState, plugin_id: String) -> Result<(), ReplyError> {
+    let store = state.alert_store.clone();
+    let data_dir = state.data_dir.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::plugin_package::runner_install::sync_plugin_global(&store, &data_dir, &plugin_id)
+    })
+    .await
+    .map_err(|_| internal_error())?;
+    match result {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            tracing::warn!("plugin runner synchronization failed: {error}");
+            Err(error_response(
+                "Plugin runner synchronization failed",
+                StatusCode::CONFLICT,
+            ))
+        }
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn runner_flags(plugin_id: &str) -> (bool, bool) {
+    let status = crate::plugin_package::runner_install::runner_status(
+        crate::plugin_runtime::global_registry(),
+        plugin_id,
+    );
+    (status.attached, status.runtime_authorized)
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn global_runner_flags() -> (bool, bool) {
+    let status = crate::plugin_package::runner_install::global_runner_status();
+    (status.attached, status.runtime_authorized)
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn runtime_authorized_for_version(plugin_id: &str, version: &str) -> bool {
+    crate::plugin_package::runner_install::runner_ready_for_version(
+        crate::plugin_runtime::global_registry(),
+        plugin_id,
+        version,
+    )
 }
 
 fn plugin_client() -> &'static reqwest::Client {
@@ -234,25 +285,76 @@ fn plugin_client() -> &'static reqwest::Client {
     LazyLock::force(&CLIENT)
 }
 
+/// Test-only direct HTTP client for the explicit loopback e2e source override.
+/// It is only used after `classify_fetch_url` accepts `http://127.0.0.1:<port>`
+/// or `http://localhost:<port>` under the debug + env gate; production paths
+/// always use the strict HTTPS client above.
+fn plugin_loopback_client() -> &'static reqwest::Client {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
+            .user_agent("AIGX-PluginCenter/1.0")
+            .build()
+            .expect("plugin center loopback client")
+    });
+    LazyLock::force(&CLIENT)
+}
+
+/// Classify a source URL as strict HTTPS-domain (`Some(false)`) or the
+/// test-only loopback HTTP override (`Some(true)`). Everything else stays
+/// rejected with the same fixed error message so no host detail leaks.
+fn classify_fetch_url(parsed: &url::Url, allow_loopback: bool) -> Option<bool> {
+    if allow_loopback && crate::plugin_package::is_e2e_loopback_http_url(parsed) {
+        return Some(true);
+    }
+    if parsed.scheme() == "https"
+        && matches!(parsed.host(), Some(url::Host::Domain(_)))
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.fragment().is_none()
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 async fn fetch_https_bounded(
     url: String,
     max_bytes: usize,
     timeout: Duration,
 ) -> Result<Vec<u8>, ReplyError> {
+    fetch_https_bounded_mode(
+        url,
+        max_bytes,
+        timeout,
+        crate::plugin_package::e2e_loopback_source_enabled(),
+    )
+    .await
+}
+
+async fn fetch_https_bounded_mode(
+    url: String,
+    max_bytes: usize,
+    timeout: Duration,
+    allow_loopback: bool,
+) -> Result<Vec<u8>, ReplyError> {
     let parsed = url::Url::parse(&url)
         .map_err(|_| error_response("Plugin source URL is invalid", StatusCode::BAD_REQUEST))?;
-    if parsed.scheme() != "https"
-        || !matches!(parsed.host(), Some(url::Host::Domain(_)))
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
-        return Err(error_response(
+    let loopback = classify_fetch_url(&parsed, allow_loopback).ok_or_else(|| {
+        error_response(
             "Plugin source URL must be an HTTPS domain URL",
             StatusCode::BAD_REQUEST,
-        ));
-    }
-    let check_url = url.clone();
-    tokio::task::spawn_blocking(move || crate::net_guard::validate_outbound_url(&check_url, false))
+        )
+    })?;
+    if !loopback {
+        let check_url = url.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::net_guard::validate_outbound_url(&check_url, false)
+        })
         .await
         .map_err(|_| internal_error())?
         .map_err(|_| {
@@ -261,7 +363,12 @@ async fn fetch_https_bounded(
                 StatusCode::UNPROCESSABLE_ENTITY,
             )
         })?;
-    let client = plugin_client();
+    }
+    let client = if loopback {
+        plugin_loopback_client()
+    } else {
+        plugin_client()
+    };
     tokio::time::timeout(timeout, async {
         let response = client
             .get(&url)
@@ -324,10 +431,11 @@ pub(crate) async fn list_sources(State(state): State<AppState>, headers: HeaderM
     #[cfg(feature = "sqlite-kv")]
     {
         let sources = call_registry(&state, None, |registry| registry.list_sources()).await?;
+        let (_, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
             "mode": "plugin_source_configuration",
             "install_approved": false,
-            "runtime_authorized": false,
+            "runtime_authorized": runtime_authorized,
             "sources": sources,
         })))
     }
@@ -351,10 +459,11 @@ pub(crate) async fn save_source(
             registry.save_source(id, input, actor)
         })
         .await?;
+        let (_, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
             "mode": "plugin_source_configuration",
             "install_approved": false,
-            "runtime_authorized": false,
+            "runtime_authorized": runtime_authorized,
             "source": source,
         })))
     }
@@ -395,10 +504,11 @@ pub(crate) async fn refresh_source(
             registry.record_refresh(target, &bytes, actor)
         })
         .await?;
+        let (_, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
             "mode": "plugin_source_catalog_snapshot",
             "install_approved": false,
-            "runtime_authorized": false,
+            "runtime_authorized": runtime_authorized,
             "source": source,
         })))
     }
@@ -419,6 +529,8 @@ pub(crate) async fn verify_release(
     {
         let input: crate::plugin_package::center::VerifyInput =
             read_json(request, VERIFY_LIMIT).await?;
+        let verify_plugin_id = input.plugin_id.clone();
+        let verify_version = input.version.clone();
         let permit = acquire(
             &PACKAGE_VERIFY,
             "Another plugin package verification is in progress",
@@ -435,10 +547,11 @@ pub(crate) async fn verify_release(
             registry.record_verify(target, &bytes, actor)
         })
         .await?;
+        let runtime_authorized = runtime_authorized_for_version(&verify_plugin_id, &verify_version);
         Ok(reply(json!({
             "mode": "package_verification_preview",
             "install_approved": false,
-            "runtime_authorized": false,
+            "runtime_authorized": runtime_authorized,
             "preview": preview,
         })))
     }
@@ -454,10 +567,11 @@ pub(crate) async fn list_installs(State(state): State<AppState>, headers: Header
     #[cfg(feature = "sqlite-kv")]
     {
         let installs = call_registry(&state, None, |registry| registry.list_installs()).await?;
+        let (runner_attached, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
             "mode": "plugin_install_state",
-            "runner_attached": false,
-            "runtime_authorized": false,
+            "runner_attached": runner_attached,
+            "runtime_authorized": runtime_authorized,
             "installs": installs,
         })))
     }
@@ -477,17 +591,20 @@ pub(crate) async fn approve_install(
     {
         let input: crate::plugin_package::center::ApproveInput =
             read_json(request, VERIFY_LIMIT).await?;
+        let sync_id = plugin_id.clone();
         let install = call_registry(&state, None, move |registry| {
             registry.approve(plugin_id, input, actor)
         })
         .await?;
         let enabled = install.enabled();
+        sync_plugin_runner(&state, sync_id.clone()).await?;
+        let (runner_attached, runtime_authorized) = runner_flags(&sync_id);
         Ok(reply(json!({
             "mode": "plugin_install_approval",
             "install_approved": true,
             "enabled": enabled,
-            "runner_attached": false,
-            "runtime_authorized": false,
+            "runner_attached": runner_attached,
+            "runtime_authorized": runtime_authorized,
             "install": install,
         })))
     }
@@ -508,14 +625,17 @@ pub(crate) async fn enable_install(
     {
         let input: crate::plugin_package::center::VersionActionInput =
             read_json(request, VERIFY_LIMIT).await?;
+        let sync_id = plugin_id.clone();
         let install = call_registry(&state, None, move |registry| {
             registry.enable(plugin_id, input, actor)
         })
         .await?;
+        sync_plugin_runner(&state, sync_id.clone()).await?;
+        let (runner_attached, runtime_authorized) = runner_flags(&sync_id);
         Ok(reply(json!({
             "mode": "plugin_install_lifecycle",
-            "runner_attached": false,
-            "runtime_authorized": false,
+            "runner_attached": runner_attached,
+            "runtime_authorized": runtime_authorized,
             "install": install,
         })))
     }
@@ -536,14 +656,17 @@ pub(crate) async fn disable_install(
     {
         let input: crate::plugin_package::center::RevisionInput =
             read_json(request, VERIFY_LIMIT).await?;
+        let sync_id = plugin_id.clone();
         let install = call_registry(&state, None, move |registry| {
             registry.disable(plugin_id, input, actor)
         })
         .await?;
+        sync_plugin_runner(&state, sync_id.clone()).await?;
+        let (runner_attached, runtime_authorized) = runner_flags(&sync_id);
         Ok(reply(json!({
             "mode": "plugin_install_lifecycle",
-            "runner_attached": false,
-            "runtime_authorized": false,
+            "runner_attached": runner_attached,
+            "runtime_authorized": runtime_authorized,
             "install": install,
         })))
     }
@@ -564,14 +687,17 @@ pub(crate) async fn upgrade_install(
     {
         let input: crate::plugin_package::center::VersionActionInput =
             read_json(request, VERIFY_LIMIT).await?;
+        let sync_id = plugin_id.clone();
         let install = call_registry(&state, None, move |registry| {
             registry.upgrade(plugin_id, input, actor)
         })
         .await?;
+        sync_plugin_runner(&state, sync_id.clone()).await?;
+        let (runner_attached, runtime_authorized) = runner_flags(&sync_id);
         Ok(reply(json!({
             "mode": "plugin_install_lifecycle",
-            "runner_attached": false,
-            "runtime_authorized": false,
+            "runner_attached": runner_attached,
+            "runtime_authorized": runtime_authorized,
             "install": install,
         })))
     }
@@ -592,14 +718,17 @@ pub(crate) async fn rollback_install(
     {
         let input: crate::plugin_package::center::VersionActionInput =
             read_json(request, VERIFY_LIMIT).await?;
+        let sync_id = plugin_id.clone();
         let install = call_registry(&state, None, move |registry| {
             registry.rollback(plugin_id, input, actor)
         })
         .await?;
+        sync_plugin_runner(&state, sync_id.clone()).await?;
+        let (runner_attached, runtime_authorized) = runner_flags(&sync_id);
         Ok(reply(json!({
             "mode": "plugin_install_lifecycle",
-            "runner_attached": false,
-            "runtime_authorized": false,
+            "runner_attached": runner_attached,
+            "runtime_authorized": runtime_authorized,
             "install": install,
         })))
     }
@@ -620,14 +749,17 @@ pub(crate) async fn uninstall_plugin(
     {
         let input: crate::plugin_package::center::RevisionInput =
             read_json(request, VERIFY_LIMIT).await?;
+        let sync_id = plugin_id.clone();
         let install = call_registry(&state, None, move |registry| {
             registry.uninstall(plugin_id, input, actor)
         })
         .await?;
+        sync_plugin_runner(&state, sync_id.clone()).await?;
+        let (runner_attached, runtime_authorized) = runner_flags(&sync_id);
         Ok(reply(json!({
             "mode": "plugin_install_lifecycle",
-            "runner_attached": false,
-            "runtime_authorized": false,
+            "runner_attached": runner_attached,
+            "runtime_authorized": runtime_authorized,
             "install": install,
         })))
     }
@@ -670,6 +802,15 @@ mod tests {
                 .unwrap_err();
             assert_eq!(error.0, StatusCode::BAD_REQUEST);
         }
+        for url in [
+            "http://127.0.0.1:8080/catalog.json",
+            "http://localhost:18080/package.zip",
+        ] {
+            let error = fetch_https_bounded_mode(url.into(), 64, Duration::from_secs(1), false)
+                .await
+                .unwrap_err();
+            assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        }
         let error = fetch_https_bounded(
             "https://localhost/catalog.json".into(),
             64,
@@ -681,6 +822,64 @@ mod tests {
         let (_, Json(body)) = error;
         assert_eq!(body["success"], false);
         assert!(!body.to_string().contains("localhost"));
+    }
+
+    #[test]
+    fn loopback_fetch_override_is_limited_to_explicit_local_http_ports() {
+        for raw in [
+            "http://127.0.0.1:8080/catalog.json",
+            "http://localhost:18080/package.zip",
+        ] {
+            let parsed = url::Url::parse(raw).unwrap();
+            assert_eq!(classify_fetch_url(&parsed, true), Some(true), "{raw}");
+            assert_eq!(classify_fetch_url(&parsed, false), None, "{raw}");
+        }
+        for raw in [
+            "http://127.0.0.1/catalog.json",
+            "http://localhost/catalog.json",
+            "http://127.0.0.2:8080/catalog.json",
+            "https://127.0.0.1:8080/catalog.json",
+            "http://user@127.0.0.1:8080/catalog.json",
+            "http://127.0.0.1:8080/catalog.json#fragment",
+            "http://localhost.evil.test:8080/catalog.json",
+            "http://[::1]:8080/catalog.json",
+        ] {
+            let parsed = url::Url::parse(raw).unwrap();
+            assert_eq!(classify_fetch_url(&parsed, true), None, "{raw}");
+        }
+        assert_eq!(
+            classify_fetch_url(
+                &url::Url::parse("https://plugins.example.test/catalog.json").unwrap(),
+                true
+            ),
+            Some(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_fetch_override_serves_direct_http_only_when_enabled() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let body = b"{\"ok\":true}";
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(body).await.unwrap();
+        });
+        let url = format!("http://127.0.0.1:{port}/catalog.json");
+        let bytes = fetch_https_bounded_mode(url, 64, Duration::from_secs(5), true)
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"{\"ok\":true}");
+        server.await.unwrap();
     }
 
     #[test]

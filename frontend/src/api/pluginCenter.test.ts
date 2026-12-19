@@ -96,12 +96,19 @@ it('reads sources, installs and audit only from exact administrative envelopes',
     mode: 'plugin_source_configuration', install_approved: true,
     runtime_authorized: false, sources: [source],
   })).mockResolvedValueOnce(envelope({
-    mode: 'plugin_install_state', runner_attached: true,
+    mode: 'plugin_install_state', runner_attached: 'yes',
     runtime_authorized: false, installs: [install],
   })).mockResolvedValueOnce(envelope({ mode: 'plugin_center_audit', events: [{ ...event, detail: { bad: 1 } }] }));
   await expect(listPluginSources(signal)).rejects.toThrow('Invalid plugin source list');
   await expect(listPluginInstalls(signal)).rejects.toThrow('Invalid plugin install list');
   await expect(listPluginAudit(signal)).rejects.toThrow('Invalid plugin center audit response');
+
+  // Attached/authorized booleans are reported truthfully by the real runner.
+  fetch.mockResolvedValueOnce(envelope({
+    mode: 'plugin_install_state', runner_attached: true,
+    runtime_authorized: true, installs: [install],
+  }));
+  await expect(listPluginInstalls(signal)).resolves.toEqual([install]);
 });
 
 it('saves a source and refreshes its exact snapshot revision', async () => {

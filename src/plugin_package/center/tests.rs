@@ -867,3 +867,156 @@ fn package_signature_base64_accepts_base64_key_material() {
     assert_eq!(verified.verification_state, VerificationState::Verified);
     assert_eq!(verified.signature_state, SignatureState::Verified);
 }
+
+#[test]
+fn loopback_source_override_stays_explicit_and_keeps_strict_https_by_default() {
+    for raw in [
+        "http://127.0.0.1:8080/catalog.json",
+        "http://localhost:18080/package.zip",
+    ] {
+        assert!(matches!(
+            validate_https_url_with(raw, false),
+            Err(Refusal::InvalidUrl)
+        ));
+        assert!(validate_https_url_with(raw, true).is_ok(), "{raw}");
+    }
+    for raw in [
+        "http://127.0.0.1/catalog.json",
+        "http://localhost/catalog.json",
+        "http://127.0.0.2:8080/catalog.json",
+        "http://user@localhost:8080/catalog.json",
+        "http://localhost:8080/catalog.json#fragment",
+        "http://localhost.evil.test:8080/catalog.json",
+        "http://[::1]:8080/catalog.json",
+    ] {
+        assert!(
+            matches!(validate_https_url_with(raw, true), Err(Refusal::InvalidUrl)),
+            "{raw}"
+        );
+    }
+    assert!(validate_https_url_with("https://plugins.example.test/catalog.json", true).is_ok());
+    assert!(validate_https_url_with("https://plugins.example.test/catalog.json", false).is_ok());
+}
+
+#[test]
+fn verified_packages_persist_artifacts_and_approval_requires_exact_bytes() {
+    use super::super::artifacts::ArtifactStore;
+    use super::super::PackageKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let zip = perform_zip("fixture", "1.0.0", &["clock.v1"], &[]);
+    install_source(
+        &store,
+        "custom",
+        vec![],
+        &catalog(json!([{
+            "id": "fixture",
+            "category": "agent",
+            "releases": [release("1.0.0", &zip, Some(&module_sha256()), None)]
+        }])),
+    );
+    let registry = Registry::with_artifacts(&store, dir.path()).unwrap();
+    let preview = verify_release(&registry, "custom", "fixture", "1.0.0", &zip).unwrap();
+    assert!(preview.installable());
+    let archive_sha = preview.archive_sha256.clone().unwrap();
+    let module_sha = preview.module_sha256.clone().unwrap();
+    let artifacts = ArtifactStore::new(dir.path());
+    assert_eq!(
+        artifacts
+            .read_archive(&archive_sha, PackageKind::ProviderWasm)
+            .unwrap(),
+        zip
+    );
+    assert_eq!(
+        artifacts
+            .read_module(&module_sha, PackageKind::ProviderWasm)
+            .unwrap(),
+        MODULE
+    );
+    let approved = registry
+        .approve(
+            "fixture".to_owned(),
+            approve_input("1.0.0", &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(approved.state, PluginState::Approved);
+
+    // Missing or tampered persisted bytes refuse approval instead of trusting
+    // only the metadata digests.
+    let missing_zip = perform_zip("fixture-missing", "1.0.0", &["clock.v1"], &[]);
+    install_source(
+        &store,
+        "missing",
+        vec![],
+        &catalog(json!([{
+            "id": "fixture-missing",
+            "category": "agent",
+            "releases": [release("1.0.0", &missing_zip, Some(&module_sha256()), None)]
+        }])),
+    );
+    let registry = Registry::with_artifacts(&store, dir.path()).unwrap();
+    let missing_preview = verify_release(
+        &registry,
+        "missing",
+        "fixture-missing",
+        "1.0.0",
+        &missing_zip,
+    )
+    .unwrap();
+    let missing_archive = missing_preview.archive_sha256.clone().unwrap();
+    let archive_path = artifacts
+        .root()
+        .join("archives")
+        .join(format!("{missing_archive}.bin"));
+    std::fs::remove_file(&archive_path).unwrap();
+    let error = registry
+        .approve(
+            "fixture-missing".to_owned(),
+            approve_input("1.0.0", &missing_preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Refusal>(),
+        Some(Refusal::NotInstallable)
+    ));
+
+    let tampered_zip = perform_zip("fixture-tampered", "1.0.0", &["clock.v1"], &[]);
+    install_source(
+        &store,
+        "tampered",
+        vec![],
+        &catalog(json!([{
+            "id": "fixture-tampered",
+            "category": "agent",
+            "releases": [release("1.0.0", &tampered_zip, Some(&module_sha256()), None)]
+        }])),
+    );
+    let registry = Registry::with_artifacts(&store, dir.path()).unwrap();
+    let tampered_preview = verify_release(
+        &registry,
+        "tampered",
+        "fixture-tampered",
+        "1.0.0",
+        &tampered_zip,
+    )
+    .unwrap();
+    let module_path = artifacts
+        .root()
+        .join("modules")
+        .join(format!("{module_sha}.bin"));
+    std::fs::write(&module_path, b"BADMOD!!").unwrap();
+    let error = registry
+        .approve(
+            "fixture-tampered".to_owned(),
+            approve_input("1.0.0", &tampered_preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Refusal>(),
+        Some(Refusal::NotInstallable)
+    ));
+}
