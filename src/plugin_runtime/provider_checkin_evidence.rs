@@ -5,7 +5,7 @@ use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-const DOMAIN: &[u8] = b"aigx-provider-checkin-observation-v1\0";
+pub(super) const DOMAIN: &[u8] = b"aigx-provider-checkin-observation-v1\0";
 const MAX_REPORT_BYTES: usize = 64 * 1024;
 const MAX_DESCRIPTOR_BYTES: usize = 40 * 1024;
 const MAX_MODES: usize = 16;

@@ -35,6 +35,9 @@ use super::{
 };
 
 #[cfg(all(test, target_os = "linux"))]
+mod hosted_provider_info;
+
+#[cfg(all(test, target_os = "linux"))]
 mod hosted_quickjs;
 #[cfg(feature = "sqlite-kv")]
 mod manual_quickjs;
