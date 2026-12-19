@@ -761,6 +761,21 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     });
   assert.equal(unsupportedCapability.account.capability.state, 'unsupported');
   assert.equal(unsupportedCapability.account.capability.reason, 'claims_only_not_checkin');
+  const activityPath = `/api/plugins/checkins/accounts/${mappedPre.id}/activity-capability`;
+  const beforeActivityLookup = await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}`);
+  const activity = await data('GET', activityPath);
+  assert.equal(activity.account_id, mappedPre.id);
+  assert.equal(activity.account_active, true);
+  assert.equal(activity.plugin_id, FIXTURE_ID);
+  assert.equal(activity.archive_sha256, lock.archive_sha256);
+  assert.equal(activity.evidence, 'unreviewed_release', 'generic claims flag is not a provider activity description');
+  assert.equal(activity.reference, null);
+  assert.equal(activity.runtime_verified, false);
+  assert.equal(activity.manual_reward_claim_supported, false);
+  assert.equal(activity.scheduled_reward_claim_supported, false);
+  assert.equal(activity.customer_checkin_separate, true);
+  assert.equal((await request('POST', activityPath, {})).status, 405, 'no reward action endpoint');
+  assert.deepEqual(await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}`), beforeActivityLookup);
   const blockedAuto = await request('PUT',
     `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/schedule`, {
       expected_account_revision: mappedPre.revision,
@@ -1103,6 +1118,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['GET', '/api/plugins/sources'],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
+    ['GET', activityPath],
     ['GET', windowPath],
     ['PUT', windowPath, windowBody],
     ['POST', previewPath, { accounts: [selected] }],
