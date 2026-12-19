@@ -421,6 +421,6 @@ async fn synthetic_quickjs_real_worker_in_pinned_oci() -> Result<()> {
         timed_out.code == failure_code::TIMEOUT,
         "fixture timeout was not preserved"
     );
-    println!("synthetic-quickjs-worker-oci-verified network=none original_executed=false runtime_authorized=false");
+    println!("\nsynthetic-quickjs-worker-oci-verified network=none original_executed=false runtime_authorized=false");
     Ok(())
 }

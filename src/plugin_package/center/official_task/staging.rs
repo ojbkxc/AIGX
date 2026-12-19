@@ -2,12 +2,16 @@
 //! This table is not the approval book or the runtime artifact store.
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::super::{
-    now_utc_ms, valid_actor_id, verify_package_bytes, Book, PackageInspection, Refusal, Registry,
-    KEY,
+    now_utc_ms, valid_actor_id, verify_package_bytes, Book, PackageInspection, PermissionSet,
+    Refusal, Registry, KEY,
 };
 use super::{target, OfficialTaskTarget, SignatureState, VerificationState};
+
+mod approval;
+pub(crate) use approval::{ApproveOfficialTaskInput, CustodyApprovalRefusal};
 
 const MAX_STAGED_RELEASES: i64 = 128;
 const MAX_STAGED_BYTES: i64 = 32 * 1024 * 1024;
@@ -69,6 +73,61 @@ pub(crate) struct StagedOfficialTask {
     staged_at_utc_ms: i64,
 }
 
+impl StagedOfficialTask {
+    pub(crate) fn evidence_sha256(&self) -> anyhow::Result<String> {
+        let mut digest = Sha256::new();
+        digest.update(b"aigx-official-task-staged-evidence-v1\0");
+        digest.update(serde_json::to_vec(self)?);
+        Ok(hex::encode(digest.finalize()))
+    }
+}
+
+struct VerifiedCustody {
+    binding: StageBinding,
+    module: Vec<u8>,
+    permissions: PermissionSet,
+}
+
+fn verify_binding(issued: &OfficialTaskTarget, archive: &[u8]) -> anyhow::Result<VerifiedCustody> {
+    let PackageInspection {
+        preview,
+        module_bytes,
+        publisher,
+    } = verify_package_bytes(&issued.package, archive)?;
+    anyhow::ensure!(
+        preview.verification_state == VerificationState::Verified
+            && preview.signature_state == SignatureState::Verified,
+        StageRefusal::InvalidProof
+    );
+    let module = module_bytes.ok_or(StageRefusal::InvalidProof)?;
+    let publisher = publisher.ok_or(StageRefusal::InvalidProof)?;
+    let permissions = preview.permissions.ok_or(StageRefusal::InvalidProof)?;
+    let binding = StageBinding {
+        format: Provenance::A2aTaskPublisherBoundV1,
+        source_id: preview.source_id,
+        source_revision: preview.source_revision,
+        snapshot_revision: preview.snapshot_revision,
+        catalog_sha256: preview.catalog_sha256,
+        plugin_id: preview.plugin_id,
+        version: preview.version,
+        release_ref: issued.selected.release_ref.clone(),
+        archive_sha256: preview.archive_sha256.ok_or(StageRefusal::InvalidProof)?,
+        archive_bytes: preview.archive_bytes.ok_or(StageRefusal::InvalidProof)?,
+        module_sha256: preview.module_sha256.ok_or(StageRefusal::InvalidProof)?,
+        module_bytes: preview.module_bytes.ok_or(StageRefusal::InvalidProof)?,
+        publisher_key_id: publisher.key_id,
+        publisher_key_sha256: publisher.public_key_sha256,
+        permissions_sha256: preview
+            .permissions_digest
+            .ok_or(StageRefusal::InvalidProof)?,
+    };
+    Ok(VerifiedCustody {
+        binding,
+        module,
+        permissions,
+    })
+}
+
 impl Registry<'_> {
     pub(crate) fn stage_official_task(
         &self,
@@ -77,39 +136,10 @@ impl Registry<'_> {
         actor: &str,
     ) -> anyhow::Result<StagedOfficialTask> {
         anyhow::ensure!(valid_actor_id(actor), Refusal::Input);
-        // Archive inspection, module extraction, signature verification, and
-        // policy parsing finish before the write transaction is acquired.
-        let PackageInspection {
-            preview,
-            module_bytes,
-            publisher,
-        } = verify_package_bytes(&issued.package, archive)?;
-        anyhow::ensure!(
-            preview.verification_state == VerificationState::Verified
-                && preview.signature_state == SignatureState::Verified,
-            StageRefusal::InvalidProof
-        );
-        let module = module_bytes.ok_or(StageRefusal::InvalidProof)?;
-        let publisher = publisher.ok_or(StageRefusal::InvalidProof)?;
-        let binding = StageBinding {
-            format: Provenance::A2aTaskPublisherBoundV1,
-            source_id: preview.source_id,
-            source_revision: preview.source_revision,
-            snapshot_revision: preview.snapshot_revision,
-            catalog_sha256: preview.catalog_sha256,
-            plugin_id: preview.plugin_id,
-            version: preview.version,
-            release_ref: issued.selected.release_ref.clone(),
-            archive_sha256: preview.archive_sha256.ok_or(StageRefusal::InvalidProof)?,
-            archive_bytes: preview.archive_bytes.ok_or(StageRefusal::InvalidProof)?,
-            module_sha256: preview.module_sha256.ok_or(StageRefusal::InvalidProof)?,
-            module_bytes: preview.module_bytes.ok_or(StageRefusal::InvalidProof)?,
-            publisher_key_id: publisher.key_id,
-            publisher_key_sha256: publisher.public_key_sha256,
-            permissions_sha256: preview
-                .permissions_digest
-                .ok_or(StageRefusal::InvalidProof)?,
-        };
+        // Complete parsing, hashing and signature verification before locking SQLite.
+        let VerifiedCustody {
+            binding, module, ..
+        } = verify_binding(&issued, archive)?;
 
         // Same SQLite connection/transaction reads the authoritative source
         // Book and creates/checks the immutable custody record with both BLOBs.
