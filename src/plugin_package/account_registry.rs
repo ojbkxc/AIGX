@@ -1772,9 +1772,29 @@ impl<'a> Registry<'a> {
             .checked_sub(route_history::LIMIT)
             .filter(|revision| *revision > 0)
             .map(|revision| route_history::key(instance, &channel_id, revision));
+        // Preserve scope only for a pure display-name edit. Rollback always
+        // gets the global fence, even when its restored settings look equal.
+        let name_only = rollback_from.is_none()
+            && snapshot
+                .routes
+                .channels
+                .get(&channel_id)
+                .is_some_and(|old| {
+                    old.revision == input.expected_revision
+                        && old.name != input.name
+                        && old.mode == input.mode
+                        && old.accounts == input.accounts
+                });
+        let scope = if name_only {
+            UpdateScope::NameOnly(&channel_id)
+        } else {
+            UpdateScope::All
+        };
         let writer = self.book_writer();
-        let book =
-            writer.mutate_with_pruned_history(evicted.as_deref(), |prior: Option<Book>| {
+        let book = writer.mutate_with_pruned_history(
+            evicted.as_deref(),
+            scope,
+            |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 anyhow::ensure!(book.instance_id == *instance, Refusal::Conflict);
@@ -1788,11 +1808,13 @@ impl<'a> Registry<'a> {
                 let revision = channel.revision;
                 let account_count = channel.accounts.len() as u64;
                 let old = book.routes.channels.insert(channel_id.clone(), channel);
-                book.routes.version = book
-                    .routes
-                    .version
-                    .checked_add(1)
-                    .ok_or(Refusal::Exhausted)?;
+                if !name_only {
+                    book.routes.version = book
+                        .routes
+                        .version
+                        .checked_add(1)
+                        .ok_or(Refusal::Exhausted)?;
+                }
                 let mut event = route_audit(
                     &book.instance_id,
                     &channel_id,
@@ -1817,7 +1839,8 @@ impl<'a> Registry<'a> {
                     ));
                 }
                 Ok((book, writes))
-            })?;
+            },
+        )?;
         Ok(route_network_from_book(&book, runtime_ready))
     }
 
@@ -2052,8 +2075,18 @@ impl<'a> Registry<'a> {
             &binding.public_model,
             self.runtime_ready,
         ) {
-            Ok(current) if current == *binding => Ok(()),
-            Ok(_) => Err("route_binding_changed"),
+            Ok(mut current) => {
+                // Routing authority never depends on an operator's display
+                // label. Keep all other exact binding fields in the check.
+                if current.channel_name != binding.channel_name {
+                    current.channel_name.clone_from(&binding.channel_name);
+                }
+                if current == *binding {
+                    Ok(())
+                } else {
+                    Err("route_binding_changed")
+                }
+            }
             Err(reason) => Err(reason),
         }
     }

@@ -57,7 +57,8 @@ concurrency, or 10k/s capacity.
 
 ## Not yet no-downtime refresh
 
-For known authority-preserving writes (currently new-account pre-enrollment),
+For known authority-preserving writes (new-account pre-enrollment or a pure
+channel display-name edit),
 keep the approved generation. Revoking a single account installs an atomic
 deny for precisely that account while other already-approved accounts remain
 visible. The transaction checks that the durable mutation really fits its
@@ -88,3 +89,12 @@ planned before that commit still fails the existing version recheck even for
 an unaffected account, while fresh lookups can select it. Closing that last
 cross-generation gap requires the finer authority stamp above; no replay or
 extra attempt is introduced to conceal it.
+
+A pure channel label change is classified from the current config revision
+and then re-proven against the entire winning Book inside SQLite. It advances
+that channel's config revision and audit/history but not the dispatch version.
+Old presentation strings cannot invalidate otherwise byte-identical routing
+authority. Changing weight, priority, mode, membership or availability is not
+a display edit. Rollback is always a new fenced routing revision, even when
+the restored fields differ only by label; stale rollback reviews remain
+fenced by both config revision and exact snapshot token.
