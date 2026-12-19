@@ -547,6 +547,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(snapshot.source_revision, source.revision);
   assert.equal(snapshot.revision, 1);
   const officialTaskPath = `${sourcePath(SOURCE_ID)}/upstream-task/verify`;
+  const officialStagePath = `${sourcePath(SOURCE_ID)}/upstream-task/stage`;
   const officialShape = {
     plugin_id: FIXTURE_ID, version: VERSION_100, release_ref: 'fixture-1.0',
     archive_sha256: '1'.repeat(64), expected_source_revision: source.revision,
@@ -557,6 +558,10 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(urlRefused.status, 400, 'official task bridge must not accept a URL from the caller');
   const defaultSourceRefused = await request('POST', officialTaskPath, officialShape);
   assert.equal(defaultSourceRefused.status, 422, 'a default loopback catalog cannot enter the official task bridge');
+  const stagedUrlRefused = await request('POST', officialStagePath, { ...officialShape, url: sourceUrl });
+  assert.equal(stagedUrlRefused.status, 400, 'official custody must not accept a caller download URL');
+  const defaultStageRefused = await request('POST', officialStagePath, officialShape);
+  assert.equal(defaultStageRefused.status, 422, 'a default catalog cannot create an official custody record');
   assert.deepEqual(fixture.state(), unchangedSourceCounts, 'refused requests must not download');
   const fixtureEntry = snapshot.entries.find((entry) => entry.id === FIXTURE_ID);
   assert.ok(fixtureEntry?.releases?.some((release) => release.version === VERSION_100));
@@ -1206,6 +1211,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   const restricted = [
     ['GET', '/api/plugins/sources'],
     ['POST', officialTaskPath, officialShape],
+    ['POST', officialStagePath, officialShape],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
     ['GET', activityPath],

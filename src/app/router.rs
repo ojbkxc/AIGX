@@ -865,6 +865,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::center::verify_official_task_read_only),
         )
         .route(
+            "/api/plugins/sources/:id/upstream-task/stage",
+            post(api::admin::plugin_catalog::center::stage_official_task),
+        )
+        .route(
             "/api/plugins/installs",
             get(api::admin::plugin_catalog::center::list_installs),
         )
