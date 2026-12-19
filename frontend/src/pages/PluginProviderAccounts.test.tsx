@@ -275,6 +275,25 @@ describe('plugin provider accounts', () => {
     ]);
   });
 
+  it.each(['expired', 'failed'] as const)('shows %s login status without stale challenge actions', async (phase) => {
+    const session = {
+      id: sessionId, kind: 'login', phase, expected_revision: 1, expected_generation: 1,
+      created_at_ms: 1100, expires_at_ms: 61100, failure_code: phase === 'failed' ? 'login_failed' : null,
+      challenge: { kind: 'awaiting_callback', instructions: 'A previous authorization has ended.' },
+    };
+    const fetch = vi.fn(async () => ok({ accounts: [account(pendingId, 'tenant-a', { login_session: session })] }));
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    const row = within((await screen.findByText(pendingId)).closest('li')!);
+    expect(row.getByRole('status').textContent).toContain(phase === 'expired' ? '已过期' : '失败');
+    expect(row.queryByLabelText(/地址栏回调地址/)).toBeNull();
+    for (const name of ['继续检查', '提交回调地址', '取消登录']) {
+      expect(row.queryByRole('button', { name })).toBeNull();
+    }
+    expect(row.getByRole('button', { name: '授权登录' })).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('submits a pasted callback URL for awaiting_callback challenges', async () => {
     const session = {
       id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,

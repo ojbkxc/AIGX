@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { PLUGIN_SOURCE_ID, PLUGIN_SOURCE_VERSION } from '../../api/pluginPreview';
 import { Button } from '../ui';
 import { request, readNetwork, object, routeReasonText, MODE_TEXT, type NetworkChannel, type RouteNetwork, type AccountLine } from '../../api/pluginRouteNetwork';
 import './PluginRouting.css';
 
 type Editor = { id: string; name: string; revision: number; mode: NetworkChannel['mode']; accounts: AccountLine[] };
+const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const fresh = (): Editor => ({ id: '', name: '', revision: 0, mode: 'ordinary', accounts: [] });
 const line = (account_id: string): AccountLine => ({ account_id, role: 'primary', priority: 0, weight: 1, available: true });
 function fromChannel(c: NetworkChannel): Editor {
@@ -34,8 +37,10 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
       const options = new Map<string,string>();
       for (const raw of data.accounts) {
         const a = object(raw), src = object(a?.source_lock);
-        if (a?.status === 'pre_enrolled' && typeof a.id === 'string' && typeof src?.id === 'string')
-          options.set(a.id, src.id + ' · ' + a.id);
+        if (a?.status === 'pre_enrolled' && typeof a.id === 'string' && ACCOUNT_ID.test(a.id) &&
+          typeof src?.id === 'string' && PLUGIN_SOURCE_ID.test(src.id) &&
+          typeof src.version === 'string' && PLUGIN_SOURCE_VERSION.test(src.version))
+          options.set(a.id, `${src.id}@${src.version} · ${a.id.slice(-8)}`);
       }
       if (!ac.signal.aborted) setLabels(options);
     }).catch(() => { if (!ac.signal.aborted) setUnavailable(true); });
@@ -68,7 +73,7 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
     {notice && <p role="status">{t(notice)}</p>}
     {!network && !notice && <p role="status">{t('加载中…')}</p>}
     {network && <>
-      <p>{t('路由快照版本')} {network.route_version} · {t('隔离执行器')}：{network.runner_ready ? t('已就绪') : t('未就绪')}</p>
+      <p>{t('按已保存配置')} · {t('路由快照版本')} {network.route_version} · {t('隔离执行器')}：{network.runner_ready ? t('已就绪') : t('未就绪')}</p>
       <div className="pr-layout"><section><h3>{t('逐模型候选与排除原因')}</h3>
         <label>{t('统一模型别名')}<select value={model || groups[0]?.public_model || ''} onChange={e => onModel(e.target.value)}>
           {model && !selected && <option value={model}>{model}</option>}
@@ -78,7 +83,8 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
           <h4>{ok ? t('可参与路由') : t('已排除')} ({matched.filter(c => c.eligible === ok).length})</h4>
           <ul>{matched.filter(c => c.eligible === ok).map(c => <li key={JSON.stringify([c.channel_id,c.account_id,c.model_id])}>
             <strong>{c.model_id}</strong> · {c.plugin_id}@{c.plugin_version}<br/>
-            <small>{t('账号')}：{c.account_id} · {c.channel_name || t('未绑定渠道')}</small>
+            <small title={c.account_id}>{t('账号')}：{labels.get(c.account_id) ?? c.account_id} · {c.channel_name || t('未绑定渠道')}</small>
+            {labels.has(c.account_id) && <div><Link to={`/channels/checkins?${new URLSearchParams({account:c.account_id})}`}>{t('签到记录')}</Link></div>}
             {c.role && <div>{c.role === 'primary' ? t('主') : t('备')} · {t('优先级')} {c.priority} · {t('权重')} {c.weight}</div>}
             {!ok && <div>{t(routeReasonText(c.reason))} <code>{c.reason}</code></div>}
           </li>)}</ul>
@@ -90,7 +96,7 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
           <small>{c.accounts.length} {t('账号')} · {t('版本')} {c.revision}</small>{' '}
           <Button variant="outline" size="sm" disabled={!!editor} onClick={() => edit(fromChannel(c))}>{t('编辑该渠道')}</Button>
         </div>)}
-        {editor && <form onSubmit={save}><fieldset disabled={busy}><legend>{t('配置路由渠道')}</legend>
+        {editor && <form onSubmit={save}><p>{t('有未保存修改，预演仍按已保存配置。')}</p><fieldset disabled={busy}><legend>{t('配置路由渠道')}</legend>
           <label>{t('渠道标识')}<input required pattern="[a-zA-Z0-9_.\-]{1,64}" maxLength={64} disabled={editor.revision > 0} value={editor.id} onChange={e => setEditor({...editor,id:e.target.value})}/></label>
           <label>{t('渠道名称')}<input required maxLength={128} value={editor.name} onChange={e => setEditor({...editor,name:e.target.value})}/></label>
           <label>{t('路由模式')}<select value={editor.mode} onChange={e => setEditor({...editor,mode:e.target.value as Editor['mode']})}>
