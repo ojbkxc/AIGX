@@ -1292,7 +1292,8 @@ fn paths_settings_ops() -> Value {
         "/api/routing/trace/request": {
             "get": op_params("路由", "单条请求详情（含 routeConfig/filteredChannels/accountSkips/attemptDetails/stickyHits/对话与调试标志）", &[
                 query_param("id", "string", "日志 id 或 request_id"),
-                query_param("ts", "integer", "可选 unix 秒（同 id 多条时定位）")
+                query_param("ts", "integer", "可选 unix 秒（同 id 多条时定位）"),
+                query_param("view", "string", "plugin 仅返回历史插件账号、路由修订、状态和白名单排除码（无正文）")
             ])
         },
         "/api/routing/replays": {
