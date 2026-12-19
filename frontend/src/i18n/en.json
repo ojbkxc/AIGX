@@ -10303,5 +10303,16 @@
   "验证码已发送，可在倒计时结束后重试。": "Verification code sent; you can retry after the countdown.",
   "验证码已发送，请查收短信。": "Verification code sent; check your SMS.",
   "已提交验证码，请按页面提示继续操作。": "Verification code submitted; follow the on-page instructions.",
-  "运行器尚未就绪，无法导入凭据。": "Runner is not ready; cannot import credentials."
+  "运行器尚未就绪，无法导入凭据。": "Runner is not ready; cannot import credentials.",
+  "账号不可用": "Account unavailable",
+  "无权访问该插件账号": "Not allowed to access this plugin account",
+  "插件返回协议错误": "Plugin returned a protocol error",
+  "插件模型同步超时": "Plugin model sync timed out",
+  "插件执行失败": "Plugin execution failed",
+  "插件返回的模型目录无效": "Plugin returned an invalid model catalog",
+  "上游未刷新模型目录，已保留旧草稿并标记过期": "Upstream did not refresh the model catalog; the previous draft was kept and marked stale",
+  "上游模型目录读取未完成，已保留旧草稿并标记过期": "Upstream model catalog read was incomplete; the previous draft was kept and marked stale",
+  "模型标识无效：最多 1024 个，不能重复，每个最多 512 字节，合计最多 262144 字节（256 KiB）。": "Invalid model IDs: at most 1024, no duplicates, each at most 512 bytes, total at most 262144 bytes (256 KiB).",
+  "模型目录同步口径：草稿最多 1024 个模型、单个模型 ID 最多 512 字节、每账号合计最多 256 KiB、最多 1024 个别名、修订上限 4096；同步失败固定码 not_refreshed / incomplete 保留旧草稿并标记过期，不视为最新。": "Model catalog sync bounds: at most 1024 models per draft, 512 bytes per model ID, 256 KiB per account, 1024 aliases, revision limit 4096; fixed sync errors not_refreshed / incomplete keep the previous draft and mark it stale, never fresh.",
+  "原包源码树已核验": "Original source tree verified"
 }

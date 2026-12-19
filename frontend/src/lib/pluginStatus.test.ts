@@ -15,11 +15,13 @@ import {
   PUBLICATION_BLOCKER_TEXT,
   RESOURCE_STATE_TEXT,
   ROUTE_REASON_TEXT,
+  SYNC_ERROR_TEXT,
   SYNC_STATE_TEXT,
   dispatchReasonLabel,
   installStateLabel,
   nextStepForReason,
   routeReasonLabel,
+  syncErrorLabel,
 } from './pluginStatus';
 
 const t = ((key: string, options?: Record<string, unknown>) => key.replace(
@@ -75,6 +77,13 @@ describe('plugin unified status dictionary', () => {
     expect(dispatchReasonLabel('credential_missing', t)).toBe('缺少服务端凭据，需要重新登录');
   });
 
+  it('maps fixed catalog sync errors and keeps unknown codes verbatim', () => {
+    expect(syncErrorLabel('not_refreshed', t)).toBe('上游未刷新模型目录，已保留旧草稿并标记过期');
+    expect(syncErrorLabel('incomplete', t)).toBe('上游模型目录读取未完成，已保留旧草稿并标记过期');
+    expect(syncErrorLabel('invalid_models', t)).toBe('插件返回的模型目录无效');
+    expect(syncErrorLabel('upstream_timeout', t)).toBe('upstream_timeout');
+  });
+
   it('has zh/en/zh-Hant entries for every status string shown directly through t()', () => {
     const keys = new Set<string>([
       ...Object.values(DISPATCH_REASON_TEXT),
@@ -86,6 +95,7 @@ describe('plugin unified status dictionary', () => {
       ...Object.values(CHECKIN_VERIFICATION_TEXT),
       ...Object.values(CATALOG_STATE_TEXT),
       ...Object.values(SYNC_STATE_TEXT),
+      ...Object.values(SYNC_ERROR_TEXT),
       ...Object.values(ACCOUNT_STATUS_TEXT),
       ...Object.values(RESOURCE_STATE_TEXT),
       '已批准安装 · 未启用',

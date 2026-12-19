@@ -5,10 +5,20 @@ import { Button, Card, Select, SkeletonList, Textarea } from '../components/ui';
 import { object, request, PUBLICATION_BLOCKER_TEXT, ROUTE_REASON_TEXT, MODE_TEXT, readNetwork, routeReasonText, type RouteNetwork, type PublicationBlocker, type RouteReason } from '../api/pluginRouteNetwork';
 export { routeReasonText } from '../api/pluginRouteNetwork';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../api/pluginPreview';
+import { syncErrorLabel } from '../lib/pluginStatus';
 import './PluginAccountPreEnrollments.css';
 
 const PATH = '/api/plugins/accounts/pre-enrollments';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** Must match `src/plugin_package/account_registry.rs` catalog bounds. */
+export const CATALOG_LIMITS = {
+  models: 1024,
+  modelIdBytes: 512,
+  totalBytes: 256 * 1024,
+  aliases: 1024,
+  revision: 4096,
+} as const;
 
 type Account = {
   id: string;
@@ -78,13 +88,13 @@ export function readPublicationBlockers(value: unknown): PublicationBlocker[] {
 }
 const modelBytes = new TextEncoder();
 
-function validIds(ids: string[]): boolean {
-  if (ids.length > 32 || new Set(ids).size !== ids.length) return false;
+export function validIds(ids: string[]): boolean {
+  if (ids.length > CATALOG_LIMITS.models || new Set(ids).size !== ids.length) return false;
   let total = 0;
   return ids.every(id => {
     const length = modelBytes.encode(id).length;
     total += length;
-    return length > 0 && length <= 128 && total <= 2048 && id.trim() === id &&
+    return length > 0 && length <= CATALOG_LIMITS.modelIdBytes && total <= CATALOG_LIMITS.totalBytes && id.trim() === id &&
       !Array.from(id).some(ch => {
         const n = ch.charCodeAt(0);
         return n < 32 || (n >= 127 && n <= 159);
@@ -143,17 +153,20 @@ function formatAliases(aliases: AliasBinding[]): string {
   return aliases.map(binding => `${binding.alias} => ${binding.model_id}`).join('\n');
 }
 
-function parseAliasLines(input: string): { aliases: AliasBinding[]; valid: boolean } {
+export function parseAliasLines(input: string): { aliases: AliasBinding[]; valid: boolean } {
   const lines = input.split('\n').map(line => line.trim()).filter(line => line !== '');
-  if (lines.length === 0) return { aliases: [], valid: false };
+  if (lines.length === 0 || lines.length > CATALOG_LIMITS.aliases) return { aliases: [], valid: false };
   const aliases: AliasBinding[] = [];
   const seen = new Set<string>();
+  let aliasBytes = 0;
   for (const line of lines) {
     const parts = line.split('=>');
     if (parts.length !== 2) return { aliases: [], valid: false };
     const alias = parts[0].trim();
     const model_id = parts[1].trim();
     if (!validIds([alias]) || !validIds([model_id])) return { aliases: [], valid: false };
+    aliasBytes += modelBytes.encode(alias).length;
+    if (aliasBytes > CATALOG_LIMITS.totalBytes) return { aliases: [], valid: false };
     const lower = alias.toLowerCase();
     if (seen.has(lower)) return { aliases: [], valid: false };
     seen.add(lower);
@@ -169,7 +182,7 @@ function readCatalog(data: Record<string, unknown>, account: Account): Catalog {
       !isSourceEvidence(row.source_lock) || !sameEvidence(row.source_lock, account.source_lock) ||
       (row.origin !== 'manual_staging' && row.origin !== 'plugin_sync') ||
       typeof row.catalog_revision !== 'number' || !Number.isInteger(row.catalog_revision) ||
-      row.catalog_revision < 0 || row.catalog_revision > 256 || !Array.isArray(row.model_ids) ||
+      row.catalog_revision < 0 || row.catalog_revision > CATALOG_LIMITS.revision || !Array.isArray(row.model_ids) ||
       !row.model_ids.every((id): id is string => typeof id === 'string') || !validIds(row.model_ids) ||
       (row.catalog_revision === 0 && row.model_ids.length !== 0) ||
       typeof row.state !== 'string' || !Object.prototype.hasOwnProperty.call(CATALOG_STATE_TEXT, row.state) ||
@@ -179,7 +192,8 @@ function readCatalog(data: Record<string, unknown>, account: Account): Catalog {
       typeof row.route_eligible !== 'boolean' ||
       typeof row.route_version !== 'number' || !Number.isInteger(row.route_version) || row.route_version < 0 ||
       !Array.isArray(row.approved_model_ids) || !row.approved_model_ids.every((id): id is string => typeof id === 'string') ||
-      !Array.isArray(row.approved_aliases) || !row.approved_aliases.every(isAliasBinding) ||
+      !Array.isArray(row.approved_aliases) || row.approved_aliases.length > CATALOG_LIMITS.aliases ||
+      !row.approved_aliases.every(isAliasBinding) ||
       !Array.isArray(row.route_preflight) || !row.route_preflight.every(isPreflight) ||
       !Array.isArray(row.published_models) || !row.published_models.every(isPublishedModel) ||
       !row.published_models.every(model => model.account_id === account.id)) {
@@ -322,7 +336,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
     });
   };
   const sync = () => {
-    if (!draft || busy || disabled || changed || reviewEdited || draft.revision >= 256 || !syncConfirmed) return;
+    if (!draft || busy || disabled || changed || reviewEdited || draft.revision >= CATALOG_LIMITS.revision || !syncConfirmed) return;
     setSyncConfirmed(false);
     run(async signal => {
       setNotice('');
@@ -348,7 +362,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
     });
   };
   const save = () => {
-    if (!draft || !valid || !changed || draft.revision >= 256) return;
+    if (!draft || !valid || !changed || draft.revision >= CATALOG_LIMITS.revision) return;
     run(async signal => {
       setNotice('');
       try {
@@ -415,9 +429,9 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   const aliasesValid = parsedAliases.valid &&
     parsedAliases.aliases.every(binding => orderedSelected.includes(binding.model_id));
   const canApprove = !!draft && !busy && !disabled && orderedSelected.length > 0 && aliasesValid &&
-    bindConfirmed && draft.revision < 256;
+    bindConfirmed && draft.revision < CATALOG_LIMITS.revision;
   const canPublish = !!draft && !busy && !disabled && draft.state === 'approved' &&
-    draft.blockers.length === 0 && !draft.published && draft.revision < 256;
+    draft.blockers.length === 0 && !draft.published && draft.revision < CATALOG_LIMITS.revision;
   const canUnpublish = !!draft && !busy && !disabled && draft.published;
   const canRevoke = !!draft && !busy && !disabled && draft.state === 'approved';
 
@@ -463,7 +477,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
       <p>{t('修改草稿、重新同步或重新审核都会使已有发布快照失效，需重新发布。')}</p>
       {draft && <dl className="plugin-account-catalog-status">
         <div><dt>{t('草稿审核状态')}</dt><dd>{t(CATALOG_STATE_TEXT[draft.state])}</dd></div>
-        <div><dt>{t('模型同步状态')}</dt><dd>{t(SYNC_STATE_TEXT[draft.syncState])}{draft.syncError && CATALOG_ERROR_CODES.has(draft.syncError) ? ` (${draft.syncError})` : ''}</dd></div>
+        <div><dt>{t('模型同步状态')}</dt><dd>{t(SYNC_STATE_TEXT[draft.syncState])}{draft.syncError && CATALOG_ERROR_CODES.has(draft.syncError) ? ` (${syncErrorLabel(draft.syncError, t)})` : ''}</dd></div>
         <div><dt>{t('路由快照版本')}</dt><dd>{draft.routeVersion}</dd></div>
         <div><dt>{t('已发布模型')}</dt><dd>{draft.publishedModels.length === 0
           ? t('无') : draft.publishedModels.map(model => <a className="me-2 underline" key={model.public_model} href={`/routing?tab=plugins&model=${encodeURIComponent(model.public_model)}`}>{model.public_model}</a>)}</dd></div>
@@ -506,24 +520,24 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
           </Select>
           <p>{t('只执行所选方式。写入草稿不会自动审核或发布。')}</p>
           {(changed || reviewEdited) && <p>{t('请先处理未保存的模型或别名编辑，再更新草稿。')}</p>}
-          <label><input type="checkbox" checked={syncConfirmed} disabled={busy || disabled || changed || reviewEdited || draft.revision >= 256}
+          <label><input type="checkbox" checked={syncConfirmed} disabled={busy || disabled || changed || reviewEdited || draft.revision >= CATALOG_LIMITS.revision}
             onChange={event => setSyncConfirmed(event.target.checked)} /> {t('从此账号同步，替换当前草稿；已有发布可能失效。')}</label>
-          <Button variant="outline" size="sm" disabled={busy || disabled || changed || reviewEdited || !syncConfirmed || draft.revision >= 256} onClick={sync}>
+          <Button variant="outline" size="sm" disabled={busy || disabled || changed || reviewEdited || !syncConfirmed || draft.revision >= CATALOG_LIMITS.revision} onClick={sync}>
             {operation === 'refresh' ? t('从远端刷新草稿') : t('同步此账号的模型')}
           </Button>
         </fieldset>
         <Textarea
           label={t('模型标识（每行一个）')}
           hint={t('区分大小写，不要留空行或首尾空白；清空文本可清空草稿。')}
-          error={valid ? undefined : t('模型标识无效：最多 32 个，不能重复，每个最多 128 字节，合计最多 2048 字节。')}
+          error={valid ? undefined : t('模型标识无效：最多 1024 个，不能重复，每个最多 512 字节，合计最多 262144 字节（256 KiB）。')}
           value={input}
-          disabled={busy || disabled || draft.revision >= 256}
+          disabled={busy || disabled || draft.revision >= CATALOG_LIMITS.revision}
           onChange={event => { setInput(event.target.value); setSyncConfirmed(false); setBindConfirmed(false); }}
           rows={4}
           spellCheck={false}
         />
-        {draft.revision >= 256 && <p>{t('此账号的模型草稿已达到可修改次数上限。')}</p>}
-        <Button size="sm" loading={busy} disabled={disabled || !valid || !changed || draft.revision >= 256} onClick={save}>
+        {draft.revision >= CATALOG_LIMITS.revision && <p>{t('此账号的模型草稿已达到可修改次数上限。')}</p>}
+        <Button size="sm" loading={busy} disabled={disabled || !valid || !changed || draft.revision >= CATALOG_LIMITS.revision} onClick={save}>
           {t('保存模型草稿')}
         </Button>
         {draft.ids.length > 0 && <fieldset className="plugin-account-review">
@@ -546,7 +560,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
             error={aliasInput.trim() !== '' && !aliasesValid
               ? t('别名绑定无效：请检查格式、重复别名或未选中的模型。') : undefined}
             value={aliasInput}
-            disabled={busy || disabled || draft.revision >= 256}
+            disabled={busy || disabled || draft.revision >= CATALOG_LIMITS.revision}
             onChange={event => { setAliasInput(event.target.value); setSyncConfirmed(false); setBindConfirmed(false); }}
             rows={3}
             spellCheck={false}
@@ -562,7 +576,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
           </label>
           <div className="plugin-account-actions">
             <Button size="sm" loading={busy} disabled={!canApprove} onClick={approve}>{t('保存审核')}</Button>
-            <Button variant="outline" size="sm" loading={busy} disabled={busy || disabled || draft.state !== 'approved' || draft.revision >= 256} onClick={validate}>{t('运行验收')}</Button>
+            <Button variant="outline" size="sm" loading={busy} disabled={busy || disabled || draft.state !== 'approved' || draft.revision >= CATALOG_LIMITS.revision} onClick={validate}>{t('运行验收')}</Button>
             <Button size="sm" disabled={!canPublish} onClick={publish}>{t('发布模型')}</Button>
             <Button variant="outline" size="sm" disabled={!canUnpublish} onClick={unpublish}>{t('下架模型')}</Button>
             <Button variant="outline" size="sm" disabled={!canRevoke} onClick={revokeReview}>{t('撤回审核')}</Button>

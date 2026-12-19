@@ -43,6 +43,38 @@ describe('PluginCompatibilityMatrix page', () => {
     expect(screen.getByTestId('compat-verdict-magpie-community-pages').textContent).toBe('不适用');
   });
 
+  it('renders release evidence, source-tree rows and catalog sync bounds without promoting them', () => {
+    renderPage();
+    const workbuddy = screen.getByTestId('compat-row-workbuddy');
+    expect(within(workbuddy).getByTestId('compat-blocker-workbuddy').textContent)
+      .toContain('上游 v3.7.2 已拒绝');
+    expect(within(workbuddy).getByTestId('compat-evidence-workbuddy-release-asset').textContent)
+      .toContain('原包证据');
+    expect(within(workbuddy).queryByText('通过')).toBeNull();
+
+    const loomy = screen.getByTestId('compat-row-loomy');
+    expect(within(loomy).getByTestId('compat-evidence-loomy-release-asset').textContent)
+      .toContain('原包证据');
+    expect(within(loomy).queryByText('通过')).toBeNull();
+    expect(within(loomy).getByTestId('compat-step-loomy-install').textContent).toContain('未验证');
+
+    const provider = screen.getByTestId('compat-row-magpie-community-provider');
+    expect(within(provider).getByText(/原包源码树已核验/)).toBeTruthy();
+    expect(within(provider).queryByText('通过')).toBeNull();
+    expect(within(provider).getByTestId('compat-step-magpie-community-provider-run').textContent)
+      .toContain('未验证');
+
+    const hooks = screen.getByTestId('compat-row-magpie-community-hooks');
+    expect(within(hooks).getByText('不适用依据：上游不支持该包形态，见下方来源证据。')).toBeTruthy();
+    expect(within(hooks).getByTestId('compat-step-magpie-community-hooks-install').textContent)
+      .toContain('不适用');
+
+    expect(screen.getByTestId('compat-catalog-limits').textContent)
+      .toContain('最多 1024 个模型、单个模型 ID 最多 512 字节、每账号合计最多 256 KiB');
+    expect(screen.getByTestId('compat-catalog-limits').textContent)
+      .toContain('not_refreshed / incomplete 保留旧草稿并标记过期');
+  });
+
   it('labels synthetic previews and missing original bytes as blockers, never as passed', () => {
     renderPage();
     const claude = screen.getByTestId('compat-row-claude-code');
