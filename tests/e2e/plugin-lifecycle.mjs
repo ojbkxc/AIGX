@@ -654,6 +654,16 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     plugin_id: FIXTURE_ID,
   });
   assert.equal(extraPluginSync.status, 400);
+  const suppliedLock = await request('POST', syncPath, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: 1,
+    source_lock: lock,
+  });
+  assert.equal(suppliedLock.status, 400, 'source lock must come from the pre-enrollment, never the caller');
+  const untouched = await data('GET', `${preAccountPath(mappedPre.id)}/catalog`);
+  assert.equal(untouched.catalog.catalog_revision, 1);
+  assert.deepEqual(untouched.catalog.model_ids, ['staged-before-sync']);
+
   const lateSync = await request('POST', syncPath, {
     expected_account_revision: mappedPre.revision,
     expected_catalog_revision: 0,

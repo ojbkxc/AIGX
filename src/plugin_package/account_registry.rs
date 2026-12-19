@@ -121,8 +121,8 @@ pub(crate) struct SyncInput {
 /// account's immutable source lock before invoking the runtime.
 #[derive(Clone, Debug)]
 pub(crate) struct CatalogSyncTarget {
-    pub(crate) plugin_id: String,
-    pub(crate) plugin_version: String,
+    account_id: String,
+    pub(crate) source_lock: Lock,
 }
 
 #[derive(Clone, Deserialize)]
@@ -1487,12 +1487,9 @@ impl<'a> Registry<'a> {
             canonical_uuid(&account_id)
                 && actor_valid(&actor)
                 && input.expected_account_revision != 0
-                && !target.plugin_id.is_empty()
-                && target.plugin_id.len() <= 128
-                && !target.plugin_id.chars().any(char::is_control)
-                && !target.plugin_version.is_empty()
-                && target.plugin_version.len() <= 128
-                && !target.plugin_version.chars().any(char::is_control)
+                && [target.source_lock.id(), target.source_lock.version()]
+                    .iter()
+                    .all(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
                 && match &outcome {
                     SyncOutcome::Synced { model_ids } => valid_models(model_ids),
                     SyncOutcome::Failed { error_code } => valid_error_code(error_code),
@@ -1508,8 +1505,8 @@ impl<'a> Registry<'a> {
                 let account = book.catalog_account(&account_id)?.clone();
                 anyhow::ensure!(
                     account.revision == input.expected_account_revision
-                        && account.source_lock.id() == target.plugin_id.as_str()
-                        && account.source_lock.version() == target.plugin_version.as_str(),
+                        && account.id == target.account_id
+                        && account.source_lock == target.source_lock,
                     Refusal::Conflict
                 );
                 let existing = book.catalogs.get(&account_id).cloned();
@@ -1861,8 +1858,8 @@ impl<'a> Registry<'a> {
             Refusal::Conflict
         );
         Ok(CatalogSyncTarget {
-            plugin_id: account.source_lock.id().to_string(),
-            plugin_version: account.source_lock.version().to_string(),
+            account_id: account.id.clone(),
+            source_lock: account.source_lock.clone(),
         })
     }
 
