@@ -40,6 +40,10 @@ const MAX_URL_BYTES: usize = 2048;
 const MAX_KEY_ID_BYTES: usize = 64;
 pub(crate) const MAX_CATALOG_BYTES: usize = crate::plugin_catalog::MAX_CATALOG_BYTES;
 
+mod upstream_catalog;
+
+use upstream_catalog::{FeedKind, UpstreamDiscovery};
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SignatureDeclarationState {
@@ -299,6 +303,8 @@ pub(crate) struct Snapshot {
     pub(crate) schema_version: u8,
     pub(crate) entries: Vec<CatalogEntry>,
     pub(crate) omitted_entries: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) upstream_discovery: Option<UpstreamDiscovery>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -519,7 +525,15 @@ impl Book {
                     && matches!(snapshot.schema_version, 1 | 2)
                     && snapshot.entries.len() <= MAX_ENTRIES
                     && snapshot.omitted_entries <= MAX_ENTRIES
-                    && snapshot.entries.iter().all(entry_valid),
+                    && snapshot.entries.iter().all(entry_valid)
+                    && snapshot
+                        .upstream_discovery
+                        .as_ref()
+                        .is_none_or(|discovery| {
+                            snapshot.entries.is_empty()
+                                && !discovery.packages.is_empty()
+                                && discovery.packages.len() <= MAX_ENTRIES
+                        }),
                 Refusal::Corrupt
             );
         }
@@ -661,6 +675,7 @@ pub(crate) struct RefreshTarget {
     source_id: String,
     url: String,
     revision: u64,
+    previous_snapshot_revision: u64,
 }
 
 impl RefreshTarget {
@@ -874,6 +889,10 @@ impl<'a> Registry<'a> {
             source_id: source.id.clone(),
             url: source.url.clone(),
             revision: source.revision,
+            previous_snapshot_revision: book
+                .snapshots
+                .get(source_id)
+                .map_or(0, |snapshot| snapshot.revision),
         })
     }
 
@@ -884,7 +903,7 @@ impl<'a> Registry<'a> {
         actor: String,
     ) -> anyhow::Result<SourceView> {
         anyhow::ensure!(valid_actor_id(&actor), Refusal::Input);
-        let parsed = parse_catalog(catalog_bytes)?;
+        let parsed = parse_catalog_for_feed(catalog_bytes, FeedKind::from_url(&target.url))?;
         let return_id = target.source_id.clone();
         let book = self
             .store
@@ -900,11 +919,41 @@ impl<'a> Registry<'a> {
                     source_revision == target.revision && target.revision >= 1,
                     Refusal::Conflict
                 );
-                let previous_revision = book
-                    .snapshots
-                    .get(&target.source_id)
-                    .map(|snapshot| snapshot.revision)
-                    .unwrap_or(0);
+                let previous = book.snapshots.get(&target.source_id);
+                let previous_revision = previous.map_or(0, |snapshot| snapshot.revision);
+                // Two fetches can start at the same source configuration
+                // revision. Do not let the slower response overwrite the winner.
+                anyhow::ensure!(
+                    previous_revision == target.previous_snapshot_revision,
+                    Refusal::Conflict
+                );
+                if let Some(previous) = previous {
+                    if let Some(reported) = previous
+                        .upstream_discovery
+                        .as_ref()
+                        .and_then(|old| old.reported_revision)
+                    {
+                        anyhow::ensure!(
+                            parsed
+                                .upstream_discovery
+                                .as_ref()
+                                .and_then(|new| new.reported_revision)
+                                .is_some_and(|next| next >= reported),
+                            Refusal::Conflict
+                        );
+                    }
+                    if previous.source_revision == source_revision
+                        && previous.catalog_sha256 == parsed.catalog_sha256
+                        && previous
+                            .upstream_discovery
+                            .as_ref()
+                            .map(|row| row.feed_kind)
+                            == parsed.upstream_discovery.as_ref().map(|row| row.feed_kind)
+                    {
+                        // Identical payload doesn't invalidate review tokens.
+                        return Ok((book, Vec::new()));
+                    }
+                }
                 let revision = previous_revision.checked_add(1).ok_or(Refusal::Capacity)?;
                 let now = now_utc_ms();
                 let entry_count = parsed.entries.len();
@@ -916,6 +965,7 @@ impl<'a> Registry<'a> {
                     schema_version: parsed.schema_version,
                     entries: parsed.entries,
                     omitted_entries: parsed.omitted_entries,
+                    upstream_discovery: parsed.upstream_discovery,
                 };
                 book.snapshots.insert(target.source_id.clone(), snapshot);
                 push_audit(
@@ -1749,9 +1799,15 @@ struct ParsedCatalog {
     schema_version: u8,
     entries: Vec<CatalogEntry>,
     omitted_entries: usize,
+    upstream_discovery: Option<UpstreamDiscovery>,
 }
 
+#[cfg(test)]
 fn parse_catalog(bytes: &[u8]) -> Result<ParsedCatalog, Refusal> {
+    parse_catalog_for_feed(bytes, None)
+}
+
+fn parse_catalog_for_feed(bytes: &[u8], feed: Option<FeedKind>) -> Result<ParsedCatalog, Refusal> {
     if bytes.is_empty() || bytes.len() > MAX_CATALOG_BYTES {
         return Err(Refusal::InvalidCatalog);
     }
@@ -1767,6 +1823,15 @@ fn parse_catalog(bytes: &[u8]) -> Result<ParsedCatalog, Refusal> {
     match object.get("enabled") {
         None | Some(Value::Bool(true)) => {}
         _ => return Err(Refusal::InvalidCatalog),
+    }
+    if let Some(feed) = feed {
+        return Ok(ParsedCatalog {
+            catalog_sha256,
+            schema_version,
+            entries: Vec::new(),
+            omitted_entries: 0,
+            upstream_discovery: Some(feed.parse(object, schema_version)?),
+        });
     }
     let rows = object
         .get("plugins")
@@ -1794,6 +1859,7 @@ fn parse_catalog(bytes: &[u8]) -> Result<ParsedCatalog, Refusal> {
         schema_version,
         entries,
         omitted_entries,
+        upstream_discovery: None,
     })
 }
 
