@@ -6,11 +6,15 @@ on:
     paths:
       - .github/workflows/magpie-synthetic-transport.yml
       - tests/magpie-discovery/synthetic-transport.*
+      - src/plugin_runtime/magpie_session.rs
+      - src/plugin_runtime/magpie_identity_contract.rs
   push:
     branches: [main]
     paths:
       - .github/workflows/magpie-synthetic-transport.yml
       - tests/magpie-discovery/synthetic-transport.*
+      - src/plugin_runtime/magpie_session.rs
+      - src/plugin_runtime/magpie_identity_contract.rs
 
 permissions:
   contents: read
@@ -19,14 +23,16 @@ jobs:
   transport:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 25
     env:
       OCI_BASE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Bind no host files and exchange synthetic stdio descriptors with fixed Bun
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Bind no host files and authenticate the synthetic Bun report in Rust
         shell: bash
         run: |
           set -euo pipefail
@@ -46,4 +52,10 @@ jobs:
           docker pull --platform linux/amd64 "$OCI_BASE"
           docker build --platform linux/amd64 --network none --pull=false -t "$tag" "$stage/image"
           image="$(docker image inspect --format '{{.Id}}' "$tag")"
-          python3 -I tests/magpie-discovery/synthetic-transport.py "$image"
+          bun_sha="$(sha256sum "$stage/image/bun" | cut -d' ' -f1)"
+          python3 -I tests/magpie-discovery/synthetic-transport.py "$image" "$bun_sha" "$stage"
+          export AIGX_MAGPIE_SIGNED_SYNTHETIC_REPORT="$stage/magpie-signed-report.json"
+          cargo test --locked --bin aigx validate_attested_synthetic_oci_report_without_runtime_admission -- \
+            --ignored --nocapture 2>&1 | tee "$stage/proof.log"
+          grep -Fx 'synthetic-magpie-attested-metadata-verified runtime_authorized=false' "$stage/proof.log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$stage/proof.log"
