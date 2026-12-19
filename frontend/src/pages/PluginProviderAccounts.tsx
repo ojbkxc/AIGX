@@ -720,7 +720,7 @@ export default function PluginProviderAccounts(): JSX.Element {
       const accounts = data.accounts.map(raw => {
         const row = object(raw), session = object(row?.login_session), challenge = object(session?.challenge);
         if (!row || typeof row.id !== 'string' || !session || !challenge ||
-            typeof challenge.kind !== 'string' || ['awaiting_authorization', 'form', 'awaiting_callback'].includes(challenge.kind)) return raw;
+            typeof challenge.kind !== 'string' || ['awaiting_authorization', 'form', 'awaiting_callback', 'sms'].includes(challenge.kind)) return raw;
         // Never pass unsupported instructions, fields or URLs to the renderer.
         if (!validSessionEnvelope(session) || session.expected_revision !== row.revision || session.expected_generation !== row.generation) return raw;
         unsupported.add(row.id);
