@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { chromium } from '../../frontend/node_modules/playwright-core/index.mjs';
+import { chromium, devices } from '../../frontend/node_modules/playwright-core/index.mjs';
 
 export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken,customerToken,log}) {
   const origin=new URL(base);
@@ -17,8 +17,14 @@ export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken
   assert.ok(fs.existsSync(dbFile),'disposable CI SQLite must already exist');
   assert.ok(fs.realpathSync(dbFile).startsWith(fs.realpathSync(workdir)+path.sep));
   const id='e2e-native-discovery';
+  const baselineId='e2e-baseline-https';
   const sourceUrl='https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json';
   const pathRoot='/api/plugins/sources';
+  const baseline=await api(base,'PUT',pathRoot+'/'+baselineId,{
+    url:'https://plugins.example.test/catalog.json',trusted_keys:[],expected_revision:0,
+  },adminToken);
+  assert.equal(baseline.status,200);
+  assert.equal(baseline.body.data.source.snapshot,undefined);
   const save=await api(base,'PUT',pathRoot+'/'+id,{
     url:sourceUrl,trusted_keys:[],expected_revision:0,
   },adminToken);
@@ -61,7 +67,11 @@ export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken
   const result=await api(base,'GET',pathRoot,undefined,adminToken);
   assert.equal(result.status,200);
   assert.equal(result.body.data.install_approved,false);
-  assert.deepEqual(result.body.data.sources.find(s=>s.id===id)?.snapshot,snapshot);
+  const sources=result.body.data.sources;
+  assert.ok(sources.every(source=>source.url.startsWith('https://')),
+    'The HTTPS-only browser fixture must run before the loopback HTTP lifecycle source is registered');
+  assert.deepEqual(sources.find(s=>s.id===baselineId),baseline.body.data.source);
+  assert.deepEqual(sources.find(s=>s.id===id)?.snapshot,snapshot);
   for(const entry of [listed,unsupported]) {
     const verify=await api(base,'POST',pathRoot+'/'+id+'/verify',{plugin_id:entry.id,version:'4.2.0',
       expected_source_revision:1,expected_snapshot_revision:1},adminToken);
@@ -74,37 +84,55 @@ export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken
 
   const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});
   try {
-    const page=await browser.newPage({locale:'zh-CN'});
-    const writes=[];
-    page.on('request',r=>{
-      if(new URL(r.url()).pathname.startsWith('/api/plugins/') && r.method()!=='GET') writes.push(r.method()+' '+new URL(r.url()).pathname);
-    });
-    // Use the existing real administrator session, not a forged API token.
-    await page.addInitScript(({token})=>{
-      localStorage.setItem('token',token);
-      localStorage.setItem('expires_at',String(Date.now()+600000));
-      localStorage.setItem('role','admin');
-      localStorage.setItem('username','admin');
-      localStorage.setItem('i18n_lang','zh');
-    },{token:adminToken});
-    await page.goto(base+'/plugin-center');
-    const overview=page.getByTestId('overview-center');
-    const row=overview.getByTestId('overview-source-'+id);
-    await row.getByText('源详情',{exact:true}).click();
-    assert.equal(await row.locator('dl div').filter({hasText:'仅发现'}).locator('dd').textContent(),'2');
-    await overview.locator('.plugin-overview-section-head')
-      .getByRole('link',{name:/^前往插件中心(?:\s+→)?$/}).click();
-    await page.waitForURL(url=>url.pathname==='/settings' && url.searchParams.get('tab')==='about'
-      && url.searchParams.get('section')==='settings-sec-maintenance');
-    const panel=page.getByRole('region',{name:'插件中心',exact:true});
-    await panel.getByRole('button',{name:'打开插件中心',exact:true}).click();
-    await panel.locator('li.plugin-center-row').filter({has:page.getByText(id,{exact:true})})
-      .getByRole('button',{name:'查看目录',exact:true}).click();
-    await panel.getByText('Native Listed Fixture',{exact:true}).waitFor({state:'visible'});
-    await panel.getByText('Native Unsupported Fixture',{exact:true}).waitFor({state:'visible'});
-    assert.equal(await panel.getByText('暂不支持此协议',{exact:true}).count(),1);
-    assert.equal(await panel.getByRole('button',{name:/校验版本|批准安装|启用版本/}).count(),0);
-    assert.deepEqual(writes,[]);
+    for(const profile of ['Desktop Chrome','Pixel 5']) {
+      const page=await browser.newPage({...devices[profile],locale:'zh-CN'});
+      try {
+        const writes=[];
+        page.on('request',r=>{
+          const pathname=new URL(r.url()).pathname;
+          if(pathname.startsWith('/api/plugins/') && r.method()!=='GET') writes.push(r.method()+' '+pathname);
+        });
+        // Use the existing real administrator session, not a forged API token.
+        await page.addInitScript(({token})=>{
+          localStorage.setItem('token',token);
+          localStorage.setItem('expires_at',String(Date.now()+600000));
+          localStorage.setItem('role','admin');
+          localStorage.setItem('username','admin');
+          localStorage.setItem('i18n_lang','zh');
+        },{token:adminToken});
+        await page.goto(base+'/plugin-center');
+        const overview=page.getByTestId('overview-center');
+        const row=overview.getByTestId('overview-source-'+id);
+        await row.getByText('源详情',{exact:true}).click();
+        assert.equal(await row.locator('dl div').filter({hasText:'仅发现'}).locator('dd').textContent(),'2');
+        await overview.locator('.plugin-overview-section-head')
+          .getByRole('link',{name:/^前往插件中心(?:\s+→)?$/}).click();
+        await page.waitForURL(url=>url.pathname==='/settings' && url.searchParams.get('tab')==='about'
+          && url.searchParams.get('section')==='settings-sec-maintenance');
+        const panel=page.getByRole('region',{name:'插件中心',exact:true});
+        await panel.getByRole('button',{name:'打开插件中心',exact:true}).click();
+        const sourceList=panel.getByRole('region',{name:'插件源',exact:true});
+        const selectSource=sourceId=>sourceList.getByRole('listitem')
+          .filter({has:page.getByText(sourceId,{exact:true})})
+          .getByRole('button',{name:'查看目录',exact:true}).click();
+        await selectSource(baselineId);
+        const baselineCatalog=panel.getByRole('region',{name:'目录条目 · '+baselineId,exact:true});
+        await baselineCatalog.getByText('尚无目录快照，请先刷新目录。',{exact:true}).waitFor({state:'visible'});
+        await selectSource(id);
+        const catalog=panel.getByRole('region',{name:'目录条目 · '+id,exact:true});
+        await catalog.getByRole('heading',{name:'A2A 官方目录',exact:true}).waitFor({state:'visible'});
+        const listedRow=catalog.locator('details').filter({hasText:'Native Listed Fixture'});
+        const unsupportedRow=catalog.locator('details').filter({hasText:'Native Unsupported Fixture'});
+        await listedRow.getByText('仅发现',{exact:true}).waitFor({state:'visible'});
+        await unsupportedRow.getByText('暂不支持此协议',{exact:true}).waitFor({state:'visible'});
+        await unsupportedRow.getByText('Native Unsupported Fixture',{exact:true}).click();
+        await unsupportedRow.getByText(/上游声明的包（未下载）/).waitFor({state:'visible'});
+        assert.equal(await panel.getByRole('button',{
+          name:/^(校验版本|批准安装此版本|启用此版本)$/,includeHidden:true,
+        }).count(),0);
+        assert.deepEqual(writes,[],profile+' discovery must make no plugin writes');
+      } finally {await page.close();}
+    }
   } finally {await browser.close();}
-  log('PASS — 真实管理员 API 与浏览器读取原生发现快照；普通用户、过期刷新、校验及安装均受围栏约束（未联系 CDN）');
+  log('PASS — 真实管理员 API 及桌面/移动浏览器读取原生发现快照；普通用户、过期刷新、校验及安装均受围栏约束（未联系 CDN）');
 }

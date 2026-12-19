@@ -7,20 +7,20 @@ test('A2A 源刷新后显示新条目和不支持原因，发现不触发安装'
       artifact:{version:'4.2.0',target:'wasm32-unknown-unknown',sha256:'a'.repeat(64),size:203}}]};
   const prior={...fixture,id:'prior-official-row',name:'Prior Native Fixture',status:'listed_only',releases:[]};
   const sourceUrl='https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json';
+  const baseline={id:'baseline-ci',url:'https://plugins.example.test/catalog.json',revision:1,trusted_keys:[]};
   let revision=1;
   const source=()=>({id:'official-ci',url:sourceUrl,revision:1,trusted_keys:[],snapshot:{
     revision,source_revision:1,catalog_sha256:(revision===1?'b':'c').repeat(64),fetched_at_utc_ms:1,schema_version:1,
     entries:[],omitted_entries:0,upstream_discovery:{feed_kind:'official',reported_revision:revision,packages:revision===1?[prior]:[prior,fixture]}
   }});
   let refreshes=0;
-  const forbidden:string[]=[];
-  await page.route('**/api/plugins/**',async r=>{
-    const pathname=new URL(r.request().url()).pathname;
-    if(r.request().method()!=='GET' && !pathname.endsWith('/refresh')) forbidden.push(pathname);
-    return r.fallback();
+  const writes:string[]=[];
+  page.on('request',request=>{
+    const pathname=new URL(request.url()).pathname;
+    if(pathname.startsWith('/api/plugins/') && request.method()!=='GET') writes.push(request.method()+' '+pathname);
   });
   await page.route('**/api/plugins/sources',r=>r.fulfill({json:{success:true,data:{
-    mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,sources:[source()]
+    mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,sources:[baseline,source()]
   }}}));
   await page.route('**/api/plugins/sources/official-ci/refresh',r=>{
     expect(r.request().method()).toBe('POST');
@@ -35,25 +35,57 @@ test('A2A 源刷新后显示新条目和不支持原因，发现不触发安装'
   await page.route('**/api/plugins/installs/audit',r=>r.fulfill({json:{success:true,data:{mode:'plugin_center_audit',events:[]}}}));
   await page.goto('/plugin-center');
   const overview=page.getByTestId('overview-center');
-  await expect(overview.getByTestId('overview-source-official-ci')).toContainText('目录快照 v1');
+  const overviewRow=overview.getByTestId('overview-source-official-ci');
+  await expect(overviewRow).toContainText('目录快照 v1');
+  await overviewRow.getByText('源详情',{exact:true}).click();
+  await expect(overviewRow.locator('dl div').filter({hasText:'仅发现'}).locator('dd')).toHaveText('1');
   await overview.locator('.plugin-overview-section-head')
     .getByRole('link',{name:/^前往插件中心(?:\s+→)?$/}).click();
   await page.waitForURL(url=>url.pathname==='/settings' && url.searchParams.get('tab')==='about'
     && url.searchParams.get('section')==='settings-sec-maintenance');
   const center=page.getByRole('region',{name:'插件中心',exact:true});
-  await center.getByRole('button',{name:'打开插件中心'}).click();
-  await expect(center.getByText('Prior Native Fixture')).toBeVisible();
-  await expect(center.getByText('Future Native Fixture')).toHaveCount(0);
+  await center.getByRole('button',{name:'打开插件中心',exact:true}).click();
+  await expect(center.getByRole('region',{name:'目录条目 · baseline-ci',exact:true})
+    .getByText('尚无目录快照，请先刷新目录。',{exact:true})).toBeVisible();
+  const officialRow=center.getByRole('region',{name:'插件源',exact:true}).getByRole('listitem')
+    .filter({has:page.getByText('official-ci',{exact:true})});
+  await officialRow.getByRole('button',{name:'查看目录',exact:true}).click();
+  const catalog=center.getByRole('region',{name:'目录条目 · official-ci',exact:true});
+  await expect(catalog.getByRole('heading',{name:'A2A 官方目录',exact:true})).toBeVisible();
+  const priorRow=catalog.locator('details').filter({hasText:'Prior Native Fixture'});
+  await expect(priorRow.getByText('仅发现',{exact:true})).toBeVisible();
+  await expect(catalog.getByText('Future Native Fixture',{exact:true})).toHaveCount(0);
   expect(refreshes).toBe(0);
-  await center.getByRole('button',{name:'刷新目录',exact:true}).click();
-  await expect(center.getByText('Future Native Fixture')).toBeVisible();
-  await expect(center.getByText('暂不支持此协议')).toBeVisible();
-  await center.getByText('Future Native Fixture').click();
-  await expect(center.getByText(/上游声明的包（未下载）/)).toBeVisible();
-  await expect(center.getByRole('button',{name:/校验版本|批准安装|启用版本/})).toHaveCount(0);
-  await center.getByRole('searchbox',{name:'筛选上游插件'}).fill('future-official-row');
-  await expect(center.getByText('Prior Native Fixture')).toHaveCount(0);
+  await officialRow.getByRole('button',{name:'刷新目录',exact:true}).click();
+  const futureRow=catalog.locator('details').filter({hasText:'Future Native Fixture'});
+  await expect(futureRow.getByText('暂不支持此协议',{exact:true})).toBeVisible();
+  await futureRow.getByText('Future Native Fixture',{exact:true}).click();
+  await expect(futureRow.getByText(/上游声明的包（未下载）/)).toBeVisible();
+  await expect(center.getByRole('button',{
+    name:/^(校验版本|批准安装此版本|启用此版本)$/,includeHidden:true,
+  })).toHaveCount(0);
+  await catalog.getByRole('searchbox',{name:'筛选上游插件',exact:true}).fill('future-official-row');
+  await expect(catalog.getByText('Prior Native Fixture',{exact:true})).toHaveCount(0);
+  await expect(futureRow).toBeVisible();
   expect(refreshes).toBe(1);
-  expect(forbidden).toEqual([]);
+  expect(writes).toEqual(['POST /api/plugins/sources/official-ci/refresh']);
+  expect(pageErrors).toEqual([]);
+});
+
+test('常规插件中心拒绝 E2E 专用的非 HTTPS 源', async ({page,pageErrors})=>{
+  await loginAsAdmin(page);
+  await page.route('**/api/plugins/sources',r=>r.fulfill({json:{success:true,data:{
+    mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,
+    sources:[{id:'loopback-e2e-only',url:'http://127.0.0.1:9999/catalog.json',revision:1,trusted_keys:[]}],
+  }}}));
+  await page.route('**/api/plugins/installs',r=>r.fulfill({json:{success:true,data:{
+    mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[],
+  }}}));
+  await page.route('**/api/plugins/installs/audit',r=>r.fulfill({json:{success:true,data:{mode:'plugin_center_audit',events:[]}}}));
+  await page.goto('/settings?tab=about&section=settings-sec-maintenance');
+  const center=page.getByRole('region',{name:'插件中心',exact:true});
+  await center.getByRole('button',{name:'打开插件中心',exact:true}).click();
+  await expect(center.getByRole('alert')).toHaveText('无法读取插件中心。');
+  await expect(center.getByRole('button',{name:'查看目录',exact:true})).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });

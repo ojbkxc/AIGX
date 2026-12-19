@@ -2592,8 +2592,10 @@ try {
     log('PASS — 路由草稿无副作用、备用与最后线路判断、精确草稿校验及撤销后拒绝重放');
     log('PASS — 停用/下架/撤销立即阻断新派发，失败回滚无残余预扣');
 
-    await verifyPluginLifecycle({ base, api, login, adminToken, fixture: pluginLifecycle, log });
+    // The lifecycle fixture deliberately registers an E2E-only HTTP source.
+    // Exercise the real HTTPS-only admin panel before adding that source.
     await verifyNativeDiscovery({ workdir, dataDir, base, api, adminToken, customerToken, log });
+    await verifyPluginLifecycle({ base, api, login, adminToken, fixture: pluginLifecycle, log });
 
     await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
     const evidenceFixture = await renewalFixture.enable();
