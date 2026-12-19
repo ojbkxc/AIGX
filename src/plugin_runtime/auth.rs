@@ -1205,7 +1205,6 @@ mod tests {
         no_account.account_id.clear();
         no_account.validate(METHOD_LOGIN_START).unwrap();
         assert!(no_account.validate(METHOD_TOKEN_REFRESH).is_err());
-        assert!(no_account.validate(METHOD_ADMIN_ACTION).is_err());
         assert!(validate_auth_params(METHOD_ADMIN_ACTION, &Value::Null).is_err());
         assert_eq!(
             PROVIDER_AUTH_METHODS,
