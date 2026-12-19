@@ -186,7 +186,7 @@ async fn catalog_read(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        use crate::plugin_package::account_registry::{Registry, SyncInput, SyncOutcome};
+        use crate::plugin_package::account_registry::{Registry, SyncInput};
         use crate::plugin_package::catalog_runtime::{read_models_for_pre_enrollment, CatalogRead};
         let input: SyncInput = read_json(request, 8 * 1024).await?;
         let runtime_ready = state.plugin_transport.ready();
@@ -223,7 +223,7 @@ async fn catalog_read(
                 // Refuse to return a result for a superseded enrollment/catalog.
                 registry.catalog_sync_target(&id, &input)?;
                 let (ids, error) = match result {
-                    Ok(ids) => (Some(ids), None),
+                    Ok(list) => (Some(list.into_model_ids()), None),
                     Err(code) => (None, Some(code)),
                 };
                 Ok(serde_json::json!({"inspection": {
@@ -239,15 +239,9 @@ async fn catalog_read(
             })
             .await;
         }
-        let outcome = match result {
-            Ok(model_ids) => SyncOutcome::Synced { model_ids },
-            Err(error_code) => SyncOutcome::Failed {
-                error_code: error_code.to_string(),
-            },
-        };
         run(state, move |registry| {
             Ok(serde_json::json!({
-                "catalog": registry.sync_catalog(id, input, target, outcome, actor)?
+                "catalog": registry.sync_runtime_catalog(id, input, target, result, actor)?
             }))
         })
         .await

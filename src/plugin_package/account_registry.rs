@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+use super::catalog_runtime::RuntimeCatalogModels;
+use super::provider_accounts::CatalogCredentialFence;
 use super::source_match::source_locks::{self, Lock};
 use crate::bridge::plugin::{PluginRouteBinding, PluginRouteMode, PluginRouteRole};
 use crate::storage::FileStore;
@@ -252,7 +254,7 @@ pub(crate) struct RouteDispatchPlanView {
 /// Server-computed result of a runtime model sync attempt. Never accepted
 /// from HTTP request bodies.
 #[derive(Clone, Debug)]
-pub(crate) enum SyncOutcome {
+enum SyncOutcome {
     Synced { model_ids: Vec<String> },
     Failed { error_code: String },
 }
@@ -1479,12 +1481,52 @@ impl<'a> Registry<'a> {
         Ok(Catalog::from_book(&book, account, self.runtime_ready))
     }
 
-    pub(crate) fn sync_catalog(
+    pub(crate) fn sync_runtime_catalog(
+        &self,
+        account_id: String,
+        input: SyncInput,
+        target: CatalogSyncTarget,
+        result: Result<RuntimeCatalogModels, &'static str>,
+        actor: String,
+    ) -> anyhow::Result<Catalog> {
+        let (outcome, fence) = match result {
+            Ok(models) => {
+                let (model_ids, fence) = models.into_fenced_models();
+                anyhow::ensure!(
+                    fence.matches_target(&account_id, &target.source_lock),
+                    Refusal::Conflict
+                );
+                (SyncOutcome::Synced { model_ids }, Some(fence))
+            }
+            Err(error) => (
+                SyncOutcome::Failed {
+                    error_code: error.to_owned(),
+                },
+                None,
+            ),
+        };
+        self.sync_catalog_inner(account_id, input, target, outcome, fence, actor)
+    }
+
+    #[cfg(test)]
+    fn sync_catalog(
         &self,
         account_id: String,
         input: SyncInput,
         target: CatalogSyncTarget,
         outcome: SyncOutcome,
+        actor: String,
+    ) -> anyhow::Result<Catalog> {
+        self.sync_catalog_inner(account_id, input, target, outcome, None, actor)
+    }
+
+    fn sync_catalog_inner(
+        &self,
+        account_id: String,
+        input: SyncInput,
+        target: CatalogSyncTarget,
+        outcome: SyncOutcome,
+        fence: Option<CatalogCredentialFence>,
         actor: String,
     ) -> anyhow::Result<Catalog> {
         anyhow::ensure!(
@@ -1502,8 +1544,7 @@ impl<'a> Registry<'a> {
         );
         let return_id = account_id.clone();
         let book = self
-            .store
-            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+            .commit_catalog_sync(fence, move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 let account = book.catalog_account(&account_id)?.clone();
@@ -1615,6 +1656,25 @@ impl<'a> Registry<'a> {
         self.invalidate_book_cache();
         let account = book.catalog_account(&return_id)?;
         Ok(Catalog::from_book(&book, account, self.runtime_ready))
+    }
+
+    fn commit_catalog_sync<F>(
+        &self,
+        fence: Option<CatalogCredentialFence>,
+        f: F,
+    ) -> anyhow::Result<Book>
+    where
+        F: FnOnce(Option<Book>) -> anyhow::Result<(Book, Vec<(String, serde_json::Value)>)>
+            + Send
+            + 'static,
+    {
+        match fence {
+            Some(fence) => fence.mutate_guarding_catalog(self.store, KEY, |prior, unchanged| {
+                anyhow::ensure!(unchanged, Refusal::Conflict);
+                f(prior)
+            }),
+            None => self.store.mutate_with_writes(KEY, f),
+        }
     }
 
     pub(crate) fn change_catalog(
