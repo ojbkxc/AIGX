@@ -1,5 +1,5 @@
 //! Non-runnable supplier plugin metadata for an explicitly local instance.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -113,12 +113,16 @@ pub(crate) struct CatalogChangeInput {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SyncInput {
-    expected_account_revision: u64,
-    expected_catalog_revision: u16,
-    plugin_id: String,
-    plugin_version: String,
-    account_id: String,
-    outcome: SyncOutcome,
+    pub(crate) expected_account_revision: u64,
+    pub(crate) expected_catalog_revision: u16,
+}
+
+/// Server-derived plugin identity for one sync attempt, read from the
+/// account's immutable source lock before invoking the runtime.
+#[derive(Clone, Debug)]
+pub(crate) struct CatalogSyncTarget {
+    pub(crate) plugin_id: String,
+    pub(crate) plugin_version: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -241,9 +245,10 @@ pub(crate) struct RouteDispatchPlanView {
     candidates: Vec<RouteNetworkCandidateView>,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
-enum SyncOutcome {
+/// Server-computed result of a runtime model sync attempt. Never accepted
+/// from HTTP request bodies.
+#[derive(Clone, Debug)]
+pub(crate) enum SyncOutcome {
     Synced { model_ids: Vec<String> },
     Failed { error_code: String },
 }
@@ -1266,6 +1271,20 @@ fn catalog_audit(
     (format!("{key}:catalog:{revision}"), event)
 }
 
+type BookCache = std::sync::RwLock<HashMap<u64, Option<std::sync::Arc<Book>>>>;
+
+fn book_cache() -> &'static BookCache {
+    static BOOK_CACHE: std::sync::OnceLock<BookCache> = std::sync::OnceLock::new();
+    BOOK_CACHE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
+}
+
+fn invalidate_cached_book(store: &FileStore) {
+    book_cache()
+        .write()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&store.cache_id());
+}
+
 pub(crate) struct Registry<'a> {
     store: &'a FileStore,
     runtime_ready: bool,
@@ -1284,21 +1303,62 @@ impl<'a> Registry<'a> {
         })
     }
 
+    /// Load the account book once per concrete store instance, validating it
+    /// on a cache miss. Mutating methods invalidate the entry after success;
+    /// `runtime_ready` stays per-Registry and is never cached with the book.
+    fn cached_book(&self) -> anyhow::Result<Option<std::sync::Arc<Book>>> {
+        let cache_id = self.store.cache_id();
+        if let Some(cached) = book_cache()
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&cache_id)
+            .cloned()
+        {
+            return Ok(cached);
+        }
+        let mut cache = book_cache()
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(cached) = cache.get(&cache_id).cloned() {
+            return Ok(cached);
+        }
+        let loaded = self.store.get::<Book>(KEY)?;
+        if let Some(book) = &loaded {
+            book.validate()?;
+        }
+        let cached = loaded.map(std::sync::Arc::<Book>::new);
+        cache.insert(cache_id, cached.clone());
+        Ok(cached)
+    }
+
+    fn invalidate_book_cache(&self) {
+        invalidate_cached_book(self.store);
+    }
+
+    fn book_for_recheck(&self) -> Result<Option<std::sync::Arc<Book>>, &'static str> {
+        match self.cached_book() {
+            Ok(book) => Ok(book),
+            Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Corrupt)) => {
+                Err("route_corrupt")
+            }
+            Err(_) => Err("route_changed"),
+        }
+    }
+
     pub(crate) fn list(&self) -> anyhow::Result<Vec<Account>> {
-        let Some(book) = self.store.get::<Book>(KEY)? else {
+        let Some(book) = self.cached_book()? else {
             return Ok(Vec::new());
         };
-        book.validate()?;
-        Ok(book.accounts)
+        Ok(book.accounts.clone())
     }
 
     pub(crate) fn get(&self, account_id: &str) -> anyhow::Result<Account> {
         anyhow::ensure!(canonical_uuid(account_id), Refusal::Input);
-        let book = self.store.get::<Book>(KEY)?.ok_or(Refusal::NotFound)?;
-        book.validate()?;
+        let book = self.cached_book()?.ok_or(Refusal::NotFound)?;
         book.accounts
-            .into_iter()
+            .iter()
             .find(|account| account.id == account_id)
+            .cloned()
             .ok_or_else(|| Refusal::NotFound.into())
     }
 
@@ -1332,6 +1392,7 @@ impl<'a> Registry<'a> {
                 book.accounts.push(account);
                 Ok((book, vec![event]))
             })?;
+        self.invalidate_book_cache();
         book.accounts
             .into_iter()
             .last()
@@ -1340,10 +1401,10 @@ impl<'a> Registry<'a> {
 
     pub(crate) fn catalog(&self, account_id: &str) -> anyhow::Result<Catalog> {
         anyhow::ensure!(canonical_uuid(account_id), Refusal::Input);
-        let book = self.store.get::<Book>(KEY)?.ok_or(Refusal::NotFound)?;
-        book.validate()?;
+        let book = self.cached_book()?.ok_or(Refusal::NotFound)?;
+        let book = book.as_ref();
         let account = book.catalog_account(account_id)?;
-        Ok(Catalog::from_book(&book, account, self.runtime_ready))
+        Ok(Catalog::from_book(book, account, self.runtime_ready))
     }
 
     pub(crate) fn stage_catalog(
@@ -1409,6 +1470,7 @@ impl<'a> Registry<'a> {
                 );
                 Ok((book, vec![event]))
             })?;
+        self.invalidate_book_cache();
         let account = book.catalog_account(&return_id)?;
         Ok(Catalog::from_book(&book, account, self.runtime_ready))
     }
@@ -1417,20 +1479,21 @@ impl<'a> Registry<'a> {
         &self,
         account_id: String,
         input: SyncInput,
+        target: CatalogSyncTarget,
+        outcome: SyncOutcome,
         actor: String,
     ) -> anyhow::Result<Catalog> {
         anyhow::ensure!(
             canonical_uuid(&account_id)
                 && actor_valid(&actor)
-                && input.account_id == account_id
                 && input.expected_account_revision != 0
-                && !input.plugin_id.is_empty()
-                && input.plugin_id.len() <= 128
-                && !input.plugin_id.chars().any(char::is_control)
-                && !input.plugin_version.is_empty()
-                && input.plugin_version.len() <= 128
-                && !input.plugin_version.chars().any(char::is_control)
-                && match &input.outcome {
+                && !target.plugin_id.is_empty()
+                && target.plugin_id.len() <= 128
+                && !target.plugin_id.chars().any(char::is_control)
+                && !target.plugin_version.is_empty()
+                && target.plugin_version.len() <= 128
+                && !target.plugin_version.chars().any(char::is_control)
+                && match &outcome {
                     SyncOutcome::Synced { model_ids } => valid_models(model_ids),
                     SyncOutcome::Failed { error_code } => valid_error_code(error_code),
                 },
@@ -1445,8 +1508,8 @@ impl<'a> Registry<'a> {
                 let account = book.catalog_account(&account_id)?.clone();
                 anyhow::ensure!(
                     account.revision == input.expected_account_revision
-                        && account.source_lock.id() == input.plugin_id
-                        && account.source_lock.version() == input.plugin_version,
+                        && account.source_lock.id() == target.plugin_id.as_str()
+                        && account.source_lock.version() == target.plugin_version.as_str(),
                     Refusal::Conflict
                 );
                 let existing = book.catalogs.get(&account_id).cloned();
@@ -1457,7 +1520,7 @@ impl<'a> Registry<'a> {
                     prior_rev == input.expected_catalog_revision,
                     Refusal::Conflict
                 );
-                match input.outcome {
+                match outcome {
                     SyncOutcome::Synced { model_ids } => {
                         if existing.as_ref().is_some_and(|record| {
                             record.model_ids == model_ids
@@ -1548,6 +1611,7 @@ impl<'a> Registry<'a> {
                     }
                 }
             })?;
+        self.invalidate_book_cache();
         let account = book.catalog_account(&return_id)?;
         Ok(Catalog::from_book(&book, account, self.runtime_ready))
     }
@@ -1698,6 +1762,7 @@ impl<'a> Registry<'a> {
                 book.catalogs.insert(account_id, draft);
                 Ok((book, vec![event]))
             })?;
+        self.invalidate_book_cache();
         let account = book.catalog_account(&return_id)?;
         Ok(Catalog::from_book(&book, account, self.runtime_ready))
     }
@@ -1770,7 +1835,35 @@ impl<'a> Registry<'a> {
                 );
                 Ok((book, vec![event]))
             })?;
+        self.invalidate_book_cache();
         Ok(route_network_from_book(&book, runtime_ready))
+    }
+
+    pub(crate) fn catalog_sync_target(
+        &self,
+        account_id: &str,
+        input: &SyncInput,
+    ) -> anyhow::Result<CatalogSyncTarget> {
+        anyhow::ensure!(
+            canonical_uuid(account_id) && input.expected_account_revision != 0,
+            Refusal::Input
+        );
+        let book = self.cached_book()?.ok_or(Refusal::NotFound)?;
+        let book = book.as_ref();
+        let account = book.catalog_account(account_id)?;
+        let prior_rev = book
+            .catalogs
+            .get(account_id)
+            .map_or(0, |record| record.catalog_revision);
+        anyhow::ensure!(
+            account.revision == input.expected_account_revision
+                && prior_rev == input.expected_catalog_revision,
+            Refusal::Conflict
+        );
+        Ok(CatalogSyncTarget {
+            plugin_id: account.source_lock.id().to_string(),
+            plugin_version: account.source_lock.version().to_string(),
+        })
     }
 
     pub(crate) fn validation_target(
@@ -1784,8 +1877,8 @@ impl<'a> Registry<'a> {
                 && input.expected_catalog_revision != 0,
             Refusal::Input
         );
-        let book = self.store.get::<Book>(KEY)?.ok_or(Refusal::NotFound)?;
-        book.validate()?;
+        let book = self.cached_book()?.ok_or(Refusal::NotFound)?;
+        let book = book.as_ref();
         let account = book.catalog_account(account_id)?;
         let draft = book.catalogs.get(account_id).ok_or(Refusal::Conflict)?;
         anyhow::ensure!(
@@ -1865,12 +1958,13 @@ impl<'a> Registry<'a> {
                 );
                 Ok((book, vec![event]))
             })?;
+        self.invalidate_book_cache();
         let account = book.catalog_account(&return_id)?;
         Ok(Catalog::from_book(&book, account, runtime_ready))
     }
 
     pub(crate) fn route_network(&self) -> anyhow::Result<RouteNetworkView> {
-        let Some(book) = self.store.get::<Book>(KEY)? else {
+        let Some(book) = self.cached_book()? else {
             return Ok(RouteNetworkView {
                 route_version: 0,
                 runner_ready: self.runtime_ready,
@@ -1878,15 +1972,14 @@ impl<'a> Registry<'a> {
                 models: Vec::new(),
             });
         };
-        book.validate()?;
-        Ok(route_network_from_book(&book, self.runtime_ready))
+        Ok(route_network_from_book(book.as_ref(), self.runtime_ready))
     }
 
     pub(crate) fn route_dispatch_plan(
         &self,
         public_model: Option<&str>,
     ) -> anyhow::Result<RouteDispatchPlanView> {
-        let Some(book) = self.store.get::<Book>(KEY)? else {
+        let Some(book) = self.cached_book()? else {
             return Ok(RouteDispatchPlanView {
                 route_version: 0,
                 runner_ready: self.runtime_ready,
@@ -1894,8 +1987,7 @@ impl<'a> Registry<'a> {
                 candidates: Vec::new(),
             });
         };
-        book.validate()?;
-        let network = route_network_from_book(&book, self.runtime_ready);
+        let network = route_network_from_book(book.as_ref(), self.runtime_ready);
         let mut candidates = Vec::new();
         for model in network.models {
             if public_model.is_some_and(|name| !name.eq_ignore_ascii_case(&model.public_model)) {
@@ -1912,10 +2004,10 @@ impl<'a> Registry<'a> {
     }
 
     pub(crate) fn eligible_bindings(&self) -> anyhow::Result<Vec<PluginRouteBinding>> {
-        let Some(book) = self.store.get::<Book>(KEY)? else {
+        let Some(book) = self.cached_book()? else {
             return Ok(Vec::new());
         };
-        book.validate()?;
+        let book = book.as_ref();
         let mut bindings = Vec::new();
         for account in &book.accounts {
             let Some(draft) = book.catalogs.get(&account.id) else {
@@ -1958,12 +2050,10 @@ impl<'a> Registry<'a> {
         model_id: &str,
         plugin_id: &str,
     ) -> Result<PluginRouteBinding, &'static str> {
-        let Ok(Some(book)) = self.store.get::<Book>(KEY) else {
+        let book = self.book_for_recheck()?;
+        let Some(book) = book else {
             return Err("route_changed");
         };
-        if book.validate().is_err() {
-            return Err("route_corrupt");
-        }
         if route_version != book.routes.version {
             return Err("route_version_changed");
         }
@@ -1977,12 +2067,10 @@ impl<'a> Registry<'a> {
 
     #[allow(dead_code)] // exercised by route binding tests and consumed by the runtime transport
     pub(crate) fn recheck_binding(&self, binding: &PluginRouteBinding) -> Result<(), &'static str> {
-        let Ok(Some(book)) = self.store.get::<Book>(KEY) else {
+        let book = self.book_for_recheck()?;
+        let Some(book) = book else {
             return Err("route_changed");
         };
-        if book.validate().is_err() {
-            return Err("route_corrupt");
-        }
         if binding.route_version != book.routes.version {
             return Err("route_version_changed");
         }
@@ -2038,6 +2126,7 @@ impl<'a> Registry<'a> {
                 }
                 Ok((book, vec![event]))
             })?;
+        self.invalidate_book_cache();
         if let Err(error) = crate::plugin_package::checkin::on_account_revoked(
             self.store,
             &expected_id,
