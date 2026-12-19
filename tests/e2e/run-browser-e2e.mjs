@@ -2247,10 +2247,26 @@ suite: try {
     const providerRevokes = await Promise.all([providerRevoke(), providerRevoke()]);
     const revokedA = providerRevokes.find((result) => result.ok)?.body?.data?.account;
     const staleRevokedLogin = await api(base, 'POST', `${providerAccountsPath}/${providerRowA.id}/login`, { expected_revision: 1 }, adminToken);
+    const staleRevokedRenew = await api(base, 'POST', `${providerAccountsPath}/${providerRowA.id}/renew`, { expected_revision: 1 }, adminToken);
+    const staleRevokedImport = await api(base, 'POST', `${providerAccountsPath}/${providerRowA.id}/import`, {
+      expected_revision: 1, source: 'desktop',
+    }, adminToken);
+    const staleRevokedCallback = await api(base, 'POST',
+      `${providerAccountsPath}/${providerRowA.id}/sessions/${providerSessionId}/step`, {
+        expected_revision: 1, action: 'callback',
+        callback_url: 'https://app.example/cb?code=late-callback&state=late-callback-flow',
+      }, adminToken);
+    const revokedAfterStale = await api(base, 'GET', `${providerAccountsPath}/${providerRowA.id}`, undefined, adminToken);
+    const revokedAfterStaleAccount = revokedAfterStale.body?.data?.account;
+    const staleAfterRevoke = [staleRevokedLogin, staleRevokedRenew, staleRevokedImport, staleRevokedCallback];
     if ([...providerRevokes.map((result) => result.status)].sort().join(',') !== '200,409' ||
         revokedA?.status !== 'revoked' || revokedA.credential?.present !== false || revokedA.dispatch?.eligible !== false ||
-        staleRevokedLogin.status !== 409 || JSON.stringify(staleRevokedLogin.body).includes('runner_unavailable')) {
-      throw new Error('插件供应账号并发撤销须仅成功一次，且撤销后的旧登录请求被修订号围栏拒绝');
+        !revokedAfterStale.ok || revokedAfterStaleAccount?.status !== 'revoked' ||
+        revokedAfterStaleAccount?.revision !== 2 || revokedAfterStaleAccount?.generation !== 2 ||
+        revokedAfterStaleAccount?.credential?.present !== false || revokedAfterStaleAccount?.dispatch?.eligible !== false ||
+        staleAfterRevoke.some((result) => result.status !== 409 ||
+          result.text.includes('runner_unavailable') || result.text.includes('enc1:') || result.text.includes('context'))) {
+      throw new Error('插件供应账号并发撤销须仅成功一次；撤销后的旧修订号登录/续期/导入/迟到回调须被围栏拒绝且不得复活凭据');
     }
     const cleanupProviderB = await api(base, 'POST', `${providerAccountsPath}/${providerRowB.id}/revoke`, { expected_revision: 1 }, adminToken);
     const cleanupProviderChannel = await api(base, 'DELETE', `/api/channels/${providerChannelId}`, { password: E2E_PASS }, adminToken);

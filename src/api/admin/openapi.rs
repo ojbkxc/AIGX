@@ -1562,7 +1562,7 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")])
         },
         "/api/plugins/provider-accounts/{id}/login": {
-            "post": plugin_provider_account_action_op("开始授权登录（可选 method_index/inputs/mode/locale）；运行器未就绪时返回 runner_unavailable 阻塞")
+            "post": plugin_provider_account_action_op("开始授权登录（可选 method_index/inputs/mode/locale）；运行器未就绪时返回 plugin_login_failed/plugin_error_code=not_ready（缺少登录驱动时为 runner_unavailable）")
         },
         "/api/plugins/provider-accounts/{id}/login-methods": {
             "get": plugin_provider_account_login_methods_op()
@@ -1571,7 +1571,7 @@ fn paths_settings_ops() -> Value {
             "post": plugin_provider_account_import_op()
         },
         "/api/plugins/provider-accounts/{id}/renew": {
-            "post": plugin_provider_account_action_op("续期账号授权；运行器未就绪时返回 runner_unavailable 阻塞")
+            "post": plugin_provider_account_action_op("续期账号授权；运行器未就绪时返回 plugin_login_failed/plugin_error_code=not_ready（缺少登录驱动时为 runner_unavailable）")
         },
         "/api/plugins/provider-accounts/{id}/revoke": {
             "post": plugin_provider_account_action_op("撤销上游账号并销毁服务端凭据，旧登录/续期结果不能复活")

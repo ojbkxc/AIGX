@@ -497,6 +497,274 @@ fn cancelled_failed_and_revoked_logins_cannot_resume() {
     assert_eq!(final_view["dispatch"]["reason"], "account_revoked");
 }
 
+struct CallbackAuthorizedDriver;
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for CallbackAuthorizedDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+
+    async fn step_login(&self, request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        assert_eq!(request.action, LoginAction::Callback);
+        Ok(DriverStep::Authorized {
+            credential: CredentialMaterial::new("late-callback-marker"),
+            expires_at_ms: None,
+        })
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+}
+
+fn callback_session(
+    registry: &ProviderAccounts<'_>,
+    tenant: &str,
+    account_id: &str,
+    flow: &str,
+    now_ms: u64,
+) -> SessionView {
+    registry
+        .begin_login(
+            tenant,
+            account_id,
+            BeginInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                challenge: serde_json::from_value(json!({
+                    "kind": "awaiting_callback",
+                    "instructions": "Paste the final callback address.",
+                }))
+                .unwrap(),
+                context: encode_login_context(flow, None),
+                ttl_ms: TTL,
+            },
+            now_ms,
+        )
+        .unwrap()
+}
+
+fn callback_step(expected_revision: u64, url: &str) -> StepInput {
+    StepInput {
+        expected_revision,
+        actor: ACTOR.into(),
+        action: LoginAction::Callback,
+        form_values: BTreeMap::new(),
+        callback_url: Some(url.to_owned()),
+    }
+}
+
+fn assert_no_stored_marker(marker: &str, store: &FileStore) {
+    let stored = store.get::<Value>(KEY).unwrap().unwrap().to_string();
+    assert!(!stored.contains(marker));
+    for key in store.list(&format!("{CREDENTIAL_PREFIX}:")).unwrap() {
+        let value = store.get::<Value>(&key).unwrap().unwrap().to_string();
+        assert!(!value.contains(marker), "credential {key} leaked");
+    }
+}
+
+#[tokio::test]
+async fn late_callback_step_fails_closed_after_cancel_expiry_and_revoke() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let driver: Arc<dyn ProviderLoginDriver> = Arc::new(CallbackAuthorizedDriver);
+
+    // A callback arriving after the session was cancelled is rejected before
+    // the driver runs; nothing is stored and the account stays pending.
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let flow_a = "flow-callback-cancel";
+    let session_a = callback_session(&registry, "tenant-a", &a.id, flow_a, 1_100);
+    registry
+        .cancel_session("tenant-a", &a.id, &session_a.id, action(1), 1_110)
+        .unwrap();
+    let late_a = registry
+        .step_login_flow(
+            "tenant-a",
+            &a.id,
+            &session_a.id,
+            callback_step(
+                1,
+                "https://app.example/cb?code=late-callback-marker&state=flow-callback-cancel",
+            ),
+            driver.clone(),
+            flow_options(1_120, 1_000),
+        )
+        .await;
+    expect_flow_refusal(late_a, is_conflict);
+    let unchanged_a = registry.get(&a.id, 1_130).unwrap();
+    assert_eq!(unchanged_a.status, Status::PendingLogin);
+    assert_eq!(unchanged_a.revision, 1);
+    assert_eq!(unchanged_a.generation, 1);
+    assert!(!unchanged_a.credential.present);
+    assert!(unchanged_a.login_session.is_none());
+
+    // A callback arriving after TTL is also rejected.
+    let b = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        2_000,
+    );
+    let flow_b = "flow-callback-expired";
+    let session_b = callback_session(&registry, "tenant-a", &b.id, flow_b, 2_100);
+    let late_b = registry
+        .step_login_flow(
+            "tenant-a",
+            &b.id,
+            &session_b.id,
+            callback_step(
+                1,
+                "https://app.example/cb?code=late-callback-marker&state=flow-callback-expired",
+            ),
+            driver.clone(),
+            flow_options(session_b.expires_at_ms, 1_000),
+        )
+        .await;
+    expect_flow_refusal(late_b, is_conflict);
+    let unchanged_b = registry.get(&b.id, session_b.expires_at_ms + 1).unwrap();
+    assert_eq!(unchanged_b.status, Status::PendingLogin);
+    assert_eq!(unchanged_b.revision, 1);
+    assert!(!unchanged_b.credential.present);
+
+    // A revoked account rejects callbacks under both the stale and the
+    // freshly incremented revision; revocation wins and nothing is written.
+    let c = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        3_000,
+    );
+    let flow_c = "flow-callback-revoke";
+    let session_c = callback_session(&registry, "tenant-a", &c.id, flow_c, 3_100);
+    let revoked = registry
+        .revoke("tenant-a", &c.id, action(1), 3_120)
+        .unwrap();
+    assert_eq!(revoked.status, Status::Revoked);
+    assert_eq!(revoked.revision, 2);
+    assert_eq!(revoked.generation, 2);
+    for revision in [1u64, 2] {
+        let late = registry
+            .step_login_flow(
+                "tenant-a",
+                &c.id,
+                &session_c.id,
+                callback_step(
+                    revision,
+                    "https://app.example/cb?code=late-callback-marker&state=flow-callback-revoke",
+                ),
+                driver.clone(),
+                flow_options(3_200, 1_000),
+            )
+            .await;
+        expect_flow_refusal(late, is_conflict);
+    }
+    let after_c = registry.get(&c.id, 3_300).unwrap();
+    assert_eq!(after_c.status, Status::Revoked);
+    assert_eq!(after_c.revision, 2);
+    assert_eq!(after_c.generation, 2);
+    assert!(!after_c.credential.present);
+    assert!(!after_c.dispatch.eligible);
+    assert_eq!(after_c.dispatch.reason, "account_revoked");
+    assert!(after_c.login_session.is_none());
+    assert_no_stored_marker("late-callback-marker", &store);
+}
+
+#[tokio::test]
+async fn stale_revision_renewal_and_import_cannot_resurrect_revoked_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let login_driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: "stale-renew-marker-v1".into(),
+    });
+    match registry
+        .start_login_flow(
+            "tenant-a",
+            &a.id,
+            action(1),
+            login_driver,
+            flow_options(2_000, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Authorized(view) => {
+            assert_eq!(view.revision, 2);
+            assert_eq!(view.generation, 2);
+        }
+        LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
+    }
+    let revoked = registry
+        .revoke("tenant-a", &a.id, action(2), 2_100)
+        .unwrap();
+    assert_eq!(revoked.status, Status::Revoked);
+    assert_eq!(revoked.revision, 3);
+    assert_eq!(revoked.generation, 3);
+    let late_driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: "late-renew-marker-after-revoke".into(),
+    });
+    for revision in [1u64, 2, 3] {
+        let result = registry
+            .renew_flow(
+                "tenant-a",
+                &a.id,
+                action(revision),
+                late_driver.clone(),
+                flow_options(2_200, 1_000),
+            )
+            .await;
+        expect_flow_refusal(result, is_conflict);
+    }
+    for revision in [2u64, 3] {
+        let result = registry
+            .import_credential_flow(
+                "tenant-a",
+                &a.id,
+                action(revision),
+                ImportSource::Desktop,
+                late_driver.clone(),
+                flow_options(2_250, 1_000),
+            )
+            .await;
+        expect_flow_refusal(result, is_conflict);
+    }
+    let methods = registry
+        .login_methods_for(
+            "tenant-a",
+            &a.id,
+            None,
+            late_driver.clone(),
+            flow_options(2_260, 1_000),
+        )
+        .await;
+    expect_flow_refusal(methods, is_conflict);
+    let after = registry.get(&a.id, 2_300).unwrap();
+    assert_eq!(after.status, Status::Revoked);
+    assert_eq!(after.revision, 3);
+    assert_eq!(after.generation, 3);
+    assert!(!after.credential.present);
+    assert_eq!(after.dispatch.reason, "account_revoked");
+    assert_no_stored_marker("late-renew-marker-after-revoke", &store);
+    assert_no_stored_marker("stale-renew-marker-v1", &store);
+}
+
 #[test]
 fn renewal_is_generation_fenced_and_clears_previous_credentials() {
     let dir = tempfile::tempdir().unwrap();
