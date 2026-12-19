@@ -144,10 +144,6 @@ test('admin flow: source evidence → approve → account auth → check-in/sync
   await adminFetch(page, `/api/plugins/accounts/pre-enrollments/${preId}/catalog/sync`, 'POST', {
     expected_account_revision: 1,
     expected_catalog_revision: 0,
-    plugin_id: 'agent2api-wasm-atomcode',
-    plugin_version: '0.1.0-beta.2',
-    account_id: preId,
-    outcome: { state: 'synced', model_ids: ['claude-3-5-sonnet'] },
   });
   await page.goto('/plugin-center');
   const modelRow = page.getByTestId(`overview-model-${preId}`);
