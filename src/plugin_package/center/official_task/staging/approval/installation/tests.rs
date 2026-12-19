@@ -359,3 +359,104 @@ fn verified_install_with_stale_catalog_changed_bytes_or_failed_audit_writes_noth
         assert!(registry.list_installs().unwrap().is_empty());
     }
 }
+
+#[test]
+fn real_custody_requires_separate_intent_and_denies_revoked_handoff() {
+    for revoke_first in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let store = FileStore::open(path.clone()).unwrap();
+        let other_store = FileStore::open(path.clone()).unwrap();
+        let registry = Registry::with_artifacts(&store, &path).unwrap();
+        let other = Registry::new(&other_store).unwrap();
+        let (input, receipt, _) = prepare_inputs(&registry);
+        registry
+            .initialize_official_task_private_authority(ACTOR)
+            .unwrap();
+        let prepared = registry
+            .prepare_official_custody(SOURCE, input.candidate.clone())
+            .unwrap();
+        let installed = registry
+            .install_official_task_privately(SOURCE, input, ACTOR)
+            .unwrap();
+        store.with_sqlite(|conn|conn.execute_batch(
+        "CREATE TABLE qa_launch_intent (instance TEXT, install TEXT, receipt TEXT, stage TEXT, actor TEXT, action TEXT, expires INTEGER, spent INTEGER,
+          PRIMARY KEY(instance, install, action)) WITHOUT ROWID;"
+    )).unwrap().unwrap();
+
+        // This closure represents the pre-spawn fence. It never transports bytes;
+        // the independent OCI lane is responsible for actual isolated IPC.
+        let consume = |actor: &str, at: i64| -> anyhow::Result<()> {
+            store.with_sqlite(|conn| -> anyhow::Result<()> {
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            let book = authority_book(&tx)?;
+            let live = current_install_custody(&tx, &prepared)?;
+            let binding = serde_json::to_string(&live.approval.binding)?;
+            let exact: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM plugin_official_task_private_install_v1 i
+                   JOIN plugin_official_task_private_install_audit_v1 a USING(installation_id)
+                   WHERE i.installation_id=?1 AND i.revision=1 AND i.scope='private_custody'
+                     AND i.enabled=0 AND i.runtime_authorized=0 AND i.receipt_sha256=?2
+                     AND i.stage_sha256=?3 AND i.binding=?4 AND i.binding=a.binding
+                     AND i.revision=a.revision AND i.receipt_sha256=a.receipt_sha256
+                     AND i.stage_sha256=a.stage_sha256)",
+                params![installed.installation_id, live.receipt_sha256, live.approval.stage_sha256, binding],
+                |r|r.get(0))?;
+            anyhow::ensure!(exact, "disabled custody changed");
+            anyhow::ensure!(tx.execute("UPDATE qa_launch_intent SET spent=1 WHERE instance=?1 AND install=?2
+                AND receipt=?3 AND stage=?4 AND actor=?5 AND action='synthetic.inspect' AND expires>?6 AND spent=0",
+                params![book.instance_id, installed.installation_id, live.receipt_sha256, live.approval.stage_sha256, actor, at])? == 1,
+                "separate one-use intent unavailable");
+            tx.commit()?;
+            Ok(())
+        }).ok_or(Refusal::Storage)?
+        };
+
+        assert!(consume(ACTOR, 1).is_err());
+        // Inert QA-only representation of an independently confirmed intent.
+        // Nothing in the install workflow itself writes this table.
+        let confirm = |action: &str| {
+            store
+                .with_sqlite(|conn| -> anyhow::Result<()> {
+                    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+                    let book = authority_book(&tx)?;
+                    let live = current_install_custody(&tx, &prepared)?;
+                    tx.execute(
+                        "INSERT INTO qa_launch_intent VALUES(?1,?2,?3,?4,?5,?6,10,0)",
+                        params![
+                            book.instance_id,
+                            installed.installation_id,
+                            live.receipt_sha256,
+                            live.approval.stage_sha256,
+                            ACTOR,
+                            action
+                        ],
+                    )?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+        };
+        confirm("synthetic.inspect");
+        assert!(consume("other-actor", 1).is_err());
+        assert!(consume(ACTOR, 10).is_err());
+        if revoke_first {
+            other
+                .revoke_official_task_custody(SOURCE, revoke_input(&receipt), "test-revoker")
+                .unwrap();
+        }
+        assert_eq!(consume(ACTOR, 2).is_err(), revoke_first);
+        assert!(consume(ACTOR, 3).is_err());
+        assert_eq!(
+            store
+                .with_sqlite(
+                    |conn| conn.query_row("SELECT spent FROM qa_launch_intent", [], |r| r
+                        .get::<_, i64>(0),)
+                )
+                .unwrap()
+                .unwrap(),
+            i64::from(!revoke_first)
+        );
+    }
+}

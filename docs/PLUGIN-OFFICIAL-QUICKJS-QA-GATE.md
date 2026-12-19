@@ -1,0 +1,5 @@
+# Official QuickJS isolated QA gate
+
+This stacked test checks actual local disabled installation and receipt revocation with a separate synthetic operator intent. It does not execute package code or bridge authority to the process yet. PR #166 covers IPC with a synthetic authority and separately pinned worker. Neither result proves an original publisher script runs.
+
+Before approving an original in QA: review the exact original release, active signer, bytes, entry/action and empty or explicitly narrowed permissions; construct intent from an authenticated operator not from the installer; couple the actual receipt, source revision, install/audit and one-shot spend to the production-shaped adapter under one SQLite authority; start only a verified no-network, no-host-mount, no-secrets launcher with IPC limits, deny unexpected host calls and reap the process on every outcome. Review authorization and publisher terms separately. Missing proof fails closed. No legacy runner fallback, persistence, publication, scheduler, or enablement.
