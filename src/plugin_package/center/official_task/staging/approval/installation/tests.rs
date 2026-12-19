@@ -390,9 +390,25 @@ fn manual_snapshot_uses_real_disabled_install_and_live_revocation() {
     assert_eq!(snapshot.installation, installed.installation_id);
     assert_eq!(snapshot.receipt, receipt.receipt_sha256);
     assert_eq!(snapshot.entry, installed.binding.module_sha256);
+    let exercise = |revoked| {
+        store
+            .with_sqlite(|conn| {
+                let path = conn.path().ok_or_else(|| anyhow::anyhow!("fixture database has no path"))?;
+                crate::plugin_runtime::supervisor::real_custody_probe::check(
+                    path,
+                    uuid::Uuid::parse_str(&instance)?,
+                    ID,
+                    revoked,
+                )
+            })
+            .unwrap()
+            .unwrap();
+    };
+    exercise(false);
     assert!(probe(&uuid::Uuid::new_v4().to_string()).is_err());
     other
         .revoke_official_task_custody(SOURCE, revoke_input(&receipt), "test-revoker")
         .unwrap();
     assert!(probe(&instance).is_err());
+    exercise(true);
 }

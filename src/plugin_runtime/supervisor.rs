@@ -38,6 +38,8 @@ use super::{
 mod hosted_quickjs;
 #[cfg(feature = "sqlite-kv")]
 mod manual_quickjs;
+#[cfg(all(feature = "sqlite-kv", test))]
+pub(crate) use manual_quickjs::real_custody_probe;
 
 pub(crate) const WORKER_ARG: &str = "--internal-aigx-plugin-worker-v1";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
