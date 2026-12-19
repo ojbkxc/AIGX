@@ -102,6 +102,18 @@ impl SpecialRouteTrace {
     }
 }
 
+/// 一条技能注入命中：哪个技能被哪个关键词触发。
+///
+/// 放进请求日志是为了让控制台的「技能命中」计数可回溯：只记个数时，
+/// `skill_hits == responses` 这种可疑比例只能靠猜，看不到是哪条消息命中了什么词。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurgeSkillHit {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub keyword: String,
+}
+
 /// 请求日志 — 每次推理调用记录一条。
 ///
 /// 参照 new-api model/log.go Log struct。
@@ -229,6 +241,9 @@ pub struct RequestLog {
     /// 是否追加了结构化提示后缀（与「预设命中」分开，便于排查日志）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purge_structured_appended: Option<bool>,
+    /// 本次请求注入的技能命中明细（技能名 + 触发关键词，仅管理员可见）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purge_skill_hits: Vec<PurgeSkillHit>,
     /// 已登录客户端自报的页面（仅供管理员排障，不是已认证的来源）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) chat_surface: Option<ChatLogSurface>,
@@ -897,6 +912,23 @@ impl RequestLog {
         if applied.detail.structured_appended {
             self.purge_structured_appended = Some(true);
         }
+        if !applied.detail.skill_names.is_empty() {
+            self.purge_skill_hits = applied
+                .detail
+                .skill_names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| PurgeSkillHit {
+                    name: name.clone(),
+                    keyword: applied
+                        .detail
+                        .skill_keywords
+                        .get(i)
+                        .map(|(_, keyword)| keyword.clone())
+                        .unwrap_or_default(),
+                })
+                .collect();
+        }
     }
 
     /// 仅用于确认直接调用上游、未经过网关请求治理的入口。
@@ -942,6 +974,7 @@ impl RequestLog {
             purge_preset_id: None,
             purge_match_kind: None,
             purge_structured_appended: None,
+            purge_skill_hits: Vec::new(),
             chat_surface: None,
             special_route: None,
             debug: None,
@@ -2382,6 +2415,7 @@ pub(crate) fn strip_non_admin_fields(obj: &mut serde_json::Map<String, Value>) {
         "purge_preset_id",
         "purge_match_kind",
         "purge_structured_appended",
+        "purge_skill_hits",
         "channel_cost",
         "channel_cost_known",
         "chat_surface",
@@ -3321,16 +3355,28 @@ mod tests {
         applied.detail.auto_preset_match = "exact".to_string();
         applied.detail.structured_appended = true;
 
+        applied.detail.skill_names = vec!["report-guide".to_string()];
+        applied.detail.skill_keywords = vec![("report-guide".to_string(), "报表".to_string())];
+
         let mut log = RequestLog::new();
         log.record_purge_detail(&applied);
         assert_eq!(log.purge_preset_id.as_deref(), Some("openai-gpt-6-3-astra"));
         assert_eq!(log.purge_match_kind.as_deref(), Some("exact"));
         assert_eq!(log.purge_structured_appended, Some(true));
+        assert_eq!(
+            log.purge_skill_hits,
+            vec![PurgeSkillHit {
+                name: "report-guide".to_string(),
+                keyword: "报表".to_string(),
+            }]
+        );
 
         let json = serde_json::to_string(&log).expect("序列化");
         assert!(json.contains("\"purge_preset_id\":\"openai-gpt-6-3-astra\""));
         assert!(json.contains("\"purge_match_kind\":\"exact\""));
         assert!(json.contains("\"purge_structured_appended\":true"));
+        assert!(json.contains("\"purge_skill_hits\""));
+        assert!(json.contains("\"keyword\":\"报表\""));
     }
 
     /// `purge_applied`：new() 默认 false；序列化含该字段、反序列化保留；

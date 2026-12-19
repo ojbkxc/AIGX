@@ -10360,5 +10360,8 @@
   "建立禁用记录": "Record disabled installation",
   "已建立私有禁用记录。运行未获授权。": "Private disabled record created. Runtime is not authorized.",
   "核实私有禁用安装资格": "Check private disabled install eligibility",
-  "此版本当前无法使用私有禁用安装。": "Private disabled installation is not available for this version."
+  "此版本当前无法使用私有禁用安装。": "Private disabled installation is not available for this version.",
+  "最近命中：{{time}}": "Recent hit: {{time}}",
+  "本进程尚无命中记录": "No hit recorded in this process",
+  "只统计当前进程内的实际命中（重启归零）": "Counts only actual hits in this process (resets on restart)"
 }

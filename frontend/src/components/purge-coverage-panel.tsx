@@ -15,6 +15,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { api } from '../api';
 import { Card, Input } from '../components/ui';
+import { formatDateTime } from '../lib/format';
 import type { PurgeCoverageRow } from '../types';
 import './purge-coverage-panel.css';
 
@@ -274,6 +275,15 @@ export const PurgeCoveragePanel = memo(function PurgeCoveragePanel({
                   {t('异源')}
                 </span>
               ) : null}
+              <span
+                className="purge-coverage-note"
+                data-testid="purge-coverage-last-hit"
+                title={t('只统计当前进程内的实际命中（重启归零）')}
+              >
+                {row.last_hit_at
+                  ? t('最近命中：{{time}}', { time: formatDateTime(row.last_hit_at) })
+                  : t('本进程尚无命中记录')}
+              </span>
               {isImage ? (
                 <span className="purge-coverage-note" data-testid="purge-coverage-image-note">
                   {t('与文本模型同口径套用预设（含通用兜底）')}

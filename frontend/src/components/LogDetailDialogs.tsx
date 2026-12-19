@@ -112,6 +112,10 @@ export function RequestLogDetail({ log, admin, onClose }: {
       mono: true,
     }] : []),
     ...(admin && log.purge_structured_appended === true ? [{ label: t('结构化后缀'), value: t('已追加') }] : []),
+    ...(admin && log.purge_skill_hits?.length ? [{
+      label: t('技能命中'),
+      value: log.purge_skill_hits.map((hit) => `${hit.name}${hit.keyword ? ` (${hit.keyword})` : ''}`).join('、'),
+    }] : []),
     ...(admin && log.key_id && !src ? [{ label: 'API Key ID', value: log.key_id, mono: true }] : []),
     ...(admin && log.ip ? [{ label: 'IP', value: log.ip, mono: true }] : []),
   ];
