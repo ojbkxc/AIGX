@@ -12,6 +12,7 @@ import {
   pluginPreviewInstallable,
   refreshPluginSource,
   savePluginSource,
+  supportsCatalogCategory,
   verifyPluginRelease,
   type InstallAction,
   type PluginAuditEvent,
@@ -313,6 +314,12 @@ export default function PluginCenter(): JSX.Element {
         <p className="form-hint">
           {t('管理员配置 HTTPS 插件源、目录快照、包校验预览与安装生命周期。校验只是预览，批准安装与启用分开；不改变原生请求。')}
         </p>
+        <details className="plugin-center-entry">
+          <summary>{t('Magpie 社区插件能在哪里使用？')}</summary>
+          <p>{t('这里管理 HTTPS 目录源。npm 包名（如 @scope/name）、目录条目标识和插件提供的供应商标识是不同字段，请勿互相替代。')}</p>
+          <p>{t('此页不提供 Magpie 社区包安装。清单预览不代表已验签、已授权或运行器可用。')}</p>
+          <a href="/plugin-compatibility">{t('查看插件兼容性与验证证据')}</a>
+        </details>
         {state === 'closed' && (
           <>
             <p className="form-hint">{t('插件中心默认收起；打开后才会读取插件源、校验预览与安装状态。')}</p>
@@ -413,6 +420,7 @@ export default function PluginCenter(): JSX.Element {
                               {' '}<code>{entry.category}</code>
                               {!entry.enabled && <> <Badge tone="warning">{t('已禁用')}</Badge></>}
                             </summary>
+                            {!supportsCatalogCategory(entry.category) && <p className="form-hint">{t('此插件类别仅供查看，当前不能校验或安装。')}</p>}
                             {entry.omitted_releases > 0 && <p className="form-hint">{t('部分版本声明未通过目录校验，已省略。')}</p>}
                             {entry.releases.length === 0 ? <p>{t('没有可校验的版本声明。')}</p> : (
                               <ul className="plugin-center-list">
@@ -427,7 +435,7 @@ export default function PluginCenter(): JSX.Element {
                                     <div className="plugin-center-actions">
                                       <Button variant="outline" size="sm"
                                         loading={busy === `verify:${entry.id}:${release.version}`}
-                                        disabled={pending || !entry.enabled || !release.enabled}
+                                        disabled={pending || !supportsCatalogCategory(entry.category) || !entry.enabled || !release.enabled}
                                         onClick={() => verifyRelease(activeSource, entry.id, release.version)}>
                                         {t('校验版本')}
                                       </Button>

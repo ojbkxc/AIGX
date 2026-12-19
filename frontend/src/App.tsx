@@ -52,6 +52,7 @@ const Settings = lazyPage(() => import('./pages/Settings'));
 const Profile = lazyPage(() => import('./pages/Profile'));
 const Logs = lazyPage(() => import('./pages/Logs'));
 const Products = lazyPage(() => import('./pages/Products'));
+const UpstreamCheckins = lazyPage(() => import('./pages/UpstreamCheckins'));
 const Gateways = lazyPage(() => import('./pages/Gateways'));
 const Chat = lazyPage(() => import('./pages/Chat'));
 const ImageStudio = lazyPage(() => import('./pages/ImageStudio'));
@@ -227,6 +228,7 @@ export default function App(): JSX.Element {
           <Route path="/privacy" element={<LegalPage key="privacy" kind="privacy" />} />
           <Route path="/" element={<ProtectedLayout><Dashboard /></ProtectedLayout>} />
           {/* 供应商页：统一列表（providers）+ 健康子 Tab */}
+          <Route path="/channels/checkins" element={<AdminRoute><UpstreamCheckins /></AdminRoute>} />
           <Route path="/channels" element={<AdminRoute><Gateways /></AdminRoute>} />
           {/* 账号池已下线：旧书签落到供应商列表（不再有 accounts 子 Tab） */}
           <Route path="/accounts" element={<Navigate to="/channels" replace />} />
@@ -287,7 +289,7 @@ export default function App(): JSX.Element {
           {/* 限流：已并入系统设置「限流」Tab，旧路由重定向防书签失效 */}
           <Route path="/limit" element={<Navigate to="/settings?tab=limit" replace />} />
           {/* 签到中心已下线（上游签到随账号池删除）：旧路由落到供应商列表 */}
-          <Route path="/checkin" element={<Navigate to="/channels" replace />} />
+          <Route path="/checkin" element={<Navigate to="/channels/checkins" replace />} />
           <Route path="/scheduled-tasks" element={<Navigate to={MAINTENANCE_SETTINGS_PATH} replace />} />
           {/* 系统诊断并入供应商页「健康」Tab（07 E.3：诊断三件套全部以渠道
               为粒度）；独立路由重定向防书签失效 */}

@@ -27,7 +27,7 @@ import {
   LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package, Tag,
   Settings, MessageSquare, Boxes, Bot, Headphones, UserRound,
   Route as RouteIcon, Flame, Sparkles, Plug, ListChecks,
-  Receipt, ClipboardList,
+  Receipt, ClipboardList, CalendarCheck,
   type LucideIcon,
 } from 'lucide-react';
 import { classifyLayoutRead, createLayoutSyncGate } from './layout-sync-gate';
@@ -90,7 +90,8 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/dreamland', labelKey: '心动梦境', icon: Sparkles, group: 'overview' },
   { key: '/pricing', labelKey: '模型价格', icon: Tag, group: 'overview' },
   // 网关与路由
-  { key: '/channels', labelKey: '供应渠道', icon: Satellite, adminOnly: true, group: 'gateway' },
+  { key: '/channels', labelKey: '供应渠道', icon: Satellite, end: true, adminOnly: true, group: 'gateway' },
+  { key: '/channels/checkins', labelKey: '上游签到', icon: CalendarCheck, adminOnly: true, group: 'gateway' },
   { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true, group: 'gateway' },
   { key: '/routing', labelKey: '路由网络', icon: RouteIcon, adminOnly: true, group: 'gateway' },
   { key: '/plugin-center', labelKey: '插件中心', icon: Plug, adminOnly: true, group: 'gateway' },

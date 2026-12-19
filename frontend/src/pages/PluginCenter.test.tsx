@@ -78,6 +78,27 @@ function buttonOf(text: string): HTMLButtonElement {
 }
 
 describe('plugin center lifecycle UI', () => {
+  it('keeps unfamiliar catalog families visible without offering execution or verification', async () => {
+    const unknown = { ...source.snapshot.entries[0], id: 'community-package', category: 'community_provider' };
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      switch (String(input)) {
+        case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false,
+          runtime_authorized: false, sources: [{ ...source, snapshot: { ...source.snapshot, entries: [unknown, ...source.snapshot.entries] } }] });
+        case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [] });
+        case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter />);
+    expect(screen.getByText('查看插件兼容性与验证证据').getAttribute('href')).toBe('/plugin-compatibility');
+    fireEvent.click(buttonOf('打开插件中心'));
+    await screen.findByText('community-package');
+    const buttons = screen.getAllByText('校验版本').map(node => node.closest('button'));
+    expect(buttons.map(button => button?.disabled)).toEqual([true, false]);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('separates verification preview, explicit approval and enable actions', async () => {
     let installs: unknown[] = [];
     const events: unknown[] = [];

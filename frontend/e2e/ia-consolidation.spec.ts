@@ -88,8 +88,10 @@ test.describe('IA 整合 · 侧栏与路由', () => {
     await page.goto('/account-sessions');
     await expect(page).toHaveURL(/\/channels(\?|$)/);
 
+    // Legacy admin check-in now has its own workspace under Supply Channels.
     await page.goto('/checkin');
-    await expect(page).toHaveURL(/\/channels(\?|$)/);
+    await expect(page).toHaveURL(/\/channels\/checkins$/);
+    await expect(page.getByRole('heading', { name: '上游签到', exact: true, level: 1 })).toBeVisible();
 
     await page.goto('/scheduled-tasks');
     await expect(page).toHaveURL(/\/settings\?tab=about&section=settings-sec-maintenance$/);
@@ -258,4 +260,11 @@ test('普通用户不能通过旧书签或设置直链访问自动维护', async
     await expect(page.locator('#settings-sec-maintenance')).toHaveCount(0);
   }
   expect(maintenanceRequests).toEqual([]);
+});
+
+test('普通用户不能直达独立上游签到页', async ({ page }) => {
+  await loginAsUser(page);
+  await page.goto('/channels/checkins');
+  await expect(page.getByRole('heading', { name: '无权访问' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '上游签到', exact: true, level: 1 })).toHaveCount(0);
 });
