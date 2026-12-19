@@ -1059,13 +1059,23 @@ fn sync_target_derives_source_lock_and_maps_runtime_outcomes() {
 }
 
 #[test]
-fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
+fn route_snapshot_is_warmed_off_path_and_published_by_writers() {
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::open(dir.path().to_owned()).unwrap();
     let empty = Registry::new(&store).unwrap();
     let start = store.get_calls();
     assert!(empty.eligible_bindings().unwrap().is_empty());
-    assert_eq!(store.get_calls(), start + 1, "empty book is queried once");
+    assert_eq!(
+        store.get_calls(),
+        start,
+        "cold data-plane entry must not load SQLite"
+    );
+    empty.warm_route_snapshot().unwrap();
+    assert_eq!(
+        store.get_calls(),
+        start + 1,
+        "bootstrap loads the empty book once"
+    );
     assert!(empty.eligible_bindings().unwrap().is_empty());
     assert!(empty.published_bindings_for("missing").unwrap().is_empty());
     assert!(empty.route_network().unwrap().channels.is_empty());
@@ -1086,8 +1096,8 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(registry.eligible_bindings().unwrap().is_empty());
     assert_eq!(
         store.get_calls(),
-        before + 1,
-        "create invalidated the previous cache entry"
+        before,
+        "create publishes the committed book off-path"
     );
     assert_eq!(registry.list().unwrap().len(), 1);
     assert_eq!(registry.get(&account.id).unwrap().id, account.id);
@@ -1096,7 +1106,7 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(registry.route_network().is_ok());
     assert_eq!(
         store.get_calls(),
-        before + 1,
+        before,
         "hot read paths reuse the cached validated book"
     );
 
@@ -1105,11 +1115,11 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(registry.catalog(&account.id).is_ok());
     assert_eq!(
         store.get_calls(),
-        after_stage + 1,
-        "stage write invalidated the cache once"
+        after_stage,
+        "stage publishes without burdening the next read"
     );
     assert!(registry.catalog(&account.id).is_ok());
-    assert_eq!(store.get_calls(), after_stage + 1);
+    assert_eq!(store.get_calls(), after_stage);
 
     configure_channel(
         &registry,
@@ -1129,8 +1139,8 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(registry.route_network().is_ok());
     assert_eq!(
         store.get_calls(),
-        after_configure + 1,
-        "channel write invalidated the cache once"
+        after_configure,
+        "channel write already published"
     );
     assert!(registry.route_network().is_ok());
     assert!(registry.route_dispatch_plan(Some("A")).is_ok());
@@ -1140,7 +1150,7 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
         .is_err());
     assert_eq!(
         store.get_calls(),
-        after_configure + 1,
+        after_configure,
         "route read paths and recheck reuse the cached book"
     );
 
@@ -1148,7 +1158,7 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(with_runtime.route_network().unwrap().runner_ready);
     assert_eq!(
         store.get_calls(),
-        after_configure + 1,
+        after_configure,
         "runtime_ready is per Registry and not part of the cached book"
     );
 
@@ -1165,13 +1175,9 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     let accounts = registry.list().unwrap();
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].status, Status::Revoked);
-    assert_eq!(
-        store.get_calls(),
-        after_revoke + 1,
-        "revoke invalidated the cache once"
-    );
+    assert_eq!(store.get_calls(), after_revoke, "revoke already published");
     assert_eq!(registry.list().unwrap().len(), 1);
-    assert_eq!(store.get_calls(), after_revoke + 1);
+    assert_eq!(store.get_calls(), after_revoke);
 }
 
 #[test]
@@ -1187,6 +1193,8 @@ fn book_cache_is_isolated_per_store_instance() {
     let first_start = first.get_calls();
     let second_start = second.get_calls();
     assert!(first_registry.eligible_bindings().unwrap().is_empty());
+    assert_eq!(first.get_calls(), first_start);
+    first_registry.warm_route_snapshot().unwrap();
     assert_eq!(first.get_calls(), first_start + 1);
     assert_eq!(
         second.get_calls(),
@@ -1194,6 +1202,8 @@ fn book_cache_is_isolated_per_store_instance() {
         "reading one store must not populate another store cache"
     );
     assert!(second_registry.eligible_bindings().unwrap().is_empty());
+    assert_eq!(second.get_calls(), second_start);
+    second_registry.warm_route_snapshot().unwrap();
     assert_eq!(second.get_calls(), second_start + 1);
 
     assert!(first_registry.eligible_bindings().unwrap().is_empty());
@@ -1297,7 +1307,8 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
     };
 
     // Reopen the same durable fixture with a new per-store cache identity.
-    // No list, catalog, route preview or other admin read warms this cache.
+    // Bootstrap is the only read allowed before the service starts listening.
+    // Assert cold unhydrated lookups fail closed rather than warm it themselves.
     let store = FileStore::open(dir.path().to_owned()).unwrap();
     let registry = Registry::with_runtime(&store, true).unwrap();
     let select = || registry.published_bindings_for("shared-public").unwrap();
@@ -1310,6 +1321,11 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
             &binding.plugin_id,
         )
     };
+
+    let unopened_at = store.get_calls();
+    assert!(select().is_empty());
+    assert_eq!(store.get_calls(), unopened_at);
+    registry.warm_route_snapshot().unwrap();
 
     let before = store.get_calls();
     let first = select();
@@ -1327,8 +1343,10 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
 
     let mut last_binding = first[0].clone();
     let mut revision_reads = Vec::new();
+    let mut max_publish_window_upper_us = 0;
     for revision in 1..=8 {
         let available = revision % 2 == 0;
+        let update_started = std::time::Instant::now();
         configure_channel(
             &registry,
             "request-io",
@@ -1343,6 +1361,10 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
             )],
         )
         .unwrap();
+        // End-to-end admin work is a conservative upper bound on the in-memory
+        // closure window. No extra instrumentation on production dispatch.
+        max_publish_window_upper_us =
+            max_publish_window_upper_us.max(update_started.elapsed().as_micros());
         let before = store.get_calls();
         // Fence the previous binding even when the account ID will be reused.
         assert_eq!(recheck(&last_binding).unwrap_err(), "route_version_changed");
@@ -1370,10 +1392,16 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
     assert!(select().is_empty());
     let revoked_reads = store.get_calls() - before;
 
-    eprintln!(
+    // Raw stderr keeps the observed measurement visible in a successful
+    // hosted test run, unlike eprintln captured by the test harness.
+    use std::io::Write;
+    writeln!(
+        std::io::stderr().lock(),
         "plugin request registry reads: restart={cold_reads} steady={hot_reads} \
-         after_admin_revisions={revision_reads:?} after_revoke={revoked_reads}"
-    );
+         after_admin_revisions={revision_reads:?} after_revoke={revoked_reads} \
+         synthetic_max_update_upper_us={max_publish_window_upper_us}"
+    )
+    .unwrap();
     // Do not freeze the existing nonzero read counts into passing CI.
     // Turn on the real zero-read rollout gate only on candidate implementations.
     if std::env::var("AIGX_TEST_PLUGIN_ROUTE_ZERO_READS").as_deref() == Ok("1") {
@@ -1392,3 +1420,649 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
         );
     }
 }
+
+#[test]
+fn route_snapshot_closes_during_the_durable_commit_publication_gap() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let account = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    stage(&registry, &account.id, 0, &["shared"]);
+    shared_approval(&registry, &account.id, 1);
+    configure_channel(
+        &registry,
+        "transition",
+        0,
+        PluginRouteMode::Ordinary,
+        vec![route_account(
+            &account.id,
+            PluginRouteRole::Primary,
+            1,
+            1,
+            true,
+        )],
+    )
+    .unwrap();
+    validate_catalog(&registry, &account.id, 2);
+    change(&registry, &account.id, 2, "publish", json!({})).unwrap();
+    let prior = registry.published_bindings_for("shared-public").unwrap()[0].clone();
+
+    // Synthetic pause between exact commit and handing it to the publisher.
+    // It creates no repeat requests and exposes the race without any sleeps.
+    let (durable_tx, durable_rx) = mpsc::channel();
+    const PROBE_LOOKUPS: usize = 32;
+    let (publish_tx, publish_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let registry = &registry;
+        let store = &store;
+        let writer = scope.spawn(move || {
+            registry.update_book(|| {
+                let committed = store.mutate_with_writes(KEY, |before: Option<Book>| {
+                    let mut book = before.unwrap();
+                    book.routes.channels.get_mut("transition").unwrap().accounts[0].available =
+                        false;
+                    book.routes.version += 1;
+                    Ok((book, Vec::new()))
+                })?;
+                durable_tx.send(()).unwrap();
+                publish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(committed)
+            })
+        });
+        durable_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let held_since = std::time::Instant::now();
+        let reads = store.get_calls();
+        for _ in 0..PROBE_LOOKUPS {
+            assert!(registry
+                .published_bindings_for("shared-public")
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                registry.recheck_binding(&prior).unwrap_err(),
+                "route_changed"
+            );
+        }
+        // This is the controller-imposed barrier period, not the steady-state
+        // latency of production publishing; report it distinctly.
+        use std::io::Write;
+        writeln!(
+            std::io::stderr().lock(),
+            "plugin publication barrier: rejected_selections={PROBE_LOOKUPS}              rejected_old_rechecks={PROBE_LOOKUPS} controller_hold_us={}",
+            held_since.elapsed().as_micros()
+        )
+        .unwrap();
+        assert_eq!(store.get_calls(), reads);
+        publish_tx.send(()).unwrap();
+        writer.join().unwrap().unwrap();
+    });
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        registry.recheck_binding(&prior).unwrap_err(),
+        "route_version_changed"
+    );
+}
+
+#[test]
+fn corrupt_or_ambiguous_snapshot_remains_closed_until_durable_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    store.put(KEY, &json!({"schema":255})).unwrap();
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    assert!(registry.warm_route_snapshot().is_err());
+    let reads = store.get_calls();
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    assert_eq!(store.get_calls(), reads);
+
+    // Model an explicit operator repair, then show unexpected write failures
+    // close even a previously initialized slot until a new validated load.
+    store.put(KEY, &Book::new()).unwrap();
+    registry.warm_route_snapshot().unwrap();
+    assert!(registry.route_snapshot().is_some());
+    let denied = registry.update_book(|| Err(Refusal::Conflict.into()));
+    assert!(denied.is_err());
+    assert!(registry.route_snapshot().is_some());
+    assert!(registry
+        .update_book(|| anyhow::bail!("test storage outage"))
+        .is_err());
+    assert!(registry.route_snapshot().is_none());
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    registry.warm_route_snapshot().unwrap();
+    assert!(registry.route_snapshot().is_some());
+}
+
+#[test]
+fn scoped_writes_keep_unaffected_routes_and_fence_only_targeted_revocation() {
+    use std::io::Write;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let a = enroll(&store);
+    let b = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    for account in [&a, &b] {
+        stage(&registry, &account.id, 0, &["shared"]);
+        shared_approval(&registry, &account.id, 1);
+    }
+    configure_channel(
+        &registry,
+        "scoped",
+        0,
+        PluginRouteMode::Ordinary,
+        vec![
+            route_account(&a.id, PluginRouteRole::Primary, 1, 1, true),
+            route_account(&b.id, PluginRouteRole::Backup, 1, 1, true),
+        ],
+    )
+    .unwrap();
+    for account in [&a, &b] {
+        validate_catalog(&registry, &account.id, 2);
+        change(&registry, &account.id, 2, "publish", json!({})).unwrap();
+    }
+    let original = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(original.len(), 2);
+    let (primary, backup) = (&original[0], &original[1]);
+    assert_eq!(primary.account_id, a.id);
+    assert_eq!(backup.account_id, b.id);
+
+    const COHORT: usize = 16;
+    for revoke in [false, true] {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (commit_tx, commit_rx) = mpsc::channel();
+        let expected_a = a.id.clone();
+        let write_started = Instant::now();
+        std::thread::scope(|scope| {
+            let r = &registry;
+            let writer = scope.spawn(move || {
+                let scope_id = expected_a.clone();
+                let policy = if revoke {
+                    UpdateScope::Revoke(&scope_id)
+                } else {
+                    UpdateScope::Enrollment
+                };
+                r.book_writer().mutate_scoped(policy, move |before| {
+                    let mut book = before.unwrap();
+                    if revoke {
+                        let account = book
+                            .accounts
+                            .iter_mut()
+                            .find(|r| r.id == expected_a)
+                            .unwrap();
+                        account.status = Status::Revoked;
+                        account.revision = 2;
+                        book.catalogs.remove(&expected_a);
+                        book.routes.validations.remove(&expected_a);
+                        book.routes.published.remove(&expected_a).unwrap();
+                        book.routes.version += 1;
+                    } else {
+                        let mut draft = book.accounts[0].clone();
+                        draft.id = Uuid::new_v4().to_string();
+                        book.accounts.push(draft);
+                    }
+                    entered_tx.send(()).unwrap();
+                    commit_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok((book, Vec::new()))
+                })
+            });
+            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let held = Instant::now();
+            let reads = store.get_calls();
+            for _ in 0..COHORT {
+                let visible = registry.published_bindings_for("shared-public").unwrap();
+                assert_eq!(registry.recheck_binding(backup), Ok(()));
+                if revoke {
+                    assert_eq!(visible.as_slice(), std::slice::from_ref(backup));
+                    assert_eq!(
+                        registry.recheck_binding(primary),
+                        Err("account_revocation_pending")
+                    );
+                } else {
+                    assert_eq!(visible, original);
+                    assert_eq!(registry.recheck_binding(primary), Ok(()));
+                }
+            }
+            assert_eq!(store.get_calls(), reads);
+            writeln!(
+                std::io::stderr().lock(),
+                "plugin scoped transition: revoke={revoke} unaffected_rechecks={COHORT} \
+                 target_denials={} controller_hold_us={}",
+                if revoke { COHORT } else { 0 },
+                held.elapsed().as_micros()
+            )
+            .unwrap();
+            commit_tx.send(()).unwrap();
+            writer.join().unwrap().unwrap();
+        });
+        writeln!(
+            std::io::stderr().lock(),
+            "plugin scoped transition: revoke={revoke} elapsed_upper_us={}",
+            write_started.elapsed().as_micros()
+        )
+        .unwrap();
+        if !revoke {
+            assert_eq!(registry.recheck_binding(primary), Ok(()));
+            assert_eq!(registry.recheck_binding(backup), Ok(()));
+        }
+    }
+    let current = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].account_id, backup.account_id);
+    assert_eq!(registry.recheck_binding(&current[0]), Ok(()));
+    // A plan acquired before a true authority-changing commit must be rebuilt.
+    assert_eq!(
+        registry.recheck_binding(backup),
+        Err("route_version_changed")
+    );
+    assert_eq!(
+        registry.recheck_binding(primary),
+        Err("route_version_changed")
+    );
+
+    // If a supposedly benign edit attempted to change official route
+    // membership, the pre-commit proof refuses it and no stale view survives.
+    let rejected = registry
+        .book_writer()
+        .mutate_scoped(UpdateScope::Enrollment, |prior| {
+            let mut book = prior.unwrap();
+            let mut draft = book.accounts[1].clone();
+            draft.id = Uuid::new_v4().to_string();
+            book.accounts.push(draft);
+            book.routes.channels.get_mut("scoped").unwrap().accounts[1].available = false;
+            Ok((book, Vec::new()))
+        });
+    assert!(matches!(
+        rejected.err().unwrap().downcast_ref::<Refusal>(),
+        Some(Refusal::Corrupt)
+    ));
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    registry.warm_route_snapshot().unwrap();
+    assert_eq!(
+        registry.published_bindings_for("shared-public").unwrap(),
+        current
+    );
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = registry.update_book_with_scope(UpdateScope::Enrollment, || {
+            panic!("simulate worker panic during a scoped publication");
+        });
+    }));
+    assert!(panicked.is_err());
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn channel_display_rename_keeps_old_route_authority_but_not_old_admin_revisions() {
+    use std::io::Write;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let account = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    let members = vec![route_account(
+        &account.id,
+        PluginRouteRole::Primary,
+        1,
+        1,
+        true,
+    )];
+    stage(&registry, &account.id, 0, &["shared"]);
+    shared_approval(&registry, &account.id, 1);
+    configure_channel(
+        &registry,
+        "rename",
+        0,
+        PluginRouteMode::Ordinary,
+        members.clone(),
+    )
+    .unwrap();
+    validate_catalog(&registry, &account.id, 2);
+    change(&registry, &account.id, 2, "publish", json!({})).unwrap();
+    let original = registry.published_bindings_for("shared-public").unwrap()[0].clone();
+    let renamed = registry
+        .configure_channel(
+            "rename".into(),
+            RouteChannelInput {
+                expected_revision: 1,
+                expected_route_version: Some(original.route_version),
+                expected_impact_token: None,
+                name: "Display name changed".into(),
+                mode: PluginRouteMode::Ordinary,
+                accounts: members,
+            },
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(renamed.route_version, original.route_version);
+    assert_eq!(renamed.channels[0].revision, 2);
+    assert_eq!(registry.recheck_binding(&original), Ok(()));
+    let revised_name = registry
+        .recheck_route_channel(
+            &account.id,
+            original.route_version,
+            "shared-public",
+            "shared",
+            PLUGIN_ID,
+        )
+        .unwrap();
+    assert_eq!(revised_name.channel_name, "Display name changed");
+    let history = registry.route_history("rename").unwrap();
+    assert_eq!(history["revisions"][0]["revision"], 1);
+    let before_second_label = registry
+        .preview_rollback(
+            "rename".into(),
+            serde_json::from_value(json!({
+                "expected_revision":2,
+                "expected_route_version":original.route_version,
+                "target_revision":1
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let reg = &registry;
+        let writer = scope.spawn(move || {
+            reg.book_writer().mutate_with_pruned_history(
+                None,
+                UpdateScope::NameOnly("rename"),
+                |prior| {
+                    let mut book = prior.unwrap();
+                    let channel = book.routes.channels.get_mut("rename").unwrap();
+                    channel.name = "One more label".into();
+                    channel.revision += 1;
+                    entered_tx.send(()).unwrap();
+                    finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok((book, Vec::new()))
+                },
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let held = Instant::now();
+        let reads = store.get_calls();
+        for _ in 0..16 {
+            assert_eq!(registry.recheck_binding(&original), Ok(()));
+            assert_eq!(
+                registry.published_bindings_for("shared-public").unwrap()[0],
+                revised_name
+            );
+        }
+        assert_eq!(store.get_calls(), reads);
+        writeln!(
+            std::io::stderr().lock(),
+            "plugin channel label-only transition: accepted=16 denied=0 registry_reads=0 controller_hold_us={}",
+            held.elapsed().as_micros()
+        )
+        .unwrap();
+        finish_tx.send(()).unwrap();
+        writer.join().unwrap().unwrap();
+    });
+    assert_eq!(registry.recheck_binding(&original), Ok(()));
+
+    let out_of_scope = registry.book_writer().mutate_with_pruned_history(
+        None,
+        UpdateScope::NameOnly("rename"),
+        |prior| {
+            let mut book = prior.unwrap();
+            let channel = book.routes.channels.get_mut("rename").unwrap();
+            channel.name = "Fake display-only edit".into();
+            channel.revision += 1;
+            channel.accounts[0].weight += 1;
+            Ok((book, Vec::new()))
+        },
+    );
+    assert!(matches!(
+        out_of_scope.err().unwrap().downcast_ref::<Refusal>(),
+        Some(Refusal::Corrupt)
+    ));
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    registry.warm_route_snapshot().unwrap();
+    assert_eq!(registry.recheck_binding(&original), Ok(()));
+
+    // Exact old history is still a rollback, not a benign rename. The old
+    // config revision is persisted; applying it advances routing authority.
+    let request = json!({"expected_revision": 3, "expected_route_version": original.route_version, "target_revision": 1});
+    let mut stale = request.clone();
+    stale["expected_impact_token"] = before_second_label["impact_token"].clone();
+    let rejected_rollback = registry.rollback_channel(
+        "rename".into(),
+        serde_json::from_value(stale).unwrap(),
+        ACTOR.into(),
+    );
+    assert!(matches!(
+        rejected_rollback.err().unwrap().downcast_ref::<Refusal>(),
+        Some(Refusal::Conflict)
+    ));
+    assert_eq!(registry.recheck_binding(&original), Ok(()));
+
+    let impact = registry
+        .preview_rollback(
+            "rename".into(),
+            serde_json::from_value(request.clone()).unwrap(),
+        )
+        .unwrap();
+    let mut apply = request;
+    apply["expected_impact_token"] = impact["impact_token"].clone();
+    let recovered = registry
+        .rollback_channel(
+            "rename".into(),
+            serde_json::from_value(apply).unwrap(),
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(recovered.channels[0].revision, 4);
+    assert_eq!(recovered.route_version, original.route_version + 1);
+    assert_eq!(
+        registry.recheck_binding(&original),
+        Err("route_version_changed")
+    );
+}
+
+#[test]
+fn weight_and_priority_can_reorder_candidates_without_refreshing_authority() {
+    use std::io::Write;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    let a = enroll(&store);
+    let b = enroll(&store);
+    for account in [&a, &b] {
+        stage(&registry, &account.id, 0, &["shared"]);
+        shared_approval(&registry, &account.id, 1);
+    }
+    let members = |a_priority, b_priority| {
+        vec![
+            route_account(&a.id, PluginRouteRole::Primary, a_priority, 2, true),
+            route_account(&b.id, PluginRouteRole::Primary, b_priority, 7, true),
+        ]
+    };
+    configure_channel(
+        &registry,
+        "tuning",
+        0,
+        PluginRouteMode::Ordinary,
+        members(10, 5),
+    )
+    .unwrap();
+    configure_channel(
+        &registry,
+        "alternative",
+        0,
+        PluginRouteMode::UpstreamManaged,
+        vec![route_account(&a.id, PluginRouteRole::Primary, 8, 1, true)],
+    )
+    .unwrap();
+    for account in [&a, &b] {
+        validate_catalog(&registry, &account.id, 2);
+        change(&registry, &account.id, 2, "publish", json!({})).unwrap();
+    }
+    let original = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(original[0].account_id, a.id);
+    let rv = original[0].route_version;
+    let edit = |revision, expected_impact_token, accounts| RouteChannelInput {
+        expected_revision: revision,
+        expected_route_version: Some(rv),
+        expected_impact_token,
+        name: "Route tuning".into(),
+        mode: PluginRouteMode::Ordinary,
+        accounts,
+    };
+    let mut adjusted = members(9, 15);
+    adjusted[1].weight = 15;
+    let impact = registry
+        .preview_channel("tuning".into(), edit(1, None, adjusted.clone()))
+        .unwrap();
+    let token = impact["impact_token"].as_str().unwrap().to_owned();
+    let applied = registry
+        .configure_channel(
+            "tuning".into(),
+            edit(1, Some(token.clone()), adjusted.clone()),
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(applied.route_version, rv);
+    let reordered = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(reordered[0].account_id, b.id);
+    assert_eq!(reordered[0].weight, 15);
+    for binding in &original {
+        assert_eq!(registry.recheck_binding(binding), Ok(()));
+    }
+    let stale = registry.configure_channel(
+        "tuning".into(),
+        edit(2, Some(token), adjusted.clone()),
+        ACTOR.into(),
+    );
+    assert!(matches!(
+        stale.err().unwrap().downcast_ref::<Refusal>(),
+        Some(Refusal::Conflict)
+    ));
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let r = &registry;
+        let worker = scope.spawn(move || {
+            r.book_writer().mutate_with_pruned_history(
+                None,
+                UpdateScope::RankOnly("tuning"),
+                |prior| {
+                    let mut book = prior.unwrap();
+                    let channel = book.routes.channels.get_mut("tuning").unwrap();
+                    channel.accounts[1].weight += 1;
+                    channel.revision += 1;
+                    entered_tx.send(()).unwrap();
+                    finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok((book, Vec::new()))
+                },
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let held = Instant::now();
+        let reads = store.get_calls();
+        for _ in 0..16 {
+            assert_eq!(
+                registry.published_bindings_for("shared-public").unwrap(),
+                reordered
+            );
+            for binding in &original {
+                assert_eq!(registry.recheck_binding(binding), Ok(()));
+            }
+        }
+        assert_eq!(store.get_calls(), reads);
+        writeln!(
+            std::io::stderr().lock(),
+            "plugin ranking-only transition: selections=16 rechecks=32 denied=0 registry_reads=0 controller_hold_us={}",
+            held.elapsed().as_micros()
+        )
+        .unwrap();
+        finish_tx.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+    });
+
+    // Lower A beneath its other channel: rank-looking input changes A's
+    // effective execution mode, so the off-path proof refuses the narrow
+    // shape and no old authority can escape through it.
+    let widened = registry.book_writer().mutate_with_pruned_history(
+        None,
+        UpdateScope::RankOnly("tuning"),
+        |prior| {
+            let mut book = prior.unwrap();
+            let channel = book.routes.channels.get_mut("tuning").unwrap();
+            channel.accounts[0].priority = 7;
+            channel.revision += 1;
+            Ok((book, Vec::new()))
+        },
+    );
+    assert!(matches!(
+        widened.err().unwrap().downcast_ref::<Refusal>(),
+        Some(Refusal::Corrupt)
+    ));
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    registry.warm_route_snapshot().unwrap();
+    let rerouted = registry
+        .configure_channel("tuning".into(), edit(3, None, members(7, 15)), ACTOR.into())
+        .unwrap();
+    assert_eq!(rerouted.route_version, rv + 1);
+    assert_eq!(
+        registry.recheck_binding(&original[0]),
+        Err("route_version_changed")
+    );
+    let a_binding = registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .into_iter()
+        .find(|binding| binding.account_id == a.id)
+        .unwrap();
+    assert_eq!(a_binding.channel_id, "alternative");
+    assert_eq!(a_binding.mode, PluginRouteMode::UpstreamManaged);
+
+    registry
+        .revoke(
+            a.id.clone(),
+            RevokeInput {
+                expected_revision: 1,
+            },
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(
+        registry.recheck_binding(&a_binding),
+        Err("route_version_changed")
+    );
+    let remaining = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].account_id, b.id);
+}
+
+mod alias_epoch;

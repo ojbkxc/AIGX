@@ -13,6 +13,9 @@ use crate::storage::FileStore;
 
 mod route_history;
 mod route_impact;
+mod route_projection;
+
+use route_projection::{PublishedBook, SnapshotSlot, UpdateScope};
 #[cfg(test)]
 mod tests;
 
@@ -250,6 +253,12 @@ pub(crate) struct RouteDispatchPlanView {
     public_model: Option<String>,
     candidates: Vec<RouteNetworkCandidateView>,
 }
+
+// This is an internal credential-generation denial, not a benign
+// optimistic configuration conflict that can restore the previous view.
+#[derive(Debug, thiserror::Error)]
+#[error("catalog credential authority changed before durable write")]
+struct CatalogAuthorityChanged;
 
 /// Server-computed result of a runtime model sync attempt. Never accepted
 /// from HTTP request bodies.
@@ -1277,18 +1286,11 @@ fn catalog_audit(
     (format!("{key}:catalog:{revision}"), event)
 }
 
-type BookCache = std::sync::RwLock<HashMap<u64, Option<std::sync::Arc<Book>>>>;
+type BookCache = parking_lot::RwLock<HashMap<u64, std::sync::Arc<SnapshotSlot>>>;
 
 fn book_cache() -> &'static BookCache {
     static BOOK_CACHE: std::sync::OnceLock<BookCache> = std::sync::OnceLock::new();
-    BOOK_CACHE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
-}
-
-fn invalidate_cached_book(store: &FileStore) {
-    book_cache()
-        .write()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(&store.cache_id());
+    BOOK_CACHE.get_or_init(BookCache::default)
 }
 
 pub(crate) struct Registry<'a> {
@@ -1309,46 +1311,32 @@ impl<'a> Registry<'a> {
         })
     }
 
-    /// Load the account book once per concrete store instance, validating it
-    /// on a cache miss. Mutating methods invalidate the entry after success;
-    /// `runtime_ready` stays per-Registry and is never cached with the book.
-    fn cached_book(&self) -> anyhow::Result<Option<std::sync::Arc<Book>>> {
+    fn snapshot_slot(&self) -> std::sync::Arc<SnapshotSlot> {
         let cache_id = self.store.cache_id();
-        if let Some(cached) = book_cache()
+        if let Some(slot) = book_cache().read().get(&cache_id).cloned() {
+            return slot;
+        }
+        book_cache().write().entry(cache_id).or_default().clone()
+    }
+
+    fn route_snapshot(&self) -> Option<std::sync::Arc<PublishedBook>> {
+        // Unlike snapshot_slot(), the request entry never allocates a slot or
+        // waits on a writer doing I/O. Missing/transitioning state fails closed.
+        book_cache()
             .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&cache_id)
-            .cloned()
-        {
-            return Ok(cached);
-        }
-        let mut cache = book_cache()
-            .write()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(cached) = cache.get(&cache_id).cloned() {
-            return Ok(cached);
-        }
-        let loaded = self.store.get::<Book>(KEY)?;
-        if let Some(book) = &loaded {
-            book.validate()?;
-        }
-        let cached = loaded.map(std::sync::Arc::<Book>::new);
-        cache.insert(cache_id, cached.clone());
-        Ok(cached)
+            .get(&self.store.cache_id())
+            .and_then(|slot| slot.active.load_full())
     }
 
-    fn invalidate_book_cache(&self) {
-        invalidate_cached_book(self.store);
-    }
-
-    fn book_for_recheck(&self) -> Result<Option<std::sync::Arc<Book>>, &'static str> {
-        match self.cached_book() {
-            Ok(book) => Ok(book),
-            Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Corrupt)) => {
-                Err("route_corrupt")
-            }
-            Err(_) => Err("route_changed"),
+    fn book_for_recheck(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<std::sync::Arc<Book>>, &'static str> {
+        let view = self.route_snapshot().ok_or("route_changed")?;
+        if !view.allows(account_id) {
+            return Err("account_revocation_pending");
         }
+        Ok(view.source.clone())
     }
 
     pub(crate) fn list(&self) -> anyhow::Result<Vec<Account>> {
@@ -1376,9 +1364,9 @@ impl<'a> Registry<'a> {
             Refusal::EvidenceMissing
         );
         let id = Uuid::new_v4().to_string();
-        let book = self
-            .store
-            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+        let book = self.book_writer().mutate_scoped(
+            UpdateScope::Enrollment,
+            move |prior: Option<Book>| {
                 let mut book = prior.unwrap_or_else(Book::new);
                 book.validate()?;
                 anyhow::ensure!(book.accounts.len() < MAX_ACCOUNTS, Refusal::Capacity);
@@ -1397,11 +1385,11 @@ impl<'a> Registry<'a> {
                 let event = audit(&account, &actor, "pre_enrolled");
                 book.accounts.push(account);
                 Ok((book, vec![event]))
-            })?;
-        self.invalidate_book_cache();
+            },
+        )?;
         book.accounts
-            .into_iter()
             .last()
+            .cloned()
             .ok_or_else(|| Refusal::Corrupt.into())
     }
 
@@ -1428,8 +1416,8 @@ impl<'a> Registry<'a> {
         );
         let return_id = account_id.clone();
         let book = self
-            .store
-            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+            .book_writer()
+            .mutate_with_writes(move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 let (account, existing) = {
@@ -1476,7 +1464,6 @@ impl<'a> Registry<'a> {
                 );
                 Ok((book, vec![event]))
             })?;
-        self.invalidate_book_cache();
         let account = book.catalog_account(&return_id)?;
         Ok(Catalog::from_book(&book, account, self.runtime_ready))
     }
@@ -1651,7 +1638,6 @@ impl<'a> Registry<'a> {
                 }
             }
         })?;
-        self.invalidate_book_cache();
         let account = book.catalog_account(&return_id)?;
         Ok(Catalog::from_book(&book, account, self.runtime_ready))
     }
@@ -1660,18 +1646,30 @@ impl<'a> Registry<'a> {
         &self,
         fence: Option<CatalogCredentialFence>,
         f: F,
-    ) -> anyhow::Result<Book>
+    ) -> anyhow::Result<std::sync::Arc<Book>>
     where
         F: FnOnce(Option<Book>) -> anyhow::Result<(Book, Vec<(String, serde_json::Value)>)>
             + Send
             + 'static,
     {
         match fence {
-            Some(fence) => fence.mutate_guarding_catalog(self.store, KEY, |prior, unchanged| {
-                anyhow::ensure!(unchanged, Refusal::Conflict);
-                f(prior)
-            }),
-            None => self.store.mutate_with_writes(KEY, f),
+            Some(fence) => self
+                .update_book(|| {
+                    fence.mutate_guarding_catalog(self.store, KEY, |prior, unchanged| {
+                        anyhow::ensure!(unchanged, CatalogAuthorityChanged);
+                        f(prior)
+                    })
+                })
+                .map_err(|error| {
+                    // Keep the existing public conflict. The publication
+                    // wrapper already withheld the previous authority view.
+                    if error.is::<CatalogAuthorityChanged>() {
+                        Refusal::Conflict.into()
+                    } else {
+                        error
+                    }
+                }),
+            None => self.book_writer().mutate_with_writes(f),
         }
     }
 
@@ -1694,8 +1692,8 @@ impl<'a> Registry<'a> {
         let return_id = account_id.clone();
         let runtime_ready = self.runtime_ready;
         let book = self
-            .store
-            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+            .book_writer()
+            .mutate_with_writes(move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 let (account, prior_draft) = {
@@ -1821,7 +1819,6 @@ impl<'a> Registry<'a> {
                 book.catalogs.insert(account_id, draft);
                 Ok((book, vec![event]))
             })?;
-        self.invalidate_book_cache();
         let account = book.catalog_account(&return_id)?;
         Ok(Catalog::from_book(&book, account, self.runtime_ready))
     }
@@ -1851,9 +1848,33 @@ impl<'a> Registry<'a> {
             .checked_sub(route_history::LIMIT)
             .filter(|revision| *revision > 0)
             .map(|revision| route_history::key(instance, &channel_id, revision));
-        let book = self.store.mutate_with_pruned_history(
-            KEY,
+        // Preserve scope only for a pure display-name edit. Rollback always
+        // gets the global fence, even when its restored settings look equal.
+        let name_only = rollback_from.is_none()
+            && snapshot
+                .routes
+                .channels
+                .get(&channel_id)
+                .is_some_and(|old| {
+                    old.revision == input.expected_revision
+                        && old.name != input.name
+                        && old.mode == input.mode
+                        && old.accounts == input.accounts
+                });
+        let rank_only = !name_only
+            && rollback_from.is_none()
+            && route_projection::rank_only_preview(&snapshot, &channel_id, &input)?;
+        let scope = if name_only {
+            UpdateScope::NameOnly(&channel_id)
+        } else if rank_only {
+            UpdateScope::RankOnly(&channel_id)
+        } else {
+            UpdateScope::All
+        };
+        let writer = self.book_writer();
+        let book = writer.mutate_with_pruned_history(
             evicted.as_deref(),
+            scope,
             |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
@@ -1868,11 +1889,13 @@ impl<'a> Registry<'a> {
                 let revision = channel.revision;
                 let account_count = channel.accounts.len() as u64;
                 let old = book.routes.channels.insert(channel_id.clone(), channel);
-                book.routes.version = book
-                    .routes
-                    .version
-                    .checked_add(1)
-                    .ok_or(Refusal::Exhausted)?;
+                if !name_only && !rank_only {
+                    book.routes.version = book
+                        .routes
+                        .version
+                        .checked_add(1)
+                        .ok_or(Refusal::Exhausted)?;
+                }
                 let mut event = route_audit(
                     &book.instance_id,
                     &channel_id,
@@ -1899,7 +1922,6 @@ impl<'a> Registry<'a> {
                 Ok((book, writes))
             },
         )?;
-        self.invalidate_book_cache();
         Ok(route_network_from_book(&book, runtime_ready))
     }
 
@@ -1981,8 +2003,8 @@ impl<'a> Registry<'a> {
         let return_id = account_id.clone();
         let runtime_ready = self.runtime_ready;
         let book = self
-            .store
-            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+            .book_writer()
+            .mutate_with_writes(move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 let account = book.catalog_account(&account_id)?.clone();
@@ -2022,7 +2044,6 @@ impl<'a> Registry<'a> {
                 );
                 Ok((book, vec![event]))
             })?;
-        self.invalidate_book_cache();
         let account = book.catalog_account(&return_id)?;
         Ok(Catalog::from_book(&book, account, runtime_ready))
     }
@@ -2068,41 +2089,32 @@ impl<'a> Registry<'a> {
     }
 
     pub(crate) fn eligible_bindings(&self) -> anyhow::Result<Vec<PluginRouteBinding>> {
-        let Some(book) = self.cached_book()? else {
+        let Some(snapshot) = self.route_snapshot().filter(|_| self.runtime_ready) else {
             return Ok(Vec::new());
         };
-        let book = book.as_ref();
-        let mut bindings = Vec::new();
-        for account in &book.accounts {
-            let Some(draft) = book.catalogs.get(&account.id) else {
-                continue;
-            };
-            let CatalogReview::Approved { aliases, .. } = &draft.review else {
-                continue;
-            };
-            for alias in aliases {
-                if let Ok(binding) = book.route_eligibility(
-                    &account.id,
-                    &alias.model_id,
-                    &alias.alias,
-                    self.runtime_ready,
-                ) {
-                    bindings.push(binding);
-                }
-            }
-        }
-        bindings.sort_by(compare_bindings);
-        Ok(bindings)
+        Ok(snapshot
+            .aliases
+            .values()
+            .flatten()
+            .filter(|binding| snapshot.allows(&binding.account_id))
+            .cloned()
+            .collect())
     }
 
     pub(crate) fn published_bindings_for(
         &self,
         public_model: &str,
     ) -> anyhow::Result<Vec<PluginRouteBinding>> {
-        let bindings = self.eligible_bindings()?;
-        Ok(bindings
+        let Some(snapshot) = self.route_snapshot().filter(|_| self.runtime_ready) else {
+            return Ok(Vec::new());
+        };
+        Ok(snapshot
+            .aliases
+            .get(&public_model.to_ascii_lowercase())
             .into_iter()
-            .filter(|binding| binding.public_model.eq_ignore_ascii_case(public_model))
+            .flatten()
+            .filter(|binding| snapshot.allows(&binding.account_id))
+            .cloned()
             .collect())
     }
 
@@ -2114,7 +2126,7 @@ impl<'a> Registry<'a> {
         model_id: &str,
         plugin_id: &str,
     ) -> Result<PluginRouteBinding, &'static str> {
-        let book = self.book_for_recheck()?;
+        let book = self.book_for_recheck(account_id)?;
         let Some(book) = book else {
             return Err("route_changed");
         };
@@ -2131,7 +2143,7 @@ impl<'a> Registry<'a> {
 
     #[allow(dead_code)] // exercised by route binding tests and consumed by the runtime transport
     pub(crate) fn recheck_binding(&self, binding: &PluginRouteBinding) -> Result<(), &'static str> {
-        let book = self.book_for_recheck()?;
+        let book = self.book_for_recheck(&binding.account_id)?;
         let Some(book) = book else {
             return Err("route_changed");
         };
@@ -2144,8 +2156,13 @@ impl<'a> Registry<'a> {
             &binding.public_model,
             self.runtime_ready,
         ) {
-            Ok(current) if current == *binding => Ok(()),
-            Ok(_) => Err("route_binding_changed"),
+            Ok(current) => {
+                if route_projection::matches_route_authority(current, binding) {
+                    Ok(())
+                } else {
+                    Err("route_binding_changed")
+                }
+            }
             Err(reason) => Err(reason),
         }
     }
@@ -2161,9 +2178,9 @@ impl<'a> Registry<'a> {
             Refusal::Input
         );
         let expected_id = account_id.clone();
-        let book = self
-            .store
-            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+        let book = self.book_writer().mutate_scoped(
+            UpdateScope::Revoke(&expected_id),
+            move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 let account = book
@@ -2189,8 +2206,8 @@ impl<'a> Registry<'a> {
                         .ok_or(Refusal::Exhausted)?;
                 }
                 Ok((book, vec![event]))
-            })?;
-        self.invalidate_book_cache();
+            },
+        )?;
         if let Err(error) = crate::plugin_package::checkin::on_account_revoked(
             self.store,
             &expected_id,
@@ -2201,8 +2218,9 @@ impl<'a> Registry<'a> {
             );
         }
         book.accounts
-            .into_iter()
+            .iter()
             .find(|account| account.id == expected_id)
+            .cloned()
             .ok_or_else(|| Refusal::Corrupt.into())
     }
 }
