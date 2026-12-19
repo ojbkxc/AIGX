@@ -28,6 +28,7 @@ import { verifyLocalQuickJsZip } from './quickjs-local-zip.mjs';
 import { usagePackPlanIds, verifyUsagePacks } from './usage-packs.mjs';
 import { verifyPricingGaAcceptance } from './pricing-ga-acceptance.mjs';
 import { startPluginLifecycleServer, verifyPluginLifecycle } from './plugin-lifecycle.mjs';
+import { verifyNativeDiscovery } from './plugin-native-discovery.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -2592,6 +2593,7 @@ try {
     log('PASS — 停用/下架/撤销立即阻断新派发，失败回滚无残余预扣');
 
     await verifyPluginLifecycle({ base, api, login, adminToken, fixture: pluginLifecycle, log });
+    await verifyNativeDiscovery({ workdir, dataDir, base, api, adminToken, customerToken, log });
 
     await verifyImageSizeDispatch({ base, api, adminToken, newKey, log });
     const evidenceFixture = await renewalFixture.enable();

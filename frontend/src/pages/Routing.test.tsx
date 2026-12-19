@@ -330,7 +330,10 @@ describe('Routing 页冒烟', () => {
       {...candidate, account_id:'invalid-id', eligible:false,reason:'account_revoked'}
     ]}] };
     const fetcher = vi.spyOn(globalThis,'fetch').mockImplementation(async (input) => {
-      const data = String(input).endsWith('/pre-enrollments') ? {accounts:[
+      const data = String(input).endsWith('/preview') ? {impact:{kind:'draft_impact',scope:'plugin_routes_only',channel_id:'channel-A',base_channel_revision:7,base_route_version:11,impact_token:'c'.repeat(64),changed_models:[
+        {public_model:'shared-alias',before_eligible_count:1,after_eligible_count:2,lost_last_eligible_plugin_route:false,candidates:[
+          {...candidate,role:'primary'},{...candidate,model_id:'different',account_id:other,role:'backup'}]}
+      ]}} : String(input).endsWith('/pre-enrollments') ? {accounts:[
         {id, status:'pre_enrolled', source_lock:{id:'workbuddy', version:'1.2'}},
         {id:other, status:'pre_enrolled', source_lock:{id:'loomy', version:'1.2'}}
       ]} : {network};
@@ -351,11 +354,18 @@ describe('Routing 页冒烟', () => {
       fireEvent.change(screen.getByRole('combobox',{name:'选择账号'}),{target:{value:other}});
       fireEvent.click(screen.getByRole('button',{name:'添加账号'}));
       fireEvent.change(screen.getAllByLabelText('角色')[1],{target:{value:'backup'}});
-      fireEvent.click(screen.getByRole('button',{name:'保存路由渠道'}));
+      fireEvent.click(screen.getByRole('button',{name:'预演草稿影响'}));
+      expect(await screen.findByText('可用备用')).toBeTruthy();
+      expect(fetcher.mock.calls.filter(([,opts]) => opts?.method === 'PUT')).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button',{name:'返回修改'}));
+      expect(screen.queryByRole('button',{name:'确认并保存草稿'})).toBeNull();
+      fireEvent.change(screen.getByLabelText('渠道名称'),{target:{value:'changed'}});
+      fireEvent.click(screen.getByRole('button',{name:'预演草稿影响'}));
+      fireEvent.click(await screen.findByRole('button',{name:'确认并保存草稿'}));
       expect(await screen.findByText('路由渠道已保存。')).toBeTruthy();
       const saved=fetcher.mock.calls.find(([url]) => url === '/api/plugins/route-channels/channel-A');
       expect(saved?.[1]?.method).toBe('PUT');
-      expect(JSON.parse(String(saved?.[1]?.body))).toMatchObject({ expected_revision:7,accounts:[
+      expect(JSON.parse(String(saved?.[1]?.body))).toMatchObject({ name:'changed',expected_revision:7,expected_route_version:11,expected_impact_token:'c'.repeat(64),accounts:[
         {account_id:id,role:'primary', priority:10},{account_id:other,role:'backup',weight:1}
       ]});
       expect(apiMock.getRoutingPolicy).not.toHaveBeenCalled();
