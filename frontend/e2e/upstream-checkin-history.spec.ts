@@ -27,9 +27,9 @@ test('admin history keeps the full server cursor and labels retained records on 
   await history.getByLabel('插件',{exact:true}).selectOption('history-fixture');
   await history.getByRole('button',{name:'查询签到记录'}).click();
   await expect(history.getByText('每个账号最多保留 200 条记录。')).toBeVisible();
-  await expect(history.getByText('已确认签到成功',{exact:true})).toBeVisible();
+  await expect(history.getByRole('list').getByText('已确认签到成功',{exact:true})).toBeVisible();
   await history.getByRole('button',{name:'加载更多记录'}).click();
-  await expect(history.getByText('上游拒绝',{exact:true})).toBeVisible();
+  await expect(history.getByRole('list').getByText('上游拒绝',{exact:true})).toBeVisible();
   await expect(history.getByRole('link',{name:/history-fixture/})).toHaveCount(2);
   expect(pages).toBe(2);
   expect(pageErrors,pageErrors.join('\n')).toEqual([]);
