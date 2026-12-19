@@ -41,6 +41,7 @@ const MAX_KEY_ID_BYTES: usize = 64;
 pub(crate) const MAX_CATALOG_BYTES: usize = crate::plugin_catalog::MAX_CATALOG_BYTES;
 
 mod a2a_task_signature;
+pub(crate) mod official_task;
 mod upstream_catalog;
 
 use upstream_catalog::{FeedKind, UpstreamDiscovery};
@@ -325,6 +326,12 @@ pub(crate) struct Snapshot {
     pub(crate) omitted_entries: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) upstream_discovery: Option<UpstreamDiscovery>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) official_task_transport: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -561,7 +568,12 @@ impl Book {
                             snapshot.entries.is_empty()
                                 && !discovery.packages.is_empty()
                                 && discovery.packages.len() <= MAX_ENTRIES
-                        }),
+                        })
+                    && (!snapshot.official_task_transport
+                        || snapshot
+                            .upstream_discovery
+                            .as_ref()
+                            .is_some_and(|discovery| discovery.feed_kind == FeedKind::Official)),
                 Refusal::Corrupt
             );
         }
@@ -706,11 +718,16 @@ pub(crate) struct RefreshTarget {
     url: String,
     revision: u64,
     previous_snapshot_revision: u64,
+    official_task_transport: bool,
 }
 
 impl RefreshTarget {
     pub(crate) fn source_url(&self) -> &str {
         &self.url
+    }
+
+    pub(crate) fn needs_official_task_transport(&self) -> bool {
+        self.official_task_transport
     }
 }
 
@@ -936,6 +953,8 @@ impl<'a> Registry<'a> {
             source_id: source.id.clone(),
             url: source.url.clone(),
             revision: source.revision,
+            official_task_transport: source.url == official_task::CATALOG_URL
+                && source.signature_format == SourceSignatureFormat::A2aTaskV1,
             previous_snapshot_revision: book
                 .snapshots
                 .get(source_id)
@@ -949,8 +968,43 @@ impl<'a> Registry<'a> {
         catalog_bytes: &[u8],
         actor: String,
     ) -> anyhow::Result<SourceView> {
+        anyhow::ensure!(
+            !target.needs_official_task_transport(),
+            Refusal::NotInstallable
+        );
+        self.record_refresh_inner(target, catalog_bytes, actor)
+    }
+
+    pub(crate) fn record_official_task_refresh(
+        &self,
+        target: RefreshTarget,
+        catalog: official_task::DirectCatalog,
+        actor: String,
+    ) -> anyhow::Result<SourceView> {
+        anyhow::ensure!(
+            target.needs_official_task_transport(),
+            Refusal::NotInstallable
+        );
+        self.record_refresh_inner(target, catalog.bytes(), actor)
+    }
+
+    fn record_refresh_inner(
+        &self,
+        target: RefreshTarget,
+        catalog_bytes: &[u8],
+        actor: String,
+    ) -> anyhow::Result<SourceView> {
         anyhow::ensure!(valid_actor_id(&actor), Refusal::Input);
         let parsed = parse_catalog_for_feed(catalog_bytes, FeedKind::from_url(&target.url))?;
+        if target.official_task_transport {
+            anyhow::ensure!(
+                parsed.upstream_discovery.as_ref().is_some_and(|row| {
+                    row.feed_kind == FeedKind::Official
+                        && row.reported_revision.is_some_and(|revision| revision > 0)
+                }),
+                Refusal::InvalidCatalog
+            );
+        }
         let return_id = target.source_id.clone();
         let book = self
             .store
@@ -985,12 +1039,18 @@ impl<'a> Registry<'a> {
                                 .upstream_discovery
                                 .as_ref()
                                 .and_then(|new| new.reported_revision)
-                                .is_some_and(|next| next >= reported),
+                                .is_some_and(|next| {
+                                    next >= reported
+                                        && (!previous.official_task_transport
+                                            || next > reported
+                                            || previous.catalog_sha256 == parsed.catalog_sha256)
+                                }),
                             Refusal::Conflict
                         );
                     }
                     if previous.source_revision == source_revision
                         && previous.catalog_sha256 == parsed.catalog_sha256
+                        && previous.official_task_transport == target.official_task_transport
                         && previous
                             .upstream_discovery
                             .as_ref()
@@ -1013,6 +1073,7 @@ impl<'a> Registry<'a> {
                     entries: parsed.entries,
                     omitted_entries: parsed.omitted_entries,
                     upstream_discovery: parsed.upstream_discovery,
+                    official_task_transport: target.official_task_transport,
                 };
                 book.snapshots.insert(target.source_id.clone(), snapshot);
                 push_audit(

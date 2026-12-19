@@ -17,7 +17,7 @@ fn key_pair() -> ring::signature::Ed25519KeyPair {
     ring::signature::Ed25519KeyPair::from_seed_unchecked(&SEED).unwrap()
 }
 
-fn public_key_input(key_id: &str) -> TrustedKeyInput {
+pub(super) fn public_key_input(key_id: &str) -> TrustedKeyInput {
     TrustedKeyInput {
         key_id: key_id.to_owned(),
         public_key: hex::encode(key_pair().public_key().as_ref()),
@@ -1273,7 +1273,7 @@ fn pinned_original_atomcode_rejects_missing_detached_signature() {
     eprintln!("pinned-original-atomcode-admission-refused: detached publisher signature missing");
 }
 
-fn embedded_task_archive(
+pub(super) fn embedded_task_archive(
     id: &str,
     version: &str,
     script: &[u8],
@@ -1299,7 +1299,7 @@ fn embedded_task_archive(
     zip.finish().unwrap().into_inner()
 }
 
-fn embedded_task_script(id: &str, version: &str) -> Vec<u8> {
+pub(super) fn embedded_task_script(id: &str, version: &str) -> Vec<u8> {
     let header = json!({
         "id": id,
         "version": version,
@@ -1311,7 +1311,7 @@ fn embedded_task_script(id: &str, version: &str) -> Vec<u8> {
     format!("/* @agent2api-task-plugin\r\n{header}\r\n*/\r\n// inert fixture\r\n").into_bytes()
 }
 
-fn sign_embedded_task(id: &str, version: &str, module: &[u8]) -> Value {
+pub(super) fn sign_embedded_task(id: &str, version: &str, module: &[u8]) -> Value {
     let digest = hex::encode(Sha256::digest(module));
     let message = format!("task-script-v1\n{id}\n{version}\n{digest}");
     json!({

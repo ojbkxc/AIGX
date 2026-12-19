@@ -7,6 +7,9 @@ on:
       - .github/workflows/a2a-task-signature.yml
       - src/plugin_package/center.rs
       - src/plugin_package/center/a2a_task_signature.rs
+      - src/plugin_package/center/official_task.rs
+      - src/plugin_package/center/official_task/**
+      - src/plugin_package/center/upstream_catalog.rs
       - src/plugin_package/center/tests.rs
 
 permissions:
@@ -38,3 +41,12 @@ jobs:
             --ignored --nocapture 2>&1 | tee "$stage/test.log"
           grep -Fx 'official-status-watch-a2a-task-verified runtime_authorized=false' "$stage/test.log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$stage/test.log"
+      - name: Read an exact official release using the pinned source and artifact transport
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d "$RUNNER_TEMP/official-task-bridge.XXXXXX")"
+          trap 'rm -rf -- "$stage"' EXIT
+          cargo test --locked --bin aigx fixed_public_status_watch_reaches_read_only_bridge_through_pinned_tls -- \
+            --ignored --nocapture 2>&1 | tee "$stage/bridge.log"
+          grep -Fx 'official-a2a-task-bridge-verified preview_saved=false runtime_authorized=false' "$stage/bridge.log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$stage/bridge.log"

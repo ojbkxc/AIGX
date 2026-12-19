@@ -1667,6 +1667,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/sources/{id}/verify": {
             "post": op_body("插件", "下载并校验指定版本的包/模块摘要与签名状态，仅预览不安装", "plugin_id, version, expected_source_revision, expected_snapshot_revision")
         },
+        "/api/plugins/sources/{id}/upstream-task/verify": {
+            "post": op_body("插件", "只读校验固定官方目录任务原包和发布者签名；不保存审批预览、不安装、不执行", "plugin_id, version, release_ref, archive_sha256, expected_source_revision, expected_snapshot_revision, expected_catalog_sha256")
+        },
         "/api/plugins/installs": {
             "get": op("插件", "列出插件已批准版本、启用状态与修订号（不表示运行器已接入）")
         },
@@ -2199,6 +2202,7 @@ mod tests {
         add("/api/plugins/sources/{id}", &["put"]);
         add("/api/plugins/sources/{id}/refresh", &["post"]);
         add("/api/plugins/sources/{id}/verify", &["post"]);
+        add("/api/plugins/sources/{id}/upstream-task/verify", &["post"]);
         add("/api/plugins/installs", &["get"]);
         add("/api/plugins/installs/audit", &["get"]);
         add("/api/plugins/installs/{plugin_id}/approve", &["post"]);

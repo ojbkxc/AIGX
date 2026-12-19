@@ -49,7 +49,9 @@ pub(crate) enum DiscoveryStatus {
 pub(crate) struct DiscoveredRelease {
     pub(crate) release_ref: String,
     pub(crate) prerelease: bool,
-    // Pin is data for an operator; it is never passed to the downloader.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub(crate) official_task_delivery: bool,
+    // Only the separate, explicitly trusted task bridge can consume a pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) artifact: Option<DiscoveryArtifact>,
 }
@@ -143,7 +145,13 @@ impl FeedKind {
                     .filter(|list| list.len() <= MAX_RELEASES)
                     .ok_or(Refusal::InvalidCatalog)?;
                 for release in list {
-                    if let Some(discovered) = self.release(id, category, release) {
+                    if let Some(mut discovered) = self.release(id, category, release) {
+                        // Discovery tolerates legacy omissions; only explicit
+                        // opt-in metadata is eligible for the task bridge.
+                        discovered.official_task_delivery &=
+                            row.get("protocol").and_then(Value::as_u64) == Some(1)
+                                && row.get("enabled").and_then(Value::as_bool) == Some(true)
+                                && row.get("requireSigned").and_then(Value::as_bool) == Some(true);
                         releases.push(discovered);
                     }
                 }
@@ -200,12 +208,39 @@ impl FeedKind {
             let first = matched.next()?;
             matched.next().is_none().then_some(first)
         });
+        let official_task_delivery = self == Self::Official
+            && category == Some(Category::ScheduledTask)
+            && value.get("draft").and_then(Value::as_bool) == Some(false)
+            && value.get("prerelease").and_then(Value::as_bool) == Some(false)
+            && artifact
+                .as_ref()
+                .is_some_and(|pin| exact_storage_delivery(id, release_ref, &pin.version, value));
         Some(DiscoveredRelease {
             release_ref: release_ref.to_owned(),
             prerelease: value.get("prerelease").and_then(Value::as_bool) == Some(true),
+            official_task_delivery,
             artifact,
         })
     }
+}
+
+fn exact_storage_delivery(id: &str, release_ref: &str, version: &str, release: &Value) -> bool {
+    let Some(expected) = super::official_task::exact_delivery_url(id, release_ref, version) else {
+        return false;
+    };
+    let Some(assets) = release.get("assets").and_then(Value::as_array) else {
+        return false;
+    };
+    let name = format!("{id}-{version}-task-script.zip");
+    let mut matches = assets
+        .iter()
+        .filter(|asset| asset.get("name").and_then(Value::as_str) == Some(name.as_str()));
+    let Some(asset) = matches.next() else {
+        return false;
+    };
+    matches.next().is_none()
+        && asset.get("downloadSource").and_then(Value::as_str) == Some("storage")
+        && asset.get("browser_download_url").and_then(Value::as_str) == Some(expected.as_str())
 }
 
 fn bounded_text(value: Option<&Value>) -> Option<&str> {
