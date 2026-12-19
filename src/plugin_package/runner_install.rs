@@ -482,6 +482,49 @@ mod tests {
     }
 
     fn original_shape_zip(id: &str, provider: &str, version: &str) -> Vec<u8> {
+        original_shape_zip_with(
+            id,
+            provider,
+            version,
+            &[
+                "http.v1",
+                "http.timeout.v1",
+                "accounts.cas.v1",
+                "accounts.identity.v1",
+                "clock.v1",
+                "random.v1",
+                "locks.v1",
+                "state.v1",
+                "catalog.v1",
+                "chat.stream.v1",
+                "protocol.convert.v1",
+                "errors.v1",
+                "tasks.v1",
+                "login.forms.v1",
+                "login.interaction.v1",
+                "native.helpers.v1",
+                "desktop.credentials.v1",
+                "images.v1",
+                "resources.v1",
+                "resources.fetch-public.v1",
+            ],
+            &[
+                "https://www.workbuddy.cn",
+                "https://copilot.tencent.com",
+                "https://www.codebuddy.cn",
+            ],
+            &[format!("desktop.credentials.{provider}.v1")],
+        )
+    }
+
+    fn original_shape_zip_with(
+        id: &str,
+        provider: &str,
+        version: &str,
+        requires: &[&str],
+        origins: &[&str],
+        helpers: &[String],
+    ) -> Vec<u8> {
         let pack = serde_json::to_vec(&json!({
             "id": id,
             "name": "Fixture Original",
@@ -508,34 +551,9 @@ mod tests {
         let wasm = serde_json::to_vec(&json!({
             "abi": 1,
             "verified": false,
-            "requires": [
-                "http.v1",
-                "http.timeout.v1",
-                "accounts.cas.v1",
-                "accounts.identity.v1",
-                "clock.v1",
-                "random.v1",
-                "locks.v1",
-                "state.v1",
-                "catalog.v1",
-                "chat.stream.v1",
-                "protocol.convert.v1",
-                "errors.v1",
-                "tasks.v1",
-                "login.forms.v1",
-                "login.interaction.v1",
-                "native.helpers.v1",
-                "desktop.credentials.v1",
-                "images.v1",
-                "resources.v1",
-                "resources.fetch-public.v1"
-            ],
-            "origins": [
-                "https://www.workbuddy.cn",
-                "https://copilot.tencent.com",
-                "https://www.codebuddy.cn"
-            ],
-            "helpers": [format!("desktop.credentials.{provider}.v1")],
+            "requires": requires,
+            "origins": origins,
+            "helpers": helpers,
             "memory_mib": 64,
             "concurrency": 8
         }))
@@ -979,6 +997,148 @@ mod tests {
             "{error}"
         );
         let status = runner_status(&registry, "fixture-unknown-capability");
+        assert!(!status.attached);
+        assert!(!status.runtime_authorized);
+    }
+
+    #[test]
+    fn codearts_original_shape_package_assembles_runner() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let requires = [
+            "http.v1",
+            "http.timeout.v1",
+            "accounts.cas.v1",
+            "accounts.identity.v1",
+            "clock.v1",
+            "random.v1",
+            "locks.v1",
+            "state.v1",
+            "catalog.v1",
+            "chat.stream.v1",
+            "protocol.convert.v1",
+            "errors.v1",
+            "sessions.v1",
+            "login.forms.v1",
+            "login.codearts.v1",
+            "http.codearts-session.v1",
+            "credential.codearts-refresh.v1",
+            "images.v1",
+        ];
+        let archive = original_shape_zip_with(
+            "agent2api-wasm-codearts",
+            "codearts",
+            "0.1.0-beta.1",
+            &requires,
+            &[
+                "https://devcloud.cn-north-4.huaweicloud.com",
+                "https://snap-access.cn-north-4.myhuaweicloud.com",
+            ],
+            &[],
+        );
+        let (trusted_keys, signature) = detached_signature(&archive);
+        let release = signed_release("0.1.0-beta.1", &archive, signature);
+        let (preview, install) = register_and_enable_with_catalog(
+            &store,
+            dir.path(),
+            "agent2api-wasm-codearts",
+            "0.1.0-beta.1",
+            &archive,
+            "agent",
+            trusted_keys,
+            release,
+        );
+        assert_eq!(preview.signature_state, SignatureState::Verified);
+        assert_eq!(preview.verification_state, VerificationState::Verified);
+        assert_eq!(
+            preview.module_digest_state,
+            ModuleDigestState::MatchedCatalog
+        );
+        let permissions = serde_json::to_value(preview.permissions.as_ref().unwrap()).unwrap();
+        assert_eq!(permissions["helpers"], json!([]));
+        assert_eq!(permissions["requires"].as_array().unwrap().len(), 18);
+        assert!(permissions["requires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "credential.codearts-refresh.v1"));
+        assert!(permissions["requires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "http.codearts-session.v1"));
+        assert_eq!(permissions["origins"].as_array().unwrap().len(), 2);
+
+        let registry = RunnerRegistry::new();
+        install_enabled_installs_with_registry(&registry, &store, dir.path()).unwrap();
+        let descriptors = registry.versions("agent2api-wasm-codearts");
+        assert_eq!(descriptors.len(), 1);
+        assert_eq!(descriptors[0].version.as_str(), "0.1.0-beta.1");
+        assert_eq!(descriptors[0].generation, install.revision);
+        assert_eq!(descriptors[0].family, PluginFamily::AgentWasm);
+        assert_eq!(descriptors[0].state, RunnerState::Ready);
+        let lease = registry.acquire("agent2api-wasm-codearts").unwrap();
+        assert_eq!(lease.version(), "0.1.0-beta.1");
+        assert_eq!(
+            lease.package_digest().as_deref(),
+            Some(hex::encode(Sha256::digest(&archive)).as_str())
+        );
+        let status = runner_status(&registry, "agent2api-wasm-codearts");
+        assert!(status.attached);
+        assert!(status.runtime_authorized);
+    }
+
+    #[test]
+    fn codearts_capabilities_are_rejected_for_other_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let archive = original_shape_zip_with(
+            "fixture-wrong-provider-codearts-cap",
+            "workbuddy",
+            "1.0.0",
+            &[
+                "http.v1",
+                "http.timeout.v1",
+                "accounts.cas.v1",
+                "accounts.identity.v1",
+                "chat.stream.v1",
+                "credential.codearts-refresh.v1",
+            ],
+            &["https://www.workbuddy.cn"],
+            &[],
+        );
+        let (preview, install) = register_and_enable_with_catalog(
+            &store,
+            dir.path(),
+            "fixture-wrong-provider-codearts-cap",
+            "1.0.0",
+            &archive,
+            "agent",
+            json!([]),
+            serde_json::Value::Null,
+        );
+        assert!(preview.installable());
+        assert_eq!(install.state, PluginState::Enabled);
+
+        let registry = RunnerRegistry::new();
+        install_enabled_installs_with_registry(&registry, &store, dir.path()).unwrap();
+        assert!(registry
+            .versions("fixture-wrong-provider-codearts-cap")
+            .is_empty());
+        let error = sync_plugin_with_registry(
+            &registry,
+            &store,
+            dir.path(),
+            "fixture-wrong-provider-codearts-cap",
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("only allowed for provider codearts"),
+            "{error}"
+        );
+        let status = runner_status(&registry, "fixture-wrong-provider-codearts-cap");
         assert!(!status.attached);
         assert!(!status.runtime_authorized);
     }

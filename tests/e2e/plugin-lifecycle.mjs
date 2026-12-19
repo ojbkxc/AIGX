@@ -475,14 +475,16 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
 
   // runner_attached reflects registry attachment; runtime_authorized reflects
   // a Ready descriptor. Disable keeps the descriptor attached but not ready.
+  // Lifecycle responses must report both flags explicitly: a missing or
+  // non-boolean field must never be treated as evidence of runner state.
   const assertRunner = (payload, expected, label) => {
-    if ('runner_attached' in payload) {
-      assert.equal(payload.runner_attached, expected.attached, `${label}: runner_attached=${payload.runner_attached}`);
-    }
-    if ('runtime_authorized' in payload) {
-      assert.equal(payload.runtime_authorized, expected.authorized,
-        `${label}: runtime_authorized=${payload.runtime_authorized}`);
-    }
+    assert.equal(typeof payload.runner_attached, 'boolean',
+      `${label}: runner_attached must be a boolean (got ${JSON.stringify(payload.runner_attached)})`);
+    assert.equal(typeof payload.runtime_authorized, 'boolean',
+      `${label}: runtime_authorized must be a boolean (got ${JSON.stringify(payload.runtime_authorized)})`);
+    assert.equal(payload.runner_attached, expected.attached, `${label}: runner_attached=${payload.runner_attached}`);
+    assert.equal(payload.runtime_authorized, expected.authorized,
+      `${label}: runtime_authorized=${payload.runtime_authorized}`);
   };
 
   const verifyRelease = (sourceId, source, snapshot, pluginId, version) => data(
@@ -1089,7 +1091,12 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
       const preview = verified.preview;
       assert.equal(verified.mode, 'package_verification_preview');
       assert.equal(verified.install_approved, false);
-      assertRunner(verified, { attached: false, authorized: false }, `verify ${pkg.id}`);
+      // The preview endpoint reports authorization only; verification must
+      // never attach or authorize a runner.
+      assert.equal(verified.runtime_authorized, false,
+        `verify ${pkg.id}: runtime_authorized must be false`);
+      assert.ok(!('runner_attached' in verified) || verified.runner_attached === false,
+        `verify ${pkg.id}: verification must not attach a runner`);
       assert.equal(preview.plugin_id, pkg.id);
       assert.equal(preview.version, pkg.version);
       assert.equal(preview.package_kind, 'provider_wasm');
