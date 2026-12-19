@@ -432,11 +432,7 @@ async fn fixed_public_status_watch_reaches_read_only_bridge_through_pinned_tls()
     eprintln!("official-a2a-task-bridge-verified preview_saved=false runtime_authorized=false");
 }
 
-fn custody_contents(
-    store: &FileStore,
-    id: &str,
-    version: &str,
-) -> (String, Vec<u8>, Vec<u8>) {
+fn custody_contents(store: &FileStore, id: &str, version: &str) -> (String, Vec<u8>, Vec<u8>) {
     store
         .with_sqlite(|conn| {
             conn.query_row(
@@ -467,8 +463,14 @@ fn stages_exact_bytes_once_and_rejects_released_version_replacement_after_restar
         let valid_feed = feed(ID, 5, &[release(ID, TAG, VERSION, &archive)]);
         let first = refresh(&registry, source.revision, valid_feed);
         let request = input(&first, ID, VERSION, TAG, &pin);
-        let target = || registry.prepare_official_task(SOURCE, request.clone()).unwrap();
-        let staged = registry.stage_official_task(target(), &archive, ACTOR).unwrap();
+        let target = || {
+            registry
+                .prepare_official_task(SOURCE, request.clone())
+                .unwrap()
+        };
+        let staged = registry
+            .stage_official_task(target(), &archive, ACTOR)
+            .unwrap();
         let repeated = registry
             .stage_official_task(target(), &archive, "different-admin")
             .unwrap();
@@ -478,7 +480,10 @@ fn stages_exact_bytes_once_and_rejects_released_version_replacement_after_restar
         assert_eq!(value["binding"]["format"], "a2a_task_publisher_bound_v1");
         assert_eq!(value["binding"]["archive_sha256"], pin);
         assert_eq!(value["binding"]["publisher_key_id"], "task-ci-key");
-        assert_eq!(value["binding"]["module_sha256"], hex::encode(Sha256::digest(&module)));
+        assert_eq!(
+            value["binding"]["module_sha256"],
+            hex::encode(Sha256::digest(&module))
+        );
         let configured_key = hex::decode(public_key_input("task-ci-key").public_key).unwrap();
         let expected_key_pin = hex::encode(Sha256::digest(&configured_key));
         assert_eq!(value["binding"]["publisher_key_sha256"], expected_key_pin);
@@ -500,7 +505,9 @@ fn stages_exact_bytes_once_and_rejects_released_version_replacement_after_restar
     let issued = registry
         .prepare_official_task(SOURCE, input(&reissued, ID, VERSION, TAG, &pin))
         .unwrap();
-    let stale_record = registry.stage_official_task(issued, &archive, ACTOR).unwrap_err();
+    let stale_record = registry
+        .stage_official_task(issued, &archive, ACTOR)
+        .unwrap_err();
     assert!(matches!(
         stale_record.downcast::<StageRefusal>(),
         Ok(StageRefusal::AlreadyStagedAtOtherEpoch)
@@ -539,7 +546,9 @@ fn stages_exact_bytes_once_and_rejects_released_version_replacement_after_restar
             input(&newer, ID, next_version, upgrade_tag, &upgrade_pin),
         )
         .unwrap();
-    registry.stage_official_task(newer_target, &upgrade, ACTOR).unwrap();
+    registry
+        .stage_official_task(newer_target, &upgrade, ACTOR)
+        .unwrap();
     assert_eq!(custody_contents(&store, ID, next_version).1, upgrade);
     assert!(registry.load_book().unwrap().unwrap().previews.is_empty());
     let approve = registry
@@ -556,7 +565,10 @@ fn stages_exact_bytes_once_and_rejects_released_version_replacement_after_restar
             ACTOR.to_owned(),
         )
         .unwrap_err();
-    assert!(matches!(approve.downcast::<Refusal>(), Ok(Refusal::PreviewMissing)));
+    assert!(matches!(
+        approve.downcast::<Refusal>(),
+        Ok(Refusal::PreviewMissing)
+    ));
     assert!(registry.list_installs().unwrap().is_empty());
 }
 
@@ -568,10 +580,18 @@ fn staging_rechecks_trust_after_download_and_leaves_no_custody_on_refusal() {
     let source = source(&registry, Some(SourceSignatureFormat::A2aTaskV1));
     let archive = zip("future-task", "1.0");
     let pin = hex::encode(Sha256::digest(&archive));
-    let raw = feed("future-task", 1, &[release("future-task", "v1.0", "1.0", &archive)]);
+    let raw = feed(
+        "future-task",
+        1,
+        &[release("future-task", "v1.0", "1.0", &archive)],
+    );
     let published = refresh(&registry, source.revision, raw);
     let request = input(&published, "future-task", "1.0", "v1.0", &pin);
-    let prepare = || registry.prepare_official_task(SOURCE, request.clone()).unwrap();
+    let prepare = || {
+        registry
+            .prepare_official_task(SOURCE, request.clone())
+            .unwrap()
+    };
 
     let mismatched = registry
         .stage_official_task(prepare(), b"not the archive", ACTOR)
@@ -627,7 +647,9 @@ fn source_alias_cannot_reassign_custody_of_an_official_release() {
     let first = registry
         .prepare_official_task(SOURCE, input(&initial, ID, VERSION, TAG, &pin))
         .unwrap();
-    registry.stage_official_task(first, &archive, ACTOR).unwrap();
+    registry
+        .stage_official_task(first, &archive, ACTOR)
+        .unwrap();
 
     let alias = registry
         .save_source(
@@ -655,10 +677,11 @@ fn source_alias_cannot_reassign_custody_of_an_official_release() {
     let issued = registry
         .prepare_official_task("official-alias", input(&second, ID, VERSION, TAG, &pin))
         .unwrap();
-    let err = registry.stage_official_task(issued, &archive, ACTOR).unwrap_err();
+    let err = registry
+        .stage_official_task(issued, &archive, ACTOR)
+        .unwrap_err();
     assert!(matches!(
         err.downcast::<StageRefusal>(),
         Ok(StageRefusal::AlreadyStagedAtOtherEpoch)
     ));
 }
-

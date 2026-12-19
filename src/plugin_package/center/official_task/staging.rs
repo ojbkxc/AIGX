@@ -106,7 +106,9 @@ impl Registry<'_> {
             module_bytes: preview.module_bytes.ok_or(StageRefusal::InvalidProof)?,
             publisher_key_id: publisher.key_id,
             publisher_key_sha256: publisher.public_key_sha256,
-            permissions_sha256: preview.permissions_digest.ok_or(StageRefusal::InvalidProof)?,
+            permissions_sha256: preview
+                .permissions_digest
+                .ok_or(StageRefusal::InvalidProof)?,
         };
 
         // Same SQLite connection/transaction reads the authoritative source
@@ -116,7 +118,9 @@ impl Registry<'_> {
             .with_sqlite(|conn| {
                 let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
                 let raw: String = tx
-                    .query_row("SELECT value FROM kv WHERE key = ?1", [KEY], |row| row.get(0))
+                    .query_row("SELECT value FROM kv WHERE key = ?1", [KEY], |row| {
+                        row.get(0)
+                    })
                     .optional()?
                     .ok_or(Refusal::NotFound)?;
                 let book: Book = serde_json::from_str(&raw)?;
