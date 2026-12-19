@@ -2790,18 +2790,6 @@ pub fn config_warnings(cfg: &PurgeSettings) -> Vec<String> {
         .collect()
 }
 
-/// [`config_warnings`] 的带视图版（管理面 GET 用，口径与 `config_warning_items_with` 一致）。
-pub fn config_warnings_with(
-    cfg: &PurgeSettings,
-    view: Option<&crate::model::manage::ManageView>,
-    main_model: &str,
-) -> Vec<String> {
-    config_warning_items_with(cfg, view, main_model)
-        .into_iter()
-        .map(|w| w.message)
-        .collect()
-}
-
 /// 注入技能正文到末条 user 消息；命中技能名落进 `detail.skill_names`
 ///（截断时 `skill_truncated = true`）。`AIGX` 的注入上限与截断行为不变。
 fn inject_skills(
