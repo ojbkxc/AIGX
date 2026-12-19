@@ -29,6 +29,7 @@ pub(crate) mod login_runtime;
 mod model_draft_fixture;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod provider_accounts;
+pub(crate) mod magpie_provenance;
 pub(crate) mod provider_member;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod receipts;
