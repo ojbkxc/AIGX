@@ -480,7 +480,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
         <div><dt>{t('模型同步状态')}</dt><dd>{t(SYNC_STATE_TEXT[draft.syncState])}{draft.syncError && CATALOG_ERROR_CODES.has(draft.syncError) ? ` (${syncErrorLabel(draft.syncError, t)})` : ''}</dd></div>
         <div><dt>{t('路由快照版本')}</dt><dd>{draft.routeVersion}</dd></div>
         <div><dt>{t('已发布模型')}</dt><dd>{draft.publishedModels.length === 0
-          ? t('无') : draft.publishedModels.map(model => <a className="me-2 underline" key={model.public_model} href={`/routing?tab=plugins&model=${encodeURIComponent(model.public_model)}`}>{model.public_model}</a>)}</dd></div>
+          ? t('无') : draft.publishedModels.map(model => <a className="me-2 underline" key={model.public_model} href={`/routing?${new URLSearchParams({ tab: 'plugins', model: model.public_model, fromCatalog: account.id })}`}>{model.public_model}</a>)}</dd></div>
       </dl>}
       {draft && draft.preflight.length > 0 && <ul aria-label={t('逐模型路由预演')} className="plugin-account-preflight">
         {draft.preflight.map(row => <li key={row.model_id}>
@@ -606,11 +606,12 @@ function RouteNetworkPanel(): JSX.Element {
     }
   };
 
-  const workspace = (id?:string) => {
+  const workspace = (id?:string, publicModel?:string) => {
     const query = new URLSearchParams({tab:'plugins'});
     const here = new URLSearchParams(window.location.search);
     for (const key of ['account','model']) { const value = here.get(key); if (value) query.set(key, value); }
     if (id) query.set('channel',id);
+    if (publicModel) query.set('model',publicModel);
     return '/routing?' + query.toString();
   };
   const toggle = () => {
@@ -651,7 +652,7 @@ function RouteNetworkPanel(): JSX.Element {
         {network.models.length === 0 ? <p>{t('暂无已审核模型。')}</p> : (
           <ul className="plugin-route-list" aria-label={t('逐模型候选')}>
             {network.models.map(model => <li key={model.public_model}>
-              <strong>{model.public_model}</strong>
+              <a href={workspace(undefined, model.public_model)}><strong>{model.public_model}</strong></a>
               <ul>
                 {model.candidates.map(candidate => <li key={`${candidate.account_id}:${candidate.model_id}`}>
                   <code>{candidate.model_id}</code> · <code>{candidate.account_id}</code>

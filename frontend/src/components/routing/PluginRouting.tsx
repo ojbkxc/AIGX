@@ -32,6 +32,7 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
   const [params] = useSearchParams();
   const channelHint = params.get('channel') || '';
   const accountHint = params.get('account') || '';
+  const originCatalog = params.get('fromCatalog');
   const opened = useRef('');
   const op = useRef<AbortController | null>(null);
   const [review, setReview] = useState<{id:string; body:DraftRoute; impact:RouteImpact} | null>(null);
@@ -71,6 +72,10 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
   const groups = network?.models ?? [];
   const selected = groups.find(group => group.public_model === (model || groups[0]?.public_model));
   const matched = selected?.candidates ?? [];
+  // The incoming account only provides visual context, never an editor default.
+  const focusedCatalog = model && originCatalog && params.getAll('fromCatalog').length === 1
+    && ACCOUNT_ID.test(originCatalog) && labels.has(originCatalog)
+    && matched.some(candidate => candidate.account_id === originCatalog) ? originCatalog : null;
   const preview = async (event:React.FormEvent) => {
     event.preventDefault();
     if (!editor || !network || op.current || review || conflict || !editor.accounts.length) return;
@@ -116,11 +121,15 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
           {model && !selected && <option value={model}>{model}</option>}
           {groups.map(g => <option key={g.public_model}>{g.public_model}</option>)}
         </select></label>
+        {focusedCatalog && <p className="pr-return-link">
+          <Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts', account:focusedCatalog, model})}`}>{t('返回来源账号的模型')}</Link>
+        </p>}
         {!selected ? <p>{t('没有与此别名匹配的已审核模型。')}</p> : [true,false].map(ok => <div key={String(ok)}>
           <h4>{ok ? t('可参与路由') : t('已排除')} ({matched.filter(c => c.eligible === ok).length})</h4>
           <ul>{matched.filter(c => c.eligible === ok).map(c => <li key={JSON.stringify([c.channel_id,c.account_id,c.model_id])}>
             <strong>{c.model_id}</strong> · {c.plugin_id}@{c.plugin_version}<br/>
             <small title={c.account_id}>{t('账号')}：{labels.get(c.account_id) ?? c.account_id} · {c.channel_name || t('未绑定渠道')}</small>
+            {c.account_id === focusedCatalog && <span> · {t('来源账号')}</span>}
             {labels.has(c.account_id) && <div><Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts',account:c.account_id})}`}>{t('查看此账号的模型')}</Link>{' · '}<Link to={`/channels/checkins?${new URLSearchParams({account:c.account_id})}`}>{t('签到记录')}</Link></div>}
             {c.role && <div>{c.role === 'primary' ? t('主') : t('备')} · {t('优先级')} {c.priority} · {t('权重')} {c.weight}</div>}
             {!ok && <div>{t(routeReasonText(c.reason))} <code>{c.reason}</code></div>}

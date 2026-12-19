@@ -1723,6 +1723,7 @@ export default function Routing(): JSX.Element {
         {(mode === 'plugins' || pluginVisited) && <PluginRouting model={params.get('model') ?? ''} onModel={model => {
           const q = new URLSearchParams(location.search);
           if (model) q.set('model', model); else q.delete('model');
+          q.delete('fromCatalog');
           navigate({ pathname: location.pathname, search: q.toString(), hash: location.hash }, { replace: true });
         }} />}
       </div>

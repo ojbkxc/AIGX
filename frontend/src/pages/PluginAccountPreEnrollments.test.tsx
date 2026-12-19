@@ -99,6 +99,7 @@ describe('plugin route network', () => {
     expect(screen.getByText('路由快照版本').nextSibling?.textContent).toBe('4');
     expect(screen.getByRole('link', {name:'编辑该渠道'}).getAttribute('href')).toBe('/routing?tab=plugins&channel=route-e2e');
     expect(screen.getByRole('link', {name:'打开插件路由工作区'}).getAttribute('href')).toBe('/routing?tab=plugins');
+    expect(screen.getByRole('link', {name:'plugin-route-public'}).getAttribute('href')).toBe('/routing?tab=plugins&model=plugin-route-public');
     expect(screen.queryByRole('button', {name:'保存路由渠道'})).toBeNull();
     expect(fetch.mock.calls.some(([,init]) => init?.method === 'PUT')).toBe(false);
   });
