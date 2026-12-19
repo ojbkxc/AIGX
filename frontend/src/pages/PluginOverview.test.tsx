@@ -196,8 +196,8 @@ describe('PluginOverview unified states', () => {
       .toBe('已批准安装 · 未启用');
     expect(within(install).queryByText('已启用')).toBeNull();
     expect(within(install).getByText('待批准启用')).toBeTruthy();
-    expect(within(install).getByText('前往插件中心 →').getAttribute('href'))
-      .toBe('/settings?tab=about&section=settings-sec-maintenance');
+    expect(within(install).getByText('前往安装管理 →').getAttribute('href'))
+      .toBe('/plugin-installations');
 
     const enabled = screen.getByTestId('overview-install-deepseek-web');
     expect(within(enabled).getByTestId('overview-install-state-deepseek-web').textContent)
@@ -220,6 +220,8 @@ describe('PluginOverview unified states', () => {
     expect(within(unsupported).getByText('自动签到关闭')).toBeTruthy();
     expect(within(unsupported).getByText('此插件/账号未提供上游签到（不适用，不当作失败，也不阻塞推理）。')).toBeTruthy();
     const supported = screen.getByTestId('overview-checkin-acct-2');
+    expect(within(supported).getByRole('link', { name: /查看此账号的上游签到/ }).getAttribute('href'))
+      .toBe('/channels/checkins?account=acct-2');
     expect(within(supported).getByText('支持签到')).toBeTruthy();
     expect(within(supported).getByText(/已确认签到成功/)).toBeTruthy();
     expect(within(supported).getByText('自动签到已开启')).toBeTruthy();

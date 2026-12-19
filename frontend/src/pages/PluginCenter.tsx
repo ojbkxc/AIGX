@@ -61,7 +61,7 @@ async function fetchLists(signal: AbortSignal): Promise<Lists> {
   return Promise.all([listPluginSources(signal), listPluginInstalls(signal), listPluginAudit(signal)]);
 }
 
-export default function PluginCenter(): JSX.Element {
+export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean }): JSX.Element {
   const { t } = useTranslation();
   const prefix = useId();
   const [state, setState] = useState<LoadState>('closed');
@@ -104,12 +104,16 @@ export default function PluginCenter(): JSX.Element {
     inFlight.current?.abort();
   }, []);
 
-  const openPanel = (): void => {
+  const openPanel = useCallback((): void => {
     loader.current?.abort();
     const controller = new AbortController();
     loader.current = controller;
     void load(controller.signal, true);
-  };
+  }, [load]);
+
+  useEffect(() => {
+    if (autoOpen) openPanel();
+  }, [autoOpen, openPanel]);
 
   function describeError(failure: unknown): string {
     switch (statusOf(failure)) {
@@ -313,7 +317,7 @@ export default function PluginCenter(): JSX.Element {
 
   return (
     <section className="card plugin-center" aria-labelledby={`${prefix}-title`}>
-      <div className="card-header"><h3 id={`${prefix}-title`}>{t('插件中心')}</h3></div>
+      <div className="card-header"><h3 id={`${prefix}-title`}>{t('插件安装与源')}</h3></div>
       <div className="card-body">
         <p className="form-hint">
           {t('管理员配置 HTTPS 插件源、目录快照、包校验预览与安装生命周期。校验只是预览，批准安装与启用分开；不改变原生请求。')}

@@ -40,11 +40,10 @@ test('A2A 源刷新后显示新条目和不支持原因，发现不触发安装'
   await overviewRow.getByText('源详情',{exact:true}).click();
   await expect(overviewRow.locator('dl div').filter({hasText:'仅发现'}).locator('dd')).toHaveText('1');
   await overview.locator('.plugin-overview-section-head')
-    .getByRole('link',{name:/^前往插件中心(?:\s+→)?$/}).click();
-  await page.waitForURL(url=>url.pathname==='/settings' && url.searchParams.get('tab')==='about'
-    && url.searchParams.get('section')==='settings-sec-maintenance');
-  const center=page.getByRole('region',{name:'插件中心',exact:true});
-  await center.getByRole('button',{name:'打开插件中心',exact:true}).click();
+    .getByRole('link',{name:/^前往安装管理(?:\s+→)?$/}).click();
+  await page.waitForURL('**/plugin-installations');
+  await expect(page.getByRole('heading', { level: 1, name: '插件安装管理' })).toBeVisible();
+  const center=page.getByRole('region',{name:'插件安装与源',exact:true});
   await expect(center.getByRole('region',{name:'目录条目 · baseline-ci',exact:true})
     .getByText('尚无目录快照，请先刷新目录。',{exact:true})).toBeVisible();
   const officialRow=center.getByRole('region',{name:'插件源',exact:true}).getByRole('listitem')
@@ -83,8 +82,9 @@ test('常规插件中心拒绝 E2E 专用的非 HTTPS 源', async ({page,pageErr
   }}}));
   await page.route('**/api/plugins/installs/audit',r=>r.fulfill({json:{success:true,data:{mode:'plugin_center_audit',events:[]}}}));
   await page.goto('/settings?tab=about&section=settings-sec-maintenance');
-  const center=page.getByRole('region',{name:'插件中心',exact:true});
-  await center.getByRole('button',{name:'打开插件中心',exact:true}).click();
+  await page.getByRole('link', { name: '前往安装管理', exact: true }).click();
+  await page.waitForURL('**/plugin-installations');
+  const center=page.getByRole('region',{name:'插件安装与源',exact:true});
   await expect(center.getByRole('alert')).toHaveText('无法读取插件中心。');
   await expect(center.getByRole('button',{name:'查看目录',exact:true})).toHaveCount(0);
   expect(pageErrors).toEqual([]);

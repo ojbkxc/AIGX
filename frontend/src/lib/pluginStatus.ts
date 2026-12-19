@@ -13,12 +13,12 @@
  * - `untested` / `partial` / 合成样本都不是「通过」。
  */
 import type { TFunction } from 'i18next';
-import { MAINTENANCE_SETTINGS_PATH } from './settings-navigation';
 
 export const PLUGIN_PAGES = {
   overview: '/plugin-center',
   compatibility: '/plugin-compatibility',
-  center: MAINTENANCE_SETTINGS_PATH,
+  center: '/plugin-installations',
+  checkins: '/channels/checkins',
   accounts: '/channels?tab=provider-accounts',
   preEnrollments: '/channels?tab=plugin-accounts',
   models: '/model-manage',
@@ -27,7 +27,7 @@ export const PLUGIN_PAGES = {
 
 export type NextStep = { path: string; labelKey: string };
 
-const TO_CENTER: NextStep = { path: PLUGIN_PAGES.center, labelKey: '前往插件中心' };
+const TO_CENTER: NextStep = { path: PLUGIN_PAGES.center, labelKey: '前往安装管理' };
 const TO_ACCOUNTS: NextStep = { path: PLUGIN_PAGES.accounts, labelKey: '前往插件账号' };
 const TO_MODELS: NextStep = { path: PLUGIN_PAGES.preEnrollments, labelKey: '前往模型审核' };
 const TO_ROUTING: NextStep = { path: PLUGIN_PAGES.routing, labelKey: '查看路由网络' };
@@ -305,9 +305,10 @@ export function installSummaryLabel(
 
 /** 插件总览固定入口列表（所有页面「下一步」与总览导航共用）。 */
 export const PLUGIN_OVERVIEW_SHORTCUTS: ReadonlyArray<{ path: string; labelKey: string; hintKey: string }> = [
-  { path: PLUGIN_PAGES.center, labelKey: '插件中心', hintKey: '添加 HTTPS 源、校验版本、批准安装、启停与回滚' },
+  { path: PLUGIN_PAGES.center, labelKey: '插件安装管理', hintKey: '添加 HTTPS 源、校验版本、批准安装、启停与回滚' },
   { path: PLUGIN_PAGES.accounts, labelKey: '插件账号', hintKey: '授权登录、续期、停用与撤销' },
-  { path: PLUGIN_PAGES.preEnrollments, labelKey: '插件账号预登记与模型审核', hintKey: '预登记、签到、模型同步与审核发布' },
+  { path: PLUGIN_PAGES.preEnrollments, labelKey: '插件账号预登记与模型审核', hintKey: '预登记、模型同步与审核发布' },
+  { path: PLUGIN_PAGES.checkins, labelKey: '上游签到', hintKey: '查看供应商账号的签到状态、计划与记录' },
   { path: PLUGIN_PAGES.models, labelKey: '模型管理', hintKey: '原生模型目录与价格（不自动改动）' },
   { path: PLUGIN_PAGES.routing, labelKey: '路由网络', hintKey: '查看预演、被排除原因与发布快照' },
   { path: PLUGIN_PAGES.compatibility, labelKey: '兼容矩阵', hintKey: '逐原包版本、验证结果、证据与阻塞' },

@@ -16,6 +16,7 @@ import { STORAGE_KEYS } from './lib/storage-keys';
 import { resolveSettingsLocation } from './lib/settings-navigation';
 import { useMobileColumns } from './hooks/useMobileColumns';
 
+import { PLUGIN_PAGES } from './lib/pluginStatus';
 import { MAINTENANCE_SETTINGS_PATH } from './lib/settings-navigation';
 const { AUTH } = STORAGE_KEYS;
 const QUOTA_CONVERSION_ROUTES = new Set(['/', '/dashboard', '/keys', '/logs', '/profile', '/users', '/products']);
@@ -86,6 +87,7 @@ const ModelPricePage = lazyPage(() => import('./pages/ModelPricePage'));
 const Orders = lazyPage(() => import('./pages/Orders'));
 const MyOrders = lazyPage(() => import('./pages/MyOrders'));
 // 插件中心总览与兼容矩阵（P8）：统一状态与可行动下一步，独立于各模块操作页。
+const PluginInstallations = lazyPage(() => import('./pages/PluginInstallations'));
 const PluginOverview = lazyPage(() => import('./pages/PluginOverview'));
 const PluginCompatibilityMatrix = lazyPage(() => import('./pages/PluginCompatibilityMatrix'));
 
@@ -288,7 +290,7 @@ export default function App(): JSX.Element {
           <Route path="/maintenance" element={<Navigate to={MAINTENANCE_SETTINGS_PATH} replace />} />
           {/* 限流：已并入系统设置「限流」Tab，旧路由重定向防书签失效 */}
           <Route path="/limit" element={<Navigate to="/settings?tab=limit" replace />} />
-          {/* 签到中心已下线（上游签到随账号池删除）：旧路由落到供应商列表 */}
+          {/* 上游签到独立管理页，保留原签到书签。 */}
           <Route path="/checkin" element={<Navigate to="/channels/checkins" replace />} />
           <Route path="/scheduled-tasks" element={<Navigate to={MAINTENANCE_SETTINGS_PATH} replace />} />
           {/* 系统诊断并入供应商页「健康」Tab（07 E.3：诊断三件套全部以渠道
@@ -298,9 +300,10 @@ export default function App(): JSX.Element {
               两半——拿 key → 怎么填）。原 /docs 是管理员专属，并入后文档 Tab
               对全员可见（面板内部按角色分层）；旧路由重定向防书签失效 */}
           <Route path="/docs" element={<Navigate to="/keys?tab=docs" replace />} />
-          {/* 插件管理已下线（插件宿主删除）；新总览与兼容矩阵由 P8 重新挂载。 */}
+          {/* 插件总览保留旧地址；安装管理独立于自动维护。 */}
           <Route path="/plugins" element={<Navigate to="/plugin-center" replace />} />
           <Route path="/plugin-center" element={<AdminRoute><PluginOverview /></AdminRoute>} />
+          <Route path={PLUGIN_PAGES.center} element={<AdminRoute><PluginInstallations /></AdminRoute>} />
           <Route path="/plugin-compatibility" element={<AdminRoute><PluginCompatibilityMatrix /></AdminRoute>} />
           <Route path="/tickets" element={<ProtectedLayout><Tickets /></ProtectedLayout>} />
           <Route path="/profile" element={<ProtectedLayout><Profile /></ProtectedLayout>} />

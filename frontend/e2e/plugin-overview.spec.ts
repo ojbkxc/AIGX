@@ -1,4 +1,4 @@
-import { expect, loginAsAdmin, test } from './fixtures';
+import { expect, loginAsAdmin, loginAsUser, test } from './fixtures';
 import {
   INSTANCE_ID,
   emptyPluginState,
@@ -106,7 +106,7 @@ test('shows one real status with actionable next steps and never shows approved 
   const state = mixedState();
   await installPluginMock(page, state);
   await page.goto('/plugin-center');
-  await expect(page.getByRole('heading', { name: '插件中心', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '插件总览', level: 1 })).toBeVisible();
 
   const install = page.getByTestId('overview-install-atomcode');
   await expect(install).toBeVisible();
@@ -220,11 +220,23 @@ test('renders the overview in English with empty states', async ({ page }) => {
   await loginAsAdmin(page, { language: 'en' });
   await installPluginMock(page, emptyPluginState());
   await page.goto('/plugin-center');
-  await expect(page.getByRole('heading', { name: 'Plugin center', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Plugin overview', level: 1 })).toBeVisible();
   await expect(page.getByText('No plugin sources configured yet.')).toBeVisible();
   await expect(page.getByText('No plugin install records yet.')).toBeVisible();
   await expect(page.getByText('No plugin provider accounts yet.')).toBeVisible();
   await expect(page.getByText('No upstream check-in accounts yet.')).toBeVisible();
   await expect(page.getByText('No account pre-enrollments or model drafts yet.')).toBeVisible();
   await expect(page.getByText('No source lock evidence recorded yet.')).toBeVisible();
+});
+
+test('does not fetch installation data for a non-admin deep link', async ({ page }) => {
+  await loginAsUser(page);
+  const adminRequests: string[] = [];
+  page.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.startsWith('/api/plugins/')) adminRequests.push(pathname);
+  });
+  await page.goto('/plugin-installations');
+  await expect(page.getByRole('heading', { name: '无权访问', level: 1 })).toBeVisible();
+  expect(adminRequests).toEqual([]);
 });

@@ -1,4 +1,13 @@
 {
+  "插件总览": "Plugin overview",
+  "插件安装管理": "Plugin installation management",
+  "前往安装管理": "Go to installation management",
+  "查看上游签到": "View upstream check-ins",
+  "查看供应商账号的签到状态、计划与记录": "View provider account check-in status, schedules, and history",
+  "预登记、模型同步与审核发布": "Pre-enroll accounts, sync models, and review publication",
+  "总览只显示状态。添加来源、校验、批准安装、启停和回滚请前往安装管理。预览和离线证据不等于已安装或获准运行。": "This overview is read-only. Use installation management to add sources, verify packages, approve installations, enable or disable versions, or roll back. Previews and offline evidence do not establish installation or runtime authorization.",
+  "查看插件、供应账号、上游签到、模型与路由的当前状态和下一步。": "See current status and next steps for plugins, provider accounts, upstream check-ins, models, and routing.",
+  "在这里管理插件来源和安装；账号、模型和路由仍在各自的页面配置。": "Manage plugin sources and installations here. Configure accounts, models, and routing on their own pages.",
   "无法读取账号列表。": "Could not load the account list.",
   "配置已变化。请取消编辑并刷新路由网络，再重新应用修改。": "The configuration changed. Cancel editing, refresh the route network, and reapply your changes.",
   "按统一别名查看不同账号的候选模型。": "View candidate models across accounts by public alias.",
