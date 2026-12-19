@@ -5,6 +5,8 @@ use crate::plugin_package::provider_accounts::{
     ActionInput, BeginInput, CompleteInput, CreateInput, CredentialMaterial, ProviderAccounts,
 };
 
+mod hydration;
+
 const ALIAS: &str = "shared-public";
 const MODEL: &str = "shared";
 const TENANT: &str = "route-tenant";
