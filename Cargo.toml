@@ -54,6 +54,8 @@ required-features = ["experimental-a2a-probe"]
 [features]
 experimental-a2a-probe = []
 experimental-plugin-trial = []
+# Codec-only opt-in; no request path consumes this ID yet.
+experimental-plugin-alias-route-id = []
 default = ["sqlite-kv"]
 # rusqlite KV 存储（SqliteStore）— 默认启用，提供 SQLite KV 后端
 sqlite-kv = ["dep:rusqlite", "dep:rustix"]

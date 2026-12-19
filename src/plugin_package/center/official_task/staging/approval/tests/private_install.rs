@@ -124,9 +124,8 @@ fn commit(
         .store
         .with_sqlite(|conn| {
             let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-            let raw: String = tx.query_row("SELECT value FROM kv WHERE key=?1", [KEY], |row| {
-                row.get(0)
-            })?;
+            let raw: String =
+                tx.query_row("SELECT value FROM kv WHERE key=?1", [KEY], |row| row.get(0))?;
             let book: Book = serde_json::from_str(&raw)?;
             book.validate()?;
             let issued = prepared.custody.issued;
