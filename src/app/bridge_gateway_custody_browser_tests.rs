@@ -55,6 +55,11 @@ pub(crate) async fn exercise(
         crate::user::Role::User,
         0,
     )?;
+    // The child deliberately starts from its isolated HOME, so the normal router
+    // cannot discover the checkout assets next to the hashed test executable.
+    let static_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
+    anyhow::ensure!(static_dir.join("index.html").is_file());
+    std::os::unix::fs::symlink(static_dir, home.join("static"))?;
     let app = build_router(state, config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
@@ -93,12 +98,22 @@ pub(crate) async fn exercise(
     serve.abort();
     driver?;
     assert!(registry.list_installs()?.is_empty());
-    let (stage, approval) = store.with_sqlite(|db| -> anyhow::Result<(i64, i64)> {
-        Ok((
-            db.query_row("SELECT count(*) FROM plugin_official_task_custody_v1", [], |r| r.get(0))?,
-            db.query_row("SELECT count(*) FROM plugin_official_task_approval_v1", [], |r| r.get(0))?,
-        ))
-    }).ok_or_else(|| anyhow::anyhow!("missing fixture SQLite database"))??;
+    let (stage, approval) = store
+        .with_sqlite(|db| -> anyhow::Result<(i64, i64)> {
+            Ok((
+                db.query_row(
+                    "SELECT count(*) FROM plugin_official_task_custody_v1",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row(
+                    "SELECT count(*) FROM plugin_official_task_approval_v1",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .ok_or_else(|| anyhow::anyhow!("missing fixture SQLite database"))??;
     assert_eq!((stage, approval), (1, 1));
     let evidence = store
         .with_sqlite(|db| -> anyhow::Result<(i64, i64, i64, i64)> {

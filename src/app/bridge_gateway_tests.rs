@@ -13,10 +13,10 @@ use std::{
 };
 use tower::ServiceExt;
 
-#[path = "bridge_gateway_magpie_tests.rs"]
-mod magpie;
 #[path = "bridge_gateway_custody_browser_tests.rs"]
 pub(super) mod custody_browser;
+#[path = "bridge_gateway_magpie_tests.rs"]
+mod magpie;
 
 #[path = "bridge_gateway_overload_tests.rs"]
 pub(super) mod overload;
@@ -165,7 +165,10 @@ fn launch_fixture_child(name: &str, expected: &str, timeout_secs: u64) -> anyhow
     if name == custody_browser::CHILD {
         command.env("AIGX_EXPERIMENTAL_PRIVATE_TASK_INSTALL", "enabled");
         for key in ["AIGX_CUSTODY_BROWSER_NODE", "PLAYWRIGHT_BROWSERS_PATH"] {
-            command.env(key, std::env::var_os(key).ok_or_else(|| anyhow::anyhow!("missing {key}"))?);
+            command.env(
+                key,
+                std::env::var_os(key).ok_or_else(|| anyhow::anyhow!("missing {key}"))?,
+            );
         }
     }
     let mut child = command.spawn()?;

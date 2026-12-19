@@ -46,7 +46,10 @@ try {
       localStorage.setItem('role', 'admin');
       localStorage.setItem('i18n_lang', 'zh');
     }, { token, email });
-    await page.goto(base + '/settings?tab=about&section=settings-sec-maintenance');
+    const response = await page.goto(base + '/settings?tab=about&section=settings-sec-maintenance');
+    assert.ok(response?.ok(), 'SPA navigation returned ' + response?.status());
+    assert.match(response.headers()['content-type'] ?? '', /^text\/html\b/, 'SPA must return HTML');
+    assert.equal(new URL(page.url()).origin, base);
     const center = page.getByRole('region', { name: '插件中心', exact: true });
     await center.getByRole('button', { name: '打开插件中心' }).click();
     await center.getByText('Synthetic future package', { exact: true }).click();

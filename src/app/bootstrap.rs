@@ -753,7 +753,9 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     };
 
     #[cfg(all(test, target_os = "linux", feature = "sqlite-kv"))]
-    if bridge_gateway_tests::custody_browser::ACTIVE.swap(false, std::sync::atomic::Ordering::AcqRel) {
+    if bridge_gateway_tests::custody_browser::ACTIVE
+        .swap(false, std::sync::atomic::Ordering::AcqRel)
+    {
         return bridge_gateway_tests::custody_browser::exercise(state, &config).await;
     }
 
