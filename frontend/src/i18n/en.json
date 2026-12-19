@@ -10152,5 +10152,22 @@
   "预检不会签到。确认后只执行未排除的可用账号。": "Previewing does not check in. Confirm to run only eligible accounts that are not excluded.",
   "排除账号": "Exclude account",
   "确认执行签到": "Confirm check-ins",
-  "本次批量结果": "Batch results"
+  "本次批量结果": "Batch results",
+  "A2A 官方目录": "A2A official catalog",
+  "A2A 社区原生目录（v1）": "A2A native community catalog (v1)",
+  "A2A 社区原生目录（v2）": "A2A native community catalog (v2)",
+  "仅发现": "Discovery only",
+  "上游已停用": "Disabled upstream",
+  "暂不支持此插件类型": "Plugin type is not supported",
+  "暂不支持此协议": "Protocol is not supported",
+  "无法读取上游发现结果；不会把未知数据用于安装。": "Could not read upstream discovery. Unknown data will not be used for installation.",
+  "目录快照 {{revision}} · {{count}} 项，仅供发现，不能从此目录校验、安装或启用。": "Snapshot {{revision}} · {{count}} entries · Discovery only. Verification, installation and activation are unavailable for this feed.",
+  "上游版本标记 {{revision}}": "Upstream revision marker {{revision}}",
+  "筛选上游插件": "Filter upstream plugins",
+  "没有匹配的上游插件。": "No matching upstream plugins.",
+  "上游要求签名；此处未验签。": "The upstream requires a signature. No signature has been verified here.",
+  "暂无上游版本声明。": "No upstream release declarations.",
+  "上游声明的包（未下载）": "Upstream-declared package (not downloaded)",
+  "没有可识别的原包固定信息。": "No recognized original-package pin.",
+  "目录发现 · {{entries}} 项": "Catalog discovery · {{entries}} entries"
 }

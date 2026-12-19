@@ -21,6 +21,7 @@ import {
   type PluginSource,
   type TrustedKey,
 } from '../api/pluginCenter';
+import PluginSourceDiscovery, { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
 import './PluginCenter.css';
 
 type LoadState = 'closed' | 'loading' | 'ready' | 'disabled' | 'error';
@@ -201,17 +202,20 @@ export default function PluginCenter(): JSX.Element {
     void perform(`refresh:${source.id}`, async signal => {
       const refreshed = await refreshPluginSource(source.id, source.revision, signal);
       if (signal.aborted) return;
-      await reloadAfter(signal);
-      if (signal.aborted) return;
+      // The refresh response commits a new snapshot. Drop the old preview even
+      // if reloading the separate install/audit lists subsequently fails.
+      setSources(rows => rows.map(row => row.id === refreshed.id ? refreshed : row));
       setSelectedSourceId(refreshed.id);
       setPreview(null);
+      await reloadAfter(signal);
+      if (signal.aborted) return;
       setNotice(t('目录快照已刷新。'));
     });
   };
 
   const verifyRelease = (source: PluginSource, pluginId: string, version: string): void => {
     const snapshotRevision = source.snapshot?.revision;
-    if (!snapshotRevision) return;
+    if (!snapshotRevision || source.snapshot?.upstream_discovery !== undefined) return;
     const label = `verify:${pluginId}:${version}`;
     void perform(label, async signal => {
       const verified = await verifyPluginRelease(source.id, {
@@ -380,9 +384,11 @@ export default function PluginCenter(): JSX.Element {
                         <strong>{source.id}</strong> <span className="form-hint">{t('修订 {{revision}}', { revision: source.revision })}</span>
                         <br /><code>{source.url}</code>
                         <br /><span className="form-hint">
-                          {source.snapshot
-                            ? t('目录修订 {{revision}} · 条目 {{count}}', { revision: source.snapshot.revision, count: source.snapshot.entries.length })
-                            : t('尚无目录快照')}
+                          {source.snapshot?.upstream_discovery !== undefined
+                            ? t('目录发现 · {{entries}} 项', { entries: discoverySummary(source.snapshot.upstream_discovery) ?? '—' })
+                            : source.snapshot
+                              ? t('目录修订 {{revision}} · 条目 {{count}}', { revision: source.snapshot.revision, count: source.snapshot.entries.length })
+                              : t('尚无目录快照')}
                         </span>
                         {source.snapshot && <><br /><code className="plugin-center-digest">{source.snapshot.catalog_sha256}</code></>}
                       </div>
@@ -402,7 +408,9 @@ export default function PluginCenter(): JSX.Element {
             {activeSource && (
               <section className="plugin-center-section" aria-labelledby={`${prefix}-catalog`}>
                 <h4 id={`${prefix}-catalog`}>{t('目录条目')} · {activeSource.id}</h4>
-                {!snapshot ? <p>{t('尚无目录快照，请先刷新目录。')}</p> : (
+                {!snapshot ? <p>{t('尚无目录快照，请先刷新目录。')}</p> : snapshot.upstream_discovery !== undefined
+                  ? <PluginSourceDiscovery key={activeSource.id} value={snapshot.upstream_discovery} snapshotRevision={snapshot.revision}/>
+                  : (
                   <>
                     <p className="form-hint">
                       {t('目录快照 {{revision}} · {{count}} 项 · 只按明确选择的版本校验，不自动挑选版本。', {

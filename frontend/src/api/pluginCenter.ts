@@ -55,6 +55,7 @@ export type PluginSnapshot = {
   schema_version: 1 | 2;
   entries: CatalogEntry[];
   omitted_entries: number;
+  upstream_discovery?: unknown;
 };
 export type PluginSource = {
   id: string;
