@@ -399,6 +399,95 @@ fn insert_disabled_with_audit(
     Ok(())
 }
 
+/// Authoritative, read-only snapshot for the dormant one-shot admission adapter.
+/// An active snapshot is never permission to issue or run an action by itself.
+#[allow(dead_code)]
+pub(crate) struct ManualCustodySnapshot {
+    pub(crate) installation: String,
+    pub(crate) revision: i64,
+    pub(crate) receipt: String,
+    pub(crate) stage: String,
+    pub(crate) version: String,
+    pub(crate) archive: String,
+    pub(crate) entry: String,
+    pub(crate) permissions: String,
+    pub(crate) script: String,
+}
+
+#[allow(dead_code)]
+pub(crate) fn manual_custody_snapshot(
+    tx: &Transaction<'_>,
+    instance: &str,
+    plugin: &str,
+) -> anyhow::Result<ManualCustodySnapshot> {
+    let book = authority_book(tx)?;
+    anyhow::ensure!(
+        book.instance_id == instance,
+        PrivateInstallRefusal::AuthorityUnavailable
+    );
+    require_ready(tx, instance)?;
+    anyhow::ensure!(
+        !book.installs.contains_key(plugin),
+        PrivateInstallRefusal::LegacyOwner
+    );
+    let (installation,revision,receipt,stage,serialized): (String,i64,String,String,String) =
+        tx.query_row("SELECT i.installation_id,i.revision,i.receipt_sha256,i.stage_sha256,i.binding
+         FROM plugin_official_task_private_install_v1 i
+         JOIN plugin_official_task_private_install_audit_v1 a USING(installation_id)
+         WHERE i.plugin_id=?1 AND i.revision=1 AND i.scope='private_custody' AND i.enabled=0
+           AND i.runtime_authorized=0 AND a.event='official_task_private_install_committed'
+           AND a.revision=i.revision AND a.binding=i.binding AND a.receipt_sha256=i.receipt_sha256
+           AND a.stage_sha256=i.stage_sha256 AND length(CAST(i.binding AS BLOB)) BETWEEN 1 AND 8192",
+         [plugin], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+    let binding: StageBinding = serde_json::from_str(&serialized)?;
+    let selector = CustodyReceiptInput {
+        plugin_id: plugin.to_owned(),
+        version: binding.version.clone(),
+    };
+    let live = authoritative_receipt(tx, instance, Some(&binding.source_id), &selector)?;
+    anyhow::ensure!(
+        live.revocation_revision == 0,
+        CustodyRevocationRefusal::Revoked
+    );
+    anyhow::ensure!(
+        live.receipt_sha256 == receipt
+            && live.approval.stage_sha256 == stage
+            && live.approval.binding == binding,
+        PrivateInstallRefusal::ReceiptMismatch
+    );
+    let selected = VerifyOfficialTaskInput {
+        plugin_id: plugin.to_owned(),
+        version: binding.version.clone(),
+        release_ref: binding.release_ref.clone(),
+        archive_sha256: binding.archive_sha256.clone(),
+        expected_source_revision: binding.source_revision,
+        expected_snapshot_revision: binding.snapshot_revision,
+        expected_catalog_sha256: binding.catalog_sha256.clone(),
+    };
+    let issued = target(&book, &binding.source_id, selected)?;
+    let bytes = super::load_custody(tx, plugin, &binding.version)?;
+    let staged: super::StagedOfficialTask = serde_json::from_str(&bytes.evidence_json)?;
+    let verified = super::verify_binding(&issued, &bytes.archive)?;
+    anyhow::ensure!(
+        staged.evidence_sha256()? == stage
+            && staged.binding == binding
+            && verified.binding == binding
+            && verified.module == bytes.module,
+        CustodyApprovalRefusal::InvalidCustody
+    );
+    Ok(ManualCustodySnapshot {
+        installation,
+        revision,
+        receipt,
+        stage,
+        version: binding.version,
+        archive: binding.archive_sha256,
+        entry: binding.module_sha256,
+        permissions: binding.permissions_sha256,
+        script: String::from_utf8(bytes.module)?,
+    })
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) mod offline;
 #[cfg(test)]
