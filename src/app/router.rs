@@ -748,6 +748,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::checkin::verify),
         )
         .route(
+            "/api/plugins/checkins/history",
+            get(api::admin::plugin_catalog::checkin::history_index),
+        )
+        .route(
             "/api/plugins/checkins/accounts/:id/history",
             get(api::admin::plugin_catalog::checkin::history),
         )

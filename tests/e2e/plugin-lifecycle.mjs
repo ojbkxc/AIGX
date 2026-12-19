@@ -825,6 +825,39 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/history?limit=50`);
   assert.ok(history.history.length >= 2);
   assert.ok(history.history.some((event) => event.outcome === 'confirmed'));
+  // The service, not the browser, merges retained account histories. An unmapped
+  // second account can have a configuration event without executing the provider.
+  await data('PUT', `/api/plugins/checkins/accounts/${unmappedPre.id}/capability`, {
+    expected_account_revision: unmappedPre.revision, declared_checkin: false, declared_claims: true,
+  });
+  const historyIndex = '/api/plugins/checkins/history';
+  const historyFilter = { plugin_id: FIXTURE_ID, source: 'configuration', outcome: 'capability_recorded' };
+  const readPage = (args) => data('GET', `${historyIndex}?${new URLSearchParams(args)}`);
+  const unpaged = await readPage(historyFilter);
+  const pageKeys = (rows) => rows.map(({ account_id, event }) => `${account_id}:${event.seq}`);
+  assert.ok(unpaged.events.some(e => e.account_id === mappedPre.id));
+  assert.ok(unpaged.events.some(e => e.account_id === unmappedPre.id));
+  assert.ok(unpaged.events.every(e => e.current_plugin_id === FIXTURE_ID && e.event.outcome === 'capability_recorded'));
+  const traversed = [];
+  let cursor = {};
+  for (let i = 0; i <= unpaged.events.length; i++) {
+    const page = await readPage({ ...historyFilter, limit: 1, ...cursor });
+    assert.equal(page.events.length, 1);
+    traversed.push(...pageKeys(page.events));
+    if (!page.next_cursor) break;
+    cursor = page.next_cursor;
+  }
+  assert.deepEqual(traversed, pageKeys(unpaged.events), 'a tie on time must not drop or repeat events');
+  const manualOnly = await readPage({ account_id: mappedPre.id, source: 'manual', outcome: 'confirmed' });
+  assert.equal(manualOnly.events.length, 1);
+  assert.equal(manualOnly.events[0].account_id, mappedPre.id);
+  assert.equal(manualOnly.next_cursor, null);
+  assert.equal((await readPage({ account_id: unmappedPre.id, source: 'manual' })).events.length, 0);
+  assert.equal((await request('GET', `${historyIndex}?before_seq=1`)).status, 400);
+  assert.equal((await request('GET', `${historyIndex}?limit=101`)).status, 400);
+  const afterHistoryReads = await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}/history?limit=50`);
+  assert.deepEqual(afterHistoryReads, history, 'history reads must not dispatch or write events');
+
   const verifyWithoutPending = await request('POST',
     `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/verify`, {
       expected_account_revision: mappedPre.revision,
@@ -998,6 +1031,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['GET', '/api/plugins/sources'],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
+    ['GET', historyIndex],
     ['PUT', `${sourcePath('e2e-forbidden-source')}`, { url: sourceUrl, expected_revision: 0 }],
     ['POST', `${installPath(FIXTURE_ID)}/enable`, { version: VERSION_100, expected_revision: 1 }],
     ['POST', `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/run`, {

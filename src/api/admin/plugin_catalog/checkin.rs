@@ -84,6 +84,23 @@ pub(crate) async fn detail(
     }
 }
 
+#[cfg(feature = "sqlite-kv")]
+#[path = "checkin_history.rs"]
+mod history_page;
+
+pub(crate) async fn history_index(State(state): State<AppState>, request: Request) -> Reply {
+    let _actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        history_page::page(&state, request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = request;
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn history(
     State(state): State<AppState>,
     Path(id): Path<String>,
