@@ -288,8 +288,8 @@ mod tests {
         };
         let first = raw_fixture();
         let mut slot = MetadataSession::default();
-        let first_payload = serde_json::to_vec(&json!({"context":first, "report":report(&first)}))
-            .unwrap();
+        let first_payload =
+            serde_json::to_vec(&json!({"context":first, "report":report(&first)})).unwrap();
         slot.accept(
             &launched(first.clone(), &anchor),
             &current,
@@ -303,12 +303,11 @@ mod tests {
         next["run_generation"] = json!(5);
         next["nonce"] = json!("08".repeat(16));
         let issued = launched(next.clone(), &anchor);
-        let good =
-            serde_json::to_vec(&json!({"context":next, "report":report(&next)})).unwrap();
+        let good = serde_json::to_vec(&json!({"context":next, "report":report(&next)})).unwrap();
         let mut wrong_pin = next.clone();
         wrong_pin["dependencies_sha256"] = json!("e".repeat(64));
-        let wrong = serde_json::to_vec(&json!({"context":wrong_pin, "report":report(&next)}))
-            .unwrap();
+        let wrong =
+            serde_json::to_vec(&json!({"context":wrong_pin, "report":report(&next)})).unwrap();
         let mut staged_drift = next.clone();
         staged_drift["image_sha256"] = json!("e".repeat(64));
         let staged_drift_payload =
@@ -326,26 +325,36 @@ mod tests {
         );
         let mut mismatched = report(&next);
         mismatched["initProviders"] = json!(["fixture-west", "native"]);
-        let wrong_owners = serde_json::to_vec(&json!({"context":next, "report":mismatched}))
-            .unwrap();
+        let wrong_owners =
+            serde_json::to_vec(&json!({"context":next, "report":mismatched})).unwrap();
 
         for (bytes, sig, reason) in [
             (&good, vec![0; 64], Refusal::Unauthenticated),
-            (&wrong, signature(&key, &wrong), Refusal::PinsOrSessionMismatch),
+            (
+                &wrong,
+                signature(&key, &wrong),
+                Refusal::PinsOrSessionMismatch,
+            ),
             (
                 &wrong_owners,
                 signature(&key, &wrong_owners),
                 Refusal::InvalidProviderReport,
             ),
         ] {
-            assert_eq!(slot.accept(&issued, &current, bytes, &sig, &BTreeSet::new()), Err(reason));
+            assert_eq!(
+                slot.accept(&issued, &current, bytes, &sig, &BTreeSet::new()),
+                Err(reason)
+            );
             assert_eq!(slot.active.as_ref().unwrap().context.run_generation, 4);
         }
         let rotated = LauncherTrust {
             revision: 2,
             ..anchor.clone()
         };
-        let changed = CurrentTrust { launcher: &rotated, ..current };
+        let changed = CurrentTrust {
+            launcher: &rotated,
+            ..current
+        };
         assert_eq!(
             slot.accept(
                 &issued,
@@ -357,7 +366,14 @@ mod tests {
             Err(Refusal::StaleTrust)
         );
         assert_eq!(slot.active.as_ref().unwrap().context.run_generation, 4);
-        slot.accept(&issued, &current, &good, &signature(&key, &good), &BTreeSet::new()).unwrap();
+        slot.accept(
+            &issued,
+            &current,
+            &good,
+            &signature(&key, &good),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         let active = slot.active.as_ref().unwrap();
         assert_eq!(active.identity.owners.len(), 2);
         assert_eq!(active.context.run_generation, 5);
@@ -394,11 +410,15 @@ mod tests {
             source_revision: context.source_revision,
             install_revision: context.install_revision,
         };
-        let issued = ExpectedLaunch { context, trusted_launcher: anchor.clone() };
+        let issued = ExpectedLaunch {
+            context,
+            trusted_launcher: anchor.clone(),
+        };
         let mut slot = MetadataSession::default();
         let payload = hex::decode(fixture.evidence_hex).unwrap();
         let signature = hex::decode(fixture.signature).unwrap();
-        slot.accept(&issued, &current, &payload, &signature, &BTreeSet::new()).unwrap();
+        slot.accept(&issued, &current, &payload, &signature, &BTreeSet::new())
+            .unwrap();
         assert_eq!(slot.active.as_ref().unwrap().identity.owners.len(), 2);
         assert_eq!(
             slot.accept(&issued, &current, &payload, &signature, &BTreeSet::new()),
