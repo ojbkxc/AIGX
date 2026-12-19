@@ -429,8 +429,8 @@ async fn fetch(
 
 mod staging;
 pub(crate) use staging::{
-    ApproveOfficialTaskInput, CustodyApprovalRefusal, CustodyReceiptInput, CustodyRevocationRefusal,
-    RevokeOfficialTaskInput, StageRefusal,
+    ApproveOfficialTaskInput, CustodyApprovalRefusal, CustodyReceiptInput,
+    CustodyRevocationRefusal, RevokeOfficialTaskInput, StageRefusal,
 };
 
 #[cfg(test)]

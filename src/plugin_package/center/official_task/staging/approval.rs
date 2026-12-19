@@ -11,10 +11,10 @@ use super::{
 use crate::plugin_package::{artifacts::module_limit, PackageKind};
 
 mod revocation;
+use revocation::ensure_not_revoked;
 pub(crate) use revocation::{
     CustodyReceiptInput, CustodyRevocationRefusal, RevokeOfficialTaskInput,
 };
-use revocation::ensure_not_revoked;
 
 const MAX_STAGE_EVIDENCE_BYTES: i64 = 8192;
 const CREATE_APPROVALS: &str = "
