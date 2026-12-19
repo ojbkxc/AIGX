@@ -37,6 +37,7 @@ pub const METHOD_LOGIN_SUBMIT: &str = "login.submit";
 pub const METHOD_LOGIN_CALLBACK: &str = "login.callback";
 pub const METHOD_LOGIN_CANCEL: &str = "login.cancel";
 pub const METHOD_LOGIN_INTERACTION: &str = "login.interaction";
+pub const METHOD_ADMIN_ACTION: &str = "admin.action";
 pub const METHOD_TOKEN_ENSURE: &str = "token.ensure";
 pub const METHOD_TOKEN_REFRESH: &str = "token.refresh";
 pub const METHOD_TOKEN_EXPIRING: &str = "token.expiring";
@@ -60,6 +61,7 @@ pub const PROVIDER_AUTH_METHODS: &[&str] = &[
     METHOD_LOGIN_CALLBACK,
     METHOD_LOGIN_CANCEL,
     METHOD_LOGIN_INTERACTION,
+    METHOD_ADMIN_ACTION,
     METHOD_TOKEN_ENSURE,
     METHOD_TOKEN_REFRESH,
     METHOD_TOKEN_EXPIRING,
