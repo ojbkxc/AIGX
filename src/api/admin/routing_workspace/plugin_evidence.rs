@@ -2,7 +2,7 @@
 //! terminal request log. No registry lookup or live route recomputation.
 use serde_json::{json, Value};
 
-use crate::bridge::plugin::PLUGIN_ROUTE_CHANNEL_PREFIX;
+use crate::bridge::PLUGIN_ROUTE_CHANNEL_PREFIX;
 use crate::log::{RequestLog, ROUTE_REPLAY_MAX_ATTEMPTS, ROUTE_REPLAY_MAX_FILTERED};
 
 #[derive(serde::Serialize)]
