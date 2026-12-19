@@ -393,7 +393,9 @@ fn manual_snapshot_uses_real_disabled_install_and_live_revocation() {
     let exercise = |revoked| {
         store
             .with_sqlite(|conn| {
-                let path = conn.path().ok_or_else(|| anyhow::anyhow!("fixture database has no path"))?;
+                let path = conn
+                    .path()
+                    .ok_or_else(|| anyhow::anyhow!("fixture database has no path"))?;
                 crate::plugin_runtime::supervisor::real_custody_probe::check(
                     path,
                     uuid::Uuid::parse_str(&instance)?,

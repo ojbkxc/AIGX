@@ -60,7 +60,13 @@ pub(crate) fn check(path: &str, instance: Uuid, plugin: &str, revoked: bool) -> 
             action: "reset_baseline",
         };
         ensure!(
-            dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&mock), &request).is_err(),
+            dispatch(
+                &mut db,
+                Some(&PrivateCustodyAuthority),
+                Some(&mock),
+                &request
+            )
+            .is_err(),
             "revoked receipt admitted an unspent grant"
         );
         ensure!(mock.0.get() == 0, "revoked receipt reached handoff");
@@ -83,7 +89,13 @@ pub(crate) fn check(path: &str, instance: Uuid, plugin: &str, revoked: bool) -> 
         &request,
     )?;
     ensure!(
-        dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&mock), &request).is_err(),
+        dispatch(
+            &mut db,
+            Some(&PrivateCustodyAuthority),
+            Some(&mock),
+            &request
+        )
+        .is_err(),
         "manual grant was replayed"
     );
     ensure!(mock.0.get() == 1, "unexpected synthetic handoff count");
