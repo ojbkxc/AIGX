@@ -84,8 +84,7 @@ impl Registry<'_> {
         let prepared = self.prepare_official_custody(source_id, input)?;
         // This is read-only. Catch a concurrent source or key change while
         // presenting the evidence; a subsequent approval still uses its own CAS.
-        let current =
-            self.prepare_official_task(source_id, prepared.issued.selected.clone())?;
+        let current = self.prepare_official_task(source_id, prepared.issued.selected.clone())?;
         anyhow::ensure!(
             current.package.trusted_keys == prepared.issued.package.trusted_keys,
             Refusal::Conflict
@@ -182,7 +181,9 @@ impl Registry<'_> {
             .with_sqlite(|conn| {
                 let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
                 let raw: String = tx
-                    .query_row("SELECT value FROM kv WHERE key = ?1", [KEY], |row| row.get(0))
+                    .query_row("SELECT value FROM kv WHERE key = ?1", [KEY], |row| {
+                        row.get(0)
+                    })
                     .optional()?
                     .ok_or(Refusal::NotFound)?;
                 let book: Book = serde_json::from_str(&raw)?;
@@ -295,7 +296,13 @@ fn custody_unchanged(
         "SELECT EXISTS(SELECT 1 FROM plugin_official_task_custody_v1
                        WHERE plugin_id=?1 AND version=?2
                        AND evidence=?3 AND archive=?4 AND module=?5)",
-        params![id, version, &bytes.evidence_json, &bytes.archive, &bytes.module],
+        params![
+            id,
+            version,
+            &bytes.evidence_json,
+            &bytes.archive,
+            &bytes.module
+        ],
         |row| row.get(0),
     )?)
 }
@@ -310,14 +317,19 @@ fn current_revision(conn: &Connection, id: &str, version: &str) -> anyhow::Resul
     if !table {
         return Ok(0);
     }
-    let revision = conn.query_row(
-        "SELECT revision FROM plugin_official_task_approval_v1
+    let revision: Option<i64> = conn
+        .query_row(
+            "SELECT revision FROM plugin_official_task_approval_v1
          WHERE plugin_id=?1 AND version=?2",
-        params![id, version],
-        |row| row.get(0),
-    )
-    .optional()?;
-    Ok(revision.unwrap_or(0))
+            params![id, version],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match revision {
+        None => Ok(0),
+        Some(1) => Ok(1),
+        Some(_) => Err(CustodyApprovalRefusal::InvalidCustody.into()),
+    }
 }
 
 #[cfg(test)]

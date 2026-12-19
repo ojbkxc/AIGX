@@ -2213,7 +2213,10 @@ mod tests {
         add("/api/plugins/sources/{id}/verify", &["post"]);
         add("/api/plugins/sources/{id}/upstream-task/verify", &["post"]);
         add("/api/plugins/sources/{id}/upstream-task/stage", &["post"]);
-        add("/api/plugins/sources/{id}/upstream-task/approval-review", &["post"]);
+        add(
+            "/api/plugins/sources/{id}/upstream-task/approval-review",
+            &["post"],
+        );
         add("/api/plugins/sources/{id}/upstream-task/approve", &["post"]);
         add("/api/plugins/installs", &["get"]);
         add("/api/plugins/installs/audit", &["get"]);

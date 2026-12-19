@@ -21,8 +21,12 @@ fn stage_fixture(registry: &Registry<'_>) -> (VerifyOfficialTaskInput, Vec<u8>) 
     let raw = feed(ID, 900, &[release(ID, TAG, VERSION, &archive)]);
     let published = refresh(registry, configured.revision, raw);
     let request = input(&published, ID, VERSION, TAG, &pin);
-    let issued = registry.prepare_official_task(SOURCE, request.clone()).unwrap();
-    registry.stage_official_task(issued, &archive, ACTOR).unwrap();
+    let issued = registry
+        .prepare_official_task(SOURCE, request.clone())
+        .unwrap();
+    registry
+        .stage_official_task(issued, &archive, ACTOR)
+        .unwrap();
     (request, archive)
 }
 
@@ -73,34 +77,46 @@ fn custody_only_receipt_is_immutable_across_restart_and_independent_connection_c
     let second_store = FileStore::open(path.clone()).unwrap();
     let first = Registry::with_artifacts(&first_store, &path).unwrap();
     let second = Registry::new(&second_store).unwrap();
-    let review = first.review_official_task_custody(SOURCE, request.clone()).unwrap();
+    let review = first
+        .review_official_task_custody(SOURCE, request.clone())
+        .unwrap();
     assert_eq!(review.approval_revision, 0);
     let permissions = serde_json::to_value(&review.permissions).unwrap();
     assert_eq!(permissions["notify"], false);
-    let concurrent = second.prepare_official_custody(SOURCE, request.clone()).unwrap();
+    let concurrent = second
+        .prepare_official_custody(SOURCE, request.clone())
+        .unwrap();
     assert_eq!(concurrent.review.stage_sha256, review.stage_sha256);
     let mut unchecked = approval_request(request.clone(), &review);
     unchecked.confirm_permissions = false;
     assert!(matches!(
-        first.approve_official_task_custody(SOURCE, unchecked, ACTOR)
-            .unwrap_err().downcast::<CustodyApprovalRefusal>(),
+        first
+            .approve_official_task_custody(SOURCE, unchecked, ACTOR)
+            .unwrap_err()
+            .downcast::<CustodyApprovalRefusal>(),
         Ok(CustodyApprovalRefusal::ReviewMismatch)
     ));
     let mut wrong_permission = approval_request(request.clone(), &review);
     wrong_permission.expected_permissions_sha256 = "a".repeat(64);
     assert!(matches!(
-        first.approve_official_task_custody(SOURCE, wrong_permission, ACTOR)
-            .unwrap_err().downcast::<CustodyApprovalRefusal>(),
+        first
+            .approve_official_task_custody(SOURCE, wrong_permission, ACTOR)
+            .unwrap_err()
+            .downcast::<CustodyApprovalRefusal>(),
         Ok(CustodyApprovalRefusal::ReviewMismatch)
     ));
     let mut wrong_stage = approval_request(request.clone(), &review);
     wrong_stage.expected_stage_sha256 = "b".repeat(64);
-    assert!(first.approve_official_task_custody(SOURCE, wrong_stage, ACTOR).is_err());
+    assert!(first
+        .approve_official_task_custody(SOURCE, wrong_stage, ACTOR)
+        .is_err());
     let mut wrong_revision = approval_request(request.clone(), &review);
     wrong_revision.expected_approval_revision = 1;
     assert!(matches!(
-        first.approve_official_task_custody(SOURCE, wrong_revision, ACTOR)
-            .unwrap_err().downcast::<CustodyApprovalRefusal>(),
+        first
+            .approve_official_task_custody(SOURCE, wrong_revision, ACTOR)
+            .unwrap_err()
+            .downcast::<CustodyApprovalRefusal>(),
         Ok(CustodyApprovalRefusal::RevisionConflict)
     ));
     assert!(receipt(&first_store).is_none());
@@ -112,10 +128,15 @@ fn custody_only_receipt_is_immutable_across_restart_and_independent_connection_c
     let saved = receipt(&first_store).unwrap();
     assert_eq!(saved["stage_sha256"], review.stage_sha256);
     assert_eq!(saved["binding"]["publisher_key_id"], "task-ci-key");
-    assert_eq!(saved["binding"]["permissions_sha256"], review.staged.binding.permissions_sha256);
+    assert_eq!(
+        saved["binding"]["permissions_sha256"],
+        review.staged.binding.permissions_sha256
+    );
     assert!(matches!(
-        second.commit_official_custody_approval(concurrent, 0, "another-admin")
-            .unwrap_err().downcast::<CustodyApprovalRefusal>(),
+        second
+            .commit_official_custody_approval(concurrent, 0, "another-admin")
+            .unwrap_err()
+            .downcast::<CustodyApprovalRefusal>(),
         Ok(CustodyApprovalRefusal::RevisionConflict)
     ));
     assert_eq!(receipt(&second_store).unwrap(), saved);
@@ -134,9 +155,15 @@ fn custody_only_receipt_is_immutable_across_restart_and_independent_connection_c
             ACTOR.to_owned(),
         )
         .unwrap_err();
-    assert!(matches!(legacy.downcast::<Refusal>(), Ok(Refusal::PreviewMissing)));
+    assert!(matches!(
+        legacy.downcast::<Refusal>(),
+        Ok(Refusal::PreviewMissing)
+    ));
     assert!(crate::plugin_package::artifacts::ArtifactStore::new(&path)
-        .read_archive(&review.staged.binding.archive_sha256, PackageKind::ScheduledTask)
+        .read_archive(
+            &review.staged.binding.archive_sha256,
+            PackageKind::ScheduledTask
+        )
         .is_err());
 
     drop(first_store);
@@ -155,18 +182,28 @@ fn source_refresh_and_signer_loss_between_review_and_commit_fail_closed() {
     let store = FileStore::open(dir.path().to_owned()).unwrap();
     let registry = Registry::new(&store).unwrap();
     let (request, archive) = stage_fixture(&registry);
-    let prepared = registry.prepare_official_custody(SOURCE, request.clone()).unwrap();
+    let prepared = registry
+        .prepare_official_custody(SOURCE, request.clone())
+        .unwrap();
     let unchanged_archive = feed(ID, 901, &[release(ID, TAG, VERSION, &archive)]);
-    let next = refresh(&registry, request.expected_source_revision, unchanged_archive);
+    let next = refresh(
+        &registry,
+        request.expected_source_revision,
+        unchanged_archive,
+    );
     assert!(matches!(
-        registry.commit_official_custody_approval(prepared, 0, ACTOR)
-            .unwrap_err().downcast::<Refusal>(),
+        registry
+            .commit_official_custody_approval(prepared, 0, ACTOR)
+            .unwrap_err()
+            .downcast::<Refusal>(),
         Ok(Refusal::Conflict)
     ));
     let newest = input(&next, ID, VERSION, TAG, &request.archive_sha256);
     assert!(matches!(
-        registry.review_official_task_custody(SOURCE, newest.clone())
-            .unwrap_err().downcast::<CustodyApprovalRefusal>(),
+        registry
+            .review_official_task_custody(SOURCE, newest.clone())
+            .unwrap_err()
+            .downcast::<CustodyApprovalRefusal>(),
         Ok(CustodyApprovalRefusal::StaleCustody)
     ));
     assert!(receipt(&store).is_none());
@@ -191,8 +228,10 @@ fn source_refresh_and_signer_loss_between_review_and_commit_fail_closed() {
         )
         .unwrap();
     assert!(matches!(
-        signer_registry.commit_official_custody_approval(issued, 0, ACTOR)
-            .unwrap_err().downcast::<Refusal>(),
+        signer_registry
+            .commit_official_custody_approval(issued, 0, ACTOR)
+            .unwrap_err()
+            .downcast::<Refusal>(),
         Ok(Refusal::Conflict)
     ));
     let refreshed = refresh(
@@ -201,7 +240,9 @@ fn source_refresh_and_signer_loss_between_review_and_commit_fail_closed() {
         feed(ID, 901, &[release(ID, TAG, VERSION, &signer_archive)]),
     );
     let retry = input(&refreshed, ID, VERSION, TAG, &signer_request.archive_sha256);
-    assert!(signer_registry.review_official_task_custody(SOURCE, retry).is_err());
+    assert!(signer_registry
+        .review_official_task_custody(SOURCE, retry)
+        .is_err());
     assert!(receipt(&signer_store).is_none());
 }
 
@@ -211,19 +252,28 @@ fn tampered_custody_and_unknown_request_fields_are_refused() {
     let store = FileStore::open(dir.path().to_owned()).unwrap();
     let registry = Registry::new(&store).unwrap();
     let (request, _) = stage_fixture(&registry);
-    let prepared = registry.prepare_official_custody(SOURCE, request.clone()).unwrap();
+    let prepared = registry
+        .prepare_official_custody(SOURCE, request.clone())
+        .unwrap();
     store
         .with_sqlite(|conn| {
-            conn.execute("UPDATE plugin_official_task_custody_v1 SET module=x'00'", [])
+            conn.execute(
+                "UPDATE plugin_official_task_custody_v1 SET module=x'00'",
+                [],
+            )
         })
         .unwrap()
         .unwrap();
     assert!(matches!(
-        registry.commit_official_custody_approval(prepared, 0, ACTOR)
-            .unwrap_err().downcast::<CustodyApprovalRefusal>(),
+        registry
+            .commit_official_custody_approval(prepared, 0, ACTOR)
+            .unwrap_err()
+            .downcast::<CustodyApprovalRefusal>(),
         Ok(CustodyApprovalRefusal::InvalidCustody)
     ));
-    assert!(registry.review_official_task_custody(SOURCE, request).is_err());
+    assert!(registry
+        .review_official_task_custody(SOURCE, request)
+        .is_err());
     assert!(receipt(&store).is_none());
 
     assert!(serde_json::from_value::<ApproveOfficialTaskInput>(json!({
@@ -235,5 +285,6 @@ fn tampered_custody_and_unknown_request_fields_are_refused() {
         "expected_stage_sha256": "d".repeat(64), "expected_permissions_sha256": "e".repeat(64),
         "expected_approval_revision": 0, "confirm_permissions": true,
         "url": "https://agent2api.dev/"
-    })).is_err());
+    }))
+    .is_err());
 }

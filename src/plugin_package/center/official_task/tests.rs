@@ -60,7 +60,11 @@ pub(super) fn feed(id: &str, revision: u64, releases: &[Value]) -> Vec<u8> {
     .unwrap()
 }
 
-pub(super) fn refresh(registry: &Registry<'_>, expected_revision: u64, bytes: Vec<u8>) -> SourceView {
+pub(super) fn refresh(
+    registry: &Registry<'_>,
+    expected_revision: u64,
+    bytes: Vec<u8>,
+) -> SourceView {
     let target = registry
         .prepare_refresh(SOURCE, RefreshInput { expected_revision })
         .unwrap();
@@ -70,7 +74,13 @@ pub(super) fn refresh(registry: &Registry<'_>, expected_revision: u64, bytes: Ve
         .unwrap()
 }
 
-pub(super) fn input(source: &SourceView, id: &str, v: &str, tag: &str, sha: &str) -> VerifyOfficialTaskInput {
+pub(super) fn input(
+    source: &SourceView,
+    id: &str,
+    v: &str,
+    tag: &str,
+    sha: &str,
+) -> VerifyOfficialTaskInput {
     let snapshot = source.snapshot.as_ref().unwrap();
     VerifyOfficialTaskInput {
         plugin_id: id.to_owned(),
