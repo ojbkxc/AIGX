@@ -307,6 +307,11 @@ async fn run_fixture(
     timeout: Duration,
 ) -> Result<Result<Value, RuntimeFailure>> {
     let job = scenario.job()?;
+    let child = spawn_pinned_worker()?;
+    complete_worker(child, job, host, cancel, timeout).await
+}
+
+fn spawn_pinned_worker() -> Result<tokio::process::Child> {
     let mut command = tokio::process::Command::new(WORKER);
     command
         .arg(WORKER_ARG)
@@ -316,7 +321,16 @@ async fn run_fixture(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let mut child = command.spawn().context("spawn pinned fixture worker")?;
+    command.spawn().context("spawn pinned fixture worker")
+}
+
+async fn complete_worker(
+    mut child: tokio::process::Child,
+    job: RunJob,
+    host: Arc<FixtureHost>,
+    cancel: Option<CancelHandle>,
+    timeout: Duration,
+) -> Result<Result<Value, RuntimeFailure>> {
     let result = supervise_streams(
         child.stdout.take().context("worker stdout")?,
         child.stdin.take().context("worker stdin")?,
@@ -345,6 +359,42 @@ async fn run_fixture(
 async fn synthetic_quickjs_real_worker_in_pinned_oci() -> Result<()> {
     check_sandbox()?;
     let host = FixtureHost::new(Fixture::Math);
+    #[cfg(feature = "sqlite-kv")]
+    let result = {
+        use super::manual_quickjs::{dispatch, fixture, Isolated};
+        // Only this test can manufacture the adapter, after check_sandbox has
+        // verified both baked pins, immutable mount state and OS constraints.
+        struct Pinned([u8; 32]);
+        impl Isolated for Pinned {
+            type Started = (tokio::process::Child, RunJob);
+            fn checked_pin(&self) -> Result<[u8; 32]> {
+                Ok(self.0)
+            }
+            fn launch(&self, job: RunJob) -> Result<Self::Started> {
+                Ok((spawn_pinned_worker()?, job))
+            }
+        }
+        let mut pin = [0u8; 32];
+        hex::decode_to_slice(
+            fs::read_to_string("/fixture/pins")?
+                .lines()
+                .next()
+                .context("missing worker pin")?,
+            &mut pin,
+        )?;
+        let sandbox = Pinned(pin);
+        let source = fixture::Example::new(&format!("{FIXTURE_HEADER}{MATH_AND_STATE}"), pin)?;
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        fixture::initialize(&db)?;
+        let q = source.request();
+        let (child, job) = dispatch(&mut db, Some(&source), Some(&sandbox), &q)?;
+        ensure!(
+            dispatch(&mut db, Some(&source), Some(&sandbox), &q).is_err(),
+            "replayed fixture grant"
+        );
+        complete_worker(child, job, host.clone(), None, Duration::from_secs(2)).await??
+    };
+    #[cfg(not(feature = "sqlite-kv"))]
     let result = run_fixture(Fixture::Math, host.clone(), None, Duration::from_secs(2)).await??;
     ensure!(
         result == json!({ "stored": "27" }),
@@ -368,6 +418,8 @@ async fn synthetic_quickjs_real_worker_in_pinned_oci() -> Result<()> {
         );
     }
 
+    #[cfg(feature = "sqlite-kv")]
+    println!("\nsynthetic-manual-one-shot-verified duplicate_refused=true original_executed=false");
     let denied = FixtureHost::new(Fixture::Denied);
     let result = run_fixture(
         Fixture::Denied,
