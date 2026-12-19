@@ -15,6 +15,8 @@ use tower::ServiceExt;
 
 #[path = "bridge_gateway_magpie_tests.rs"]
 mod magpie;
+#[path = "bridge_gateway_custody_browser_tests.rs"]
+pub(super) mod custody_browser;
 
 #[path = "bridge_gateway_overload_tests.rs"]
 pub(super) mod overload;
@@ -149,7 +151,8 @@ fn launch_fixture_child(name: &str, expected: &str, timeout_secs: u64) -> anyhow
     )?;
     let output_path = home.join("fixture-output");
     let output = fs::File::create(&output_path)?;
-    let mut child = Command::new(std::env::current_exe()?)
+    let mut command = Command::new(std::env::current_exe()?);
+    command
         .args(["--ignored", "--exact", name, "--nocapture"])
         .env_clear()
         .env("HOME", home)
@@ -158,8 +161,13 @@ fn launch_fixture_child(name: &str, expected: &str, timeout_secs: u64) -> anyhow
         .current_dir(home)
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)
-        .stderr(output)
-        .spawn()?;
+        .stderr(output);
+    if name == custody_browser::CHILD {
+        for key in ["AIGX_CUSTODY_BROWSER_NODE", "PLAYWRIGHT_BROWSERS_PATH"] {
+            command.env(key, std::env::var_os(key).ok_or_else(|| anyhow::anyhow!("missing {key}"))?);
+        }
+    }
+    let mut child = command.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let status = loop {
         match child.try_wait() {
