@@ -2616,3 +2616,7 @@ fn parse_unique_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
 
 #[cfg(test)]
 mod tests;
+
+// Acceptance-only until a separately authorized operator boundary is wired.
+#[cfg(test)]
+mod inactive_atomcode;
