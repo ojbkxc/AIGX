@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { canConfirm, custody, type CustodyResult, type Review, type Target } from '../../api/officialTaskCustody';
 import { Button } from '../ui';
+import { PrivateInstallEligibility } from './OfficialTaskPrivateInstall';
 import './OfficialTaskCustody.css';
 
 // Keep feature strings scoped; UI is also usable while the older backend has no review endpoint.
@@ -98,5 +99,6 @@ export default function OfficialTaskCustody({target}:{target:Target}) {
         <div className="plugin-center-actions"><Button size="sm" disabled={!checked || !!busy}
           onClick={()=>void act('approve')}>{text('approve')}</Button></div></> : review.revision===0 && <p role="status">{text('unknown')}</p>}
     </div>}
+    {review?.revision===1 && <PrivateInstallEligibility target={target} approved={review}/>}
   </section>;
 }
