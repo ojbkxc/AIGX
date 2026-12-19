@@ -3,6 +3,8 @@ use crate::bridge::plugin::{PluginRouteMode, PluginRouteRole};
 use serde_json::Value;
 use std::{sync::Barrier, thread};
 
+mod route_plan_authority;
+
 const ACTOR: &str = "fixture-admin";
 const PLUGIN_ID: &str = "fixture";
 const PLUGIN_VERSION: &str = "1.0.0";
