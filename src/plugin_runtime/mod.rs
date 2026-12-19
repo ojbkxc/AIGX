@@ -36,6 +36,8 @@ pub mod limits;
 #[cfg(test)]
 mod magpie_identity_contract;
 pub mod policy;
+#[cfg(test)]
+mod provider_info_checkin_contract;
 pub mod registry;
 pub mod supervisor;
 pub mod task;
