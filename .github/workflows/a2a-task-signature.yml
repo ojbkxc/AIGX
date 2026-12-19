@@ -1,0 +1,40 @@
+name: A2A task signature interoperability
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/a2a-task-signature.yml
+      - src/plugin_package/center.rs
+      - src/plugin_package/center/a2a_task_signature.rs
+      - src/plugin_package/center/tests.rs
+
+permissions:
+  contents: read
+
+jobs:
+  verify-data-only:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify known publisher task through package-center preview only
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d "$RUNNER_TEMP/approved-a2a-task-test.XXXXXX")"
+          trap 'rm -rf -- "$stage"' EXIT
+          export AIGX_TEST_PINNED_SIGNED_TASK_ZIP="$stage/fixture.zip"
+          curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
+            --connect-timeout 10 --max-time 50 --max-filesize 10625 -o "$AIGX_TEST_PINNED_SIGNED_TASK_ZIP" \
+            'https://agent2api.dev/downloads/plugins/agent2api-task-ai-status-watch/task-ai-status-watch-v1.0.0/agent2api-task-ai-status-watch-1.0.0-task-script.zip'
+          printf '%s  %s\n' 06eb45d958cf3e5f67d464aa27e1fa91ea353d48582d191870d1a286d0149256 \
+            "$AIGX_TEST_PINNED_SIGNED_TASK_ZIP" | sha256sum --check --strict
+          cargo test --locked --bin aigx pinned_official_status_watch_verifies_with_explicit_a2a_task_format -- \
+            --ignored --nocapture 2>&1 | tee "$stage/test.log"
+          grep -Fx 'official-status-watch-a2a-task-verified runtime_authorized=false' "$stage/test.log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$stage/test.log"
