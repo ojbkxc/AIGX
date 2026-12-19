@@ -501,6 +501,49 @@ impl SqliteStore {
         self.mutate_with_writes_inner(key, f, false, prune)
     }
 
+    /// A single existing dependency is read while holding the same SQLite
+    /// write transaction as the primary snapshot and its insert-only audit.
+    pub(super) fn mutate_with_read_dependency<T, D, F>(
+        &self,
+        key: &str,
+        dependency_key: &str,
+        f: F,
+    ) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        D: DeserializeOwned,
+        F: FnOnce(Option<T>, Option<D>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
+    {
+        anyhow::ensure!(
+            key != dependency_key,
+            "dependency must not be the primary key"
+        );
+        self.mutate_with_conn_writes(key, false, None, |conn, current| {
+            let dependency = Self::read_snapshot(conn, dependency_key)?;
+            let (next, writes) = f(current, dependency)?;
+            anyhow::ensure!(
+                writes.iter().all(|(key, _)| key != dependency_key),
+                "dependency is read-only"
+            );
+            Ok((next, writes))
+        })
+    }
+
+    fn read_snapshot<T: DeserializeOwned>(
+        conn: &Connection,
+        key: &str,
+    ) -> anyhow::Result<Option<T>> {
+        let mut stmt = conn.prepare_cached("SELECT value FROM kv WHERE key = ?1")?;
+        let previous = stmt
+            .query_row([key], |row| row.get::<_, String>(0))
+            .optional()?;
+        previous
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(Into::into)
+    }
+
     fn mutate_with_writes_inner<T, F>(
         &self,
         key: &str,
@@ -512,15 +555,24 @@ impl SqliteStore {
         T: DeserializeOwned + Serialize,
         F: FnOnce(Option<T>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
     {
+        self.mutate_with_conn_writes(key, replace, prune, |_, current| f(current))
+    }
+
+    fn mutate_with_conn_writes<T, F>(
+        &self,
+        key: &str,
+        replace: bool,
+        prune: Option<&str>,
+        f: F,
+    ) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce(&Connection, Option<T>) -> anyhow::Result<(T, super::AtomicKvWrites)>,
+    {
         run_blocking(|| {
             self.transaction(|conn| {
-                let previous: Option<String> = {
-                    let mut stmt = conn.prepare_cached("SELECT value FROM kv WHERE key = ?1")?;
-                    stmt.query_row([key], |r| r.get::<_, String>(0))
-                        .optional()?
-                };
-                let current = previous.as_deref().map(serde_json::from_str).transpose()?;
-                let (next, writes) = f(current)?;
+                let current = Self::read_snapshot(conn, key)?;
+                let (next, writes) = f(conn, current)?;
                 Self::put_conn(conn, key, &serde_json::to_value(&next)?)?;
                 if !writes.is_empty() {
                     let sql = if replace {
@@ -658,6 +710,53 @@ mod tests {
         store.put("test_key", &"hello").unwrap();
         let val: Option<String> = store.get("test_key").unwrap();
         assert_eq!(val, Some("hello".to_string()));
+    }
+
+    #[test]
+    fn read_dependency_and_primary_update_share_the_sqlite_write_transaction() {
+        let (dir, store) = new_test_store();
+        let secondary = SqliteStore::open(dir.path().join("test.db")).unwrap();
+        store.put("provider", &2_u64).unwrap();
+        store.put("catalog", &1_u64).unwrap();
+
+        let next = store
+            .mutate_with_read_dependency(
+                "catalog",
+                "provider",
+                |prior: Option<u64>, dependency: Option<u64>| {
+                    assert_eq!(prior, Some(1));
+                    assert_eq!(dependency, Some(2));
+                    // Independent connection, after the dependency read but
+                    // before the primary write: SQLite bars rotation now.
+                    secondary.with_conn(|conn| {
+                        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+                        let error = conn
+                            .execute("UPDATE kv SET value = '3' WHERE key = 'provider'", [])
+                            .unwrap_err();
+                        assert!(matches!(
+                            error,
+                            rusqlite::Error::SqliteFailure(db, _)
+                                if db.code == rusqlite::ErrorCode::DatabaseBusy
+                        ));
+                    });
+                    Ok((2, vec![("catalog-audit".to_owned(), serde_json::json!(2))]))
+                },
+            )
+            .unwrap();
+        assert_eq!(next, 2);
+        assert_eq!(secondary.get::<u64>("catalog").unwrap(), Some(2));
+        assert_eq!(secondary.get::<u64>("catalog-audit").unwrap(), Some(2));
+        assert_eq!(secondary.get::<u64>("provider").unwrap(), Some(2));
+
+        // The read dependency never becomes a write target for the caller.
+        assert!(store
+            .mutate_with_read_dependency("catalog", "provider", |_: Option<u64>, _: Option<u64>| {
+                Ok((4, vec![("provider".to_owned(), serde_json::json!(4))]))
+            },)
+            .is_err());
+        assert_eq!(secondary.get::<u64>("catalog").unwrap(), Some(2));
+        secondary.put("provider", &3_u64).unwrap();
+        assert_eq!(store.get::<u64>("provider").unwrap(), Some(3));
     }
 
     #[test]
