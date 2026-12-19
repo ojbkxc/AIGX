@@ -2319,6 +2319,41 @@ try {
         !routePlan.candidates.every((candidate) => candidate.eligible)) {
       throw new Error('路由网络与预演须按主备/优先级/权重展示统一资格');
     }
+    // Admin draft preview must neither publish changes nor invoke any provider.
+    const routeDraftPath = `/api/plugins/route-channels/${channelId}`;
+    const draftChange = (primary, backup) => ({
+      expected_revision: 1, expected_route_version: routeVersion,
+      name: 'Route E2E', mode: 'ordinary', accounts: channelAccounts(primary, backup),
+    });
+    const routeImpact = (body, token) => api(base, 'POST', `${routeDraftPath}/preview`, body, token);
+    const draftCalls = (await pluginState()).calls.length;
+    const anonymousImpact = await routeImpact(draftChange(false, false));
+    const staleImpact = await routeImpact({ ...draftChange(false, true), expected_route_version: 1 }, adminToken);
+    const backupDraft = await routeImpact(draftChange(false, true), adminToken);
+    const lostDraft = await routeImpact(draftChange(false, false), adminToken);
+    const impact = backupDraft.body?.data?.impact;
+    const backupDelta = impact?.changed_models?.find((row) => row.public_model === publicModel);
+    const lostDelta = lostDraft.body?.data?.impact?.changed_models?.find((row) => row.public_model === publicModel);
+    if (![401, 403].includes(anonymousImpact.status) || staleImpact.status !== 409 ||
+        !backupDraft.ok || !lostDraft.ok || impact?.kind !== 'draft_impact' ||
+        impact.scope !== 'plugin_routes_only' || impact.base_route_version !== routeVersion ||
+        impact.base_channel_revision !== 1 || !/^[0-9a-f]{64}$/.test(impact.impact_token) ||
+        backupDelta?.before_eligible_count !== 2 || backupDelta.after_eligible_count !== 1 ||
+        backupDelta.lost_last_eligible_plugin_route !== false ||
+        !backupDelta.candidates.some((row) => row.account_id === routeB.id && row.role === 'backup' && row.eligible) ||
+        !backupDelta.candidates.some((row) => row.account_id === routeA.id && !row.eligible && row.reason === 'channel_account_disabled') ||
+        lostDelta?.lost_last_eligible_plugin_route !== true || lostDelta.after_eligible_count !== 0) {
+      throw new Error('草稿预演必须区分失去最后插件线路和可用备用，并返回排除原因与版本');
+    }
+    const wrongDraft = await api(base, 'PUT', routeDraftPath, {
+      ...draftChange(false, false), expected_impact_token: impact.impact_token,
+    }, adminToken);
+    const afterPreviews = await api(base, 'GET', '/api/plugins/route-network', undefined, adminToken);
+    if (wrongDraft.status !== 409 || !afterPreviews.ok ||
+        JSON.stringify(afterPreviews.body?.data?.network) !== JSON.stringify(routeNetwork) ||
+        (await pluginState()).calls.length !== draftCalls) {
+      throw new Error('预演及错误草稿 token 不得写入路由或触达上游');
+    }
     const publicModelsList = await api(base, 'GET', '/v1/models', undefined, ordinary.key);
     const availableModelsList = await api(base, 'GET', '/api/models/available', undefined, adminToken);
     const publicModelDetail = await api(base, 'GET', `/v1/models/${encodeURIComponent(publicModel)}`, undefined, ordinary.key);
@@ -2414,7 +2449,20 @@ try {
       throw new Error('全失败不得留下残余预扣或钱包兜底扣费: ' +
         JSON.stringify({ status: failChat.status, beforeFailUsed, afterFailUsed, calls: failCalls.length }));
     }
-    const disabledPrimary = await configureRoute(1, channelAccounts(false, true));
+    // Account/catalog rows can change without incrementing either routing revision.
+    // An exact review is invalidated even in that case; no old grant is restored.
+    await enrollRouteAccount();
+    const obsoleteDraft = await api(base, 'PUT', routeDraftPath, {
+      ...draftChange(false, true), expected_impact_token: impact.impact_token,
+    }, adminToken);
+    const currentDraft = await routeImpact(draftChange(false, true), adminToken);
+    const freshToken = currentDraft.body?.data?.impact?.impact_token;
+    if (obsoleteDraft.status !== 409 || !currentDraft.ok || !freshToken || freshToken === impact.impact_token) {
+      throw new Error('账号元数据变化后，即使路由版本未变也须拒绝旧预演并重新核算');
+    }
+    const disabledPrimary = await api(base, 'PUT', routeDraftPath, {
+      ...draftChange(false, true), expected_impact_token: freshToken,
+    }, adminToken);
     if (!disabledPrimary.ok) throw new Error('路由渠道停用主账号失败');
     const disabledPreview = await api(base, 'GET',
       `/api/plugins/route-preview?model=${encodeURIComponent(publicModel)}`, undefined, adminToken);
@@ -2454,6 +2502,13 @@ try {
         revokedView?.reason !== 'account_revoked') {
       throw new Error('撤销账号后路由网络必须显示撤销排除原因');
     }
+    const staleApply = await api(base, 'PUT', routeDraftPath, {
+      ...draftChange(false, true), expected_revision: 2,
+      expected_route_version: revokedNetwork.body?.data?.network?.route_version,
+      expected_impact_token: impact.impact_token,
+    }, adminToken);
+    if (staleApply.status !== 409) throw new Error('过期预演不能在撤销后重用');
+    log('PASS — 路由草稿无副作用、备用与最后线路判断、精确草稿校验及撤销后拒绝重放');
     log('PASS — 停用/下架/撤销立即阻断新派发，失败回滚无残余预扣');
 
     await verifyPluginLifecycle({ base, api, login, adminToken, fixture: pluginLifecycle, log });

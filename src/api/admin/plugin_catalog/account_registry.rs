@@ -291,6 +291,27 @@ pub(crate) async fn route_preview(
     }
 }
 
+pub(crate) async fn preview_route_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input = read_json(request, 16 * 1024).await?;
+        run(state, move |registry| {
+            Ok(serde_json::json!({"impact": registry.preview_channel(id, input)?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = id;
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn configure_route_channel(
     State(state): State<AppState>,
     Path(id): Path<String>,
