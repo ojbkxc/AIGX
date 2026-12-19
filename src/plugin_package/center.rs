@@ -526,11 +526,14 @@ impl Book {
                     && snapshot.entries.len() <= MAX_ENTRIES
                     && snapshot.omitted_entries <= MAX_ENTRIES
                     && snapshot.entries.iter().all(entry_valid)
-                    && snapshot.upstream_discovery.as_ref().is_none_or(|discovery| {
-                        snapshot.entries.is_empty()
-                            && !discovery.packages.is_empty()
-                            && discovery.packages.len() <= MAX_ENTRIES
-                    }),
+                    && snapshot
+                        .upstream_discovery
+                        .as_ref()
+                        .is_none_or(|discovery| {
+                            snapshot.entries.is_empty()
+                                && !discovery.packages.is_empty()
+                                && discovery.packages.len() <= MAX_ENTRIES
+                        }),
                 Refusal::Corrupt
             );
         }
@@ -941,7 +944,10 @@ impl<'a> Registry<'a> {
                     }
                     if previous.source_revision == source_revision
                         && previous.catalog_sha256 == parsed.catalog_sha256
-                        && previous.upstream_discovery.as_ref().map(|row| row.feed_kind)
+                        && previous
+                            .upstream_discovery
+                            .as_ref()
+                            .map(|row| row.feed_kind)
                             == parsed.upstream_discovery.as_ref().map(|row| row.feed_kind)
                     {
                         // Identical payload doesn't invalidate review tokens.
@@ -1801,10 +1807,7 @@ fn parse_catalog(bytes: &[u8]) -> Result<ParsedCatalog, Refusal> {
     parse_catalog_for_feed(bytes, None)
 }
 
-fn parse_catalog_for_feed(
-    bytes: &[u8],
-    feed: Option<FeedKind>,
-) -> Result<ParsedCatalog, Refusal> {
+fn parse_catalog_for_feed(bytes: &[u8], feed: Option<FeedKind>) -> Result<ParsedCatalog, Refusal> {
     if bytes.is_empty() || bytes.len() > MAX_CATALOG_BYTES {
         return Err(Refusal::InvalidCatalog);
     }
