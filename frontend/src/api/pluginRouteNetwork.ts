@@ -156,3 +156,42 @@ export function readNetwork(value: unknown): RouteNetwork {
 export type AccountLine = {
   account_id: string; role: 'primary' | 'backup'; priority: number; weight: number; available: boolean;
 };
+
+export type DraftRoute = { name: string; mode: NetworkChannel['mode']; accounts: AccountLine[]; expected_revision: number; expected_route_version: number };
+type ImpactCandidate = Pick<NetworkCandidate,'account_id'|'model_id'|'eligible'|'role'|'reason'|'channel_name'>;
+type ModelImpact = { alias: string; before: number; after: number; lost: boolean; candidates: ImpactCandidate[] };
+export type RouteImpact = { token: string; changes: ModelImpact[] };
+
+function nonnegative(n: unknown): n is number {
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+}
+
+// This response authorizes a *subsequent confirmation*, never a write on its own.
+export function readImpact(data: unknown, id: string, draft: DraftRoute): RouteImpact {
+  const r = object(object(data)?.impact);
+  if (!r || r.kind !== 'draft_impact' || r.scope !== 'plugin_routes_only' || r.channel_id !== id ||
+      r.base_channel_revision !== draft.expected_revision || r.base_route_version !== draft.expected_route_version ||
+      typeof r.impact_token !== 'string' || !/^[a-f0-9]{64}$/.test(r.impact_token) || !Array.isArray(r.changed_models))
+    throw new Error('Invalid route impact');
+  const seen = new Set<string>();
+  const changes = r.changed_models.map(entry => {
+    const m = object(entry);
+    if (!m || typeof m.public_model !== 'string' || !m.public_model || seen.has(m.public_model.toLowerCase()) ||
+        !nonnegative(m.before_eligible_count) || !nonnegative(m.after_eligible_count) ||
+        m.lost_last_eligible_plugin_route !== (m.before_eligible_count > 0 && m.after_eligible_count === 0) ||
+        !Array.isArray(m.candidates)) throw new Error('Invalid route impact model');
+    seen.add(m.public_model.toLowerCase());
+    const candidates: ImpactCandidate[] = m.candidates.map(raw => {
+      const c = object(raw);
+      if (!c || typeof c.public_model !== 'string' || c.public_model.toLowerCase() !== String(m.public_model).toLowerCase() ||
+          typeof c.account_id !== 'string' || typeof c.model_id !== 'string' || typeof c.eligible !== 'boolean' ||
+          typeof c.reason !== 'string' || (c.channel_name !== null && typeof c.channel_name !== 'string') ||
+          (c.role !== 'primary' && c.role !== 'backup' && c.role !== null) || (c.eligible && c.role === null))
+        throw new Error('Invalid route impact candidate');
+      return { account_id:c.account_id, model_id:c.model_id, eligible:c.eligible, role:c.role, reason:c.reason, channel_name:c.channel_name };
+    });
+    if (candidates.filter(c => c.eligible).length !== m.after_eligible_count) throw new Error('Inconsistent route impact');
+    return {alias:m.public_model, before:m.before_eligible_count, after:m.after_eligible_count, lost:m.lost_last_eligible_plugin_route as boolean, candidates};
+  });
+  return { token:r.impact_token, changes };
+}
