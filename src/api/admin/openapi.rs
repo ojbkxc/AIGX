@@ -162,11 +162,31 @@ fn plugin_account_catalog_change_op() -> Value {
     endpoint
 }
 
+fn plugin_account_catalog_refresh_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "A2A v3.7.3：调用 models.refresh，以同次远端快照和明确刷新结果更新私有草稿",
+        "expected_account_revision, expected_catalog_revision",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
+fn plugin_account_catalog_inspect_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "显式调用账号的 models.list，仅查看模型列表，不修改草稿或发布状态",
+        "expected_account_revision, expected_catalog_revision",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
 fn plugin_account_catalog_sync_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "按账号记录插件模型目录同步结果（成功写私有草稿，失败保留上次成功草稿并标记过期）",
-        "expected_account_revision, expected_catalog_revision, plugin_id, plugin_version, account_id, outcome: {state: synced, model_ids} | {state: failed, error_code}",
+        "AIGX v1 兼容：调用该账号的 models.list，仅接受标记为远端快照的私有目录",
+        "expected_account_revision, expected_catalog_revision",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint["responses"]["409"] = json!({
@@ -1292,7 +1312,8 @@ fn paths_settings_ops() -> Value {
         "/api/routing/trace/request": {
             "get": op_params("路由", "单条请求详情（含 routeConfig/filteredChannels/accountSkips/attemptDetails/stickyHits/对话与调试标志）", &[
                 query_param("id", "string", "日志 id 或 request_id"),
-                query_param("ts", "integer", "可选 unix 秒（同 id 多条时定位）")
+                query_param("ts", "integer", "可选 unix 秒（同 id 多条时定位）"),
+                query_param("view", "string", "plugin 仅返回历史插件账号、路由修订、状态和白名单排除码（无正文）")
             ])
         },
         "/api/routing/replays": {
@@ -1499,6 +1520,12 @@ fn paths_settings_ops() -> Value {
             "put": plugin_account_catalog_stage_op(),
             "post": plugin_account_catalog_change_op()
         },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/refresh": {
+            "post": plugin_account_catalog_refresh_op()
+        },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/inspect": {
+            "post": plugin_account_catalog_inspect_op()
+        },
         "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync": {
             "post": plugin_account_catalog_sync_op()
         },
@@ -1557,6 +1584,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins/accounts/{id}/calendar-window": {
             "get": op_params("插件", "读取此账号实际保存的日历窗口与下次执行时间；不是 Cron 预测", &[path_param("id")]),
             "put": op_body("插件", "明确启用/关闭日历签到窗口；按账号本地日期分散执行，错过不补签；不处理滚动奖励", "{expected_account_revision,expected_plan_revision,timezone,enabled,window:{start_minute,end_minute}}")
+        },
+        "/api/plugins/checkins/accounts/{id}/activity-capability": {
+            "get": op_params("插件", "只读识别已核对发布包的每日签到与独立活动能力；不联网、不领福利、不调度", &[path_param("id")])
         },
         "/api/plugins/checkins/accounts/{id}/capability": {
             "put": op_body("插件", "记录观察到的 provider.info 签到能力声明（不是运行授权）", "{expected_account_revision, declared_checkin, declared_claims}")
@@ -2094,6 +2124,14 @@ mod tests {
             &["get", "post", "put"],
         );
         add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/refresh",
+            &["post"],
+        );
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/inspect",
+            &["post"],
+        );
+        add(
             "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync",
             &["post"],
         );
@@ -2128,6 +2166,10 @@ mod tests {
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
         add("/api/plugins/checkins/accounts/{id}/capability", &["put"]);
+        add(
+            "/api/plugins/checkins/accounts/{id}/activity-capability",
+            &["get"],
+        );
         add(
             "/api/plugins/checkins/accounts/{id}/calendar-window",
             &["get", "put"],

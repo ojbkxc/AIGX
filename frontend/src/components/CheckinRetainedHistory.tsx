@@ -1,0 +1,143 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import { Button, Input, Select } from './ui';
+
+type Trigger = 'manual'|'scheduled'|null;
+type Row = {account_id:string;current_plugin_id:string;event:{seq:number;at_utc_ms:number;trigger:Trigger;occurrence_day:string|null;outcome:string}};
+type Cursor = {before_utc_ms:number;before_account_id:string;before_seq:number};
+type Result = {rows:Row[];cursor:Cursor|null;retained:number};
+const LIMIT=25;
+const UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const safeNumber=(x:unknown):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=0;
+const obj=(x:unknown)=>{
+  if(!x||typeof x!=='object'||Array.isArray(x))throw new Error('Invalid history object');
+  return x as Record<string,unknown>;
+};
+function parse(data:unknown): Result {
+  const d=obj(data);
+  if(!Array.isArray(d.events)||d.events.length>LIMIT||!safeNumber(d.retained_per_account)||d.retained_per_account<1)
+    throw new Error('Invalid retained history');
+  const rows:Row[]=d.events.map(x=>{
+    const r=obj(x),e=obj(r.event);
+    if(typeof r.account_id!=='string'||!UUID.test(r.account_id)||typeof r.current_plugin_id!=='string'||
+      !safeNumber(e.seq)||e.seq===0||!safeNumber(e.at_utc_ms)||!Number.isFinite(new Date(e.at_utc_ms).getTime())||
+      (e.trigger!==null&&e.trigger!=='manual'&&e.trigger!=='scheduled')||
+      (e.occurrence_day!==null&&(typeof e.occurrence_day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(e.occurrence_day)))||
+      typeof e.outcome!=='string')throw new Error('Invalid event');
+    return {account_id:r.account_id,current_plugin_id:r.current_plugin_id,
+      event:{seq:e.seq,at_utc_ms:e.at_utc_ms,trigger:e.trigger,occurrence_day:e.occurrence_day,outcome:e.outcome}};
+  });
+  let cursor:Cursor|null=null;
+  if(d.next_cursor!==null){
+    const c=obj(d.next_cursor),last=rows[rows.length-1];
+    if(!last||c.before_utc_ms!==last.event.at_utc_ms||c.before_account_id!==last.account_id||
+      c.before_seq!==last.event.seq)throw new Error('Cursor does not match last record');
+    cursor={before_utc_ms:last.event.at_utc_ms,before_account_id:last.account_id,before_seq:last.event.seq};
+  }
+  return {rows,cursor,retained:d.retained_per_account};
+}
+async function query(q:URLSearchParams,signal:AbortSignal){
+  const r=await fetch('/api/plugins/checkins/history?'+q,{method:'GET',signal,headers:authHeaders(),
+    credentials:'same-origin',cache:'no-store',redirect:'error'});
+  if(r.status===401) handleUnauthorized();
+  if(!r.ok) throw Object.assign(new Error('History read failed'),{status:r.status});
+  const json=obj(await r.json());
+  if(json.success!==true)throw new Error('Invalid API envelope');
+  return parse(json.data);
+}
+function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
+export default function CheckinRetainedHistory({plugins}:{plugins:string[]}){
+  const {t}=useTranslation(),id=useId();
+  const [open,setOpen]=useState(false);
+  const [plugin,setPlugin]=useState('');
+  const [source,setSource]=useState('');
+  const [outcome,setOutcome]=useState('');
+  const [from,setFrom]=useState('');
+  const [to,setTo]=useState('');
+  const [page,setPage]=useState<Result|null>(null);
+  const [filters,setFilters]=useState<URLSearchParams|null>(null);
+  const [loading,setLoading]=useState(false);
+  const [error,setError]=useState('');
+  const inflight=useRef<AbortController|null>(null);
+  useEffect(()=>()=>inflight.current?.abort(),[]);
+  const labels:Record<string,string>={
+    confirmed:t('已确认签到成功'),rejected:t('上游拒绝'),unconfirmed:t('结果待核对（不会自动补签）'),
+    already_claimed:t('当日已有记录（未重复发起）'),claimed:t('已占用当日签到名额'),dispatched:t('已发起一次签到'),
+    verified:t('已核对上游状态'),capability_recorded:t('已记录能力声明'),schedule_updated:t('签到计划已更新'),
+    calendar_window_updated:t('每日签到时段已更新'),authority_updated:t('账号授权状态已更新'),
+    start_denied:t('未允许发起'),stale_completion:t('完成记录已过期'),revoked:t('账号已撤销'),
+  };
+  const load=async(more:boolean)=>{
+    if(inflight.current)return;
+    let current:URLSearchParams;
+    if(more){if(!filters||!page?.cursor)return;current=new URLSearchParams(filters);}
+    else{
+      const start=from?Date.parse(from+'T00:00:00.000Z'):null;
+      const end=to?Date.parse(to+'T23:59:59.999Z'):null;
+      if((start!==null&&!safeNumber(start))||(end!==null&&!safeNumber(end))||(start!==null&&end!==null&&start>end)){
+        setError(t('请选择有效的 UTC 日期范围。'));return;
+      }
+      current=new URLSearchParams({limit:String(LIMIT)});
+      if(plugin)current.set('plugin_id',plugin);
+      if(source)current.set('source',source);
+      if(outcome)current.set('outcome',outcome);
+      if(start!==null)current.set('from_utc_ms',String(start));
+      if(end!==null)current.set('through_utc_ms',String(end));
+      setFilters(current);setPage(null);
+    }
+    const request=new URLSearchParams(current);
+    if(more&&page?.cursor) for(const [key,value] of Object.entries(page.cursor))request.set(key,String(value));
+    const ctrl=new AbortController();inflight.current=ctrl;setLoading(true);setError('');
+    try{
+      const value=await query(request,ctrl.signal);
+      if(ctrl.signal.aborted)return;
+      if(more && page) {
+        const previous=new Set(page.rows.map(eventKey));
+        if(value.rows.some(r=>previous.has(eventKey(r))))throw new Error('History service returned repeated records');
+        setPage({...value,rows:[...page.rows,...value.rows]});
+      } else setPage(value);
+    }catch(reason){
+      if(!ctrl.signal.aborted)setError(reason&&typeof reason==='object'&&'status' in reason&&reason.status===429?
+        t('签到记录读取繁忙，请稍后重试。'):t('无法读取跨账号签到历史。'));
+    }finally{if(!ctrl.signal.aborted){inflight.current=null;setLoading(false);}}
+  };
+  const edit=()=>{setPage(null);setFilters(null);setError('');};
+  return <div className="space-y-3">
+    <Button size="sm" variant="outline" aria-expanded={open} aria-controls={id} disabled={loading}
+      onClick={()=>setOpen(v=>!v)}>{t('跨账号签到历史')}</Button>
+    {open&&<section id={id} aria-label={t('跨账号签到历史')} className="space-y-3">
+      <form className="space-y-2" onSubmit={e=>{e.preventDefault();void load(false);}}>
+        <div className="grid gap-2 sm:grid-cols-3">
+          <Select label={t('插件')} value={plugin} disabled={loading} onChange={e=>{edit();setPlugin(e.target.value);}}>
+            <option value="">{t('全部插件')}</option>{plugins.map(p=><option value={p} key={p}>{p}</option>)}
+          </Select>
+          <Select label={t('执行来源')} value={source} disabled={loading} onChange={e=>{edit();setSource(e.target.value);}}>
+            <option value="">{t('全部来源')}</option><option value="manual">{t('手动签到')}</option>
+            <option value="scheduled">{t('定时计划')}</option><option value="configuration">{t('配置变更')}</option>
+          </Select>
+          <Select label={t('签到记录结果')} value={outcome} disabled={loading} onChange={e=>{edit();setOutcome(e.target.value);}}>
+            <option value="">{t('全部状态')}</option>{Object.entries(labels).map(([name,label])=><option key={name} value={name}>{label}</option>)}
+          </Select>
+          <Input type="date" label={t('起始日期（UTC）')} value={from} disabled={loading} onChange={e=>{edit();setFrom(e.target.value);}}/>
+          <Input type="date" label={t('结束日期（UTC）')} value={to} disabled={loading} onChange={e=>{edit();setTo(e.target.value);}}/>
+        </div>
+        <Button type="submit" size="sm" variant="outline" loading={loading}>{t('查询签到记录')}</Button>
+      </form>
+      {error&&<p role="alert">{error}</p>}
+      {page&&<>
+        <p role="status">{t('每个账号最多保留 {{count}} 条记录。', {count:page.retained})}</p>
+        {!page.rows.length&&<p>{t('筛选范围内没有已保留的签到记录。')}</p>}
+        <ul className="divide-y">{page.rows.map(r=><li key={eventKey(r)} className="flex flex-wrap items-center gap-2 py-2">
+          <time dateTime={new Date(r.event.at_utc_ms).toISOString()}>{new Date(r.event.at_utc_ms).toISOString().slice(0,16).replace('T',' ')} UTC</time>
+          <Link className="break-all underline" to={'?account='+encodeURIComponent(r.account_id)}>{r.current_plugin_id} · {r.account_id}</Link>
+          <span>{r.event.trigger==='manual'?t('手动签到'):r.event.trigger==='scheduled'?t('定时计划'):t('配置变更')}</span>
+          <span>{Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}</span>
+          {r.event.occurrence_day&&<span>{t('账号本地日期')} {r.event.occurrence_day}</span>}
+        </li>)}</ul>
+        {page.cursor&&<Button size="sm" variant="outline" loading={loading} onClick={()=>void load(true)}>{t('加载更多记录')}</Button>}
+      </>}
+    </section>}
+  </div>;
+}

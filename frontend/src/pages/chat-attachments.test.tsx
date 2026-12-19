@@ -174,9 +174,18 @@ describe('/chat 附件接线', () => {
     localStorage.setItem('token', 'fixture-token');
     const old = { id: 'old-session', title: '视频对话', model: 'gpt-4o-mini' };
     const newSession = { id: 'new-session', title: '', model: 'gpt-4o-mini' };
-    apiMock.listChatSessions.mockResolvedValueOnce({ data: [old], max_request_body_bytes: 25 * 1024 * 1024 });
+    const clipBytes = 4 * 1024 * 1024;
+    const base64Bytes = 4 * Math.ceil(clipBytes / 3);
+    const videoPrefix = 'data:video/mp4;base64,';
+    // The real 4 MiB clip fits alone, but adding four 48 KiB encoded
+    // history attachments exceeds this server-reported budget. Keep the
+    // threshold crossing without rendering four additional 4 MiB blobs.
+    apiMock.listChatSessions.mockResolvedValueOnce({
+      data: [old],
+      max_request_body_bytes: base64Bytes + 128 * 1024,
+    });
     apiMock.createChatSession.mockResolvedValueOnce({ data: newSession });
-    const url = 'data:video/mp4;base64,' + 'A'.repeat(5_592_404) + 'AA==';
+    const url = videoPrefix + 'A'.repeat(48 * 1024);
     apiMock.getChatSession.mockResolvedValueOnce({ data: {
       session: old,
       messages: Array.from({ length: 4 }, (_, i) => ([
@@ -188,7 +197,7 @@ describe('/chat 附件接线', () => {
 
     render(<Chat />);
     await screen.findByText('视频 4');
-    paste([new File([new Uint8Array(4 * 1024 * 1024)], 'fifth.mp4', { type: 'video/mp4' })]);
+    paste([new File([new Uint8Array(clipBytes)], 'fifth.mp4', { type: 'video/mp4' })]);
     await waitFor(() => expect(document.querySelector('video.asst-att-img')).not.toBeNull());
     const input = screen.getByRole('textbox', { name: '聊天输入框' }) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: '第五条视频草稿' } });
@@ -208,10 +217,16 @@ describe('/chat 附件接线', () => {
     expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '聊天输入框' }).value).toBe('第五条视频草稿');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(apiMock.testChannelChatStream).toHaveBeenCalledTimes(1));
-    expect(apiMock.testChannelChatStream.mock.calls[0][0]).toMatchObject({
+    const sent = apiMock.testChannelChatStream.mock.calls[0][0] as {
+      history: unknown[];
+      message: Array<{ type: string; video_url?: { url: string } }>;
+    };
+    expect(sent).toMatchObject({
       history: [],
       message: expect.arrayContaining([{ type: 'video_url', video_url: { url: expect.stringMatching(/^data:video\/mp4;base64,/) } }]),
     });
+    expect(sent.message.find(block => block.type === 'video_url')?.video_url?.url.length)
+      .toBe(videoPrefix.length + base64Bytes);
   });
 
   it('服务器或代理返回 413 时回退到同样的恢复提示并保留草稿', async () => {

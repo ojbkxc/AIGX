@@ -24,6 +24,7 @@ import { verifyWalletRenewalExpiry } from './wallet-renewal-expiry.mjs';
 import { verifyImageSizeDispatch } from './image-size-dispatch.mjs';
 import { verifyOriginalDeepSeekWebPreview } from './deepseek-web-original-preview.mjs';
 import { verifyRawTaskPreview } from './quickjs-raw-preview.mjs';
+import { verifyLocalQuickJsZip } from './quickjs-local-zip.mjs';
 import { usagePackPlanIds, verifyUsagePacks } from './usage-packs.mjs';
 import { verifyPricingGaAcceptance } from './pricing-ga-acceptance.mjs';
 import { startPluginLifecycleServer, verifyPluginLifecycle } from './plugin-lifecycle.mjs';
@@ -289,6 +290,7 @@ try {
   await verifyUsagePacks({ base, mockPort: mockInfo.port, api, login, adminToken, log });
   await verifyPricingGaAcceptance({ base, mockPort: mockInfo.port, api, login, adminToken, log });
   await verifyRawTaskPreview({ base, adminToken });
+  await verifyLocalQuickJsZip({ base, api, adminToken });
   await verifyOriginalDeepSeekWebPreview({ base, adminToken });
   log('单文件定时脚本离线检查通过（没有执行或落回执）');
 
@@ -2407,6 +2409,23 @@ try {
         (await pluginState()).calls.length !== 1) {
       throw new Error('隔离上游成功必须只扣一次账且只计一次来源请求');
     }
+    const routeEvidencePath = `/api/routing/trace/request?${new URLSearchParams({
+      id: billedRouteRow.id, ts: String(billedRouteRow.created_at), view: 'plugin',
+    })}`;
+    const liveBeforeTrace = (await pluginState()).calls.length;
+    const forbiddenTrace = await api(base, 'GET', routeEvidencePath, undefined, inviteeToken);
+    const anonymousTrace = await api(base, 'GET', routeEvidencePath);
+    const storedTrace = await api(base, 'GET', routeEvidencePath, undefined, adminToken);
+    const recorded = storedTrace.body?.data;
+    const safeTrace = storedTrace.text;
+    if (forbiddenTrace.status !== 403 || anonymousTrace.status !== 401 || !storedTrace.ok ||
+        recorded?.source !== 'terminal_request_log' || recorded.evidence !== 'recorded' ||
+        recorded.statusCode !== 200 || recorded.loggedTarget?.accountId !== routeA.id ||
+        recorded.loggedTarget?.routeVersion !== routeVersion ||
+        /route-success|plugin reply|credential|authorization|error_msg|request_body|response_body|api_key/.test(safeTrace) ||
+        (await pluginState()).calls.length !== liveBeforeTrace) {
+      throw new Error('只允许管理员查看脱敏历史插件路由证据；不得上游重放或返回请求正文');
+    }
     log('PASS — 插件路由统一资格、主备/权重、精确版本绑定与只在成功时单次计费');
 
     const retryStream = await api(base, 'POST', '/v1/chat/completions', {
@@ -2524,6 +2543,12 @@ try {
         revokedView?.reason !== 'account_revoked') {
       throw new Error('撤销账号后路由网络必须显示撤销排除原因');
     }
+    const historic = await api(base, 'GET', routeEvidencePath, undefined, adminToken);
+    if (!historic.ok || JSON.stringify(historic.body?.data) !== JSON.stringify(recorded) ||
+        (await pluginState()).calls.length !== beforeBlockedCalls) {
+      throw new Error('保存/撤销后的当前状态不得改写旧请求路由证据或触发重放');
+    }
+    log('PASS — 插件路由终态证据按管理员授权只读，撤销后不改写历史、不重放');
     const staleApply = await api(base, 'PUT', routeDraftPath, {
       ...draftChange(false, true), expected_revision: 2,
       expected_route_version: revokedNetwork.body?.data?.network?.route_version,

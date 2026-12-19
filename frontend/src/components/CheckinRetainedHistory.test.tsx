@@ -1,0 +1,49 @@
+import { cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach,describe,expect,it,vi } from 'vitest';
+import CheckinRetainedHistory from './CheckinRetainedHistory';
+
+vi.mock('react-i18next',()=>({useTranslation:()=>({t:(s:string,opts?:{count:number})=>s.replace('{{count}}',String(opts?.count))})}));
+afterEach(()=>{cleanup();vi.unstubAllGlobals();});
+const id='00000000-0000-4000-8000-000000000001';
+const event=(seq:number,outcome='confirmed')=>({account_id:id,current_plugin_id:'workbuddy',
+  event:{seq,outcome,at_utc_ms:1797638400000,trigger:'manual',occurrence_day:'2026-12-19'}});
+const cursor={before_utc_ms:1797638400000,before_account_id:id,before_seq:2};
+const reply=(events:unknown[],next_cursor:unknown,status=200)=>({status,ok:status===200,json:async()=>({success:true,
+  data:{events,next_cursor,retained_per_account:200}})});
+const mount=()=>render(<MemoryRouter initialEntries={['/channels/checkins']}><CheckinRetainedHistory plugins={['workbuddy']} /></MemoryRouter>);
+const open=()=>fireEvent.click(screen.getByRole('button',{name:'跨账号签到历史'}));
+const search=()=>fireEvent.click(screen.getByRole('button',{name:'查询签到记录'}));
+describe('retained upstream history',()=>{
+  it('sends all cursor fields with the original filters, preserves equal timestamps and displays retention',async()=>{
+    let calls=0;
+    const fetch=vi.fn(async(path:string,init:RequestInit)=>{
+      expect(init.method).toBe('GET');
+      const q=new URL(path,'http://localhost').searchParams;
+      expect(q.get('limit')).toBe('25');expect(q.get('plugin_id')).toBe('workbuddy');expect(q.get('source')).toBe('manual');
+      if(calls++===0){expect(q.has('before_seq')).toBe(false);return reply([event(2)],cursor);}
+      expect(q.get('before_seq')).toBe('2');expect(q.get('before_utc_ms')).toBe(String(cursor.before_utc_ms));expect(q.get('before_account_id')).toBe(id);
+      return reply([event(1)],null);
+    });
+    vi.stubGlobal('fetch',fetch);mount();open();expect(fetch).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('插件'),{target:{value:'workbuddy'}});
+    fireEvent.change(screen.getByLabelText('执行来源'),{target:{value:'manual'}});
+    search();
+    expect(await screen.findByText('每个账号最多保留 200 条记录。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'加载更多记录'}));
+    await waitFor(()=>expect(screen.getAllByRole('link',{name:/workbuddy/})).toHaveLength(2));
+    expect(screen.queryByRole('button',{name:'加载更多记录'})).toBeNull();
+    fireEvent.change(screen.getByLabelText('执行来源'),{target:{value:'scheduled'}});
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it('reports busy and invalid dates without automatic retries or a false empty result',async()=>{
+    const fetch=vi.fn(async()=>reply([],null,429));vi.stubGlobal('fetch',fetch);mount();open();
+    fireEvent.change(screen.getByLabelText('起始日期（UTC）'),{target:{value:'2026-12-20'}});
+    fireEvent.change(screen.getByLabelText('结束日期（UTC）'),{target:{value:'2026-12-19'}});
+    search();expect(screen.getByRole('alert').textContent).toBe('请选择有效的 UTC 日期范围。');expect(fetch).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('结束日期（UTC）'),{target:{value:'2026-12-20'}});
+    search();expect((await screen.findByRole('alert')).textContent).toBe('签到记录读取繁忙，请稍后重试。');
+    expect(screen.queryByText('筛选范围内没有已保留的签到记录。')).toBeNull();expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
