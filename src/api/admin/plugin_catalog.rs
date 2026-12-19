@@ -189,11 +189,12 @@ pub(crate) async fn handle_inspect_package(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, request.headers()).await?;
     let kind = package_kind(request.headers(), true)?;
-    let (inspection, member) = inspect_package_upload(&state, request, kind, |inspection, bytes| {
-        let member = plugin_package::provider_member::evidence(&inspection, bytes);
-        Ok((inspection, member))
-    })
-    .await?;
+    let (inspection, member) =
+        inspect_package_upload(&state, request, kind, |inspection, bytes| {
+            let member = plugin_package::provider_member::evidence(&inspection, bytes);
+            Ok((inspection, member))
+        })
+        .await?;
     Ok(Json(json!({
         "success": true,
         "data": {
