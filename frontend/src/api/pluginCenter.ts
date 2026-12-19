@@ -56,12 +56,14 @@ export type PluginSnapshot = {
   entries: CatalogEntry[];
   omitted_entries: number;
   upstream_discovery?: unknown;
+  official_task_transport?: boolean;
 };
 export type PluginSource = {
   id: string;
   url: string;
   revision: number;
   trusted_keys: TrustedKey[];
+  signature_format?: string;
   snapshot: PluginSnapshot | null;
 };
 
@@ -248,7 +250,7 @@ function isSource(value: unknown): value is PluginSource {
     && (row.snapshot === undefined || row.snapshot === null || isSnapshot(row.snapshot));
 }
 
-function isPermissionSet(value: unknown): value is PermissionSet {
+export function isPermissionSet(value: unknown): value is PermissionSet {
   const row = objectOf(value);
   if (!row || !stringArray(row.requires) || !stringArray(row.origins) || !stringArray(row.helpers)
       || !stringArray(row.domains) || !stringArray(row.additional_fields)
@@ -514,3 +516,6 @@ export function permissionChangeRequired(install: PluginInstall | undefined, per
   const other = Object.values(install.versions).find(version => version.permissions_digest !== permissionsDigest);
   return other ? other.version : null;
 }
+
+// Reuse the same-origin, no-redirect admin transport in the separate custody contract.
+export { request as requestPluginCenter };

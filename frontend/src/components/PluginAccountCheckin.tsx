@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Input, SkeletonList, Switch } from './ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import CheckinActionStatus from './CheckinActionStatus';
 import CheckinCalendarWindow from './CheckinCalendarWindow';
 import './PluginAccountCheckin.css';
 
@@ -344,8 +345,11 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
     setAutoEnabled(detail.account.plan.auto_enabled);
   }, []);
 
-  const fetchDetail = useCallback(async (signal: AbortSignal): Promise<Detail> =>
-    readDetail(await request(signal, path)), [path]);
+  const fetchDetail = useCallback(async (signal: AbortSignal): Promise<Detail> => {
+    const detail = readDetail(await request(signal, path));
+    if (detail.account.account_id !== accountId) throw new Error('Unexpected check-in account');
+    return detail;
+  }, [accountId, path]);
 
   const load = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
@@ -453,6 +457,7 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
         auto_enabled: autoEnabled,
       }, 'PUT');
       const next = readAccount(data.account);
+      if (next.account_id !== accountId) throw new Error('Unexpected check-in account');
       if (signal.aborted) return;
       setView(next);
       setCron(next.plan.cron);
@@ -482,7 +487,9 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
         <p>
           {view.capability.state === 'supported'
             ? t('插件声明支持签到（checkin.claim）。')
-            : t('不支持签到') + '：' + capabilityReasonText(view.capability.reason, t)}
+            : view.capability.state === 'unsupported'
+              ? t('不支持签到') + '：' + capabilityReasonText(view.capability.reason, t)
+              : t('尚未确认插件是否支持签到。')}
         </p>
         {!view.account_active && <p>{t('账号已撤销，不能签到。')}</p>}
         {view.latest && <div>
@@ -499,6 +506,7 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
             {t('核对上游状态（不补签）')}
           </Button>}
         </div>
+        {standalone && <CheckinActionStatus account={view} read={request} />}
         {standalone && <CheckinCalendarWindow accountId={accountId} accountRevision={view.account_revision}
           planRevision={view.plan.revision} timezone={view.plan.timezone} legacyEnabled={view.plan.auto_enabled}
           mayEnable={active && supported} disabled={controlsDisabled} refreshAccount={() => {

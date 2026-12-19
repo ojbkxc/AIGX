@@ -92,6 +92,35 @@ function validIds(ids: string[]): boolean {
   });
 }
 
+// Known, non-sensitive service codes only. Never render arbitrary runtime error text.
+const CATALOG_ERROR_CODES = new Set([
+  'account_unavailable', 'runner_unavailable', 'forbidden', 'timeout', 'worker_failed',
+  'not_refreshed', 'protocol', 'invalid_models', 'upstream_unreachable',
+]);
+type Inspection = { ids: string[] } | { failure: 'unavailable' | 'unsupported' | 'unverified' };
+const INSPECT_FAILURE_TEXT = {
+  unavailable: '当前账号或执行器未获授权或未就绪，请核对后再检查。',
+  unsupported: '此账号或所选目录操作不可用；未尝试其他方式。',
+  unverified: '未取得可信的检查结果；草稿未修改。',
+} as const;
+function readInspection(data: Record<string, unknown>, account: Account, revision: number): Inspection {
+  const row = object(data.inspection);
+  if (!row || row.account_id !== account.id || row.account_revision !== account.revision ||
+      row.catalog_revision !== revision || row.method !== 'models.list' ||
+      row.remote_refresh_verified !== false || row.catalog_changed !== false) {
+    throw new Error('Invalid inspection scope');
+  }
+  if (row.model_ids === null && typeof row.error_code === 'string') {
+    return { failure: ['account_unavailable', 'runner_unavailable', 'forbidden'].includes(row.error_code)
+      ? 'unavailable' : 'unverified' };
+  }
+  if (row.error_code !== null || !Array.isArray(row.model_ids) ||
+      !row.model_ids.every((id): id is string => typeof id === 'string') || !validIds(row.model_ids)) {
+    throw new Error('Invalid inspection receipt');
+  }
+  return { ids: row.model_ids };
+}
+
 function isAliasBinding(value: unknown): value is AliasBinding {
   const row = object(value);
   return !!row && typeof row.alias === 'string' && typeof row.model_id === 'string' &&
@@ -182,6 +211,8 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Catalog | null>(null);
+  const [operation, setOperation] = useState<'refresh' | 'sync'>('refresh');
+  const [inspection, setInspection] = useState<Inspection | null>(null);
   const [syncConfirmed, setSyncConfirmed] = useState(false);
   const [input, setInput] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
@@ -195,6 +226,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   useEffect(() => () => inflight.current?.abort(), []);
 
   const applyCatalog = (saved: Catalog) => {
+    setInspection(null);
     setSyncConfirmed(false);
     setDraft(saved);
     setInput(saved.ids.join('\n'));
@@ -206,6 +238,8 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
 
   const load = async (signal: AbortSignal) => {
     setDraft(null);
+    setInspection(null);
+    setSyncConfirmed(false);
     setFailed(false);
     try {
       const found = readCatalog(await request(signal, path), account);
@@ -213,7 +247,10 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
     } catch (error) {
       if (signal.aborted) return;
       if (status(error) === 404 || status(error) === 409 || status(error) === 503) onGone();
-      else setFailed(true);
+      else {
+        if (status(error) === 401 || status(error) === 403) setNotice(t('无权读取此账号的模型目录。请核对管理员权限后重新读取。'));
+        setFailed(true);
+      }
     }
   };
 
@@ -246,24 +283,67 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   const ids = input === '' ? [] : input.split('\n');
   const valid = validIds(ids);
   const changed = draft !== null && input !== draft.ids.join('\n');
-  const sync = () => {
-    if (!draft || busy || disabled || changed || draft.revision >= 256 || !syncConfirmed) return;
+  const reviewEdited = !!draft && (aliasInput !== formatAliases(draft.approvedAliases.length ? draft.approvedAliases
+    : draft.ids.map(id => ({ alias: id, model_id: id }))) ||
+    JSON.stringify(selected) !== JSON.stringify(draft.approvedIds.length ? draft.approvedIds : draft.ids));
+  const invalidateOperation = (error: unknown) => {
+    setDraft(null);
+    setInput('');
+    setSelected([]);
+    setAliasInput('');
+    setBindConfirmed(false);
+    setInspection(null);
     setSyncConfirmed(false);
+    setFailed(true);
+    setNotice(status(error) === 401 || status(error) === 403
+      ? t('无权读取此账号的模型目录。请核对管理员权限后重新读取。')
+      : status(error) === 409
+        ? t('账号或草稿已变化，请重新核对；未自动重试。')
+        : status(error) === 404 || status(error) === 405 ? t('此账号或所选目录操作不可用；未尝试其他方式。')
+          : t('无法确认操作结果，请先核对列表再试。'));
+  };
+  const inspect = () => {
+    if (!draft || busy || disabled) return;
+    setSyncConfirmed(false);
+    setInspection(null);
     run(async signal => {
       setNotice('');
       try {
-        const saved = readCatalog(await request(signal, `${path}/sync`, {
+        const preview = readInspection(await request(signal, `${path}/inspect`, {
+          expected_account_revision: account.revision,
+          expected_catalog_revision: draft.revision,
+        }), account, draft.revision);
+        if (!signal.aborted) setInspection(preview);
+      } catch (error) {
+        if (signal.aborted) return;
+        if ([401, 403, 409].includes(status(error) ?? 0)) invalidateOperation(error);
+        else setInspection({ failure: status(error) === 404 || status(error) === 405 ? 'unsupported' : 'unverified' });
+      }
+    });
+  };
+  const sync = () => {
+    if (!draft || busy || disabled || changed || reviewEdited || draft.revision >= 256 || !syncConfirmed) return;
+    setSyncConfirmed(false);
+    run(async signal => {
+      setNotice('');
+      setInspection(null);
+      try {
+        const saved = readCatalog(await request(signal, `${path}/${operation}`, {
           expected_account_revision: account.revision,
           expected_catalog_revision: draft.revision,
         }), account);
         if (signal.aborted) return;
-        if (saved.revision !== draft.revision + 1) throw new Error('Unexpected sync revision');
+        // An unchanged successful refresh (or repeated stale result) returns the same revision.
+        if (saved.origin !== 'plugin_sync' || saved.syncState === 'manual' ||
+            (saved.syncState === 'fresh' && saved.syncError !== null) ||
+            (saved.revision !== draft.revision + 1 && !(saved.revision === draft.revision &&
+              saved.origin === draft.origin && saved.syncState === draft.syncState && saved.syncError === draft.syncError &&
+              JSON.stringify(saved.ids) === JSON.stringify(draft.ids)))) throw new Error('Unexpected sync receipt');
         applyCatalog(saved);
         setNotice(saved.syncState === 'fresh' ? t('已同步此账号的上游模型，请核对草稿。') : t('未取得最新模型，请查看同步状态。'));
       } catch (error) {
         if (signal.aborted) return;
-        setNotice(status(error) === 409 ? t('账号或草稿已变化，请重新核对；未自动重试。') : t('无法确认同步结果，请核对最新草稿。'));
-        await load(signal);
+        invalidateOperation(error);
       }
     });
   };
@@ -321,6 +401,8 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   };
 
   const toggleSelected = (id: string, checked: boolean) => {
+    setBindConfirmed(false);
+    setSyncConfirmed(false);
     setSelected(previous => {
       const next = new Set(previous);
       if (checked) next.add(id);
@@ -381,7 +463,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
       <p>{t('修改草稿、重新同步或重新审核都会使已有发布快照失效，需重新发布。')}</p>
       {draft && <dl className="plugin-account-catalog-status">
         <div><dt>{t('草稿审核状态')}</dt><dd>{t(CATALOG_STATE_TEXT[draft.state])}</dd></div>
-        <div><dt>{t('模型同步状态')}</dt><dd>{t(SYNC_STATE_TEXT[draft.syncState])}{draft.syncError ? ` (${draft.syncError})` : ''}</dd></div>
+        <div><dt>{t('模型同步状态')}</dt><dd>{t(SYNC_STATE_TEXT[draft.syncState])}{draft.syncError && CATALOG_ERROR_CODES.has(draft.syncError) ? ` (${draft.syncError})` : ''}</dd></div>
         <div><dt>{t('路由快照版本')}</dt><dd>{draft.routeVersion}</dd></div>
         <div><dt>{t('已发布模型')}</dt><dd>{draft.publishedModels.length === 0
           ? t('无') : draft.publishedModels.map(model => <a className="me-2 underline" key={model.public_model} href={`/routing?tab=plugins&model=${encodeURIComponent(model.public_model)}`}>{model.public_model}</a>)}</dd></div>
@@ -394,25 +476,49 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
       {draft && draft.blockers.length > 0 && <ul aria-label={t('发布阻塞原因')} className="list-disc ps-5">
         {draft.blockers.map(reason => <li key={reason}>{t(PUBLICATION_BLOCKER_TEXT[reason])}</li>)}
       </ul>}
-      <p role="status">{notice}</p>
+      <p role={failed ? 'alert' : 'status'}>{notice}</p>
       {busy && !draft && <SkeletonList rows={1} />}
       {failed && <>
-        <p role="alert">{t('无法读取模型草稿。')}</p>
+        {!notice && <p role="alert">{t('无法读取模型草稿。')}</p>}
         <Button variant="outline" size="sm" disabled={busy || disabled} onClick={() => { setNotice(''); run(load); }}>
           {t('重新读取草稿')}
         </Button>
       </>}
       {draft && <>
-        <label><input type="checkbox" checked={syncConfirmed} disabled={busy || disabled || changed || draft.revision >= 256}
-          onChange={event => setSyncConfirmed(event.target.checked)} /> {t('从此账号同步，替换当前草稿；已有发布可能失效。')}</label>
-        <Button variant="outline" size="sm" disabled={busy || disabled || changed || !syncConfirmed || draft.revision >= 256} onClick={sync}>{t('同步此账号的模型')}</Button>
+        <fieldset className="plugin-account-review plugin-account-catalog-tools">
+          <legend>{t('检查账号模型')}</legend>
+          <p>{t('只查看此账号的插件声明，不验证远端新鲜度，也不改草稿或公开别名。')}</p>
+          <Button variant="outline" size="sm" disabled={busy || disabled} onClick={inspect}>{t('只读检查模型')}</Button>
+          {inspection && ('ids' in inspection
+            ? <div role="status"><strong>{t('插件声明的模型（非远端刷新）')}</strong>
+                {inspection.ids.length ? <ul>{inspection.ids.map(id => <li key={id}><code>{id}</code></li>)}</ul>
+                  : <p>{t('插件未声明模型。')}</p>}</div>
+            : <p role="alert">{t(INSPECT_FAILURE_TEXT[inspection.failure])}</p>)}
+        </fieldset>
+        <fieldset className="plugin-account-review plugin-account-catalog-tools">
+          <legend>{t('更新此账号的私有草稿')}</legend>
+          <Select label={t('同步方式')} value={operation} disabled={busy || disabled} onChange={event => {
+            setOperation(event.target.value === 'sync' ? 'sync' : 'refresh');
+            setSyncConfirmed(false);
+          }}>
+            <option value="refresh">{t('A2A 远端刷新（models.refresh）')}</option>
+            <option value="sync">{t('旧版 AIGX 同步（models.list）')}</option>
+          </Select>
+          <p>{t('只执行所选方式。写入草稿不会自动审核或发布。')}</p>
+          {(changed || reviewEdited) && <p>{t('请先处理未保存的模型或别名编辑，再更新草稿。')}</p>}
+          <label><input type="checkbox" checked={syncConfirmed} disabled={busy || disabled || changed || reviewEdited || draft.revision >= 256}
+            onChange={event => setSyncConfirmed(event.target.checked)} /> {t('从此账号同步，替换当前草稿；已有发布可能失效。')}</label>
+          <Button variant="outline" size="sm" disabled={busy || disabled || changed || reviewEdited || !syncConfirmed || draft.revision >= 256} onClick={sync}>
+            {operation === 'refresh' ? t('从远端刷新草稿') : t('同步此账号的模型')}
+          </Button>
+        </fieldset>
         <Textarea
           label={t('模型标识（每行一个）')}
           hint={t('区分大小写，不要留空行或首尾空白；清空文本可清空草稿。')}
           error={valid ? undefined : t('模型标识无效：最多 32 个，不能重复，每个最多 128 字节，合计最多 2048 字节。')}
           value={input}
           disabled={busy || disabled || draft.revision >= 256}
-          onChange={event => setInput(event.target.value)}
+          onChange={event => { setInput(event.target.value); setSyncConfirmed(false); setBindConfirmed(false); }}
           rows={4}
           spellCheck={false}
         />
@@ -441,7 +547,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
               ? t('别名绑定无效：请检查格式、重复别名或未选中的模型。') : undefined}
             value={aliasInput}
             disabled={busy || disabled || draft.revision >= 256}
-            onChange={event => setAliasInput(event.target.value)}
+            onChange={event => { setAliasInput(event.target.value); setSyncConfirmed(false); setBindConfirmed(false); }}
             rows={3}
             spellCheck={false}
           />
@@ -709,7 +815,9 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
               {account.status === 'pre_enrolled' && <>
                 <Button variant="outline" size="sm" disabled={pending} onClick={() => confirmRevoke(account)}>{t('撤销预登记')}</Button>
                 <a href={`/channels/checkins?account=${encodeURIComponent(account.id)}`}>{t('查看此账号的上游签到')}</a>
-                <AccountCatalogEditor account={account} disabled={pending} onGone={() => {
+                <AccountCatalogEditor key={JSON.stringify([account.id, account.instance_id, account.revision,
+                  account.source_lock.id, account.source_lock.version, account.source_lock.target, account.source_lock.catalog_sha256,
+                  account.source_lock.archive_sha256, account.source_lock.archive_bytes])} account={account} disabled={pending} onGone={() => {
                   const signal = controller.current?.signal;
                   if (!signal) return;
                   setNotice(t('记录已变化，请核对更新后的列表。'));
