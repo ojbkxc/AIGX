@@ -867,3 +867,152 @@ fn package_signature_base64_accepts_base64_key_material() {
     assert_eq!(verified.verification_state, VerificationState::Verified);
     assert_eq!(verified.signature_state, SignatureState::Verified);
 }
+
+#[test]
+fn approved_atomcode_inactive_assembly_rechecks_identity_and_never_routes() {
+    use super::inactive_atomcode::{Pins, PLUGIN, VERSION};
+    use crate::plugin_runtime::{failure_code, registry::RunnerRegistry};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let runners = RunnerRegistry::new();
+    let zip = perform_zip(PLUGIN, VERSION, &[], &[]);
+    let module = module_sha256();
+    let archive = hex::encode(Sha256::digest(&zip));
+    let pins = Pins {
+        archive: &archive,
+        module: &module,
+    };
+
+    let input = catalog(json!([{
+        "id": PLUGIN,
+        "category": "agent",
+        "releases": [release(VERSION, &zip, Some(&module), None)]
+    }]));
+    install_source(&store, "custom", vec![], &input);
+    let preview = verify_release(&registry, "custom", PLUGIN, VERSION, &zip).unwrap();
+    let not_approved = registry.assemble_atomcode(&runners, 1, zip.clone(), &pins);
+    assert!(matches!(
+        not_approved.unwrap_err().downcast::<Refusal>(),
+        Ok(Refusal::NotFound)
+    ));
+    let approval = registry
+        .approve(
+            PLUGIN.to_owned(),
+            approve_input(VERSION, &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+
+    let before = serde_json::to_value(registry.load_book().unwrap()).unwrap();
+    let synthetic_as_original =
+        registry.verify_inactive_atomcode_assembly(approval.revision, zip.clone());
+    assert!(matches!(
+        synthetic_as_original.unwrap_err().downcast::<Refusal>(),
+        Ok(Refusal::ApprovalStale)
+    ));
+    let stale = registry.assemble_atomcode(&runners, approval.revision + 1, zip.clone(), &pins);
+    assert!(matches!(
+        stale.unwrap_err().downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    let mut tampered = zip.clone();
+    tampered[0] ^= 1;
+    let tampered = registry.assemble_atomcode(&runners, approval.revision, tampered, &pins);
+    assert!(matches!(
+        tampered.unwrap_err().downcast::<Refusal>(),
+        Ok(Refusal::NotInstallable)
+    ));
+    assert!(runners.status().is_empty());
+
+    let evidence = registry
+        .assemble_atomcode(&runners, approval.revision, zip.clone(), &pins)
+        .unwrap();
+    assert!(evidence.isolated_process);
+    assert!(!evidence.activated);
+    assert_eq!(evidence.generation, approval.revision);
+    assert_eq!(evidence.package_digest, archive);
+    assert_eq!(evidence.module_digest, module);
+    assert_eq!(runners.versions(PLUGIN).len(), 1);
+    assert!(!runners.ready_wasm_provider_with_digest());
+    assert_eq!(
+        runners.acquire(PLUGIN).err().unwrap().code,
+        failure_code::NOT_READY
+    );
+    assert_eq!(
+        serde_json::to_value(registry.load_book().unwrap()).unwrap(),
+        before
+    );
+
+    // Even a metadata-only enable is insufficient authorization for this
+    // inactive-only test seam; it must not create a second attachment.
+    let enabled = registry
+        .enable(
+            PLUGIN.to_owned(),
+            VersionActionInput {
+                version: VERSION.to_owned(),
+                expected_revision: approval.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let fresh = RunnerRegistry::new();
+    let already_enabled = registry.assemble_atomcode(&fresh, enabled.revision, zip, &pins);
+    assert!(matches!(
+        already_enabled.unwrap_err().downcast::<Refusal>(),
+        Ok(Refusal::InvalidState)
+    ));
+    assert!(fresh.status().is_empty());
+}
+
+#[test]
+#[ignore = "requires exact upstream AtomCode ZIP"]
+fn pinned_original_atomcode_rejects_missing_detached_signature() {
+    use super::inactive_atomcode::{ORIGINAL, PLUGIN, VERSION};
+
+    // Run with AIGX_TEST_ATOMCODE_ORIGINAL_ZIP pointing to the exact publisher
+    // ZIP and select this test with --ignored. No download is performed.
+    let path = std::env::var_os("AIGX_TEST_ATOMCODE_ORIGINAL_ZIP")
+        .expect("set AIGX_TEST_ATOMCODE_ORIGINAL_ZIP to the exact publisher ZIP");
+    let file = std::fs::File::open(path).unwrap();
+    let limit = PackageKind::ProviderWasm.max_bytes();
+    let mut zip = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut zip).unwrap();
+    assert!(zip.len() <= limit);
+    assert_eq!(hex::encode(Sha256::digest(&zip)), ORIGINAL.archive);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let catalog_bytes = catalog(json!([{
+        "id": PLUGIN,
+        "category": "agent",
+        "releases": [release(VERSION, &zip, Some(ORIGINAL.module), None)]
+    }]));
+    install_source(&store, "custom", vec![], &catalog_bytes);
+    let preview = verify_release(&registry, "custom", PLUGIN, VERSION, &zip).unwrap();
+    assert_eq!(preview.archive_sha256.as_deref(), Some(ORIGINAL.archive));
+    assert_eq!(preview.module_sha256.as_deref(), Some(ORIGINAL.module));
+    assert_eq!(
+        preview.verification_state,
+        VerificationState::SignatureInvalid
+    );
+    assert_eq!(
+        preview.signature_detail,
+        "package_signature_requires_catalog_detached_signature"
+    );
+    let refusal = registry
+        .approve(
+            PLUGIN.to_owned(),
+            approve_input(VERSION, &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        refusal.downcast::<Refusal>(),
+        Ok(Refusal::NotInstallable)
+    ));
+    assert!(registry.list_installs().unwrap().is_empty());
+    eprintln!("pinned-original-atomcode-admission-refused: detached publisher signature missing");
+}
