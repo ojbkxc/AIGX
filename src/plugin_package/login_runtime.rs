@@ -21,6 +21,7 @@
 //!   cancel entrypoint: callers cancel via the request `CancelSignal` and/or
 //!   dropping the in-flight future.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,14 +30,15 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::provider_accounts::{
-    source_lock_evidence, CancelSignal, ChallengeKind, CredentialMaterial, DriverError, DriverStep,
-    FlowAccount, LoginAction, LoginChallenge, LoginDriverStart, LoginDriverStep,
+    decode_login_context, encode_login_context, parse_callback_input, source_lock_evidence,
+    CancelSignal, ChallengeKind, CredentialMaterial, DriverError, DriverStep, FlowAccount,
+    LoginAction, LoginChallenge, LoginDriverStart, LoginDriverStep, LoginField,
     ProviderLoginDriver, RenewalDriverRequest,
 };
 use super::source_match::source_locks::Lock;
 use crate::plugin_runtime::auth::{
-    METHOD_LOGIN_CANCEL, METHOD_LOGIN_POLL, METHOD_LOGIN_START, METHOD_LOGIN_SUBMIT,
-    METHOD_TOKEN_REFRESH,
+    parse_login_interaction, ProviderLoginInteraction, METHOD_LOGIN_CALLBACK, METHOD_LOGIN_POLL,
+    METHOD_LOGIN_START, METHOD_LOGIN_SUBMIT, METHOD_TOKEN_REFRESH,
 };
 use crate::plugin_runtime::{
     build_runtime_account_record, failure_code, global_registry, invoke_provider_auth,
@@ -57,6 +59,9 @@ const MAX_INSTRUCTIONS_CHARS: usize = 1024;
 const MAX_POLL_AFTER_MS: u32 = 60_000;
 const MAX_BINDING_SOURCE_LOCK_BYTES: usize = 256;
 const MAX_CREDENTIAL_BYTES: usize = 512 * 1024;
+const MAX_INTERACTION_FIELDS: usize = 16;
+const MAX_FIELD_KEY_LEN: usize = 32;
+const MAX_FIELD_LABEL_CHARS: usize = 128;
 const FALLBACK_INSTRUCTIONS: &str = "Continue authorization in the upstream provider.";
 
 /// Production login/renewal driver backed by the process-wide pinned runner
@@ -199,7 +204,7 @@ impl Drop for CancelOnDropHandle {
 /// (`None`) and the existing dispatch semantics apply. Lease plugin
 /// id/version and the archive SHA-256 digest are still enforced independently
 /// by [`RuntimeLoginDriver::acquire_lease`] and `invoke_provider_auth`.
-fn binding_source_lock(lock: &Lock) -> Option<String> {
+pub(crate) fn binding_source_lock(lock: &Lock) -> Option<String> {
     let evidence = source_lock_evidence(lock);
     (!evidence.is_empty()
         && evidence.len() <= MAX_BINDING_SOURCE_LOCK_BYTES
@@ -265,6 +270,146 @@ fn challenge_instructions(instructions: &str, url: &str) -> String {
         .chars()
         .take(MAX_INSTRUCTIONS_CHARS)
         .collect()
+}
+
+fn sanitize_field_label(label: &str, key: &str) -> String {
+    let cleaned: String = label
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .take(MAX_FIELD_LABEL_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    if cleaned.is_empty() {
+        key.chars().take(MAX_FIELD_LABEL_CHARS).collect()
+    } else {
+        cleaned
+    }
+}
+
+fn interaction_instructions(title: &str, message: &str, url: &str, hint: Option<&str>) -> String {
+    let mut parts = Vec::new();
+    for raw in [title, message, url] {
+        let cleaned = sanitize_text(raw, MAX_INSTRUCTIONS_CHARS);
+        if !cleaned.is_empty() {
+            parts.push(cleaned);
+        }
+    }
+    if let Some(hint) = hint {
+        let cleaned = sanitize_text(hint, MAX_INSTRUCTIONS_CHARS);
+        if !cleaned.is_empty() {
+            parts.push(cleaned);
+        }
+    }
+    if parts.is_empty() {
+        return FALLBACK_INSTRUCTIONS.to_owned();
+    }
+    parts
+        .join("\n")
+        .chars()
+        .take(MAX_INSTRUCTIONS_CHARS)
+        .collect()
+}
+
+/// Maps a parsed A2A interaction to a structured login challenge plus the
+/// sealed context carrying the flow and interaction id. Keys must satisfy the
+/// strict `LoginField` charset/length rules; anything else fails closed as a
+/// protocol error.
+fn interaction_challenge(
+    flow: &str,
+    interaction: &ProviderLoginInteraction,
+    url: &str,
+    hint: Option<&str>,
+) -> Result<(LoginChallenge, String), DriverError> {
+    if interaction.fields.len() > MAX_INTERACTION_FIELDS {
+        return Err(DriverError::new("protocol"));
+    }
+    let mut seen = HashSet::new();
+    let mut fields = Vec::with_capacity(interaction.fields.len());
+    for field in &interaction.fields {
+        let key = field.key.as_str();
+        let key_ok = (1..=MAX_FIELD_KEY_LEN).contains(&key.len())
+            && key
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+        if !key_ok || !seen.insert(key.to_owned()) {
+            return Err(DriverError::new("protocol"));
+        }
+        fields.push(LoginField {
+            name: key.to_owned(),
+            label: sanitize_field_label(&field.label, key),
+            secret: field.secret,
+            required: !field.optional,
+        });
+    }
+    let kind = if fields.is_empty() {
+        ChallengeKind::AwaitingAuthorization
+    } else {
+        ChallengeKind::Form
+    };
+    let instructions =
+        interaction_instructions(&interaction.title, &interaction.message, url, hint);
+    let context = encode_login_context(flow, Some(interaction.id.as_str()));
+    Ok((
+        LoginChallenge {
+            kind,
+            instructions,
+            fields,
+            poll_after_ms: None,
+        },
+        context,
+    ))
+}
+
+fn map_poll_outcome(
+    outcome: &ProviderAuthOutcome,
+    account: &FlowAccount,
+    flow: &str,
+    current_interaction: Option<&str>,
+) -> Result<DriverStep, DriverError> {
+    match parse_login_poll(&outcome.result)
+        .map_err(|failure| DriverError::new(driver_code(&failure.code)))?
+    {
+        ProviderLoginPoll::Pending { hint } => {
+            if let Some(value) = outcome
+                .result
+                .get("interaction")
+                .filter(|value| !value.is_null())
+            {
+                let interaction = parse_login_interaction(value)
+                    .map_err(|failure| DriverError::new(driver_code(&failure.code)))?;
+                let (challenge, context) =
+                    interaction_challenge(flow, &interaction, "", hint.as_deref())?;
+                return Ok(DriverStep::Challenge { challenge, context });
+            }
+            let instructions = hint
+                .as_deref()
+                .map(|text| sanitize_text(text, MAX_INSTRUCTIONS_CHARS))
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| "Waiting for upstream authorization.".to_owned());
+            Ok(DriverStep::Challenge {
+                challenge: LoginChallenge {
+                    kind: ChallengeKind::AwaitingCallback,
+                    instructions,
+                    fields: Vec::new(),
+                    poll_after_ms: None,
+                },
+                context: encode_login_context(flow, current_interaction),
+            })
+        }
+        ProviderLoginPoll::Done {
+            account: material_value,
+        } => {
+            let (credential, expires_at_ms) = normalized_login_material(account, &material_value)?;
+            Ok(DriverStep::Authorized {
+                credential,
+                expires_at_ms,
+            })
+        }
+        ProviderLoginPoll::Failed { .. } => Ok(DriverStep::Failed {
+            code: "login_failed".to_owned(),
+        }),
+    }
 }
 
 /// Normalizes a `login.poll` / `login.submit` Done account through the
@@ -387,6 +532,17 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
         if !valid_flow(&started.flow) {
             return Err(DriverError::new("protocol"));
         }
+        if let Some(value) = outcome
+            .result
+            .get("interaction")
+            .filter(|value| !value.is_null())
+        {
+            let interaction = parse_login_interaction(value)
+                .map_err(|failure| DriverError::new(driver_code(&failure.code)))?;
+            let (challenge, context) =
+                interaction_challenge(&started.flow, &interaction, &started.url, None)?;
+            return Ok(DriverStep::Challenge { challenge, context });
+        }
         let instructions = challenge_instructions(&started.instructions, &started.url);
         let poll_after_ms = if started.poll_interval_ms == 0 {
             None
@@ -400,7 +556,7 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 fields: Vec::new(),
                 poll_after_ms,
             },
-            context: started.flow,
+            context: encode_login_context(&started.flow, None),
         })
     }
 
@@ -410,26 +566,43 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
             context,
             action,
             form_values,
+            callback_url,
             cancel,
         } = request;
         if cancel.is_cancelled() {
             return Ok(DriverStep::Cancelled);
         }
-        if !valid_flow(&context) {
-            return Err(DriverError::new("invalid_request"));
-        }
+        let decoded =
+            decode_login_context(&context).map_err(|_| DriverError::new("invalid_request"))?;
+        let flow = decoded.flow;
+        let interaction = decoded.interaction;
         let lease = self.acquire_lease(&account)?;
         let (method, params) = match action {
             LoginAction::Submit => (
                 METHOD_LOGIN_SUBMIT,
                 json!({
-                    "flow": context.as_str(),
-                    "interaction": null,
+                    "flow": flow.as_str(),
+                    "interaction": interaction.as_deref(),
                     "inputs": form_values,
                     "captcha": null,
                 }),
             ),
-            LoginAction::Poll => (METHOD_LOGIN_POLL, json!({"flow": context.as_str()})),
+            LoginAction::Poll => (METHOD_LOGIN_POLL, json!({"flow": flow.as_str()})),
+            LoginAction::Callback => {
+                let raw = callback_url
+                    .as_deref()
+                    .ok_or_else(|| DriverError::new("invalid_request"))?;
+                let callback = parse_callback_input(raw, &flow)
+                    .map_err(|_| DriverError::new("invalid_request"))?;
+                (
+                    METHOD_LOGIN_CALLBACK,
+                    json!({
+                        "flow": flow.as_str(),
+                        "code": callback.code,
+                        "url": callback.url,
+                    }),
+                )
+            }
         };
         let Some(outcome) = self
             .run_auth_call(
@@ -438,45 +611,13 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 method,
                 params,
                 &cancel,
-                Some(context.as_str()),
+                Some(flow.as_str()),
             )
             .await?
         else {
             return Ok(DriverStep::Cancelled);
         };
-        match parse_login_poll(&outcome.result)
-            .map_err(|failure| DriverError::new(driver_code(&failure.code)))?
-        {
-            ProviderLoginPoll::Pending { hint } => {
-                let instructions = hint
-                    .as_deref()
-                    .map(|text| sanitize_text(text, MAX_INSTRUCTIONS_CHARS))
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or_else(|| "Waiting for upstream authorization.".to_owned());
-                Ok(DriverStep::Challenge {
-                    challenge: LoginChallenge {
-                        kind: ChallengeKind::AwaitingCallback,
-                        instructions,
-                        fields: Vec::new(),
-                        poll_after_ms: None,
-                    },
-                    context,
-                })
-            }
-            ProviderLoginPoll::Done {
-                account: material_value,
-            } => {
-                let (credential, expires_at_ms) =
-                    normalized_login_material(&account, &material_value)?;
-                Ok(DriverStep::Authorized {
-                    credential,
-                    expires_at_ms,
-                })
-            }
-            ProviderLoginPoll::Failed { .. } => Ok(DriverStep::Failed {
-                code: "login_failed".to_owned(),
-            }),
-        }
+        map_poll_outcome(&outcome, &account, &flow, interaction.as_deref())
     }
 
     async fn renew(&self, request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
@@ -538,8 +679,8 @@ mod tests {
     use serde_json::json;
 
     use crate::plugin_package::provider_accounts::{
-        ActionInput, BeginInput, CreateInput, FlowOptions, LoginField, LoginFlowResult,
-        ProviderAccountBook, ProviderAccounts, StepInput,
+        ActionInput, BeginInput, CreateInput, FlowError, FlowOptions, LoginField, LoginFlowResult,
+        ProviderAccountBook, ProviderAccounts, Refusal, StepInput,
     };
     use crate::plugin_runtime::{
         EventSender, InvocationContext, InvocationRequest, PluginFamily, PluginRunner,
@@ -581,6 +722,26 @@ mod tests {
         }
     }
 
+    fn text_interaction_field(key: &str, label: &str, secret: bool, optional: bool) -> Value {
+        json!({
+            "type": "text",
+            "key": key,
+            "label": label,
+            "secret": secret,
+            "optional": optional,
+            "options": []
+        })
+    }
+
+    fn interaction_json(id: &str, title: &str, message: &str, fields: Vec<Value>) -> Value {
+        json!({
+            "id": id,
+            "title": title,
+            "message": message,
+            "fields": fields,
+        })
+    }
+
     #[derive(Clone)]
     struct SeenCall {
         method: String,
@@ -596,6 +757,7 @@ mod tests {
         start: Mutex<Result<Value, RuntimeFailure>>,
         polls: Mutex<VecDeque<Result<Value, RuntimeFailure>>>,
         submits: Mutex<VecDeque<Result<Value, RuntimeFailure>>>,
+        callbacks: Mutex<VecDeque<Result<Value, RuntimeFailure>>>,
         refresh: Mutex<Result<Value, RuntimeFailure>>,
         seen: Mutex<Vec<SeenCall>>,
         wait_for_cancel: AtomicBool,
@@ -617,6 +779,7 @@ mod tests {
                 }))),
                 polls: Mutex::new(VecDeque::new()),
                 submits: Mutex::new(VecDeque::new()),
+                callbacks: Mutex::new(VecDeque::new()),
                 refresh: Mutex::new(Ok(json!("refreshed-token-default"))),
                 seen: Mutex::new(Vec::new()),
                 wait_for_cancel: AtomicBool::new(false),
@@ -640,6 +803,10 @@ mod tests {
 
         fn push_submit(&self, result: Result<Value, RuntimeFailure>) {
             self.submits.lock().unwrap().push_back(result);
+        }
+
+        fn push_callback(&self, result: Result<Value, RuntimeFailure>) {
+            self.callbacks.lock().unwrap().push_back(result);
         }
 
         fn set_start(&self, result: Result<Value, RuntimeFailure>) {
@@ -704,6 +871,12 @@ mod tests {
                     .unwrap_or_else(|| Ok(json!({"state": "pending"}))),
                 METHOD_LOGIN_SUBMIT => self
                     .submits
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(json!({"state": "pending"}))),
+                METHOD_LOGIN_CALLBACK => self
+                    .callbacks
                     .lock()
                     .unwrap()
                     .pop_front()
@@ -835,6 +1008,7 @@ mod tests {
                     actor: "fixture-admin".to_owned(),
                     action: LoginAction::Poll,
                     form_values: BTreeMap::new(),
+                    callback_url: None,
                 },
                 driver.clone(),
                 FlowOptions {
@@ -868,6 +1042,7 @@ mod tests {
                     actor: "fixture-admin".to_owned(),
                     action: LoginAction::Poll,
                     form_values: BTreeMap::new(),
+                    callback_url: None,
                 },
                 driver,
                 FlowOptions {
@@ -1001,6 +1176,7 @@ mod tests {
                     actor: "fixture-admin".to_owned(),
                     action: LoginAction::Submit,
                     form_values: BTreeMap::from([("otp".to_owned(), "654321".to_owned())]),
+                    callback_url: None,
                 },
                 driver,
                 FlowOptions {
@@ -1141,6 +1317,7 @@ mod tests {
                     actor: "fixture-admin".to_owned(),
                     action: LoginAction::Submit,
                     form_values: BTreeMap::from([("otp".to_owned(), "111111".to_owned())]),
+                    callback_url: None,
                 },
                 driver.clone(),
                 FlowOptions {
@@ -1230,6 +1407,7 @@ mod tests {
                 action: LoginAction::Poll,
                 form_values: BTreeMap::new(),
                 cancel,
+                callback_url: None,
             }),
         )
         .await
@@ -1308,6 +1486,7 @@ mod tests {
                 action: LoginAction::Poll,
                 form_values: BTreeMap::new(),
                 cancel: CancelSignal::new(),
+                callback_url: None,
             })
             .await
             .err()
@@ -1382,6 +1561,7 @@ mod tests {
                 action: LoginAction::Poll,
                 form_values: BTreeMap::new(),
                 cancel: CancelSignal::new(),
+                callback_url: None,
             })
             .await
             .err()
@@ -1522,6 +1702,7 @@ mod tests {
                 action: LoginAction::Submit,
                 form_values: BTreeMap::from([("otp".to_owned(), form_marker.to_owned())]),
                 cancel: CancelSignal::new(),
+                callback_url: None,
             })
             .await
             .err()
@@ -1541,6 +1722,7 @@ mod tests {
                 action: LoginAction::Poll,
                 form_values: BTreeMap::new(),
                 cancel: CancelSignal::new(),
+                callback_url: None,
             })
             .await
             .unwrap();
@@ -1568,6 +1750,7 @@ mod tests {
                 action: LoginAction::Poll,
                 form_values: BTreeMap::new(),
                 cancel: CancelSignal::new(),
+                callback_url: None,
             })
             .await
             .err()
@@ -1621,5 +1804,684 @@ mod tests {
             .err()
             .expect("missing renewal token must fail closed");
         assert_eq!(error.code, "protocol");
+    }
+
+    #[tokio::test]
+    async fn runtime_driver_interaction_start_submit_and_poll_transitions() {
+        let runner = Arc::new(LoginTestRunner::new());
+        runner.set_start(Ok(json!({
+            "flow": "flow-inter-1",
+            "url": "https://example.test/login",
+            "instructions": "fallback instructions",
+            "poll_interval_ms": 0,
+            "external_browser": false,
+            "allowed_hosts": [],
+            "interaction": interaction_json(
+                "interaction-1",
+                "Approve sign-in",
+                "Enter the verification code",
+                vec![
+                    text_interaction_field("otp", "One-time code", true, false),
+                    json!({
+                        "type": "select",
+                        "key": "method",
+                        "label": "Delivery method",
+                        "secret": false,
+                        "optional": true,
+                        "options": [{"value": "sms", "label": "SMS"}]
+                    }),
+                ]
+            )
+        })));
+        runner.push_submit(Ok(json!({
+            "state": "pending",
+            "interaction": interaction_json(
+                "interaction-2",
+                "Two-factor step",
+                "Enter your PIN",
+                vec![text_interaction_field("pin", "PIN", true, false)]
+            )
+        })));
+        runner.push_submit(Ok(
+            json!({"state": "pending", "hint": "waiting for browser"}),
+        ));
+        runner.push_poll(Ok(json!({
+            "state": "pending",
+            "interaction": interaction_json(
+                "interaction-3",
+                "Final approval",
+                "Approve on device",
+                vec![text_interaction_field("approve", "Approval code", false, false)]
+            )
+        })));
+        let driver =
+            RuntimeLoginDriver::for_test(registry_with(runner.clone()), Duration::from_secs(2));
+
+        let started = driver
+            .start_login(LoginDriverStart {
+                account: flow_account(),
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .unwrap();
+        let (challenge, context) = match started {
+            DriverStep::Challenge { challenge, context } => (challenge, context),
+            _ => panic!("expected interaction challenge"),
+        };
+        assert_eq!(challenge.kind, ChallengeKind::Form);
+        assert_eq!(challenge.poll_after_ms, None);
+        assert_eq!(challenge.fields.len(), 2);
+        assert_eq!(challenge.fields[0].name, "otp");
+        assert_eq!(challenge.fields[0].label, "One-time code");
+        assert!(challenge.fields[0].secret);
+        assert!(challenge.fields[0].required);
+        assert_eq!(challenge.fields[1].name, "method");
+        assert!(!challenge.fields[1].secret);
+        assert!(!challenge.fields[1].required);
+        assert!(challenge.instructions.contains("Approve sign-in"));
+        assert!(challenge
+            .instructions
+            .contains("Enter the verification code"));
+        assert!(challenge
+            .instructions
+            .contains("https://example.test/login"));
+        let decoded = decode_login_context(&context).unwrap();
+        assert_eq!(decoded.flow, "flow-inter-1");
+        assert_eq!(decoded.interaction.as_deref(), Some("interaction-1"));
+
+        let submitted = driver
+            .step_login(LoginDriverStep {
+                account: flow_account(),
+                context: context.clone(),
+                action: LoginAction::Submit,
+                form_values: BTreeMap::from([
+                    ("otp".to_owned(), "123456".to_owned()),
+                    ("method".to_owned(), "sms".to_owned()),
+                ]),
+                callback_url: None,
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .unwrap();
+        let (second_challenge, second_context) = match submitted {
+            DriverStep::Challenge { challenge, context } => (challenge, context),
+            _ => panic!("expected second interaction challenge"),
+        };
+        assert_eq!(second_challenge.kind, ChallengeKind::Form);
+        assert_eq!(second_challenge.fields.len(), 1);
+        assert_eq!(second_challenge.fields[0].name, "pin");
+        let decoded_second = decode_login_context(&second_context).unwrap();
+        assert_eq!(decoded_second.flow, "flow-inter-1");
+        assert_eq!(decoded_second.interaction.as_deref(), Some("interaction-2"));
+        {
+            let seen = runner.seen();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[1].method, METHOD_LOGIN_SUBMIT);
+            assert_eq!(seen[1].params["flow"], json!("flow-inter-1"));
+            assert_eq!(seen[1].params["interaction"], json!("interaction-1"));
+            assert_eq!(
+                seen[1].params["inputs"],
+                json!({"otp": "123456", "method": "sms"})
+            );
+            assert_eq!(seen[1].params["captcha"], Value::Null);
+        }
+
+        let callback_wait = driver
+            .step_login(LoginDriverStep {
+                account: flow_account(),
+                context: second_context,
+                action: LoginAction::Submit,
+                form_values: BTreeMap::from([("pin".to_owned(), "999999".to_owned())]),
+                callback_url: None,
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .unwrap();
+        let (wait_challenge, wait_context) = match callback_wait {
+            DriverStep::Challenge { challenge, context } => (challenge, context),
+            _ => panic!("expected awaiting callback challenge"),
+        };
+        assert_eq!(wait_challenge.kind, ChallengeKind::AwaitingCallback);
+        let decoded_wait = decode_login_context(&wait_context).unwrap();
+        assert_eq!(decoded_wait.flow, "flow-inter-1");
+        assert_eq!(decoded_wait.interaction.as_deref(), Some("interaction-2"));
+
+        let polled = driver
+            .step_login(LoginDriverStep {
+                account: flow_account(),
+                context: wait_context,
+                action: LoginAction::Poll,
+                form_values: BTreeMap::new(),
+                callback_url: None,
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .unwrap();
+        match polled {
+            DriverStep::Challenge { challenge, context } => {
+                assert_eq!(challenge.kind, ChallengeKind::Form);
+                assert_eq!(challenge.fields[0].name, "approve");
+                let decoded_poll = decode_login_context(&context).unwrap();
+                assert_eq!(decoded_poll.flow, "flow-inter-1");
+                assert_eq!(decoded_poll.interaction.as_deref(), Some("interaction-3"));
+            }
+            _ => panic!("expected polled interaction challenge"),
+        }
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 4);
+        assert_eq!(seen[2].method, METHOD_LOGIN_SUBMIT);
+        assert_eq!(seen[2].params["interaction"], json!("interaction-2"));
+        assert_eq!(seen[3].method, METHOD_LOGIN_POLL);
+        assert_eq!(seen[3].params, json!({"flow": "flow-inter-1"}));
+    }
+
+    #[tokio::test]
+    async fn runtime_driver_interaction_challenge_validates_keys_and_clamps_text() {
+        let runner = Arc::new(LoginTestRunner::new());
+        runner.set_start(Ok(json!({
+            "flow": "flow-invalid-key",
+            "interaction": interaction_json(
+                "i-bad",
+                "Title",
+                "Message",
+                vec![text_interaction_field("Bad-Key", "Bad", false, false)]
+            )
+        })));
+        let driver =
+            RuntimeLoginDriver::for_test(registry_with(runner.clone()), Duration::from_secs(1));
+        let error = driver
+            .start_login(LoginDriverStart {
+                account: flow_account(),
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .err()
+            .expect("invalid interaction key must fail closed");
+        assert_eq!(error.code, "protocol");
+
+        let long_title = "T".repeat(200);
+        let long_message = "M".repeat(900);
+        let long_label = "L".repeat(200);
+        runner.set_start(Ok(json!({
+            "flow": "flow-long-label",
+            "interaction": interaction_json(
+                "i-long",
+                long_title.as_str(),
+                long_message.as_str(),
+                vec![text_interaction_field(
+                    "otp",
+                    long_label.as_str(),
+                    true,
+                    false
+                )]
+            )
+        })));
+        let step = driver
+            .start_login(LoginDriverStart {
+                account: flow_account(),
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .unwrap();
+        match step {
+            DriverStep::Challenge { challenge, context } => {
+                assert_eq!(challenge.kind, ChallengeKind::Form);
+                assert_eq!(challenge.instructions.chars().count(), 1024);
+                assert_eq!(challenge.fields[0].label.chars().count(), 128);
+                let decoded = decode_login_context(&context).unwrap();
+                assert_eq!(decoded.flow, "flow-long-label");
+                assert_eq!(decoded.interaction.as_deref(), Some("i-long"));
+            }
+            _ => panic!("expected interaction challenge"),
+        }
+
+        runner.set_start(Ok(json!({
+            "flow": "flow-bad-interaction",
+            "interaction": {"id": "", "title": "x"}
+        })));
+        let error = driver
+            .start_login(LoginDriverStart {
+                account: flow_account(),
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .err()
+            .expect("malformed interaction must fail closed");
+        assert_eq!(error.code, "protocol");
+    }
+
+    #[tokio::test]
+    async fn runtime_driver_callback_url_validation_and_login_callback_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_path_buf()).unwrap());
+        store
+            .put(
+                "plugin_source_locks:v1",
+                &json!({"schema": 1, "entries": [source_lock_json()]}),
+            )
+            .unwrap();
+        let accounts = ProviderAccounts::new(&store, dir.path().to_path_buf()).unwrap();
+        let created = accounts
+            .create(
+                CreateInput {
+                    tenant_id: Some("tenant-a".to_owned()),
+                    channel_id: "channel-a".to_owned(),
+                    provider: "provider-a".to_owned(),
+                    source_lock: source_lock(),
+                    pre_enroll_account_id: None,
+                },
+                "fixture-admin".to_owned(),
+                1_000,
+            )
+            .unwrap();
+        let account_id = serde_json::to_value(&created).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let expected_evidence = source_lock_evidence(&source_lock());
+        let session = accounts
+            .begin_login(
+                "tenant-a",
+                &account_id,
+                BeginInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                    challenge: LoginChallenge {
+                        kind: ChallengeKind::AwaitingCallback,
+                        instructions: "Complete authorization in the browser".to_owned(),
+                        fields: Vec::new(),
+                        poll_after_ms: None,
+                    },
+                    context: "flow-cb-1".to_owned(),
+                    ttl_ms: 60_000,
+                },
+                1_100,
+            )
+            .unwrap();
+        let session_id = serde_json::to_value(&session).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let runner = Arc::new(LoginTestRunner::new());
+        runner.push_callback(Ok(json!({
+            "state": "done",
+            "account": {
+                "id": account_id.as_str(),
+                "provider": "provider-a",
+                "identity": "cb-identity",
+                "secret": {"accessToken": "cb-secret-marker"},
+                "public": {"name": "cb-account"}
+            }
+        })));
+        let driver: Arc<dyn ProviderLoginDriver> = Arc::new(RuntimeLoginDriver::for_test(
+            registry_with(runner.clone()),
+            Duration::from_secs(2),
+        ));
+        let url = "https://app.example/callback?code=cb-code-marker&state=flow-cb-1";
+        let result = accounts
+            .step_login_flow(
+                "tenant-a",
+                &account_id,
+                &session_id,
+                StepInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                    action: LoginAction::Callback,
+                    form_values: BTreeMap::new(),
+                    callback_url: Some(url.to_owned()),
+                },
+                driver.clone(),
+                FlowOptions {
+                    now_ms: 1_200,
+                    timeout: Duration::from_secs(2),
+                },
+            )
+            .await
+            .unwrap();
+        let view_json = match result {
+            LoginFlowResult::Authorized(view) => serde_json::to_value(&view).unwrap(),
+            LoginFlowResult::Challenge(_) => panic!("expected authorized account"),
+        };
+        assert_eq!(view_json["status"], json!("active"));
+        assert_eq!(view_json["generation"], json!(2));
+        let view_text = view_json.to_string();
+        assert!(!view_text.contains("cb-code-marker"));
+        assert!(!view_text.contains(url));
+        assert!(!view_text.contains("cb-secret-marker"));
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].method, METHOD_LOGIN_CALLBACK);
+        assert_eq!(
+            seen[0].params,
+            json!({"flow": "flow-cb-1", "code": "cb-code-marker", "url": url})
+        );
+        assert!(seen[0].has_cancel);
+        let context = seen[0].context.as_ref().unwrap();
+        assert_eq!(context.tenant_id, "tenant-a");
+        assert_eq!(context.account_id, account_id);
+        assert_eq!(context.account_generation, 1);
+        assert_eq!(
+            context.source_lock.as_deref(),
+            Some(expected_evidence.as_str())
+        );
+        let book = ProviderAccountBook::new(store.clone(), dir.path().to_path_buf());
+        let material = book
+            .sealed_credential_material_at("tenant-a", &account_id, 2, 1_300)
+            .unwrap();
+        let record: Value = serde_json::from_str(&material).unwrap();
+        assert_eq!(record["secret"], json!({"accessToken": "cb-secret-marker"}));
+
+        // Input validation rejects malformed callbacks before any runner call.
+        let other = accounts
+            .create(
+                CreateInput {
+                    tenant_id: Some("tenant-a".to_owned()),
+                    channel_id: "channel-a".to_owned(),
+                    provider: "provider-a".to_owned(),
+                    source_lock: source_lock(),
+                    pre_enroll_account_id: None,
+                },
+                "fixture-admin".to_owned(),
+                1_400,
+            )
+            .unwrap();
+        let other_id = serde_json::to_value(&other).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let other_session = accounts
+            .begin_login(
+                "tenant-a",
+                &other_id,
+                BeginInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                    challenge: LoginChallenge {
+                        kind: ChallengeKind::AwaitingCallback,
+                        instructions: "Complete authorization in the browser".to_owned(),
+                        fields: Vec::new(),
+                        poll_after_ms: None,
+                    },
+                    context: "flow-cb-2".to_owned(),
+                    ttl_ms: 60_000,
+                },
+                1_500,
+            )
+            .unwrap();
+        let other_session_id = serde_json::to_value(&other_session).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let seen_before = runner.seen().len();
+        let bad_marker = "callback-input-marker-zz";
+        for callback in [
+            None,
+            Some(String::new()),
+            Some(format!(
+                "https://app.example/cb?code={bad_marker}&state=other-flow"
+            )),
+            Some(format!(
+                "https://app.example/cb?code={bad_marker}&state=flow-cb-2&state=flow-cb-2"
+            )),
+            Some(format!(
+                "http://evil.example/cb?code={bad_marker}&state=flow-cb-2"
+            )),
+            Some(format!(
+                "javascript:alert(1)?code={bad_marker}&state=flow-cb-2"
+            )),
+            Some("https://app.example/cb?state=flow-cb-2".to_owned()),
+        ] {
+            let error = accounts
+                .step_login_flow(
+                    "tenant-a",
+                    &other_id,
+                    &other_session_id,
+                    StepInput {
+                        expected_revision: 1,
+                        actor: "fixture-admin".to_owned(),
+                        action: LoginAction::Callback,
+                        form_values: BTreeMap::new(),
+                        callback_url: callback,
+                    },
+                    driver.clone(),
+                    FlowOptions {
+                        now_ms: 1_600,
+                        timeout: Duration::from_secs(2),
+                    },
+                )
+                .await
+                .err()
+                .expect("invalid callback input must be refused");
+            assert!(matches!(error, FlowError::Refusal(Refusal::Input)));
+            assert!(!format!("{error:?}").contains(bad_marker));
+        }
+        let with_values = accounts
+            .step_login_flow(
+                "tenant-a",
+                &other_id,
+                &other_session_id,
+                StepInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                    action: LoginAction::Callback,
+                    form_values: BTreeMap::from([("otp".to_owned(), "1".to_owned())]),
+                    callback_url: Some("https://app.example/cb?code=x&state=flow-cb-2".to_owned()),
+                },
+                driver.clone(),
+                FlowOptions {
+                    now_ms: 1_610,
+                    timeout: Duration::from_secs(2),
+                },
+            )
+            .await
+            .err()
+            .expect("callback must reject form values");
+        assert!(matches!(with_values, FlowError::Refusal(Refusal::Input)));
+
+        // Callback is only valid while the session awaits a callback, not a form.
+        let form_account = accounts
+            .create(
+                CreateInput {
+                    tenant_id: Some("tenant-a".to_owned()),
+                    channel_id: "channel-a".to_owned(),
+                    provider: "provider-a".to_owned(),
+                    source_lock: source_lock(),
+                    pre_enroll_account_id: None,
+                },
+                "fixture-admin".to_owned(),
+                1_620,
+            )
+            .unwrap();
+        let form_id = serde_json::to_value(&form_account).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let form_session = accounts
+            .begin_login(
+                "tenant-a",
+                &form_id,
+                BeginInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                    challenge: LoginChallenge {
+                        kind: ChallengeKind::Form,
+                        instructions: "Enter the code".to_owned(),
+                        fields: vec![LoginField {
+                            name: "otp".to_owned(),
+                            label: "One-time code".to_owned(),
+                            secret: true,
+                            required: true,
+                        }],
+                        poll_after_ms: None,
+                    },
+                    context: "flow-form-cb".to_owned(),
+                    ttl_ms: 60_000,
+                },
+                1_630,
+            )
+            .unwrap();
+        let form_session_id = serde_json::to_value(&form_session).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let wrong_phase = accounts
+            .step_login_flow(
+                "tenant-a",
+                &form_id,
+                &form_session_id,
+                StepInput {
+                    expected_revision: 1,
+                    actor: "fixture-admin".to_owned(),
+                    action: LoginAction::Callback,
+                    form_values: BTreeMap::new(),
+                    callback_url: Some(
+                        "https://app.example/cb?code=x&state=flow-form-cb".to_owned(),
+                    ),
+                },
+                driver,
+                FlowOptions {
+                    now_ms: 1_640,
+                    timeout: Duration::from_secs(2),
+                },
+            )
+            .await
+            .err()
+            .expect("callback in form phase must be refused");
+        assert!(matches!(wrong_phase, FlowError::Refusal(Refusal::Input)));
+        assert_eq!(runner.seen().len(), seen_before);
+    }
+
+    #[tokio::test]
+    async fn runtime_driver_callback_pure_code_loopback_pending_and_failed() {
+        let runner = Arc::new(LoginTestRunner::new());
+        runner.push_callback(Ok(json!({
+            "state": "done",
+            "account": {
+                "id": "account-1",
+                "provider": "provider-a",
+                "identity": "direct-cb-identity",
+                "secret": {"accessToken": "direct-cb-secret"},
+                "public": {}
+            }
+        })));
+        runner.push_callback(Ok(json!({
+            "state": "pending",
+            "interaction": interaction_json(
+                "cb-interaction",
+                "Next step",
+                "Provide the callback code",
+                vec![text_interaction_field("code", "Code", true, false)]
+            )
+        })));
+        runner.push_callback(Ok(json!({
+            "state": "failed",
+            "message": "direct-cb-secret-marker callback-code-marker"
+        })));
+        let expected_evidence = source_lock_evidence(&source_lock());
+        let driver =
+            RuntimeLoginDriver::for_test(registry_with(runner.clone()), Duration::from_secs(2));
+
+        let authorized = driver
+            .step_login(LoginDriverStep {
+                account: flow_account(),
+                context: "flow-direct-cb".to_owned(),
+                action: LoginAction::Callback,
+                form_values: BTreeMap::new(),
+                callback_url: Some("plain-code-marker".to_owned()),
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(authorized, DriverStep::Authorized { .. }));
+
+        let loopback_url =
+            "http://127.0.0.1:1455/callback?code=loop-code-marker&state=flow-direct-cb";
+        let pending = driver
+            .step_login(LoginDriverStep {
+                account: flow_account(),
+                context: "flow-direct-cb".to_owned(),
+                action: LoginAction::Callback,
+                form_values: BTreeMap::new(),
+                callback_url: Some(loopback_url.to_owned()),
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .unwrap();
+        match pending {
+            DriverStep::Challenge { challenge, context } => {
+                assert_eq!(challenge.kind, ChallengeKind::Form);
+                assert_eq!(challenge.fields[0].name, "code");
+                let decoded = decode_login_context(&context).unwrap();
+                assert_eq!(decoded.flow, "flow-direct-cb");
+                assert_eq!(decoded.interaction.as_deref(), Some("cb-interaction"));
+            }
+            _ => panic!("expected pending interaction challenge"),
+        }
+
+        let failed = driver
+            .step_login(LoginDriverStep {
+                account: flow_account(),
+                context: "flow-direct-cb".to_owned(),
+                action: LoginAction::Callback,
+                form_values: BTreeMap::new(),
+                callback_url: Some("plain-code-marker".to_owned()),
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .unwrap();
+        match failed {
+            DriverStep::Failed { code } => {
+                assert_eq!(code, "login_failed");
+                assert!(!code.contains("direct-cb-secret-marker"));
+                assert!(!code.contains("callback-code-marker"));
+            }
+            _ => panic!("expected failed callback step"),
+        }
+
+        let seen_before = runner.seen().len();
+        let error = driver
+            .step_login(LoginDriverStep {
+                account: flow_account(),
+                context: "flow-direct-cb".to_owned(),
+                action: LoginAction::Callback,
+                form_values: BTreeMap::new(),
+                callback_url: Some(
+                    "https://app.example/cb?code=callback-error-marker&state=wrong-state"
+                        .to_owned(),
+                ),
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .err()
+            .expect("mismatched callback state must fail closed");
+        assert_eq!(error.code, "invalid_request");
+        assert!(!error.code.contains("callback-error-marker"));
+        assert_eq!(runner.seen().len(), seen_before);
+
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].method, METHOD_LOGIN_CALLBACK);
+        assert_eq!(
+            seen[0].params,
+            json!({"flow": "flow-direct-cb", "code": "plain-code-marker", "url": "plain-code-marker"})
+        );
+        let context = seen[0].context.as_ref().unwrap();
+        assert_eq!(context.tenant_id, "tenant-a");
+        assert_eq!(context.account_id, "account-1");
+        assert_eq!(context.account_generation, 7);
+        assert_eq!(
+            context.source_lock.as_deref(),
+            Some(expected_evidence.as_str())
+        );
+        assert_eq!(seen[1].method, METHOD_LOGIN_CALLBACK);
+        assert_eq!(
+            seen[1].params,
+            json!({
+                "flow": "flow-direct-cb",
+                "code": "loop-code-marker",
+                "url": loopback_url
+            })
+        );
+        assert_eq!(seen[2].method, METHOD_LOGIN_CALLBACK);
     }
 }

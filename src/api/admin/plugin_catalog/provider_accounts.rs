@@ -37,6 +37,8 @@ struct StepRequest {
     action: StepAction,
     #[serde(default)]
     form_values: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    callback_url: Option<String>,
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -45,6 +47,7 @@ struct StepRequest {
 enum StepAction {
     Submit,
     Poll,
+    Callback,
 }
 
 async fn authorized(
@@ -283,11 +286,12 @@ pub(crate) async fn step(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let input: StepRequest = read_json(request, 16 * 1024).await?;
+        let input: StepRequest = read_json(request, 32 * 1024).await?;
         let driver = provider_accounts::login_driver().ok_or_else(runner_unavailable)?;
         let action = match input.action {
             StepAction::Submit => LoginAction::Submit,
             StepAction::Poll => LoginAction::Poll,
+            StepAction::Callback => LoginAction::Callback,
         };
         let store = state.alert_store.clone();
         let data_dir = crate::crypto::secret::data_dir();
@@ -306,6 +310,7 @@ pub(crate) async fn step(
                 actor,
                 action,
                 form_values: input.form_values,
+                callback_url: input.callback_url,
             };
             match accounts
                 .step_login_flow(&tenant, &id, &session_id, step_input, driver, options)
@@ -685,5 +690,17 @@ mod tests {
         .unwrap();
         assert!(matches!(poll.action, StepAction::Poll));
         assert!(poll.form_values.is_empty());
+        assert!(poll.callback_url.is_none());
+        let callback: StepRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 1,
+            "action": "callback",
+            "callback_url": "https://app.example/cb?code=x&state=flow"
+        }))
+        .unwrap();
+        assert!(matches!(callback.action, StepAction::Callback));
+        assert_eq!(
+            callback.callback_url.as_deref(),
+            Some("https://app.example/cb?code=x&state=flow")
+        );
     }
 }

@@ -11,6 +11,8 @@ use zip::ZipArchive;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod account_registry;
 #[cfg(feature = "sqlite-kv")]
+pub(crate) mod catalog_runtime;
+#[cfg(feature = "sqlite-kv")]
 pub(crate) mod center;
 pub(crate) mod checkin;
 pub(crate) mod checkin_runtime;

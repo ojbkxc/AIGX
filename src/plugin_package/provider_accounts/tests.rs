@@ -1427,6 +1427,7 @@ async fn injected_runner_login_form_poll_and_encrypted_credentials() {
                     actor: ACTOR.into(),
                     action: LoginAction::Submit,
                     form_values: unknown,
+                    callback_url: None,
                 },
                 driver.clone(),
                 flow_options(2_010, 1_000),
@@ -1445,6 +1446,7 @@ async fn injected_runner_login_form_poll_and_encrypted_credentials() {
                     actor: ACTOR.into(),
                     action: LoginAction::Poll,
                     form_values: BTreeMap::from([("otp".to_owned(), "1".to_owned())]),
+                    callback_url: None,
                 },
                 driver.clone(),
                 flow_options(2_020, 1_000),
@@ -1466,6 +1468,7 @@ async fn injected_runner_login_form_poll_and_encrypted_credentials() {
                 actor: ACTOR.into(),
                 action: LoginAction::Submit,
                 form_values: form.clone(),
+                callback_url: None,
             },
             driver.clone(),
             flow_options(2_030, 1_000),
@@ -1493,6 +1496,7 @@ async fn injected_runner_login_form_poll_and_encrypted_credentials() {
                 actor: ACTOR.into(),
                 action: LoginAction::Poll,
                 form_values: BTreeMap::new(),
+                callback_url: None,
             },
             driver.clone(),
             flow_options(2_050, 1_000),
@@ -1688,6 +1692,7 @@ async fn runner_cancel_and_revoke_fence_late_authorization() {
                     actor: ACTOR.into(),
                     action: LoginAction::Poll,
                     form_values: BTreeMap::new(),
+                    callback_url: None,
                 },
                 dyn_driver,
                 flow_options(2_010, 2_000),
@@ -2709,4 +2714,137 @@ fn provider_account_book_credential_material_and_resolver_fail_closed() {
     let mut revoked = context.clone();
     revoked.account_generation = 3;
     assert!(resolver.resolve_account(&revoked).is_none());
+}
+
+#[test]
+fn provider_account_book_update_credential_material_cas_and_errors_do_not_leak() {
+    use crate::plugin_runtime::SealedProviderAccountBook;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open(dir.path()));
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let session = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    let old_secret = json!({
+        "accessToken": "trait-old-secret-marker",
+        "refreshToken": "trait-refresh-marker"
+    });
+    complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &session.id,
+        &normalized_material(
+            &a.id,
+            "provider-a",
+            old_secret.clone(),
+            json!({"name": "trait-account"}),
+        ),
+        None,
+        1_200,
+    )
+    .unwrap();
+    let book = ProviderAccountBook::new(store.clone(), dir.path().to_path_buf());
+    const FAILED: &str = "provider account credential update failed";
+
+    let mismatch = SealedProviderAccountBook::update_credential_material(
+        &book,
+        "tenant-a",
+        &a.id,
+        2,
+        json!({"accessToken": "trait-wrong-marker"}),
+        json!({"accessToken": "trait-new-secret-marker"}),
+        json!({"name": "trait-renamed"}),
+    )
+    .unwrap();
+    assert!(!mismatch);
+    assert_eq!(registry.get(&a.id, 1_300).unwrap().generation, 2);
+
+    for (expect, secret, public) in [
+        (
+            json!("not-json"),
+            json!({"accessToken": "trait-value-marker"}),
+            json!({}),
+        ),
+        (
+            old_secret.clone(),
+            json!("trait-raw-secret-marker"),
+            json!({}),
+        ),
+        (old_secret.clone(), json!({}), json!({})),
+        (
+            old_secret.clone(),
+            json!({"accessToken": "trait-value-marker"}),
+            json!("trait-bad-public-marker"),
+        ),
+    ] {
+        let error = SealedProviderAccountBook::update_credential_material(
+            &book, "tenant-a", &a.id, 2, expect, secret, public,
+        )
+        .unwrap_err();
+        assert_eq!(error, FAILED);
+        assert!(!error.contains("trait-"));
+    }
+
+    let stale = SealedProviderAccountBook::update_credential_material(
+        &book,
+        "tenant-a",
+        &a.id,
+        1,
+        old_secret.clone(),
+        json!({"accessToken": "trait-new-secret-marker"}),
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(stale, FAILED);
+    assert!(!stale.contains("trait-"));
+
+    let wrong_tenant = SealedProviderAccountBook::update_credential_material(
+        &book,
+        "tenant-b",
+        &a.id,
+        2,
+        old_secret.clone(),
+        json!({"accessToken": "trait-new-secret-marker"}),
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(wrong_tenant, FAILED);
+    assert!(!wrong_tenant.contains("trait-"));
+    assert_eq!(registry.get(&a.id, 1_350).unwrap().generation, 2);
+
+    let new_secret = json!({
+        "accessToken": "trait-new-secret-marker",
+        "refreshToken": "trait-refresh-2"
+    });
+    let new_public = json!({"name": "trait-renamed"});
+    let updated = SealedProviderAccountBook::update_credential_material(
+        &book,
+        "tenant-a",
+        &a.id,
+        2,
+        old_secret,
+        new_secret.clone(),
+        new_public.clone(),
+    )
+    .unwrap();
+    assert!(updated);
+    let view = registry.get(&a.id, 1_400).unwrap();
+    assert_eq!(view.generation, 3);
+    assert_eq!(view.revision, 3);
+    let material = book
+        .sealed_credential_material_at("tenant-a", &a.id, 3, 1_400)
+        .unwrap();
+    let record: Value = serde_json::from_str(&material).unwrap();
+    assert_eq!(record["secret"], new_secret);
+    assert_eq!(record["public"], new_public);
+    assert_eq!(record["id"], a.id);
+    assert_eq!(record["provider"], "provider-a");
+    assert_eq!(record["identity"], "tenant-identity-a");
 }
