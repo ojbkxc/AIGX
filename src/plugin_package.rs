@@ -31,6 +31,7 @@ mod model_draft_fixture;
 pub(crate) mod provider_accounts;
 pub(crate) mod magpie_provenance;
 pub(crate) mod provider_member;
+pub(crate) mod wasm_attestation;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod receipts;
 #[cfg(feature = "sqlite-kv")]
