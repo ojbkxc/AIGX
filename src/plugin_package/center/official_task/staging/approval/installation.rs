@@ -3,10 +3,14 @@ use rusqlite::params;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::{StageBinding, MAX_STAGED_RELEASES};
+use super::super::StageBinding;
+#[cfg(any(test, target_os = "linux"))]
+use super::super::MAX_STAGED_RELEASES;
+#[cfg(any(test, target_os = "linux"))]
+use super::revocation::CREATE_REVOCATIONS;
 use super::revocation::{
     authoritative_receipt, authority_book, table_exists, AuthoritativeReceipt, CustodyReceiptInput,
-    CustodyRevocationRefusal, AUTHORITY_TABLE, CREATE_REVOCATIONS, LEDGER_TABLE,
+    CustodyRevocationRefusal, AUTHORITY_TABLE, LEDGER_TABLE,
 };
 use super::{
     canonical_sha256, custody_unchanged, ensure_review, now_utc_ms, target, valid_actor_id,
@@ -17,7 +21,7 @@ use super::{
 const INSTALL_TABLE: &str = "plugin_official_task_private_install_v1";
 const AUDIT_TABLE: &str = "plugin_official_task_private_install_audit_v1";
 
-#[cfg_attr(not(test), allow(dead_code, reason = "only separate explicit authority migration initializes tables"))]
+#[cfg(any(test, target_os = "linux"))]
 const CREATE_AUTHORITY: &str = "
     CREATE TABLE plugin_official_task_private_install_v1 (
         plugin_id TEXT PRIMARY KEY,
@@ -140,36 +144,15 @@ impl Registry<'_> {
             .ok_or(Refusal::Storage)?
     }
 
-    /// Separate trusted migration; installation never initializes its own authority.
-    #[cfg_attr(not(test), allow(dead_code, reason = "no live bootstrap command in this patch"))]
-    pub(crate) fn initialize_official_task_private_authority(
-        &self,
-        actor: &str,
-    ) -> anyhow::Result<()> {
-        anyhow::ensure!(valid_actor_id(actor), Refusal::Input);
+    /// The isolated browser/storage fixtures provision a temporary authority
+    /// before staging. The live CLI must also approve its exact selected receipt.
+    #[cfg(test)]
+    pub(crate) fn initialize_official_task_private_authority(&self, actor: &str) -> anyhow::Result<()> {
         self.store
             .with_sqlite(|conn| {
                 let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
                 let book = authority_book(&tx)?;
-                if table_exists(&tx, AUTHORITY_TABLE)? {
-                    require_ready(&tx, &book.instance_id)?;
-                    tx.commit()?;
-                    return Ok(());
-                }
-                // Existing private state without its marker is not a fresh database.
-                anyhow::ensure!(
-                    !table_exists(&tx, INSTALL_TABLE)? && !table_exists(&tx, AUDIT_TABLE)?,
-                    PrivateInstallRefusal::AuthorityUnavailable
-                );
-                tx.execute_batch(CREATE_REVOCATIONS)?;
-                validate_existing_denials(&tx, &book.instance_id)?;
-                tx.execute_batch(CREATE_AUTHORITY)?;
-                tx.execute(
-                    "INSERT INTO plugin_official_task_install_authority_v1
-                     (slot, schema_version, registry_instance_id, initialized_by, initialized_at_utc_ms)
-                     VALUES (1, 1, ?1, ?2, ?3)",
-                    params![book.instance_id, actor, now_utc_ms()],
-                )?;
+                initialize_authority(&tx, &book.instance_id, actor)?;
                 tx.commit()?;
                 Ok(())
             })
@@ -293,6 +276,34 @@ fn current_install_custody(
     Ok(receipt)
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn initialize_authority(
+    tx: &Transaction<'_>,
+    instance_id: &str,
+    actor: &str,
+) -> anyhow::Result<bool> {
+    anyhow::ensure!(valid_actor_id(actor), Refusal::Input);
+    if table_exists(tx, AUTHORITY_TABLE)? {
+        require_ready(tx, instance_id)?;
+        return Ok(false);
+    }
+    // Orphaned private state is never treated as a clean initialization.
+    anyhow::ensure!(
+        !table_exists(tx, INSTALL_TABLE)? && !table_exists(tx, AUDIT_TABLE)?,
+        PrivateInstallRefusal::AuthorityUnavailable
+    );
+    tx.execute_batch(CREATE_REVOCATIONS)?;
+    validate_existing_denials(tx, instance_id)?;
+    tx.execute_batch(CREATE_AUTHORITY)?;
+    tx.execute(
+        "INSERT INTO plugin_official_task_install_authority_v1
+         (slot, schema_version, registry_instance_id, initialized_by, initialized_at_utc_ms)
+         VALUES (1, 1, ?1, ?2, ?3)",
+        params![instance_id, actor, now_utc_ms()],
+    )?;
+    Ok(true)
+}
+
 fn require_ready(conn: &Connection, instance_id: &str) -> anyhow::Result<()> {
     for name in [AUTHORITY_TABLE, LEDGER_TABLE, INSTALL_TABLE, AUDIT_TABLE] {
         anyhow::ensure!(
@@ -315,7 +326,7 @@ fn require_ready(conn: &Connection, instance_id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "only separate explicit authority migration checks old denials"))]
+#[cfg(any(test, target_os = "linux"))]
 fn validate_existing_denials(conn: &Connection, instance_id: &str) -> anyhow::Result<()> {
     let mut listed = conn.prepare(
         "SELECT plugin_id, version FROM plugin_official_task_receipt_revocation_v1
@@ -380,5 +391,7 @@ fn insert_disabled_with_audit(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod offline;
 #[cfg(test)]
 mod tests;

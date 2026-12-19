@@ -129,6 +129,12 @@ fn parse_tokio_global_queue_interval(raw: Option<&str>) -> Option<u32> {
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let mode = args.next();
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--offline-init-private-official-task-authority")) {
+        #[cfg(all(target_os = "linux", feature = "sqlite-kv"))]
+        return plugin_package::center::official_task::private_install_offline::run(args);
+        #[cfg(not(all(target_os = "linux", feature = "sqlite-kv")))]
+        anyhow::bail!("offline private task authority is unavailable in this build");
+    }
     if mode.as_deref() == Some(std::ffi::OsStr::new("--offline-import-plugin-original")) {
         #[cfg(all(target_os = "linux", feature = "sqlite-kv"))]
         return plugin_package::source_match::offline_import::run(args);

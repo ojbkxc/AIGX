@@ -428,6 +428,8 @@ async fn fetch(
 }
 
 mod staging;
+#[cfg(target_os = "linux")]
+pub(crate) use staging::private_install_offline;
 pub(crate) use staging::{
     ApproveOfficialTaskInput, CustodyApprovalRefusal, CustodyReceiptInput,
     CustodyRevocationRefusal, PrivateInstallInput, PrivateInstallRefusal, RevokeOfficialTaskInput,

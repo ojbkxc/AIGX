@@ -11,6 +11,8 @@ use super::super::{
 use super::{target, OfficialTaskTarget, SignatureState, VerificationState};
 
 mod approval;
+#[cfg(target_os = "linux")]
+pub(crate) use approval::private_install_offline;
 pub(crate) use approval::{
     ApproveOfficialTaskInput, CustodyApprovalRefusal, CustodyReceiptInput,
     CustodyRevocationRefusal, PrivateInstallInput, PrivateInstallRefusal, RevokeOfficialTaskInput,

@@ -11,6 +11,8 @@ use super::{
 use crate::plugin_package::{artifacts::module_limit, PackageKind};
 
 mod installation;
+#[cfg(target_os = "linux")]
+pub(crate) use installation::offline as private_install_offline;
 pub(crate) use installation::{PrivateInstallInput, PrivateInstallRefusal};
 mod revocation;
 use revocation::ensure_not_revoked;
