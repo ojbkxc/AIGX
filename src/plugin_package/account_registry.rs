@@ -13,7 +13,7 @@ mod route_history;
 mod route_impact;
 mod route_projection;
 
-use route_projection::{PublishedBook, SnapshotSlot};
+use route_projection::{PublishedBook, SnapshotSlot, UpdateScope};
 #[cfg(test)]
 mod tests;
 
@@ -1320,10 +1320,15 @@ impl<'a> Registry<'a> {
             .and_then(|slot| slot.active.load_full())
     }
 
-    fn book_for_recheck(&self) -> Result<Option<std::sync::Arc<Book>>, &'static str> {
-        self.route_snapshot()
-            .map(|snapshot| snapshot.source.clone())
-            .ok_or("route_changed")
+    fn book_for_recheck(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<std::sync::Arc<Book>>, &'static str> {
+        let view = self.route_snapshot().ok_or("route_changed")?;
+        if !view.allows(account_id) {
+            return Err("account_revocation_pending");
+        }
+        Ok(view.source.clone())
     }
 
     pub(crate) fn list(&self) -> anyhow::Result<Vec<Account>> {
@@ -1351,9 +1356,9 @@ impl<'a> Registry<'a> {
             Refusal::EvidenceMissing
         );
         let id = Uuid::new_v4().to_string();
-        let book = self
-            .book_writer()
-            .mutate_with_writes(move |prior: Option<Book>| {
+        let book = self.book_writer().mutate_scoped(
+            UpdateScope::Enrollment,
+            move |prior: Option<Book>| {
                 let mut book = prior.unwrap_or_else(Book::new);
                 book.validate()?;
                 anyhow::ensure!(book.accounts.len() < MAX_ACCOUNTS, Refusal::Capacity);
@@ -1372,7 +1377,8 @@ impl<'a> Registry<'a> {
                 let event = audit(&account, &actor, "pre_enrolled");
                 book.accounts.push(account);
                 Ok((book, vec![event]))
-            })?;
+            },
+        )?;
         book.accounts
             .last()
             .cloned()
@@ -1982,7 +1988,13 @@ impl<'a> Registry<'a> {
         let Some(snapshot) = self.route_snapshot().filter(|_| self.runtime_ready) else {
             return Ok(Vec::new());
         };
-        Ok(snapshot.aliases.values().flatten().cloned().collect())
+        Ok(snapshot
+            .aliases
+            .values()
+            .flatten()
+            .filter(|binding| snapshot.allows(&binding.account_id))
+            .cloned()
+            .collect())
     }
 
     pub(crate) fn published_bindings_for(
@@ -1995,8 +2007,11 @@ impl<'a> Registry<'a> {
         Ok(snapshot
             .aliases
             .get(&public_model.to_ascii_lowercase())
+            .into_iter()
+            .flatten()
+            .filter(|binding| snapshot.allows(&binding.account_id))
             .cloned()
-            .unwrap_or_default())
+            .collect())
     }
 
     pub(crate) fn recheck_route_channel(
@@ -2007,7 +2022,7 @@ impl<'a> Registry<'a> {
         model_id: &str,
         plugin_id: &str,
     ) -> Result<PluginRouteBinding, &'static str> {
-        let book = self.book_for_recheck()?;
+        let book = self.book_for_recheck(account_id)?;
         let Some(book) = book else {
             return Err("route_changed");
         };
@@ -2024,7 +2039,7 @@ impl<'a> Registry<'a> {
 
     #[allow(dead_code)] // exercised by route binding tests and consumed by the runtime transport
     pub(crate) fn recheck_binding(&self, binding: &PluginRouteBinding) -> Result<(), &'static str> {
-        let book = self.book_for_recheck()?;
+        let book = self.book_for_recheck(&binding.account_id)?;
         let Some(book) = book else {
             return Err("route_changed");
         };
@@ -2054,9 +2069,9 @@ impl<'a> Registry<'a> {
             Refusal::Input
         );
         let expected_id = account_id.clone();
-        let book = self
-            .book_writer()
-            .mutate_with_writes(move |prior: Option<Book>| {
+        let book = self.book_writer().mutate_scoped(
+            UpdateScope::Revoke(&expected_id),
+            move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 let account = book
@@ -2082,7 +2097,8 @@ impl<'a> Registry<'a> {
                         .ok_or(Refusal::Exhausted)?;
                 }
                 Ok((book, vec![event]))
-            })?;
+            },
+        )?;
         if let Err(error) = crate::plugin_package::checkin::on_account_revoked(
             self.store,
             &expected_id,

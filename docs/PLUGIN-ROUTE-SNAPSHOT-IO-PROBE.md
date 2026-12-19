@@ -57,12 +57,12 @@ concurrency, or 10k/s capacity.
 
 ## Not yet no-downtime refresh
 
-Version one deliberately closes the plugin registry for the brief fenced
-publication window of *every* Book write. This is conservative for revokes and
-is **not** the target for ordinary editing or safe refresh. The next design
-should classify the exact loss-of-authority set before exposure: keep ordinary
-non-dispatch-affecting edits on the already-approved generation, and for a
-destructive change fence only affected account/alias authority before commit.
+For known authority-preserving writes (currently new-account pre-enrollment),
+keep the approved generation. Revoking a single account installs an atomic
+deny for precisely that account while other already-approved accounts remain
+visible. The transaction checks that the durable mutation really fits its
+scope before writing. Other writes still close the whole plugin registry
+until rebuilt; this is **not** the final target for safe refresh.
 For an ordinary failed refresh, keeping the prior generation is safe only
 when the authoritative membership, source pins and provider/credential
 generations are independently proven unchanged; ambiguous writes, downgrades
@@ -76,3 +76,15 @@ controlled commit barrier separately counts rejected plugin selections and
 rechecks during a test-controlled pause. The browser/backend E2E pairs a
 bounded cohort of native requests with plugin edits. Together these do not
 substitute for measuring customer P99 or plugin misses under sustained load.
+
+The scoped probe verifies 16 existing-binding rechecks during both an
+enrollment and a targeted revoke, 16 denied revocation-target checks, and both
+a rejected out-of-scope write and a worker panic clearing the entire view.
+Its hold time is controlled; the total timed write is an upper bound on the
+fixture window, not customer latency. An enrollment never advances routing
+authority, so ordinary existing bindings remain reusable after publication.
+A real revocation may advance the current global route version: a binding
+planned before that commit still fails the existing version recheck even for
+an unaffected account, while fresh lookups can select it. Closing that last
+cross-generation gap requires the finer authority stamp above; no replay or
+extra attempt is introduced to conceal it.

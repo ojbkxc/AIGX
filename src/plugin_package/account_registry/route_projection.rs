@@ -1,5 +1,5 @@
 //! Process-local publication boundary for the plugin route registry. Writers
-//! share the same slot and close new plugin dispatch before touching SQLite.
+//! share the same slot and apply a conservative dispatch fence before touching SQLite.
 use std::sync::Arc;
 
 use super::*;
@@ -10,9 +10,27 @@ pub(super) struct SnapshotSlot {
     pub(super) active: arc_swap::ArcSwapOption<PublishedBook>,
 }
 
+/// Only explicitly checked write shapes get a narrowed fence. All other writes
+/// retain the original global fail-closed window.
+#[derive(Clone, Copy)]
+pub(super) enum UpdateScope<'a> {
+    All,
+    Enrollment,
+    Revoke(&'a str),
+}
+
+#[derive(Clone)]
+enum Phase {
+    Ready,
+    Enrollment,
+    Revoking(String),
+}
+
+#[derive(Clone)]
 pub(super) struct PublishedBook {
     pub(super) source: Option<Arc<Book>>,
-    pub(super) aliases: BTreeMap<String, Vec<PluginRouteBinding>>,
+    pub(super) aliases: Arc<BTreeMap<String, Vec<PluginRouteBinding>>>,
+    phase: Phase,
 }
 
 impl PublishedBook {
@@ -49,8 +67,30 @@ impl PublishedBook {
         }
         Ok(Self {
             source: book.map(Arc::new),
-            aliases,
+            aliases: Arc::new(aliases),
+            phase: Phase::Ready,
         })
+    }
+
+    pub(super) fn allows(&self, account_id: &str) -> bool {
+        !matches!(&self.phase, Phase::Revoking(blocked) if blocked == account_id)
+    }
+
+    fn is_ready(&self) -> bool {
+        matches!(self.phase, Phase::Ready)
+    }
+}
+
+struct FailClosed<'a> {
+    slot: &'a SnapshotSlot,
+    active: bool,
+}
+
+impl Drop for FailClosed<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.slot.active.store(None);
+        }
     }
 }
 
@@ -67,6 +107,29 @@ impl BookWriter<'_, '_> {
             .update_book(|| self.0.store.mutate_with_writes(KEY, f))
     }
 
+    pub(super) fn mutate_scoped<F>(self, scope: UpdateScope<'_>, f: F) -> anyhow::Result<Arc<Book>>
+    where
+        F: FnOnce(Option<Book>) -> anyhow::Result<(Book, JournalWrites)> + Send + 'static,
+    {
+        anyhow::ensure!(!matches!(scope, UpdateScope::All), Refusal::Corrupt);
+        // Own the revocation ID in the SQLite callback; the original scope
+        // determines the pre-commit deny window for synchronous readers.
+        let revoked = match scope {
+            UpdateScope::Revoke(id) => Some(id.to_owned()),
+            _ => None,
+        };
+        self.0.update_book_with_scope(scope, || {
+            self.0
+                .store
+                .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                    let before = prior.clone();
+                    let (next, writes) = f(prior)?;
+                    verify_scoped_change(before, &next, revoked.as_deref())?;
+                    Ok((next, writes))
+                })
+        })
+    }
+
     pub(super) fn mutate_with_pruned_history<F>(
         self,
         prune: Option<&str>,
@@ -78,6 +141,61 @@ impl BookWriter<'_, '_> {
         self.0
             .update_book(|| self.0.store.mutate_with_pruned_history(KEY, prune, f))
     }
+}
+
+// Compare against the winning durable transaction, not a currently cached
+// preview. Scoped callbacks are not trusted to retire (or grant) other routes.
+fn verify_scoped_change(
+    before: Option<Book>,
+    next: &Book,
+    revoked: Option<&str>,
+) -> anyhow::Result<()> {
+    next.validate()?;
+    let Some(mut expected) = before else {
+        anyhow::ensure!(
+            revoked.is_none()
+                && next.accounts.len() == 1
+                && next.catalogs.is_empty()
+                && next.routes.channels.is_empty()
+                && next.routes.published.is_empty()
+                && next.routes.validations.is_empty()
+                && next.routes.version == 0,
+            Refusal::Corrupt
+        );
+        return Ok(());
+    };
+    if let Some(id) = revoked {
+        let account = expected
+            .accounts
+            .iter_mut()
+            .find(|account| account.id == id)
+            .ok_or(Refusal::Corrupt)?;
+        anyhow::ensure!(account.status == Status::PreEnrolled, Refusal::Corrupt);
+        account.status = Status::Revoked;
+        account.revision = 2;
+        expected.catalogs.remove(id);
+        expected.routes.validations.remove(id);
+        if expected.routes.published.remove(id).is_some() {
+            expected.routes.version = expected
+                .routes
+                .version
+                .checked_add(1)
+                .ok_or(Refusal::Corrupt)?;
+        }
+    } else {
+        anyhow::ensure!(
+            next.accounts.len() == expected.accounts.len() + 1,
+            Refusal::Corrupt
+        );
+        expected
+            .accounts
+            .push(next.accounts.last().ok_or(Refusal::Corrupt)?.clone());
+    }
+    anyhow::ensure!(
+        serde_json::to_vec(&expected)? == serde_json::to_vec(next)?,
+        Refusal::Corrupt
+    );
+    Ok(())
 }
 
 impl<'s> Registry<'s> {
@@ -93,11 +211,11 @@ impl<'s> Registry<'s> {
 
     pub(super) fn cached_book(&self) -> anyhow::Result<Option<Arc<Book>>> {
         let slot = self.snapshot_slot();
-        if let Some(snapshot) = slot.active.load_full() {
+        if let Some(snapshot) = slot.active.load_full().filter(|view| view.is_ready()) {
             return Ok(snapshot.source.clone());
         }
         let _exclusive = slot.writer.lock();
-        if let Some(snapshot) = slot.active.load_full() {
+        if let Some(snapshot) = slot.active.load_full().filter(|view| view.is_ready()) {
             return Ok(snapshot.source.clone());
         }
         let snapshot = Arc::new(PublishedBook::build(self.store.get::<Book>(KEY)?)?);
@@ -106,19 +224,41 @@ impl<'s> Registry<'s> {
         Ok(book)
     }
 
-    /// Assignment of a prepared snapshot is atomic with respect to readers.
-    /// While SQLite is in flight, new plugin dispatch has no active snapshot;
-    /// the previous Arc is kept only for a typed pre-write business refusal.
     pub(super) fn update_book(
         &self,
         commit: impl FnOnce() -> anyhow::Result<Book>,
     ) -> anyhow::Result<Arc<Book>> {
+        self.update_book_with_scope(UpdateScope::All, commit)
+    }
+
+    /// A single atomic view carries both dispatch authority and the transition
+    /// deny. Selection cannot race a separate overlay read against publication.
+    pub(super) fn update_book_with_scope(
+        &self,
+        scope: UpdateScope<'_>,
+        commit: impl FnOnce() -> anyhow::Result<Book>,
+    ) -> anyhow::Result<Arc<Book>> {
         let slot = self.snapshot_slot();
         let _exclusive = slot.writer.lock();
-        let previous = slot.active.swap(None);
-        match commit() {
-            Ok(book) => {
-                let snapshot = Arc::new(PublishedBook::build(Some(book))?);
+        let previous = slot.active.load_full();
+        let phase = match scope {
+            UpdateScope::All => None,
+            UpdateScope::Enrollment => Some(Phase::Enrollment),
+            UpdateScope::Revoke(id) => Some(Phase::Revoking(id.to_owned())),
+        };
+        let during = previous.as_ref().zip(phase).map(|(previous, phase)| {
+            let mut during = (**previous).clone();
+            during.phase = phase;
+            Arc::new(during)
+        });
+        let mut guard = FailClosed {
+            slot: &slot,
+            active: true,
+        };
+        slot.active.store(during);
+        let result = match commit().and_then(|book| PublishedBook::build(Some(book))) {
+            Ok(snapshot) => {
+                let snapshot = Arc::new(snapshot);
                 let book = snapshot.source.clone().ok_or(Refusal::Corrupt)?;
                 slot.active.store(Some(snapshot));
                 Ok(book)
@@ -136,11 +276,15 @@ impl<'s> Registry<'s> {
                     )
                 ) {
                     slot.active.store(previous);
+                } else {
+                    slot.active.store(None);
                 }
                 // A storage error or corrupt book leaves plugin dispatch closed
                 // until a fresh durable load can be validated off-path.
                 Err(error)
             }
-        }
+        };
+        guard.active = false;
+        result
     }
 }

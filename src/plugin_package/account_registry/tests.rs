@@ -1541,3 +1541,170 @@ fn corrupt_or_ambiguous_snapshot_remains_closed_until_durable_recovery() {
     registry.warm_route_snapshot().unwrap();
     assert!(registry.route_snapshot().is_some());
 }
+
+#[test]
+fn scoped_writes_keep_unaffected_routes_and_fence_only_targeted_revocation() {
+    use std::io::Write;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let a = enroll(&store);
+    let b = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    for account in [&a, &b] {
+        stage(&registry, &account.id, 0, &["shared"]);
+        shared_approval(&registry, &account.id, 1);
+    }
+    configure_channel(
+        &registry,
+        "scoped",
+        0,
+        PluginRouteMode::Ordinary,
+        vec![
+            route_account(&a.id, PluginRouteRole::Primary, 1, 1, true),
+            route_account(&b.id, PluginRouteRole::Backup, 1, 1, true),
+        ],
+    )
+    .unwrap();
+    for account in [&a, &b] {
+        validate_catalog(&registry, &account.id, 2);
+        change(&registry, &account.id, 2, "publish", json!({})).unwrap();
+    }
+    let original = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(original.len(), 2);
+    let (primary, backup) = (&original[0], &original[1]);
+    assert_eq!(primary.account_id, a.id);
+    assert_eq!(backup.account_id, b.id);
+
+    const COHORT: usize = 16;
+    for revoke in [false, true] {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (commit_tx, commit_rx) = mpsc::channel();
+        let expected_a = a.id.clone();
+        let write_started = Instant::now();
+        std::thread::scope(|scope| {
+            let r = &registry;
+            let writer = scope.spawn(move || {
+                let scope_id = expected_a.clone();
+                let policy = if revoke {
+                    UpdateScope::Revoke(&scope_id)
+                } else {
+                    UpdateScope::Enrollment
+                };
+                r.book_writer().mutate_scoped(policy, move |before| {
+                    let mut book = before.unwrap();
+                    if revoke {
+                        let account = book
+                            .accounts
+                            .iter_mut()
+                            .find(|r| r.id == expected_a)
+                            .unwrap();
+                        account.status = Status::Revoked;
+                        account.revision = 2;
+                        book.catalogs.remove(&expected_a);
+                        book.routes.validations.remove(&expected_a);
+                        book.routes.published.remove(&expected_a).unwrap();
+                        book.routes.version += 1;
+                    } else {
+                        let mut draft = book.accounts[0].clone();
+                        draft.id = Uuid::new_v4().to_string();
+                        book.accounts.push(draft);
+                    }
+                    entered_tx.send(()).unwrap();
+                    commit_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok((book, Vec::new()))
+                })
+            });
+            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let held = Instant::now();
+            let reads = store.get_calls();
+            for _ in 0..COHORT {
+                let visible = registry.published_bindings_for("shared-public").unwrap();
+                assert_eq!(registry.recheck_binding(backup), Ok(()));
+                if revoke {
+                    assert_eq!(visible.as_slice(), std::slice::from_ref(backup));
+                    assert_eq!(
+                        registry.recheck_binding(primary),
+                        Err("account_revocation_pending")
+                    );
+                } else {
+                    assert_eq!(visible, original);
+                    assert_eq!(registry.recheck_binding(primary), Ok(()));
+                }
+            }
+            assert_eq!(store.get_calls(), reads);
+            writeln!(
+                std::io::stderr().lock(),
+                "plugin scoped transition: revoke={revoke} unaffected_rechecks={COHORT} \
+                 target_denials={} controller_hold_us={}",
+                if revoke { COHORT } else { 0 },
+                held.elapsed().as_micros()
+            )
+            .unwrap();
+            commit_tx.send(()).unwrap();
+            writer.join().unwrap().unwrap();
+        });
+        writeln!(
+            std::io::stderr().lock(),
+            "plugin scoped transition: revoke={revoke} elapsed_upper_us={}",
+            write_started.elapsed().as_micros()
+        )
+        .unwrap();
+        if !revoke {
+            assert_eq!(registry.recheck_binding(primary), Ok(()));
+            assert_eq!(registry.recheck_binding(backup), Ok(()));
+        }
+    }
+    let current = registry.published_bindings_for("shared-public").unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].account_id, backup.account_id);
+    assert_eq!(registry.recheck_binding(&current[0]), Ok(()));
+    // A plan acquired before a true authority-changing commit must be rebuilt.
+    assert_eq!(
+        registry.recheck_binding(backup),
+        Err("route_version_changed")
+    );
+    assert_eq!(
+        registry.recheck_binding(primary),
+        Err("route_version_changed")
+    );
+
+    // If a supposedly benign edit attempted to change official route
+    // membership, the pre-commit proof refuses it and no stale view survives.
+    let rejected = registry
+        .book_writer()
+        .mutate_scoped(UpdateScope::Enrollment, |prior| {
+            let mut book = prior.unwrap();
+            let mut draft = book.accounts[1].clone();
+            draft.id = Uuid::new_v4().to_string();
+            book.accounts.push(draft);
+            book.routes.channels.get_mut("scoped").unwrap().accounts[1].available = false;
+            Ok((book, Vec::new()))
+        });
+    assert!(matches!(
+        rejected.err().unwrap().downcast_ref::<Refusal>(),
+        Some(Refusal::Corrupt)
+    ));
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    registry.warm_route_snapshot().unwrap();
+    assert_eq!(
+        registry.published_bindings_for("shared-public").unwrap(),
+        current
+    );
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = registry.update_book_with_scope(UpdateScope::Enrollment, || {
+            panic!("simulate worker panic during a scoped publication");
+        });
+    }));
+    assert!(panicked.is_err());
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+}
