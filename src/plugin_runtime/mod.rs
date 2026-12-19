@@ -52,9 +52,11 @@ pub use assembly::{
 #[allow(unused_imports)]
 pub use auth::{
     invoke_provider_auth, invoke_provider_checkin, invoke_provider_checkin_readonly,
-    parse_checkin_report, parse_login_poll, parse_login_start, renewal_token_from_result,
-    CheckinClaimDecision, ProviderAuthBinding, ProviderAuthCall, ProviderAuthOutcome,
-    ProviderCheckinOutcome, ProviderCheckinReport, ProviderLoginPoll, ProviderLoginStart,
+    parse_checkin_report, parse_login_interaction, parse_login_poll, parse_login_start,
+    parse_models_list, renewal_token_from_result, CheckinClaimDecision, ProviderAuthBinding,
+    ProviderAuthCall, ProviderAuthOutcome, ProviderCheckinOutcome, ProviderCheckinReport,
+    ProviderInteractionField, ProviderInteractionOption, ProviderLoginInteraction,
+    ProviderLoginPoll, ProviderLoginStart,
 };
 #[allow(unused_imports)]
 pub use collector::{CollectorHost, PathGuard};

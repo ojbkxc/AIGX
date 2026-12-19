@@ -355,13 +355,28 @@ pub fn uninstall_runner(
     registry.uninstall(plugin_id)
 }
 
-/// Server-side account lookup answering the runtime `account.get` host call.
-/// Implementations must return `None` unless the account is active, belongs to
-/// the tenant, still matches `account_generation` and its provider is eligible
-/// for dispatch. The returned record is consumed only by the parent-side host
-/// bridge and must never be logged or exposed to browser callers.
+/// Server-side account lookup answering the runtime `account.get` host call and
+/// CAS updates for `account.update`. Implementations must return `None` unless
+/// the account is active, belongs to the tenant, still matches
+/// `account_generation` and its provider is eligible for dispatch. The returned
+/// record is consumed only by the parent-side host bridge and must never be
+/// logged or exposed to browser callers.
 pub trait RuntimeAccountResolver: Send + Sync {
     fn resolve_account(&self, context: &InvocationContext) -> Option<Value>;
+
+    /// CAS update of the stored credential material for `account.update`.
+    /// Returns `Ok(true)` when the stored material matched `expect` and was
+    /// replaced, `Ok(false)` on a CAS mismatch. Errors must be fixed strings
+    /// and must never include parameters, credentials or internal error text.
+    fn update_account(
+        &self,
+        _context: &InvocationContext,
+        _expect: Value,
+        _secret: Value,
+        _public: Value,
+    ) -> Result<bool, String> {
+        Err("account update is not supported".to_owned())
+    }
 }
 
 /// Minimal view of the server-side sealed provider account store
@@ -371,8 +386,12 @@ pub trait RuntimeAccountResolver: Send + Sync {
 ///   expiry/source-lock checks) returning the account's provider id;
 /// - [`sealed_credential_material`](Self::sealed_credential_material) to P4
 ///   `reveal_credential` (decrypted normalized account JSON: secret + public +
-///   identity). Both must fail closed on any mismatch or storage error; errors
-///   must never embed credential material.
+///   identity);
+/// - [`update_credential_material`](Self::update_credential_material) to the
+///   server-side `update_credential_cas` (`Updated => true`, `NotUpdated =>
+///   false`).
+/// All operations must fail closed on any mismatch or storage error; errors
+/// must never embed credential material or parameters.
 pub trait SealedProviderAccountBook: Send + Sync {
     fn eligible_provider(
         &self,
@@ -388,6 +407,22 @@ pub trait SealedProviderAccountBook: Send + Sync {
         account_id: &str,
         expected_generation: u64,
     ) -> Result<String, String>;
+
+    /// CAS update of the stored credential material: `expect` is the expected
+    /// previous material (object), `secret`/`public` the new values. Returns
+    /// `Ok(true)` on update, `Ok(false)` on CAS mismatch. The default refuses
+    /// updates so read-only implementations remain valid.
+    fn update_credential_material(
+        &self,
+        _tenant_id: &str,
+        _account_id: &str,
+        _account_generation: u64,
+        _expect: Value,
+        _secret: Value,
+        _public: Value,
+    ) -> Result<bool, String> {
+        Err("account update is not supported".to_owned())
+    }
 }
 
 /// Default [`RuntimeAccountResolver`] over a sealed provider account book.
@@ -430,6 +465,43 @@ impl<B: SealedProviderAccountBook + 'static> RuntimeAccountResolver for SealedAc
             )
             .ok()?;
         build_runtime_account_record(&context.account_id, &provider, &material).ok()
+    }
+
+    fn update_account(
+        &self,
+        context: &InvocationContext,
+        expect: Value,
+        secret: Value,
+        public: Value,
+    ) -> Result<bool, String> {
+        if context.tenant_id.is_empty()
+            || context.account_id.is_empty()
+            || context.account_generation == 0
+        {
+            return Err("account update context is invalid".to_owned());
+        }
+        let provider = self
+            .book
+            .eligible_provider(
+                &context.tenant_id,
+                &context.account_id,
+                context.account_generation,
+                context.source_lock.as_deref(),
+            )
+            .map_err(|_| "account is not eligible for update".to_owned())?;
+        if provider.trim().is_empty() {
+            return Err("account is not eligible for update".to_owned());
+        }
+        self.book
+            .update_credential_material(
+                &context.tenant_id,
+                &context.account_id,
+                context.account_generation,
+                expect,
+                secret,
+                public,
+            )
+            .map_err(|_| "account update failed".to_owned())
     }
 }
 
@@ -544,17 +616,25 @@ pub fn build_runtime_account_record(
     Ok(Value::Object(record))
 }
 
-/// Host bridge wrapper that resolves `account.get` from the per-invocation
-/// context via a [`RuntimeAccountResolver`] and delegates every other call to
-/// the inner host (typically [`ProviderHost`]).
+/// Host bridge wrapper that resolves `account.get` and mediates
+/// `account.update` from the per-invocation context via a
+/// [`RuntimeAccountResolver`] and delegates every other call to the inner host
+/// (typically [`ProviderHost`]).
 ///
-/// `account.update` and `state.*` stay explicitly unimplemented so plugins
-/// cannot bypass the server-side account-store CAS/generation fences.
+/// `account.update` validates the A2A CAS parameters, re-checks provider
+/// eligibility in the resolver and never forwards parameters, credentials or
+/// internal error text back to the worker. `state.*` stay explicitly
+/// unimplemented so plugins cannot bypass the server-side account-store
+/// CAS/generation fences.
 pub struct AccountResolvingHostBridge {
     inner: Arc<dyn HostBridge>,
     accounts: Arc<dyn RuntimeAccountResolver>,
     policy: Arc<PermissionPolicy>,
 }
+
+/// A2A `account.update` payload ceilings.
+const MAX_ACCOUNT_UPDATE_PARAMS_BYTES: usize = 512 * 1024;
+const MAX_ACCOUNT_UPDATE_EXPECT_BYTES: usize = 256 * 1024;
 
 impl AccountResolvingHostBridge {
     pub fn new(
@@ -568,6 +648,65 @@ impl AccountResolvingHostBridge {
             policy,
         }
     }
+}
+
+/// Validate the A2A `account.update` CAS payload and normalize `expect` (which
+/// may be an inline object or a JSON-encoded object string) to an object.
+/// Every failure uses a fixed message that never echoes caller input.
+fn parse_account_update_params(params: &Value) -> Result<(Value, Value, Value), HostFailure> {
+    let Some(object) = params.as_object() else {
+        return Err(HostFailure::bad_params(
+            "account.update params must be a JSON object",
+        ));
+    };
+    if params.to_string().len() > MAX_ACCOUNT_UPDATE_PARAMS_BYTES {
+        return Err(HostFailure::bad_params(
+            "account.update params exceed the size limit",
+        ));
+    }
+    let secret = match object.get("secret") {
+        Some(value @ Value::Object(_)) => value.clone(),
+        _ => {
+            return Err(HostFailure::bad_params(
+                "account.update secret and public must be JSON objects",
+            ))
+        }
+    };
+    let public = match object.get("public") {
+        Some(value @ Value::Object(_)) => value.clone(),
+        _ => {
+            return Err(HostFailure::bad_params(
+                "account.update secret and public must be JSON objects",
+            ))
+        }
+    };
+    let expect = match object.get("expect") {
+        Some(value @ Value::Object(_)) => value.clone(),
+        Some(Value::String(encoded)) => {
+            if encoded.len() > MAX_ACCOUNT_UPDATE_EXPECT_BYTES {
+                return Err(HostFailure::bad_params(
+                    "account.update expect exceeds the size limit",
+                ));
+            }
+            let parsed: Value = serde_json::from_str(encoded).map_err(|_| {
+                HostFailure::bad_params(
+                    "account.update expect must be a JSON object or encoded object",
+                )
+            })?;
+            if !parsed.is_object() {
+                return Err(HostFailure::bad_params(
+                    "account.update expect must be a JSON object or encoded object",
+                ));
+            }
+            parsed
+        }
+        _ => {
+            return Err(HostFailure::bad_params(
+                "account.update expect must be a JSON object or encoded object",
+            ))
+        }
+    };
+    Ok((expect, secret, public))
 }
 
 #[async_trait]
@@ -599,9 +738,29 @@ impl HostBridge for AccountResolvingHostBridge {
                     HostFailure::forbidden("no active account record for this invocation")
                 })
             }
-            "account.update" => Err(HostFailure::unimplemented(
-                "account updates require the host account store CAS",
-            )),
+            "account.update" => {
+                if !self.policy.family.is_wasm_provider()
+                    || !self.policy.allows_capability("accounts.cas.v1")
+                {
+                    return Err(HostFailure::forbidden(
+                        "plugin did not declare accounts.cas.v1 for this provider family",
+                    ));
+                }
+                let Some(context) = request.context.clone() else {
+                    return Err(HostFailure::forbidden(
+                        "account.update requires an invocation context",
+                    ));
+                };
+                let (expect, secret, public) = parse_account_update_params(&request.params)?;
+                let accounts = self.accounts.clone();
+                let updated = tokio::task::spawn_blocking(move || {
+                    accounts.update_account(&context, expect, secret, public)
+                })
+                .await
+                .map_err(|_| HostFailure::failed("account update task did not complete"))?;
+                let updated = updated.map_err(|_| HostFailure::failed("account update failed"))?;
+                Ok(json!({ "updated": updated }))
+            }
             "state.get" | "state.compare_exchange" => Err(HostFailure::unimplemented(
                 "plugin state storage is not configured for this host",
             )),
@@ -611,9 +770,10 @@ impl HostBridge for AccountResolvingHostBridge {
 }
 
 /// Ready-to-install provider host bridge: standard [`ProviderHost`] mediation
-/// plus per-invocation `account.get` resolution. Credentials resolved here stay
-/// in the server-side account store; the only credential-bearing output is the
-/// A2A `account.get` host reply for an eligible, generation-matched account.
+/// plus per-invocation `account.get` resolution and `account.update` CAS
+/// mediation. Credentials resolved here stay in the server-side account store;
+/// the only credential-bearing output is the A2A `account.get` host reply for
+/// an eligible, generation-matched account.
 pub fn provider_host_bridge(
     policy: Arc<PermissionPolicy>,
     accounts: Arc<dyn RuntimeAccountResolver>,
@@ -634,10 +794,10 @@ pub fn provider_host_bridge(
 /// `install.bridge` is replaced by
 /// `provider_host_bridge(Arc::new(install.policy.clone()), sealed_account_resolver(book))`,
 /// so `account.get` resolves only for eligible generation-matched accounts and
-/// `account.update`/`state.*` remain unimplemented. Package bytes, approved
-/// digests and the matching [`PermissionPolicy`] still come from
-/// [`ApprovedRunnerInstall`] and are verified exactly as for
-/// [`install_approved_runner`].
+/// `account.update` performs a server-side CAS (`state.*` remain
+/// unimplemented). Package bytes, approved digests and the matching
+/// [`PermissionPolicy`] still come from [`ApprovedRunnerInstall`] and are
+/// verified exactly as for [`install_approved_runner`].
 pub fn install_approved_provider_runner<B: SealedProviderAccountBook + 'static>(
     registry: &RunnerRegistry,
     install: ApprovedRunnerInstall,
@@ -999,7 +1159,9 @@ mod tests {
     struct FakeBook {
         provider: Result<String, String>,
         material: Result<String, String>,
+        update: Result<bool, String>,
         calls: Mutex<Vec<(String, String, u64, Option<String>)>>,
+        updates: Mutex<Vec<(String, String, u64, Value, Value, Value)>>,
     }
 
     impl FakeBook {
@@ -1007,7 +1169,9 @@ mod tests {
             Self {
                 provider: Ok(provider.to_string()),
                 material: Ok(material.to_string()),
+                update: Ok(true),
                 calls: Mutex::new(Vec::new()),
+                updates: Mutex::new(Vec::new()),
             }
         }
     }
@@ -1036,6 +1200,26 @@ mod tests {
             _expected_generation: u64,
         ) -> Result<String, String> {
             self.material.clone()
+        }
+
+        fn update_credential_material(
+            &self,
+            tenant_id: &str,
+            account_id: &str,
+            account_generation: u64,
+            expect: Value,
+            secret: Value,
+            public: Value,
+        ) -> Result<bool, String> {
+            self.updates.lock().unwrap().push((
+                tenant_id.to_string(),
+                account_id.to_string(),
+                account_generation,
+                expect,
+                secret,
+                public,
+            ));
+            self.update.clone()
         }
     }
 
@@ -1094,7 +1278,9 @@ mod tests {
         let ineligible = Arc::new(FakeBook {
             provider: Err("generation_stale".to_string()),
             material: Ok(json!({"secret": {"token": "x"}}).to_string()),
+            update: Ok(true),
             calls: Mutex::new(Vec::new()),
+            updates: Mutex::new(Vec::new()),
         });
         assert!(SealedAccountResolver::new(ineligible)
             .resolve_account(&account_context())
@@ -1103,7 +1289,9 @@ mod tests {
         let empty_provider = Arc::new(FakeBook {
             provider: Ok(String::new()),
             material: Ok(json!({"secret": {"token": "x"}}).to_string()),
+            update: Ok(true),
             calls: Mutex::new(Vec::new()),
+            updates: Mutex::new(Vec::new()),
         });
         assert!(SealedAccountResolver::new(empty_provider)
             .resolve_account(&account_context())
@@ -1112,7 +1300,9 @@ mod tests {
         let no_material = Arc::new(FakeBook {
             provider: Ok("demo".to_string()),
             material: Err("conflict".to_string()),
+            update: Ok(true),
             calls: Mutex::new(Vec::new()),
+            updates: Mutex::new(Vec::new()),
         });
         assert!(SealedAccountResolver::new(no_material)
             .resolve_account(&account_context())
@@ -1131,7 +1321,9 @@ mod tests {
             let bad = Arc::new(FakeBook {
                 provider: Ok("demo".to_string()),
                 material: Ok(bad_material),
+                update: Ok(true),
                 calls: Mutex::new(Vec::new()),
+                updates: Mutex::new(Vec::new()),
             });
             assert!(SealedAccountResolver::new(bad)
                 .resolve_account(&account_context())
@@ -1166,12 +1358,45 @@ mod tests {
     struct FakeResolver {
         resolved: Option<Value>,
         seen: Mutex<Vec<InvocationContext>>,
+        update: Result<bool, String>,
+        updates: Mutex<Vec<(InvocationContext, Value, Value, Value)>>,
+    }
+
+    impl FakeResolver {
+        fn new(resolved: Option<Value>) -> Self {
+            Self {
+                resolved,
+                seen: Mutex::new(Vec::new()),
+                update: Ok(true),
+                updates: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn with_update(resolved: Option<Value>, update: Result<bool, String>) -> Self {
+            let mut resolver = Self::new(resolved);
+            resolver.update = update;
+            resolver
+        }
     }
 
     impl RuntimeAccountResolver for FakeResolver {
         fn resolve_account(&self, context: &InvocationContext) -> Option<Value> {
             self.seen.lock().unwrap().push(context.clone());
             self.resolved.clone()
+        }
+
+        fn update_account(
+            &self,
+            context: &InvocationContext,
+            expect: Value,
+            secret: Value,
+            public: Value,
+        ) -> Result<bool, String> {
+            self.updates
+                .lock()
+                .unwrap()
+                .push((context.clone(), expect, secret, public));
+            self.update.clone()
         }
     }
 
@@ -1186,10 +1411,9 @@ mod tests {
 
     #[tokio::test]
     async fn account_bridge_checks_context_capability_and_delegates_other_calls() {
-        let resolver = Arc::new(FakeResolver {
-            resolved: Some(json!({"id": "acc-1", "secret": "opaque"})),
-            seen: Mutex::new(Vec::new()),
-        });
+        let resolver = Arc::new(FakeResolver::new(Some(
+            json!({"id": "acc-1", "secret": "opaque"}),
+        )));
         let mut policy = wasm_policy(PluginFamily::AgentWasm);
         policy.capabilities.insert("clock.v1".to_string());
         let policy = Arc::new(policy);
@@ -1227,10 +1451,7 @@ mod tests {
         assert_eq!(denied.code, failure_code::FORBIDDEN);
 
         // Unresolved accounts fail closed.
-        let unresolved = Arc::new(FakeResolver {
-            resolved: None,
-            seen: Mutex::new(Vec::new()),
-        });
+        let unresolved = Arc::new(FakeResolver::new(None));
         let bridge_unresolved =
             AccountResolvingHostBridge::new(Arc::new(EchoHost), unresolved, policy.clone());
         let denied = bridge_unresolved
@@ -1239,8 +1460,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(denied.code, failure_code::FORBIDDEN);
 
-        // account.update and state.* stay unimplemented even with a context.
-        for method in ["account.update", "state.get", "state.compare_exchange"] {
+        // state.* stay unimplemented even with a context.
+        for method in ["state.get", "state.compare_exchange"] {
             let err = bridge
                 .call(HostCallRequest::new(method, json!({})).with_context(context.clone()))
                 .await
@@ -1261,16 +1482,13 @@ mod tests {
         let mut policy = wasm_policy(PluginFamily::AgentWasm);
         policy.capabilities.insert("clock.v1".to_string());
         let policy = Arc::new(policy);
-        let resolver = Arc::new(FakeResolver {
-            resolved: Some(json!({
-                "id": "acc-1",
-                "provider": "demo",
-                "identity": "user@example.com",
-                "secret": {"accessToken": "tok"},
-                "public": {}
-            })),
-            seen: Mutex::new(Vec::new()),
-        });
+        let resolver = Arc::new(FakeResolver::new(Some(json!({
+            "id": "acc-1",
+            "provider": "demo",
+            "identity": "user@example.com",
+            "secret": {"accessToken": "tok"},
+            "public": {}
+        }))));
         let bridge = provider_host_bridge(policy, resolver.clone());
 
         let now = bridge
@@ -1285,10 +1503,26 @@ mod tests {
         assert_eq!(record["secret"], json!({"accessToken": "tok"}));
         assert_eq!(resolver.seen.lock().unwrap().len(), 1);
         let update = bridge
-            .call(HostCallRequest::new("account.update", json!({})).with_context(account_context()))
+            .call(
+                HostCallRequest::new(
+                    "account.update",
+                    json!({
+                        "expect": {"secret": {"accessToken": "tok"}},
+                        "secret": {"accessToken": "new-tok"},
+                        "public": {"name": "updated"},
+                    }),
+                )
+                .with_context(account_context()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update, json!({"updated": true}));
+        assert_eq!(resolver.updates.lock().unwrap().len(), 1);
+        let state = bridge
+            .call(HostCallRequest::new("state.get", json!({})).with_context(account_context()))
             .await
             .unwrap_err();
-        assert_eq!(update.code, "unimplemented");
+        assert_eq!(state.code, "unimplemented");
     }
 
     #[test]
@@ -1334,5 +1568,333 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, failure_code::INVALID_REQUEST);
+    }
+
+    #[test]
+    fn sealed_resolver_update_account_rechecks_eligibility_and_sanitizes_errors() {
+        let book = Arc::new(FakeBook::new("demo", json!({"secret": {"token": "x"}})));
+        let resolver = SealedAccountResolver::new(book.clone());
+        let expect = json!({"secret": {"accessToken": "old-secret-marker"}});
+        let secret = json!({"accessToken": "new-secret-marker"});
+        let public = json!({"name": "acct"});
+        assert!(resolver
+            .update_account(
+                &account_context(),
+                expect.clone(),
+                secret.clone(),
+                public.clone()
+            )
+            .unwrap());
+        {
+            let updates = book.updates.lock().unwrap();
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0].0, "default");
+            assert_eq!(updates[0].1, "acc-1");
+            assert_eq!(updates[0].2, 3);
+            assert_eq!(updates[0].3, expect);
+            assert_eq!(updates[0].4, secret);
+            assert_eq!(updates[0].5, public);
+        }
+        {
+            let calls = book.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "default");
+            assert_eq!(calls[0].1, "acc-1");
+            assert_eq!(calls[0].2, 3);
+            assert_eq!(calls[0].3.as_deref(), Some("lock-abc"));
+        }
+
+        let mut no_tenant = account_context();
+        no_tenant.tenant_id.clear();
+        let mut no_account = account_context();
+        no_account.account_id.clear();
+        let mut zero_generation = account_context();
+        zero_generation.account_generation = 0;
+        for bad in [no_tenant, no_account, zero_generation] {
+            let err = resolver
+                .update_account(&bad, expect.clone(), secret.clone(), public.clone())
+                .unwrap_err();
+            assert_eq!(err, "account update context is invalid");
+        }
+        assert_eq!(book.calls.lock().unwrap().len(), 1);
+        assert_eq!(book.updates.lock().unwrap().len(), 1);
+
+        // Eligibility re-check fails closed with a fixed error and never calls
+        // the book's update path; the book's error text is not echoed.
+        let ineligible = Arc::new(FakeBook {
+            provider: Err("generation_stale old-secret-marker".to_string()),
+            material: Ok(String::new()),
+            update: Ok(true),
+            calls: Mutex::new(Vec::new()),
+            updates: Mutex::new(Vec::new()),
+        });
+        let err = SealedAccountResolver::new(ineligible.clone())
+            .update_account(
+                &account_context(),
+                expect.clone(),
+                secret.clone(),
+                public.clone(),
+            )
+            .unwrap_err();
+        assert_eq!(err, "account is not eligible for update");
+        assert!(!err.contains("secret-marker"));
+        assert!(ineligible.updates.lock().unwrap().is_empty());
+
+        let empty_provider = Arc::new(FakeBook {
+            provider: Ok("  ".to_string()),
+            material: Ok(String::new()),
+            update: Ok(true),
+            calls: Mutex::new(Vec::new()),
+            updates: Mutex::new(Vec::new()),
+        });
+        let err = SealedAccountResolver::new(empty_provider)
+            .update_account(
+                &account_context(),
+                expect.clone(),
+                secret.clone(),
+                public.clone(),
+            )
+            .unwrap_err();
+        assert_eq!(err, "account is not eligible for update");
+
+        // CAS mismatch maps to Ok(false).
+        let mismatched = Arc::new(FakeBook {
+            provider: Ok("demo".to_string()),
+            material: Ok(String::new()),
+            update: Ok(false),
+            calls: Mutex::new(Vec::new()),
+            updates: Mutex::new(Vec::new()),
+        });
+        assert!(!SealedAccountResolver::new(mismatched)
+            .update_account(
+                &account_context(),
+                expect.clone(),
+                secret.clone(),
+                public.clone()
+            )
+            .unwrap());
+
+        // Book errors are replaced with a fixed message (no marker leakage).
+        let failing = Arc::new(FakeBook {
+            provider: Ok("demo".to_string()),
+            material: Ok(String::new()),
+            update: Err("internal boom new-secret-marker".to_string()),
+            calls: Mutex::new(Vec::new()),
+            updates: Mutex::new(Vec::new()),
+        });
+        let err = SealedAccountResolver::new(failing)
+            .update_account(&account_context(), expect, secret, public)
+            .unwrap_err();
+        assert_eq!(err, "account update failed");
+        assert!(!err.contains("secret-marker"));
+    }
+
+    #[tokio::test]
+    async fn account_update_bridge_validates_params_results_and_never_leaks_secrets() {
+        let policy = Arc::new(wasm_policy(PluginFamily::AgentWasm));
+        let resolver = Arc::new(FakeResolver::new(None));
+        let bridge =
+            AccountResolvingHostBridge::new(Arc::new(EchoHost), resolver.clone(), policy.clone());
+        let context = account_context();
+        let valid = json!({
+            "expect": {"secret": {"accessToken": "old-secret-marker"}},
+            "secret": {"accessToken": "new-secret-marker"},
+            "public": {"name": "acct", "plan": "pro"},
+        });
+
+        // Missing capability, wrong family or missing context fail closed
+        // before any params are inspected and never reach the resolver.
+        let no_capability = Arc::new(PermissionPolicy::empty(PluginFamily::AgentWasm));
+        let restricted =
+            AccountResolvingHostBridge::new(Arc::new(EchoHost), resolver.clone(), no_capability);
+        let err = restricted
+            .call(
+                HostCallRequest::new("account.update", valid.clone()).with_context(context.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, failure_code::FORBIDDEN);
+        let task_bridge = AccountResolvingHostBridge::new(
+            Arc::new(EchoHost),
+            resolver.clone(),
+            Arc::new(wasm_policy(PluginFamily::QuickJsTask)),
+        );
+        let err = task_bridge
+            .call(
+                HostCallRequest::new("account.update", valid.clone()).with_context(context.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, failure_code::FORBIDDEN);
+        let err = bridge
+            .call(HostCallRequest::new("account.update", valid.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, failure_code::FORBIDDEN);
+        assert!(resolver.updates.lock().unwrap().is_empty());
+
+        // Success returns {"updated": true} and forwards normalized objects.
+        let response = bridge
+            .call(
+                HostCallRequest::new("account.update", valid.clone()).with_context(context.clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response, json!({"updated": true}));
+        {
+            let updates = resolver.updates.lock().unwrap();
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0].0, context);
+            assert_eq!(updates[0].1, valid["expect"]);
+            assert_eq!(updates[0].2, valid["secret"]);
+            assert_eq!(updates[0].3, valid["public"]);
+        }
+
+        // Legacy `expect` encoded as a JSON string is decoded to an object.
+        let encoded_expect = json!({"secret": {"accessToken": "old-encoded-marker"}});
+        let legacy = json!({
+            "expect": encoded_expect.to_string(),
+            "secret": {"accessToken": "new-encoded-marker"},
+            "public": {},
+        });
+        let response = bridge
+            .call(HostCallRequest::new("account.update", legacy).with_context(context.clone()))
+            .await
+            .unwrap();
+        assert_eq!(response, json!({"updated": true}));
+        let stored_expect = resolver.updates.lock().unwrap()[1].1.clone();
+        assert_eq!(stored_expect, encoded_expect);
+
+        // CAS mismatch is a normal result, not an error.
+        let mismatch = Arc::new(FakeResolver::with_update(None, Ok(false)));
+        let mismatch_bridge =
+            AccountResolvingHostBridge::new(Arc::new(EchoHost), mismatch.clone(), policy.clone());
+        let response = mismatch_bridge
+            .call(
+                HostCallRequest::new("account.update", valid.clone()).with_context(context.clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response, json!({"updated": false}));
+        assert_eq!(mismatch.updates.lock().unwrap().len(), 1);
+
+        // Resolver errors map to a fixed failure with no marker leakage.
+        let failing = Arc::new(FakeResolver::with_update(
+            None,
+            Err("internal failure new-secret-marker".to_string()),
+        ));
+        let failing_bridge =
+            AccountResolvingHostBridge::new(Arc::new(EchoHost), failing.clone(), policy.clone());
+        let err = failing_bridge
+            .call(
+                HostCallRequest::new("account.update", valid.clone()).with_context(context.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "failed");
+        assert_eq!(err.message, "account update failed");
+        assert!(!err.message.contains("secret-marker"));
+        assert_eq!(failing.updates.lock().unwrap().len(), 1);
+
+        // Invalid payload shapes fail with fixed bad_params messages and never
+        // reach the resolver, regardless of secrets embedded in the payload.
+        let before = resolver.updates.lock().unwrap().len();
+        for params in [
+            json!("not-an-object"),
+            json!([]),
+            json!({"secret": {"x": 1}, "public": {}}),
+            json!({"expect": {}, "public": {}}),
+            json!({"expect": {}, "secret": {}}),
+            json!({"expect": {}, "secret": "not-an-object", "public": {}}),
+            json!({"expect": {}, "secret": {}, "public": []}),
+            json!({"expect": null, "secret": {}, "public": {}}),
+            json!({"expect": 7, "secret": {}, "public": {}}),
+            json!({"expect": "not-json-secret-marker", "secret": {}, "public": {}}),
+            json!({"expect": "[1,2]", "secret": {}, "public": {}}),
+        ] {
+            let err = bridge
+                .call(HostCallRequest::new("account.update", params).with_context(context.clone()))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "bad_params");
+            assert!(!err.message.contains("secret-marker"));
+        }
+        // Encoded expect over 256 KiB is rejected before parsing.
+        let big_expect = format!("{{\"blob\":\"{}\"}}", "x".repeat(256 * 1024));
+        let err = bridge
+            .call(
+                HostCallRequest::new(
+                    "account.update",
+                    json!({"expect": big_expect, "secret": {}, "public": {}}),
+                )
+                .with_context(context.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "bad_params");
+        // Whole params serialization over 512 KiB is rejected.
+        let big_params = json!({
+            "expect": {},
+            "secret": {"blob": "x".repeat(512 * 1024)},
+            "public": {},
+        });
+        let err = bridge
+            .call(HostCallRequest::new("account.update", big_params).with_context(context.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "bad_params");
+        assert_eq!(resolver.updates.lock().unwrap().len(), before);
+
+        // State endpoints remain unimplemented.
+        for method in ["state.get", "state.compare_exchange"] {
+            let err = bridge
+                .call(HostCallRequest::new(method, json!({})).with_context(context.clone()))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "unimplemented");
+        }
+    }
+
+    struct ReadOnlyBook;
+
+    impl SealedProviderAccountBook for ReadOnlyBook {
+        fn eligible_provider(
+            &self,
+            _tenant_id: &str,
+            _account_id: &str,
+            _account_generation: u64,
+            _source_lock: Option<&str>,
+        ) -> Result<String, String> {
+            Ok("demo".to_string())
+        }
+
+        fn sealed_credential_material(
+            &self,
+            _tenant_id: &str,
+            _account_id: &str,
+            _expected_generation: u64,
+        ) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    struct ReadOnlyResolver;
+
+    impl RuntimeAccountResolver for ReadOnlyResolver {
+        fn resolve_account(&self, _context: &InvocationContext) -> Option<Value> {
+            None
+        }
+    }
+
+    #[test]
+    fn trait_defaults_reject_account_update() {
+        let err = SealedAccountResolver::new(Arc::new(ReadOnlyBook))
+            .update_account(&account_context(), json!({}), json!({}), json!({}))
+            .unwrap_err();
+        assert_eq!(err, "account update failed");
+        let err = ReadOnlyResolver
+            .update_account(&account_context(), json!({}), json!({}), json!({}))
+            .unwrap_err();
+        assert_eq!(err, "account update is not supported");
     }
 }

@@ -291,6 +291,8 @@ struct HttpHandle {
 /// Only `clock.v1`, `runtime.*`, `random.v1`, `chat.stream.v1`, `http.v1` and
 /// read-only `accounts.cas.v1` (explicitly injected account record) are
 /// served. Filesystem/env/credential access is absent by construction.
+/// `account.update` stays unimplemented here: the server-side CAS is mediated
+/// by `AccountResolvingHostBridge` before any call reaches this inner host.
 pub struct ProviderHost {
     policy: Arc<PermissionPolicy>,
     account: Option<Value>,
@@ -600,6 +602,8 @@ impl HostBridge for ProviderHost {
                 };
                 Ok(account.clone())
             }
+            // Mediated by AccountResolvingHostBridge (server-side CAS); a bare
+            // ProviderHost has no account store and must never confirm updates.
             "account.update" => Err(HostFailure::unimplemented(
                 "account updates require the host account store CAS",
             )),

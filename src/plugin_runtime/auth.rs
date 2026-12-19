@@ -19,6 +19,7 @@
 //!   supervisor kills the worker; callers must still check
 //!   [`ProviderAuthBinding::commit_allowed`] before persisting a late result.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -381,6 +382,250 @@ pub fn parse_login_start(result: &Value) -> Result<ProviderLoginStart, RuntimeFa
 pub fn parse_login_poll(result: &Value) -> Result<ProviderLoginPoll, RuntimeFailure> {
     serde_json::from_value(result.clone())
         .map_err(|_| RuntimeFailure::protocol("login poll result shape is invalid"))
+}
+
+/// One selectable option of an interactive login field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderInteractionOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// One validated interactive login field (A2A `Interaction.fields` item).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderInteractionField {
+    pub key: String,
+    pub label: String,
+    /// Wire field `type`, restricted to `text` or `select`.
+    pub kind: String,
+    pub secret: bool,
+    pub optional: bool,
+    pub options: Vec<ProviderInteractionOption>,
+}
+
+/// Validated interactive login step. Captcha/QR content is intentionally not
+/// exposed here; only their presence is reported.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderLoginInteraction {
+    pub id: String,
+    pub title: String,
+    pub message: String,
+    pub fields: Vec<ProviderInteractionField>,
+    pub has_captcha: bool,
+    pub has_qr: bool,
+}
+
+fn interaction_protocol_error() -> RuntimeFailure {
+    RuntimeFailure::protocol("login interaction shape is invalid")
+}
+
+fn models_list_protocol_error() -> RuntimeFailure {
+    RuntimeFailure::protocol("models.list result shape is invalid")
+}
+
+fn has_no_control_chars(value: &str) -> bool {
+    !value.chars().any(char::is_control)
+}
+
+fn has_only_keys(object: &serde_json::Map<String, Value>, allowed: &[&str]) -> bool {
+    object.keys().all(|key| allowed.contains(&key.as_str()))
+}
+
+/// Strictly validate an A2A `Interaction` shape returned by `login.poll` /
+/// `login.submit` / `login.callback` / `login.interaction`.
+///
+/// Rejects unknown fields, duplicate or dangerous keys (`__proto__`,
+/// `constructor`, `prototype`), malformed options and oversized values. Only
+/// `has_captcha`/`has_qr` presence flags are returned for captcha/QR objects;
+/// their content is never surfaced.
+pub fn parse_login_interaction(value: &Value) -> Result<ProviderLoginInteraction, RuntimeFailure> {
+    let err = interaction_protocol_error;
+    let Some(object) = value.as_object() else {
+        return Err(err());
+    };
+    if !has_only_keys(
+        object,
+        &["id", "title", "message", "fields", "captcha", "qr"],
+    ) {
+        return Err(err());
+    }
+    let id = match object.get("id") {
+        Some(Value::String(id))
+            if !id.is_empty() && id.len() <= 128 && has_no_control_chars(id) =>
+        {
+            id.clone()
+        }
+        _ => return Err(err()),
+    };
+    let title = match object.get("title") {
+        Some(Value::String(title)) if title.len() <= 256 => title.clone(),
+        _ => return Err(err()),
+    };
+    let message = match object.get("message") {
+        None => String::new(),
+        Some(Value::String(message)) if message.len() <= 8192 => message.clone(),
+        _ => return Err(err()),
+    };
+    let fields = match object.get("fields") {
+        None => Vec::new(),
+        Some(Value::Array(items)) if items.len() <= 16 => {
+            let mut seen = HashSet::new();
+            let mut fields = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(field) = item.as_object() else {
+                    return Err(err());
+                };
+                if !has_only_keys(
+                    field,
+                    &["key", "label", "type", "secret", "optional", "options"],
+                ) {
+                    return Err(err());
+                }
+                let key = match field.get("key") {
+                    Some(Value::String(key))
+                        if !key.is_empty()
+                            && key.len() <= 64
+                            && key.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+                            })
+                            && !matches!(
+                                key.as_str(),
+                                "__proto__" | "constructor" | "prototype"
+                            ) =>
+                    {
+                        if !seen.insert(key.clone()) {
+                            return Err(err());
+                        }
+                        key.clone()
+                    }
+                    _ => return Err(err()),
+                };
+                let label = match field.get("label") {
+                    Some(Value::String(label)) if label.len() <= 256 => label.clone(),
+                    _ => return Err(err()),
+                };
+                let kind = match field.get("type") {
+                    Some(Value::String(kind)) if matches!(kind.as_str(), "text" | "select") => {
+                        kind.clone()
+                    }
+                    _ => return Err(err()),
+                };
+                let secret = match field.get("secret") {
+                    None => false,
+                    Some(Value::Bool(secret)) => *secret,
+                    _ => return Err(err()),
+                };
+                let optional = match field.get("optional") {
+                    None => false,
+                    Some(Value::Bool(optional)) => *optional,
+                    _ => return Err(err()),
+                };
+                let options = match field.get("options") {
+                    None => Vec::new(),
+                    Some(Value::Array(items)) if items.len() <= 64 => {
+                        let mut options = Vec::with_capacity(items.len());
+                        for item in items {
+                            let Some(option) = item.as_object() else {
+                                return Err(err());
+                            };
+                            if !has_only_keys(option, &["value", "label"]) {
+                                return Err(err());
+                            }
+                            let value = match option.get("value") {
+                                Some(Value::String(value)) if value.len() <= 1024 => value.clone(),
+                                _ => return Err(err()),
+                            };
+                            let label = match option.get("label") {
+                                Some(Value::String(label)) if label.len() <= 256 => label.clone(),
+                                _ => return Err(err()),
+                            };
+                            options.push(ProviderInteractionOption { value, label });
+                        }
+                        options
+                    }
+                    _ => return Err(err()),
+                };
+                if kind == "select" && options.is_empty() {
+                    return Err(err());
+                }
+                fields.push(ProviderInteractionField {
+                    key,
+                    label,
+                    kind,
+                    secret,
+                    optional,
+                    options,
+                });
+            }
+            fields
+        }
+        _ => return Err(err()),
+    };
+    let has_captcha = match object.get("captcha") {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(_)) => true,
+        _ => return Err(err()),
+    };
+    let has_qr = match object.get("qr") {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(_)) => true,
+        _ => return Err(err()),
+    };
+    Ok(ProviderLoginInteraction {
+        id,
+        title,
+        message,
+        fields,
+        has_captcha,
+        has_qr,
+    })
+}
+
+/// Validate an A2A `models.list` result and return the ordered model ids.
+///
+/// Requires `meta.remote == true` and a non-negative integer
+/// `meta.refreshed_at`; each model must be an object with a non-empty,
+/// control-free `id` (<=512 bytes). Empty lists are allowed (callers decide
+/// whether a provider legitimately has no models). Duplicate ids are preserved
+/// in order for the caller/registry to validate.
+pub fn parse_models_list(result: &Value) -> Result<Vec<String>, RuntimeFailure> {
+    let err = models_list_protocol_error;
+    let Some(object) = result.as_object() else {
+        return Err(err());
+    };
+    let Some(models) = object.get("models").and_then(Value::as_array) else {
+        return Err(err());
+    };
+    if models.len() > 4096 {
+        return Err(err());
+    }
+    let Some(meta) = object.get("meta").and_then(Value::as_object) else {
+        return Err(err());
+    };
+    if meta.get("remote").and_then(Value::as_bool) != Some(true) {
+        return Err(err());
+    }
+    if !meta
+        .get("refreshed_at")
+        .and_then(Value::as_i64)
+        .is_some_and(|at| at >= 0)
+    {
+        return Err(err());
+    }
+    let mut ids = Vec::with_capacity(models.len());
+    for model in models {
+        let Some(model) = model.as_object() else {
+            return Err(err());
+        };
+        let Some(id) = model.get("id").and_then(Value::as_str) else {
+            return Err(err());
+        };
+        if id.trim().is_empty() || id.len() > 512 || !has_no_control_chars(id) {
+            return Err(err());
+        }
+        ids.push(id.to_string());
+    }
+    Ok(ids)
 }
 
 /// Extract a renewed token from either contract shape seen in pinned A2A:
@@ -887,5 +1132,212 @@ mod tests {
             ]
             .as_slice()
         );
+    }
+
+    fn assert_interaction_protocol_error(value: Value) {
+        let err = parse_login_interaction(&value).unwrap_err();
+        assert_eq!(err.code, failure_code::PROTOCOL);
+    }
+
+    #[test]
+    fn parse_login_interaction_accepts_valid_shapes_and_flags_captcha_qr() {
+        let value = json!({
+            "id": "step-1",
+            "title": "Sign in",
+            "message": "Enter credentials",
+            "fields": [
+                {"key": "username", "label": "Username", "type": "text"},
+                {
+                    "key": "region",
+                    "label": "Region",
+                    "type": "select",
+                    "optional": true,
+                    "options": [
+                        {"value": "us", "label": "United States"},
+                        {"value": "eu", "label": "Europe"}
+                    ]
+                },
+                {"key": "password", "label": "Password", "type": "text", "secret": true}
+            ]
+        });
+        let parsed = parse_login_interaction(&value).unwrap();
+        assert_eq!(parsed.id, "step-1");
+        assert_eq!(parsed.title, "Sign in");
+        assert_eq!(parsed.message, "Enter credentials");
+        assert!(!parsed.has_captcha);
+        assert!(!parsed.has_qr);
+        assert_eq!(parsed.fields.len(), 3);
+        assert_eq!(parsed.fields[0].key, "username");
+        assert_eq!(parsed.fields[0].kind, "text");
+        assert!(!parsed.fields[0].secret);
+        assert!(!parsed.fields[0].optional);
+        assert!(parsed.fields[0].options.is_empty());
+        assert_eq!(parsed.fields[1].key, "region");
+        assert_eq!(parsed.fields[1].kind, "select");
+        assert!(parsed.fields[1].optional);
+        assert_eq!(
+            parsed.fields[1].options,
+            vec![
+                ProviderInteractionOption {
+                    value: "us".into(),
+                    label: "United States".into()
+                },
+                ProviderInteractionOption {
+                    value: "eu".into(),
+                    label: "Europe".into()
+                }
+            ]
+        );
+        assert!(parsed.fields[2].secret);
+
+        // Minimal interaction: defaults message/fields; null captcha/qr absent.
+        let minimal = json!({"id": "x", "title": "T", "captcha": null, "qr": null});
+        let parsed = parse_login_interaction(&minimal).unwrap();
+        assert_eq!(parsed.message, "");
+        assert!(parsed.fields.is_empty());
+        assert!(!parsed.has_captcha);
+        assert!(!parsed.has_qr);
+
+        // Captcha/QR content is only reported as presence, never surfaced.
+        let flagged = json!({
+            "id": "flagged",
+            "title": "Verify",
+            "captcha": {
+                "gt": "captcha-secret-marker",
+                "challenge": "c",
+                "success": true,
+                "new_captcha": true
+            },
+            "qr": {
+                "url": "https://example.com/qr?token=qr-secret-marker",
+                "expiresAt": 123
+            }
+        });
+        let parsed = parse_login_interaction(&flagged).unwrap();
+        assert!(parsed.has_captcha);
+        assert!(parsed.has_qr);
+        assert!(parsed.fields.is_empty());
+    }
+
+    #[test]
+    fn parse_login_interaction_rejects_unsafe_or_malformed_shapes() {
+        let long_id = "a".repeat(129);
+        let long_key = "k".repeat(65);
+        let long_label = "l".repeat(257);
+        let long_message = "m".repeat(8193);
+        let long_option = "o".repeat(1025);
+        let too_many_fields: Vec<Value> = (0..17)
+            .map(|index| json!({"key": format!("k{index}"), "label": "L", "type": "text"}))
+            .collect();
+        let too_many_options: Vec<Value> = (0..65)
+            .map(|index| json!({"value": format!("v{index}"), "label": "L"}))
+            .collect();
+        let cases = [
+            json!("not-an-object"),
+            json!([]),
+            json!({"title": "T"}),
+            json!({"id": "x"}),
+            json!({"id": "", "title": "T"}),
+            json!({"id": long_id, "title": "T"}),
+            json!({"id": "bad\nid", "title": "T"}),
+            json!({"id": "bad\u{0000}id", "title": "T"}),
+            json!({"id": "x", "title": long_label.clone()}),
+            json!({"id": "x", "title": "T", "message": 42}),
+            json!({"id": "x", "title": "T", "message": long_message}),
+            json!({"id": "x", "title": "T", "extra": 1}),
+            json!({"id": "x", "title": "T", "fields": {}}),
+            json!({"id": "x", "title": "T", "fields": too_many_fields}),
+            json!({"id": "x", "title": "T", "fields": ["not-object"]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "", "label": "L", "type": "text"}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": long_key, "label": "L", "type": "text"}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "bad key", "label": "L", "type": "text"}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "__proto__", "label": "L", "type": "text"}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "constructor", "label": "L", "type": "text"}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "prototype", "label": "L", "type": "text"}]}),
+            json!({"id": "x", "title": "T", "fields": [
+                {"key": "dup", "label": "L", "type": "text"},
+                {"key": "dup", "label": "L", "type": "text"}
+            ]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "text", "evil": true}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "password"}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": long_label.clone(), "type": "text"}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "text", "secret": "yes"}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "text", "optional": 1}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "select"}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "select", "options": []}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "select", "options": too_many_options}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "select", "options": {}}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "select", "options": ["bad"]}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "select", "options": [{"value": "v"}]}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "select", "options": [{"value": long_option, "label": "L"}]}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "select", "options": [{"value": "v", "label": long_label.clone()}]}]}),
+            json!({"id": "x", "title": "T", "fields": [{"key": "k", "label": "L", "type": "select", "options": [{"value": "v", "label": "L", "extra": 1}]}]}),
+            json!({"id": "x", "title": "T", "captcha": "not-an-object"}),
+            json!({"id": "x", "title": "T", "qr": "not-an-object"}),
+        ];
+        for value in cases {
+            assert_interaction_protocol_error(value);
+        }
+    }
+
+    fn assert_models_protocol_error(value: Value) {
+        let err = parse_models_list(&value).unwrap_err();
+        assert_eq!(err.code, failure_code::PROTOCOL);
+    }
+
+    #[test]
+    fn parse_models_list_validates_shape_and_preserves_order() {
+        let valid = json!({
+            "models": [
+                {"id": "model-b", "name": "Model B", "supportsToolCall": true},
+                {"id": "model-a"},
+                {"id": "model-b"}
+            ],
+            "meta": {"remote": true, "refreshed_at": 0},
+            "extra": "allowed"
+        });
+        assert_eq!(
+            parse_models_list(&valid).unwrap(),
+            vec!["model-b", "model-a", "model-b"]
+        );
+        let empty = json!({"models": [], "meta": {"remote": true, "refreshed_at": 1700000000}});
+        assert!(parse_models_list(&empty).unwrap().is_empty());
+        let max_id = "m".repeat(512);
+        let boundary = json!({
+            "models": [{"id": max_id.clone()}],
+            "meta": {"remote": true, "refreshed_at": 1}
+        });
+        assert_eq!(parse_models_list(&boundary).unwrap(), vec![max_id]);
+
+        let long_id = "m".repeat(513);
+        let too_many_models: Vec<Value> = (0..4097)
+            .map(|index| json!({"id": format!("m{index}")}))
+            .collect();
+        let cases = [
+            json!("not-an-object"),
+            json!([]),
+            json!({"meta": {"remote": true, "refreshed_at": 0}}),
+            json!({"models": {}, "meta": {"remote": true, "refreshed_at": 0}}),
+            json!({"models": too_many_models, "meta": {"remote": true, "refreshed_at": 0}}),
+            json!({"models": ["not-an-object"], "meta": {"remote": true, "refreshed_at": 0}}),
+            json!({"models": [{}], "meta": {"remote": true, "refreshed_at": 0}}),
+            json!({"models": [{"id": 7}], "meta": {"remote": true, "refreshed_at": 0}}),
+            json!({"models": [{"id": ""}], "meta": {"remote": true, "refreshed_at": 0}}),
+            json!({"models": [{"id": "   "}], "meta": {"remote": true, "refreshed_at": 0}}),
+            json!({"models": [{"id": long_id}], "meta": {"remote": true, "refreshed_at": 0}}),
+            json!({"models": [{"id": "bad\nid"}], "meta": {"remote": true, "refreshed_at": 0}}),
+            json!({"models": []}),
+            json!({"models": [], "meta": []}),
+            json!({"models": [], "meta": {"remote": false, "refreshed_at": 0}}),
+            json!({"models": [], "meta": {"remote": "true", "refreshed_at": 0}}),
+            json!({"models": [], "meta": {"refreshed_at": 0}}),
+            json!({"models": [], "meta": {"remote": true, "refreshed_at": -1}}),
+            json!({"models": [], "meta": {"remote": true, "refreshed_at": 1.5}}),
+            json!({"models": [], "meta": {"remote": true, "refreshed_at": "0"}}),
+            json!({"models": [], "meta": {"remote": true}}),
+        ];
+        for value in cases {
+            assert_models_protocol_error(value);
+        }
     }
 }
