@@ -30,3 +30,9 @@
 .plugin-account-pre-enrollments .plugin-route-editor { margin: 10px 0 0; padding: 8px; border: 1px solid var(--border-color); border-radius: 6px; display: grid; gap: 8px; }
 .plugin-account-pre-enrollments .plugin-route-editor label { display: grid; gap: 4px; font-size: 12px; }
 .plugin-account-pre-enrollments .plugin-route-editor input { padding: 4px 6px; border: 1px solid var(--border-color); border-radius: 4px; background: transparent; color: inherit; }
+
+.plugin-account-pre-enrollments .plugin-account-catalog-tools { display: grid; gap: 6px; min-inline-size: 0; }
+.plugin-account-pre-enrollments .plugin-account-catalog-tools > button { justify-self: start; }
+.plugin-account-pre-enrollments .plugin-account-catalog-tools select { max-inline-size: 100%; }
+.plugin-account-pre-enrollments .plugin-account-catalog-tools ul { margin: 4px 0; padding-inline-start: 16px; }
+.plugin-account-pre-enrollments .plugin-account-catalog-tools code { overflow-wrap: anywhere; }

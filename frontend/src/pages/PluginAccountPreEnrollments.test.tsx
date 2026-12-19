@@ -141,6 +141,7 @@ describe('plugin account lifecycle', () => {
     }));
     render(<PluginAccountPreEnrollments />);
     fireEvent.click(await screen.findByRole('button', { name: '模型草稿' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: '同步方式' }), { target: { value: 'sync' } });
     const sync = await screen.findByRole('button', { name: '同步此账号的模型' });
     expect((sync as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox', { name: /从此账号同步/ }));
