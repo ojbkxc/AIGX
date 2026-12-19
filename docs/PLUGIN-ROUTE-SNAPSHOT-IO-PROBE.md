@@ -9,13 +9,14 @@ No network, customer model calls, production state, or timing dependency. The
 probe shows FileStore reads across a fresh store handle, 20 steady lookups, eight
 serial admin toggles, and revoke. After each committed change it checks the
 previous version cannot dispatch, then reads the current exact alias. No admin
-read pre-warms the post-write snapshot. This is not a count for other gateway
+read pre-warms the post-write snapshot. After the independent boot warm, the
+first request is measured separately from bootstrap storage reads. This is not a count for other gateway
 storage (auth, billing, rate limits) and does not measure RPS/TTFT. For a future
 prototype set `AIGX_TEST_PLUGIN_ROUTE_ZERO_READS=1` to require zero registry
 reads at these entry points, rather than asserting the currently observed
 nonzero count as a desired invariant.
 
-## Proposed publication boundary (not implemented by this PR)
+## Single-process publication boundary
 
 1. Bootstrap validates stored local account metadata and prepares an immutable
    indexed route projection before serving plugin requests. Failure leaves
@@ -48,8 +49,30 @@ nonzero count as a desired invariant.
    generation plus a proven revocation barrier across nodes, with isolated
    race/restart fixtures before advertising compatibility.
 
-After implementing that boundary, the next gate should add controlled
-concurrency at the durable commit transition, failed-refresh and restart cases,
-and a mock upstream counter proving no new attempt can use a revoked binding.
-That is additional to the zero read probe and to the separate 10k/s capacity
-experiment.
+The commit-to-publication test pauses a synthetic writer after its durable
+SQLite mutation, while lookup/recheck assert no active plugin route and no
+registry reads. Separate fixtures cover corrupt bootstrap and ambiguous write
+failure. These tests do not validate a multi-process deployment, real provider
+concurrency, or 10k/s capacity.
+
+## Not yet no-downtime refresh
+
+Version one deliberately closes the plugin registry for the brief fenced
+publication window of *every* Book write. This is conservative for revokes and
+is **not** the target for ordinary editing or safe refresh. The next design
+should classify the exact loss-of-authority set before exposure: keep ordinary
+non-dispatch-affecting edits on the already-approved generation, and for a
+destructive change fence only affected account/alias authority before commit.
+For an ordinary failed refresh, keeping the prior generation is safe only
+when the authoritative membership, source pins and provider/credential
+generations are independently proven unchanged; ambiguous writes, downgrades
+and revocations stay closed. The current global route version alone cannot
+prove unaffected bindings, so a finer-grained authority stamp and fresh
+pre-dispatch recheck are design requirements, not claimed behavior.
+
+The serial synthetic probe prints a maximum end-to-end admin mutation time
+as an upper bound, not an actual production interruption measurement; the
+controlled commit barrier separately counts rejected plugin selections and
+rechecks during a test-controlled pause. The browser/backend E2E pairs a
+bounded cohort of native requests with plugin edits. Together these do not
+substitute for measuring customer P99 or plugin misses under sustained load.

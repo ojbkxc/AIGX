@@ -1059,13 +1059,23 @@ fn sync_target_derives_source_lock_and_maps_runtime_outcomes() {
 }
 
 #[test]
-fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
+fn route_snapshot_is_warmed_off_path_and_published_by_writers() {
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::open(dir.path().to_owned()).unwrap();
     let empty = Registry::new(&store).unwrap();
     let start = store.get_calls();
     assert!(empty.eligible_bindings().unwrap().is_empty());
-    assert_eq!(store.get_calls(), start + 1, "empty book is queried once");
+    assert_eq!(
+        store.get_calls(),
+        start,
+        "cold data-plane entry must not load SQLite"
+    );
+    empty.warm_route_snapshot().unwrap();
+    assert_eq!(
+        store.get_calls(),
+        start + 1,
+        "bootstrap loads the empty book once"
+    );
     assert!(empty.eligible_bindings().unwrap().is_empty());
     assert!(empty.published_bindings_for("missing").unwrap().is_empty());
     assert!(empty.route_network().unwrap().channels.is_empty());
@@ -1086,8 +1096,8 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(registry.eligible_bindings().unwrap().is_empty());
     assert_eq!(
         store.get_calls(),
-        before + 1,
-        "create invalidated the previous cache entry"
+        before,
+        "create publishes the committed book off-path"
     );
     assert_eq!(registry.list().unwrap().len(), 1);
     assert_eq!(registry.get(&account.id).unwrap().id, account.id);
@@ -1096,7 +1106,7 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(registry.route_network().is_ok());
     assert_eq!(
         store.get_calls(),
-        before + 1,
+        before,
         "hot read paths reuse the cached validated book"
     );
 
@@ -1105,11 +1115,11 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(registry.catalog(&account.id).is_ok());
     assert_eq!(
         store.get_calls(),
-        after_stage + 1,
-        "stage write invalidated the cache once"
+        after_stage,
+        "stage publishes without burdening the next read"
     );
     assert!(registry.catalog(&account.id).is_ok());
-    assert_eq!(store.get_calls(), after_stage + 1);
+    assert_eq!(store.get_calls(), after_stage);
 
     configure_channel(
         &registry,
@@ -1129,8 +1139,8 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(registry.route_network().is_ok());
     assert_eq!(
         store.get_calls(),
-        after_configure + 1,
-        "channel write invalidated the cache once"
+        after_configure,
+        "channel write already published"
     );
     assert!(registry.route_network().is_ok());
     assert!(registry.route_dispatch_plan(Some("A")).is_ok());
@@ -1140,7 +1150,7 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
         .is_err());
     assert_eq!(
         store.get_calls(),
-        after_configure + 1,
+        after_configure,
         "route read paths and recheck reuse the cached book"
     );
 
@@ -1148,7 +1158,7 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(with_runtime.route_network().unwrap().runner_ready);
     assert_eq!(
         store.get_calls(),
-        after_configure + 1,
+        after_configure,
         "runtime_ready is per Registry and not part of the cached book"
     );
 
@@ -1165,13 +1175,9 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     let accounts = registry.list().unwrap();
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].status, Status::Revoked);
-    assert_eq!(
-        store.get_calls(),
-        after_revoke + 1,
-        "revoke invalidated the cache once"
-    );
+    assert_eq!(store.get_calls(), after_revoke, "revoke already published");
     assert_eq!(registry.list().unwrap().len(), 1);
-    assert_eq!(store.get_calls(), after_revoke + 1);
+    assert_eq!(store.get_calls(), after_revoke);
 }
 
 #[test]
@@ -1187,6 +1193,8 @@ fn book_cache_is_isolated_per_store_instance() {
     let first_start = first.get_calls();
     let second_start = second.get_calls();
     assert!(first_registry.eligible_bindings().unwrap().is_empty());
+    assert_eq!(first.get_calls(), first_start);
+    first_registry.warm_route_snapshot().unwrap();
     assert_eq!(first.get_calls(), first_start + 1);
     assert_eq!(
         second.get_calls(),
@@ -1194,6 +1202,8 @@ fn book_cache_is_isolated_per_store_instance() {
         "reading one store must not populate another store cache"
     );
     assert!(second_registry.eligible_bindings().unwrap().is_empty());
+    assert_eq!(second.get_calls(), second_start);
+    second_registry.warm_route_snapshot().unwrap();
     assert_eq!(second.get_calls(), second_start + 1);
 
     assert!(first_registry.eligible_bindings().unwrap().is_empty());
@@ -1297,7 +1307,8 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
     };
 
     // Reopen the same durable fixture with a new per-store cache identity.
-    // No list, catalog, route preview or other admin read warms this cache.
+    // Bootstrap is the only read allowed before the service starts listening.
+    // Assert cold unhydrated lookups fail closed rather than warm it themselves.
     let store = FileStore::open(dir.path().to_owned()).unwrap();
     let registry = Registry::with_runtime(&store, true).unwrap();
     let select = || registry.published_bindings_for("shared-public").unwrap();
@@ -1310,6 +1321,11 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
             &binding.plugin_id,
         )
     };
+
+    let unopened_at = store.get_calls();
+    assert!(select().is_empty());
+    assert_eq!(store.get_calls(), unopened_at);
+    registry.warm_route_snapshot().unwrap();
 
     let before = store.get_calls();
     let first = select();
@@ -1327,8 +1343,10 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
 
     let mut last_binding = first[0].clone();
     let mut revision_reads = Vec::new();
+    let mut max_publish_window_upper_us = 0;
     for revision in 1..=8 {
         let available = revision % 2 == 0;
+        let update_started = std::time::Instant::now();
         configure_channel(
             &registry,
             "request-io",
@@ -1343,6 +1361,10 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
             )],
         )
         .unwrap();
+        // End-to-end admin work is a conservative upper bound on the in-memory
+        // closure window. No extra instrumentation on production dispatch.
+        max_publish_window_upper_us =
+            max_publish_window_upper_us.max(update_started.elapsed().as_micros());
         let before = store.get_calls();
         // Fence the previous binding even when the account ID will be reused.
         assert_eq!(recheck(&last_binding).unwrap_err(), "route_version_changed");
@@ -1370,10 +1392,16 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
     assert!(select().is_empty());
     let revoked_reads = store.get_calls() - before;
 
-    eprintln!(
+    // Raw stderr keeps the observed measurement visible in a successful
+    // hosted test run, unlike eprintln captured by the test harness.
+    use std::io::Write;
+    writeln!(
+        std::io::stderr().lock(),
         "plugin request registry reads: restart={cold_reads} steady={hot_reads} \
-         after_admin_revisions={revision_reads:?} after_revoke={revoked_reads}"
-    );
+         after_admin_revisions={revision_reads:?} after_revoke={revoked_reads} \
+         synthetic_max_update_upper_us={max_publish_window_upper_us}"
+    )
+    .unwrap();
     // Do not freeze the existing nonzero read counts into passing CI.
     // Turn on the real zero-read rollout gate only on candidate implementations.
     if std::env::var("AIGX_TEST_PLUGIN_ROUTE_ZERO_READS").as_deref() == Ok("1") {
@@ -1391,4 +1419,125 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
             "post-revoke lookup touched registry storage"
         );
     }
+}
+
+#[test]
+fn route_snapshot_closes_during_the_durable_commit_publication_gap() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let account = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    stage(&registry, &account.id, 0, &["shared"]);
+    shared_approval(&registry, &account.id, 1);
+    configure_channel(
+        &registry,
+        "transition",
+        0,
+        PluginRouteMode::Ordinary,
+        vec![route_account(
+            &account.id,
+            PluginRouteRole::Primary,
+            1,
+            1,
+            true,
+        )],
+    )
+    .unwrap();
+    validate_catalog(&registry, &account.id, 2);
+    change(&registry, &account.id, 2, "publish", json!({})).unwrap();
+    let prior = registry.published_bindings_for("shared-public").unwrap()[0].clone();
+
+    // Synthetic pause between exact commit and handing it to the publisher.
+    // It creates no repeat requests and exposes the race without any sleeps.
+    let (durable_tx, durable_rx) = mpsc::channel();
+    const PROBE_LOOKUPS: usize = 32;
+    let (publish_tx, publish_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let registry = &registry;
+        let store = &store;
+        let writer = scope.spawn(move || {
+            registry.update_book(|| {
+                let committed = store.mutate_with_writes(KEY, |before: Option<Book>| {
+                    let mut book = before.unwrap();
+                    book.routes.channels.get_mut("transition").unwrap().accounts[0].available =
+                        false;
+                    book.routes.version += 1;
+                    Ok((book, Vec::new()))
+                })?;
+                durable_tx.send(()).unwrap();
+                publish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(committed)
+            })
+        });
+        durable_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let held_since = std::time::Instant::now();
+        let reads = store.get_calls();
+        for _ in 0..PROBE_LOOKUPS {
+            assert!(registry
+                .published_bindings_for("shared-public")
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                registry.recheck_binding(&prior).unwrap_err(),
+                "route_changed"
+            );
+        }
+        // This is the controller-imposed barrier period, not the steady-state
+        // latency of production publishing; report it distinctly.
+        use std::io::Write;
+        writeln!(
+            std::io::stderr().lock(),
+            "plugin publication barrier: rejected_selections={PROBE_LOOKUPS}              rejected_old_rechecks={PROBE_LOOKUPS} controller_hold_us={}",
+            held_since.elapsed().as_micros()
+        )
+        .unwrap();
+        assert_eq!(store.get_calls(), reads);
+        publish_tx.send(()).unwrap();
+        writer.join().unwrap().unwrap();
+    });
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        registry.recheck_binding(&prior).unwrap_err(),
+        "route_version_changed"
+    );
+}
+
+#[test]
+fn corrupt_or_ambiguous_snapshot_remains_closed_until_durable_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    store.put(KEY, &json!({"schema":255})).unwrap();
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    assert!(registry.warm_route_snapshot().is_err());
+    let reads = store.get_calls();
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    assert_eq!(store.get_calls(), reads);
+
+    // Model an explicit operator repair, then show unexpected write failures
+    // close even a previously initialized slot until a new validated load.
+    store.put(KEY, &Book::new()).unwrap();
+    registry.warm_route_snapshot().unwrap();
+    assert!(registry.route_snapshot().is_some());
+    let denied = registry.update_book(|| Err(Refusal::Conflict.into()));
+    assert!(denied.is_err());
+    assert!(registry.route_snapshot().is_some());
+    assert!(registry
+        .update_book(|| anyhow::bail!("test storage outage"))
+        .is_err());
+    assert!(registry.route_snapshot().is_none());
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    registry.warm_route_snapshot().unwrap();
+    assert!(registry.route_snapshot().is_some());
 }

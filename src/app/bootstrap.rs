@@ -648,6 +648,23 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         }
     }
 
+    // Prime durable plugin authority before the listener can admit requests.
+    // The native gateway still starts if local plugin metadata is unreadable.
+    #[cfg(feature = "sqlite-kv")]
+    if plugin_account_registry_local {
+        let plugin_store = store.clone();
+        let initialized = tokio::task::spawn_blocking(move || {
+            crate::plugin_package::account_registry::Registry::new(&plugin_store)?
+                .warm_route_snapshot()
+        })
+        .await;
+        match initialized {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!("plugin route snapshot unavailable: {error}"),
+            Err(error) => tracing::warn!("plugin route snapshot initialization failed: {error}"),
+        }
+    }
+
     let state = AppState {
         data_dir: data_dir.clone(),
         api_client,
