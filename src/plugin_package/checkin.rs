@@ -31,6 +31,10 @@ use crate::storage::FileStore;
 #[path = "checkin_window.rs"]
 pub(crate) mod calendar_window;
 
+#[cfg(all(test, feature = "sqlite-kv"))]
+#[path = "checkin_v373_contract.rs"]
+mod upstream_v373_contract;
+
 const KEY_PREFIX: &str = "plugin_checkin:v1:ledger:";
 const LEDGER_SCHEMA: u8 = 1;
 pub(crate) const MAX_HISTORY: usize = 200;
