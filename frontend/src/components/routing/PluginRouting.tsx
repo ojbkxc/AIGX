@@ -4,6 +4,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { PLUGIN_SOURCE_ID, PLUGIN_SOURCE_VERSION } from '../../api/pluginPreview';
 import { Button } from '../ui';
 import { request, readNetwork, readImpact, type DraftRoute, type RouteImpact, object, routeReasonText, MODE_TEXT, type NetworkChannel, type RouteNetwork, type AccountLine } from '../../api/pluginRouteNetwork';
+import RouteHistory from './PluginRouteHistory';
+import RouteImpactModels from './PluginRouteImpactModels';
 import './PluginRouting.css';
 
 type Editor = { id: string; name: string; revision: number; mode: NetworkChannel['mode']; accounts: AccountLine[] };
@@ -20,6 +22,7 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
   const [labels, setLabels] = useState<Map<string,string>>(new Map());
   const [unavailable, setUnavailable] = useState(false);
   const [reload, setReload] = useState(0);
+  const [historyId, setHistoryId] = useState('');
   const [editor, setEditor] = useState<Editor | null>(null);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -64,6 +67,7 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
 
   const edit = (value:Editor | null) => { setEditor(value); setReview(null); setChoice(labels.has(accountHint) && !value?.accounts.some(a => a.account_id === accountHint) ? accountHint : ''); setNotice(''); setConflict(false); };
   const patch = (id:string, values:Partial<AccountLine>) => setEditor(old => old && ({...old,accounts:old.accounts.map(a => a.account_id === id ? {...a,...values} : a)}));
+  const historyChannel = network?.channels.find(c => c.channel_id === historyId);
   const groups = network?.models ?? [];
   const selected = groups.find(group => group.public_model === (model || groups[0]?.public_model));
   const matched = selected?.candidates ?? [];
@@ -102,7 +106,7 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
   };
 
   return <section className="pr-work" aria-label={t('插件路由')}>
-    <div className="pr-head"><h2>{t('插件路由')}</h2><Button variant="outline" size="sm" disabled={!!editor || busy} onClick={() => setReload(x => x + 1)}>{t('刷新路由网络')}</Button></div>
+    <div className="pr-head"><h2>{t('插件路由')}</h2><Button variant="outline" size="sm" disabled={!!editor || busy || (!!historyId && !!network)} onClick={() => setReload(x => x + 1)}>{t('刷新路由网络')}</Button></div>
     {notice && <p role="status">{t(notice)}</p>}
     {!network && !notice && <p role="status">{t('加载中…')}</p>}
     {network && <>
@@ -123,12 +127,17 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
           </li>)}</ul>
         </div>)}
       </section><section><div className="pr-head"><h3>{t('路由渠道与账号')}</h3>
-        <Button variant="outline" size="sm" disabled={!!editor} onClick={() => edit(fresh())}>{t('新增渠道')}</Button></div>
+        <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => edit(fresh())}>{t('新增渠道')}</Button></div>
         {!network.channels.length && <p>{t('尚未配置路由渠道。')}</p>}
         {network.channels.map(c => <div key={c.channel_id} className="pr-channel"><strong>{c.name}</strong> · {t(MODE_TEXT[c.mode])}<br/>
           <small>{c.accounts.length} {t('账号')} · {t('版本')} {c.revision}</small>{' '}
-          <Button variant="outline" size="sm" disabled={!!editor} onClick={() => edit(fromChannel(c))}>{t('编辑该渠道')}</Button>
+          <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => edit(fromChannel(c))}>{t('编辑该渠道')}</Button>{' '}
+          <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => {setNotice('');setHistoryId(c.channel_id);}}>{t('版本记录')}</Button>
         </div>)}
+        {historyChannel && <RouteHistory key={historyId+':'+network.route_version} channel={historyChannel} routeVersion={network.route_version}
+          labels={labels} onClose={() => setHistoryId('')} onReload={() => {setNetwork(null);setReload(x=>x+1);}}
+          onSaved={updated => {setHistoryId('');setNetwork(updated);setNotice('渠道已恢复为新版本。');}}/>}
+        {historyId && !historyChannel && <Button type="button" size="sm" variant="outline" onClick={() => setHistoryId('')}>{t('关闭版本记录')}</Button>}
         {editor && <form onSubmit={preview}><fieldset disabled={busy || !!review || conflict}><legend>{t('配置路由渠道')}</legend>
           <label>{t('渠道标识')}<input required pattern="[a-zA-Z0-9_.\-]{1,64}" maxLength={64} disabled={editor.revision > 0} value={editor.id} onChange={e => setEditor({...editor,id:e.target.value})}/></label>
           <label>{t('渠道名称')}<input required maxLength={128} value={editor.name} onChange={e => setEditor({...editor,name:e.target.value})}/></label>
@@ -151,14 +160,7 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
         {conflict && <Button type="button" size="sm" onClick={() => {edit(null); opened.current=''; setNetwork(null); setReload(x => x + 1);}}>{t('放弃草稿并重新读取')}</Button>}
         {review && <section className="pr-review" aria-label={t('草稿影响')}>
           <h4 ref={reviewTitle} tabIndex={-1}>{t('草稿影响')}</h4><p>{t('仅比较插件路由，不影响原生渠道。尚未保存。')}</p>
-          {!review.impact.changes.length && <p>{t('没有变化的模型候选。')}</p>}
-          {review.impact.changes.map(m => <div key={m.alias} className="pr-impact">
-            <strong>{m.alias}</strong> · {t('可用插件线路')} {m.before} → {m.after}
-            {m.lost && <p className="pr-warning">{t('将失去最后一条可用插件线路')}</p>}
-            <ul>{m.candidates.map((c,i) => <li key={i}><strong>{c.eligible ? (c.role === 'backup' ? t('可用备用') : t('可用主用')) : t('已排除')}</strong> · {c.model_id} · {labels.get(c.account_id) ?? c.account_id}
-              {c.channel_name && <> · {c.channel_name}</>}{!c.eligible && <> · {t(routeReasonText(c.reason))} <code>{c.reason}</code></>}
-            </li>)}</ul>
-          </div>)}
+          <RouteImpactModels impact={review.impact} labels={labels}/>
           <div className="pr-actions"><Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setReview(null)}>{t('返回修改')}</Button>
           <Button type="button" size="sm" disabled={busy} onClick={() => void confirm()}>{t('确认并保存草稿')}</Button></div>
         </section>}
