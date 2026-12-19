@@ -283,7 +283,10 @@ jobs:
   test:
     name: cargo test
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # `cargo test --locked` takes ~30 minutes on its own and the job also runs
+    # `cargo build --release --locked`; a 30 minute job timeout cancels the
+    # tests mid-run. Allow headroom for both steps.
+    timeout-minutes: 50
     env:
       # 时区固定为 UTC：`tz_migrate_zero_to_eight_rewrites_old_keys` 断言
       # 「20:00Z 在 +8 归次日」（old_b==new_a）依赖系统本地口径 = UTC
