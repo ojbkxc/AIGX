@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import CheckinBatch from '../components/CheckinBatch';
 import PluginAccountCheckin, { fetchCheckinIndex } from '../components/PluginAccountCheckin';
 import { Badge, Button, Card, Input, Select, SkeletonList } from '../components/ui';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../lib/pluginStatus';
@@ -56,7 +57,7 @@ export default function UpstreamCheckins() {
             </Select>
           </div>
           {visible.length === 0 && <p role="status">{t('没有匹配的上游账号。')}</p>}
-          <ul className="divide-y">{visible.map(row => <li key={row.account_id} className="flex flex-wrap items-center gap-2 py-3">
+          <CheckinBatch accounts={index.accounts} visible={visible}>{row => <>
           <Link to={'?account=' + encodeURIComponent(row.account_id)} className="break-all underline">
             {row.plugin_id} · <code>{row.account_id}</code></Link>
           <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
@@ -64,7 +65,7 @@ export default function UpstreamCheckins() {
           <span>{row.plan.auto_enabled ? t('自动签到已开启') : t('自动签到关闭')}</span>
           {row.latest && <span>{row.latest.occurrence_day} · {checkinOccurrenceLabel(row.latest.status, t)}</span>}
           {row.latest?.verification && <span>{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}
-        </li>)}</ul>
+        </>}</CheckinBatch>
         </>}
       </Card>}
   </div>;

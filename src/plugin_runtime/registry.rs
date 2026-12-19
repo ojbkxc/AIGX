@@ -235,6 +235,16 @@ impl RunnerRegistry {
                 false,
             ));
         }
+        // Assembly alone cannot enforce this: both registry installation paths
+        // accept a runner object. Its self-reported readiness/isolation is not
+        // approval of a pinned Bun host or of any exported provider identity.
+        if runner.family() == PluginFamily::MagpieProviderScript {
+            return Err(RuntimeFailure::new(
+                failure_code::BLOCKED,
+                "magpie runner registration requires an approved isolated Bun host",
+                false,
+            ));
+        }
         let entry = inner
             .plugins
             .entry(plugin_id.to_string())
@@ -884,6 +894,62 @@ mod tests {
             .install(plugin, version, generation, runner)
             .unwrap();
         registry.activate(plugin, version, generation).unwrap();
+    }
+
+    // Synthetic only: a caller claims readiness, isolation and a package digest
+    // without any approved Bun host, and reports multiple provider identities.
+    struct UnadmittedMagpie(AtomicUsize);
+
+    #[async_trait]
+    impl PluginRunner for UnadmittedMagpie {
+        fn family(&self) -> PluginFamily {
+            PluginFamily::MagpieProviderScript
+        }
+
+        fn isolated_process(&self) -> bool {
+            true
+        }
+
+        fn package_digest(&self) -> Option<String> {
+            Some("a".repeat(64))
+        }
+
+        async fn invoke(
+            &self,
+            _request: InvocationRequest,
+            _events: Option<EventSender>,
+        ) -> Result<Value, RuntimeFailure> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({ "providers": ["fixture-one", "fixture-two"] }))
+        }
+    }
+
+    #[test]
+    fn magpie_cannot_register_without_a_host_or_replace_a_running_provider() {
+        let registry = RunnerRegistry::new();
+        let claimed = Arc::new(UnadmittedMagpie(AtomicUsize::new(0)));
+        let err = registry
+            .install("magpie-fixture", "1.0.0", 1, claimed.clone())
+            .unwrap_err();
+        assert_eq!(err.code, failure_code::BLOCKED);
+        assert!(!registry.is_installed("magpie-fixture"));
+        assert!(registry.versions("magpie-fixture").is_empty());
+        assert!(registry.acquire("magpie-fixture").is_err());
+        assert!(registry.status().is_empty());
+
+        let native = Arc::new(DummyRunner::new("approved-wasm"));
+        register(&registry, "fixture", "1.0.0", 1, native);
+        let lease = registry.acquire("fixture").unwrap();
+        let err = registry
+            .install_and_activate("fixture", "2.0.0", 2, claimed.clone())
+            .unwrap_err();
+        assert_eq!(err.code, failure_code::BLOCKED);
+        assert_eq!(lease.generation(), 1);
+        let next = registry.acquire("fixture").unwrap();
+        assert_eq!(next.generation(), 1);
+        assert_eq!(next.family(), PluginFamily::AgentWasm);
+        assert_eq!(registry.versions("fixture").len(), 1);
+        assert_eq!(claimed.0.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

@@ -205,6 +205,24 @@ fn plugin_account_catalog_validate_op() -> Value {
     endpoint
 }
 
+fn plugin_route_rollback_op(apply: bool) -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        if apply {
+            "恢复已预演的渠道历史配置为新修订；不恢复任何资格或凭据"
+        } else {
+            "按当前账号、目录与批准记录预演历史渠道配置，不写入"
+        },
+        if apply {
+            "target_revision, expected_revision, expected_route_version, expected_impact_token"
+        } else {
+            "target_revision, expected_revision, expected_route_version"
+        },
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
 fn plugin_route_channel_op(preview: bool) -> Value {
     let mut endpoint = op_body(
         "插件",
@@ -1562,11 +1580,23 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins/accounts/{id}/schedule": {
             "put": op_body("插件", "保存上游账号签到计划；自动签到默认关闭，仅支持签到的账号可开启", "{expected_account_revision, expected_plan_revision, cron, timezone, auto_enabled}")
         },
+        "/api/plugins/checkins/accounts/{id}/calendar-window": {
+            "get": op_params("插件", "读取此账号实际保存的日历窗口与下次执行时间；不是 Cron 预测", &[path_param("id")]),
+            "put": op_body("插件", "明确启用/关闭日历签到窗口；按账号本地日期分散执行，错过不补签；不处理滚动奖励", "{expected_account_revision,expected_plan_revision,timezone,enabled,window:{start_minute,end_minute}}")
+        },
         "/api/plugins/checkins/accounts/{id}/capability": {
             "put": op_body("插件", "记录观察到的 provider.info 签到能力声明（不是运行授权）", "{expected_account_revision, declared_checkin, declared_claims}")
         },
         "/api/plugins/checkins/accounts/{id}/verify": {
             "post": op_body("插件", "对未确认结果只查询上游状态并记录核对，不重派、不计为签到成功", "{expected_account_revision, occurrence_day?}")
+        },
+        "/api/plugins/checkins/history": {
+            "get": op_params("插件", "只读分页查询上游账号保留的签到历史，新到旧；传回完整三元游标以继续", &[
+                query_param("account_id", "string", "精确账号 ID"), query_param("plugin_id", "string", "账号当前的插件 ID"),
+                query_param("source", "string", "manual / scheduled / configuration"), query_param("outcome", "string", "事件结果"),
+                query_param("from_utc_ms", "integer", "起始时间，包含"), query_param("through_utc_ms", "integer", "截止时间，包含"),
+                query_param("before_utc_ms", "integer", "游标时间"), query_param("before_account_id", "string", "游标账号"), query_param("before_seq", "integer", "游标序号"),
+                query_param("limit", "integer", "页大小，默认 25，最多 100")])
         },
         "/api/plugins/checkins/accounts/{id}/history": {
             "get": op_params("插件", "读取上游账号签到历史（最新在前，最多 200 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限")])
@@ -1578,6 +1608,15 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "按模型预览插件路由候选资格与排除原因（可选 model 参数）", &[
                 query_param("model", "string", "对外模型别名（省略返回全部已审核模型）"),
             ])
+        },
+        "/api/plugins/route-channels/{id}/history": {
+            "get": op_params("插件", "按新到旧读取最近八个已替换渠道修订；仅配置，不含凭据和授权", &[path_param("id")])
+        },
+        "/api/plugins/route-channels/{id}/rollback/preview": {
+            "post": plugin_route_rollback_op(false)
+        },
+        "/api/plugins/route-channels/{id}/rollback": {
+            "post": plugin_route_rollback_op(true)
         },
         "/api/plugins/route-channels/{id}/preview": {
             "post": plugin_route_channel_op(true)
@@ -2123,12 +2162,23 @@ mod tests {
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
         add("/api/plugins/checkins/accounts/{id}/capability", &["put"]);
+        add(
+            "/api/plugins/checkins/accounts/{id}/calendar-window",
+            &["get", "put"],
+        );
         add("/api/plugins/checkins/accounts/{id}/verify", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/history", &["get"]);
+        add("/api/plugins/checkins/history", &["get"]);
         add("/api/plugins/route-network", &["get"]);
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);
         add("/api/plugins/route-channels/{id}/preview", &["post"]);
+        add("/api/plugins/route-channels/{id}/history", &["get"]);
+        add(
+            "/api/plugins/route-channels/{id}/rollback/preview",
+            &["post"],
+        );
+        add("/api/plugins/route-channels/{id}/rollback", &["post"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);
