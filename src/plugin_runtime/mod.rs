@@ -36,6 +36,7 @@ pub mod limits;
 mod magpie_identity_contract;
 mod magpie_session;
 pub mod policy;
+mod provider_checkin_evidence;
 pub mod registry;
 pub mod supervisor;
 pub mod task;
