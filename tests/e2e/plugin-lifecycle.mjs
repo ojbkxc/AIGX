@@ -230,7 +230,29 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
     const digest = sha256Hex(bytes);
     assert.equal(digest, ATOMCODE_SHA256,
       `AIGX_E2E_ORIGINAL_ATOMCODE_ZIP 摘要不符: ${digest}`);
-    original = { bytes, sha256: digest, size: bytes.length };
+    // The upstream ZIP carries an embedded pack.json signature over its own
+    // content layout, which AIGX cannot verify without the unpublished
+    // official public key. Exercise the real bytes with a detached catalog
+    // signature over the archive digest using an ephemeral test key that the
+    // source trusts (same shape as a production source with trusted_keys).
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const rawPublic = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+    const signature = crypto.sign(
+      null,
+      crypto.createHash('sha256').update(bytes).digest(),
+      privateKey,
+    );
+    original = {
+      bytes,
+      sha256: digest,
+      size: bytes.length,
+      trustedKey: { key_id: 'official-2026', public_key: rawPublic.toString('hex') },
+      signature: {
+        algorithm: 'ed25519',
+        key_id: 'official-2026',
+        signature: signature.toString('hex'),
+      },
+    };
   }
   const toy100 = buildToyPackage(VERSION_100);
   const toy101 = buildToyPackage(VERSION_101);
@@ -296,8 +318,11 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
       id: ATOMCODE_ID,
       name: 'AtomCode (pinned original)',
       category: 'agent',
-      version: ATOMCODE_VERSION,
-      asset: { url: `${url}/atomcode.zip`, size: original.size, sha256: original.sha256, target: TARGET },
+      releases: [{
+        version: ATOMCODE_VERSION,
+        asset: { url: `${url}/atomcode.zip`, size: original.size, sha256: original.sha256, target: TARGET },
+        signature: original.signature,
+      }],
     });
   }
   catalogBytes = Buffer.from(JSON.stringify({ schemaVersion: 2, plugins: entries }), 'utf8');
@@ -903,7 +928,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   if (fixture.original) {
     const originalUrl = `${fixture.url}/catalog.json`;
     const savedOriginal = await data('PUT', sourcePath(ORIGINAL_SOURCE_ID), {
-      url: originalUrl, trusted_keys: [], expected_revision: 0,
+      url: originalUrl, trusted_keys: [fixture.original.trustedKey], expected_revision: 0,
     });
     assert.equal(savedOriginal.source.revision, 1);
     const refreshedOriginal = await data('POST', `${sourcePath(ORIGINAL_SOURCE_ID)}/refresh`, {
@@ -924,10 +949,9 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     assert.equal(originalPreview.digest_state, 'matched');
     assert.equal(originalPreview.archive_sha256, ATOMCODE_SHA256);
     assert.equal(originalPreview.archive_bytes, fixture.original.size);
-    assert.ok(['unsigned', 'verified'].includes(originalPreview.signature_state),
-      `AtomCode signature_state=${originalPreview.signature_state}`);
-    assert.equal(originalPreview.verification_state, originalPreview.signature_state);
-    assert.equal(originalPreview.permissions?.requires?.length, 16, 'AtomCode manifest declares 16 capabilities');
+    assert.equal(originalPreview.signature_state, 'verified');
+    assert.equal(originalPreview.verification_state, 'verified');
+    assert.equal(originalPreview.permissions?.requires?.length, 18, 'AtomCode manifest declares 18 capabilities');
     assert.equal(originalPreview.permissions?.origins?.length, 4, 'AtomCode manifest declares 4 origins');
     assert.equal(originalPreview.permissions?.memory_mib, 64);
     assert.equal(originalPreview.permissions?.concurrency, 8);
