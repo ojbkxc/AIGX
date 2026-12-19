@@ -25,13 +25,12 @@ mod local_collector;
 mod login_attempt_fixture;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod login_runtime;
+pub(crate) mod magpie_provenance;
 #[cfg(all(test, feature = "sqlite-kv"))]
 mod model_draft_fixture;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod provider_accounts;
-pub(crate) mod magpie_provenance;
 pub(crate) mod provider_member;
-pub(crate) mod wasm_attestation;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod receipts;
 #[cfg(feature = "sqlite-kv")]
@@ -39,6 +38,7 @@ pub(crate) mod runner_install;
 mod scheduled_task;
 pub(crate) mod source_match;
 pub(crate) mod task_calendar;
+pub(crate) mod wasm_attestation;
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 

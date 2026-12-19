@@ -92,7 +92,15 @@ fn load_live_binding(
              FROM plugin_official_task_private_install_v1
              WHERE plugin_id=?1 AND scope='private_custody' AND enabled=0 AND runtime_authorized=0",
             params![plugin_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()?
         .context("private custody installation not found")?;
@@ -148,7 +156,10 @@ fn load_live_binding(
 }
 
 pub(super) fn issue_grant(tx: &Transaction<'_>, input: &IssueGrantInput<'_>) -> Result<Grant> {
-    ensure!(input.confirm_execute, "explicit operator confirmation required");
+    ensure!(
+        input.confirm_execute,
+        "explicit operator confirmation required"
+    );
     ensure!(
         !input.instance.is_nil() && !input.operator.is_nil(),
         "invalid instance or operator"
@@ -165,8 +176,14 @@ pub(super) fn issue_grant(tx: &Transaction<'_>, input: &IssueGrantInput<'_>) -> 
         "script_text length out of bounds"
     );
 
-    let (binding, installation_id, receipt_sha256, stage_sha256, archive_sha256, permissions_sha256) =
-        load_live_binding(tx, input.instance, input.plugin_id, input.worker_pin)?;
+    let (
+        binding,
+        installation_id,
+        receipt_sha256,
+        stage_sha256,
+        archive_sha256,
+        permissions_sha256,
+    ) = load_live_binding(tx, input.instance, input.plugin_id, input.worker_pin)?;
 
     let actual_entry_sha256: [u8; 32] = Sha256::digest(input.script_text.as_bytes()).into();
     ensure!(
@@ -339,9 +356,11 @@ impl Authority for PrivateCustodyAuthority {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use super::*;
-    use crate::plugin_runtime::supervisor::manual_quickjs::{dispatch, Isolated, Request, CREATE_SPENDS};
+    use crate::plugin_runtime::supervisor::manual_quickjs::{
+        dispatch, Isolated, Request, CREATE_SPENDS,
+    };
+    use std::cell::Cell;
 
     struct MockIsolated {
         pin: [u8; 32],
@@ -399,7 +418,8 @@ mod tests {
         let instance = Uuid::new_v4();
         let installation = Uuid::new_v4();
         let pin = [7u8; 32];
-        let script = r#"{"id":"status-watch","version":"1.0.0","policy":{"network":"none"}}"#.to_string();
+        let script =
+            r#"{"id":"status-watch","version":"1.0.0","policy":{"network":"none"}}"#.to_string();
         let entry_hex = hex::encode(Sha256::digest(script.as_bytes()));
         let receipt_hex = hex::encode([1u8; 32]);
         let stage_hex = hex::encode([2u8; 32]);
@@ -454,10 +474,33 @@ mod tests {
         .unwrap();
         tx.commit().unwrap();
 
-        let isolated = MockIsolated { pin, launches: Cell::new(0) };
-        let req = Request { instance, operator, grant: grant.id, action: "reset_baseline" };
-        assert_eq!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &req).unwrap(), 1);
-        assert!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &req).is_err());
+        let isolated = MockIsolated {
+            pin,
+            launches: Cell::new(0),
+        };
+        let req = Request {
+            instance,
+            operator,
+            grant: grant.id,
+            action: "reset_baseline",
+        };
+        assert_eq!(
+            dispatch(
+                &mut db,
+                Some(&PrivateCustodyAuthority),
+                Some(&isolated),
+                &req
+            )
+            .unwrap(),
+            1
+        );
+        assert!(dispatch(
+            &mut db,
+            Some(&PrivateCustodyAuthority),
+            Some(&isolated),
+            &req
+        )
+        .is_err());
         assert_eq!(isolated.launches.get(), 1);
     }
 
@@ -481,10 +524,24 @@ mod tests {
         .unwrap();
         tx.commit().unwrap();
 
-        let isolated = MockIsolated { pin, launches: Cell::new(0) };
+        let isolated = MockIsolated {
+            pin,
+            launches: Cell::new(0),
+        };
 
-        let wrong_req = Request { instance: Uuid::new_v4(), operator, grant: grant.id, action: "reset_baseline" };
-        assert!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &wrong_req).is_err());
+        let wrong_req = Request {
+            instance: Uuid::new_v4(),
+            operator,
+            grant: grant.id,
+            action: "reset_baseline",
+        };
+        assert!(dispatch(
+            &mut db,
+            Some(&PrivateCustodyAuthority),
+            Some(&isolated),
+            &wrong_req
+        )
+        .is_err());
 
         let new_perm = hex::encode([9u8; 32]);
         let entry_hex = hex::encode(Sha256::digest(script.as_bytes()));
@@ -502,22 +559,45 @@ mod tests {
             params![changed_binding],
         )
         .unwrap();
-        let req = Request { instance, operator, grant: grant.id, action: "reset_baseline" };
-        assert!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &req).is_err());
+        let req = Request {
+            instance,
+            operator,
+            grant: grant.id,
+            action: "reset_baseline",
+        };
+        assert!(dispatch(
+            &mut db,
+            Some(&PrivateCustodyAuthority),
+            Some(&isolated),
+            &req
+        )
+        .is_err());
 
         db.execute(
             "INSERT INTO plugin_official_task_custody_revocations_v1 VALUES(?1)",
             params![hex::encode([1u8; 32])],
         )
         .unwrap();
-        assert!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &req).is_err());
+        assert!(dispatch(
+            &mut db,
+            Some(&PrivateCustodyAuthority),
+            Some(&isolated),
+            &req
+        )
+        .is_err());
 
         db.execute(
             "UPDATE manual_quickjs_grant_v1 SET expires_ms=1 WHERE grant_id=?1",
             params![grant.id.as_bytes().as_slice()],
         )
         .unwrap();
-        assert!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &req).is_err());
+        assert!(dispatch(
+            &mut db,
+            Some(&PrivateCustodyAuthority),
+            Some(&isolated),
+            &req
+        )
+        .is_err());
 
         assert_eq!(isolated.launches.get(), 0);
     }

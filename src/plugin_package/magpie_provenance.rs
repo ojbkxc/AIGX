@@ -80,8 +80,12 @@ pub(crate) fn validate_magpie_provenance(
     if artifact.self_reported {
         return Err(ProvenanceRefusal::SelfReportedDigestNotAllowed);
     }
-    if artifact.archive_sha256.eq_ignore_ascii_case(&git_rev.commit_sha)
-        || artifact.member_sha256.eq_ignore_ascii_case(&git_rev.commit_sha)
+    if artifact
+        .archive_sha256
+        .eq_ignore_ascii_case(&git_rev.commit_sha)
+        || artifact
+            .member_sha256
+            .eq_ignore_ascii_case(&git_rev.commit_sha)
     {
         return Err(ProvenanceRefusal::GitIdCannotImpersonateArtifact);
     }
@@ -142,7 +146,12 @@ mod tests {
         let mut art2 = sample_artifact();
         art2.archive_sha256 = sample_git().commit_sha;
         assert_eq!(
-            validate_magpie_provenance(&sample_selector(), &sample_git(), &art2, &sample_instance()),
+            validate_magpie_provenance(
+                &sample_selector(),
+                &sample_git(),
+                &art2,
+                &sample_instance()
+            ),
             Err(ProvenanceRefusal::GitIdCannotImpersonateArtifact)
         );
     }
