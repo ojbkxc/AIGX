@@ -1685,6 +1685,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/sources/{id}/upstream-task/revoke": {
             "post": op_body("插件", "明确撤销指定保管批准回执，不安装、启用或执行", "receipt, expected_receipt_sha256, expected_approval_revision, expected_revocation_revision, confirm_revocation, reason")
         },
+        "/api/plugins/sources/{id}/upstream-task/install-review": {
+            "post": op_body("插件", "复核同源官方任务回执及原包，功能默认关闭", "plugin_id, version, release_ref, archive_sha256, expected_source_revision, expected_snapshot_revision, expected_catalog_sha256")
+        },
+        "/api/plugins/sources/{id}/upstream-task/install": {
+            "post": op_body("插件", "明确记录禁用的私有安装，不写正式注册表、不运行，功能默认关闭", "candidate, expected_receipt_sha256, expected_stage_sha256, expected_permissions_sha256, expected_approval_revision, expected_install_revision, confirm_install")
+        },
         "/api/plugins/installs": {
             "get": op("插件", "列出插件已批准版本、启用状态与修订号（不表示运行器已接入）")
         },
@@ -2229,6 +2235,11 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/sources/{id}/upstream-task/revoke", &["post"]);
+        add(
+            "/api/plugins/sources/{id}/upstream-task/install-review",
+            &["post"],
+        );
+        add("/api/plugins/sources/{id}/upstream-task/install", &["post"]);
         add("/api/plugins/installs", &["get"]);
         add("/api/plugins/installs/audit", &["get"]);
         add("/api/plugins/installs/{plugin_id}/approve", &["post"]);

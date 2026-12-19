@@ -552,6 +552,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   const custodyApprovePath = `${sourcePath(SOURCE_ID)}/upstream-task/approve`;
   const revokeReviewPath = `${sourcePath(SOURCE_ID)}/upstream-task/revocation-review`;
   const revokePath = `${sourcePath(SOURCE_ID)}/upstream-task/revoke`;
+  const privateInstallReviewPath = `${sourcePath(SOURCE_ID)}/upstream-task/install-review`;
+  const privateInstallPath = `${sourcePath(SOURCE_ID)}/upstream-task/install`;
   const officialShape = {
     plugin_id: FIXTURE_ID, version: VERSION_100, release_ref: 'fixture-1.0',
     archive_sha256: '1'.repeat(64), expected_source_revision: source.revision,
@@ -591,6 +593,16 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(noReceiptReview.status, 404, 'normal packages do not have custody receipts');
   const noReceiptRevoke = await request('POST', revokePath, revokeShape);
   assert.equal(noReceiptRevoke.status, 404, 'no legacy approval fallback into receipt revocation');
+  const privateInstallShape = {
+    candidate: officialShape, expected_receipt_sha256: '4'.repeat(64),
+    expected_stage_sha256: '2'.repeat(64), expected_permissions_sha256: '3'.repeat(64),
+    expected_approval_revision: 1, expected_install_revision: 0, confirm_install: true,
+  };
+  for (const [path, body] of [[privateInstallReviewPath, officialShape], [privateInstallPath, privateInstallShape]]) {
+    const disabledInstall = await request('POST', path, body);
+    assert.equal(disabledInstall.status, 503, 'private installation ingress is off by default');
+    assert.match(errorText(disabledInstall), /private official task installation is disabled/i);
+  }
   assert.deepEqual(fixture.state(), unchangedSourceCounts, 'refused requests must not download');
   const fixtureEntry = snapshot.entries.find((entry) => entry.id === FIXTURE_ID);
   assert.ok(fixtureEntry?.releases?.some((release) => release.version === VERSION_100));
@@ -1245,6 +1257,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['POST', custodyApprovePath, custodyApprovalShape],
     ['POST', revokeReviewPath, receiptSelector],
     ['POST', revokePath, revokeShape],
+    ['POST', privateInstallReviewPath, officialShape],
+    ['POST', privateInstallPath, privateInstallShape],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
     ['GET', activityPath],

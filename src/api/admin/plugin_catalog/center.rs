@@ -28,6 +28,11 @@ const CATALOG_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 const PACKAGE_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(feature = "sqlite-kv")]
+static PRIVATE_TASK_INSTALL_INGRESS: LazyLock<bool> = LazyLock::new(|| {
+    matches!(std::env::var("AIGX_EXPERIMENTAL_PRIVATE_TASK_INSTALL").as_deref(), Ok("enabled"))
+});
+
+#[cfg(feature = "sqlite-kv")]
 static WORK: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));
 #[cfg(feature = "sqlite-kv")]
@@ -146,9 +151,32 @@ async fn call_registry<T: Send + 'static>(
 #[cfg(feature = "sqlite-kv")]
 fn center_error(error: &anyhow::Error) -> ReplyError {
     use crate::plugin_package::center::{
-        official_task::{CustodyApprovalRefusal, CustodyRevocationRefusal, StageRefusal},
+        official_task::{
+            CustodyApprovalRefusal, CustodyRevocationRefusal, PrivateInstallRefusal, StageRefusal,
+        },
         Refusal,
     };
+
+    if let Some(refusal) = error.downcast_ref::<PrivateInstallRefusal>() {
+        return match refusal {
+            PrivateInstallRefusal::AuthorityUnavailable => error_response(
+                "Private installation authority is unavailable",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            PrivateInstallRefusal::ReceiptMismatch => error_response(
+                "Review and confirm the exact active custody receipt",
+                StatusCode::CONFLICT,
+            ),
+            PrivateInstallRefusal::RevisionConflict => error_response(
+                "Private installation revision changed; no record was replaced",
+                StatusCode::CONFLICT,
+            ),
+            PrivateInstallRefusal::LegacyOwner => error_response(
+                "The legacy registry already owns this plugin identity",
+                StatusCode::CONFLICT,
+            ),
+        };
+    }
 
     if let Some(refusal) = error.downcast_ref::<CustodyRevocationRefusal>() {
         return match refusal {
@@ -824,6 +852,81 @@ pub(crate) async fn revoke_official_task_custody(
             "revocation": revocation,
             "custody_revoked": true,
             "install_approved": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn private_install_ingress() -> Result<(), ReplyError> {
+    if *PRIVATE_TASK_INSTALL_INGRESS {
+        Ok(())
+    } else {
+        Err(error_response(
+            "Private official task installation is disabled",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ))
+    }
+}
+
+pub(crate) async fn review_private_official_task_install(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::VerifyOfficialTaskInput;
+
+        private_install_ingress()?;
+        let input: VerifyOfficialTaskInput = read_json(request, VERIFY_LIMIT).await?;
+        let permit = acquire(&PACKAGE_VERIFY, "Another plugin package verification is in progress")?;
+        let review = call_registry(&state, Some(permit), move |registry| {
+            registry.review_private_official_task_install(&id, input)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_private_install_review_read_only",
+            "review": review,
+            "install_enabled": false,
+            "runtime_authorized": false,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn install_official_task_privately(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::center::official_task::PrivateInstallInput;
+
+        private_install_ingress()?;
+        let input: PrivateInstallInput = read_json(request, VERIFY_LIMIT).await?;
+        let permit = acquire(&PACKAGE_VERIFY, "Another plugin package verification is in progress")?;
+        let installation = call_registry(&state, Some(permit), move |registry| {
+            registry.install_official_task_privately(&id, input, &actor)
+        })
+        .await?;
+        Ok(reply(json!({
+            "mode": "official_a2a_task_private_install_disabled",
+            "installation": installation,
+            "install_recorded": true,
+            "install_enabled": false,
             "runtime_authorized": false,
         })))
     }
