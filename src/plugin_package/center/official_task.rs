@@ -293,6 +293,10 @@ impl OfficialTaskTarget {
         if expected == 0 || expected > limit as u64 {
             return Err(FetchError::Size);
         }
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(result) = browser_fixture::download(&self.selected, expected) {
+            return result;
+        }
         fetch(
             ARTIFACT_HOST,
             &self.package.asset_url,
@@ -436,3 +440,45 @@ pub(crate) use staging::{
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod browser_fixture {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::sync::OnceLock;
+
+    const ID: &str = "synthetic-browser-custody";
+    const VERSION: &str = "1.2.3";
+    const TAG: &str = "v1.2.3";
+    static FIXTURE: OnceLock<(String, Vec<u8>)> = OnceLock::new();
+
+    pub(crate) fn seed(registry: &Registry<'_>) {
+        use super::tests::*;
+        let configured = source(registry, Some(SourceSignatureFormat::A2aTaskV1));
+        let archive = zip(ID, VERSION);
+        let raw = feed(ID, 900, &[release(ID, TAG, VERSION, &archive)]);
+        let published = refresh(registry, configured.revision, raw);
+        let digest = published.snapshot.as_ref().unwrap().catalog_sha256.clone();
+        assert!(FIXTURE.set((digest, archive)).is_ok());
+    }
+
+    pub(super) fn download(
+        input: &VerifyOfficialTaskInput,
+        sizes: u64,
+    ) -> Option<Result<Vec<u8>, FetchError>> {
+        let (catalog, bytes) = FIXTURE.get()?;
+        Some(
+            if input.plugin_id == ID
+                && input.version == VERSION
+                && input.release_ref == TAG
+                && input.expected_catalog_sha256 == *catalog
+                && sizes == bytes.len() as u64
+                && input.archive_sha256 == hex::encode(Sha256::digest(bytes))
+            {
+                Ok(bytes.clone())
+            } else {
+                Err(FetchError::Address)
+            },
+        )
+    }
+}

@@ -70,6 +70,22 @@ jobs:
         id: frontend_build
         working-directory: frontend
         run: npm run build
+      - name: Verify official custody in a browser against the isolated real router
+        shell: bash
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/ms-playwright
+        run: |
+          set -euo pipefail
+          binary="$(cargo test --locked --bin aigx --no-run --message-format=json | jq -rs '[.[] | select(.reason=="compiler-artifact" and .target.name=="aigx" and .profile.test and .executable != null)][0].executable // empty')"
+          test -x "$binary"
+          export AIGX_CUSTODY_BROWSER_NODE="$(command -v node)"
+          sudo --preserve-env=PATH,HOME,AIGX_CUSTODY_BROWSER_NODE,PLAYWRIGHT_BROWSERS_PATH \
+            unshare --net --mount --propagation private bash -eu -c '
+              mount -t sysfs sysfs /sys
+              ip link set lo up
+              exec runuser -u runner -p -- "$@"
+            ' fixture "$binary" --ignored --exact \
+              app::bootstrap::bridge_gateway_tests::custody_browser::isolated_custody_browser --nocapture
       - name: Download pinned AtomCode original package
         if: github.event_name == 'workflow_dispatch' && inputs.plugin_original_e2e
         shell: bash
