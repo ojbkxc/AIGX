@@ -67,6 +67,45 @@ cross-process epoch. Do not wire the result into production dispatch.
 Bind comparison, activation and subsequent invalidation to the shared
 writer/publication fence before any reader can serve from it.
 
+## Shared writer reservation (prototype)
+
+The publication observer now rechecks the prepared pair while holding the real
+local SQLite `BEGIN IMMEDIATE` writer reservation on the active store. That is
+stronger than the checked handoff alone: a commit before acquisition is visible
+to the check; a second connection cannot change either authority row between
+the successful check and the observer. The SQLite callback has no writes. Its
+result is exposed only if the transaction succeeds.
+
+The test captures the intended runner before hydration from the real registry,
+not from a transport lookup. While holding the SQLite reservation, it obtains
+the registry's shared lock **without waiting** and requires the exact registry
+incarnation, current version, package digest, generation and readiness.
+No lease is acquired. The experiment attaches an opaque, test-only registry
+epoch to every exclusive mutation, even unrelated or failed writes, so
+disable/re-enable and replacement cannot reuse a prepared pin with the same
+numeric generation. This is conservative instrumentation, not a shippable
+invalidation mechanism. The scoped observer carries no launch permission and
+cannot mutate either authority.
+
+The integrated fixture commits a real credential renewal and a real route
+update separately between prepare and observation, changes the live runner
+generation and runs a disable/re-enable ABA. All stale observations are denied.
+A successful observer holds both fences: a second SQLite connection gets
+`SQLITE_BUSY` on either row, and a registry writer cannot acquire its lock.
+After the observer returns a real provider revoke succeeds; an earlier
+candidate is then denied. Invocation/active-lease counters stay at zero.
+No process-wide cache, published authorization or hot-path database access was
+added. No read can outlive this scope as a grant.
+
+For production, all writes that can alter either persisted authority or runner
+state must participate in a common publish/invalidate protocol. The DB lock
+covers even uncoordinated same-file writers **during** the observer, not after
+it returns. Explicit per-alias/per-account invalidation and runner activation
+epoch, startup/restart and external-writer refusal/detection remain release
+gates. A child process may go unhealthy independently of metadata; actual
+dispatch must enforce its pinned lease and failure semantics. Do not use this
+coarse test lock or compare two full rows in the customer request path.
+
 ## Evidence and remaining rollout gates
 
 Tests cover two SQLite connections with a joint update stopped before commit,
