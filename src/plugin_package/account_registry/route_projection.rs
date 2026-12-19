@@ -16,13 +16,14 @@ pub(super) struct SnapshotSlot {
 pub(super) enum UpdateScope<'a> {
     All,
     Enrollment,
+    NameOnly(&'a str),
     Revoke(&'a str),
 }
 
 #[derive(Clone)]
 enum Phase {
     Ready,
-    Enrollment,
+    Metadata,
     Revoking(String),
 }
 
@@ -111,7 +112,10 @@ impl BookWriter<'_, '_> {
     where
         F: FnOnce(Option<Book>) -> anyhow::Result<(Book, JournalWrites)> + Send + 'static,
     {
-        anyhow::ensure!(!matches!(scope, UpdateScope::All), Refusal::Corrupt);
+        anyhow::ensure!(
+            matches!(scope, UpdateScope::Enrollment | UpdateScope::Revoke(_)),
+            Refusal::Corrupt
+        );
         // Own the revocation ID in the SQLite callback; the original scope
         // determines the pre-commit deny window for synchronous readers.
         let revoked = match scope {
@@ -133,11 +137,25 @@ impl BookWriter<'_, '_> {
     pub(super) fn mutate_with_pruned_history<F>(
         self,
         prune: Option<&str>,
+        scope: UpdateScope<'_>,
         f: F,
     ) -> anyhow::Result<Arc<Book>>
     where
         F: FnOnce(Option<Book>) -> anyhow::Result<(Book, JournalWrites)>,
     {
+        if let UpdateScope::NameOnly(id) = scope {
+            return self.0.update_book_with_scope(scope, || {
+                self.0
+                    .store
+                    .mutate_with_pruned_history(KEY, prune, |prior: Option<Book>| {
+                        let before = prior.clone().ok_or(Refusal::Corrupt)?;
+                        let (next, writes) = f(prior)?;
+                        verify_channel_rename(before, &next, id)?;
+                        Ok((next, writes))
+                    })
+            });
+        }
+        anyhow::ensure!(matches!(scope, UpdateScope::All), Refusal::Corrupt);
         self.0
             .update_book(|| self.0.store.mutate_with_pruned_history(KEY, prune, f))
     }
@@ -198,6 +216,22 @@ fn verify_scoped_change(
     Ok(())
 }
 
+// The only allowed delta is the selected channel's display name and config
+// revision. No rollback or approximate field subset skips this full proof.
+fn verify_channel_rename(mut before: Book, next: &Book, id: &str) -> anyhow::Result<()> {
+    next.validate()?;
+    let current = before.routes.channels.get_mut(id).ok_or(Refusal::Corrupt)?;
+    let edited = next.routes.channels.get(id).ok_or(Refusal::Corrupt)?;
+    anyhow::ensure!(current.name != edited.name, Refusal::Corrupt);
+    current.name = edited.name.clone();
+    current.revision = current.revision.checked_add(1).ok_or(Refusal::Corrupt)?;
+    anyhow::ensure!(
+        serde_json::to_vec(&before)? == serde_json::to_vec(next)?,
+        Refusal::Corrupt
+    );
+    Ok(())
+}
+
 impl<'s> Registry<'s> {
     pub(super) fn book_writer(&self) -> BookWriter<'_, 's> {
         BookWriter(self)
@@ -243,7 +277,7 @@ impl<'s> Registry<'s> {
         let previous = slot.active.load_full();
         let phase = match scope {
             UpdateScope::All => None,
-            UpdateScope::Enrollment => Some(Phase::Enrollment),
+            UpdateScope::Enrollment | UpdateScope::NameOnly(_) => Some(Phase::Metadata),
             UpdateScope::Revoke(id) => Some(Phase::Revoking(id.to_owned())),
         };
         let during = previous.as_ref().zip(phase).map(|(previous, phase)| {

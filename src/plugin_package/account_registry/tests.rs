@@ -1708,3 +1708,177 @@ fn scoped_writes_keep_unaffected_routes_and_fence_only_targeted_revocation() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn channel_display_rename_keeps_old_route_authority_but_not_old_admin_revisions() {
+    use std::io::Write;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let account = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    let members = vec![route_account(
+        &account.id,
+        PluginRouteRole::Primary,
+        1,
+        1,
+        true,
+    )];
+    stage(&registry, &account.id, 0, &["shared"]);
+    shared_approval(&registry, &account.id, 1);
+    configure_channel(
+        &registry,
+        "rename",
+        0,
+        PluginRouteMode::Ordinary,
+        members.clone(),
+    )
+    .unwrap();
+    validate_catalog(&registry, &account.id, 2);
+    change(&registry, &account.id, 2, "publish", json!({})).unwrap();
+    let original = registry.published_bindings_for("shared-public").unwrap()[0].clone();
+    let renamed = registry
+        .configure_channel(
+            "rename".into(),
+            RouteChannelInput {
+                expected_revision: 1,
+                expected_route_version: Some(original.route_version),
+                expected_impact_token: None,
+                name: "Display name changed".into(),
+                mode: PluginRouteMode::Ordinary,
+                accounts: members,
+            },
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(renamed.route_version, original.route_version);
+    assert_eq!(renamed.channels[0].revision, 2);
+    assert_eq!(registry.recheck_binding(&original), Ok(()));
+    let revised_name = registry
+        .recheck_route_channel(
+            &account.id,
+            original.route_version,
+            "shared-public",
+            "shared",
+            PLUGIN_ID,
+        )
+        .unwrap();
+    assert_eq!(revised_name.channel_name, "Display name changed");
+    let history = registry.route_history("rename").unwrap();
+    assert_eq!(history["revisions"][0]["revision"], 1);
+    let before_second_label = registry
+        .preview_rollback(
+            "rename".into(),
+            serde_json::from_value(json!({
+                "expected_revision":2,
+                "expected_route_version":original.route_version,
+                "target_revision":1
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let reg = &registry;
+        let writer = scope.spawn(move || {
+            reg.book_writer().mutate_with_pruned_history(
+                None,
+                UpdateScope::NameOnly("rename"),
+                |prior| {
+                    let mut book = prior.unwrap();
+                    let channel = book.routes.channels.get_mut("rename").unwrap();
+                    channel.name = "One more label".into();
+                    channel.revision += 1;
+                    entered_tx.send(()).unwrap();
+                    finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok((book, Vec::new()))
+                },
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let held = Instant::now();
+        let reads = store.get_calls();
+        for _ in 0..16 {
+            assert_eq!(registry.recheck_binding(&original), Ok(()));
+            assert_eq!(
+                registry.published_bindings_for("shared-public").unwrap()[0],
+                revised_name
+            );
+        }
+        assert_eq!(store.get_calls(), reads);
+        writeln!(
+            std::io::stderr().lock(),
+            "plugin channel label-only transition: accepted=16 denied=0 registry_reads=0 controller_hold_us={}",
+            held.elapsed().as_micros()
+        )
+        .unwrap();
+        finish_tx.send(()).unwrap();
+        writer.join().unwrap().unwrap();
+    });
+    assert_eq!(registry.recheck_binding(&original), Ok(()));
+
+    let out_of_scope = registry.book_writer().mutate_with_pruned_history(
+        None,
+        UpdateScope::NameOnly("rename"),
+        |prior| {
+            let mut book = prior.unwrap();
+            let channel = book.routes.channels.get_mut("rename").unwrap();
+            channel.name = "Fake display-only edit".into();
+            channel.revision += 1;
+            channel.accounts[0].weight += 1;
+            Ok((book, Vec::new()))
+        },
+    );
+    assert!(matches!(
+        out_of_scope.err().unwrap().downcast_ref::<Refusal>(),
+        Some(Refusal::Corrupt)
+    ));
+    assert!(registry
+        .published_bindings_for("shared-public")
+        .unwrap()
+        .is_empty());
+    registry.warm_route_snapshot().unwrap();
+    assert_eq!(registry.recheck_binding(&original), Ok(()));
+
+    // Exact old history is still a rollback, not a benign rename. The old
+    // config revision is persisted; applying it advances routing authority.
+    let request = json!({"expected_revision": 3, "expected_route_version": original.route_version, "target_revision": 1});
+    let mut stale = request.clone();
+    stale["expected_impact_token"] = before_second_label["impact_token"].clone();
+    let rejected_rollback = registry.rollback_channel(
+        "rename".into(),
+        serde_json::from_value(stale).unwrap(),
+        ACTOR.into(),
+    );
+    assert!(matches!(
+        rejected_rollback.err().unwrap().downcast_ref::<Refusal>(),
+        Some(Refusal::Conflict)
+    ));
+    assert_eq!(registry.recheck_binding(&original), Ok(()));
+
+    let impact = registry
+        .preview_rollback(
+            "rename".into(),
+            serde_json::from_value(request.clone()).unwrap(),
+        )
+        .unwrap();
+    let mut apply = request;
+    apply["expected_impact_token"] = impact["impact_token"].clone();
+    let recovered = registry
+        .rollback_channel(
+            "rename".into(),
+            serde_json::from_value(apply).unwrap(),
+            ACTOR.into(),
+        )
+        .unwrap();
+    assert_eq!(recovered.channels[0].revision, 4);
+    assert_eq!(recovered.route_version, original.route_version + 1);
+    assert_eq!(
+        registry.recheck_binding(&original),
+        Err("route_version_changed")
+    );
+}
