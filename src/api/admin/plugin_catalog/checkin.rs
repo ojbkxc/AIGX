@@ -527,10 +527,12 @@ mod enabled {
                 ("excluded", None)
             } else {
                 match load_account(store, &row.account_id) {
-                    Ok(account) => {
-                        checkin::manual_preview(store, &account_authority(&account), now)
-                            .map_err(|error| map_error(&error))?
-                    }
+                    Ok(account) => checkin::manual_preview(
+                        store,
+                        &account_authority(state, &account, now),
+                        now,
+                    )
+                    .map_err(|error| map_error(&error))?,
                     Err((StatusCode::NOT_FOUND, _)) => ("account_not_found", None),
                     Err(error) => return Err(error),
                 }
@@ -558,7 +560,7 @@ mod enabled {
                                 return (i, serde_json::json!({"account_id": id, "outcome": "busy"}));
                             };
                             match load_account(store.as_ref(), &id) {
-                                Ok(account) => match checkin::run_reviewed_manual(store.clone(), account_authority(&account), actor, fence).await {
+                                Ok(account) => match checkin::run_reviewed_manual(store.clone(), account_authority(state, &account, chrono::Utc::now().timestamp_millis()), actor, fence).await {
                                     Ok(result) => serde_json::json!(result),
                                     Err(err) => serde_json::json!({"account_id": id, "outcome": if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Conflict)) { "stale_preview" } else { "unconfirmed" }}),
                                 },
@@ -661,7 +663,7 @@ mod enabled {
         use crate::plugin_package::checkin::calendar_window as calendar;
         let store = state.alert_store.as_ref();
         let account = load_account(store, &id)?;
-        let auth = account_authority(&account);
+        let auth = account_authority(state, &account, chrono::Utc::now().timestamp_millis());
         let cal = if request.method() == axum::http::Method::GET {
             calendar::current(store, &auth).map_err(|err| map_error(&err))?
         } else {
@@ -709,7 +711,7 @@ mod enabled {
 
     pub(super) fn activity_capability(state: &AppState, id: &str) -> Reply {
         let account = load_account(state.alert_store.as_ref(), id)?;
-        let authority = account_authority(&account);
+        let authority = account_authority(state, &account, chrono::Utc::now().timestamp_millis());
         let reference = activity_reference::find(
             &authority.plugin_id,
             &authority.plugin_version,
