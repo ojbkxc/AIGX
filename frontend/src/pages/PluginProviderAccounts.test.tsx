@@ -67,6 +67,24 @@ function ok(data: unknown) {
 }
 
 describe('plugin provider accounts', () => {
+  it('isolates an unsupported challenge and only links a verified mapped account ID', async () => {
+    const session = { id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+      created_at_ms: 1100, expires_at_ms: 61100, failure_code: null,
+      challenge: { kind: 'future_device', instructions: 'secret-unsupported-payload' } };
+    vi.stubGlobal('fetch', vi.fn(async () => ok({ accounts: [
+      account(pendingId, 'tenant-a', { login_session: session }),
+      { ...active(activeId, 'tenant-b'), pre_enroll_account_id: disabledId },
+    ] })));
+    render(<PluginProviderAccounts />);
+    const row = (await screen.findByText(pendingId)).closest('li')!;
+    expect(within(row).queryByRole('button')).toBeNull();
+    expect(within(row).getByText(/当前页面不支持此登录方式/)).toBeTruthy();
+    expect(screen.queryByText('secret-unsupported-payload')).toBeNull();
+    expect(screen.getByRole('link', { name: '查看此账号的模型' }).getAttribute('href'))
+      .toBe('/channels?tab=plugin-accounts&account=' + disabledId);
+    expect(screen.getByRole('button', { name: '续期' })).toBeTruthy();
+  });
+
   it('shows server-side status and renders challenges as inert text', async () => {
     const session = {
       id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,

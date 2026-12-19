@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Select, SkeletonList, Textarea } from '../components/ui';
-import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import { object, request, PUBLICATION_BLOCKER_TEXT, ROUTE_REASON_TEXT, MODE_TEXT, readNetwork, routeReasonText, type AccountLine, type NetworkChannel, type RouteNetwork, type PublicationBlocker, type RouteReason } from '../api/pluginRouteNetwork';
+export { routeReasonText } from '../api/pluginRouteNetwork';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../api/pluginPreview';
 import './PluginAccountPreEnrollments.css';
 
@@ -21,12 +22,6 @@ type Account = {
 type Accounts = { kind: 'loading' | 'disabled' | 'error' } | { kind: 'ready'; accounts: Account[] };
 type Sources = { kind: 'idle' } | { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; locks: PluginSourceMatch[] };
 
-function object(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
-}
-
 function isAccount(value: unknown): value is Account {
   const row = object(value);
   return !!row && typeof row.id === 'string' && UUID.test(row.id) &&
@@ -39,58 +34,6 @@ function status(error: unknown): number | undefined {
   const value = object(error)?.status;
   return typeof value === 'number' ? value : undefined;
 }
-
-async function request(signal: AbortSignal, path = PATH, body?: object, method = body ? 'POST' : 'GET') {
-  const response = await fetch(path, {
-    method,
-    body: body && JSON.stringify(body),
-    headers: body ? { ...authHeaders(), 'Content-Type': 'application/json' } : authHeaders(),
-    signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
-  });
-  if (response.status === 401) handleUnauthorized();
-  if (!response.ok) throw Object.assign(new Error('Registry request failed'), { status: response.status });
-  const envelope = object(await response.json());
-  const data = object(envelope?.data);
-  if (envelope?.success !== true || !data) throw new Error('Invalid registry response');
-  return data;
-}
-
-const PUBLICATION_BLOCKER_TEXT = {
-  not_staged: '尚未暂存模型',
-  model_not_approved: '模型尚未审核通过',
-  review_revoked: '审核已撤回',
-  alias_binding_missing: '缺少已审核的模型别名绑定',
-  account_binding_missing: '缺少账号绑定审核',
-  catalog_stale: '模型同步已过期，请重新同步或手工暂存',
-  runner_unavailable: '隔离执行器尚未就绪',
-  validation_missing: '缺少原包运行验收',
-  shared_authority_unavailable: '共享授权存储尚未接入',
-} as const;
-type PublicationBlocker = keyof typeof PUBLICATION_BLOCKER_TEXT;
-
-const ROUTE_REASON_TEXT = {
-  eligible: '可参与路由',
-  account_revoked: '账号已撤销',
-  account_missing: '账号不存在',
-  not_staged: '尚未暂存模型',
-  model_not_approved: '模型未审核通过',
-  review_revoked: '审核已撤回',
-  alias_binding_missing: '缺少别名绑定',
-  account_binding_missing: '缺少账号绑定审核',
-  account_binding_mismatch: '账号绑定不一致',
-  publication_blocked: '发布条件未就绪',
-  publication_stale: '发布快照已失效',
-  catalog_stale: '模型同步已过期，请重新同步或手工暂存',
-  runner_unavailable: '隔离执行器尚未就绪',
-  validation_missing: '缺少原包运行验收',
-  shared_authority_unavailable: '尚未配置可用路由渠道',
-  channel_account_disabled: '路由渠道中的账号已停用',
-  route_version_changed: '路由版本已变化',
-  route_binding_changed: '路由绑定已变化',
-  route_changed: '路由已变化',
-  route_corrupt: '路由配置损坏',
-} as const;
-type RouteReason = keyof typeof ROUTE_REASON_TEXT;
 
 const CATALOG_STATE_TEXT = {
   not_staged: '尚未暂存',
@@ -239,6 +182,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Catalog | null>(null);
+  const [syncConfirmed, setSyncConfirmed] = useState(false);
   const [input, setInput] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [aliasInput, setAliasInput] = useState('');
@@ -251,6 +195,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   useEffect(() => () => inflight.current?.abort(), []);
 
   const applyCatalog = (saved: Catalog) => {
+    setSyncConfirmed(false);
     setDraft(saved);
     setInput(saved.ids.join('\n'));
     setSelected(saved.approvedIds.length > 0 ? saved.approvedIds : saved.ids);
@@ -301,6 +246,27 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   const ids = input === '' ? [] : input.split('\n');
   const valid = validIds(ids);
   const changed = draft !== null && input !== draft.ids.join('\n');
+  const sync = () => {
+    if (!draft || busy || disabled || changed || draft.revision >= 256 || !syncConfirmed) return;
+    setSyncConfirmed(false);
+    run(async signal => {
+      setNotice('');
+      try {
+        const saved = readCatalog(await request(signal, `${path}/sync`, {
+          expected_account_revision: account.revision,
+          expected_catalog_revision: draft.revision,
+        }), account);
+        if (signal.aborted) return;
+        if (saved.revision !== draft.revision + 1) throw new Error('Unexpected sync revision');
+        applyCatalog(saved);
+        setNotice(saved.syncState === 'fresh' ? t('已同步此账号的上游模型，请核对草稿。') : t('未取得最新模型，请查看同步状态。'));
+      } catch (error) {
+        if (signal.aborted) return;
+        setNotice(status(error) === 409 ? t('账号或草稿已变化，请重新核对；未自动重试。') : t('无法确认同步结果，请核对最新草稿。'));
+        await load(signal);
+      }
+    });
+  };
   const save = () => {
     if (!draft || !valid || !changed || draft.revision >= 256) return;
     run(async signal => {
@@ -418,7 +384,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
         <div><dt>{t('模型同步状态')}</dt><dd>{t(SYNC_STATE_TEXT[draft.syncState])}{draft.syncError ? ` (${draft.syncError})` : ''}</dd></div>
         <div><dt>{t('路由快照版本')}</dt><dd>{draft.routeVersion}</dd></div>
         <div><dt>{t('已发布模型')}</dt><dd>{draft.publishedModels.length === 0
-          ? t('无') : draft.publishedModels.map(model => model.public_model).join(', ')}</dd></div>
+          ? t('无') : draft.publishedModels.map(model => <a className="me-2 underline" key={model.public_model} href={`/routing?tab=plugins&model=${encodeURIComponent(model.public_model)}`}>{model.public_model}</a>)}</dd></div>
       </dl>}
       {draft && draft.preflight.length > 0 && <ul aria-label={t('逐模型路由预演')} className="plugin-account-preflight">
         {draft.preflight.map(row => <li key={row.model_id}>
@@ -437,6 +403,9 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
         </Button>
       </>}
       {draft && <>
+        <label><input type="checkbox" checked={syncConfirmed} disabled={busy || disabled || changed || draft.revision >= 256}
+          onChange={event => setSyncConfirmed(event.target.checked)} /> {t('从此账号同步，替换当前草稿；已有发布可能失效。')}</label>
+        <Button variant="outline" size="sm" disabled={busy || disabled || changed || !syncConfirmed || draft.revision >= 256} onClick={sync}>{t('同步此账号的模型')}</Button>
         <Textarea
           label={t('模型标识（每行一个）')}
           hint={t('区分大小写，不要留空行或首尾空白；清空文本可清空草稿。')}
@@ -497,105 +466,6 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
     </section>}
   </>;
 }
-
-type NetworkAccount = {
-  account_id: string; role: 'primary' | 'backup'; priority: number; weight: number;
-  available: boolean; account_status: string; reason: string | null;
-};
-type NetworkChannel = {
-  channel_id: string; name: string; mode: 'ordinary' | 'single_key' | 'upstream_managed';
-  revision: number; accounts: NetworkAccount[];
-};
-type NetworkCandidate = {
-  public_model: string; model_id: string; account_id: string; plugin_id: string;
-  plugin_version: string; target: string; catalog_revision: number; route_version: number;
-  channel_id: string | null; channel_name: string | null;
-  mode: 'ordinary' | 'single_key' | 'upstream_managed' | null;
-  role: 'primary' | 'backup' | null; priority: number | null; weight: number | null;
-  eligible: boolean; reason: string;
-};
-type RouteNetwork = {
-  route_version: number; runner_ready: boolean; channels: NetworkChannel[];
-  models: Array<{ public_model: string; candidates: NetworkCandidate[] }>;
-};
-
-const MODE_TEXT = {
-  ordinary: '普通多账号（首字/工具前可切换）',
-  single_key: '单键原地重试',
-  upstream_managed: '上游托管（不叠加重试）',
-} as const;
-
-export function routeReasonText(reason: string): string {
-  if (Object.prototype.hasOwnProperty.call(ROUTE_REASON_TEXT, reason)) {
-    return ROUTE_REASON_TEXT[reason as RouteReason];
-  }
-  if (Object.prototype.hasOwnProperty.call(PUBLICATION_BLOCKER_TEXT, reason)) {
-    return PUBLICATION_BLOCKER_TEXT[reason as PublicationBlocker];
-  }
-  return '不可用';
-}
-
-function readNetwork(value: unknown): RouteNetwork {
-  const row = object(value);
-  const network = object(row?.network ?? value);
-  if (!network || typeof network.route_version !== 'number' || typeof network.runner_ready !== 'boolean' ||
-      !Array.isArray(network.channels) || !Array.isArray(network.models)) {
-    throw new Error('Invalid route network');
-  }
-  const channels = network.channels.map(item => {
-    const channel = object(item);
-    if (!channel || typeof channel.channel_id !== 'string' || typeof channel.name !== 'string' ||
-        typeof channel.mode !== 'string' || typeof channel.revision !== 'number' ||
-        !Array.isArray(channel.accounts)) throw new Error('Invalid route channel');
-    return {
-      channel_id: channel.channel_id, name: channel.name,
-      mode: channel.mode as NetworkChannel['mode'], revision: channel.revision,
-      accounts: channel.accounts.map(entry => {
-        const account = object(entry);
-        if (!account || typeof account.account_id !== 'string' || typeof account.role !== 'string' ||
-            typeof account.priority !== 'number' || typeof account.weight !== 'number' ||
-            typeof account.available !== 'boolean' || typeof account.account_status !== 'string' ||
-            (account.reason !== null && typeof account.reason !== 'string')) {
-          throw new Error('Invalid route channel account');
-        }
-        return {
-          account_id: account.account_id, role: account.role as NetworkAccount['role'],
-          priority: account.priority, weight: account.weight, available: account.available,
-          account_status: account.account_status, reason: account.reason,
-        };
-      }),
-    };
-  });
-  const models = network.models.map(item => {
-    const model = object(item);
-    if (!model || typeof model.public_model !== 'string' || !Array.isArray(model.candidates)) {
-      throw new Error('Invalid route model');
-    }
-    return {
-      public_model: model.public_model,
-      candidates: model.candidates.map(entry => {
-        const candidate = object(entry);
-        if (!candidate || typeof candidate.public_model !== 'string' || typeof candidate.model_id !== 'string' ||
-            typeof candidate.account_id !== 'string' || typeof candidate.plugin_id !== 'string' ||
-            typeof candidate.plugin_version !== 'string' || typeof candidate.eligible !== 'boolean' ||
-            typeof candidate.reason !== 'string') {
-          throw new Error('Invalid route candidate');
-        }
-        return candidate as unknown as NetworkCandidate;
-      }),
-    };
-  });
-  return {
-    route_version: network.route_version,
-    runner_ready: network.runner_ready,
-    channels,
-    models,
-  };
-}
-
-type AccountLine = {
-  account_id: string; role: 'primary' | 'backup'; priority: number; weight: number; available: boolean;
-};
 
 function parseAccountLines(input: string): AccountLine[] | null {
   const lines = input.split('\n').map(line => line.trim()).filter(line => line !== '');
@@ -773,6 +643,8 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
   const refreshed = useRef(0);
   const sourceGeneration = useRef(0);
   const title = useRef<HTMLHeadingElement>(null);
+  const requestedAccount = new URLSearchParams(window.location.search).get('account');
+  const focusedAccount = requestedAccount && UUID.test(requestedAccount) ? requestedAccount : null;
 
   const reload = useCallback(async (signal: AbortSignal) => {
     const generation = ++refreshed.current;
@@ -894,9 +766,11 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
       {state.kind === 'error' && <p role="alert">{t('无法读取账号预登记。')}</p>}
       {state.kind !== 'loading' && <Button variant="outline" size="sm" disabled={pending} onClick={() => { const signal = controller.current?.signal; if (signal) void reload(signal); }}>{t('刷新列表')}</Button>}
       {state.kind === 'ready' && <>
+        {requestedAccount !== null && <p>{t('正在查看指定账号。')} <a className="underline" href="/channels?tab=plugin-accounts">{t('查看所有账号')}</a></p>}
         {state.accounts.length === 0 ? <p>{t('暂无账号预登记。')}</p> : (
           <ul className="plugin-account-rows">
-            {state.accounts.map(account => <li key={account.id}>
+            {requestedAccount !== null && !state.accounts.some(account => account.id === focusedAccount) && <li>{t('未找到指定账号的预登记记录。')}</li>}
+            {state.accounts.filter(account => requestedAccount === null || account.id === focusedAccount).map(account => <li key={account.id}>
               <div className="plugin-account-summary"><strong>{account.source_lock.id} · {account.source_lock.version}</strong><br /><code>{account.id}</code></div>
               <span>{account.status === 'revoked' ? t('已撤销') : t('已预登记 · 未启用')}</span>
               <details className="basis-full">
@@ -914,6 +788,7 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
               </details>
               {account.status === 'pre_enrolled' && <>
                 <Button variant="outline" size="sm" disabled={pending} onClick={() => confirmRevoke(account)}>{t('撤销预登记')}</Button>
+                <a href={`/channels/checkins?account=${encodeURIComponent(account.id)}`}>{t('查看此账号的上游签到')}</a>
                 <AccountCatalogEditor account={account} disabled={pending} onGone={() => {
                   const signal = controller.current?.signal;
                   if (!signal) return;

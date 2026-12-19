@@ -42,7 +42,7 @@ export type CatalogRelease = {
 export type CatalogEntry = {
   id: string;
   name: string | null;
-  category: Category;
+  category: string;
   enabled: boolean;
   releases: CatalogRelease[];
   omitted_releases: number;
@@ -216,11 +216,15 @@ function isCatalogRelease(value: unknown): value is CatalogRelease {
     && isDeclaredSignature(row.signature);
 }
 
+export function supportsCatalogCategory(category: string): boolean {
+  return oneOf(CATEGORIES, category);
+}
+
 function isCatalogEntry(value: unknown): value is CatalogEntry {
   const row = objectOf(value);
   return !!row && typeof row.id === 'string' && SLUG.test(row.id)
     && (row.name === null || typeof row.name === 'string')
-    && oneOf(CATEGORIES, row.category) && typeof row.enabled === 'boolean'
+    && typeof row.category === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(row.category) && typeof row.enabled === 'boolean'
     && Array.isArray(row.releases) && row.releases.length <= 32 && row.releases.every(isCatalogRelease)
     && nonNegativeInt(row.omitted_releases);
 }

@@ -78,6 +78,7 @@ import SpecialHits from '../components/routing/special/SpecialHits';
 // v1.0.93：图片兼容（原系统设置「聊天」Tab 的 ImageCompatPanel）并入路由「特殊请求路由 → 图片兼容」
 import ImageCompatPanel from '../components/ImageCompatPanel';
 import RoutingWorkspace from '../components/routing/RoutingWorkspace';
+import PluginRouting from '../components/routing/PluginRouting';
 import ProxyPool from './ProxyPool';
 import { PreviewEmpty, PreviewExclusions } from '../components/routing/PreviewEvidence';
 import {
@@ -106,8 +107,8 @@ import './RoutingShell.css';
 import '../components/routing/RoutingShell.css';
 
 /** 顶部模式分段（对齐 Agent2API：路由配置 / 请求回放） */
-type RoutingMode = 'config' | 'replay' | 'proxy';
-const ROUTING_MODES = ['config', 'replay', 'proxy'] as const;
+type RoutingMode = 'config' | 'replay' | 'plugins' | 'proxy';
+const ROUTING_MODES = ['config', 'replay', 'plugins', 'proxy'] as const;
 
 // request identifies the exact retained entry; this marker is only for the
 // two no-selection views and never belongs in a copied request link.
@@ -203,17 +204,20 @@ export default function Routing(): JSX.Element {
   const requestedReplay = params.get('request');
   const replayId = validReplayId(requestedReplay) ? requestedReplay : null;
   const replayViewParam = params.get(REPLAY_VIEW_PARAM);
-  const mode: RoutingMode = params.get('tab') === 'proxy' ? 'proxy'
+  const mode: RoutingMode = params.get('tab') === 'plugins' ? 'plugins' : params.get('tab') === 'proxy' ? 'proxy'
     : replayId || replayViewParam === 'latest' || replayViewParam === 'choose' ? 'replay' : 'config';
+  const [pluginVisited, setPluginVisited] = useState(mode === 'plugins');
+  useEffect(() => { if (mode === 'plugins') setPluginVisited(true); }, [mode]);
   const [replayDraft, setReplayDraft] = useState('');
 
-  const writeRoutingLocation = useCallback((next: 'config' | 'latest' | 'choose' | 'request' | 'proxy', id?: string, replace = false): void => {
+  const writeRoutingLocation = useCallback((next: 'config' | 'latest' | 'choose' | 'request' | 'plugins' | 'proxy', id?: string, replace = false): void => {
     if (next === 'request' && !validReplayId(id ?? null)) return;
     const query = new URLSearchParams(location.search);
     query.delete('request');
     query.delete(REPLAY_VIEW_PARAM);
-    if (query.get('tab') === 'proxy') query.delete('tab');
-    if (next === 'proxy') query.set('tab', 'proxy');
+    if (['plugins', 'proxy'].includes(query.get('tab') ?? '')) query.delete('tab');
+    if (new URLSearchParams(location.search).get('tab') === 'plugins') query.delete('model');
+    if (next === 'proxy' || next === 'plugins') query.set('tab', next);
     if (next === 'request' && id) query.set('request', id);
     if (next === 'latest' || next === 'choose') query.set(REPLAY_VIEW_PARAM, next);
     const search = query.size ? `?${query.toString()}` : '';
@@ -1666,6 +1670,11 @@ export default function Routing(): JSX.Element {
           >
             <History size={14} aria-hidden="true" /> {t('请求回放')}
           </button>
+          <button type="button" role="tab" aria-selected={mode === 'plugins'} aria-controls={`${workspaceId}-plugins`}
+            id={`${workspaceId}-tab-plugins`} data-routing-tab="plugins" tabIndex={mode === 'plugins' ? 0 : -1}
+            className={`rt-mode-btn${mode === 'plugins' ? ' is-on' : ''}`} onClick={() => setMode('plugins')}>
+            {t('插件路由')}
+          </button>
           <button
             type="button"
             role="tab"
@@ -1682,7 +1691,7 @@ export default function Routing(): JSX.Element {
         </div>
 
         <span className="rt-pagebar-policy">
-          {mode === 'proxy'
+          {mode === 'plugins' ? t('按统一别名查看不同账号的候选模型。') : mode === 'proxy'
             ? t('管理上游请求的出口代理。')
             : mode === 'replay'
               ? t('回放只读，不影响当前配置。')
@@ -1710,6 +1719,13 @@ export default function Routing(): JSX.Element {
       </header>
 
       {mode === 'config' && error ? <div className="error-message" role="alert">{error}</div> : null}
+      <div id={`${workspaceId}-plugins`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-plugins`} hidden={mode !== 'plugins'}>
+        {(mode === 'plugins' || pluginVisited) && <PluginRouting model={params.get('model') ?? ''} onModel={model => {
+          const q = new URLSearchParams(location.search);
+          if (model) q.set('model', model); else q.delete('model');
+          navigate({ pathname: location.pathname, search: q.toString(), hash: location.hash }, { replace: true });
+        }} />}
+      </div>
       <div id={`${workspaceId}-proxy`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-proxy`} hidden={mode !== 'proxy'}>
         {mode === 'proxy' ? <ProxyPool /> : null}
       </div>
