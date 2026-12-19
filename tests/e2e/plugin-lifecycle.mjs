@@ -654,6 +654,16 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     plugin_id: FIXTURE_ID,
   });
   assert.equal(extraPluginSync.status, 400);
+  const suppliedLock = await request('POST', syncPath, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: 1,
+    source_lock: lock,
+  });
+  assert.equal(suppliedLock.status, 400, 'source lock must come from the pre-enrollment, never the caller');
+  const untouched = await data('GET', `${preAccountPath(mappedPre.id)}/catalog`);
+  assert.equal(untouched.catalog.catalog_revision, 1);
+  assert.deepEqual(untouched.catalog.model_ids, ['staged-before-sync']);
+
   const lateSync = await request('POST', syncPath, {
     expected_account_revision: mappedPre.revision,
     expected_catalog_revision: 0,
@@ -771,6 +781,21 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(supportedCapability.account.capability.reason, 'provider_declares_checkin');
   assert.equal(supportedCapability.account.capability.method, 'checkin.claim');
 
+  const previewPath = '/api/plugins/checkins/batch/preview';
+  const batchPath = '/api/plugins/checkins/batch/run';
+  const selected = { account_id: mappedPre.id, excluded: false };
+  const excluded = { account_id: unmappedPre.id, excluded: true };
+  const preview = () => data('POST', previewPath, { accounts: [selected, excluded] });
+  const batch = (fence) => data('POST', batchPath, { accounts: [{ ...selected, fence }, excluded] });
+  const beforePreview = await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}`);
+  const early = await preview();
+  assert.equal(early.results[0].outcome, 'eligible');
+  assert.equal(early.results[1].outcome, 'excluded');
+  assert.equal(early.results[1].fence, null);
+  assert.deepEqual(await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}`), beforePreview,
+    'preview must not spend a slot, change history, enable a plan or run a provider');
+  assert.equal((await request('POST', previewPath, { accounts: [selected, selected] })).status, 400);
+
   const schedulePath = `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/schedule`;
   const scheduleOn = await data('PUT', schedulePath, {
     expected_account_revision: mappedPre.revision,
@@ -804,7 +829,30 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(scheduleOff.account.plan.exists, true);
 
   const runPath = `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/run`;
-  const manualRun = await data('POST', runPath, { expected_account_revision: mappedPre.revision });
+  const staleBatch = await batch(early.results[0].fence);
+  assert.deepEqual(staleBatch.results.map(x => x.outcome), ['stale_preview', 'excluded']);
+  const fresh = await preview();
+  const fence = fresh.results[0].fence;
+  assert.equal(fence.plan_revision, 2);
+  const yesterday = await batch({ ...fence, occurrence_day: '2000-01-01' });
+  assert.equal(yesterday.results[0].outcome, 'stale_preview');
+  const invalid = await request('POST', batchPath, {
+    accounts: [{ ...selected, fence }, { account_id: unmappedPre.id, excluded: false }],
+  });
+  assert.equal(invalid.status, 400, 'reject the entire malformed selection before dispatching any row');
+  const beforeDispatch = await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}`);
+  assert.equal(beforeDispatch.account.latest, null);
+  const simultaneous = await Promise.all([batch(fence), batch(fence)]);
+  for (const result of simultaneous) {
+    assert.deepEqual(result.results.map(x => x.account_id), [mappedPre.id, unmappedPre.id]);
+    assert.equal(result.results[1].outcome, 'excluded');
+  }
+  const outcomes = simultaneous.map(x => x.results[0]);
+  assert.deepEqual(outcomes.map(x => x.outcome).sort(), ['already_claimed', 'confirmed']);
+  const manualRun = outcomes.find(x => x.outcome === 'confirmed');
+  const spent = await preview();
+  assert.equal(spent.results[0].outcome, 'already_claimed');
+  assert.equal(spent.results[0].fence, null);
   assert.equal(manualRun.account_id, mappedPre.id);
   assert.equal(manualRun.outcome, 'confirmed');
   assert.equal(manualRun.checked_in, true);
@@ -819,7 +867,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
 
   const detailAfterRun = await data('GET', `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}`);
   assert.equal(detailAfterRun.account.latest?.status, 'confirmed');
-  assert.ok(detailAfterRun.history.some((event) => event.outcome === 'confirmed'));
+  assert.equal(detailAfterRun.history.filter((event) => event.outcome === 'confirmed').length, 1);
+  assert.equal(detailAfterRun.history.filter((event) => event.outcome === 'dispatched').length, 1);
   assert.ok(detailAfterRun.history.some((event) => event.outcome === 'already_claimed'));
   const history = await data('GET',
     `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/history?limit=50`);
@@ -1031,6 +1080,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['GET', '/api/plugins/sources'],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
+    ['POST', previewPath, { accounts: [selected] }],
+    ['POST', batchPath, { accounts: [{ ...selected, fence }] }],
     ['GET', historyIndex],
     ['PUT', `${sourcePath('e2e-forbidden-source')}`, { url: sourceUrl, expected_revision: 0 }],
     ['POST', `${installPath(FIXTURE_ID)}/enable`, { version: VERSION_100, expected_revision: 1 }],

@@ -728,6 +728,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::checkin::list),
         )
         .route(
+            "/api/plugins/checkins/batch/preview",
+            post(api::admin::plugin_catalog::checkin::batch_preview),
+        )
+        .route(
+            "/api/plugins/checkins/batch/run",
+            post(api::admin::plugin_catalog::checkin::batch_run),
+        )
+        .route(
             "/api/plugins/checkins/accounts/:id",
             get(api::admin::plugin_catalog::checkin::detail),
         )

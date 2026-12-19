@@ -230,15 +230,30 @@ fn fs_stat(guard: &PathGuard, params: &Value) -> Result<Value, HostFailure> {
         Err(_) => return Ok(json!({ "exists": false })),
     };
     let mtime = mtime_ms(&meta);
-    let size = meta.len() as i64;
+    let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+    // Incremental collectors use the fingerprint, not the main file's stat.
+    // An uncheckpointed SQLite commit changes only a same-directory WAL.
+    let mut fingerprint = (mtime, size);
+    if meta.is_file() {
+        // Append to the actual OS name (do not change the extension). The base
+        // was resolved inside a guarded directory. Never follow a sidecar link.
+        let mut wal = path.into_os_string();
+        wal.push("-wal");
+        let sidecar = std::fs::symlink_metadata(Path::new(&wal)).ok();
+        if let Some(wal_meta) = sidecar.filter(|m| m.is_file()) {
+            fingerprint.0 = fingerprint.0.max(mtime_ms(&wal_meta));
+            let wal_size = i64::try_from(wal_meta.len()).unwrap_or(i64::MAX);
+            fingerprint.1 = fingerprint.1.saturating_add(wal_size);
+        }
+    }
     Ok(json!({
         "exists": true,
         "isFile": meta.is_file(),
         "isDir": meta.is_dir(),
         "mtimeMs": mtime,
         "sizeBytes": size,
-        "fingerprintMtimeMs": mtime,
-        "fingerprintSizeBytes": size,
+        "fingerprintMtimeMs": fingerprint.0,
+        "fingerprintSizeBytes": fingerprint.1,
     }))
 }
 
@@ -716,6 +731,68 @@ mod tests {
             assert_eq!(failure.code, "forbidden");
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    #[tokio::test]
+    async fn stat_fingerprint_tracks_uncheckpointed_sqlite_commits() {
+        let root = temp_dir("wal-stat");
+        let path = root.join("usage.db");
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+                 CREATE TABLE usage (n INTEGER); PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+        let guard = PathGuard::new(vec![root.clone()]).unwrap();
+        let host = CollectorHost::new_with_guard(collector_policy(), guard);
+        let stat = || HostCallRequest::new("fs.stat", json!({"path": path}));
+        let before = host.call(stat()).await.unwrap();
+        writer.execute("INSERT INTO usage VALUES (1)", []).unwrap();
+        let after = host.call(stat()).await.unwrap();
+        let wal = std::fs::metadata(root.join("usage.db-wal")).unwrap();
+        assert!(wal.len() > 0);
+        assert_eq!(before["sizeBytes"], after["sizeBytes"]);
+        assert_eq!(before["mtimeMs"], after["mtimeMs"]);
+        assert!(
+            after["fingerprintSizeBytes"].as_i64().unwrap()
+                > before["fingerprintSizeBytes"].as_i64().unwrap()
+        );
+        assert_eq!(
+            after["fingerprintSizeBytes"],
+            after["sizeBytes"].as_i64().unwrap() + wal.len() as i64
+        );
+        assert_eq!(
+            after["fingerprintMtimeMs"],
+            after["mtimeMs"].as_i64().unwrap().max(mtime_ms(&wal))
+        );
+        drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stat_fingerprint_ignores_non_regular_sidecars() {
+        let base = temp_dir("wal-type");
+        let root = base.join("sandbox");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("usage");
+        std::fs::write(&file, b"test").unwrap();
+        let sidecar = root.join("usage-wal");
+        let external = base.join("external");
+        std::fs::write(&external, b"not included").unwrap();
+        let guard = PathGuard::new(vec![root]).unwrap();
+        let host = CollectorHost::new_with_guard(collector_policy(), guard);
+        let stat = || HostCallRequest::new("fs.stat", json!({"path": file}));
+        let original = host.call(stat()).await.unwrap();
+        assert_eq!(original["fingerprintSizeBytes"], 4);
+        std::os::unix::fs::symlink(external, &sidecar).unwrap();
+        assert_eq!(original, host.call(stat()).await.unwrap());
+        std::fs::remove_file(&sidecar).unwrap();
+        std::fs::create_dir(sidecar).unwrap();
+        assert_eq!(original, host.call(stat()).await.unwrap());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

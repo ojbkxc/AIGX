@@ -413,10 +413,11 @@ fn sync_failure_keeps_last_success_draft_stale_and_blocks_publication() {
     }))
     .unwrap();
     let target = registry.catalog_sync_target(&account.id, &input).unwrap();
-    assert_eq!(target.plugin_id, PLUGIN_ID);
-    assert_eq!(target.plugin_version, PLUGIN_VERSION);
+    assert_eq!(target.source_lock, account.source_lock);
     let mut wrong_target = target.clone();
-    wrong_target.plugin_version = "2.0.0".into();
+    let mut wrong_lock = lock_json();
+    wrong_lock["version"] = json!("2.0.0");
+    wrong_target.source_lock = serde_json::from_value(wrong_lock).unwrap();
     let wrong_version = registry.sync_catalog(
         account.id.clone(),
         input.clone(),
@@ -988,8 +989,31 @@ fn sync_target_derives_source_lock_and_maps_runtime_outcomes() {
     }))
     .unwrap();
     let target = registry.catalog_sync_target(&account.id, &input).unwrap();
-    assert_eq!(target.plugin_id, PLUGIN_ID);
-    assert_eq!(target.plugin_version, PLUGIN_VERSION);
+    assert_eq!(target.source_lock, account.source_lock);
+    let other = registry
+        .create(account.source_lock.clone(), ACTOR.into())
+        .unwrap();
+    let mut different_package = target.clone();
+    let mut lock = lock_json();
+    lock["archive_sha256"] = json!("f".repeat(64));
+    different_package.source_lock = serde_json::from_value(lock).unwrap();
+    for (id, attempt) in [
+        (other.id.clone(), target.clone()),
+        (account.id.clone(), different_package),
+    ] {
+        let result = registry.sync_catalog(
+            id.clone(),
+            input.clone(),
+            attempt,
+            sync_ok(&["ShouldNotAppear"]),
+            ACTOR.into(),
+        );
+        assert!(matches!(
+            result,
+            Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Conflict))
+        ));
+        assert_eq!(registry.catalog(&id).unwrap().catalog_revision, 0);
+    }
 
     // Runtime success maps to a fresh plugin-sync draft.
     let fresh = registry
