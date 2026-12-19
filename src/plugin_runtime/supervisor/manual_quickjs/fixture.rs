@@ -71,6 +71,94 @@ impl Authority for Example {
     }
 }
 
+/// Integration fixture shaped like the private custody install and authoritative
+/// receipt contracts: a disabled row and a fresh receipt are prerequisites, not
+/// authority. Tests deliberately do not reimplement or import the production SQL.
+pub(in crate::plugin_runtime::supervisor) struct IntentAuthority(
+    pub(in crate::plugin_runtime::supervisor) Example,
+);
+impl IntentAuthority {
+    pub(in crate::plugin_runtime::supervisor) fn prepare(&self, db: &Connection) -> Result<()> {
+        initialize(db)?;
+        db.execute_batch("
+            CREATE TABLE fixture_receipt(instance BLOB, digest BLOB, live INTEGER);
+            CREATE TABLE fixture_install(id BLOB, revision INTEGER, receipt BLOB, permissions BLOB, enabled INTEGER);
+            CREATE TABLE fixture_intent(id BLOB PRIMARY KEY, instance BLOB, actor BLOB, action TEXT, expires INTEGER)
+        ")?;
+        let g = &self.0.grant;
+        let b = &self.0.active;
+        db.execute(
+            "INSERT INTO fixture_receipt VALUES(?1,?2,1)",
+            rusqlite::params![&g.instance.as_bytes()[..], &b.receipt[..]],
+        )?;
+        db.execute(
+            "INSERT INTO fixture_install VALUES(?1,?2,?3,?4,0)",
+            rusqlite::params![
+                &b.installation.as_bytes()[..],
+                i64::try_from(b.revision)?,
+                &b.receipt[..],
+                &b.permissions[..]
+            ],
+        )?;
+        Ok(())
+    }
+    pub(in crate::plugin_runtime::supervisor) fn confirm(
+        &self,
+        db: &mut Connection,
+        actor: Uuid,
+        action: &str,
+    ) -> Result<()> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let g = &self.0.grant;
+        ensure!(
+            actor == g.operator && action == g.action && g.expires_ms > now_ms()?,
+            "operator did not confirm this action"
+        );
+        self.verify_custody(&tx)?;
+        tx.execute(
+            "INSERT INTO fixture_intent VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![
+                &g.id.as_bytes()[..],
+                &g.instance.as_bytes()[..],
+                &actor.as_bytes()[..],
+                action,
+                g.expires_ms
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn verify_custody(&self, tx: &Transaction<'_>) -> Result<()> {
+        let g = &self.0.grant;
+        let b = &self.0.active;
+        let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM fixture_receipt r JOIN fixture_install i ON i.receipt=r.digest
+          WHERE r.instance=?1 AND r.digest=?2 AND r.live=1 AND i.id=?3 AND i.revision=?4 AND i.permissions=?5 AND i.enabled=0)",rusqlite::params![&g.instance.as_bytes()[..],&b.receipt[..],&b.installation.as_bytes()[..], i64::try_from(b.revision)?, &b.permissions[..]],|r|r.get(0))?;
+        ensure!(
+            live,
+            "exact disabled custody record and live receipt unavailable"
+        );
+        Ok(())
+    }
+    pub(in crate::plugin_runtime::supervisor) fn confirm_cube(
+        &self,
+        db: &mut Connection,
+    ) -> Result<()> {
+        self.confirm(db, self.0.grant.operator, "cube")
+    }
+}
+impl Authority for IntentAuthority {
+    fn current(&self, tx: &Transaction<'_>, id: Uuid) -> Result<(Grant, Binding)> {
+        self.verify_custody(tx)?;
+        let (g, b) = self.0.current(tx, id)?;
+        let confirmed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM fixture_intent WHERE id=?1 AND instance=?2 AND actor=?3 AND action=?4 AND expires=?5)", rusqlite::params![&id.as_bytes()[..],&g.instance.as_bytes()[..],&g.operator.as_bytes()[..],g.action,g.expires_ms],|r|r.get(0))?;
+        ensure!(confirmed, "no separate operator intent");
+        Ok((g, b))
+    }
+    fn entry(&self, tx: &Transaction<'_>, binding: &Binding) -> Result<String> {
+        self.0.entry(tx, binding)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,93 +278,5 @@ mod tests {
         assert_ne!(results.0, results.1);
         assert_eq!(s.0.load(Ordering::SeqCst), 1);
         Ok(())
-    }
-}
-
-/// Integration fixture shaped like the private custody install and authoritative
-/// receipt contracts: a disabled row and a fresh receipt are prerequisites, not
-/// authority. Tests deliberately do not reimplement or import the production SQL.
-pub(in crate::plugin_runtime::supervisor) struct IntentAuthority(
-    pub(in crate::plugin_runtime::supervisor) Example,
-);
-impl IntentAuthority {
-    pub(in crate::plugin_runtime::supervisor) fn prepare(&self, db: &Connection) -> Result<()> {
-        initialize(db)?;
-        db.execute_batch("
-            CREATE TABLE fixture_receipt(instance BLOB, digest BLOB, live INTEGER);
-            CREATE TABLE fixture_install(id BLOB, revision INTEGER, receipt BLOB, permissions BLOB, enabled INTEGER);
-            CREATE TABLE fixture_intent(id BLOB PRIMARY KEY, instance BLOB, actor BLOB, action TEXT, expires INTEGER)
-        ")?;
-        let g = &self.0.grant;
-        let b = &self.0.active;
-        db.execute(
-            "INSERT INTO fixture_receipt VALUES(?1,?2,1)",
-            rusqlite::params![&g.instance.as_bytes()[..], &b.receipt[..]],
-        )?;
-        db.execute(
-            "INSERT INTO fixture_install VALUES(?1,?2,?3,?4,0)",
-            rusqlite::params![
-                &b.installation.as_bytes()[..],
-                i64::try_from(b.revision)?,
-                &b.receipt[..],
-                &b.permissions[..]
-            ],
-        )?;
-        Ok(())
-    }
-    pub(in crate::plugin_runtime::supervisor) fn confirm(
-        &self,
-        db: &mut Connection,
-        actor: Uuid,
-        action: &str,
-    ) -> Result<()> {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let g = &self.0.grant;
-        ensure!(
-            actor == g.operator && action == g.action && g.expires_ms > now_ms()?,
-            "operator did not confirm this action"
-        );
-        self.verify_custody(&tx)?;
-        tx.execute(
-            "INSERT INTO fixture_intent VALUES(?1,?2,?3,?4,?5)",
-            rusqlite::params![
-                &g.id.as_bytes()[..],
-                &g.instance.as_bytes()[..],
-                &actor.as_bytes()[..],
-                action,
-                g.expires_ms
-            ],
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
-    fn verify_custody(&self, tx: &Transaction<'_>) -> Result<()> {
-        let g = &self.0.grant;
-        let b = &self.0.active;
-        let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM fixture_receipt r JOIN fixture_install i ON i.receipt=r.digest
-          WHERE r.instance=?1 AND r.digest=?2 AND r.live=1 AND i.id=?3 AND i.revision=?4 AND i.permissions=?5 AND i.enabled=0)",rusqlite::params![&g.instance.as_bytes()[..],&b.receipt[..],&b.installation.as_bytes()[..], i64::try_from(b.revision)?, &b.permissions[..]],|r|r.get(0))?;
-        ensure!(
-            live,
-            "exact disabled custody record and live receipt unavailable"
-        );
-        Ok(())
-    }
-    pub(in crate::plugin_runtime::supervisor) fn confirm_cube(
-        &self,
-        db: &mut Connection,
-    ) -> Result<()> {
-        self.confirm(db, self.0.grant.operator, "cube")
-    }
-}
-impl Authority for IntentAuthority {
-    fn current(&self, tx: &Transaction<'_>, id: Uuid) -> Result<(Grant, Binding)> {
-        self.verify_custody(tx)?;
-        let (g, b) = self.0.current(tx, id)?;
-        let confirmed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM fixture_intent WHERE id=?1 AND instance=?2 AND actor=?3 AND action=?4 AND expires=?5)", rusqlite::params![&id.as_bytes()[..],&g.instance.as_bytes()[..],&g.operator.as_bytes()[..],g.action,g.expires_ms],|r|r.get(0))?;
-        ensure!(confirmed, "no separate operator intent");
-        Ok((g, b))
-    }
-    fn entry(&self, tx: &Transaction<'_>, binding: &Binding) -> Result<String> {
-        self.0.entry(tx, binding)
     }
 }
