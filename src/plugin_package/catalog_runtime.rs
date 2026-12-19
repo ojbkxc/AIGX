@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::account_registry::valid_models;
 use super::login_runtime::binding_source_lock;
 use super::provider_accounts::{CatalogCredentialFence, ProviderAccounts, Status};
 use super::source_match::source_locks::Lock;
@@ -25,27 +26,8 @@ use crate::plugin_runtime::{
 };
 use crate::storage::FileStore;
 
-const MAX_MODELS: usize = 32;
-const MAX_MODEL_ID_BYTES: usize = 128;
-const MAX_MODEL_BYTES: usize = 2048;
-const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Same validation rules as `account_registry::valid_models`.
-fn valid_models(ids: &[String]) -> bool {
-    if ids.len() > MAX_MODELS {
-        return false;
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut bytes = 0usize;
-    ids.iter().all(|id| {
-        bytes += id.len();
-        (1..=MAX_MODEL_ID_BYTES).contains(&id.len())
-            && bytes <= MAX_MODEL_BYTES
-            && id.trim() == id
-            && !id.chars().any(char::is_control)
-            && seen.insert(id.as_str())
-    })
-}
+const MODELS_REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
+const MODELS_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn map_runtime_failure(failure: &RuntimeFailure) -> &'static str {
     match failure.code.as_str() {
@@ -55,6 +37,59 @@ fn map_runtime_failure(failure: &RuntimeFailure) -> &'static str {
         failure_code::PROTOCOL => "protocol",
         _ => "worker_failed",
     }
+}
+
+fn refresh_method_unsupported(failure: &RuntimeFailure) -> bool {
+    matches!(
+        failure.code.as_str(),
+        "unsupported" | "no_method" | "method_not_found"
+    )
+}
+
+fn parse_refresh_result(value: &Value) -> Result<Vec<String>, &'static str> {
+    let object = value.as_object().ok_or("protocol")?;
+    if let Some(refreshed) = object.get("refreshed") {
+        if !refreshed.as_bool().ok_or("protocol")? {
+            let pending = object
+                .get("readingPending")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || object
+                    .get("incomplete")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            return Err(if pending {
+                "incomplete"
+            } else {
+                "not_refreshed"
+            });
+        }
+        let count = object
+            .get("count")
+            .and_then(Value::as_u64)
+            .and_then(|count| usize::try_from(count).ok())
+            .ok_or("protocol")?;
+        let ids = parse_models_list(value).map_err(|failure| map_runtime_failure(&failure))?;
+        if ids.len() != count {
+            return Err("protocol");
+        }
+        Ok(ids)
+    } else {
+        parse_models_list(value).map_err(|failure| map_runtime_failure(&failure))
+    }
+}
+
+fn has_account_scoped_union(value: &Value) -> bool {
+    value
+        .get("models")
+        .and_then(Value::as_array)
+        .is_some_and(|models| {
+            models.iter().any(|model| {
+                model
+                    .as_object()
+                    .is_some_and(|object| object.contains_key("workbuddyAccountScoped"))
+            })
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -134,6 +169,7 @@ pub(crate) async fn read_models_for_pre_enrollment(
         return Err(FORBIDDEN);
     }
 
+    let provider = view.provider().to_owned();
     let provider_account_id = view.id().to_owned();
     let binding = ProviderAuthBinding {
         tenant_id: view.tenant_id().to_owned(),
@@ -144,42 +180,96 @@ pub(crate) async fn read_models_for_pre_enrollment(
         package_sha256: Some(lock.archive_sha256().to_owned()),
         source_lock: binding_source_lock(lock),
     };
-    let mut params = json!({
-        "provider": view.provider(),
+    let list_params = json!({
+        "provider": provider.as_str(),
         "account": provider_account_id.as_str(),
     });
-    let method = match mode {
-        CatalogRead::LegacySync | CatalogRead::Inspect => METHOD_MODELS_LIST,
+    let started = std::time::Instant::now();
+    let ids = match mode {
+        CatalogRead::Inspect => {
+            let call = ProviderAuthCall::new(
+                binding,
+                METHOD_MODELS_LIST,
+                list_params,
+                MODELS_LIST_TIMEOUT,
+            );
+            let outcome = invoke_provider_auth(&lease, call)
+                .await
+                .map_err(|failure| map_runtime_failure(&failure))?;
+            parse_declared_model_ids(&outcome.result)
+                .map_err(|failure| map_runtime_failure(&failure))?
+        }
+        CatalogRead::LegacySync => {
+            let call = ProviderAuthCall::new(
+                binding,
+                METHOD_MODELS_LIST,
+                list_params,
+                MODELS_LIST_TIMEOUT,
+            );
+            let outcome = invoke_provider_auth(&lease, call)
+                .await
+                .map_err(|failure| map_runtime_failure(&failure))?;
+            parse_models_list(&outcome.result).map_err(|failure| map_runtime_failure(&failure))?
+        }
         CatalogRead::Refresh => {
-            params["force"] = json!(true);
-            METHOD_MODELS_REFRESH
+            let refresh_call = ProviderAuthCall::new(
+                binding.clone(),
+                METHOD_MODELS_REFRESH,
+                json!({
+                    "provider": provider.as_str(),
+                    "account": provider_account_id.as_str(),
+                    "force": true,
+                }),
+                MODELS_REFRESH_TIMEOUT,
+            );
+            let (result, legacy_list) = match invoke_provider_auth(&lease, refresh_call).await {
+                Ok(outcome) => (outcome.result, false),
+                Err(failure) if refresh_method_unsupported(&failure) => {
+                    let outcome = invoke_provider_auth(
+                        &lease,
+                        ProviderAuthCall::new(
+                            binding.clone(),
+                            METHOD_MODELS_LIST,
+                            list_params,
+                            MODELS_LIST_TIMEOUT,
+                        ),
+                    )
+                    .await
+                    .map_err(|failure| map_runtime_failure(&failure))?;
+                    (outcome.result, true)
+                }
+                Err(failure) => return Err(map_runtime_failure(&failure)),
+            };
+            let mut ids = if legacy_list {
+                parse_models_list(&result).map_err(|failure| map_runtime_failure(&failure))?
+            } else {
+                parse_refresh_result(&result)?
+            };
+            if !legacy_list && has_account_scoped_union(&result) {
+                if let Ok(outcome) = invoke_provider_auth(
+                    &lease,
+                    ProviderAuthCall::new(
+                        binding,
+                        METHOD_MODELS_LIST,
+                        json!({
+                            "provider": provider.as_str(),
+                            "account": provider_account_id.as_str(),
+                        }),
+                        MODELS_LIST_TIMEOUT,
+                    ),
+                )
+                .await
+                {
+                    if let Ok(list_ids) = parse_models_list(&outcome.result) {
+                        if valid_models(&list_ids) {
+                            ids = list_ids;
+                        }
+                    }
+                }
+            }
+            ids
         }
     };
-    let started = std::time::Instant::now();
-    let call = ProviderAuthCall::new(binding, method, params, MODELS_TIMEOUT);
-    let outcome = invoke_provider_auth(&lease, call)
-        .await
-        .map_err(|failure| map_runtime_failure(&failure))?;
-    let ids = match mode {
-        CatalogRead::Inspect => parse_declared_model_ids(&outcome.result),
-        CatalogRead::LegacySync => parse_models_list(&outcome.result),
-        CatalogRead::Refresh => {
-            let receipt = &outcome.result;
-            match receipt.get("refreshed").and_then(Value::as_bool) {
-                Some(true) => {}
-                Some(false) => return Err("not_refreshed"),
-                None => return Err("protocol"),
-            }
-            let ids = parse_models_list(&outcome.result)
-                .map_err(|failure| map_runtime_failure(&failure))?;
-            let count = receipt.get("count").and_then(Value::as_u64);
-            if count != Some(ids.len() as u64) {
-                return Err("protocol");
-            }
-            Ok(ids)
-        }
-    }
-    .map_err(|failure| map_runtime_failure(&failure))?;
     if !valid_models(&ids) {
         return Err("invalid_models");
     }
@@ -251,6 +341,7 @@ mod tests {
         family: PluginFamily,
         digest: Option<String>,
         result: Mutex<Result<Value, RuntimeFailure>>,
+        by_method: Mutex<std::collections::HashMap<String, Result<Value, RuntimeFailure>>>,
         seen: Mutex<Vec<SeenCall>>,
         before_return: Option<Box<dyn Fn() + Send + Sync>>,
     }
@@ -261,6 +352,7 @@ mod tests {
                 family: PluginFamily::AgentWasm,
                 digest: Some(digest()),
                 result: Mutex::new(result),
+                by_method: Mutex::new(std::collections::HashMap::new()),
                 seen: Mutex::new(Vec::new()),
                 before_return: None,
             }
@@ -278,6 +370,13 @@ mod tests {
 
         fn set_result(&self, result: Result<Value, RuntimeFailure>) {
             *self.result.lock().unwrap() = result;
+        }
+
+        fn set_method_result(&self, method: &str, result: Result<Value, RuntimeFailure>) {
+            self.by_method
+                .lock()
+                .unwrap()
+                .insert(method.to_owned(), result);
         }
 
         fn seen(&self) -> Vec<SeenCall> {
@@ -308,7 +407,12 @@ mod tests {
             if let Some(hook) = &self.before_return {
                 hook();
             }
-            self.result.lock().unwrap().clone()
+            self.by_method
+                .lock()
+                .unwrap()
+                .get(&request.method)
+                .cloned()
+                .unwrap_or_else(|| self.result.lock().unwrap().clone())
         }
     }
 
@@ -569,7 +673,10 @@ mod tests {
             .map(RuntimeCatalogModels::into_model_ids),
             Ok(model_ids(&["legacy"]))
         );
-        assert_eq!(sync(&fixture, 2_000).await, Err("protocol"));
+        // Compat: original Agent2Providers packages return a bare legacy
+        // ModelList from models.refresh; accept it while still validating
+        // any refresh receipt that is present.
+        assert_eq!(sync(&fixture, 2_000).await, Ok(model_ids(&["legacy"])));
         for (receipt, expected) in [
             (json!({"refreshed": true}), "protocol"),
             (json!({"refreshed": true, "count": 9}), "protocol"),
@@ -746,21 +853,22 @@ mod tests {
                 "models": [{"id": ""}],
                 "meta": {"remote": true, "refreshed_at": 1}
             }),
+            models_json(&["x".repeat(513)]),
         ] {
             runner.set_result(Ok(malformed));
             assert_eq!(sync(&fixture, 2_000).await, Err("protocol"));
         }
 
         // Parser accepts these shapes but the local model validator rejects.
-        let long_id = "x".repeat(129);
         let spaced_id = " model-with-space".to_owned();
-        let bulk_ids: Vec<String> = (0..33).map(|index| format!("model-{index}")).collect();
-        let heavy_ids: Vec<String> = (0..20)
-            .map(|index| format!("{index:02}-{}", "y".repeat(118)))
+        let bulk_ids: Vec<String> = (0..=crate::plugin_package::account_registry::MAX_MODELS)
+            .map(|index| format!("model-{index:04}"))
+            .collect();
+        let heavy_ids: Vec<String> = (0..600)
+            .map(|index| format!("heavy-{index:03}-{}", "y".repeat(480)))
             .collect();
         for invalid in [
             models_json(&model_ids(&["dup", "dup"])),
-            models_json(&[long_id]),
             models_json(&[spaced_id]),
             models_json(&bulk_ids),
             models_json(&heavy_ids),
@@ -1037,5 +1145,195 @@ mod tests {
         let expired = setup(true, Some(1_200)).await;
         assert_eq!(sync(&expired, 2_000).await, Err("account_unavailable"));
         cleanup(&expired);
+    }
+    #[tokio::test]
+    async fn catalog_sync_models_accepts_original_refresh_shapes_and_rejects_non_refreshed() {
+        let fixture = setup(true, None).await;
+        let runner = Arc::new(ModelsTestRunner::new(Ok(models_json(&model_ids(&[
+            "model-a",
+        ])))));
+        install(&fixture, runner.clone());
+
+        for extra in [
+            json!({"warnings": ["enterprise secondary"]}),
+            json!({
+                "catalogOnly": true,
+                "permissionComplete": false,
+                "migrationStage": "complete",
+                "httpBudget": 128,
+                "incomplete": false,
+                "readingPending": false,
+                "message": "three sources complete",
+                "sourceStatus": [{"source": "agent", "ok": true}],
+            }),
+            json!({"refreshed": true, "count": 1, "models": [{
+                "id": "model-a",
+                "kind": "chat",
+                "workbuddyAccountScoped": false,
+                "protocol": "openai",
+                "credits": "x1",
+            }], "meta": {"remote": true, "refreshed_at": 1_700_000_000_i64}}),
+        ] {
+            let mut value = models_json(&model_ids(&["model-a"]));
+            if let Some(extra) = extra.as_object() {
+                for (key, item) in extra {
+                    value[key] = item.clone();
+                }
+            }
+            runner.set_result(Ok(value));
+            assert_eq!(sync(&fixture, 2_000).await, Ok(vec!["model-a".to_owned()]));
+        }
+
+        for (value, expected) in [
+            (
+                json!({
+                    "refreshed": false,
+                    "count": 1,
+                    "models": [{"id": "stale-model"}],
+                    "meta": {"remote": true, "refreshed_at": 1_i64},
+                    "message": "upstream failed",
+                }),
+                "not_refreshed",
+            ),
+            (
+                json!({
+                    "refreshed": false,
+                    "readingPending": true,
+                    "incomplete": true,
+                    "count": 1,
+                    "models": [{"id": "old"}],
+                    "meta": {"remote": false, "refreshed_at": 0_i64},
+                }),
+                "incomplete",
+            ),
+            (
+                json!({
+                    "refreshed": true,
+                    "count": 2,
+                    "models": [{"id": "model-a"}],
+                    "meta": {"remote": true, "refreshed_at": 1_i64},
+                }),
+                "protocol",
+            ),
+            (
+                json!({
+                    "refreshed": "yes",
+                    "count": 1,
+                    "models": [{"id": "model-a"}],
+                    "meta": {"remote": true, "refreshed_at": 1_i64},
+                }),
+                "protocol",
+            ),
+            (
+                json!({
+                    "refreshed": true,
+                    "count": 1,
+                    "models": [{"id": "model-a"}],
+                    "meta": {"remote": false, "refreshed_at": 1_i64},
+                }),
+                "protocol",
+            ),
+        ] {
+            runner.set_result(Ok(value));
+            assert_eq!(sync(&fixture, 2_000).await, Err(expected));
+        }
+
+        runner.set_result(Ok({
+            let mut value = models_json(&model_ids(&["legacy-model"]));
+            value.as_object_mut().unwrap().remove("refreshed");
+            value.as_object_mut().unwrap().remove("count");
+            value
+        }));
+        assert_eq!(
+            sync(&fixture, 2_000).await,
+            Ok(vec!["legacy-model".to_owned()])
+        );
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn catalog_sync_models_falls_back_to_models_list_when_refresh_unsupported() {
+        let fixture = setup(true, None).await;
+        let runner = Arc::new(ModelsTestRunner::new(Ok(models_json(&model_ids(&[
+            "legacy-a",
+        ])))));
+        runner.set_method_result(
+            METHOD_MODELS_REFRESH,
+            Err(RuntimeFailure::new(
+                "unsupported",
+                "plugin does not implement models.refresh",
+                false,
+            )),
+        );
+        install(&fixture, runner.clone());
+
+        assert_eq!(sync(&fixture, 2_000).await, Ok(vec!["legacy-a".to_owned()]));
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].method, METHOD_MODELS_REFRESH);
+        assert_eq!(seen[0].params["force"], json!(true));
+        assert_eq!(seen[1].method, METHOD_MODELS_LIST);
+        assert_eq!(
+            seen[1].params,
+            json!({"provider": "provider-a", "account": fixture.account_id.as_str()})
+        );
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn catalog_sync_models_workbuddy_scoped_union_reads_account_specific_list() {
+        let fixture = setup(true, None).await;
+        let union = json!({
+            "refreshed": true,
+            "count": 3,
+            "models": [
+                {"id": "public-model", "workbuddyAccountScoped": false},
+                {"id": "enterprise-a", "workbuddyAccountScoped": true},
+                {"id": "enterprise-b", "workbuddyAccountScoped": true},
+            ],
+            "meta": {"remote": true, "refreshed_at": 1_700_000_000_i64},
+        });
+        let runner = Arc::new(ModelsTestRunner::new(Ok(union.clone())));
+        runner.set_method_result(
+            METHOD_MODELS_LIST,
+            Ok(models_json(&model_ids(&["public-model", "enterprise-a"]))),
+        );
+        install(&fixture, runner.clone());
+
+        assert_eq!(
+            sync(&fixture, 2_000).await,
+            Ok(vec!["public-model".to_owned(), "enterprise-a".to_owned()])
+        );
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].method, METHOD_MODELS_REFRESH);
+        assert_eq!(seen[1].method, METHOD_MODELS_LIST);
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn catalog_sync_models_accepts_large_original_catalogs_and_bounds_them() {
+        let fixture = setup(true, None).await;
+        let runner = Arc::new(ModelsTestRunner::new(Ok(models_json(&model_ids(&[
+            "model-a",
+        ])))));
+        install(&fixture, runner.clone());
+
+        let long_ids: Vec<String> = (0..40)
+            .map(|index| format!("provider-model-{index:02}-{}", "x".repeat(180)))
+            .collect();
+        runner.set_result(Ok(models_json(&long_ids)));
+        assert_eq!(sync(&fixture, 2_000).await, Ok(long_ids));
+
+        let max_id = "m".repeat(512);
+        runner.set_result(Ok(models_json(&[max_id.clone()])));
+        assert_eq!(sync(&fixture, 2_000).await, Ok(vec![max_id]));
+
+        let many_ids: Vec<String> = (0..crate::plugin_package::account_registry::MAX_MODELS)
+            .map(|index| format!("model-{index:04}"))
+            .collect();
+        runner.set_result(Ok(models_json(&many_ids)));
+        assert_eq!(sync(&fixture, 2_000).await, Ok(many_ids));
+        cleanup(&fixture);
     }
 }

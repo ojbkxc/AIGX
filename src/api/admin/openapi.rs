@@ -272,10 +272,29 @@ fn plugin_provider_account_session_op() -> Value {
 fn plugin_provider_account_step_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "按服务端登录会话提交手动表单值、轮询插件授权状态或提交回调 URL/code（失败不覆盖撤销）",
-        "expected_revision: integer, action: submit|poll|callback, form_values?: object, callback_url?: string",
+        "按服务端登录会话提交手动表单值、轮询插件授权状态、提交回调 URL/code 或提交短信发送/验证码（失败不覆盖撤销）",
+        "expected_revision: integer, action: submit|poll|callback|sms_send|sms_verify, form_values?: object, callback_url?: string",
     );
     endpoint["parameters"] = json!([path_param("id"), path_param("session_id")]);
+    endpoint
+}
+
+fn plugin_provider_account_login_methods_op() -> Value {
+    let mut endpoint = op(
+        "插件",
+        "读取插件声明的登录方式（auth.methods 安全投影；不含凭据与原始插件内容）",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
+fn plugin_provider_account_import_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "通过插件 account.normalize 导入凭据 JSON 或固定本机凭据来源并保存到服务端",
+        "expected_revision: integer, source?: manual|desktop, method_index?: integer, inputs?: object",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
     endpoint
 }
 
@@ -1543,7 +1562,13 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")])
         },
         "/api/plugins/provider-accounts/{id}/login": {
-            "post": plugin_provider_account_action_op("开始授权登录；运行器未就绪时返回 runner_unavailable 阻塞")
+            "post": plugin_provider_account_action_op("开始授权登录（可选 method_index/inputs/mode/locale）；运行器未就绪时返回 runner_unavailable 阻塞")
+        },
+        "/api/plugins/provider-accounts/{id}/login-methods": {
+            "get": plugin_provider_account_login_methods_op()
+        },
+        "/api/plugins/provider-accounts/{id}/import": {
+            "post": plugin_provider_account_import_op()
         },
         "/api/plugins/provider-accounts/{id}/renew": {
             "post": plugin_provider_account_action_op("续期账号授权；运行器未就绪时返回 runner_unavailable 阻塞")
@@ -1589,7 +1614,7 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "只读返回账号日签预检与排程配置，以及已核对原包的独立活动参考；不联网、不领福利、不调度", &[path_param("id")])
         },
         "/api/plugins/checkins/accounts/{id}/capability": {
-            "put": op_body("插件", "记录观察到的 provider.info 签到能力声明（不是运行授权）", "{expected_account_revision, declared_checkin, declared_claims}")
+            "put": op_body("插件", "记录观察到的 provider.info 签到能力声明（不是运行授权）", "{expected_account_revision, declared_checkin, declared_claims, declared_tasks?}")
         },
         "/api/plugins/checkins/accounts/{id}/verify": {
             "post": op_body("插件", "对未确认结果只查询上游状态并记录核对，不重派、不计为签到成功", "{expected_account_revision, occurrence_day?}")
@@ -2171,6 +2196,11 @@ mod tests {
         add("/api/plugins/provider-accounts", &["get", "post"]);
         add("/api/plugins/provider-accounts/{id}", &["get"]);
         add("/api/plugins/provider-accounts/{id}/login", &["post"]);
+        add(
+            "/api/plugins/provider-accounts/{id}/login-methods",
+            &["get"],
+        );
+        add("/api/plugins/provider-accounts/{id}/import", &["post"]);
         add("/api/plugins/provider-accounts/{id}/renew", &["post"]);
         add("/api/plugins/provider-accounts/{id}/revoke", &["post"]);
         add("/api/plugins/provider-accounts/{id}/disable", &["post"]);

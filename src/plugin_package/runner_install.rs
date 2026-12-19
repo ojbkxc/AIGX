@@ -418,15 +418,20 @@ pub(crate) fn sync_plugin_with_registry(
 mod tests {
     use std::io::{Cursor, Write};
 
+    use ring::signature::KeyPair as _;
     use serde_json::json;
     use sha2::{Digest, Sha256};
 
     use super::*;
-    use crate::plugin_package::center::{ApproveInput, RefreshInput, SourceInput, VerifyInput};
+    use crate::plugin_package::center::{
+        ApproveInput, ModuleDigestState, PreviewRecord, RefreshInput, SignatureState, SourceInput,
+        VerificationState, VerifyInput,
+    };
 
     const MODULE: &[u8] = b"\0asm\x01\0\0\0";
     const SOURCE_URL: &str = "https://plugins.example.test/catalog.json";
     const ASSET_URL: &str = "https://plugins.example.test/package.zip";
+    const SEED: [u8; 32] = [11_u8; 32];
 
     fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -476,6 +481,92 @@ mod tests {
         zip(&[("script.js", script.as_bytes())])
     }
 
+    fn original_shape_zip(id: &str, provider: &str, version: &str) -> Vec<u8> {
+        original_shape_zip_with(
+            id,
+            provider,
+            version,
+            &[
+                "http.v1",
+                "http.timeout.v1",
+                "accounts.cas.v1",
+                "accounts.identity.v1",
+                "clock.v1",
+                "random.v1",
+                "locks.v1",
+                "state.v1",
+                "catalog.v1",
+                "chat.stream.v1",
+                "protocol.convert.v1",
+                "errors.v1",
+                "tasks.v1",
+                "login.forms.v1",
+                "login.interaction.v1",
+                "native.helpers.v1",
+                "desktop.credentials.v1",
+                "images.v1",
+                "resources.v1",
+                "resources.fetch-public.v1",
+            ],
+            &[
+                "https://www.workbuddy.cn",
+                "https://copilot.tencent.com",
+                "https://www.codebuddy.cn",
+            ],
+            &[format!("desktop.credentials.{provider}.v1")],
+        )
+    }
+
+    fn original_shape_zip_with(
+        id: &str,
+        provider: &str,
+        version: &str,
+        requires: &[&str],
+        origins: &[&str],
+        helpers: &[String],
+    ) -> Vec<u8> {
+        let pack = serde_json::to_vec(&json!({
+            "id": id,
+            "name": "Fixture Original",
+            "description": "Agent2Providers-shaped package fixture",
+            "version": version,
+            "protocol": 1,
+            "providers": [{
+                "id": provider,
+                "label": "Fixture Provider",
+                "order": 15,
+                "default_enabled": true
+            }],
+            "entry": {"wasm32-unknown-unknown": "fixture.wasm"},
+            "icons": {"32": "assets/logo.png"},
+            "homepage": "https://github.com/ProvidersPlugin/Agent2Providers",
+            "signature": {
+                "algorithm": "ed25519",
+                "keyId": "official-2026",
+                "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+                "target": "wasm32-unknown-unknown"
+            }
+        }))
+        .unwrap();
+        let wasm = serde_json::to_vec(&json!({
+            "abi": 1,
+            "verified": false,
+            "requires": requires,
+            "origins": origins,
+            "helpers": helpers,
+            "memory_mib": 64,
+            "concurrency": 8
+        }))
+        .unwrap();
+        zip(&[
+            ("pack.json", pack.as_slice()),
+            ("wasm.json", wasm.as_slice()),
+            ("fixture.wasm", MODULE),
+            ("assets/logo.png", b"\x89PNG\r\n\x1a\n"),
+            ("licenses/MIT.txt", b"MIT License\n"),
+        ])
+    }
+
     fn release(version: &str, archive: &[u8], target: &str) -> serde_json::Value {
         json!({
             "version": version,
@@ -492,31 +583,69 @@ mod tests {
         serde_json::to_vec(&json!({"schemaVersion": 2, "plugins": plugins})).unwrap()
     }
 
-    fn register_and_enable(
+    fn signing_key() -> ring::signature::Ed25519KeyPair {
+        ring::signature::Ed25519KeyPair::from_seed_unchecked(&SEED).unwrap()
+    }
+
+    fn detached_signature(archive: &[u8]) -> (serde_json::Value, serde_json::Value) {
+        let key = signing_key();
+        let digest: [u8; 32] = Sha256::digest(archive).into();
+        let signature = key.sign(&digest);
+        (
+            json!([{
+                "key_id": "official-2026",
+                "public_key": hex::encode(key.public_key().as_ref()),
+            }]),
+            json!({
+                "algorithm": "ed25519",
+                "key_id": "official-2026",
+                "signature": hex::encode(signature.as_ref()),
+            }),
+        )
+    }
+
+    fn signed_release(
+        version: &str,
+        archive: &[u8],
+        signature: serde_json::Value,
+    ) -> serde_json::Value {
+        json!({
+            "version": version,
+            "asset": {
+                "url": ASSET_URL,
+                "size": archive.len(),
+                "target": "wasm32-unknown-unknown",
+                "sha256": hex::encode(Sha256::digest(archive)),
+                "module_sha256": hex::encode(Sha256::digest(MODULE)),
+            },
+            "signature": signature,
+        })
+    }
+
+    fn register_and_enable_with_catalog(
         store: &Arc<FileStore>,
         dir: &Path,
         plugin_id: &str,
         version: &str,
         archive: &[u8],
         category: &str,
-    ) -> InstallRecord {
+        trusted_keys: serde_json::Value,
+        release_entry: serde_json::Value,
+    ) -> (PreviewRecord, InstallRecord) {
         let target = if category == "scheduled_task" {
             "task-script"
         } else {
             "wasm32-unknown-unknown"
         };
         let registry = Registry::with_artifacts(store.as_ref(), dir).unwrap();
+        let source_input: SourceInput = serde_json::from_value(json!({
+            "url": SOURCE_URL,
+            "trusted_keys": trusted_keys,
+            "expected_revision": 0,
+        }))
+        .unwrap();
         let source = registry
-            .save_source(
-                "custom".to_owned(),
-                SourceInput {
-                    url: SOURCE_URL.to_owned(),
-                    trusted_keys: vec![],
-                    signature_format: None,
-                    expected_revision: 0,
-                },
-                "admin-a".to_owned(),
-            )
+            .save_source("custom".to_owned(), source_input, "admin-a".to_owned())
             .unwrap();
         let target_refresh = registry
             .prepare_refresh(
@@ -526,13 +655,18 @@ mod tests {
                 },
             )
             .unwrap();
+        let release_entry = if release_entry.is_null() {
+            release(version, archive, target)
+        } else {
+            release_entry
+        };
         registry
             .record_refresh(
                 target_refresh,
                 &catalog(json!([{
                     "id": plugin_id,
                     "category": category,
-                    "releases": [release(version, archive, target)]
+                    "releases": [release_entry]
                 }])),
                 "admin-a".to_owned(),
             )
@@ -576,7 +710,7 @@ mod tests {
                 "admin-a".to_owned(),
             )
             .unwrap();
-        registry
+        let enabled = registry
             .enable(
                 plugin_id.to_owned(),
                 crate::plugin_package::center::VersionActionInput {
@@ -585,7 +719,29 @@ mod tests {
                 },
                 "admin-a".to_owned(),
             )
-            .unwrap()
+            .unwrap();
+        (preview, enabled)
+    }
+
+    fn register_and_enable(
+        store: &Arc<FileStore>,
+        dir: &Path,
+        plugin_id: &str,
+        version: &str,
+        archive: &[u8],
+        category: &str,
+    ) -> InstallRecord {
+        register_and_enable_with_catalog(
+            store,
+            dir,
+            plugin_id,
+            version,
+            archive,
+            category,
+            json!([]),
+            serde_json::Value::Null,
+        )
+        .1
     }
 
     #[test]
@@ -729,6 +885,262 @@ mod tests {
         let error =
             sync_plugin_with_registry(&registry, &store, dir.path(), "fixture").unwrap_err();
         assert!(error.to_string().contains("archive unavailable"));
+    }
+
+    #[test]
+    fn original_package_shape_with_embedded_signature_assembles_runner() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let archive = original_shape_zip("agent2api-wasm-workbuddy", "workbuddy", "0.1.0-beta.1");
+        let (trusted_keys, signature) = detached_signature(&archive);
+        let release = signed_release("0.1.0-beta.1", &archive, signature);
+        let (preview, install) = register_and_enable_with_catalog(
+            &store,
+            dir.path(),
+            "agent2api-wasm-workbuddy",
+            "0.1.0-beta.1",
+            &archive,
+            "agent",
+            trusted_keys,
+            release,
+        );
+        assert_eq!(preview.signature_state, SignatureState::Verified);
+        assert_eq!(preview.signature_detail, "verified");
+        assert_eq!(preview.verification_state, VerificationState::Verified);
+        assert_eq!(
+            preview.module_digest_state,
+            ModuleDigestState::MatchedCatalog
+        );
+        let permissions = serde_json::to_value(preview.permissions.as_ref().unwrap()).unwrap();
+        assert_eq!(permissions["memory_mib"], json!(64));
+        assert_eq!(permissions["concurrency"], json!(8));
+        assert_eq!(
+            permissions["helpers"],
+            json!(["desktop.credentials.workbuddy.v1"])
+        );
+        assert_eq!(permissions["additional_fields"], json!(["verified"]));
+        assert_eq!(permissions["requires"].as_array().unwrap().len(), 20);
+        assert_eq!(permissions["origins"].as_array().unwrap().len(), 3);
+
+        let registry = RunnerRegistry::new();
+        install_enabled_installs_with_registry(&registry, &store, dir.path()).unwrap();
+        let descriptors = registry.versions("agent2api-wasm-workbuddy");
+        assert_eq!(descriptors.len(), 1);
+        assert_eq!(descriptors[0].version.as_str(), "0.1.0-beta.1");
+        assert_eq!(descriptors[0].generation, install.revision);
+        assert_eq!(descriptors[0].family, PluginFamily::AgentWasm);
+        assert_eq!(descriptors[0].state, RunnerState::Ready);
+        assert!(descriptors[0].isolated_process);
+        let lease = registry.acquire("agent2api-wasm-workbuddy").unwrap();
+        assert_eq!(lease.version(), "0.1.0-beta.1");
+        assert_eq!(
+            lease.package_digest().as_deref(),
+            Some(hex::encode(Sha256::digest(&archive)).as_str())
+        );
+        let status = runner_status(&registry, "agent2api-wasm-workbuddy");
+        assert!(status.attached);
+        assert!(status.runtime_authorized);
+        assert!(runner_ready_for_version(
+            &registry,
+            "agent2api-wasm-workbuddy",
+            "0.1.0-beta.1"
+        ));
+    }
+
+    #[test]
+    fn unsupported_capability_manifest_remains_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let pack = serde_json::to_vec(&json!({
+            "id": "fixture-unknown-capability",
+            "version": "1.0.0",
+            "protocol": 1,
+            "providers": [{"id": "fixture"}],
+            "entry": {"wasm32-unknown-unknown": "fixture.wasm"}
+        }))
+        .unwrap();
+        let wasm = serde_json::to_vec(&json!({
+            "abi": 1,
+            "requires": ["clock.v1", "unknown.capability.v1"],
+            "origins": []
+        }))
+        .unwrap();
+        let archive = zip(&[
+            ("pack.json", pack.as_slice()),
+            ("wasm.json", wasm.as_slice()),
+            ("fixture.wasm", MODULE),
+        ]);
+        let (preview, install) = register_and_enable_with_catalog(
+            &store,
+            dir.path(),
+            "fixture-unknown-capability",
+            "1.0.0",
+            &archive,
+            "agent",
+            json!([]),
+            serde_json::Value::Null,
+        );
+        assert!(preview.installable());
+        assert_eq!(preview.verification_state, VerificationState::Unsigned);
+        assert_eq!(install.state, PluginState::Enabled);
+
+        let registry = RunnerRegistry::new();
+        install_enabled_installs_with_registry(&registry, &store, dir.path()).unwrap();
+        assert!(registry.versions("fixture-unknown-capability").is_empty());
+        let error =
+            sync_plugin_with_registry(&registry, &store, dir.path(), "fixture-unknown-capability")
+                .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unknown or unsupported capability"),
+            "{error}"
+        );
+        let status = runner_status(&registry, "fixture-unknown-capability");
+        assert!(!status.attached);
+        assert!(!status.runtime_authorized);
+    }
+
+    #[test]
+    fn codearts_original_shape_package_assembles_runner() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let requires = [
+            "http.v1",
+            "http.timeout.v1",
+            "accounts.cas.v1",
+            "accounts.identity.v1",
+            "clock.v1",
+            "random.v1",
+            "locks.v1",
+            "state.v1",
+            "catalog.v1",
+            "chat.stream.v1",
+            "protocol.convert.v1",
+            "errors.v1",
+            "sessions.v1",
+            "login.forms.v1",
+            "login.codearts.v1",
+            "http.codearts-session.v1",
+            "credential.codearts-refresh.v1",
+            "images.v1",
+        ];
+        let archive = original_shape_zip_with(
+            "agent2api-wasm-codearts",
+            "codearts",
+            "0.1.0-beta.1",
+            &requires,
+            &[
+                "https://devcloud.cn-north-4.huaweicloud.com",
+                "https://snap-access.cn-north-4.myhuaweicloud.com",
+            ],
+            &[],
+        );
+        let (trusted_keys, signature) = detached_signature(&archive);
+        let release = signed_release("0.1.0-beta.1", &archive, signature);
+        let (preview, install) = register_and_enable_with_catalog(
+            &store,
+            dir.path(),
+            "agent2api-wasm-codearts",
+            "0.1.0-beta.1",
+            &archive,
+            "agent",
+            trusted_keys,
+            release,
+        );
+        assert_eq!(preview.signature_state, SignatureState::Verified);
+        assert_eq!(preview.verification_state, VerificationState::Verified);
+        assert_eq!(
+            preview.module_digest_state,
+            ModuleDigestState::MatchedCatalog
+        );
+        let permissions = serde_json::to_value(preview.permissions.as_ref().unwrap()).unwrap();
+        assert_eq!(permissions["helpers"], json!([]));
+        assert_eq!(permissions["requires"].as_array().unwrap().len(), 18);
+        assert!(permissions["requires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "credential.codearts-refresh.v1"));
+        assert!(permissions["requires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "http.codearts-session.v1"));
+        assert_eq!(permissions["origins"].as_array().unwrap().len(), 2);
+
+        let registry = RunnerRegistry::new();
+        install_enabled_installs_with_registry(&registry, &store, dir.path()).unwrap();
+        let descriptors = registry.versions("agent2api-wasm-codearts");
+        assert_eq!(descriptors.len(), 1);
+        assert_eq!(descriptors[0].version.as_str(), "0.1.0-beta.1");
+        assert_eq!(descriptors[0].generation, install.revision);
+        assert_eq!(descriptors[0].family, PluginFamily::AgentWasm);
+        assert_eq!(descriptors[0].state, RunnerState::Ready);
+        let lease = registry.acquire("agent2api-wasm-codearts").unwrap();
+        assert_eq!(lease.version(), "0.1.0-beta.1");
+        assert_eq!(
+            lease.package_digest().as_deref(),
+            Some(hex::encode(Sha256::digest(&archive)).as_str())
+        );
+        let status = runner_status(&registry, "agent2api-wasm-codearts");
+        assert!(status.attached);
+        assert!(status.runtime_authorized);
+    }
+
+    #[test]
+    fn codearts_capabilities_are_rejected_for_other_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let archive = original_shape_zip_with(
+            "fixture-wrong-provider-codearts-cap",
+            "workbuddy",
+            "1.0.0",
+            &[
+                "http.v1",
+                "http.timeout.v1",
+                "accounts.cas.v1",
+                "accounts.identity.v1",
+                "chat.stream.v1",
+                "credential.codearts-refresh.v1",
+            ],
+            &["https://www.workbuddy.cn"],
+            &[],
+        );
+        let (preview, install) = register_and_enable_with_catalog(
+            &store,
+            dir.path(),
+            "fixture-wrong-provider-codearts-cap",
+            "1.0.0",
+            &archive,
+            "agent",
+            json!([]),
+            serde_json::Value::Null,
+        );
+        assert!(preview.installable());
+        assert_eq!(install.state, PluginState::Enabled);
+
+        let registry = RunnerRegistry::new();
+        install_enabled_installs_with_registry(&registry, &store, dir.path()).unwrap();
+        assert!(registry
+            .versions("fixture-wrong-provider-codearts-cap")
+            .is_empty());
+        let error = sync_plugin_with_registry(
+            &registry,
+            &store,
+            dir.path(),
+            "fixture-wrong-provider-codearts-cap",
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("only allowed for provider codearts"),
+            "{error}"
+        );
+        let status = runner_status(&registry, "fixture-wrong-provider-codearts-cap");
+        assert!(!status.attached);
+        assert!(!status.runtime_authorized);
     }
 
     #[test]

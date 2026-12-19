@@ -23,6 +23,8 @@ use super::source_match::source_locks::{self, Lock};
 use crate::storage::FileStore;
 
 #[cfg(test)]
+pub(super) mod route_plan_probe;
+#[cfg(test)]
 mod tests;
 
 const KEY: &str = "plugin_provider_accounts:v1";
@@ -40,6 +42,12 @@ const MAX_SESSION_TTL_MS: u64 = 30 * 60 * 1000;
 const DEFAULT_SESSION_TTL_MS: u64 = 10 * 60 * 1000;
 const MAX_POLL_AFTER_MS: u32 = 60_000;
 const MAX_CALLBACK_URL_BYTES: usize = 4096;
+const MAX_SMS_COUNTRY_CODES: usize = 32;
+const MAX_SMS_LABEL_CHARS: usize = 256;
+const MAX_SMS_MESSAGE_CHARS: usize = 2048;
+const MAX_SMS_TICKET_BYTES: usize = 8 * 1024;
+const MAX_LOGIN_METHODS: usize = 16;
+const MAX_LOGIN_PROMPTS: usize = 32;
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 pub(crate) enum Refusal {
@@ -126,6 +134,14 @@ pub(crate) enum ChallengeKind {
     AwaitingAuthorization,
     Form,
     AwaitingCallback,
+    Sms,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginFieldOption {
+    pub(crate) value: String,
+    pub(crate) label: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -137,6 +153,124 @@ pub(crate) struct LoginField {
     pub(crate) secret: bool,
     #[serde(default)]
     pub(crate) required: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) options: Vec<LoginFieldOption>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginSmsCountryCode {
+    pub(crate) value: String,
+    pub(crate) label: String,
+}
+
+/// Provider-declared SMS login configuration (A2A `auth.methods` sms config).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginSmsConfig {
+    pub(crate) phone_label: String,
+    #[serde(default)]
+    pub(crate) phone_placeholder: String,
+    #[serde(default)]
+    pub(crate) country_codes: Vec<LoginSmsCountryCode>,
+    pub(crate) phone_min_length: u32,
+    pub(crate) phone_max_length: u32,
+    pub(crate) code_min_length: u32,
+    pub(crate) code_max_length: u32,
+    pub(crate) resend_after_seconds: u64,
+    pub(crate) expires_after_seconds: u64,
+}
+
+fn valid_digits(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn valid_label(value: &str, max_chars: usize) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= max_chars
+        && !value.chars().any(|ch| ch.is_control() || ch == '\0')
+}
+
+impl LoginSmsConfig {
+    pub(crate) fn valid(&self) -> bool {
+        valid_label(&self.phone_label, MAX_SMS_LABEL_CHARS)
+            && (self.phone_placeholder.is_empty()
+                || (self.phone_placeholder.chars().count() <= MAX_SMS_LABEL_CHARS
+                    && !self
+                        .phone_placeholder
+                        .chars()
+                        .any(|ch| ch.is_control() || ch == '\0')))
+            && self.country_codes.len() <= MAX_SMS_COUNTRY_CODES
+            && {
+                let mut seen = HashSet::new();
+                self.country_codes.iter().all(|code| {
+                    valid_digits(&code.value, 6)
+                        && seen.insert(code.value.as_str())
+                        && valid_label(&code.label, 128)
+                })
+            }
+            && (1..=32).contains(&self.phone_min_length)
+            && (self.phone_min_length..=32).contains(&self.phone_max_length)
+            && (1..=16).contains(&self.code_min_length)
+            && (self.code_min_length..=16).contains(&self.code_max_length)
+            && (1..=3600).contains(&self.resend_after_seconds)
+            && (30..=900).contains(&self.expires_after_seconds)
+    }
+
+    pub(crate) fn valid_phone(&self, phone: &str, country_code: &str) -> bool {
+        let phone = phone.trim();
+        if !(self.phone_min_length as usize..=self.phone_max_length as usize).contains(&phone.len())
+            || !phone.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return false;
+        }
+        if self.country_codes.is_empty() {
+            country_code.is_empty()
+        } else {
+            self.country_codes
+                .iter()
+                .any(|code| code.value == country_code)
+        }
+    }
+
+    pub(crate) fn valid_code(&self, code: &str) -> bool {
+        let code = code.trim();
+        (self.code_min_length as usize..=self.code_max_length as usize).contains(&code.len())
+            && code.bytes().all(|byte| byte.is_ascii_digit())
+    }
+}
+
+/// Public SMS login state returned to the admin UI. The opaque send ticket is
+/// never exposed here; it lives only in the sealed server-side login context.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginSmsChallenge {
+    pub(crate) config: LoginSmsConfig,
+    pub(crate) phone: String,
+    pub(crate) country_code: String,
+    pub(crate) sent: bool,
+    pub(crate) expired: bool,
+    pub(crate) retry_after_seconds: u64,
+    pub(crate) expires_in_seconds: u64,
+    pub(crate) message: String,
+}
+
+impl LoginSmsChallenge {
+    fn valid(&self) -> bool {
+        self.config.valid()
+            && (self.phone.is_empty() || self.phone.bytes().all(|byte| byte.is_ascii_digit()))
+            && self.phone.len() <= 32
+            && (self.country_code.is_empty() || valid_digits(&self.country_code, 6))
+            && self.retry_after_seconds <= 3600
+            && self.expires_in_seconds <= 900
+            && self.message.chars().count() <= MAX_SMS_MESSAGE_CHARS
+            && !self
+                .message
+                .chars()
+                .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+            && !self.message.contains('\0')
+            && (!self.sent || self.config.valid_phone(&self.phone, &self.country_code))
+    }
 }
 
 /// Structured, text-only login prompt returned by a server-side runner.
@@ -150,6 +284,8 @@ pub(crate) struct LoginChallenge {
     pub(crate) fields: Vec<LoginField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) poll_after_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sms: Option<LoginSmsChallenge>,
 }
 
 impl LoginChallenge {
@@ -169,20 +305,37 @@ impl LoginChallenge {
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
                     && (1..=128).contains(&field.label.chars().count())
                     && !field.label.chars().any(char::is_control)
+                    && field.options.len() <= 64
+                    && {
+                        let mut values = HashSet::new();
+                        field.options.iter().all(|option| {
+                            (1..=1024).contains(&option.value.len())
+                                && !option.value.chars().any(char::is_control)
+                                && values.insert(option.value.as_str())
+                                && (1..=128).contains(&option.label.chars().count())
+                                && !option.label.chars().any(char::is_control)
+                        })
+                    }
             });
         let mut names = HashSet::new();
         let unique_names = self
             .fields
             .iter()
             .all(|field| names.insert(field.name.as_str()));
+        let sms_ok = match (&self.kind, &self.sms) {
+            (ChallengeKind::Sms, Some(sms)) => sms.valid(),
+            (_, None) => true,
+            _ => false,
+        };
         let kind_ok = match self.kind {
             ChallengeKind::Form => !self.fields.is_empty() && self.poll_after_ms.is_none(),
             ChallengeKind::AwaitingAuthorization | ChallengeKind::AwaitingCallback => {
                 self.fields.is_empty()
                     && self.poll_after_ms.is_none_or(|ms| ms <= MAX_POLL_AFTER_MS)
             }
+            ChallengeKind::Sms => self.fields.is_empty() && self.poll_after_ms.is_none(),
         };
-        instructions_ok && fields_ok && unique_names && kind_ok
+        instructions_ok && fields_ok && unique_names && sms_ok && kind_ok
     }
 }
 
@@ -670,7 +823,7 @@ impl CredentialMaterial {
         Self(value.into())
     }
 
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 
@@ -1667,6 +1820,7 @@ impl<'a> ProviderAccounts<'a> {
         }
         object.insert("secret".to_owned(), secret);
         object.insert("public".to_owned(), public);
+        let updated_expires_at_ms = credential_expiry_ms(&record);
         let updated_text = serde_json::to_string(&record)?;
         anyhow::ensure!(
             updated_text.len() <= MAX_CREDENTIAL_BYTES && !updated_text.contains('\0'),
@@ -1699,10 +1853,12 @@ impl<'a> ProviderAccounts<'a> {
                 );
                 let previous_key =
                     credential_key(&account.tenant_id, &account.id, account.generation);
-                let expires_at_ms = account
-                    .credential
-                    .as_ref()
-                    .and_then(|credential| credential.expires_at_ms);
+                let expires_at_ms = updated_expires_at_ms.or_else(|| {
+                    account
+                        .credential
+                        .as_ref()
+                        .and_then(|credential| credential.expires_at_ms)
+                });
                 let new_generation = account.generation.checked_add(1).ok_or(Refusal::Capacity)?;
                 let new_revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
                 account.generation = new_generation;
@@ -1803,10 +1959,220 @@ pub(crate) struct FlowAccount {
     pub(crate) expected_generation: u64,
 }
 
+/// Optional A2A login-method selection forwarded to `login.start` as
+/// `payload.{methodIndex,inputs,mode,locale}`. Defaults keep the legacy
+/// empty payload for callers that do not select a declared login method.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LoginStartOptions {
+    pub(crate) method_index: Option<u64>,
+    pub(crate) inputs: Value,
+    pub(crate) mode: Option<String>,
+    pub(crate) locale: Option<String>,
+}
+
+fn valid_prompt_key(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && key.bytes().enumerate().all(|(index, byte)| {
+            byte.is_ascii_alphabetic()
+                || (index > 0 && (byte.is_ascii_digit() || matches!(byte, b'_' | b'-')))
+        })
+        && !matches!(key, "__proto__" | "prototype" | "constructor" | "signal")
+}
+
+fn validate_login_start_options(options: &LoginStartOptions) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        options
+            .method_index
+            .is_none_or(|index| index <= 9_007_199_254_740_991),
+        Refusal::Input
+    );
+    if !options.inputs.is_null() {
+        let object = options.inputs.as_object().ok_or(Refusal::Input)?;
+        anyhow::ensure!(object.len() <= 64, Refusal::Input);
+        let mut total = 0usize;
+        for (key, value) in object {
+            anyhow::ensure!(valid_prompt_key(key), Refusal::Input);
+            let text = value.as_str().ok_or(Refusal::Input)?;
+            anyhow::ensure!(
+                text.len() <= 8192 && total + text.len() <= 16 * 1024 && !text.contains('\0'),
+                Refusal::Input
+            );
+            total += text.len();
+        }
+    }
+    anyhow::ensure!(
+        options
+            .mode
+            .as_deref()
+            .is_none_or(|mode| matches!(mode, "external" | "embedded" | "auto")),
+        Refusal::Input
+    );
+    anyhow::ensure!(
+        options.locale.as_deref().is_none_or(|locale| matches!(
+            locale,
+            "zh-CN" | "zh-Hans" | "en" | "ja" | "ko" | "pt-BR" | "zh-Hant"
+        )),
+        Refusal::Input
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LoginMethodKind {
+    Oauth,
+    Api,
+    Sms,
+    Desktop,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LoginCallbackInput {
+    #[default]
+    Url,
+    Code,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginMethodPrompt {
+    pub(crate) key: String,
+    pub(crate) label: String,
+    #[serde(default)]
+    pub(crate) placeholder: String,
+    #[serde(default)]
+    pub(crate) secret: bool,
+    #[serde(default)]
+    pub(crate) optional: bool,
+    #[serde(rename = "default", default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) options: Vec<LoginFieldOption>,
+}
+
+/// Safe projection of a plugin `auth.methods` entry. Never carries plugin
+/// HTML, raw credentials or arbitrary attached fields.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginMethodInfo {
+    pub(crate) method_index: u64,
+    pub(crate) kind: LoginMethodKind,
+    pub(crate) label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) prompts: Vec<LoginMethodPrompt>,
+    #[serde(default)]
+    pub(crate) manual_callback: bool,
+    #[serde(default)]
+    pub(crate) callback_input: LoginCallbackInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) browser_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sms: Option<LoginSmsConfig>,
+}
+
+impl LoginMethodInfo {
+    pub(crate) fn valid(&self) -> bool {
+        self.method_index <= 9_007_199_254_740_991
+            && (1..=256).contains(&self.label.chars().count())
+            && !self.label.chars().any(char::is_control)
+            && self.instructions.as_ref().is_none_or(|text| {
+                text.chars().count() <= 1024
+                    && !text
+                        .chars()
+                        .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+            })
+            && self.unavailable_reason.as_ref().is_none_or(|text| {
+                !text.trim().is_empty()
+                    && text.chars().count() <= 1024
+                    && !text
+                        .chars()
+                        .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+            })
+            && self.prompts.len() <= MAX_LOGIN_PROMPTS
+            && {
+                let mut keys = HashSet::new();
+                self.prompts.iter().all(|prompt| {
+                    valid_prompt_key(&prompt.key)
+                        && keys.insert(prompt.key.as_str())
+                        && (1..=128).contains(&prompt.label.chars().count())
+                        && !prompt.label.chars().any(char::is_control)
+                        && prompt.placeholder.chars().count() <= 128
+                        && !prompt.placeholder.chars().any(char::is_control)
+                        && prompt.options.len() <= 64
+                        && {
+                            let mut values = HashSet::new();
+                            prompt.options.iter().all(|option| {
+                                (1..=1024).contains(&option.value.len())
+                                    && !option.value.chars().any(char::is_control)
+                                    && values.insert(option.value.as_str())
+                                    && (1..=128).contains(&option.label.chars().count())
+                                    && !option.label.chars().any(char::is_control)
+                            })
+                        }
+                        && prompt.default_value.as_ref().is_none_or(|value| {
+                            !prompt.secret
+                                && value.len() <= 8192
+                                && !value.contains('\0')
+                                && (prompt.options.is_empty()
+                                    || prompt.options.iter().any(|option| &option.value == value))
+                        })
+                })
+            }
+            && self
+                .browser_mode
+                .as_deref()
+                .is_none_or(|mode| matches!(mode, "choice" | "external" | "plugin" | "none"))
+            && (self.callback_input != LoginCallbackInput::Code || self.manual_callback)
+            && match self.kind {
+                LoginMethodKind::Sms => {
+                    self.sms.as_ref().is_some_and(LoginSmsConfig::valid)
+                        && self.prompts.is_empty()
+                        && !self.manual_callback
+                        && self
+                            .browser_mode
+                            .as_deref()
+                            .is_none_or(|mode| mode == "none")
+                }
+                LoginMethodKind::Desktop => {
+                    self.sms.is_none()
+                        && self.browser_mode.as_deref() == Some("none")
+                        && !self.manual_callback
+                        && self.prompts.is_empty()
+                }
+                _ => self.sms.is_none(),
+            }
+    }
+}
+
+/// Request passed to the runner adapter to list provider login methods.
+pub(crate) struct LoginMethodsRequest {
+    pub(crate) account: FlowAccount,
+    pub(crate) locale: Option<String>,
+    pub(crate) cancel: CancelSignal,
+}
+
+/// Server-side import source for `account.normalize`.
+pub(crate) enum ImportSource {
+    Manual { method_index: u64, inputs: Value },
+    Desktop,
+}
+
+pub(crate) struct ImportDriverRequest {
+    pub(crate) account: FlowAccount,
+    pub(crate) source: ImportSource,
+    pub(crate) cancel: CancelSignal,
+}
+
 #[allow(dead_code)] // Fields are consumed by the runner adapter integration.
 pub(crate) struct LoginDriverStart {
     pub(crate) account: FlowAccount,
     pub(crate) cancel: CancelSignal,
+    pub(crate) start: LoginStartOptions,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1814,6 +2180,8 @@ pub(crate) enum LoginAction {
     Submit,
     Poll,
     Callback,
+    SmsSend,
+    SmsVerify,
 }
 
 #[allow(dead_code)] // Fields are consumed by the runner adapter integration.
@@ -1885,6 +2253,18 @@ pub(crate) trait ProviderLoginDriver: Send + Sync {
     async fn start_login(&self, request: LoginDriverStart) -> Result<DriverStep, DriverError>;
     async fn step_login(&self, request: LoginDriverStep) -> Result<DriverStep, DriverError>;
     async fn renew(&self, request: RenewalDriverRequest) -> Result<DriverStep, DriverError>;
+    async fn login_methods(
+        &self,
+        _request: LoginMethodsRequest,
+    ) -> Result<Vec<LoginMethodInfo>, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+    async fn import_account(
+        &self,
+        _request: ImportDriverRequest,
+    ) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
 }
 
 static LOGIN_DRIVER: OnceLock<parking_lot::RwLock<Option<Arc<dyn ProviderLoginDriver>>>> =
@@ -2158,12 +2538,152 @@ fn cas_json_object(
     Ok(parsed)
 }
 
+/// Credential expiry fields carried by normalized A2A account records and
+/// public/secret projections. `*_ms`/`*Ms` keys are already milliseconds;
+/// other numeric values below 1e11 are treated as seconds, and RFC 3339
+/// strings are accepted.
+const CREDENTIAL_EXPIRY_KEYS: &[(&str, bool)] = &[
+    ("expires_at_ms", true),
+    ("expiresAtMs", true),
+    ("accessTokenExpiresAt", false),
+    ("expiresAt", false),
+    ("tokenExpiresAt", false),
+    ("tokenExpireAt", false),
+    ("expires_at", false),
+    ("expiration", false),
+    ("access_token_expires_at", false),
+];
+
+fn expiry_value_millis(value: &Value, already_ms: bool) -> Option<u64> {
+    let raw = match value {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) => {
+            let text = text.trim();
+            if let Ok(time) = chrono::DateTime::parse_from_rfc3339(text) {
+                let millis = time.timestamp_millis();
+                return (millis > 0).then_some(millis as u64);
+            }
+            text.parse::<f64>().ok()?
+        }
+        _ => return None,
+    };
+    if !raw.is_finite() || raw <= 0.0 {
+        return None;
+    }
+    let millis = if already_ms || raw >= 1e11 {
+        raw
+    } else {
+        raw * 1000.0
+    };
+    if !millis.is_finite() || millis < 1.0 || millis > u64::MAX as f64 {
+        return None;
+    }
+    Some(millis.round() as u64)
+}
+
+/// Extracts the furthest credential expiry from a normalized account record
+/// (top-level, `public`, and `secret` fields). Credential material is never
+/// returned or logged here.
+pub(crate) fn credential_expiry_ms(record: &Value) -> Option<u64> {
+    let mut latest: Option<u64> = None;
+    for source in [Some(record), record.get("public"), record.get("secret")]
+        .into_iter()
+        .flatten()
+    {
+        let Some(object) = source.as_object() else {
+            continue;
+        };
+        for (key, already_ms) in CREDENTIAL_EXPIRY_KEYS {
+            if let Some(ms) = object
+                .get(*key)
+                .and_then(|value| expiry_value_millis(value, *already_ms))
+            {
+                latest = Some(latest.map_or(ms, |current| current.max(ms)));
+            }
+        }
+    }
+    latest
+}
+
+/// Server-side SMS login state persisted only inside the sealed login
+/// context (never in browser responses). `ticket` is the serialized opaque
+/// JSON object returned by `login.sms.send`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginSmsState {
+    pub(crate) method_index: u64,
+    pub(crate) config: LoginSmsConfig,
+    pub(crate) phone: String,
+    pub(crate) country_code: String,
+    pub(crate) ticket: String,
+    pub(crate) sent: bool,
+    pub(crate) retry_at_ms: u64,
+    pub(crate) expires_at_ms: u64,
+    pub(crate) verify_attempts: u8,
+    pub(crate) message: String,
+    pub(crate) step: String,
+}
+
+impl LoginSmsState {
+    pub(crate) fn valid(&self) -> bool {
+        self.method_index <= 9_007_199_254_740_991
+            && self.config.valid()
+            && (self.phone.is_empty()
+                || (self.phone.len() <= 32 && self.phone.bytes().all(|byte| byte.is_ascii_digit())))
+            && (self.country_code.is_empty() || valid_digits(&self.country_code, 6))
+            && (self.ticket.is_empty()
+                || (self.ticket.len() <= MAX_SMS_TICKET_BYTES
+                    && serde_json::from_str::<Value>(&self.ticket)
+                        .ok()
+                        .is_some_and(|value| value.is_object())))
+            && self.verify_attempts <= 5
+            && self.message.chars().count() <= MAX_SMS_MESSAGE_CHARS
+            && !self.message.contains('\0')
+            && valid_context_tag(&self.step)
+            && (!self.sent
+                || (self.expires_at_ms > 0
+                    && self.config.valid_phone(&self.phone, &self.country_code)))
+    }
+
+    pub(crate) fn ticket_value(&self) -> Value {
+        if self.ticket.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&self.ticket).unwrap_or(Value::Null)
+        }
+    }
+
+    pub(crate) fn public_challenge(&self, now_ms: u64) -> LoginSmsChallenge {
+        let expired = self.sent && now_ms >= self.expires_at_ms;
+        LoginSmsChallenge {
+            config: self.config.clone(),
+            phone: self.phone.clone(),
+            country_code: self.country_code.clone(),
+            sent: self.sent,
+            expired,
+            retry_after_seconds: if self.retry_at_ms > now_ms {
+                (self.retry_at_ms - now_ms + 999) / 1000
+            } else {
+                0
+            },
+            expires_in_seconds: if self.sent && self.expires_at_ms > now_ms {
+                ((self.expires_at_ms - now_ms + 999) / 1000).min(900)
+            } else {
+                0
+            },
+            message: self.message.clone(),
+        }
+    }
+}
+
 /// Decoded server-side login context: plugin flow id plus optional current
-/// interaction id. Persisted only sealed inside the login session.
+/// interaction id and SMS state. Persisted only sealed inside the login
+/// session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct LoginContext {
     pub(crate) flow: String,
     pub(crate) interaction: Option<String>,
+    pub(crate) sms: Option<LoginSmsState>,
 }
 
 fn valid_context_tag(value: &str) -> bool {
@@ -2181,6 +2701,24 @@ pub(crate) fn encode_login_context(flow: &str, interaction: Option<&str>) -> Str
     }
 }
 
+/// Encodes flow, optional interaction id and SMS state into the server-side
+/// context. Returns `Input` when the encoded context would exceed the sealed
+/// session limit (for example an oversized opaque ticket).
+pub(crate) fn encode_login_context_with_sms(
+    flow: &str,
+    interaction: Option<&str>,
+    sms: &LoginSmsState,
+) -> Result<String, Refusal> {
+    if !valid_context_tag(flow) || !sms.valid() {
+        return Err(Refusal::Input);
+    }
+    let encoded = json!({"flow": flow, "interaction": interaction, "sms": sms}).to_string();
+    if encoded.len() > MAX_CONTEXT_BYTES - 64 {
+        return Err(Refusal::Input);
+    }
+    Ok(encoded)
+}
+
 pub(crate) fn decode_login_context(context: &str) -> Result<LoginContext, Refusal> {
     if context.is_empty() || context.len() > MAX_CONTEXT_BYTES {
         return Err(Refusal::Input);
@@ -2190,6 +2728,7 @@ pub(crate) fn decode_login_context(context: &str) -> Result<LoginContext, Refusa
             Ok(LoginContext {
                 flow: context.to_owned(),
                 interaction: None,
+                sms: None,
             })
         } else {
             Err(Refusal::Input)
@@ -2197,10 +2736,10 @@ pub(crate) fn decode_login_context(context: &str) -> Result<LoginContext, Refusa
     }
     let parsed: Value = serde_json::from_str(context).map_err(|_| Refusal::Input)?;
     let object = parsed.as_object().ok_or(Refusal::Input)?;
-    if object.len() > 2
+    if object.len() > 3
         || object
             .keys()
-            .any(|key| key != "flow" && key != "interaction")
+            .any(|key| key != "flow" && key != "interaction" && key != "sms")
     {
         return Err(Refusal::Input);
     }
@@ -2216,9 +2755,21 @@ pub(crate) fn decode_login_context(context: &str) -> Result<LoginContext, Refusa
         Some(Value::String(id)) if valid_context_tag(id) => Some(id.clone()),
         Some(_) => return Err(Refusal::Input),
     };
+    let sms = match object.get("sms") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let state: LoginSmsState =
+                serde_json::from_value(value.clone()).map_err(|_| Refusal::Input)?;
+            if !state.valid() {
+                return Err(Refusal::Input);
+            }
+            Some(state)
+        }
+    };
     Ok(LoginContext {
         flow: flow.to_owned(),
         interaction,
+        sms,
     })
 }
 
@@ -2245,6 +2796,11 @@ fn looks_like_other_scheme(value: &str) -> bool {
     })
 }
 
+/// Custom-scheme callbacks explicitly supported by the bundled providers
+/// (for example Raccoon's `office-raccoon://auth/callback`). All of them
+/// still require a unique `state` equal to the server-side flow.
+const CUSTOM_CALLBACK_SCHEMES: &[&str] = &["office-raccoon"];
+
 fn parse_callback_url(input: &str, flow: &str) -> Option<CallbackInput> {
     let trimmed = input.trim();
     if trimmed.is_empty()
@@ -2254,13 +2810,19 @@ fn parse_callback_url(input: &str, flow: &str) -> Option<CallbackInput> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
+    let relative = trimmed.starts_with('/');
+    let has_scheme = looks_like_other_scheme(trimmed);
+    let scheme_name = trimmed
+        .split_once(':')
+        .map(|(scheme, _)| scheme.to_ascii_lowercase());
+    let custom_scheme = has_scheme
+        && scheme_name
+            .as_deref()
+            .is_some_and(|scheme| CUSTOM_CALLBACK_SCHEMES.contains(&scheme));
     let url_form =
-        lower.starts_with("https://") || lower.starts_with("http://") || trimmed.starts_with('/');
+        relative || lower.starts_with("http://") || lower.starts_with("https://") || custom_scheme;
     if !url_form {
-        if trimmed.contains("://")
-            || looks_like_other_scheme(trimmed)
-            || trimmed.chars().any(char::is_whitespace)
-        {
+        if trimmed.contains("://") || has_scheme || trimmed.chars().any(char::is_whitespace) {
             return None;
         }
         return Some(CallbackInput {
@@ -2271,33 +2833,61 @@ fn parse_callback_url(input: &str, flow: &str) -> Option<CallbackInput> {
     if trimmed.starts_with("//") {
         return None;
     }
-    let parsed = if trimmed.starts_with('/') {
+    let parsed = if relative {
         url::Url::parse(&format!("https://localhost{trimmed}")).ok()?
     } else {
         url::Url::parse(trimmed).ok()?
     };
-    match parsed.scheme() {
-        "https" => {}
+    let loopback_http = match parsed.scheme() {
+        "https" => false,
         "http" => {
             if !parsed.host_str().is_some_and(is_loopback_host) {
                 return None;
             }
+            true
         }
+        scheme if custom_scheme && scheme == scheme_name.as_deref().unwrap_or("") => false,
         _ => return None,
-    }
+    };
     let mut states = Vec::new();
     let mut codes = Vec::new();
+    let mut secrets = Vec::new();
     for (key, value) in parsed.query_pairs() {
+        let value = value.into_owned();
         match key.as_ref() {
-            "state" => states.push(value.into_owned()),
-            "code" => codes.push(value.into_owned()),
+            "state" => states.push(value),
+            "code" | "authorization_code" => codes.push(value),
+            "secret" => secrets.push(value),
+            "error" => {
+                if !value.trim().is_empty() {
+                    return None;
+                }
+            }
             _ => {}
         }
     }
-    if states.len() != 1 || states[0] != flow || codes.len() != 1 {
+    let expected_path = format!("/api/session/login/wasm-callback/{flow}");
+    let path_bound = !custom_scheme && parsed.path() == expected_path;
+    if states.len() > 1 || states.iter().any(|state| state != flow) {
         return None;
     }
-    let code = codes.pop()?;
+    let state_ok = states.len() == 1 || path_bound || (states.is_empty() && loopback_http);
+    if !state_ok {
+        return None;
+    }
+    let code = if !codes.is_empty() {
+        if codes.len() != 1 {
+            return None;
+        }
+        codes.pop()?
+    } else if !secrets.is_empty() {
+        if secrets.len() != 1 {
+            return None;
+        }
+        secrets.pop()?
+    } else {
+        return None;
+    };
     if code.is_empty() || code.len() > MAX_CALLBACK_URL_BYTES || code.chars().any(char::is_control)
     {
         return None;
@@ -2308,9 +2898,20 @@ fn parse_callback_url(input: &str, flow: &str) -> Option<CallbackInput> {
     })
 }
 
-/// Accepts either a callback URL (https, loopback http or a local relative
-/// path) whose single `state` equals the server-side flow and whose single
-/// `code` is non-empty, or a bare non-empty authorization code string.
+/// Accepts a callback URL or a bare non-empty authorization code string.
+///
+/// Supported URL forms:
+/// - HTTPS URLs with a unique `state` equal to the server-side flow and a
+///   unique `code`/`authorization_code` query value;
+/// - local relative paths (including the path-bound
+///   `/api/session/login/wasm-callback/{flow}` form) and loopback HTTP
+///   callbacks, which may omit `state` when the plugin binds its own local
+///   callback listener (for example CodeArts' `/oauth/callback?code=...`);
+/// - the custom scheme `office-raccoon://...` with unique `state == flow` and
+///   `code`;
+/// - a bare non-empty code string.
+///
+/// Dangerous schemes and callbacks carrying an OAuth `error` are refused.
 pub(crate) fn parse_callback_input(input: &str, flow: &str) -> Result<CallbackInput, Refusal> {
     if !valid_context_tag(flow) {
         return Err(Refusal::Input);
@@ -2329,7 +2930,51 @@ fn validate_step(
     let callback_present = callback_url.is_some();
     match action {
         LoginAction::Poll => {
-            anyhow::ensure!(values.is_empty() && !callback_present, Refusal::Input);
+            anyhow::ensure!(
+                values.is_empty() && !callback_present && challenge.kind != ChallengeKind::Sms,
+                Refusal::Input
+            );
+        }
+        LoginAction::SmsSend => {
+            anyhow::ensure!(!callback_present, Refusal::Input);
+            anyhow::ensure!(challenge.kind == ChallengeKind::Sms, Refusal::Input);
+            let sms = challenge.sms.as_ref().ok_or(Refusal::Input)?;
+            anyhow::ensure!(
+                values
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "phone" | "country_code")),
+                Refusal::Input
+            );
+            let phone = values.get("phone").map(String::as_str).unwrap_or("");
+            let country = values.get("country_code").map(String::as_str).unwrap_or("");
+            anyhow::ensure!(
+                phone.len() <= 32
+                    && country.len() <= 6
+                    && phone.bytes().all(|byte| byte.is_ascii_digit())
+                    && (country.is_empty() || country.bytes().all(|byte| byte.is_ascii_digit()))
+                    && sms.config.valid_phone(phone, country),
+                Refusal::Input
+            );
+        }
+        LoginAction::SmsVerify => {
+            anyhow::ensure!(!callback_present, Refusal::Input);
+            anyhow::ensure!(challenge.kind == ChallengeKind::Sms, Refusal::Input);
+            let sms = challenge.sms.as_ref().ok_or(Refusal::Input)?;
+            anyhow::ensure!(
+                values
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "code" | "phone" | "country_code")),
+                Refusal::Input
+            );
+            let code = values.get("code").map(String::as_str).unwrap_or("");
+            anyhow::ensure!(sms.config.valid_code(code), Refusal::Input);
+            anyhow::ensure!(sms.sent && !sms.expired, Refusal::Input);
+            if let Some(phone) = values.get("phone") {
+                anyhow::ensure!(phone == &sms.phone, Refusal::Input);
+            }
+            if let Some(country) = values.get("country_code") {
+                anyhow::ensure!(country == &sms.country_code, Refusal::Input);
+            }
         }
         LoginAction::Submit => {
             anyhow::ensure!(!callback_present, Refusal::Input);
@@ -2407,6 +3052,26 @@ impl ProviderAccounts<'_> {
         driver: Arc<dyn ProviderLoginDriver>,
         options: FlowOptions,
     ) -> Result<LoginFlowResult, FlowError> {
+        self.start_login_flow_with_options(
+            tenant_id,
+            account_id,
+            input,
+            LoginStartOptions::default(),
+            driver,
+            options,
+        )
+        .await
+    }
+
+    pub(crate) async fn start_login_flow_with_options(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: ActionInput,
+        start: LoginStartOptions,
+        driver: Arc<dyn ProviderLoginDriver>,
+        options: FlowOptions,
+    ) -> Result<LoginFlowResult, FlowError> {
         if !valid_tenant(tenant_id)
             || !canonical_uuid(account_id)
             || input.expected_revision == 0
@@ -2414,6 +3079,7 @@ impl ProviderAccounts<'_> {
         {
             return Err(FlowError::Refusal(Refusal::Input));
         }
+        validate_login_start_options(&start).map_err(flow_error)?;
         let flow_account = self.flow_account_for_login(
             tenant_id,
             account_id,
@@ -2429,6 +3095,7 @@ impl ProviderAccounts<'_> {
             driver.start_login(LoginDriverStart {
                 account: flow_account,
                 cancel: guard.signal().clone(),
+                start,
             }),
             guard.signal(),
             options.timeout,
@@ -2468,6 +3135,164 @@ impl ProviderAccounts<'_> {
                     .map_err(flow_error)?;
                 Ok(LoginFlowResult::Authorized(view))
             }
+            DriverCall::Done(DriverStep::Cancelled) | DriverCall::Cancelled => {
+                Err(FlowError::Cancelled)
+            }
+            DriverCall::Done(DriverStep::Failed { code }) => Err(FlowError::DriverFailed {
+                code: safe_driver_code(&code),
+            }),
+            DriverCall::Failed(code) => Err(FlowError::DriverFailed { code }),
+            DriverCall::TimedOut => Err(FlowError::TimedOut),
+        }
+    }
+
+    /// Lists the provider-declared login methods (A2A `auth.methods`) through
+    /// the pinned runner adapter. The result is validated and projected to
+    /// inert metadata before it can reach the admin API.
+    pub(crate) async fn login_methods_for(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        locale: Option<String>,
+        driver: Arc<dyn ProviderLoginDriver>,
+        options: FlowOptions,
+    ) -> Result<Vec<LoginMethodInfo>, FlowError> {
+        if !valid_tenant(tenant_id) || !canonical_uuid(account_id) {
+            return Err(FlowError::Refusal(Refusal::Input));
+        }
+        if locale.as_deref().is_some_and(|locale| {
+            !matches!(
+                locale,
+                "zh-CN" | "zh-Hans" | "en" | "ja" | "ko" | "pt-BR" | "zh-Hant"
+            )
+        }) {
+            return Err(FlowError::Refusal(Refusal::Input));
+        }
+        let flow_account = {
+            let book = self.read_book().map_err(flow_error)?;
+            let account = book
+                .find_tenant_account(tenant_id, account_id)
+                .map_err(flow_error)?;
+            if account.status == Status::Revoked {
+                return Err(FlowError::Refusal(Refusal::Conflict));
+            }
+            flow_account_of(account)
+        };
+        let guard = InflightGuard::acquire(account_id)?;
+        let result = tokio::select! {
+            biased;
+            _ = guard.signal().cancelled() => return Err(FlowError::Cancelled),
+            result = tokio::time::timeout(
+                options.timeout,
+                driver.login_methods(LoginMethodsRequest {
+                    account: flow_account,
+                    locale,
+                    cancel: guard.signal().clone(),
+                }),
+            ) => match result {
+                Ok(Ok(methods)) => methods,
+                Ok(Err(error)) => {
+                    return Err(FlowError::DriverFailed {
+                        code: safe_driver_code(&error.code),
+                    })
+                }
+                Err(_) => return Err(FlowError::TimedOut),
+            }
+        };
+        if result.len() > MAX_LOGIN_METHODS {
+            return Err(FlowError::DriverFailed { code: "protocol" });
+        }
+        let mut indices = HashSet::new();
+        for method in &result {
+            if !method.valid() || !indices.insert(method.method_index) {
+                return Err(FlowError::DriverFailed { code: "protocol" });
+            }
+        }
+        Ok(result)
+    }
+
+    /// Normalizes imported credentials (credential JSON or the pinned
+    /// desktop-credentials helper) through the runner adapter's
+    /// `account.normalize` and applies them with the same revision/generation
+    /// fence as a direct login. Disabled/revoked accounts and pending login
+    /// sessions fail closed.
+    pub(crate) async fn import_credential_flow(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: ActionInput,
+        source: ImportSource,
+        driver: Arc<dyn ProviderLoginDriver>,
+        options: FlowOptions,
+    ) -> Result<LoginFlowResult, FlowError> {
+        if !valid_tenant(tenant_id)
+            || !canonical_uuid(account_id)
+            || input.expected_revision == 0
+            || !actor_valid(&input.actor)
+        {
+            return Err(FlowError::Refusal(Refusal::Input));
+        }
+        if let ImportSource::Manual {
+            method_index,
+            inputs,
+        } = &source
+        {
+            let start = LoginStartOptions {
+                method_index: Some(*method_index),
+                inputs: inputs.clone(),
+                mode: None,
+                locale: None,
+            };
+            validate_login_start_options(&start).map_err(flow_error)?;
+        }
+        let flow_account = {
+            let book = self.read_book().map_err(flow_error)?;
+            let account = book
+                .find_tenant_account(tenant_id, account_id)
+                .map_err(flow_error)?;
+            if account.revision != input.expected_revision
+                || matches!(account.status, Status::Revoked | Status::Disabled)
+                || pending_session(&book, account_id, options.now_ms).is_some()
+            {
+                return Err(FlowError::Refusal(Refusal::Conflict));
+            }
+            flow_account_of(account)
+        };
+        let pin = RevisionPin {
+            revision: flow_account.expected_revision,
+            generation: flow_account.expected_generation,
+        };
+        let guard = InflightGuard::acquire(account_id)?;
+        let call = call_driver(
+            driver.import_account(ImportDriverRequest {
+                account: flow_account,
+                source,
+                cancel: guard.signal().clone(),
+            }),
+            guard.signal(),
+            options.timeout,
+        )
+        .await;
+        match call {
+            DriverCall::Done(DriverStep::Authorized {
+                credential,
+                expires_at_ms,
+            }) => {
+                let view = self
+                    .complete_login_direct(
+                        tenant_id,
+                        account_id,
+                        pin,
+                        credential,
+                        expires_at_ms,
+                        options.now_ms,
+                    )
+                    .map_err(flow_error)?;
+                Ok(LoginFlowResult::Authorized(view))
+            }
+            DriverCall::Done(DriverStep::Challenge { .. }) => Err(FlowError::DriverFailed {
+                code: "login_failed",
+            }),
             DriverCall::Done(DriverStep::Cancelled) | DriverCall::Cancelled => {
                 Err(FlowError::Cancelled)
             }
@@ -2675,8 +3500,32 @@ impl ProviderAccounts<'_> {
             DriverCall::Done(DriverStep::Authorized {
                 credential,
                 expires_at_ms,
-            }) => self
-                .complete_renewal_direct(
+            }) => {
+                // Some A2A plugins (for example WorkBuddy/Raccoon/CodeArts)
+                // persist rotated credentials through the host `account.update`
+                // CAS during `token.refresh`. Accept that self-update only when
+                // the account is still active and advanced past the captured
+                // revision/generation; otherwise keep the original commit fence.
+                {
+                    let book = self.read_book().map_err(flow_error)?;
+                    let account = book
+                        .find_tenant_account(tenant_id, account_id)
+                        .map_err(flow_error)?;
+                    if account.generation > pin.generation && account.revision > pin.revision {
+                        if account.status == Status::Active
+                            && account.credential.as_ref().is_some_and(|credential| {
+                                credential.generation == account.generation
+                            })
+                        {
+                            return Ok(AccountView::from_book(&book, account, options.now_ms));
+                        }
+                        return Err(FlowError::Refusal(Refusal::Conflict));
+                    }
+                    if account.generation != pin.generation || account.revision != pin.revision {
+                        return Err(FlowError::Refusal(Refusal::Conflict));
+                    }
+                }
+                self.complete_renewal_direct(
                     tenant_id,
                     account_id,
                     pin,
@@ -2684,7 +3533,8 @@ impl ProviderAccounts<'_> {
                     expires_at_ms,
                     options.now_ms,
                 )
-                .map_err(flow_error),
+                .map_err(flow_error)
+            }
             DriverCall::Done(DriverStep::Cancelled) | DriverCall::Cancelled => {
                 Err(FlowError::Cancelled)
             }

@@ -41,6 +41,9 @@ pub(crate) const MAX_HISTORY: usize = 200;
 const MAX_OCCURRENCES: usize = 370;
 const MAX_ACCOUNT_ID_BYTES: usize = 96;
 const MAX_TEXT_BYTES: usize = 128;
+const MAX_MANIFEST_CAPABILITIES: usize = 64;
+const MAX_MANIFEST_TOKEN_BYTES: usize = 128;
+const MAX_SOURCE_LOCK_BYTES: usize = 4096;
 const MINUTE_MS: i64 = 60_000;
 
 // Echoed by an administrator after preflight. This is a compare-and-set
@@ -120,6 +123,9 @@ pub(crate) enum VerificationOutcome {
 pub(crate) struct DeclaredCapability {
     pub(crate) checkin: bool,
     pub(crate) claims: bool,
+    /// Task-list capability (`tasks.v1`). Never a check-in capability.
+    #[serde(default)]
+    pub(crate) tasks: bool,
 }
 
 /// Snapshot of an approved provider account. Supplied by the local account
@@ -133,15 +139,40 @@ pub(crate) struct AccountAuthority {
     pub(crate) account_revision: u64,
     pub(crate) account_generation: u64,
     pub(crate) active: bool,
+    /// Provider account mapped to this pre-enrollment account. Runtime dispatch
+    /// is refused until the local sealed account store resolves it.
+    pub(crate) provider_account_id: Option<String>,
+    pub(crate) tenant_id: String,
+    /// Canonical source-lock evidence for the mapped provider account.
+    pub(crate) source_lock: Option<String>,
+    /// Capability tokens declared by the approved manifest (`wasm.json`).
+    pub(crate) manifest_requires: Vec<String>,
 }
 
-/// Only metadata observed from provider.info; never an execution grant.
+/// Resolved provider-account identity for one pre-enrollment account.
+#[cfg(feature = "sqlite-kv")]
+#[derive(Clone, Debug)]
+pub(crate) struct ProviderAccountMapping {
+    pub(crate) provider_account_id: String,
+    pub(crate) tenant_id: String,
+    pub(crate) account_generation: u64,
+    pub(crate) source_lock: Option<String>,
+}
+
+/// Only metadata observed from provider.info / the approved manifest; never an
+/// execution grant.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct CapabilityView {
     pub(crate) state: &'static str,
     pub(crate) reason: &'static str,
     pub(crate) method: Option<&'static str>,
     pub(crate) declared: Option<DeclaredCapability>,
+    /// Rewards/points claims (`claim.*`). Distinct from check-in.
+    pub(crate) claims: bool,
+    /// Task list/run (`tasks.v1`). Distinct from check-in.
+    pub(crate) tasks: bool,
+    /// Read-only status query (`claim.status`/`usage.query`); never a check-in.
+    pub(crate) status_query: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -241,6 +272,14 @@ struct Ledger {
     checkin_enabled: bool,
     authority_revision: u64,
     capability: Option<DeclaredCapability>,
+    #[serde(default)]
+    provider_account_id: String,
+    #[serde(default)]
+    tenant_id: String,
+    #[serde(default)]
+    source_lock: String,
+    #[serde(default)]
+    manifest_requires: Vec<String>,
     plan: Option<Plan>,
     occurrences: BTreeMap<String, Occurrence>,
     history: Vec<HistoryEvent>,
@@ -263,6 +302,10 @@ impl Ledger {
             checkin_enabled: false,
             authority_revision: 1,
             capability: None,
+            provider_account_id: authority.provider_account_id.clone().unwrap_or_default(),
+            tenant_id: authority.tenant_id.clone(),
+            source_lock: authority.source_lock.clone().unwrap_or_default(),
+            manifest_requires: authority.manifest_requires.clone(),
             plan: None,
             occurrences: BTreeMap::new(),
             history: Vec::new(),
@@ -284,6 +327,13 @@ impl Ledger {
             Refusal::Corrupt
         );
         anyhow::ensure!(
+            (self.provider_account_id.is_empty() || valid_account_id(&self.provider_account_id))
+                && (self.tenant_id.is_empty() || valid_bounded_text(&self.tenant_id))
+                && (self.source_lock.is_empty() || valid_source_lock_evidence(&self.source_lock))
+                && valid_manifest_requires(&self.manifest_requires),
+            Refusal::Corrupt
+        );
+        anyhow::ensure!(
             self.occurrences.len() <= MAX_OCCURRENCES && self.history.len() <= MAX_HISTORY,
             Refusal::Corrupt
         );
@@ -297,19 +347,23 @@ impl Ledger {
     }
 
     fn capability_supported(&self, plugin_id: &str) -> bool {
-        capability_view(plugin_id, self.capability.as_ref()).state == "supported"
+        capability_view(plugin_id, self.capability.as_ref(), &self.manifest_requires).state
+            == "supported"
     }
 
     fn effective_plan_maintenance(&mut self) {
         let supported = self.capability_supported(&self.plugin_id);
-        let disallowed = !self.account_active || !supported;
+        // Auto/manual dispatch requires a mapped, eligible provider account.
+        // Losing the mapping fails closed and disables an existing auto plan.
+        let provider_ready = !self.provider_account_id.is_empty() && self.account_generation > 0;
+        let disallowed = !self.account_active || !supported || !provider_ready;
         if let Some(plan) = self.plan.as_mut() {
             if disallowed && plan.auto_enabled {
                 plan.auto_enabled = false;
                 plan.revision = plan.revision.saturating_add(1);
             }
         }
-        self.checkin_enabled = self.account_active && supported;
+        self.checkin_enabled = self.account_active && supported && provider_ready;
     }
 }
 
@@ -434,6 +488,10 @@ impl Drop for CancelOnDrop {
 #[derive(Clone, Debug)]
 pub(crate) struct HostContext {
     pub(crate) account_id: String,
+    /// Mapped provider account id used for runtime binding and params.
+    pub(crate) provider_account_id: String,
+    pub(crate) tenant_id: String,
+    pub(crate) source_lock: Option<String>,
     pub(crate) plugin_id: String,
     pub(crate) plugin_version: String,
     pub(crate) package_digest: String,
@@ -541,6 +599,39 @@ fn valid_bounded_text(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_TEXT_BYTES && !value.chars().any(char::is_control)
 }
 
+fn valid_manifest_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_MANIFEST_TOKEN_BYTES
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_manifest_requires(values: &[String]) -> bool {
+    values.len() <= MAX_MANIFEST_CAPABILITIES
+        && values.iter().all(|value| valid_manifest_token(value))
+}
+
+fn valid_source_lock_evidence(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_SOURCE_LOCK_BYTES
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_authority(authority: &AccountAuthority) -> bool {
+    let provider_valid = authority
+        .provider_account_id
+        .as_deref()
+        .is_none_or(valid_account_id);
+    let source_lock_valid = authority
+        .source_lock
+        .as_deref()
+        .is_none_or(valid_source_lock_evidence);
+    valid_account_id(&authority.account_id)
+        && provider_valid
+        && (authority.tenant_id.is_empty() || valid_bounded_text(&authority.tenant_id))
+        && source_lock_valid
+        && valid_manifest_requires(&authority.manifest_requires)
+}
+
 fn valid_day(value: &str) -> bool {
     value.len() == 10
         && value
@@ -569,28 +660,74 @@ fn floor_minute(now_ms: i64) -> i64 {
     now_ms.div_euclid(MINUTE_MS) * MINUTE_MS
 }
 
+fn manifest_declares_checkin(manifest_requires: &[String]) -> bool {
+    manifest_requires
+        .iter()
+        .any(|token| token == "checkin.rolling.v1" || token.starts_with("checkin."))
+}
+
+fn manifest_declares_claims(manifest_requires: &[String]) -> bool {
+    manifest_requires
+        .iter()
+        .any(|token| token == "verification.claim.v1" || token.starts_with("claim."))
+}
+
+fn manifest_declares_tasks(manifest_requires: &[String]) -> bool {
+    manifest_requires.iter().any(|token| token == "tasks.v1")
+}
+
+/// Classify check-in capability from provider.info declaration and approved
+/// manifest tokens. Claims/rewards (`claim.*`), task lists (`tasks.v1`) and
+/// read-only status queries are never treated as check-in.
 pub(crate) fn capability_view(
     plugin_id: &str,
     declared: Option<&DeclaredCapability>,
+    manifest_requires: &[String],
 ) -> CapabilityView {
-    if let Some(declared) = declared {
-        if declared.checkin {
-            return CapabilityView {
-                state: "supported",
-                reason: "provider_declares_checkin",
-                method: Some("checkin.claim"),
-                declared: Some(declared.clone()),
-            };
-        }
+    let declared_checkin = declared.is_some_and(|value| value.checkin);
+    let claims =
+        declared.is_some_and(|value| value.claims) || manifest_declares_claims(manifest_requires);
+    let tasks =
+        declared.is_some_and(|value| value.tasks) || manifest_declares_tasks(manifest_requires);
+    let checkin =
+        declared_checkin || (declared.is_none() && manifest_declares_checkin(manifest_requires));
+    let status_query = checkin || claims;
+    let declared_view = declared.cloned();
+    if checkin {
+        return CapabilityView {
+            state: "supported",
+            reason: if declared_checkin {
+                "provider_declares_checkin"
+            } else {
+                "manifest_declares_checkin"
+            },
+            method: Some("checkin.claim"),
+            declared: declared_view,
+            claims,
+            tasks,
+            status_query,
+        };
+    }
+    if declared.is_some()
+        || manifest_declares_checkin(manifest_requires)
+        || manifest_declares_claims(manifest_requires)
+        || manifest_declares_tasks(manifest_requires)
+    {
+        let reason = if claims {
+            "claims_only_not_checkin"
+        } else if tasks {
+            "tasks_only_not_checkin"
+        } else {
+            "provider_declares_no_checkin"
+        };
         return CapabilityView {
             state: "unsupported",
-            reason: if declared.claims {
-                "claims_only_not_checkin"
-            } else {
-                "provider_declares_no_checkin"
-            },
+            reason,
             method: None,
-            declared: Some(declared.clone()),
+            declared: declared_view,
+            claims,
+            tasks,
+            status_query,
         };
     }
     let lower = plugin_id.to_ascii_lowercase();
@@ -604,14 +741,9 @@ pub(crate) fn capability_view(
             reason: "not_provider_checkin_contract",
             method: None,
             declared: None,
-        };
-    }
-    if lower.contains("codearts") {
-        return CapabilityView {
-            state: "unsupported",
-            reason: "upstream_rejected",
-            method: None,
-            declared: None,
+            claims: false,
+            tasks: false,
+            status_query: false,
         };
     }
     CapabilityView {
@@ -619,6 +751,9 @@ pub(crate) fn capability_view(
         reason: "provider_info_not_recorded",
         method: None,
         declared: None,
+        claims: false,
+        tasks: false,
+        status_query: false,
     }
 }
 
@@ -758,6 +893,24 @@ fn apply_authority(ledger: &mut Ledger, authority: &AccountAuthority, now_ms: i6
         ledger.account_active = authority.active;
         changed = true;
     }
+    let provider_account_id = authority.provider_account_id.clone().unwrap_or_default();
+    if ledger.provider_account_id != provider_account_id {
+        ledger.provider_account_id = provider_account_id;
+        changed = true;
+    }
+    if ledger.tenant_id != authority.tenant_id {
+        ledger.tenant_id = authority.tenant_id.clone();
+        changed = true;
+    }
+    let source_lock = authority.source_lock.clone().unwrap_or_default();
+    if ledger.source_lock != source_lock {
+        ledger.source_lock = source_lock;
+        changed = true;
+    }
+    if ledger.manifest_requires != authority.manifest_requires {
+        ledger.manifest_requires = authority.manifest_requires.clone();
+        changed = true;
+    }
     let previous_enabled = ledger.checkin_enabled;
     ledger.effective_plan_maintenance();
     if changed || previous_enabled != ledger.checkin_enabled {
@@ -785,6 +938,7 @@ fn sync_authority(
     authority: &AccountAuthority,
     now_ms: i64,
 ) -> anyhow::Result<Ledger> {
+    anyhow::ensure!(valid_authority(authority), Refusal::Input);
     ensure_ledger(store, authority)?;
     let auth = authority.clone();
     mutate_ledger(store, &authority.account_id, move |ledger| {
@@ -1330,8 +1484,17 @@ async fn run_fenced_checkin(
     } else {
         sync_authority(store.as_ref(), &authority, now_ms)?
     };
-    let capability = capability_view(&authority.plugin_id, ledger.capability.as_ref());
-    let allowed = authority.active && capability.state == "supported";
+    let capability = capability_view(
+        &authority.plugin_id,
+        ledger.capability.as_ref(),
+        &authority.manifest_requires,
+    );
+    let provider_ready = authority
+        .provider_account_id
+        .as_deref()
+        .is_some_and(valid_account_id)
+        && authority.account_generation > 0;
+    let allowed = authority.active && capability.state == "supported" && provider_ready;
     let plan = plan_view(ledger.plan.as_ref(), allowed);
     let previous = ledger.occurrences.values().next_back().cloned();
 
@@ -1346,7 +1509,32 @@ async fn run_fenced_checkin(
             false,
         ));
     }
-    if !authority.active || !ledger.checkin_enabled {
+    if !authority.active {
+        return Ok(run_result_from(
+            &authority.account_id,
+            "ineligible",
+            Some("account_inactive"),
+            capability,
+            plan,
+            previous.as_ref(),
+            false,
+        ));
+    }
+    let provider_account_id = match authority.provider_account_id.as_deref() {
+        Some(id) if valid_account_id(id) && authority.account_generation > 0 => id.to_owned(),
+        _ => {
+            return Ok(run_result_from(
+                &authority.account_id,
+                "ineligible",
+                Some("provider_account_unavailable"),
+                capability,
+                plan,
+                previous.as_ref(),
+                false,
+            ));
+        }
+    };
+    if !ledger.checkin_enabled {
         return Ok(run_result_from(
             &authority.account_id,
             "ineligible",
@@ -1496,6 +1684,9 @@ async fn run_fenced_checkin(
     let _cancel_guard = CancelOnDrop(cancel.clone());
     let context = HostContext {
         account_id: authority.account_id.clone(),
+        provider_account_id,
+        tenant_id: authority.tenant_id.clone(),
+        source_lock: authority.source_lock.clone(),
         plugin_id: ledger.plugin_id.clone(),
         plugin_version: ledger.plugin_version.clone(),
         package_digest: ledger.package_digest.clone(),
@@ -1681,8 +1872,17 @@ pub(crate) async fn verify_checkin(
     now_ms: i64,
 ) -> anyhow::Result<VerifyResult> {
     let ledger = sync_authority(store.as_ref(), &authority, now_ms)?;
-    let capability = capability_view(&authority.plugin_id, ledger.capability.as_ref());
-    let allowed = authority.active && capability.state == "supported";
+    let capability = capability_view(
+        &authority.plugin_id,
+        ledger.capability.as_ref(),
+        &authority.manifest_requires,
+    );
+    let provider_ready = authority
+        .provider_account_id
+        .as_deref()
+        .is_some_and(valid_account_id)
+        && authority.account_generation > 0;
+    let allowed = authority.active && capability.state == "supported" && provider_ready;
     let plan = plan_view(ledger.plan.as_ref(), allowed);
     let target = match occurrence_day.as_deref() {
         Some(day) => {
@@ -1713,13 +1913,29 @@ pub(crate) async fn verify_checkin(
         Refusal::Conflict
     );
     let slot_evidence = slot_evidence_for(&target, &authority).await;
+    let provider_account_id = match authority.provider_account_id.as_deref() {
+        Some(id) if valid_account_id(id) && authority.account_generation > 0 => id.to_owned(),
+        _ => {
+            return Ok(VerifyResult {
+                account_id: authority.account_id.clone(),
+                outcome: "runtime_unavailable",
+                verification: None,
+                checked_in: false,
+                reason: Some("provider_account_unavailable"),
+                capability,
+                plan,
+                occurrence: Some(OccurrenceView::from(&target)),
+                slot_evidence,
+            });
+        }
+    };
     if !host.ready_for(
         &authority.plugin_id,
         &authority.plugin_version,
         &authority.package_digest,
     ) {
         return Ok(VerifyResult {
-            account_id: authority.account_id,
+            account_id: authority.account_id.clone(),
             outcome: "runtime_unavailable",
             verification: None,
             checked_in: false,
@@ -1734,6 +1950,9 @@ pub(crate) async fn verify_checkin(
     let _cancel_guard = CancelOnDrop(cancel.clone());
     let context = HostContext {
         account_id: authority.account_id.clone(),
+        provider_account_id,
+        tenant_id: authority.tenant_id.clone(),
+        source_lock: authority.source_lock.clone(),
         plugin_id: ledger.plugin_id.clone(),
         plugin_version: ledger.plugin_version.clone(),
         package_digest: ledger.package_digest.clone(),
@@ -1909,6 +2128,8 @@ pub(crate) fn set_capability(
             "checkin"
         } else if declared.claims {
             "claims_only"
+        } else if declared.tasks {
+            "tasks_only"
         } else {
             "no_checkin"
         };
@@ -1928,8 +2149,17 @@ pub(crate) fn set_capability(
 }
 
 fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinView {
-    let capability = capability_view(&authority.plugin_id, ledger.capability.as_ref());
-    let allowed = authority.active && capability.state == "supported";
+    let capability = capability_view(
+        &authority.plugin_id,
+        ledger.capability.as_ref(),
+        &authority.manifest_requires,
+    );
+    let provider_ready = authority
+        .provider_account_id
+        .as_deref()
+        .is_some_and(valid_account_id)
+        && authority.account_generation > 0;
+    let allowed = authority.active && capability.state == "supported" && provider_ready;
     let latest = ledger
         .occurrences
         .values()
@@ -2016,7 +2246,11 @@ fn manual_preview_from_ledger(
     authority: &AccountAuthority,
     now_ms: i64,
 ) -> anyhow::Result<(&'static str, Option<ManualFence>)> {
-    let capability = capability_view(&authority.plugin_id, ledger.capability.as_ref());
+    let capability = capability_view(
+        &authority.plugin_id,
+        ledger.capability.as_ref(),
+        &ledger.manifest_requires,
+    );
     if capability.state != "supported" {
         return Ok((capability.reason, None));
     }
@@ -2165,11 +2399,223 @@ fn authority_from_ledger(ledger: &Ledger) -> AccountAuthority {
         account_revision: ledger.account_revision,
         account_generation: ledger.account_generation,
         active: ledger.account_active,
+        provider_account_id: (!ledger.provider_account_id.is_empty())
+            .then(|| ledger.provider_account_id.clone()),
+        tenant_id: ledger.tenant_id.clone(),
+        source_lock: (!ledger.source_lock.is_empty()).then(|| ledger.source_lock.clone()),
+        manifest_requires: ledger.manifest_requires.clone(),
     }
 }
 
-async fn worker_tick(store: Arc<FileStore>) -> anyhow::Result<usize> {
-    let host = host();
+/// Manifest capability tokens (`wasm.json` `requires`) of the exact approved
+/// plugin version/digest. Missing or unreadable metadata yields no tokens, so
+/// capability never gets broadened by a failed read.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn manifest_requires_for(
+    store: &FileStore,
+    data_dir: &std::path::Path,
+    plugin_id: &str,
+    plugin_version: &str,
+    package_digest: &str,
+) -> Vec<String> {
+    let Ok(registry) = crate::plugin_package::center::Registry::with_artifacts(store, data_dir)
+    else {
+        return Vec::new();
+    };
+    let Ok(installs) = registry.list_installs() else {
+        return Vec::new();
+    };
+    let Some(install) = installs
+        .iter()
+        .find(|install| install.plugin_id == plugin_id)
+    else {
+        return Vec::new();
+    };
+    let Some(version) = install.versions.get(plugin_version) else {
+        return Vec::new();
+    };
+    if !version.archive_sha256.eq_ignore_ascii_case(package_digest) {
+        return Vec::new();
+    }
+    version
+        .permissions
+        .requires()
+        .iter()
+        .filter(|token| valid_manifest_token(token))
+        .take(MAX_MANIFEST_CAPABILITIES)
+        .cloned()
+        .collect()
+}
+
+/// Resolves the mapped provider account for a pre-enrollment account from the
+/// local sealed account store. Requires active, credential-present, dispatch
+/// eligible and exact plugin source-lock identity. Returns `None` when the
+/// mapping is missing or not eligible; no secret material is returned.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn resolve_provider_account(
+    store: &FileStore,
+    data_dir: &std::path::Path,
+    pre_enroll_account_id: &str,
+    plugin_id: &str,
+    plugin_version: &str,
+    package_digest: &str,
+    now_ms: u64,
+) -> Option<ProviderAccountMapping> {
+    use crate::plugin_package::login_runtime::binding_source_lock;
+    use crate::plugin_package::provider_accounts::{ProviderAccounts, Status};
+
+    let accounts = ProviderAccounts::new(store, data_dir.to_owned()).ok()?;
+    let view = accounts
+        .find_by_pre_enrollment(pre_enroll_account_id, now_ms)
+        .ok()?;
+    let lock = view.source_lock();
+    if view.status() != Status::Active
+        || !view.credential_present()
+        || !view.dispatch_eligible()
+        || lock.id() != plugin_id
+        || lock.version() != plugin_version
+        || !lock.archive_sha256().eq_ignore_ascii_case(package_digest)
+    {
+        return None;
+    }
+    Some(ProviderAccountMapping {
+        provider_account_id: view.id().to_owned(),
+        tenant_id: view.tenant_id().to_owned(),
+        account_generation: view.generation(),
+        source_lock: binding_source_lock(lock),
+    })
+}
+
+fn worker_authority(
+    store: &FileStore,
+    data_dir: &std::path::Path,
+    ledger: &Ledger,
+    now_ms: i64,
+) -> AccountAuthority {
+    #[allow(unused_mut)]
+    let mut authority = authority_from_ledger(ledger);
+    #[cfg(feature = "sqlite-kv")]
+    {
+        authority.manifest_requires = manifest_requires_for(
+            store,
+            data_dir,
+            &ledger.plugin_id,
+            &ledger.plugin_version,
+            &ledger.package_digest,
+        );
+        let now = u64::try_from(now_ms).unwrap_or(0);
+        match resolve_provider_account(
+            store,
+            data_dir,
+            &ledger.account_id,
+            &ledger.plugin_id,
+            &ledger.plugin_version,
+            &ledger.package_digest,
+            now,
+        ) {
+            Some(mapping) => {
+                authority.provider_account_id = Some(mapping.provider_account_id);
+                authority.tenant_id = mapping.tenant_id;
+                authority.account_generation = mapping.account_generation;
+                authority.source_lock = mapping.source_lock;
+            }
+            None => {
+                authority.provider_account_id = None;
+                authority.tenant_id.clear();
+                authority.account_generation = 0;
+                authority.source_lock = None;
+            }
+        }
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (store, data_dir, now_ms);
+    }
+    authority
+}
+
+async fn process_worker_ledger<F>(
+    store: Arc<FileStore>,
+    data_dir: &std::path::Path,
+    host: Arc<dyn CheckinHost>,
+    key: &str,
+    now_ms: i64,
+    authority_for: &F,
+) -> anyhow::Result<bool>
+where
+    F: Fn(&FileStore, &std::path::Path, &Ledger, i64) -> AccountAuthority + Send + Sync,
+{
+    let Some(ledger) = store.get::<Ledger>(key)? else {
+        return Ok(false);
+    };
+    ledger.validate()?;
+    if !ledger.account_active || !ledger.checkin_enabled {
+        return Ok(false);
+    }
+    let authority = authority_for(store.as_ref(), data_dir, &ledger, now_ms);
+    let capability = capability_view(
+        &authority.plugin_id,
+        ledger.capability.as_ref(),
+        &authority.manifest_requires,
+    );
+    if capability.state != "supported" {
+        return Ok(false);
+    }
+    let Some(plan) = ledger.plan.as_ref() else {
+        return Ok(false);
+    };
+    #[cfg(feature = "sqlite-kv")]
+    if !plan.auto_enabled {
+        let due = match calendar_window::due(store.as_ref(), &ledger, now_ms) {
+            Ok(due) => due,
+            Err(error) => {
+                tracing::warn!(account = %ledger.account_id, %error, "skipped unavailable calendar window");
+                return Ok(false);
+            }
+        };
+        let Some(slot) = due else {
+            return Ok(false);
+        };
+        let fence = manual_fence(&ledger, &authority, now_ms)?;
+        if fence.occurrence_day != slot.local_date {
+            return Ok(false);
+        }
+        return match run_fenced_checkin(
+            store,
+            host,
+            authority,
+            Trigger::Scheduled,
+            None,
+            now_ms,
+            DEFAULT_CLAIM_TIMEOUT_MS,
+            Some(fence),
+            Some(slot.at_utc_ms),
+        )
+        .await
+        {
+            Ok(run) => Ok(!matches!(run.outcome, "already_claimed" | "ineligible")),
+            Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Conflict)) => {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        };
+    }
+    if !plan.auto_enabled || scheduled_occurrence(plan, now_ms)?.is_none() {
+        return Ok(false);
+    }
+    let result = run_checkin(store, host, authority, Trigger::Scheduled, None, now_ms).await?;
+    Ok(!matches!(result.outcome, "already_claimed" | "ineligible"))
+}
+
+async fn worker_tick_inner<F>(
+    store: Arc<FileStore>,
+    data_dir: std::path::PathBuf,
+    host: Arc<dyn CheckinHost>,
+    authority_for: F,
+) -> anyhow::Result<usize>
+where
+    F: Fn(&FileStore, &std::path::Path, &Ledger, i64) -> AccountAuthority + Send + Sync,
+{
     if !host.available() {
         return Ok(0);
     }
@@ -2177,87 +2623,51 @@ async fn worker_tick(store: Arc<FileStore>) -> anyhow::Result<usize> {
     let mut processed = 0usize;
     for key in keys {
         let now_ms = Utc::now().timestamp_millis();
-        let Some(ledger) = store.get::<Ledger>(&key)? else {
-            continue;
-        };
-        if ledger.validate().is_err()
-            || !ledger.account_active
-            || !ledger.checkin_enabled
-            || !ledger.capability_supported(&ledger.plugin_id)
-        {
-            continue;
-        }
-        let Some(plan) = ledger.plan.as_ref() else {
-            continue;
-        };
-        let authority = authority_from_ledger(&ledger);
-        #[cfg(feature = "sqlite-kv")]
-        if !plan.auto_enabled {
-            let due = match calendar_window::due(store.as_ref(), &ledger, now_ms) {
-                Ok(due) => due,
-                Err(error) => {
-                    tracing::warn!(account = %ledger.account_id, %error, "skipped unavailable calendar window");
-                    continue;
-                }
-            };
-            if let Some(slot) = due {
-                let fence = manual_fence(&ledger, &authority, now_ms)?;
-                if fence.occurrence_day != slot.local_date {
-                    continue;
-                }
-                match run_fenced_checkin(
-                    store.clone(),
-                    host.clone(),
-                    authority.clone(),
-                    Trigger::Scheduled,
-                    None,
-                    now_ms,
-                    DEFAULT_CLAIM_TIMEOUT_MS,
-                    Some(fence),
-                    Some(slot.at_utc_ms),
-                )
-                .await
-                {
-                    Ok(run) if !matches!(run.outcome, "already_claimed" | "ineligible") => {
-                        processed += 1
-                    }
-                    Ok(_) => {}
-                    Err(e) if matches!(e.downcast_ref::<Refusal>(), Some(Refusal::Conflict)) => {}
-                    Err(error) => {
-                        tracing::warn!(account = %ledger.account_id, %error, "calendar slot was not confirmed")
-                    }
-                }
-            }
-            continue;
-        }
-        if !plan.auto_enabled || scheduled_occurrence(plan, now_ms)?.is_none() {
-            continue;
-        }
-        let result = run_checkin(
+        match process_worker_ledger(
             store.clone(),
+            &data_dir,
             host.clone(),
-            authority,
-            Trigger::Scheduled,
-            None,
+            &key,
             now_ms,
+            &authority_for,
         )
-        .await?;
-        if !matches!(result.outcome, "already_claimed" | "ineligible") {
-            processed += 1;
+        .await
+        {
+            Ok(true) => processed += 1,
+            Ok(false) => {}
+            Err(error) => {
+                // One corrupt or failing account ledger must not stop the
+                // scheduler from processing other accounts in this tick.
+                tracing::warn!(
+                    error = %error,
+                    account_key = %key,
+                    "plugin check-in scheduled attempt failed for one account"
+                );
+            }
         }
     }
     Ok(processed)
 }
 
+async fn worker_tick_with_host(
+    store: Arc<FileStore>,
+    data_dir: std::path::PathBuf,
+    host: Arc<dyn CheckinHost>,
+) -> anyhow::Result<usize> {
+    worker_tick_inner(store, data_dir, host, worker_authority).await
+}
+
 pub(crate) fn spawn_worker(state: crate::api::openai::AppState) {
     let store = state.alert_store.clone();
+    let data_dir = state.data_dir.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            if let Err(error) = worker_tick(store.clone()).await {
+            if let Err(error) = worker_tick_with_host(store.clone(), data_dir.clone(), host()).await
+            {
                 tracing::warn!(error = %error, "plugin check-in scheduler tick failed");
             }
         }
@@ -2316,6 +2726,13 @@ mod tests {
             account_revision: 1,
             account_generation: 1,
             active: true,
+            provider_account_id: Some("account-provider-a".to_owned()),
+            tenant_id: "default".to_owned(),
+            source_lock: Some(
+                "[\"agent2api-wasm-fixture\",\"1.0.0\",\"wasm32-unknown-unknown\",\"cd\",\"ab\",123]"
+                    .to_owned(),
+            ),
+            manifest_requires: Vec::new(),
         }
     }
 
@@ -2327,6 +2744,7 @@ mod tests {
             DeclaredCapability {
                 checkin: true,
                 claims: true,
+                tasks: false,
             },
             Some("admin".to_owned()),
             1_800_000_000_000,
@@ -2366,34 +2784,115 @@ mod tests {
             Some(&DeclaredCapability {
                 checkin: false,
                 claims: true,
+                tasks: false,
             }),
+            &[],
         );
         assert_eq!(claims_only.state, "unsupported");
         assert_eq!(claims_only.reason, "claims_only_not_checkin");
         assert_eq!(claims_only.method, None);
+        assert!(claims_only.claims);
+        assert!(!claims_only.tasks);
+        assert!(claims_only.status_query);
 
         let supported = capability_view(
             "agent2api-wasm-fixture",
             Some(&DeclaredCapability {
                 checkin: true,
                 claims: true,
+                tasks: false,
             }),
+            &[],
         );
         assert_eq!(supported.state, "supported");
         assert_eq!(supported.method, Some("checkin.claim"));
+        assert!(supported.status_query);
 
         assert_eq!(
-            capability_view("agent2api-task-fixture", None).state,
+            capability_view("agent2api-task-fixture", None, &[]).state,
             "unsupported"
         );
         assert_eq!(
-            capability_view("agent2api-collector-fixture", None).state,
+            capability_view("agent2api-collector-fixture", None, &[]).state,
             "unsupported"
         );
         assert_eq!(
-            capability_view("agent2api-wasm-unobserved", None).state,
+            capability_view("agent2api-wasm-unobserved", None, &[]).state,
             "unknown"
         );
+    }
+
+    #[test]
+    fn manifest_tasks_and_claims_are_not_checkin_and_codearts_is_not_hardcoded() {
+        // WorkBuddy CN: provider.info checkin=true plus manifest `tasks.v1`.
+        let workbuddy = capability_view(
+            "workbuddy",
+            Some(&DeclaredCapability {
+                checkin: true,
+                claims: true,
+                tasks: true,
+            }),
+            &["http.v1".to_owned(), "tasks.v1".to_owned()],
+        );
+        assert_eq!(workbuddy.state, "supported");
+        assert_eq!(workbuddy.reason, "provider_declares_checkin");
+        assert!(workbuddy.claims && workbuddy.tasks && workbuddy.status_query);
+
+        // WorkBuddy intl: provider.info checkin=false, claims only.
+        let intl = capability_view(
+            "workbuddy-intl",
+            Some(&DeclaredCapability {
+                checkin: false,
+                claims: true,
+                tasks: false,
+            }),
+            &["http.v1".to_owned()],
+        );
+        assert_eq!(intl.state, "unsupported");
+        assert_eq!(intl.reason, "claims_only_not_checkin");
+        assert_eq!(intl.method, None);
+        assert!(intl.claims && !intl.tasks && intl.status_query);
+
+        // Manifest `tasks.v1` without any provider.info observation.
+        let tasks_only = capability_view("workbuddy", None, &["tasks.v1".to_owned()]);
+        assert_eq!(tasks_only.state, "unsupported");
+        assert_eq!(tasks_only.reason, "tasks_only_not_checkin");
+        assert_eq!(tasks_only.method, None);
+        assert!(tasks_only.tasks && !tasks_only.claims && !tasks_only.status_query);
+
+        // Manifest claims token without provider.info observation.
+        let claims_manifest = capability_view(
+            "agent2api-claim-fixture",
+            None,
+            &["verification.claim.v1".to_owned()],
+        );
+        assert_eq!(claims_manifest.state, "unsupported");
+        assert_eq!(claims_manifest.reason, "claims_only_not_checkin");
+        assert!(claims_manifest.claims && claims_manifest.status_query);
+
+        // Manifest check-in token is the only path where manifest alone enables.
+        let manifest_checkin = capability_view(
+            "agent2api-checkin-fixture",
+            None,
+            &["checkin.rolling.v1".to_owned()],
+        );
+        assert_eq!(manifest_checkin.state, "supported");
+        assert_eq!(manifest_checkin.reason, "manifest_declares_checkin");
+
+        // CodeArts is no longer hardcoded as upstream_rejected: provider.info
+        // checkin=true makes it supported once recorded.
+        let codearts = capability_view(
+            "codearts",
+            Some(&DeclaredCapability {
+                checkin: true,
+                claims: true,
+                tasks: false,
+            }),
+            &["credential.codearts-refresh.v1".to_owned()],
+        );
+        assert_eq!(codearts.state, "supported");
+        assert_eq!(codearts.reason, "provider_declares_checkin");
+        assert_eq!(capability_view("codearts", None, &[]).state, "unknown");
     }
 
     #[tokio::test]
@@ -2407,6 +2906,7 @@ mod tests {
             DeclaredCapability {
                 checkin: false,
                 claims: true,
+                tasks: false,
             },
             Some("admin".to_owned()),
             1_800_000_000_000,
@@ -3104,5 +3604,145 @@ mod tests {
         assert_eq!(retry.outcome, "already_claimed");
         assert!(!retry.checked_in);
         assert_eq!(host.claims.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn unmapped_provider_account_returns_ineligible_without_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = authority();
+        authority.provider_account_id = None;
+        authority.tenant_id.clear();
+        authority.source_lock = None;
+        authority.account_generation = 0;
+        let store = Arc::new(enabled_store(dir.path(), &authority));
+        let host = Arc::new(FakeHost::new(
+            UpstreamOutcome::Confirmed,
+            VerificationOutcome::CheckedIn,
+        ));
+        let now = 1_800_000_000_000i64;
+        let result = run_checkin(
+            store.clone(),
+            host.clone(),
+            authority.clone(),
+            Trigger::Manual,
+            Some("admin".to_owned()),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.outcome, "ineligible");
+        assert_eq!(result.reason, Some("provider_account_unavailable"));
+        assert!(!result.checked_in);
+        assert_eq!(host.claims.load(Ordering::SeqCst), 0);
+        let view = account_view(store.as_ref(), &authority).unwrap();
+        assert!(view.latest.is_none());
+    }
+
+    #[tokio::test]
+    async fn manifest_tasks_only_never_dispatches_or_enables_auto_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let mut authority = authority();
+        authority.plugin_id = "workbuddy".to_owned();
+        authority.manifest_requires = vec!["tasks.v1".to_owned()];
+        let host = Arc::new(FakeHost::new(
+            UpstreamOutcome::Confirmed,
+            VerificationOutcome::CheckedIn,
+        ));
+        let now = 1_800_000_000_000i64;
+        let result = run_checkin(
+            store.clone(),
+            host.clone(),
+            authority.clone(),
+            Trigger::Manual,
+            Some("admin".to_owned()),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.outcome, "unsupported");
+        assert_eq!(result.reason, Some("tasks_only_not_checkin"));
+        assert!(!result.checked_in);
+        assert_eq!(host.claims.load(Ordering::SeqCst), 0);
+        let view = account_view(store.as_ref(), &authority).unwrap();
+        assert_eq!(view.capability.state, "unsupported");
+        assert!(view.capability.tasks);
+        assert!(!view.capability.claims);
+        assert!(!view.capability.status_query);
+        assert!(set_schedule(
+            store.as_ref(),
+            &authority,
+            ScheduleInput {
+                expected_plan_revision: 0,
+                cron: "0 8 * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                auto_enabled: true,
+            },
+            None,
+            now,
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn worker_isolates_one_corrupt_account_and_processes_due_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let good = authority();
+        let mut bad = authority();
+        bad.account_id = "account-b".to_owned();
+        bad.provider_account_id = Some("account-provider-b".to_owned());
+        let now = Utc::now().timestamp_millis();
+        for account in [&good, &bad] {
+            set_capability(
+                store.as_ref(),
+                account,
+                DeclaredCapability {
+                    checkin: true,
+                    claims: true,
+                    tasks: false,
+                },
+                Some("admin".to_owned()),
+                now,
+            )
+            .unwrap();
+            set_schedule(
+                store.as_ref(),
+                account,
+                ScheduleInput {
+                    expected_plan_revision: 0,
+                    cron: "* * * * *".to_owned(),
+                    timezone: "UTC".to_owned(),
+                    auto_enabled: true,
+                },
+                Some("admin".to_owned()),
+                now,
+            )
+            .unwrap();
+        }
+        let bad_key = ledger_key(&bad.account_id);
+        let mut corrupt = Ledger::new(&bad);
+        corrupt.schema = 2;
+        store.put(&bad_key, &corrupt).unwrap();
+        let host = Arc::new(FakeHost::new(
+            UpstreamOutcome::Confirmed,
+            VerificationOutcome::CheckedIn,
+        ));
+        let processed = worker_tick_inner(
+            store.clone(),
+            dir.path().to_owned(),
+            host.clone(),
+            |_: &FileStore, _: &std::path::Path, ledger: &Ledger, _: i64| {
+                authority_from_ledger(ledger)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(processed, 1);
+        assert_eq!(host.claims.load(Ordering::SeqCst), 1);
+        let view = account_view(store.as_ref(), &good).unwrap();
+        assert_eq!(view.latest.unwrap().status, OccStatus::Confirmed);
+        let stored: Ledger = store.get(&bad_key).unwrap().unwrap();
+        assert_eq!(stored.schema, 2);
     }
 }

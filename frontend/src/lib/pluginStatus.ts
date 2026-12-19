@@ -182,7 +182,9 @@ export const CHECKIN_CAPABILITY_STATE_TEXT: Record<string, string> = {
 
 export const CHECKIN_CAPABILITY_REASON_TEXT: Record<string, string> = {
   claims_only_not_checkin: '插件仅声明积分/奖励领取，不提供每日签到。',
+  tasks_only_not_checkin: '插件仅声明任务能力（tasks.v1），不提供每日签到。',
   provider_declares_no_checkin: '插件声明不提供签到。',
+  manifest_declares_checkin: '插件清单声明支持签到（checkin.claim）。',
   not_provider_checkin_contract: '此插件类型不提供上游签到。',
   upstream_rejected: '上游版本已拒绝此插件，不支持签到。',
   checkin_expired: '上游签到状态待核对，不会自动补签。',
@@ -243,6 +245,24 @@ export function catalogStateLabel(state: string, t: TFunction): string {
 export function syncStateLabel(state: string, t: TFunction): string {
   const key = SYNC_STATE_TEXT[state];
   return key ? t(key) : t('未知状态：{{state}}', { state: state });
+}
+
+/** `catalog/sync` fixed non-leaking error codes; unknown codes stay verbatim. */
+export const SYNC_ERROR_TEXT: Record<string, string> = {
+  account_unavailable: '账号不可用',
+  runner_unavailable: '隔离执行器尚未就绪',
+  forbidden: '无权访问该插件账号',
+  protocol: '插件返回协议错误',
+  timeout: '插件模型同步超时',
+  worker_failed: '插件执行失败',
+  invalid_models: '插件返回的模型目录无效',
+  not_refreshed: '上游未刷新模型目录，已保留旧草稿并标记过期',
+  incomplete: '上游模型目录读取未完成，已保留旧草稿并标记过期',
+};
+
+export function syncErrorLabel(code: string, t: TFunction): string {
+  const key = SYNC_ERROR_TEXT[code];
+  return key ? t(key) : code;
 }
 
 /** 任意后端原因码（派发 / 路由预演 / 发布阻塞）对应的可行动下一步。 */
