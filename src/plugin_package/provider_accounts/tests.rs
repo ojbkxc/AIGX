@@ -2922,7 +2922,8 @@ async fn cas_update_refreshes_credential_expiry_from_rotated_secret() {
     {
         LoginFlowResult::Authorized(view) => {
             assert_eq!(view.generation, 2);
-            assert_eq!(view.credential.expires_at_ms, None);
+            // ImmediateDriver reports this initial expiry independently of the JSON.
+            assert_eq!(view.credential.expires_at_ms, Some(99_000));
         }
         LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
     }

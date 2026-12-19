@@ -69,7 +69,6 @@ pub const PROVIDER_AUTH_METHODS: &[&str] = &[
     METHOD_ACCOUNT_NORMALIZE,
     METHOD_ACCOUNT_VIEW,
     METHOD_ACCOUNT_IDENTITY,
-    METHOD_ADMIN_ACTION,
 ];
 
 /// Upstream checkin methods exposed through [`invoke_provider_checkin`].
@@ -1206,6 +1205,8 @@ mod tests {
         no_account.account_id.clear();
         no_account.validate(METHOD_LOGIN_START).unwrap();
         assert!(no_account.validate(METHOD_TOKEN_REFRESH).is_err());
+        assert!(no_account.validate(METHOD_ADMIN_ACTION).is_err());
+        assert!(validate_auth_params(METHOD_ADMIN_ACTION, &Value::Null).is_err());
         assert_eq!(
             PROVIDER_AUTH_METHODS,
             [
@@ -1215,6 +1216,7 @@ mod tests {
                 "login.callback",
                 "login.cancel",
                 "login.interaction",
+                "admin.action",
                 "token.ensure",
                 "token.refresh",
                 "token.expiring",
