@@ -673,6 +673,12 @@ mod enabled {
             &authority.plugin_version,
             &authority.package_digest,
         );
+        let daily = checkin::daily_operations_view(
+            state.alert_store.as_ref(),
+            &authority,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .map_err(|err| map_error(&err))?;
         // Neither an account declaration nor a known package opens a reward
         // execution path. A generic claims bit cannot identify any reward.
         Ok(no_store(serde_json::json!({
@@ -687,6 +693,17 @@ mod enabled {
             "runtime_verified": false,
             "manual_reward_claim_supported": false,
             "scheduled_reward_claim_supported": false,
+            "actions": {
+                "daily": daily,
+                "independent_activity": {
+                    "reference_evidence": if reference.is_some() { "reference_only" } else { "not_observed" },
+                    "execution": "not_implemented",
+                },
+                "reward_claim": {
+                    "manual": "not_implemented",
+                    "schedule": "not_implemented",
+                },
+            },
             "customer_checkin_separate": true,
         })))
     }

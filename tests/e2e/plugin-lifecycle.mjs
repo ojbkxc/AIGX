@@ -810,6 +810,15 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(activity.runtime_verified, false);
   assert.equal(activity.manual_reward_claim_supported, false);
   assert.equal(activity.scheduled_reward_claim_supported, false);
+  assert.deepEqual(activity.actions.daily, {
+    manual_preview: 'claims_only_not_checkin',
+    capability_evidence: 'admin_recorded',
+    schedule_configuration: 'not_available',
+  });
+  assert.deepEqual(activity.actions.independent_activity, {
+    reference_evidence: 'not_observed', execution: 'not_implemented',
+  });
+  assert.deepEqual(activity.actions.reward_claim, { manual: 'not_implemented', schedule: 'not_implemented' });
   assert.equal(activity.customer_checkin_separate, true);
   assert.equal((await request('POST', activityPath, {})).status, 405, 'no reward action endpoint');
   assert.deepEqual(await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}`), beforeActivityLookup);
@@ -869,6 +878,11 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     auto_enabled: false,
   });
   assert.equal(staleSchedule.status, 409, 'stale plan revision must conflict');
+  const cronAction = await data('GET', activityPath);
+  assert.equal(cronAction.actions.daily.manual_preview, 'eligible');
+  assert.equal(cronAction.actions.daily.schedule_configuration, 'legacy_cron_enabled');
+  assert.equal(cronAction.runtime_verified, false, 'previewability is not proof of provider success');
+  assert.equal(cronAction.actions.reward_claim.schedule, 'not_implemented');
   const scheduleOff = await data('PUT', schedulePath, {
     expected_account_revision: mappedPre.revision,
     expected_plan_revision: 1,
@@ -902,6 +916,10 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   const outcomes = simultaneous.map(x => x.results[0]);
   assert.deepEqual(outcomes.map(x => x.outcome).sort(), ['already_claimed', 'confirmed']);
   const manualRun = outcomes.find(x => x.outcome === 'confirmed');
+  const executedAction = await data('GET', activityPath);
+  assert.equal(executedAction.actions.daily.manual_preview, 'already_claimed');
+  assert.equal(executedAction.actions.daily.schedule_configuration, 'configured_disabled');
+  assert.equal(executedAction.actions.reward_claim.manual, 'not_implemented');
   const spent = await preview();
   assert.equal(spent.results[0].outcome, 'already_claimed');
   assert.equal(spent.results[0].fence, null);
@@ -977,6 +995,9 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(savedWindow.status, 'planned');
   assert.equal(savedWindow.catch_up, false);
   assert.equal(savedWindow.rolling_windows_supported, false);
+  const windowActions = await data('GET', activityPath);
+  assert.equal(windowActions.actions.daily.schedule_configuration, 'calendar_window_enabled');
+  assert.equal(windowActions.actions.reward_claim.schedule, 'not_implemented');
   assert.ok(savedWindow.calendar.next.at_utc_ms > Date.now(), 'never ask a provider to catch up an elapsed window');
   assert.deepEqual((await data('GET', windowPath)).calendar.next, savedWindow.calendar.next, 'reading the page must not redraw the planned minute');
   assert.equal((await request('PUT', windowPath, windowBody)).status, 409);
@@ -985,6 +1006,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   });
   assert.equal(canceledWindow.status, 'disabled');
   assert.equal(canceledWindow.calendar.next, null);
+  assert.equal((await data('GET', activityPath)).actions.daily.schedule_configuration, 'configured_disabled');
   assert.equal((await data('GET', windowPath)).calendar.next, null);
   assert.equal((await request('PUT', windowPath, windowBody)).status, 409, 'stale client must not recreate a canceled window');
   const afterWindow = await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}/history?limit=50`);
