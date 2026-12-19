@@ -23,6 +23,8 @@ use super::source_match::source_locks::{self, Lock};
 use crate::storage::FileStore;
 
 #[cfg(test)]
+pub(super) mod route_plan_probe;
+#[cfg(test)]
 mod tests;
 
 const KEY: &str = "plugin_provider_accounts:v1";
