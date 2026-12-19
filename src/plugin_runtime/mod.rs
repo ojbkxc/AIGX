@@ -33,8 +33,8 @@ pub mod compat;
 pub mod host;
 pub mod ipc;
 pub mod limits;
-#[cfg(test)]
 mod magpie_identity_contract;
+mod magpie_session;
 pub mod policy;
 pub mod registry;
 pub mod supervisor;

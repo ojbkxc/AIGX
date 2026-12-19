@@ -92,7 +92,10 @@ export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken
     const row=overview.getByTestId('overview-source-'+id);
     await row.getByText('源详情',{exact:true}).click();
     assert.equal(await row.locator('dl div').filter({hasText:'仅发现'}).locator('dd').textContent(),'2');
-    await overview.locator('.plugin-overview-section-head').getByRole('link',{name:'前往插件中心',exact:true}).click();
+    await overview.locator('.plugin-overview-section-head')
+      .getByRole('link',{name:/^前往插件中心(?:\s+→)?$/}).click();
+    await page.waitForURL(url=>url.pathname==='/settings' && url.searchParams.get('tab')==='about'
+      && url.searchParams.get('section')==='settings-sec-maintenance');
     const panel=page.getByRole('region',{name:'插件中心',exact:true});
     await panel.getByRole('button',{name:'打开插件中心',exact:true}).click();
     await panel.locator('li.plugin-center-row').filter({has:page.getByText(id,{exact:true})})

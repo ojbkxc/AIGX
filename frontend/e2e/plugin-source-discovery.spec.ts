@@ -36,7 +36,10 @@ test('A2A 源刷新后显示新条目和不支持原因，发现不触发安装'
   await page.goto('/plugin-center');
   const overview=page.getByTestId('overview-center');
   await expect(overview.getByTestId('overview-source-official-ci')).toContainText('目录快照 v1');
-  await overview.locator('.plugin-overview-section-head').getByRole('link',{name:'前往插件中心',exact:true}).click();
+  await overview.locator('.plugin-overview-section-head')
+    .getByRole('link',{name:/^前往插件中心(?:\s+→)?$/}).click();
+  await page.waitForURL(url=>url.pathname==='/settings' && url.searchParams.get('tab')==='about'
+    && url.searchParams.get('section')==='settings-sec-maintenance');
   const center=page.getByRole('region',{name:'插件中心',exact:true});
   await center.getByRole('button',{name:'打开插件中心'}).click();
   await expect(center.getByText('Prior Native Fixture')).toBeVisible();

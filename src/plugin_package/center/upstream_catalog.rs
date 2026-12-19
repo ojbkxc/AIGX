@@ -309,6 +309,7 @@ mod tests {
                 SourceInput {
                     url: URL.to_owned(),
                     trusted_keys: Vec::new(),
+                    signature_format: None,
                     expected_revision: 0,
                 },
                 "admin-a".to_owned(),

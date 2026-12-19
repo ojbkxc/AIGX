@@ -40,9 +40,25 @@ const MAX_URL_BYTES: usize = 2048;
 const MAX_KEY_ID_BYTES: usize = 64;
 pub(crate) const MAX_CATALOG_BYTES: usize = crate::plugin_catalog::MAX_CATALOG_BYTES;
 
+mod a2a_task_signature;
 mod upstream_catalog;
 
 use upstream_catalog::{FeedKind, UpstreamDiscovery};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SourceSignatureFormat {
+    #[default]
+    DetachedZipSha256,
+    #[serde(rename = "a2a_task_v1")]
+    A2aTaskV1,
+}
+
+impl SourceSignatureFormat {
+    fn is_detached(&self) -> bool {
+        *self == Self::DetachedZipSha256
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -213,6 +229,8 @@ pub(crate) struct SourceInput {
     pub(crate) url: String,
     #[serde(default)]
     pub(crate) trusted_keys: Vec<TrustedKeyInput>,
+    #[serde(default)]
+    pub(crate) signature_format: Option<SourceSignatureFormat>,
     pub(crate) expected_revision: u64,
 }
 
@@ -264,6 +282,8 @@ struct SourceConfig {
     url: String,
     revision: u64,
     trusted_keys: Vec<TrustedKey>,
+    #[serde(default, skip_serializing_if = "SourceSignatureFormat::is_detached")]
+    signature_format: SourceSignatureFormat,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -355,6 +375,8 @@ pub(crate) struct PreviewRecord {
     pub(crate) module_bytes: Option<u64>,
     pub(crate) digest_state: DigestState,
     pub(crate) module_digest_state: ModuleDigestState,
+    #[serde(default, skip_serializing_if = "SourceSignatureFormat::is_detached")]
+    pub(crate) signature_format: SourceSignatureFormat,
     pub(crate) signature_state: SignatureState,
     pub(crate) signature_detail: String,
     pub(crate) verification_state: VerificationState,
@@ -386,6 +408,8 @@ pub(crate) struct ApprovalRecord {
     pub(crate) permissions_digest: String,
     pub(crate) archive_sha256: String,
     pub(crate) module_sha256: String,
+    #[serde(default, skip_serializing_if = "SourceSignatureFormat::is_detached")]
+    pub(crate) signature_format: SourceSignatureFormat,
     pub(crate) signature_state: SignatureState,
     pub(crate) permission_change_confirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -406,6 +430,8 @@ pub(crate) struct VersionRecord {
     pub(crate) archive_bytes: u64,
     pub(crate) module_sha256: String,
     pub(crate) module_bytes: u64,
+    #[serde(default, skip_serializing_if = "SourceSignatureFormat::is_detached")]
+    pub(crate) signature_format: SourceSignatureFormat,
     pub(crate) signature_state: SignatureState,
     pub(crate) signature_detail: String,
     pub(crate) verification_state: VerificationState,
@@ -512,7 +538,9 @@ impl Book {
                     && valid_slug_id(id)
                     && source.revision >= 1
                     && validate_https_url(&source.url).is_ok()
-                    && trusted_keys_valid(&source.trusted_keys),
+                    && trusted_keys_valid(&source.trusted_keys)
+                    && (source.signature_format != SourceSignatureFormat::A2aTaskV1
+                        || !source.trusted_keys.is_empty()),
                 Refusal::Corrupt
             );
         }
@@ -654,6 +682,7 @@ pub(crate) struct SourceView {
     pub(crate) url: String,
     pub(crate) revision: u64,
     pub(crate) trusted_keys: Vec<TrustedKey>,
+    pub(crate) signature_format: SourceSignatureFormat,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) snapshot: Option<Snapshot>,
 }
@@ -665,6 +694,7 @@ impl SourceView {
             url: source.url.clone(),
             revision: source.revision,
             trusted_keys: source.trusted_keys.clone(),
+            signature_format: source.signature_format,
             snapshot: book.snapshots.get(&source.id).cloned(),
         }
     }
@@ -700,6 +730,7 @@ pub(crate) struct PackageTarget {
     declared_sha256: String,
     declared_module_sha256: Option<String>,
     declared_signature: DeclaredSignature,
+    signature_format: SourceSignatureFormat,
 }
 
 impl PackageTarget {
@@ -789,6 +820,7 @@ impl<'a> Registry<'a> {
         let return_id = id.clone();
         let url = input.url;
         let expected_revision = input.expected_revision;
+        let requested_format = input.signature_format;
         let book = self
             .store
             .mutate_with_writes(KEY, move |prior: Option<Book>| {
@@ -796,6 +828,20 @@ impl<'a> Registry<'a> {
                 book.validate()?;
                 let now = now_utc_ms();
                 let existing = book.sources.get(&id).cloned();
+                let signature_format = if let Some(old) = &existing {
+                    anyhow::ensure!(
+                        requested_format.is_none_or(|format| format == old.signature_format),
+                        Refusal::Conflict
+                    );
+                    old.signature_format
+                } else {
+                    requested_format.unwrap_or_default()
+                };
+                anyhow::ensure!(
+                    signature_format != SourceSignatureFormat::A2aTaskV1
+                        || !trusted_keys.is_empty(),
+                    Refusal::Input
+                );
                 let changed_url = existing.as_ref().is_some_and(|source| source.url != url);
                 match existing {
                     Some(mut source) => {
@@ -841,6 +887,7 @@ impl<'a> Registry<'a> {
                             url,
                             revision: 1,
                             trusted_keys,
+                            signature_format,
                         };
                         let revision = source.revision;
                         let key_count = source.trusted_keys.len();
@@ -1081,6 +1128,7 @@ impl<'a> Registry<'a> {
                     current.declared_sha256 == target.declared_sha256
                         && current.declared_bytes == target.declared_bytes
                         && current.declared_module_sha256 == target.declared_module_sha256
+                        && current.signature_format == target.signature_format
                         && current.asset_url == target.asset_url,
                     Refusal::Conflict
                 );
@@ -1174,7 +1222,8 @@ impl<'a> Registry<'a> {
                 anyhow::ensure!(
                     preview.source_revision == source.revision
                         && preview.snapshot_revision == snapshot.revision
-                        && preview.catalog_sha256 == snapshot.catalog_sha256,
+                        && preview.catalog_sha256 == snapshot.catalog_sha256
+                        && preview.signature_format == source.signature_format,
                     Refusal::Conflict
                 );
                 anyhow::ensure!(
@@ -1200,6 +1249,14 @@ impl<'a> Registry<'a> {
                         ),
                     Refusal::NotInstallable
                 );
+                if preview.signature_format == SourceSignatureFormat::A2aTaskV1 {
+                    anyhow::ensure!(
+                        preview.category == Category::ScheduledTask
+                            && preview.signature_state == SignatureState::Verified
+                            && preview.module_digest_state == ModuleDigestState::MatchedCatalog,
+                        Refusal::NotInstallable
+                    );
+                }
                 if preview.unsigned() {
                     anyhow::ensure!(input.acknowledge_unsigned, Refusal::UnsignedNotAcknowledged);
                 }
@@ -1238,6 +1295,7 @@ impl<'a> Registry<'a> {
                         let same_evidence = version.archive_sha256 == archive_sha256
                             && version.module_sha256 == module_sha256
                             && version.permissions_digest == permissions_digest
+                            && version.signature_format == preview.signature_format
                             && version.signature_state == preview.signature_state
                             && version.verification_state == preview.verification_state;
                         if same_evidence && approval_valid(version).is_ok() {
@@ -1300,6 +1358,7 @@ impl<'a> Registry<'a> {
                     archive_bytes,
                     module_sha256: module_sha256.clone(),
                     module_bytes,
+                    signature_format: preview.signature_format,
                     signature_state: preview.signature_state,
                     signature_detail: preview.signature_detail.clone(),
                     verification_state: preview.verification_state,
@@ -1312,6 +1371,7 @@ impl<'a> Registry<'a> {
                         permissions_digest: permissions_digest.clone(),
                         archive_sha256,
                         module_sha256,
+                        signature_format: preview.signature_format,
                         signature_state: preview.signature_state,
                         permission_change_confirmed: permission_change,
                         permission_change_from: permission_change_from.clone(),
@@ -1706,13 +1766,22 @@ pub(crate) fn check_approval(version: &VersionRecord) -> anyhow::Result<()> {
     ) {
         return Err(Refusal::ApprovalStale.into());
     }
+    if version.signature_format == SourceSignatureFormat::A2aTaskV1 {
+        anyhow::ensure!(
+            version.signature_state == SignatureState::Verified
+                && version.verification_state == VerificationState::Verified
+                && version.category == Category::ScheduledTask,
+            Refusal::ApprovalStale
+        );
+    }
     if version.approval.permissions_digest != version.permissions_digest {
         return Err(Refusal::PermissionChangeRequiresApproval.into());
     }
     anyhow::ensure!(
         version.approval.archive_sha256 == version.archive_sha256
             && version.approval.module_sha256 == version.module_sha256
-            && version.approval.signature_state == version.signature_state,
+            && version.approval.signature_state == version.signature_state
+            && version.approval.signature_format == version.signature_format,
         Refusal::ApprovalStale
     );
     Ok(())
@@ -1775,6 +1844,12 @@ fn lookup_release_from_snapshot(
         .find(|release| release.version == version)
         .ok_or(Refusal::ReleaseNotFound)?;
     anyhow::ensure!(release.enabled, Refusal::ReleaseNotFound);
+    if source.signature_format == SourceSignatureFormat::A2aTaskV1 {
+        anyhow::ensure!(
+            entry.category == Category::ScheduledTask && release.module_sha256.is_some(),
+            Refusal::NotInstallable
+        );
+    }
     Ok(PackageTarget {
         source_id: source_id.to_owned(),
         source_revision: source.revision,
@@ -1790,6 +1865,7 @@ fn lookup_release_from_snapshot(
         declared_sha256: release.sha256.clone(),
         declared_module_sha256: release.module_sha256.clone(),
         declared_signature: release.signature.clone(),
+        signature_format: source.signature_format,
     })
 }
 
@@ -2050,6 +2126,7 @@ fn verify_package_bytes(
         module_bytes: None,
         digest_state,
         module_digest_state: ModuleDigestState::NotChecked,
+        signature_format: target.signature_format,
         signature_state: SignatureState::NotChecked,
         signature_detail: String::new(),
         verification_state: VerificationState::DigestMismatch,
@@ -2100,13 +2177,25 @@ fn verify_package_bytes(
     let permissions_digest = permission_digest(&permissions)?;
     preview.permissions_digest = Some(permissions_digest);
     preview.permissions = Some(permissions);
-    let package_signed = package_signature_present(bytes, target.kind);
-    let (signature_state, signature_detail) = classify_signature(
-        &target.declared_signature,
-        package_signed,
-        &target.trusted_keys,
-        &digest,
-    );
+    let (signature_state, signature_detail) = match target.signature_format {
+        SourceSignatureFormat::DetachedZipSha256 => classify_signature(
+            &target.declared_signature,
+            package_signature_present(bytes, target.kind),
+            &target.trusted_keys,
+            &digest,
+        ),
+        SourceSignatureFormat::A2aTaskV1 => match a2a_task_signature::verify(
+            bytes,
+            &module_bytes,
+            &target.plugin_id,
+            &target.version,
+            &target.trusted_keys,
+            &target.declared_signature,
+        ) {
+            Ok(()) => (SignatureState::Verified, "verified_a2a_task_v1".to_owned()),
+            Err(reason) => (SignatureState::SignatureInvalid, reason.to_owned()),
+        },
+    };
     preview.signature_state = signature_state;
     preview.signature_detail = signature_detail;
     preview.verification_state = match signature_state {
@@ -2388,11 +2477,16 @@ fn classify_signature(
     if public_key.len() != 32 || signature.len() != 64 {
         return (SignatureState::SignatureInvalid, "malformed".to_owned());
     }
-    let verifier = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key);
-    match verifier.verify(digest, &signature) {
-        Ok(()) => (SignatureState::Verified, "verified".to_owned()),
-        Err(_) => (SignatureState::SignatureInvalid, "bad_signature".to_owned()),
+    if verify_ed25519(&public_key, digest, &signature) {
+        (SignatureState::Verified, "verified".to_owned())
+    } else {
+        (SignatureState::SignatureInvalid, "bad_signature".to_owned())
     }
+}
+
+fn verify_ed25519(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    let verifier = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key);
+    verifier.verify(message, signature).is_ok()
 }
 
 fn finding_names(findings: &[Finding]) -> Vec<String> {
