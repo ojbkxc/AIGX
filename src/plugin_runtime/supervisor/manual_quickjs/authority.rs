@@ -336,3 +336,193 @@ impl Authority for PrivateCustodyAuthority {
         Ok(script)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use super::*;
+    use crate::plugin_runtime::supervisor::manual_quickjs::{dispatch, Isolated, Request, CREATE_SPENDS};
+
+    struct MockIsolated {
+        pin: [u8; 32],
+        launches: Cell<usize>,
+    }
+
+    impl Isolated for MockIsolated {
+        type Started = usize;
+
+        fn checked_pin(&self) -> Result<[u8; 32]> {
+            Ok(self.pin)
+        }
+
+        fn launch(&self, _job: crate::plugin_runtime::supervisor::RunJob) -> Result<Self::Started> {
+            let next = self.launches.get() + 1;
+            self.launches.set(next);
+            Ok(next)
+        }
+    }
+
+    fn setup_db() -> (Connection, Uuid, Uuid, [u8; 32], String) {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE plugin_official_task_install_authority_v1 (
+                slot INTEGER PRIMARY KEY CHECK(slot=1),
+                schema_version INTEGER NOT NULL,
+                registry_instance_id TEXT NOT NULL,
+                initialized_by TEXT NOT NULL,
+                initialized_at_utc_ms INTEGER NOT NULL
+            );
+            CREATE TABLE plugin_official_task_private_install_v1 (
+                plugin_id TEXT PRIMARY KEY,
+                installation_id TEXT NOT NULL UNIQUE,
+                revision INTEGER NOT NULL,
+                scope TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                runtime_authorized INTEGER NOT NULL,
+                receipt_sha256 TEXT NOT NULL,
+                stage_sha256 TEXT NOT NULL,
+                binding TEXT NOT NULL
+            );
+            CREATE TABLE plugin_official_task_custody_authority_v1 (
+                plugin_id TEXT PRIMARY KEY,
+                receipt_sha256 TEXT NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE plugin_official_task_custody_revocations_v1 (
+                receipt_sha256 TEXT PRIMARY KEY
+            );",
+        )
+        .unwrap();
+        db.execute_batch(CREATE_SPENDS).unwrap();
+        db.execute_batch(CREATE_GRANTS).unwrap();
+
+        let instance = Uuid::new_v4();
+        let installation = Uuid::new_v4();
+        let pin = [7u8; 32];
+        let script = r#"{"id":"status-watch","version":"1.0.0","policy":{"network":"none"}}"#.to_string();
+        let entry_hex = hex::encode(Sha256::digest(script.as_bytes()));
+        let receipt_hex = hex::encode([1u8; 32]);
+        let stage_hex = hex::encode([2u8; 32]);
+        let archive_hex = hex::encode([3u8; 32]);
+        let perm_hex = hex::encode([4u8; 32]);
+        let binding_json = serde_json::json!({
+            "plugin_id": "status-watch",
+            "version": "1.0.0",
+            "archive_sha256": archive_hex,
+            "module_sha256": entry_hex,
+            "module_bytes": script.len(),
+            "permissions_sha256": perm_hex,
+        })
+        .to_string();
+
+        db.execute(
+            "INSERT INTO plugin_official_task_install_authority_v1 VALUES(1,1,?1,'admin',1000)",
+            params![instance.to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO plugin_official_task_private_install_v1 VALUES('status-watch',?1,1,'private_custody',0,0,?2,?3,?4)",
+            params![installation.to_string(), receipt_hex, stage_hex, binding_json],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO plugin_official_task_custody_authority_v1 VALUES('status-watch',?1,'active')",
+            params![receipt_hex],
+        )
+        .unwrap();
+
+        (db, instance, Uuid::new_v4(), pin, script)
+    }
+
+    #[test]
+    fn issue_and_dispatch_once_then_reject_replay() {
+        let (mut db, instance, operator, pin, script) = setup_db();
+        let tx = db.transaction().unwrap();
+        let grant = issue_grant(
+            &tx,
+            &IssueGrantInput {
+                confirm_execute: true,
+                instance,
+                operator,
+                plugin_id: "status-watch",
+                action: "reset_baseline",
+                ttl_ms: 60_000,
+                worker_pin: pin,
+                script_text: &script,
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let isolated = MockIsolated { pin, launches: Cell::new(0) };
+        let req = Request { instance, operator, grant: grant.id, action: "reset_baseline" };
+        assert_eq!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &req).unwrap(), 1);
+        assert!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &req).is_err());
+        assert_eq!(isolated.launches.get(), 1);
+    }
+
+    #[test]
+    fn zero_start_on_wrong_instance_expiry_revocation_and_permission_change() {
+        let (mut db, instance, operator, pin, script) = setup_db();
+        let tx = db.transaction().unwrap();
+        let grant = issue_grant(
+            &tx,
+            &IssueGrantInput {
+                confirm_execute: true,
+                instance,
+                operator,
+                plugin_id: "status-watch",
+                action: "reset_baseline",
+                ttl_ms: 60_000,
+                worker_pin: pin,
+                script_text: &script,
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let isolated = MockIsolated { pin, launches: Cell::new(0) };
+
+        // Wrong instance
+        let wrong_req = Request { instance: Uuid::new_v4(), operator, grant: grant.id, action: "reset_baseline" };
+        assert!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &wrong_req).is_err());
+
+        // Permission change
+        let new_perm = hex::encode([9u8; 32]);
+        let entry_hex = hex::encode(Sha256::digest(script.as_bytes()));
+        let changed_binding = serde_json::json!({
+            "plugin_id": "status-watch",
+            "version": "1.0.0",
+            "archive_sha256": hex::encode([3u8; 32]),
+            "module_sha256": entry_hex,
+            "module_bytes": script.len(),
+            "permissions_sha256": new_perm,
+        })
+        .to_string();
+        db.execute(
+            "UPDATE plugin_official_task_private_install_v1 SET binding=?1 WHERE plugin_id='status-watch'",
+            params![changed_binding],
+        )
+        .unwrap();
+        let req = Request { instance, operator, grant: grant.id, action: "reset_baseline" };
+        assert!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &req).is_err());
+
+        // Revoked receipt
+        db.execute(
+            "INSERT INTO plugin_official_task_custody_revocations_v1 VALUES(?1)",
+            params![hex::encode([1u8; 32])],
+        )
+        .unwrap();
+        assert!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &req).is_err());
+
+        // Expired grant
+        db.execute(
+            "UPDATE manual_quickjs_grant_v1 SET expires_ms=1 WHERE grant_id=?1",
+            params![grant.id.as_bytes().as_slice()],
+        )
+        .unwrap();
+        assert!(dispatch(&mut db, Some(&PrivateCustodyAuthority), Some(&isolated), &req).is_err());
+
+        assert_eq!(isolated.launches.get(), 0);
+    }
+}
