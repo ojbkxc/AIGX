@@ -69,9 +69,7 @@ impl FeedKind {
         let official = parsed.scheme() == "https"
             && parsed.host_str() == Some("cdn.agent2api.dev")
             && parsed.port().is_none();
-        let local_test = super::super::e2e_loopback_source_enabled()
-            && super::super::is_e2e_loopback_http_url(&parsed);
-        if !(official || local_test)
+        if !official
             || parsed.query().is_some()
             || parsed.fragment().is_some()
             || !parsed.username().is_empty()
