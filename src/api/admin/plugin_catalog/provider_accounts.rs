@@ -15,8 +15,8 @@ use crate::api::openai::AppState;
 use crate::channel::ChannelType;
 #[cfg(feature = "sqlite-kv")]
 use crate::plugin_package::provider_accounts::{
-    self, ActionInput, FlowError, FlowOptions, LoginAction, LoginFlowResult, ProviderAccounts,
-    StepInput, FLOW_DRIVER_TIMEOUT,
+    self, ActionInput, FlowError, FlowOptions, ImportSource, LoginAction, LoginFlowResult,
+    LoginStartOptions, ProviderAccounts, StepInput, FLOW_DRIVER_TIMEOUT,
 };
 
 type Reply =
@@ -27,6 +27,21 @@ type Reply =
 #[serde(deny_unknown_fields)]
 struct RevisionRequest {
     expected_revision: u64,
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginRequest {
+    expected_revision: u64,
+    #[serde(default)]
+    method_index: Option<u64>,
+    #[serde(default)]
+    inputs: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    locale: Option<String>,
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -48,6 +63,30 @@ enum StepAction {
     Submit,
     Poll,
     Callback,
+    SmsSend,
+    SmsVerify,
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ImportSourceKind {
+    #[default]
+    Manual,
+    Desktop,
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportRequest {
+    expected_revision: u64,
+    #[serde(default)]
+    source: ImportSourceKind,
+    #[serde(default)]
+    method_index: Option<u64>,
+    #[serde(default)]
+    inputs: std::collections::BTreeMap<String, String>,
 }
 
 async fn authorized(
@@ -227,7 +266,7 @@ pub(crate) async fn login(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let input: RevisionRequest = read_json(request, 4 * 1024).await?;
+        let input: LoginRequest = read_json(request, 64 * 1024).await?;
         let expected_revision = input.expected_revision;
         let Some(driver) = provider_accounts::login_driver() else {
             let check_id = id.clone();
@@ -245,6 +284,16 @@ pub(crate) async fn login(
             now_ms: now_ms(),
             timeout: FLOW_DRIVER_TIMEOUT,
         };
+        let start = LoginStartOptions {
+            method_index: input.method_index,
+            inputs: if input.inputs.is_empty() {
+                Value::Null
+            } else {
+                serde_json::json!(input.inputs)
+            },
+            mode: input.mode,
+            locale: input.locale,
+        };
         let value = async {
             let accounts =
                 ProviderAccounts::new(&store, data_dir).map_err(|error| registry_error(&error))?;
@@ -256,7 +305,7 @@ pub(crate) async fn login(
                 actor,
             };
             match accounts
-                .start_login_flow(&tenant, &id, action, driver, options)
+                .start_login_flow_with_options(&tenant, &id, action, start, driver, options)
                 .await
             {
                 Ok(LoginFlowResult::Challenge(session)) => {
@@ -292,6 +341,8 @@ pub(crate) async fn step(
             StepAction::Submit => LoginAction::Submit,
             StepAction::Poll => LoginAction::Poll,
             StepAction::Callback => LoginAction::Callback,
+            StepAction::SmsSend => LoginAction::SmsSend,
+            StepAction::SmsVerify => LoginAction::SmsVerify,
         };
         let store = state.alert_store.clone();
         let data_dir = crate::crypto::secret::data_dir();
@@ -376,6 +427,140 @@ pub(crate) async fn renew(
                 .await
             {
                 Ok(account) => Ok(serde_json::json!({"account": account})),
+                Err(error) => Err(flow_failure(error)),
+            }
+        }
+        .await?;
+        ok_data(value)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn login_methods(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let locale = params.get("locale").cloned();
+        let Some(driver) = provider_accounts::login_driver() else {
+            let check_id = id.clone();
+            let result = run(state, move |accounts| {
+                accounts.get(&check_id, now_ms())?;
+                Ok(serde_json::json!({}))
+            })
+            .await;
+            let _ = result?;
+            return Err(runner_unavailable());
+        };
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let options = FlowOptions {
+            now_ms: now_ms(),
+            timeout: FLOW_DRIVER_TIMEOUT,
+        };
+        let value = async {
+            let accounts =
+                ProviderAccounts::new(&store, data_dir).map_err(|error| registry_error(&error))?;
+            let tenant = accounts
+                .tenant_of(&id)
+                .map_err(|error| registry_error(&error))?;
+            let methods = accounts
+                .login_methods_for(&tenant, &id, locale, driver, options)
+                .await
+                .map_err(flow_failure)?;
+            Ok(serde_json::json!({"methods": methods}))
+        }
+        .await?;
+        ok_data(value)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (id, params);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn import_credential(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: ImportRequest = read_json(request, 64 * 1024).await?;
+        let expected_revision = input.expected_revision;
+        let source = match input.source {
+            ImportSourceKind::Manual => {
+                let method_index = input.method_index.ok_or_else(|| {
+                    error_response(
+                        "Invalid plugin provider account input",
+                        StatusCode::BAD_REQUEST,
+                    )
+                })?;
+                ImportSource::Manual {
+                    method_index,
+                    inputs: if input.inputs.is_empty() {
+                        Value::Null
+                    } else {
+                        serde_json::json!(input.inputs)
+                    },
+                }
+            }
+            ImportSourceKind::Desktop => {
+                if input.method_index.is_some() || !input.inputs.is_empty() {
+                    return Err(error_response(
+                        "Invalid plugin provider account input",
+                        StatusCode::BAD_REQUEST,
+                    ));
+                }
+                ImportSource::Desktop
+            }
+        };
+        let Some(driver) = provider_accounts::login_driver() else {
+            let check_id = id.clone();
+            let result = run(state, move |accounts| {
+                accounts.login_preconditions(&check_id, expected_revision, now_ms())?;
+                Ok(serde_json::json!({}))
+            })
+            .await;
+            let _ = result?;
+            return Err(runner_unavailable());
+        };
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let options = FlowOptions {
+            now_ms: now_ms(),
+            timeout: FLOW_DRIVER_TIMEOUT,
+        };
+        let value = async {
+            let accounts =
+                ProviderAccounts::new(&store, data_dir).map_err(|error| registry_error(&error))?;
+            let tenant = accounts
+                .tenant_of(&id)
+                .map_err(|error| registry_error(&error))?;
+            let action = ActionInput {
+                expected_revision,
+                actor,
+            };
+            match accounts
+                .import_credential_flow(&tenant, &id, action, source, driver, options)
+                .await
+            {
+                Ok(LoginFlowResult::Authorized(account)) => {
+                    Ok(serde_json::json!({"outcome": "authorized", "account": account}))
+                }
+                Ok(LoginFlowResult::Challenge(_)) => Err(flow_failure(FlowError::DriverFailed {
+                    code: "login_failed",
+                })),
                 Err(error) => Err(flow_failure(error)),
             }
         }
@@ -702,5 +887,72 @@ mod tests {
             callback.callback_url.as_deref(),
             Some("https://app.example/cb?code=x&state=flow")
         );
+        let sms_send: StepRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 2,
+            "action": "sms_send",
+            "form_values": {"phone": "13800138000", "country_code": "86"}
+        }))
+        .unwrap();
+        assert!(matches!(sms_send.action, StepAction::SmsSend));
+        let sms_verify: StepRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 2,
+            "action": "sms_verify",
+            "form_values": {"code": "123456"}
+        }))
+        .unwrap();
+        assert!(matches!(sms_verify.action, StepAction::SmsVerify));
+    }
+
+    #[test]
+    fn login_request_accepts_method_options_and_rejects_credentials() {
+        let request: LoginRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 3,
+            "method_index": 1,
+            "inputs": {"phone": "13800138000"},
+            "mode": "external",
+            "locale": "en"
+        }))
+        .unwrap();
+        assert_eq!(request.expected_revision, 3);
+        assert_eq!(request.method_index, Some(1));
+        assert_eq!(request.mode.as_deref(), Some("external"));
+        assert_eq!(request.locale.as_deref(), Some("en"));
+        assert_eq!(
+            request.inputs.get("phone").map(String::as_str),
+            Some("13800138000")
+        );
+        let legacy: LoginRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 1
+        }))
+        .unwrap();
+        assert!(legacy.method_index.is_none());
+        assert!(legacy.inputs.is_empty());
+        assert!(legacy.mode.is_none());
+        assert!(legacy.locale.is_none());
+        for bad in [
+            serde_json::json!({"expected_revision": 1, "credential": "x"}),
+            serde_json::json!({"expected_revision": 1, "inputs": {"phone": 1}}),
+        ] {
+            assert!(serde_json::from_value::<LoginRequest>(bad).is_err());
+        }
+        let import: ImportRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 1,
+            "source": "desktop"
+        }))
+        .unwrap();
+        assert!(matches!(import.source, ImportSourceKind::Desktop));
+        let manual: ImportRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 1,
+            "source": "manual",
+            "method_index": 1,
+            "inputs": {"text": "{}"}
+        }))
+        .unwrap();
+        assert!(matches!(manual.source, ImportSourceKind::Manual));
+        assert_eq!(manual.method_index, Some(1));
+        assert!(serde_json::from_value::<ImportRequest>(serde_json::json!({
+            "expected_revision": 1, "source": "other"
+        }))
+        .is_err());
     }
 }

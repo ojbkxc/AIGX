@@ -2848,3 +2848,765 @@ fn provider_account_book_update_credential_material_cas_and_errors_do_not_leak()
     assert_eq!(record["provider"], "provider-a");
     assert_eq!(record["identity"], "tenant-identity-a");
 }
+
+#[test]
+fn credential_expiry_extracts_seconds_millis_rfc3339_and_public_secret() {
+    assert_eq!(
+        credential_expiry_ms(&json!({"secret": {"expiresAt": 1_800_000_000u64}})),
+        Some(1_800_000_000_000)
+    );
+    assert_eq!(
+        credential_expiry_ms(&json!({"expiresAtMs": 1_800_000_000_123u64})),
+        Some(1_800_000_000_123)
+    );
+    assert_eq!(
+        credential_expiry_ms(&json!({
+            "public": {"accessTokenExpiresAt": "2030-01-01T00:00:00Z"},
+            "secret": {"tokenExpiresAt": 1_700_000_000u64}
+        })),
+        Some(1_893_456_000_000)
+    );
+    assert_eq!(
+        credential_expiry_ms(&json!({"expires_at": "1700000000"})),
+        Some(1_700_000_000_000)
+    );
+    assert_eq!(
+        credential_expiry_ms(&json!({
+            "expiresAt": 1_700_000_000u64,
+            "secret": {"expiresAt": 1_700_000_500u64}
+        })),
+        Some(1_700_000_500_000)
+    );
+    assert_eq!(
+        credential_expiry_ms(&json!({"secret": {"expiresAt": 0, "tokenExpireAt": "nope"}})),
+        None
+    );
+    assert_eq!(credential_expiry_ms(&json!("not-an-object")), None);
+}
+
+#[tokio::test]
+async fn cas_update_refreshes_credential_expiry_from_rotated_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let initial = json!({
+        "id": a.id,
+        "provider": "provider-a",
+        "identity": "user-1",
+        "secret": {"accessToken": "old"},
+        "public": {}
+    })
+    .to_string();
+    let driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: initial,
+    });
+    match registry
+        .start_login_flow(
+            "tenant-a",
+            &a.id,
+            action(1),
+            driver,
+            flow_options(2_000, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Authorized(view) => {
+            assert_eq!(view.generation, 2);
+            assert_eq!(view.credential.expires_at_ms, None);
+        }
+        LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
+    }
+    let outcome = registry
+        .update_credential_cas(
+            "tenant-a",
+            &a.id,
+            CasUpdateInput {
+                expected_generation: 2,
+                expect_secret: json!({"accessToken": "old"}),
+                secret: json!({"accessToken": "new", "expiresAt": 1_800_000_000u64}),
+                public: json!({"name": "rotated"}),
+            },
+            2_100,
+        )
+        .unwrap();
+    let view = match outcome {
+        CasUpdateOutcome::Updated(view) => view,
+        CasUpdateOutcome::NotUpdated => panic!("expected CAS update"),
+    };
+    assert_eq!(view.generation, 3);
+    assert_eq!(view.credential.expires_at_ms, Some(1_800_000_000_000));
+    let revealed = registry
+        .reveal_credential("tenant-a", &a.id, 3)
+        .unwrap()
+        .as_str()
+        .to_owned();
+    assert!(revealed.contains("\"new\""));
+    assert!(!revealed.contains("\"old\""));
+}
+
+struct SelfUpdateRenewDriver {
+    store: Arc<FileStore>,
+    dir: std::path::PathBuf,
+    disable_after: bool,
+    now_ms: u64,
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for SelfUpdateRenewDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+
+    async fn step_login(&self, _request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+
+    async fn renew(&self, request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        let accounts = ProviderAccounts::new(&self.store, self.dir.clone())
+            .map_err(|_| DriverError::new("protocol"))?;
+        let outcome = accounts
+            .update_credential_cas(
+                &request.account.tenant_id,
+                &request.account.account_id,
+                CasUpdateInput {
+                    expected_generation: request.account.expected_generation,
+                    expect_secret: json!({"accessToken": "old"}),
+                    secret: json!({"accessToken": "new", "expiresAt": 1_800_000_000u64}),
+                    public: json!({"name": "rotated"}),
+                },
+                self.now_ms,
+            )
+            .map_err(|_| DriverError::new("protocol"))?;
+        if self.disable_after {
+            if let CasUpdateOutcome::Updated(view) = outcome {
+                accounts
+                    .disable(
+                        &request.account.tenant_id,
+                        &request.account.account_id,
+                        ActionInput {
+                            expected_revision: view.revision,
+                            actor: ACTOR.to_owned(),
+                        },
+                        self.now_ms + 10,
+                    )
+                    .map_err(|_| DriverError::new("protocol"))?;
+            }
+        }
+        Ok(DriverStep::Authorized {
+            credential: CredentialMaterial::new("late-dummy-credential"),
+            expires_at_ms: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn renew_flow_accepts_plugin_self_update_and_keeps_fences() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open(dir.path()));
+    let registry = ProviderAccounts::new(&store, dir.path().to_path_buf()).unwrap();
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let initial = json!({
+        "id": a.id,
+        "provider": "provider-a",
+        "identity": "user-1",
+        "secret": {"accessToken": "old"},
+        "public": {}
+    })
+    .to_string();
+    let login_driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: initial.clone(),
+    });
+    match registry
+        .start_login_flow(
+            "tenant-a",
+            &a.id,
+            action(1),
+            login_driver,
+            flow_options(2_000, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Authorized(view) => assert_eq!(view.generation, 2),
+        LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
+    }
+    let renew_driver: Arc<dyn ProviderLoginDriver> = Arc::new(SelfUpdateRenewDriver {
+        store: store.clone(),
+        dir: dir.path().to_path_buf(),
+        disable_after: false,
+        now_ms: 2_100,
+    });
+    let renewed = registry
+        .renew_flow(
+            "tenant-a",
+            &a.id,
+            action(2),
+            renew_driver,
+            flow_options(2_100, 1_000),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renewed.generation, 3);
+    assert_eq!(renewed.revision, 3);
+    assert_eq!(renewed.credential.expires_at_ms, Some(1_800_000_000_000));
+    let revealed = registry
+        .reveal_credential("tenant-a", &a.id, 3)
+        .unwrap()
+        .as_str()
+        .to_owned();
+    assert!(revealed.contains("\"new\""));
+    assert!(!revealed.contains("late-dummy-credential"));
+
+    // A plugin that self-updates and then disables the account cannot commit.
+    let b = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        3_000,
+    );
+    let initial_b = json!({
+        "id": b.id,
+        "provider": "provider-a",
+        "identity": "user-2",
+        "secret": {"accessToken": "old"},
+        "public": {}
+    })
+    .to_string();
+    let login_driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: initial_b,
+    });
+    match registry
+        .start_login_flow(
+            "tenant-a",
+            &b.id,
+            action(1),
+            login_driver,
+            flow_options(3_100, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Authorized(view) => assert_eq!(view.generation, 2),
+        LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
+    }
+    let renew_driver: Arc<dyn ProviderLoginDriver> = Arc::new(SelfUpdateRenewDriver {
+        store: store.clone(),
+        dir: dir.path().to_path_buf(),
+        disable_after: true,
+        now_ms: 3_200,
+    });
+    let result = registry
+        .renew_flow(
+            "tenant-a",
+            &b.id,
+            action(2),
+            renew_driver,
+            flow_options(3_200, 1_000),
+        )
+        .await;
+    expect_flow_refusal(result, is_conflict);
+    let after = registry.get(&b.id, 3_300).unwrap();
+    assert_eq!(after.status, Status::Disabled);
+}
+
+struct SmsDriver;
+
+fn sms_config_json() -> Value {
+    json!({
+        "phone_label": "Phone number",
+        "phone_placeholder": "11 digits",
+        "country_codes": [{"value": "86", "label": "+86 Mainland China"}],
+        "phone_min_length": 11,
+        "phone_max_length": 11,
+        "code_min_length": 4,
+        "code_max_length": 8,
+        "resend_after_seconds": 60,
+        "expires_after_seconds": 300
+    })
+}
+
+fn sms_challenge_json(sent: bool, phone: &str) -> Value {
+    json!({
+        "kind": "sms",
+        "instructions": "Sign in with SMS using Phone number.",
+        "sms": {
+            "config": sms_config_json(),
+            "phone": phone,
+            "country_code": "86",
+            "sent": sent,
+            "expired": false,
+            "retry_after_seconds": 0,
+            "expires_in_seconds": if sent { 300 } else { 0 },
+            "message": ""
+        }
+    })
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for SmsDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        Ok(DriverStep::Challenge {
+            challenge: serde_json::from_value(sms_challenge_json(false, "")).unwrap(),
+            context: "flow-sms-1".into(),
+        })
+    }
+
+    async fn step_login(&self, request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        match request.action {
+            LoginAction::SmsSend => {
+                assert_eq!(
+                    request.form_values.get("phone").map(String::as_str),
+                    Some("13800138000")
+                );
+                assert_eq!(
+                    request.form_values.get("country_code").map(String::as_str),
+                    Some("86")
+                );
+                Ok(DriverStep::Challenge {
+                    challenge: serde_json::from_value(sms_challenge_json(true, "13800138000"))
+                        .unwrap(),
+                    context: "flow-sms-2".into(),
+                })
+            }
+            LoginAction::SmsVerify => {
+                assert_eq!(
+                    request.form_values.get("code").map(String::as_str),
+                    Some("123456")
+                );
+                Ok(DriverStep::Authorized {
+                    credential: CredentialMaterial::new("sms-credential-marker"),
+                    expires_at_ms: Some(88_000),
+                })
+            }
+            _ => Ok(DriverStep::Failed {
+                code: "invalid_request".into(),
+            }),
+        }
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+}
+
+#[tokio::test]
+async fn sms_challenge_flow_validates_and_commits_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let driver: Arc<dyn ProviderLoginDriver> = Arc::new(SmsDriver);
+    let started = registry
+        .start_login_flow(
+            "tenant-a",
+            &a.id,
+            action(1),
+            driver.clone(),
+            flow_options(2_000, 1_000),
+        )
+        .await
+        .unwrap();
+    let session = match started {
+        LoginFlowResult::Challenge(session) => session,
+        LoginFlowResult::Authorized(_) => panic!("expected sms challenge"),
+    };
+    let json = serde_json::to_value(&session).unwrap();
+    assert_eq!(json["challenge"]["kind"], json!("sms"));
+    assert_eq!(
+        json["challenge"]["sms"]["config"]["phone_label"],
+        json!("Phone number")
+    );
+    assert!(!json.to_string().contains("ticket"));
+    let session_id = json["id"].as_str().unwrap().to_owned();
+
+    // Poll is not part of the SMS contract.
+    let poll = registry
+        .step_login_flow(
+            "tenant-a",
+            &a.id,
+            &session_id,
+            StepInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                action: LoginAction::Poll,
+                form_values: BTreeMap::new(),
+                callback_url: None,
+            },
+            driver.clone(),
+            flow_options(2_100, 1_000),
+        )
+        .await;
+    expect_flow_refusal(poll, is_input);
+
+    // Invalid phone is rejected before the runner is called.
+    let bad_send = registry
+        .step_login_flow(
+            "tenant-a",
+            &a.id,
+            &session_id,
+            StepInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                action: LoginAction::SmsSend,
+                form_values: BTreeMap::from([("phone".to_owned(), "123".to_owned())]),
+                callback_url: None,
+            },
+            driver.clone(),
+            flow_options(2_200, 1_000),
+        )
+        .await;
+    expect_flow_refusal(bad_send, is_input);
+
+    let sent = registry
+        .step_login_flow(
+            "tenant-a",
+            &a.id,
+            &session_id,
+            StepInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                action: LoginAction::SmsSend,
+                form_values: BTreeMap::from([
+                    ("phone".to_owned(), "13800138000".to_owned()),
+                    ("country_code".to_owned(), "86".to_owned()),
+                ]),
+                callback_url: None,
+            },
+            driver.clone(),
+            flow_options(2_300, 1_000),
+        )
+        .await
+        .unwrap();
+    let sent_session = match sent {
+        LoginFlowResult::Challenge(session) => session,
+        LoginFlowResult::Authorized(_) => panic!("expected sent sms challenge"),
+    };
+    let sent_json = serde_json::to_value(&sent_session).unwrap();
+    assert_eq!(sent_json["challenge"]["sms"]["sent"], json!(true));
+    assert_eq!(sent_json["challenge"]["sms"]["phone"], json!("13800138000"));
+
+    let verified = registry
+        .step_login_flow(
+            "tenant-a",
+            &a.id,
+            &session_id,
+            StepInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                action: LoginAction::SmsVerify,
+                form_values: BTreeMap::from([("code".to_owned(), "123456".to_owned())]),
+                callback_url: None,
+            },
+            driver,
+            flow_options(2_400, 1_000),
+        )
+        .await
+        .unwrap();
+    let view = match verified {
+        LoginFlowResult::Authorized(view) => view,
+        LoginFlowResult::Challenge(_) => panic!("expected sms authorization"),
+    };
+    assert_eq!(view.status, Status::Active);
+    assert_eq!(view.credential.expires_at_ms, Some(88_000));
+    assert_eq!(
+        registry
+            .reveal_credential("tenant-a", &a.id, view.generation)
+            .unwrap()
+            .as_str(),
+        "sms-credential-marker"
+    );
+}
+
+struct OptionsDriver {
+    seen: Arc<Mutex<Vec<(Option<u64>, Value, Option<String>, Option<String>)>>>,
+    import_seen: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for OptionsDriver {
+    async fn start_login(&self, request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        self.seen.lock().unwrap().push((
+            request.start.method_index,
+            request.start.inputs.clone(),
+            request.start.mode.clone(),
+            request.start.locale.clone(),
+        ));
+        Ok(DriverStep::Challenge {
+            challenge: challenge("Open the provider page"),
+            context: "flow-options-1".into(),
+        })
+    }
+
+    async fn step_login(&self, _request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+
+    async fn import_account(
+        &self,
+        request: ImportDriverRequest,
+    ) -> Result<DriverStep, DriverError> {
+        let label = match request.source {
+            ImportSource::Manual {
+                method_index,
+                inputs,
+            } => {
+                assert_eq!(method_index, 2);
+                assert_eq!(inputs["phone"], json!("13800138000"));
+                "manual".to_owned()
+            }
+            ImportSource::Desktop => "desktop".to_owned(),
+        };
+        self.import_seen.lock().unwrap().push(label);
+        Ok(DriverStep::Authorized {
+            credential: CredentialMaterial::new("import-credential-marker"),
+            expires_at_ms: Some(77_000),
+        })
+    }
+}
+
+#[tokio::test]
+async fn login_start_options_and_import_flow_are_validated_and_fenced() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let import_seen = Arc::new(Mutex::new(Vec::new()));
+    let driver: Arc<dyn ProviderLoginDriver> = Arc::new(OptionsDriver {
+        seen: seen.clone(),
+        import_seen: import_seen.clone(),
+    });
+    let started = registry
+        .start_login_flow_with_options(
+            "tenant-a",
+            &a.id,
+            action(1),
+            LoginStartOptions {
+                method_index: Some(2),
+                inputs: json!({"phone": "13800138000"}),
+                mode: Some("external".to_owned()),
+                locale: Some("en".to_owned()),
+            },
+            driver.clone(),
+            flow_options(2_000, 1_000),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(started, LoginFlowResult::Challenge(_)));
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        &[(
+            Some(2),
+            json!({"phone": "13800138000"}),
+            Some("external".to_owned()),
+            Some("en".to_owned())
+        )]
+    );
+    for bad in [
+        LoginStartOptions {
+            mode: Some("bogus".to_owned()),
+            ..LoginStartOptions::default()
+        },
+        LoginStartOptions {
+            locale: Some("fr".to_owned()),
+            ..LoginStartOptions::default()
+        },
+        LoginStartOptions {
+            inputs: json!({"__proto__": "x"}),
+            ..LoginStartOptions::default()
+        },
+        LoginStartOptions {
+            inputs: json!({"phone": 1}),
+            ..LoginStartOptions::default()
+        },
+        LoginStartOptions {
+            method_index: Some(9_007_199_254_740_992),
+            ..LoginStartOptions::default()
+        },
+    ] {
+        let result = registry
+            .start_login_flow_with_options(
+                "tenant-a",
+                &a.id,
+                action(1),
+                bad,
+                driver.clone(),
+                flow_options(2_100, 1_000),
+            )
+            .await;
+        expect_flow_refusal(result, is_input);
+    }
+
+    let b = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        3_000,
+    );
+    let imported = registry
+        .import_credential_flow(
+            "tenant-a",
+            &b.id,
+            action(1),
+            ImportSource::Manual {
+                method_index: 2,
+                inputs: json!({"phone": "13800138000"}),
+            },
+            driver.clone(),
+            flow_options(3_100, 1_000),
+        )
+        .await
+        .unwrap();
+    let view = match imported {
+        LoginFlowResult::Authorized(view) => view,
+        LoginFlowResult::Challenge(_) => panic!("expected import authorization"),
+    };
+    assert_eq!(view.status, Status::Active);
+    assert_eq!(view.credential.expires_at_ms, Some(77_000));
+    assert_eq!(
+        registry
+            .reveal_credential("tenant-a", &b.id, view.generation)
+            .unwrap()
+            .as_str(),
+        "import-credential-marker"
+    );
+    let c = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        3_200,
+    );
+    match registry
+        .import_credential_flow(
+            "tenant-a",
+            &c.id,
+            action(1),
+            ImportSource::Desktop,
+            driver.clone(),
+            flow_options(3_300, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Authorized(view) => assert_eq!(view.status, Status::Active),
+        LoginFlowResult::Challenge(_) => panic!("expected desktop import authorization"),
+    }
+    assert_eq!(
+        import_seen.lock().unwrap().as_slice(),
+        &["manual", "desktop"]
+    );
+    // Import is fenced by revision and refuses revoked accounts.
+    let revoked = registry
+        .revoke(
+            "tenant-a",
+            &c.id,
+            ActionInput {
+                expected_revision: 2,
+                actor: ACTOR.into(),
+            },
+            3_400,
+        )
+        .unwrap();
+    assert_eq!(revoked.status, Status::Revoked);
+    let result = registry
+        .import_credential_flow(
+            "tenant-a",
+            &c.id,
+            ActionInput {
+                expected_revision: 3,
+                actor: ACTOR.into(),
+            },
+            ImportSource::Desktop,
+            driver,
+            flow_options(3_500, 1_000),
+        )
+        .await;
+    expect_flow_refusal(result, is_conflict);
+}
+
+#[test]
+fn callback_input_accepts_provider_specific_forms() {
+    let flow = "flow-1";
+    let raccoon = parse_callback_input(
+        "office-raccoon://auth/callback?code=abc123&state=flow-1",
+        flow,
+    )
+    .unwrap();
+    assert_eq!(raccoon.code, "abc123");
+    let loopback = parse_callback_input(
+        "http://127.0.0.1:54321/oauth/callback?code=code-1&secret=sec-1",
+        flow,
+    )
+    .unwrap();
+    assert_eq!(loopback.code, "code-1");
+    let secret_only = parse_callback_input(
+        "http://localhost:54321/oauth/callback?secret=ticket-1",
+        flow,
+    )
+    .unwrap();
+    assert_eq!(secret_only.code, "ticket-1");
+    let path_bound = parse_callback_input(
+        "/api/session/login/wasm-callback/flow-1?code=path-code",
+        flow,
+    )
+    .unwrap();
+    assert_eq!(path_bound.code, "path-code");
+    let https = parse_callback_input(
+        "https://app.example/cb?state=flow-1&authorization_code=auth-code",
+        flow,
+    )
+    .unwrap();
+    assert_eq!(https.code, "auth-code");
+    assert_eq!(
+        parse_callback_input("bare-code-1", flow).unwrap().code,
+        "bare-code-1"
+    );
+    for bad in [
+        "office-raccoon://auth/callback?code=abc&state=other",
+        "office-raccoon://auth/callback?code=abc",
+        "https://app.example/cb?code=abc&state=flow-1&state=flow-1",
+        "http://example.com/cb?code=abc",
+        "http://127.0.0.1:54321/oauth/callback?error=denied&code=abc",
+        "javascript:alert(1)",
+        "bare code with space",
+        "https://app.example/cb?code=abc&state=flow-1&code=def",
+    ] {
+        assert!(
+            parse_callback_input(bad, flow).is_err(),
+            "expected reject: {bad}"
+        );
+    }
+}

@@ -396,4 +396,196 @@ describe('plugin provider accounts', () => {
     await screen.findByText('运行器尚未就绪，无法开始授权登录。');
     expect(screen.getByText('待登录')).toBeTruthy();
   });
+
+  it('renders sms challenges and sends and verifies codes', async () => {
+    const config = {
+      phone_label: 'Phone',
+      phone_placeholder: '11 digits',
+      country_codes: [{ value: '86', label: '+86 Mainland China' }],
+      phone_min_length: 11,
+      phone_max_length: 11,
+      code_min_length: 4,
+      code_max_length: 8,
+      resend_after_seconds: 60,
+      expires_after_seconds: 300,
+    };
+    const firstSession = {
+      id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+      created_at_ms: 1100, expires_at_ms: 61100,
+      challenge: {
+        kind: 'sms', instructions: 'Sign in with SMS using Phone.',
+        sms: {
+          config, phone: '', country_code: '86', sent: false, expired: false,
+          retry_after_seconds: 0, expires_in_seconds: 0, message: '',
+        },
+      },
+      failure_code: null,
+    };
+    const secondSession = {
+      ...firstSession,
+      challenge: {
+        kind: 'sms', instructions: 'Sign in with SMS using Phone.',
+        sms: {
+          config, phone: '13800138000', country_code: '86', sent: true, expired: false,
+          retry_after_seconds: 60, expires_in_seconds: 300, message: '',
+        },
+      },
+    };
+    let current = account(pendingId, 'tenant-a', { login_session: firstSession });
+    const writes: Array<{ url: string; body: unknown }> = [];
+    const fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        writes.push({ url, body });
+        if (body.action === 'sms_send') {
+          current = account(pendingId, 'tenant-a', { login_session: secondSession });
+          return ok({ outcome: 'challenge', session: secondSession });
+        }
+        current = active(pendingId, 'tenant-a');
+        return ok({ outcome: 'authorized', account: current });
+      }
+      return ok({ accounts: [current] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const { container } = render(<PluginProviderAccounts />);
+    await screen.findByText('Sign in with SMS using Phone.');
+    const phone = screen.getByLabelText('Phone') as HTMLInputElement;
+    fireEvent.change(phone, { target: { value: '13800138000' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送验证码' }));
+    await screen.findByText('验证码已发送，请查收短信。');
+    await screen.findByText(/13800138000/);
+    const code = screen.getByLabelText('验证码') as HTMLInputElement;
+    fireEvent.change(code, { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: '验证登录' }));
+    await screen.findByText('授权登录已完成，服务端凭据已保存。');
+    expect(writes).toEqual([
+      {
+        url: `/api/plugins/provider-accounts/${pendingId}/sessions/${sessionId}/step`,
+        body: {
+          expected_revision: 1, action: 'sms_send',
+          form_values: { phone: '13800138000', country_code: '86' },
+        },
+      },
+      {
+        url: `/api/plugins/provider-accounts/${pendingId}/sessions/${sessionId}/step`,
+        body: {
+          expected_revision: 1, action: 'sms_verify',
+          form_values: { code: '123456' },
+        },
+      },
+    ]);
+    expect(container.innerHTML).not.toContain('ticket');
+  });
+
+  it('lists plugin login methods and imports credentials through the selected method', async () => {
+    const methods = [
+      { method_index: 0, kind: 'oauth', label: 'Browser sign-in', browser_mode: 'choice', prompts: [] },
+      {
+        method_index: 1, kind: 'api', label: 'Import credentials JSON',
+        prompts: [{
+          key: 'text', label: 'Credentials JSON', placeholder: '', secret: true, optional: false,
+        }],
+      },
+      { method_index: 2, kind: 'desktop', label: 'Import local sign-in', browser_mode: 'none', prompts: [] },
+    ];
+    let current: Record<string, unknown> = account(pendingId, 'tenant-a');
+    const writes: Array<{ url: string; body: unknown }> = [];
+    const fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        writes.push({ url, body });
+        if (url.endsWith('/import')) {
+          current = active(pendingId, 'tenant-a', 2, 2);
+          return ok({ outcome: 'authorized', account: current });
+        }
+        if (url.endsWith('/login')) {
+          current = active(pendingId, 'tenant-a', 3, 3);
+          return ok({ outcome: 'authorized', account: current });
+        }
+      }
+      if (url.endsWith('/login-methods')) return ok({ methods });
+      return ok({ accounts: [current] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    await screen.findByText(pendingId);
+
+    fireEvent.click(screen.getByRole('button', { name: '授权登录' }));
+    const selector = await screen.findByLabelText('登录方式') as HTMLSelectElement;
+    fireEvent.change(selector, { target: { value: '1' } });
+    const credentialInput = screen.getByLabelText(/Credentials JSON/) as HTMLInputElement;
+    fireEvent.change(credentialInput, { target: { value: '{"token":"x"}' } });
+    fireEvent.click(screen.getByRole('button', { name: '导入凭据' }));
+    await waitFor(() => expect(writes.length).toBe(1));
+    await screen.findByText('凭据已导入并保存到服务端。');
+
+    fireEvent.click(screen.getByRole('button', { name: '授权登录' }));
+    const selectorAgain = await screen.findByLabelText('登录方式') as HTMLSelectElement;
+    fireEvent.change(selectorAgain, { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: '导入凭据' }));
+    await waitFor(() => expect(writes.length).toBe(2));
+
+    fireEvent.click(screen.getByRole('button', { name: '授权登录' }));
+    await screen.findByLabelText('登录方式');
+    fireEvent.click(screen.getByRole('button', { name: '开始登录' }));
+    await screen.findByText('授权登录已完成，服务端凭据已保存。');
+
+    expect(writes).toEqual([
+      {
+        url: `/api/plugins/provider-accounts/${pendingId}/import`,
+        body: {
+          expected_revision: 1, source: 'manual', method_index: 1,
+          inputs: { text: '{"token":"x"}' },
+        },
+      },
+      {
+        url: `/api/plugins/provider-accounts/${pendingId}/import`,
+        body: { expected_revision: 2, source: 'desktop' },
+      },
+      {
+        url: `/api/plugins/provider-accounts/${pendingId}/login`,
+        body: { expected_revision: 2, method_index: 0 },
+      },
+    ]);
+  });
+
+  it('renders select options for form challenges', async () => {
+    const session = {
+      id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+      created_at_ms: 1100, expires_at_ms: 61100,
+      challenge: {
+        kind: 'form', instructions: 'Choose region',
+        fields: [{
+          name: 'region', label: 'Region', secret: false, required: true,
+          options: [{ value: 'cn', label: 'China' }, { value: 'us', label: 'United States' }],
+        }],
+      },
+      failure_code: null,
+    };
+    let current: Record<string, unknown> = account(pendingId, 'tenant-a', { login_session: session });
+    const writes: Array<{ url: string; body: unknown }> = [];
+    const fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        writes.push({ url, body: JSON.parse(String(init.body)) });
+        current = active(pendingId, 'tenant-a');
+        return ok({ outcome: 'authorized', account: current });
+      }
+      return ok({ accounts: [current] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    await screen.findByText('Choose region');
+    const select = screen.getByLabelText(/Region/) as HTMLSelectElement;
+    expect(select.value).toBe('cn');
+    fireEvent.change(select, { target: { value: 'us' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交' }));
+    await screen.findByText('授权登录已完成，服务端凭据已保存。');
+    expect(writes).toEqual([{
+      url: `/api/plugins/provider-accounts/${pendingId}/sessions/${sessionId}/step`,
+      body: { expected_revision: 1, action: 'submit', form_values: { region: 'us' } },
+    }]);
+  });
 });

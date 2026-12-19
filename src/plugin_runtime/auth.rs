@@ -37,6 +37,7 @@ pub const METHOD_LOGIN_SUBMIT: &str = "login.submit";
 pub const METHOD_LOGIN_CALLBACK: &str = "login.callback";
 pub const METHOD_LOGIN_CANCEL: &str = "login.cancel";
 pub const METHOD_LOGIN_INTERACTION: &str = "login.interaction";
+pub const METHOD_ADMIN_ACTION: &str = "admin.action";
 pub const METHOD_TOKEN_ENSURE: &str = "token.ensure";
 pub const METHOD_TOKEN_REFRESH: &str = "token.refresh";
 pub const METHOD_TOKEN_EXPIRING: &str = "token.expiring";
@@ -59,6 +60,7 @@ pub const PROVIDER_AUTH_METHODS: &[&str] = &[
     METHOD_LOGIN_CALLBACK,
     METHOD_LOGIN_CANCEL,
     METHOD_LOGIN_INTERACTION,
+    METHOD_ADMIN_ACTION,
     METHOD_TOKEN_ENSURE,
     METHOD_TOKEN_REFRESH,
     METHOD_TOKEN_EXPIRING,
@@ -180,6 +182,18 @@ fn validate_auth_params(method: &str, params: &Value) -> Result<(), RuntimeFailu
             "provider auth params must be a JSON object or null",
             false,
         ));
+    }
+    if method == METHOD_ADMIN_ACTION {
+        let action = params.get("action").and_then(Value::as_str);
+        if !action.is_some_and(|action| {
+            !action.is_empty() && action.len() <= 128 && !action.chars().any(char::is_control)
+        }) {
+            return Err(RuntimeFailure::new(
+                failure_code::INVALID_REQUEST,
+                "admin.action requires a valid action name",
+                false,
+            ));
+        }
     }
     if matches!(
         method,

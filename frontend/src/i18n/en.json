@@ -10108,5 +10108,17 @@
   "查看模型管理": "View model management",
   "插件源与安装记录": "Plugin sources and install records",
   "仅读取前 32 个账号的模型草稿；其余账号请在模型审核页查看。": "Only the first 32 accounts model drafts are loaded; view the rest on the model review page.",
-  "部分账号未读取": "Some accounts not read"
+  "部分账号未读取": "Some accounts not read",
+  "以下短信输入只发送到 AIGX 服务端，不会显示在日志或浏览器存储中。": "SMS inputs below are sent only to the AIGX server and never appear in logs or browser storage.",
+  "凭据已导入并保存到服务端。": "Credentials imported and saved on the server.",
+  "国家/地区区号": "Country/region code",
+  "导入凭据": "Import credentials",
+  "开始登录": "Start sign-in",
+  "登录方式不可用": "Sign-in method unavailable",
+  "选择登录方式": "Choose sign-in method",
+  "验证登录": "Verify and sign in",
+  "验证码已发送，可在倒计时结束后重试。": "Verification code sent; you can retry after the countdown.",
+  "验证码已发送，请查收短信。": "Verification code sent; check your SMS.",
+  "已提交验证码，请按页面提示继续操作。": "Verification code submitted; follow the on-page instructions.",
+  "运行器尚未就绪，无法导入凭据。": "Runner is not ready; cannot import credentials."
 }
