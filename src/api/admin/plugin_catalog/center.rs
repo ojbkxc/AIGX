@@ -575,6 +575,36 @@ pub(crate) async fn save_source(
     }
 }
 
+pub(crate) async fn remove_source(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: crate::plugin_package::center::RevisionInput =
+            read_json(request, JSON_LIMIT).await?;
+        let source = call_registry(&state, None, move |registry| {
+            registry.remove_source(id, input, actor)
+        })
+        .await?;
+        let (_, runtime_authorized) = global_runner_flags();
+        Ok(reply(json!({
+            "mode": "plugin_source_configuration",
+            "removed": true,
+            "install_approved": false,
+            "runtime_authorized": runtime_authorized,
+            "source": source,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn refresh_source(
     State(state): State<AppState>,
     Path(id): Path<String>,

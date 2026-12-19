@@ -1260,6 +1260,20 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assertNoSecretLeak(afterUninstallLogin.text, 'login after uninstall');
   log('PASS — 动态插件身份、新发布签名下载、显式升级/回滚与卸载 fail-closed');
 
+  // Source removal is separate from uninstall: snapshots/previews go away,
+  // the audit trail keeps the event, and a removed source is NotFound.
+  const removedSource = await data('DELETE', sourcePath(SOURCE_ID), {
+    expected_revision: futureSource.revision,
+  });
+  assert.equal(removedSource.removed, true);
+  assert.equal(removedSource.source.id, SOURCE_ID);
+  assert.equal(removedSource.source.snapshot, undefined);
+  assert.ok(!(await data('GET', '/api/plugins/sources')).sources.some((row) => row.id === SOURCE_ID));
+  const removeAgain = await request('DELETE', sourcePath(SOURCE_ID), {
+    expected_revision: futureSource.revision,
+  });
+  assert.equal(removeAgain.status, 404);
+
   // ── 6. Optional pinned AtomCode original ZIP install lifecycle ────────
   if (fixture.original) {
     const originalUrl = `${fixture.url}/catalog.json`;
@@ -1499,6 +1513,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['POST', batchPath, { accounts: [{ ...selected, fence }] }],
     ['GET', historyIndex],
     ['PUT', `${sourcePath('e2e-forbidden-source')}`, { url: sourceUrl, expected_revision: 0 }],
+    ['DELETE', `${sourcePath('e2e-forbidden-source')}`, { expected_revision: 1 }],
     ['POST', `${installPath(FIXTURE_ID)}/enable`, { version: VERSION_100, expected_revision: 1 }],
     ['POST', `/api/plugins/checkins/accounts/${encodeURIComponent(mappedPre.id)}/run`, {
       expected_account_revision: mappedPre.revision,
