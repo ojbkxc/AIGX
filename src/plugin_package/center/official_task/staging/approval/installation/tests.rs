@@ -3,8 +3,11 @@ use std::sync::Barrier;
 use super::super::revocation::{CustodyRevocationReview, RevocationReason};
 use super::super::tests::{approval_request, stage_fixture, ID, TAG, VERSION};
 use super::*;
-use crate::plugin_package::center::official_task::tests::{feed, refresh, release, ACTOR, SOURCE};
+use crate::plugin_package::center::official_task::tests::{
+    feed, input, refresh, release, zip, ACTOR, SOURCE,
+};
 use crate::plugin_package::center::official_task::RevokeOfficialTaskInput;
+use crate::plugin_package::center::VerificationState;
 use crate::plugin_package::PackageKind;
 use crate::storage::FileStore;
 
@@ -395,4 +398,158 @@ fn manual_snapshot_uses_real_disabled_install_and_live_revocation() {
         .revoke_official_task_custody(SOURCE, revoke_input(&receipt), "test-revoker")
         .unwrap();
     assert!(probe(&instance).is_err());
+}
+
+#[test]
+fn unchanged_installed_custody_cannot_be_rebound_by_new_directory_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    let store = FileStore::open(path.clone()).unwrap();
+    let writer = FileStore::open(path.clone()).unwrap();
+    let registry = Registry::with_artifacts(&store, &path).unwrap();
+    let other = Registry::new(&writer).unwrap();
+    let (request, receipt, archive) = prepare_inputs(&registry);
+    let selected = request.candidate.clone();
+    let instance = registry.load_book().unwrap().unwrap().instance_id;
+    registry
+        .initialize_official_task_private_authority(ACTOR)
+        .unwrap();
+    let installed = registry
+        .install_official_task_privately(SOURCE, request, ACTOR)
+        .unwrap();
+
+    let active_view = |store: &FileStore| {
+        store
+            .with_sqlite(|conn| {
+                let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
+                manual_custody_snapshot(&tx, &instance, ID)
+            })
+            .unwrap()
+    };
+    let durable = |store: &FileStore| {
+        store
+            .with_sqlite(|conn| {
+                conn.query_row(
+                    "SELECT c.evidence, c.archive, c.module, a.receipt,
+                            i.installation_id, i.binding, j.binding
+                     FROM plugin_official_task_custody_v1 c
+                     JOIN plugin_official_task_approval_v1 a USING(plugin_id, version)
+                     JOIN plugin_official_task_private_install_v1 i USING(plugin_id)
+                     JOIN plugin_official_task_private_install_audit_v1 j USING(installation_id)
+                     WHERE c.plugin_id=?1 AND c.version=?2 AND i.enabled=0
+                       AND i.runtime_authorized=0 AND i.scope='private_custody'",
+                    [ID, VERSION],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Vec<u8>>(1)?,
+                            r.get::<_, Vec<u8>>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, String>(5)?,
+                            r.get::<_, String>(6)?,
+                        ))
+                    },
+                )
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let initial = durable(&store);
+    let same_feed = feed(ID, 900, &[release(ID, TAG, VERSION, &archive)]);
+    let same = refresh(&other, selected.expected_source_revision, same_feed);
+    assert_eq!(
+        same.snapshot.unwrap().revision,
+        selected.expected_snapshot_revision
+    );
+    assert_eq!(
+        active_view(&store).unwrap().installation,
+        installed.installation_id
+    );
+
+    // Add a different release, not a changed package, signer or permission.
+    let another = zip(ID, "8.4.1");
+    let next = refresh(
+        &other,
+        selected.expected_source_revision,
+        feed(
+            ID,
+            901,
+            &[
+                release(ID, TAG, VERSION, &archive),
+                release(ID, "v8.4.1", "8.4.1", &another),
+            ],
+        ),
+    );
+    let current = input(&next, ID, VERSION, TAG, &selected.archive_sha256);
+    assert_eq!(
+        current.expected_source_revision,
+        selected.expected_source_revision
+    );
+    assert_eq!(
+        current.expected_snapshot_revision,
+        selected.expected_snapshot_revision + 1
+    );
+    assert_ne!(
+        current.expected_catalog_sha256,
+        selected.expected_catalog_sha256
+    );
+    let issued = registry
+        .prepare_official_task(SOURCE, current.clone())
+        .unwrap();
+    let evidence = registry
+        .verify_official_task_read_only(issued, &archive)
+        .unwrap();
+    assert_eq!(evidence.verification_state, VerificationState::Verified);
+    assert_eq!(
+        evidence.module_sha256.as_deref(),
+        Some(installed.binding.module_sha256.as_str())
+    );
+    for failure in [
+        registry
+            .review_official_task_custody(SOURCE, current.clone())
+            .err(),
+        registry
+            .review_private_official_task_install(SOURCE, current)
+            .err(),
+    ] {
+        assert!(matches!(
+            failure.unwrap().downcast::<CustodyApprovalRefusal>(),
+            Ok(CustodyApprovalRefusal::StaleCustody)
+        ));
+    }
+    assert!(matches!(
+        active_view(&store).err().unwrap().downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    assert_eq!(durable(&store), initial);
+    assert_eq!(persisted_rows(&store), (1, 1));
+    assert!(registry.list_installs().unwrap().is_empty());
+    drop(other);
+    drop(registry);
+    drop(writer);
+    drop(store);
+
+    // Reopen the independent local authority; status is not process-local.
+    let reopened = FileStore::open(path).unwrap();
+    let registry = Registry::new(&reopened).unwrap();
+    assert!(matches!(
+        active_view(&reopened).err().unwrap().downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    let review = registry
+        .review_official_task_revocation(SOURCE, selector())
+        .unwrap();
+    assert_eq!(review.receipt_sha256, receipt.receipt_sha256);
+    assert_eq!(review.revocation_revision, 0);
+    registry
+        .revoke_official_task_custody(SOURCE, revoke_input(&review), "test-revoker")
+        .unwrap();
+    let refused = active_view(&reopened).err().unwrap();
+    assert!(matches!(
+        refused.downcast::<CustodyRevocationRefusal>(),
+        Ok(CustodyRevocationRefusal::Revoked)
+    ));
+    assert_eq!(durable(&reopened), initial);
+    assert_eq!(persisted_rows(&reopened), (1, 1));
 }
