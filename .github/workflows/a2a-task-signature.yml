@@ -85,6 +85,32 @@ jobs:
                   report["literal_log_call_sites"] = len(re.findall(r"\bctx\.log\s*\(", branch))
                   report["literal_external_host_sites"] = len(re.findall(r"\bctx\.(?:http|notify|captcha)\b", branch))
                   report["return_field_names"] = re.findall(r"(?m)\breturn\s*\{\s*([A-Za-z][A-Za-z0-9_]{0,31})\s*:", branch)[:8]
+                  # Restricted textual resolution: only bare immutable top-level
+                  # constants with one literal initializer. Never resolve an
+                  # expression, object property, template string, or helper.
+                  constants = {}
+                  for line in lines:
+                      const = re.match(r"""^const\s+([A-Za-z_$][A-Za-z0-9_$]{0,63})\s*=\s*["']([A-Za-z][A-Za-z0-9_.:-]{0,63})["']\s*;\s*$""", line)
+                      if const:
+                          name, value = const.groups()
+                          constants.setdefault(name, []).append(value)
+                  symbol_calls = re.compile(r"\bctx\.storage\.(get|set|delete)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]{0,63})\s*[,)]")
+                  for method, symbol in symbol_calls.findall(branch)[:8]:
+                      resolved = constants.get(symbol, [])
+                      if len(resolved) == 1 and not re.search(
+                          r"\b(?:const|let|var)\s+" + re.escape(symbol) + r"\b",
+                          "\n".join(lines[exports[0]:end]),
+                      ):
+                          report.setdefault("top_level_literal_storage_keys", []).append([method, resolved[0]])
+                      else:
+                          report.setdefault("unresolved_symbolic_storage_methods", []).append(method)
+                  report["storage_method_sites"] = re.findall(
+                      r"\bctx\.storage\.(get|set|delete)\s*\(", branch
+                  )[:8]
+                  report["storage_reference_sites"] = len(re.findall(r"\bctx\.storage\b", branch))
+                  report["level_literal_values"] = re.findall(
+                      r"""\breturn\s*\{\s*level\s*:\s*["'](ok|success|info|warning|error)["']""", branch
+                  )[:4]
                   report["window_capped_and_bounded"] = True
           # This does not prove reachability or transitive effects of helpers.
           print("official-status-watch-static-literals", json.dumps(report, sort_keys=True))
