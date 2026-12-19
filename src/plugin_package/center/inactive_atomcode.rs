@@ -22,7 +22,7 @@ pub(super) const VERSION: &str = "0.1.0-beta.2";
 
 // Agent2Providers release v3.5.0-beta.2; also pinned by the compatibility
 // matrix. These are byte-identity pins, not a publisher signature or approval.
-const ORIGINAL: Pins<'static> = Pins {
+pub(super) const ORIGINAL: Pins<'static> = Pins {
     archive: "3a507e30bc32df58335e904c961f57f08203fe48dd159f363b70b4ced781c3ce",
     module: "69079d0b482cf43c3e5ec875edcfbd708d6397cd9e455c1276e3919335a26df1",
 };

@@ -160,9 +160,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           export CARGO_TARGET_DIR="$stage/target"
           export AIGX_TEST_ATOMCODE_ORIGINAL_ZIP="$stage/original.zip"
-          cargo test --locked --bin aigx pinned_original_atomcode_inactive_assembly_when_supplied \
-            -- --ignored --nocapture 2>&1 | tee "$stage/inactive-assembly.log"
-          grep -F 'pinned-original-atomcode-inactive-assembly: no worker invoked, no route' "$stage/inactive-assembly.log"
+          cargo test --locked --bin aigx pinned_original_atomcode_rejects_missing_detached_signature \
+            -- --ignored --nocapture 2>&1 | tee "$stage/package-admission.log"
+          grep -F 'pinned-original-atomcode-admission-refused: detached publisher signature missing' "$stage/package-admission.log"
           rm -- "$AIGX_TEST_ATOMCODE_ORIGINAL_ZIP"
           unset AIGX_TEST_ATOMCODE_ORIGINAL_ZIP
           cargo build --locked --bin aigx

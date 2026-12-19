@@ -968,8 +968,8 @@ fn approved_atomcode_inactive_assembly_rechecks_identity_and_never_routes() {
 
 #[test]
 #[ignore = "requires exact upstream AtomCode ZIP"]
-fn pinned_original_atomcode_inactive_assembly_when_supplied() {
-    use super::inactive_atomcode::{PLUGIN, VERSION};
+fn pinned_original_atomcode_rejects_missing_detached_signature() {
+    use super::inactive_atomcode::{ORIGINAL, PLUGIN, VERSION};
 
     // Run with AIGX_TEST_ATOMCODE_ORIGINAL_ZIP pointing to the exact publisher
     // ZIP and select this test with --ignored. No download is performed.
@@ -980,6 +980,7 @@ fn pinned_original_atomcode_inactive_assembly_when_supplied() {
     let mut zip = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut zip).unwrap();
     assert!(zip.len() <= limit);
+    assert_eq!(hex::encode(Sha256::digest(&zip)), ORIGINAL.archive);
 
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::open(dir.path().to_owned()).unwrap();
@@ -987,21 +988,31 @@ fn pinned_original_atomcode_inactive_assembly_when_supplied() {
     let catalog_bytes = catalog(json!([{
         "id": PLUGIN,
         "category": "agent",
-        "releases": [release(VERSION, &zip, None, None)]
+        "releases": [release(VERSION, &zip, Some(ORIGINAL.module), None)]
     }]));
     install_source(&store, "custom", vec![], &catalog_bytes);
     let preview = verify_release(&registry, "custom", PLUGIN, VERSION, &zip).unwrap();
-    let approved = registry
+    assert_eq!(preview.archive_sha256.as_deref(), Some(ORIGINAL.archive));
+    assert_eq!(preview.module_sha256.as_deref(), Some(ORIGINAL.module));
+    assert_eq!(
+        preview.verification_state,
+        VerificationState::SignatureInvalid
+    );
+    assert_eq!(
+        preview.signature_detail,
+        "package_signature_requires_catalog_detached_signature"
+    );
+    let refusal = registry
         .approve(
             PLUGIN.to_owned(),
             approve_input(VERSION, &preview),
             "admin-a".to_owned(),
         )
-        .unwrap();
-    let evidence = registry
-        .verify_inactive_atomcode_assembly(approved.revision, zip)
-        .unwrap();
-    assert!(evidence.isolated_process);
-    assert!(!evidence.activated);
-    eprintln!("pinned-original-atomcode-inactive-assembly: no worker invoked, no route");
+        .unwrap_err();
+    assert!(matches!(
+        refusal.downcast::<Refusal>(),
+        Ok(Refusal::NotInstallable)
+    ));
+    assert!(registry.list_installs().unwrap().is_empty());
+    eprintln!("pinned-original-atomcode-admission-refused: detached publisher signature missing");
 }
