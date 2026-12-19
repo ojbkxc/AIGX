@@ -94,7 +94,7 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/channels/checkins', labelKey: '上游签到', icon: CalendarCheck, adminOnly: true, group: 'gateway' },
   { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true, group: 'gateway' },
   { key: '/routing', labelKey: '路由网络', icon: RouteIcon, adminOnly: true, group: 'gateway' },
-  { key: '/plugin-center', labelKey: '插件中心', icon: Plug, adminOnly: true, group: 'gateway' },
+  { key: '/plugin-center', labelKey: '插件总览', icon: Plug, adminOnly: true, group: 'gateway' },
   { key: '/plugin-compatibility', labelKey: '兼容矩阵', icon: ListChecks, adminOnly: true, group: 'gateway' },
   // 分发与商业化
   { key: '/keys', labelKey: 'API 密钥', icon: KeyRound, group: 'distribution' },

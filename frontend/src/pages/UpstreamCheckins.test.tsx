@@ -50,6 +50,67 @@ describe('upstream check-in workspace', () => {
     expect(screen.queryByRole('link', { name: /fixture/ })).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+  it('shows saved schedules without displaying templates as plans or enabling anything', async () => {
+    const saved = { ...row, account_id: id.slice(0,-1) + '2', plan: { ...row.plan, exists: true, cron: '15 9 * * *' } };
+    const fetch = vi.fn(async (path: string, init: RequestInit) => {
+      expect(init.method).toBe('GET');
+      const data = path === '/api/plugins/checkins' ? { mode: 'admin_upstream_checkin',
+        accounts: [row, saved], host_available: false, customer_checkin_separate: true } : { account: saved, history: [] };
+      return { ok: true, status: 200, json: async () => ({ success: true, data }) };
+    });
+    vi.stubGlobal('fetch', fetch);
+    mount('/channels/checkins');
+    fireEvent.click(await screen.findByRole('link', { name: '签到计划' }));
+    expect(await screen.findByText('未配置')).toBeTruthy();
+    expect(screen.queryByText(row.plan.cron)).toBeNull();
+    expect(screen.getByText(saved.plan.cron)).toBeTruthy();
+    expect(screen.getByText('自动签到关闭')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('link', { name: new RegExp(saved.account_id) }));
+    expect((await screen.findByText('高级设置')).closest('details')?.open).toBe(true);
+    expect(screen.getByRole('link', { name: '签到计划' }).getAttribute('href')).toBe('/channels/checkins?tab=plans');
+  });
+  it('opens a separate history view and queries records only on explicit submit', async () => {
+    const fetch = vi.fn(async (path: string, init: RequestInit) => {
+      expect(init.method).toBe('GET');
+      const data = path.startsWith('/api/plugins/checkins/history?') ?
+        { events: [], next_cursor: null, retained_per_account: 200 } :
+        { mode: 'admin_upstream_checkin', accounts: [], host_available: true, customer_checkin_separate: true };
+      return { ok: true, status: 200, json: async () => ({ success: true, data }) };
+    });
+    vi.stubGlobal('fetch', fetch);
+    mount('/channels/checkins?tab=history');
+    const query = await screen.findByRole('button', { name: '查询签到记录' });
+    expect(screen.getByRole('link', { name: '签到记录' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.queryByRole('button', { name: '批量签到' })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(query);
+    expect(await screen.findByText('筛选范围内没有已保留的签到记录。')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('filters by plugin without silently submitting hidden batch selections', async () => {
+    const other = { ...row, plugin_id: 'other-plugin', account_id: '00000000-0000-4000-8000-000000000002' };
+    const fetch = vi.fn(async (_path: string, init: RequestInit) => {
+      expect(init.method).toBe('GET');
+      const data = { mode: 'admin_upstream_checkin', accounts: [row, other], host_available: true, customer_checkin_separate: true };
+      return { ok: true, status: 200, json: async () => ({ success: true, data }) };
+    });
+    vi.stubGlobal('fetch', fetch);
+    mount('/channels/checkins');
+    fireEvent.click(await screen.findByRole('button', { name: '批量签到' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择账号 ' + id }));
+    fireEvent.change(screen.getByLabelText('按插件筛选'), { target: { value: 'other-plugin' } });
+    expect(screen.queryByRole('link', { name: /fixture/ })).toBeNull();
+    expect(screen.getByRole('link', { name: /other-plugin/ })).toBeTruthy();
+    const button = screen.getByRole('button', { name: '预检所选账号' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '清空选择' }));
+    expect(screen.queryByText(/筛选隐藏了部分已选账号/)).toBeNull();
+  });
+
   it('never treats an unavailable index as an empty account list', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok:false, status:503, json:async () => ({}) })));
     mount('/channels/checkins');

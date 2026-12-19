@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PluginCenter from './PluginCenter';
 
@@ -118,6 +118,72 @@ describe('plugin center lifecycle UI', () => {
     expect(fetch.mock.calls.filter(([,opts])=>opts?.method==='POST').map(([url])=>url)).toEqual(['/api/plugins/sources/official/refresh']);
   });
 
+  it('finds exact catalog versions by type and keeps installed records separate without writing', async () => {
+    const mixed = { ...source, snapshot: { ...source.snapshot, entries: [
+      ...source.snapshot.entries,
+      { id: 'watch', name: 'Scheduled Watch', category: 'scheduled_task', enabled: true, omitted_releases: 0,
+        releases: [release('2.4.7')] },
+      { id: 'future', name: 'Future Family', category: 'future_family', enabled: true, omitted_releases: 0,
+        releases: [release('3.1.0')] },
+    ] } };
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.method).toBe('GET');
+      switch (String(input)) {
+        case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [mixed] });
+        case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [approvedInstall] });
+        case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    const catalog = await screen.findByRole('region', { name: '目录条目 · custom' });
+    const installations = screen.getByRole('region', { name: '已安装插件与版本' });
+    const type = within(catalog).getByLabelText('筛选插件类型');
+    fireEvent.change(type, { target: { value: 'scheduled_task' } });
+    expect(within(catalog).getByText(/Scheduled Watch/)).toBeTruthy();
+    expect(within(catalog).queryByText(/Future Family/)).toBeNull();
+    fireEvent.change(within(catalog).getByRole('searchbox'), { target: { value: '1.0.0' } });
+    expect(within(catalog).getByText('没有匹配的目录插件。')).toBeTruthy();
+    fireEvent.change(type, { target: { value: 'all' } });
+    expect(within(catalog).getByText(/Fixture/)).toBeTruthy();
+    fireEvent.change(within(catalog).getByRole('searchbox'), { target: { value: '' } });
+    fireEvent.change(type, { target: { value: 'other' } });
+    expect(within(catalog).getByText(/Future Family/)).toBeTruthy();
+    expect((within(catalog).getByText('校验版本').closest('button') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(installations).getByRole('searchbox'), { target: { value: '2.4.7' } });
+    expect(within(installations).getByText('没有匹配的安装记录。')).toBeTruthy();
+    fireEvent.change(within(installations).getByRole('searchbox'), { target: { value: 'custom' } });
+    expect(within(installations).getByText('未安装')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['matching archive', {}, '已安装，配置已启用'],
+    ['another source', { source_id: 'other' }, '没有与此来源和归档匹配的记录'],
+    ['repacked archive', { archive_sha256: digest('f') }, '没有与此来源和归档匹配的记录'],
+    ['different declared size', { archive_bytes: 27 }, '没有与此来源和归档匹配的记录'],
+  ] as const)('reads version details without mutations: %s', async (_label, change, expected) => {
+    const base = enabledInstall.versions['1.0.0'];
+    const install = { ...enabledInstall, versions: { '1.0.0': { ...base, ...change } } };
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.method).toBe('GET');
+      switch (String(input)) {
+        case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
+        case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [install] });
+        case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    const catalog = await screen.findByRole('region', { name: '目录条目 · custom' });
+    fireEvent.click(within(catalog).getByText('版本详情'));
+    expect(within(catalog).getByText(expected)).toBeTruthy();
+    expect(within(catalog).getByText('目录和安装记录不能证明插件正在运行。')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps unfamiliar catalog families visible without offering execution or verification', async () => {
     const unknown = { ...source.snapshot.entries[0], id: 'community-package', category: 'community_provider' };
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -178,7 +244,7 @@ describe('plugin center lifecycle UI', () => {
     render(<PluginCenter />);
     expect(fetch).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('打开插件中心'));
-    await screen.findByText('custom');
+    await screen.findByRole('region', { name: '目录条目 · custom' });
     expect(screen.getByText('fixture')).toBeTruthy();
     expect(screen.queryByText('批准安装此版本')).toBeNull();
 

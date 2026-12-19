@@ -107,7 +107,7 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
   await expect(page.getByText('Approve the device manually, then check again')).toBeVisible();
   await page.getByRole('button', { name: '继续检查', exact: true }).click();
   await expect(page.getByText('授权登录已完成，服务端凭据已保存。')).toBeVisible();
-  await expect(page.getByText('已授权')).toBeVisible();
+  await expect(page.getByTestId('plugin-provider-account-results').getByText('已授权')).toBeVisible();
   await page.getByRole('button', { name: '续期', exact: true }).click();
   await expect(page.getByText('账号授权已续期，服务端凭据版本已更新。')).toBeVisible();
   expect(writes).toEqual([
@@ -177,7 +177,7 @@ test('cancels a login session and reports the unavailable runner blocker honestl
   await expect(page.getByRole('button', { name: '提交', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '授权登录', exact: true }).click();
   await expect(page.getByText('运行器尚未就绪，无法开始授权登录。')).toBeVisible();
-  await expect(page.getByText('待登录')).toBeVisible();
+  await expect(page.getByTestId('plugin-provider-account-results').getByText('待登录')).toBeVisible();
   expect(writes).toEqual([
     { path: `${root}/${accountId}/sessions/${sessionId}/cancel`, body: { expected_revision: 1 } },
     { path: `${root}/${accountId}/login`, body: { expected_revision: 1 } },

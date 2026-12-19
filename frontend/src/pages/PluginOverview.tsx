@@ -445,10 +445,10 @@ function PluginCenterSection({ sources, installs }: {
     <section className="plugin-overview-section" aria-labelledby="plugin-overview-center-title" data-testid="overview-center">
       <div className="plugin-overview-section-head">
         <h2 id="plugin-overview-center-title">{t('插件源与安装记录')}</h2>
-        <NextLink step={{ path: PLUGIN_PAGES.center, labelKey: '前往插件中心' }} />
+        <NextLink step={{ path: PLUGIN_PAGES.center, labelKey: '前往安装管理' }} />
       </div>
       <p className="plugin-overview-hint">
-        {t('这里只读显示插件源与安装记录；添加源、校验、批准安装、启停与回滚在插件中心操作。预览、预登记与离线证据不等于安装或运行授权。')}
+        {t('总览只显示状态。添加来源、校验、批准安装、启停和回滚请前往安装管理。预览和离线证据不等于已安装或获准运行。')}
       </p>
       <h3>{t('插件源')} <code>{ENDPOINTS.sources}</code></h3>
       {sources.kind === 'loading' && <LoadingLine label={t('加载中…')} />}
@@ -527,7 +527,7 @@ function PluginCenterSection({ sources, installs }: {
                       {install.activeVersion && <Badge tone="neutral">{t('活动版本')} {install.activeVersion}</Badge>}
                     </div>
                     <div className="plugin-overview-actions">
-                      <NextLink step={{ path: PLUGIN_PAGES.center, labelKey: '前往插件中心' }} />
+                      <NextLink step={{ path: PLUGIN_PAGES.center, labelKey: '前往安装管理' }} />
                     </div>
                     <details className="plugin-overview-details">
                       <summary>{t('安装详情')}</summary>
@@ -626,7 +626,7 @@ function CheckinsSection({ checkins }: { checkins: Loaded<CheckinData> }): JSX.E
     <section className="plugin-overview-section" aria-labelledby="plugin-overview-checkins-title" data-testid="overview-checkins">
       <div className="plugin-overview-section-head">
         <h2 id="plugin-overview-checkins-title">{t('上游签到')}</h2>
-        <NextLink step={{ path: PLUGIN_PAGES.preEnrollments, labelKey: '前往模型审核' }} />
+        <NextLink step={{ path: PLUGIN_PAGES.checkins, labelKey: '查看上游签到' }} />
       </div>
       <p className="plugin-overview-hint">
         {t('上游插件签到与客户每日钱包签到完全分离；自动签到默认关闭，需在账号高级设置中显式开启。状态查询只是核对，不等于签到成功，也不会自动补签。')}
@@ -685,7 +685,7 @@ function CheckinsSection({ checkins }: { checkins: Loaded<CheckinData> }): JSX.E
                       <p className="plugin-overview-note">{t('账号当前未激活，签到不会执行。')}</p>
                     )}
                     <div className="plugin-overview-actions">
-                      <NextLink step={{ path: PLUGIN_PAGES.preEnrollments, labelKey: '前往模型审核' }} />
+                      <NextLink step={{ path: `${PLUGIN_PAGES.checkins}?account=${encodeURIComponent(account.accountId)}`, labelKey: '查看此账号的上游签到' }} />
                     </div>
                   </li>
                 );
@@ -1070,8 +1070,8 @@ export default function PluginOverview(): JSX.Element {
     <div className="plugin-overview" data-testid="plugin-overview-page">
       <header className="plugin-overview-header">
         <div>
-          <h1>{t('插件中心')}</h1>
-          <p>{t('统一显示插件中心、供应渠道账号、上游签到、模型管理与路由网络的同一份真实状态与可行动下一步。')}</p>
+          <h1>{t('插件总览')}</h1>
+          <p>{t('查看插件、供应账号、上游签到、模型与路由的当前状态和下一步。')}</p>
         </div>
         <div className="plugin-overview-header-actions">
           <Button
@@ -1084,7 +1084,7 @@ export default function PluginOverview(): JSX.Element {
           </Button>
           <nav className="plugin-overview-nav" aria-label={t('插件页面导航')}>
             <Link to={PLUGIN_PAGES.compatibility}>{t('兼容矩阵')}</Link>
-            <Link to={PLUGIN_PAGES.center}>{t('插件安装与源')}</Link>
+            <Link to={PLUGIN_PAGES.center}>{t('插件安装管理')}</Link>
           </nav>
         </div>
       </header>

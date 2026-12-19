@@ -233,7 +233,7 @@ export default function PluginCompatibilityMatrix(): JSX.Element {
         </div>
         <nav className="compat-nav" aria-label={t('插件页面导航')}>
           <Link to={PLUGIN_PAGES.overview}>{t('返回插件总览')}</Link>
-          <Link to={PLUGIN_PAGES.center}>{t('前往插件中心')}</Link>
+          <Link to={PLUGIN_PAGES.center}>{t('前往安装管理')}</Link>
         </nav>
       </header>
 

@@ -49,9 +49,8 @@ for (const privateInstall of [false, true]) test(privateInstall?'精确就绪后
       installation:{installation_id:'fixture-disabled',revision:1,scope:'private_custody',enabled:false,runtime_authorized:false,
         receipt_sha256:h('1'),stage_sha256:h('9'),binding}})});
   });
-  await page.goto('/settings?tab=about&section=settings-sec-maintenance');
-  const center=page.getByRole('region',{name:'插件中心',exact:true});
-  await center.getByRole('button',{name:'打开插件中心'}).click();
+  await page.goto('/plugin-installations');
+  const center=page.getByRole('region',{name:'插件安装与源',exact:true});
   await center.getByText('QA Task',{exact:true}).click();
   await center.getByRole('button',{name:'管理原包保管'}).click();
   const workspace=center.getByRole('region',{name:'官方任务原包保管'});

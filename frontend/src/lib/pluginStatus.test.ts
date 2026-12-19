@@ -63,7 +63,7 @@ describe('plugin unified status dictionary', () => {
       path: '/channels?tab=plugin-accounts', labelKey: '前往模型审核',
     });
     expect(nextStepForReason('runner_unavailable')).toEqual({
-      path: '/settings?tab=about&section=settings-sec-maintenance', labelKey: '前往插件中心',
+      path: '/plugin-installations', labelKey: '前往安装管理',
     });
     expect(nextStepForReason('eligible')?.path).toBe('/routing');
     expect(nextStepForReason('unknown-code')).toBeNull();
@@ -106,14 +106,14 @@ describe('plugin unified status dictionary', () => {
       '尚未确认插件是否支持签到。',
       '未知状态：{{state}}',
       '未知原因：{{reason}}',
-      '前往插件中心',
+      '前往安装管理',
       '前往插件账号',
       '前往模型审核',
       '查看路由网络',
       '返回插件总览',
       '查看兼容矩阵',
       '查看模型管理',
-      '插件中心',
+      '插件安装管理',
       '兼容矩阵',
     ]);
     const zhKeys = zh as unknown as Record<string, string>;

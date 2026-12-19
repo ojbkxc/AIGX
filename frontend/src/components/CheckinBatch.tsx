@@ -39,6 +39,8 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
   const [busy,setBusy] = useState(false);
   const [notice,setNotice] = useState('');
   const inflight = useRef<AbortController | null>(null);
+  const visibleIds = new Set(visible.map(account => account.account_id));
+  const hiddenSelections = ids.some(id => !visibleIds.has(id));
   const available = review?.filter(r => r.fence && !excluded.includes(r.account_id)).length ?? 0;
   // Refreshing the index or leaving this page unmounts the component; never replay a lost POST.
   useEffect(() => () => { inflight.current?.abort(); }, []);
@@ -50,7 +52,7 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
       prev.length < CHECKIN_BATCH_LIMIT ? [...prev,id] : prev);
   }
   async function submit(run: boolean) {
-    if(inflight.current || !ids.length || (run && (!review || !available))) return;
+    if(inflight.current || hiddenSelections || !ids.length || (run && (!review || !available))) return;
     const accounts: Selection[] = run && review ? review.map(r =>
       r.fence && !excluded.includes(r.account_id) ? {account_id:r.account_id,excluded:false,fence:r.fence}
       : {account_id:r.account_id,excluded:true}) : ids.map(account_id => ({account_id,excluded:false}));
@@ -83,7 +85,11 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
       </label>}{children(a)}
     </li>)}</ul>
     {open && <section aria-label={t('批量签到')} className="space-y-3 border-t pt-3">
-      <Button size="sm" variant="outline" disabled={busy || !ids.length} onClick={()=>void submit(false)}>{t('预检所选账号')}</Button>
+      {hiddenSelections && <div className="flex flex-wrap items-center gap-2">
+        <p role="status">{t('筛选隐藏了部分已选账号。请清空选择或改回筛选条件，再执行。')}</p>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => { setIds([]); reset(); }}>{t('清空选择')}</Button>
+      </div>}
+      <Button size="sm" variant="outline" disabled={busy || hiddenSelections || !ids.length} onClick={()=>void submit(false)}>{t('预检所选账号')}</Button>
       {notice && <p role="alert">{notice}</p>}
       {busy && <p role="status">{t('处理中…')}</p>}
       {review && <><p role="status">{t('预检不会签到。确认后只执行未排除的可用账号。')}</p>
@@ -93,7 +99,7 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
             <label className="inline-flex min-h-10 items-center gap-1"><input type="checkbox" aria-label={t('排除账号')+' '+r.account_id}
               checked={excluded.includes(r.account_id)} onChange={e=>{const checked=e.currentTarget.checked;setExcluded(prev=>checked?[...prev,r.account_id]:prev.filter(id=>id!==r.account_id));}}/>
               {t('排除账号')}</label></>}
-        </li>)}</ul><Button disabled={!available || busy} onClick={()=>void submit(true)}>{t('确认执行签到')} ({available})</Button></>}
+        </li>)}</ul><Button disabled={!available || busy || hiddenSelections} onClick={()=>void submit(true)}>{t('确认执行签到')} ({available})</Button></>}
       {receipts && <><h2>{t('本次批量结果')}</h2><ul aria-live="polite" className="divide-y">{receipts.map(r=>
         <li className="flex flex-wrap gap-2 py-2" key={r.account_id}><span className="break-all">{byId.get(r.account_id)} · {r.account_id}</span>
           <span>{describe(r.outcome,t,r.checked)}</span>

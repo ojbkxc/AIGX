@@ -683,8 +683,10 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
   const refreshed = useRef(0);
   const sourceGeneration = useRef(0);
   const title = useRef<HTMLHeadingElement>(null);
-  const requestedAccount = new URLSearchParams(window.location.search).get('account');
-  const focusedAccount = requestedAccount && UUID.test(requestedAccount) ? requestedAccount : null;
+  const params = new URLSearchParams(window.location.search);
+  const requestedAccount = params.get('account');
+  const origin = params.get('fromProvider');
+  const focusedAccount = requestedAccount && params.getAll('account').length === 1 && UUID.test(requestedAccount) ? requestedAccount : null;
 
   const reload = useCallback(async (signal: AbortSignal) => {
     const generation = ++refreshed.current;
@@ -812,6 +814,8 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
             {requestedAccount !== null && !state.accounts.some(account => account.id === focusedAccount) && <li>{t('未找到指定账号的预登记记录。')}</li>}
             {state.accounts.filter(account => requestedAccount === null || account.id === focusedAccount).map(account => <li key={account.id}>
               <div className="plugin-account-summary"><strong>{account.source_lock.id} · {account.source_lock.version}</strong><br /><code>{account.id}</code></div>
+              {(origin === null || (requestedAccount === account.id && params.getAll('fromProvider').length === 1 && UUID.test(origin))) &&
+                <a href={`/channels?tab=provider-accounts&catalogAccount=${encodeURIComponent(account.id)}${origin === null ? '' : '&providerAccount=' + encodeURIComponent(origin)}`}>{t('查看关联的插件账号')}</a>}
               <span>{account.status === 'revoked' ? t('已撤销') : t('已预登记 · 未启用')}</span>
               <details className="basis-full">
                 <summary>{t('账号详情')}</summary>

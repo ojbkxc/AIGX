@@ -40,11 +40,10 @@ test('A2A 源刷新后显示新条目和不支持原因，发现不触发安装'
   await overviewRow.getByText('源详情',{exact:true}).click();
   await expect(overviewRow.locator('dl div').filter({hasText:'仅发现'}).locator('dd')).toHaveText('1');
   await overview.locator('.plugin-overview-section-head')
-    .getByRole('link',{name:/^前往插件中心(?:\s+→)?$/}).click();
-  await page.waitForURL(url=>url.pathname==='/settings' && url.searchParams.get('tab')==='about'
-    && url.searchParams.get('section')==='settings-sec-maintenance');
-  const center=page.getByRole('region',{name:'插件中心',exact:true});
-  await center.getByRole('button',{name:'打开插件中心',exact:true}).click();
+    .getByRole('link',{name:/^前往安装管理(?:\s+→)?$/}).click();
+  await page.waitForURL('**/plugin-installations');
+  await expect(page.getByRole('heading', { level: 1, name: '插件安装管理' })).toBeVisible();
+  const center=page.getByRole('region',{name:'插件安装与源',exact:true});
   await expect(center.getByRole('region',{name:'目录条目 · baseline-ci',exact:true})
     .getByText('尚无目录快照，请先刷新目录。',{exact:true})).toBeVisible();
   const officialRow=center.getByRole('region',{name:'插件源',exact:true}).getByRole('listitem')
@@ -64,6 +63,11 @@ test('A2A 源刷新后显示新条目和不支持原因，发现不触发安装'
   await expect(center.getByRole('button',{
     name:/^(校验版本|批准安装此版本|启用此版本)$/,includeHidden:true,
   })).toHaveCount(0);
+  const types = catalog.getByLabel('筛选插件类型', { exact: true });
+  await types.selectOption('scheduled_task');
+  await expect(futureRow).toHaveCount(0);
+  await types.selectOption('agent');
+  await expect(futureRow).toBeVisible();
   await catalog.getByRole('searchbox',{name:'筛选上游插件',exact:true}).fill('future-official-row');
   await expect(catalog.getByText('Prior Native Fixture',{exact:true})).toHaveCount(0);
   await expect(futureRow).toBeVisible();
@@ -83,9 +87,38 @@ test('常规插件中心拒绝 E2E 专用的非 HTTPS 源', async ({page,pageErr
   }}}));
   await page.route('**/api/plugins/installs/audit',r=>r.fulfill({json:{success:true,data:{mode:'plugin_center_audit',events:[]}}}));
   await page.goto('/settings?tab=about&section=settings-sec-maintenance');
-  const center=page.getByRole('region',{name:'插件中心',exact:true});
-  await center.getByRole('button',{name:'打开插件中心',exact:true}).click();
+  await page.getByRole('link', { name: '前往安装管理', exact: true }).click();
+  await page.waitForURL('**/plugin-installations');
+  const center=page.getByRole('region',{name:'插件安装与源',exact:true});
   await expect(center.getByRole('alert')).toHaveText('无法读取插件中心。');
   await expect(center.getByRole('button',{name:'查看目录',exact:true})).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
+test('插件安装页按精确版本显示来源与归档，查看详情不修改配置', async ({page,pageErrors}) => {
+  await loginAsAdmin(page);
+  const sha='c'.repeat(64);
+  const source={id:'custom',url:'https://plugins.example.test/catalog.json',revision:1,trusted_keys:[],snapshot:{
+    revision:1,source_revision:1,catalog_sha256:'b'.repeat(64),fetched_at_utc_ms:1,schema_version:2,omitted_entries:0,
+    entries:[{id:'fixture',name:'Fixture',category:'agent',enabled:true,omitted_releases:0,releases:[{
+      version:'1.0.0',enabled:true,prerelease:false,target:'wasm32-unknown-unknown',asset_url:'https://plugins.example.test/package.zip',
+      size:10,sha256:sha,signature:{state:'absent'},
+    }]}],
+  }};
+  const writes:string[]=[];
+  page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/plugins/')&&r.method()!=='GET') writes.push(r.url());});
+  await page.route('**/api/plugins/sources',r=>r.fulfill({json:{success:true,data:{
+    mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,sources:[source]}}}));
+  await page.route('**/api/plugins/installs',r=>r.fulfill({json:{success:true,data:{
+    mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[]}}}));
+  await page.route('**/api/plugins/installs/audit',r=>r.fulfill({json:{success:true,data:{mode:'plugin_center_audit',events:[]}}}));
+  await page.goto('/plugin-installations');
+  const catalog=page.getByRole('region',{name:'目录条目 · custom'});
+  await catalog.locator('summary').filter({hasText:'Fixture'}).click();
+  await catalog.getByText('版本详情',{exact:true}).click();
+  await expect(catalog.getByText(sha,{exact:true})).toBeVisible();
+  await expect(catalog.getByText('没有与此来源和归档匹配的记录')).toBeVisible();
+  await expect(catalog.getByText('目录和安装记录不能证明插件正在运行。')).toBeVisible();
+  expect(writes).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

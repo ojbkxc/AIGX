@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Badge, Button } from '../components/ui';
+import { Badge, Button, Input } from '../components/ui';
 import {
   approvePluginInstall,
   listPluginAudit,
@@ -22,6 +22,7 @@ import {
   type TrustedKey,
 } from '../api/pluginCenter';
 import PluginSourceDiscovery, { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
+import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory, type CatalogFilter } from '../components/plugins/PluginCatalogControls';
 import './PluginCenter.css';
 
 type LoadState = 'closed' | 'loading' | 'ready' | 'disabled' | 'error';
@@ -61,7 +62,7 @@ async function fetchLists(signal: AbortSignal): Promise<Lists> {
   return Promise.all([listPluginSources(signal), listPluginInstalls(signal), listPluginAudit(signal)]);
 }
 
-export default function PluginCenter(): JSX.Element {
+export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean }): JSX.Element {
   const { t } = useTranslation();
   const prefix = useId();
   const [state, setState] = useState<LoadState>('closed');
@@ -69,6 +70,8 @@ export default function PluginCenter(): JSX.Element {
   const [installs, setInstalls] = useState<PluginInstall[]>([]);
   const [events, setEvents] = useState<PluginAuditEvent[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState('');
+  const [catalogSearch, setCatalogSearch] = useState<{source: string; filter: CatalogFilter} | null>(null);
+  const [installSearch, setInstallSearch] = useState('');
   const [form, setForm] = useState<SourceForm>({ id: '', url: '', keys: '', expected_revision: 0 });
   const [preview, setPreview] = useState<PreviewState>(null);
   const [ackUnsigned, setAckUnsigned] = useState(false);
@@ -104,12 +107,16 @@ export default function PluginCenter(): JSX.Element {
     inFlight.current?.abort();
   }, []);
 
-  const openPanel = (): void => {
+  const openPanel = useCallback((): void => {
     loader.current?.abort();
     const controller = new AbortController();
     loader.current = controller;
     void load(controller.signal, true);
-  };
+  }, [load]);
+
+  useEffect(() => {
+    if (autoOpen) openPanel();
+  }, [autoOpen, openPanel]);
 
   function describeError(failure: unknown): string {
     switch (statusOf(failure)) {
@@ -300,6 +307,17 @@ export default function PluginCenter(): JSX.Element {
 
   const activeSource = sources.find(source => source.id === selectedSourceId) ?? sources[0];
   const snapshot = activeSource?.snapshot ?? null;
+  const catalogFilter = catalogSearch && catalogSearch.source === activeSource?.id
+    ? catalogSearch.filter : DEFAULT_CATALOG_FILTER;
+  const catalogEntries = snapshot?.entries.filter(entry => matchesPluginCatalog(catalogFilter, entry.category, [
+    entry.id, entry.name ?? '', entry.category, ...entry.releases.map(release => release.version),
+  ])) ?? [];
+  const installQuery = installSearch.trim().toLowerCase();
+  const installByPlugin = useMemo(() => new Map(installs.map(item => [item.plugin_id, item])), [installs]);
+  const visibleInstalls = installQuery ? installs.filter(install =>
+    [install.plugin_id, ...Object.values(install.versions).flatMap(record => [record.version, record.source_id])]
+      .some(field => field.toLowerCase().includes(installQuery))) : installs;
+
   const pending = !!busy;
 
   const stateLabel = (stateValue: PluginInstall['state']): string => {
@@ -313,7 +331,7 @@ export default function PluginCenter(): JSX.Element {
 
   return (
     <section className="card plugin-center" aria-labelledby={`${prefix}-title`}>
-      <div className="card-header"><h3 id={`${prefix}-title`}>{t('插件中心')}</h3></div>
+      <div className="card-header"><h3 id={`${prefix}-title`}>{t('插件安装与源')}</h3></div>
       <div className="card-body">
         <p className="form-hint">
           {t('管理员配置 HTTPS 插件源、目录快照、包校验预览与安装生命周期。校验只是预览，批准安装与启用分开；不改变原生请求。')}
@@ -418,27 +436,48 @@ export default function PluginCenter(): JSX.Element {
                       })}
                     </p>
                     {snapshot.omitted_entries > 0 && <p className="form-hint">{t('部分目录条目未通过校验，已省略。')}</p>}
-                    {snapshot.entries.length === 0 ? <p>{t('暂无目录条目。')}</p> : (
+                    <PluginCatalogControls filter={catalogFilter} searchLabel={t('搜索目录插件或版本')}
+                      onChange={filter => setCatalogSearch({ source: activeSource.id, filter })} />
+                    {snapshot.entries.length === 0 ? <p>{t('暂无目录条目。')}</p> : !catalogEntries.length
+                      ? <p role="status">{t('没有匹配的目录插件。')}</p> : (
                       <div className="plugin-center-entries">
-                        {snapshot.entries.map(entry => (
+                        {catalogEntries.map(entry => (
                           <details key={entry.id} className="plugin-center-entry">
                             <summary>
                               <strong>{entry.id}</strong>
                               {entry.name && entry.name !== entry.id && <> · {entry.name}</>}
-                              {' '}<code>{entry.category}</code>
+                              {' '}<PluginCatalogCategory category={entry.category} />
                               {!entry.enabled && <> <Badge tone="warning">{t('已禁用')}</Badge></>}
                             </summary>
                             {!supportsCatalogCategory(entry.category) && <p className="form-hint">{t('此插件类别仅供查看，当前不能校验或安装。')}</p>}
                             {entry.omitted_releases > 0 && <p className="form-hint">{t('部分版本声明未通过目录校验，已省略。')}</p>}
                             {entry.releases.length === 0 ? <p>{t('没有可校验的版本声明。')}</p> : (
                               <ul className="plugin-center-list">
-                                {entry.releases.map(release => (
+                                {entry.releases.map(release => {
+                                  const install = installByPlugin.get(entry.id);
+                                  const record = install?.versions[release.version];
+                                  const matches = record?.version === release.version && record.source_id === activeSource.id
+                                    && record.archive_sha256 === release.sha256 && record.archive_bytes === release.size;
+                                  return (
                                   <li key={release.version} className="plugin-center-row">
                                     <div className="plugin-center-row-main">
                                       <code>{release.version}</code>
                                       {release.prerelease && <> <Badge tone="neutral">{t('预发布')}</Badge></>}
                                       {!release.enabled && <> <Badge tone="warning">{t('已禁用')}</Badge></>}
-                                      <br /><span className="form-hint">{release.target} · {release.size} B · {release.sha256.slice(0, 16)}…</span>
+                                      <details className="plugin-version-origin">
+                                        <summary>{t('版本详情')}</summary>
+                                        <dl>
+                                          <dt>{t('来源')}</dt><dd>{activeSource.id}</dd>
+                                          <dt>{t('目标')}</dt><dd>{release.target}</dd>
+                                          <dt>SHA-256 · {release.size} B</dt><dd><code style={{ overflowWrap: 'anywhere' }}>{release.sha256}</code></dd>
+                                          <dt>{t('版本记录')}</dt><dd>{!matches ? t('没有与此来源和归档匹配的记录')
+                                            : install?.state === 'uninstalled' ? t('已卸载')
+                                            : !record.installed ? t('已批准，未安装')
+                                            : install?.state === 'enabled' && install.active_version === release.version
+                                              ? t('已安装，配置已启用') : t('已安装，配置未启用')}</dd>
+                                        </dl>
+                                        <p className="form-hint">{t('目录和安装记录不能证明插件正在运行。')}</p>
+                                      </details>
                                     </div>
                                     <div className="plugin-center-actions">
                                       <Button variant="outline" size="sm"
@@ -449,7 +488,8 @@ export default function PluginCenter(): JSX.Element {
                                       </Button>
                                     </div>
                                   </li>
-                                ))}
+                                  );
+                                })}
                               </ul>
                             )}
                           </details>
@@ -533,9 +573,12 @@ export default function PluginCenter(): JSX.Element {
             <section className="plugin-center-section" aria-labelledby={`${prefix}-installs`}>
               <h4 id={`${prefix}-installs`}>{t('已安装插件与版本')}</h4>
               <p className="form-hint">{t('此处显示安装配置，不代表此版本已通过运行验收或可参与路由。')}</p>
-              {installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : (
+              {installs.length > 0 && <Input type="search" label={t('搜索安装记录（插件、版本或来源）')}
+                value={installSearch} onChange={event => setInstallSearch(event.currentTarget.value)} />}
+              {installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : !visibleInstalls.length
+                ? <p role="status">{t('没有匹配的安装记录。')}</p> : (
                 <div className="plugin-center-installs">
-                  {installs.map(install => (
+                  {visibleInstalls.map(install => (
                     <article key={install.plugin_id} className="plugin-center-install">
                       <header className="plugin-center-heading">
                         <div>
@@ -575,7 +618,7 @@ export default function PluginCenter(): JSX.Element {
                             <div className="plugin-center-row-main">
                               <code>{record.version}</code>{' '}<Badge tone="neutral">{record.installed ? t('已安装') : t('未安装')}</Badge>
                               <br /><span className="form-hint">
-                                {t('签名状态')}: <code>{record.signature_state}</code> · <code>{record.permissions_digest.slice(0, 16)}…</code>
+                                {t('插件源')}: <code>{record.source_id}</code> · {t('签名状态')}: <code>{record.signature_state}</code> · <code>{record.permissions_digest.slice(0, 16)}…</code>
                               </span>
                             </div>
                             <div className="plugin-center-actions">

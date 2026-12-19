@@ -113,11 +113,9 @@ export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken
         await row.getByText('源详情',{exact:true}).click();
         assert.equal(await row.locator('dl div').filter({hasText:'仅发现'}).locator('dd').textContent(),'2');
         await overview.locator('.plugin-overview-section-head')
-          .getByRole('link',{name:/^前往插件中心(?:\s+→)?$/}).click();
-        await page.waitForURL(url=>url.pathname==='/settings' && url.searchParams.get('tab')==='about'
-          && url.searchParams.get('section')==='settings-sec-maintenance');
-        const panel=page.getByRole('region',{name:'插件中心',exact:true});
-        await panel.getByRole('button',{name:'打开插件中心',exact:true}).click();
+          .getByRole('link',{name:/^前往安装管理(?:\s+→)?$/}).click();
+        await page.waitForURL(url=>url.pathname==='/plugin-installations');
+        const panel=page.getByRole('region',{name:'插件安装与源',exact:true});
         const sourceList=panel.getByRole('region',{name:'插件源',exact:true});
         const selectSource=sourceId=>sourceList.getByRole('listitem')
           .filter({has:page.getByText(sourceId,{exact:true})})

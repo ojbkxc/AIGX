@@ -336,8 +336,8 @@ export async function fetchCheckinIndex(signal: AbortSignal) {
   return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available };
 }
 
-export default function PluginAccountCheckin({ accountId, disabled = false, standalone = false, hostAvailable = true }: {
-  accountId: string; disabled?: boolean; standalone?: boolean; hostAvailable?: boolean;
+export default function PluginAccountCheckin({ accountId, disabled = false, standalone = false, showPlan = false, hostAvailable = true }: {
+  accountId: string; disabled?: boolean; standalone?: boolean; showPlan?: boolean; hostAvailable?: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
   const [open, setOpen] = useState(standalone);
@@ -546,7 +546,7 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
             const signal = controller.current?.signal;
             if (signal && !signal.aborted) void load(signal);
           }} />}
-        <details className="plugin-account-checkin-advanced">
+        <details open={showPlan || undefined} className="plugin-account-checkin-advanced">
           <summary>{t('高级设置')}</summary>
           <p>{t('自动签到只对已确认支持签到的管理员上游账号开放，且默认关闭。')}</p>
           <div className="flex items-center gap-2">
