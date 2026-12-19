@@ -162,11 +162,31 @@ fn plugin_account_catalog_change_op() -> Value {
     endpoint
 }
 
+fn plugin_account_catalog_refresh_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "A2A v3.7.3：调用 models.refresh，以同次远端快照和明确刷新结果更新私有草稿",
+        "expected_account_revision, expected_catalog_revision",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
+fn plugin_account_catalog_inspect_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "显式调用账号的 models.list，仅查看模型列表，不修改草稿或发布状态",
+        "expected_account_revision, expected_catalog_revision",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
 fn plugin_account_catalog_sync_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "按账号记录插件模型目录同步结果（成功写私有草稿，失败保留上次成功草稿并标记过期）",
-        "expected_account_revision, expected_catalog_revision, plugin_id, plugin_version, account_id, outcome: {state: synced, model_ids} | {state: failed, error_code}",
+        "AIGX v1 兼容：调用该账号的 models.list，仅接受标记为远端快照的私有目录",
+        "expected_account_revision, expected_catalog_revision",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint["responses"]["409"] = json!({
@@ -1292,7 +1312,8 @@ fn paths_settings_ops() -> Value {
         "/api/routing/trace/request": {
             "get": op_params("路由", "单条请求详情（含 routeConfig/filteredChannels/accountSkips/attemptDetails/stickyHits/对话与调试标志）", &[
                 query_param("id", "string", "日志 id 或 request_id"),
-                query_param("ts", "integer", "可选 unix 秒（同 id 多条时定位）")
+                query_param("ts", "integer", "可选 unix 秒（同 id 多条时定位）"),
+                query_param("view", "string", "plugin 仅返回历史插件账号、路由修订、状态和白名单排除码（无正文）")
             ])
         },
         "/api/routing/replays": {
@@ -1499,6 +1520,12 @@ fn paths_settings_ops() -> Value {
             "put": plugin_account_catalog_stage_op(),
             "post": plugin_account_catalog_change_op()
         },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/refresh": {
+            "post": plugin_account_catalog_refresh_op()
+        },
+        "/api/plugins/accounts/pre-enrollments/{id}/catalog/inspect": {
+            "post": plugin_account_catalog_inspect_op()
+        },
         "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync": {
             "post": plugin_account_catalog_sync_op()
         },
@@ -1559,7 +1586,7 @@ fn paths_settings_ops() -> Value {
             "put": op_body("插件", "明确启用/关闭日历签到窗口；按账号本地日期分散执行，错过不补签；不处理滚动奖励", "{expected_account_revision,expected_plan_revision,timezone,enabled,window:{start_minute,end_minute}}")
         },
         "/api/plugins/checkins/accounts/{id}/activity-capability": {
-            "get": op_params("插件", "只读识别已核对发布包的每日签到与独立活动能力；不联网、不领福利、不调度", &[path_param("id")])
+            "get": op_params("插件", "只读返回账号日签预检与排程配置，以及已核对原包的独立活动参考；不联网、不领福利、不调度", &[path_param("id")])
         },
         "/api/plugins/checkins/accounts/{id}/capability": {
             "put": op_body("插件", "记录观察到的 provider.info 签到能力声明（不是运行授权）", "{expected_account_revision, declared_checkin, declared_claims}")
@@ -1632,13 +1659,19 @@ fn paths_settings_ops() -> Value {
             "get": op("插件", "列出管理员配置的 HTTPS 插件源、可信公钥与目录快照（不批准安装）")
         },
         "/api/plugins/sources/{id}": {
-            "put": op_body("插件", "创建或修订 HTTPS 插件源配置（需 expected_revision）", "url, trusted_keys[], expected_revision")
+            "put": op_body("插件", "创建或修订 HTTPS 插件源配置（签名模式仅创建时选择，需 expected_revision）", "url, trusted_keys[], signature_format?, expected_revision")
         },
         "/api/plugins/sources/{id}/refresh": {
             "post": op_body("插件", "服务端拉取并保存源目录快照（单进程配额、大小上限与超时）", "expected_revision")
         },
         "/api/plugins/sources/{id}/verify": {
             "post": op_body("插件", "下载并校验指定版本的包/模块摘要与签名状态，仅预览不安装", "plugin_id, version, expected_source_revision, expected_snapshot_revision")
+        },
+        "/api/plugins/sources/{id}/upstream-task/verify": {
+            "post": op_body("插件", "只读校验固定官方目录任务原包和发布者签名；不保存审批预览、不安装、不执行", "plugin_id, version, release_ref, archive_sha256, expected_source_revision, expected_snapshot_revision, expected_catalog_sha256")
+        },
+        "/api/plugins/sources/{id}/upstream-task/stage": {
+            "post": op_body("插件", "保存已验证的官方任务原包与证据到独立保管表；不创建审批预览、不启用", "plugin_id, version, release_ref, archive_sha256, expected_source_revision, expected_snapshot_revision, expected_catalog_sha256")
         },
         "/api/plugins/installs": {
             "get": op("插件", "列出插件已批准版本、启用状态与修订号（不表示运行器已接入）")
@@ -2097,6 +2130,14 @@ mod tests {
             &["get", "post", "put"],
         );
         add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/refresh",
+            &["post"],
+        );
+        add(
+            "/api/plugins/accounts/pre-enrollments/{id}/catalog/inspect",
+            &["post"],
+        );
+        add(
             "/api/plugins/accounts/pre-enrollments/{id}/catalog/sync",
             &["post"],
         );
@@ -2164,6 +2205,8 @@ mod tests {
         add("/api/plugins/sources/{id}", &["put"]);
         add("/api/plugins/sources/{id}/refresh", &["post"]);
         add("/api/plugins/sources/{id}/verify", &["post"]);
+        add("/api/plugins/sources/{id}/upstream-task/verify", &["post"]);
+        add("/api/plugins/sources/{id}/upstream-task/stage", &["post"]);
         add("/api/plugins/installs", &["get"]);
         add("/api/plugins/installs/audit", &["get"]);
         add("/api/plugins/installs/{plugin_id}/approve", &["post"]);

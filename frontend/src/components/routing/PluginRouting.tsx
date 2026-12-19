@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { PLUGIN_SOURCE_ID, PLUGIN_SOURCE_VERSION } from '../../api/pluginPreview';
 import { Button } from '../ui';
-import { request, readNetwork, object, routeReasonText, MODE_TEXT, type NetworkChannel, type RouteNetwork, type AccountLine } from '../../api/pluginRouteNetwork';
+import { request, readNetwork, readImpact, type DraftRoute, type RouteImpact, object, routeReasonText, MODE_TEXT, type NetworkChannel, type RouteNetwork, type AccountLine } from '../../api/pluginRouteNetwork';
+import RouteHistory from './PluginRouteHistory';
+import RouteImpactModels from './PluginRouteImpactModels';
 import './PluginRouting.css';
 
 type Editor = { id: string; name: string; revision: number; mode: NetworkChannel['mode']; accounts: AccountLine[] };
@@ -20,12 +22,28 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
   const [labels, setLabels] = useState<Map<string,string>>(new Map());
   const [unavailable, setUnavailable] = useState(false);
   const [reload, setReload] = useState(0);
+  const [historyId, setHistoryId] = useState('');
   const [editor, setEditor] = useState<Editor | null>(null);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [choice, setChoice] = useState('');
   const [conflict, setConflict] = useState(false);
 
+  const [params] = useSearchParams();
+  const channelHint = params.get('channel') || '';
+  const accountHint = params.get('account') || '';
+  const opened = useRef('');
+  const op = useRef<AbortController | null>(null);
+  const [review, setReview] = useState<{id:string; body:DraftRoute; impact:RouteImpact} | null>(null);
+  const reviewTitle = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (review) reviewTitle.current?.focus(); }, [review]);
+  useEffect(() => () => op.current?.abort(), []);
+  useEffect(() => {
+    if (!channelHint || opened.current === channelHint || !network || editor) return;
+    opened.current = channelHint;
+    const channel = network.channels.find(c => c.channel_id === channelHint);
+    if (channel) setEditor(fromChannel(channel));
+  }, [network, channelHint, editor]);
   useEffect(() => {
     const ac = new AbortController();
     setNotice(''); setNetwork(null); setLabels(new Map()); setUnavailable(false);
@@ -47,29 +65,48 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
     return () => ac.abort();
   }, [reload]);
 
-  const edit = (value:Editor | null) => { setEditor(value); setChoice(''); setNotice(''); setConflict(false); };
+  const edit = (value:Editor | null) => { setEditor(value); setReview(null); setChoice(labels.has(accountHint) && !value?.accounts.some(a => a.account_id === accountHint) ? accountHint : ''); setNotice(''); setConflict(false); };
   const patch = (id:string, values:Partial<AccountLine>) => setEditor(old => old && ({...old,accounts:old.accounts.map(a => a.account_id === id ? {...a,...values} : a)}));
+  const historyChannel = network?.channels.find(c => c.channel_id === historyId);
   const groups = network?.models ?? [];
   const selected = groups.find(group => group.public_model === (model || groups[0]?.public_model));
   const matched = selected?.candidates ?? [];
-  const save = async (event:React.FormEvent) => {
+  const preview = async (event:React.FormEvent) => {
     event.preventDefault();
-    if (!editor || busy || conflict || !editor.accounts.length) return;
+    if (!editor || !network || op.current || review || conflict || !editor.accounts.length) return;
+    const ac = new AbortController(); op.current = ac;
+    const {id,name,mode,accounts,revision} = editor;
+    const body = {name:name.trim(), mode, accounts, expected_revision:revision, expected_route_version:network.route_version};
     setBusy(true); setNotice('');
     try {
-      const {id, name, mode, accounts, revision} = editor;
-      const data = await request(new AbortController().signal, '/api/plugins/route-channels/' + encodeURIComponent(id),
-        { name:name.trim(), mode, accounts, expected_revision:revision }, 'PUT');
-      setNetwork(readNetwork(data)); edit(null); setNotice('路由渠道已保存。');
+      const data = await request(ac.signal, '/api/plugins/route-channels/' + encodeURIComponent(id) + '/preview', body);
+      if (!ac.signal.aborted) setReview({id,body,impact:readImpact(data,id,body)});
     } catch (e) {
-      const stale = object(e)?.status === 409;
-      setConflict(stale);
-      setNotice(stale ? '配置已变化。请取消编辑并刷新路由网络，再重新应用修改。' : '无法保存路由渠道配置，请核对版本与账号。');
-    } finally { setBusy(false); }
+      if (!ac.signal.aborted) {
+        const stale = object(e)?.status === 409; setConflict(stale);
+        setNotice(stale ? '配置已变化。请重新读取，再预演修改。' : '无法验证草稿影响，未保存。');
+      }
+    } finally { if (!ac.signal.aborted) { op.current = null; setBusy(false); } }
+  };
+  const confirm = async () => {
+    if (!review || op.current || conflict) return;
+    const ac = new AbortController(); op.current = ac;
+    setBusy(true); setNotice('');
+    try {
+      const data = await request(ac.signal, '/api/plugins/route-channels/' + encodeURIComponent(review.id),
+        {...review.body, expected_impact_token:review.impact.token}, 'PUT');
+      if (!ac.signal.aborted) { setNetwork(readNetwork(data)); edit(null); setNotice('路由渠道已保存。'); }
+    } catch (e) {
+      if (!ac.signal.aborted) {
+        const stale = object(e)?.status === 409;
+        setReview(null); setConflict(true);
+        setNotice(stale ? '配置已变化。请重新读取，再预演修改。' : '未能确认保存结果。请重新读取配置。');
+      }
+    } finally { if (!ac.signal.aborted) { op.current = null; setBusy(false); } }
   };
 
   return <section className="pr-work" aria-label={t('插件路由')}>
-    <div className="pr-head"><h2>{t('插件路由')}</h2><Button variant="outline" size="sm" disabled={!!editor || busy} onClick={() => setReload(x => x + 1)}>{t('刷新路由网络')}</Button></div>
+    <div className="pr-head"><h2>{t('插件路由')}</h2><Button variant="outline" size="sm" disabled={!!editor || busy || (!!historyId && !!network)} onClick={() => setReload(x => x + 1)}>{t('刷新路由网络')}</Button></div>
     {notice && <p role="status">{t(notice)}</p>}
     {!network && !notice && <p role="status">{t('加载中…')}</p>}
     {network && <>
@@ -90,13 +127,18 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
           </li>)}</ul>
         </div>)}
       </section><section><div className="pr-head"><h3>{t('路由渠道与账号')}</h3>
-        <Button variant="outline" size="sm" disabled={!!editor} onClick={() => edit(fresh())}>{t('新增渠道')}</Button></div>
+        <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => edit(fresh())}>{t('新增渠道')}</Button></div>
         {!network.channels.length && <p>{t('尚未配置路由渠道。')}</p>}
         {network.channels.map(c => <div key={c.channel_id} className="pr-channel"><strong>{c.name}</strong> · {t(MODE_TEXT[c.mode])}<br/>
           <small>{c.accounts.length} {t('账号')} · {t('版本')} {c.revision}</small>{' '}
-          <Button variant="outline" size="sm" disabled={!!editor} onClick={() => edit(fromChannel(c))}>{t('编辑该渠道')}</Button>
+          <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => edit(fromChannel(c))}>{t('编辑该渠道')}</Button>{' '}
+          <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => {setNotice('');setHistoryId(c.channel_id);}}>{t('版本记录')}</Button>
         </div>)}
-        {editor && <form onSubmit={save}><p>{t('有未保存修改，预演仍按已保存配置。')}</p><fieldset disabled={busy}><legend>{t('配置路由渠道')}</legend>
+        {historyChannel && <RouteHistory key={historyId+':'+network.route_version} channel={historyChannel} routeVersion={network.route_version}
+          labels={labels} onClose={() => setHistoryId('')} onReload={() => {setNetwork(null);setReload(x=>x+1);}}
+          onSaved={updated => {setHistoryId('');setNetwork(updated);setNotice('渠道已恢复为新版本。');}}/>}
+        {historyId && !historyChannel && <Button type="button" size="sm" variant="outline" onClick={() => setHistoryId('')}>{t('关闭版本记录')}</Button>}
+        {editor && <form onSubmit={preview}><fieldset disabled={busy || !!review || conflict}><legend>{t('配置路由渠道')}</legend>
           <label>{t('渠道标识')}<input required pattern="[a-zA-Z0-9_.\-]{1,64}" maxLength={64} disabled={editor.revision > 0} value={editor.id} onChange={e => setEditor({...editor,id:e.target.value})}/></label>
           <label>{t('渠道名称')}<input required maxLength={128} value={editor.name} onChange={e => setEditor({...editor,name:e.target.value})}/></label>
           <label>{t('路由模式')}<select value={editor.mode} onChange={e => setEditor({...editor,mode:e.target.value as Editor['mode']})}>
@@ -113,8 +155,16 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
             {Array.from(labels).filter(([id]) => !editor.accounts.some(a => a.account_id === id)).map(([id,text]) => <option key={id} value={id}>{text}</option>)}</select></label>
           <Button type="button" size="sm" variant="outline" disabled={!choice || editor.accounts.length >= 64} onClick={() => {setEditor({...editor,accounts:[...editor.accounts,line(choice)]});setChoice('');}}>{t('添加账号')}</Button>
           <div className="pr-actions"><Button type="button" size="sm" variant="outline" onClick={() => edit(null)}>{t('取消')}</Button>
-          <Button type="submit" size="sm" disabled={conflict || !editor.accounts.length || !editor.name.trim() || !editor.id}>{t('保存路由渠道')}</Button></div>
-        </fieldset></form>}
+          <Button type="submit" size="sm" disabled={conflict || !editor.accounts.length || !editor.name.trim() || !editor.id}>{t('预演草稿影响')}</Button></div>
+        </fieldset>
+        {conflict && <Button type="button" size="sm" onClick={() => {edit(null); opened.current=''; setNetwork(null); setReload(x => x + 1);}}>{t('放弃草稿并重新读取')}</Button>}
+        {review && <section className="pr-review" aria-label={t('草稿影响')}>
+          <h4 ref={reviewTitle} tabIndex={-1}>{t('草稿影响')}</h4><p>{t('仅比较插件路由，不影响原生渠道。尚未保存。')}</p>
+          <RouteImpactModels impact={review.impact} labels={labels}/>
+          <div className="pr-actions"><Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setReview(null)}>{t('返回修改')}</Button>
+          <Button type="button" size="sm" disabled={busy} onClick={() => void confirm()}>{t('确认并保存草稿')}</Button></div>
+        </section>}
+        </form>}
       </section></div>
     </>}
   </section>;

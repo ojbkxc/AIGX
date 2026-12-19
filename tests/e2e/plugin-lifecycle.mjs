@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 
-const FIXTURE_ID = 'e2e-fixture-provider';
+const FIXTURE_ID = `e2e-fixture-${crypto.randomBytes(8).toString('hex')}`;
 const FIXTURE_PROVIDER = 'e2e-fixture';
 const VERSION_100 = '1.0.0';
 const VERSION_101 = '1.0.1';
@@ -36,6 +36,8 @@ const TOY_REPLY = Buffer.from(JSON.stringify({
       secret: { token: 'fixture-token' },
       public: { name: 'Fixture' },
     },
+    refreshed: true,
+    count: 1,
     models: [{ id: 'deepseek-chat' }],
     meta: { remote: true, refreshed_at: 1700000000000 },
     token: 'fixture-token',
@@ -258,6 +260,12 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
   const toy101 = buildToyPackage(VERSION_101);
   const toy100Sha = sha256Hex(toy100);
   const toy101Sha = sha256Hex(toy101);
+  const updateKeyId = 'future-package-ci';
+  const updateKey = crypto.generateKeyPairSync('ed25519');
+  const updateTrustedKey = {
+    key_id: updateKeyId,
+    public_key: updateKey.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
+  };
   const counts = { catalog: 0, fixture100: 0, fixture101: 0, atomcode: 0 };
   let catalogBytes = null;
 
@@ -310,7 +318,6 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
     category: 'agent',
     releases: [
       { version: VERSION_100, asset: { url: `${url}/fixture-1.0.0.zip`, size: toy100.length, sha256: toy100Sha, target: TARGET } },
-      { version: VERSION_101, asset: { url: `${url}/fixture-1.0.1.zip`, size: toy101.length, sha256: toy101Sha, target: TARGET } },
     ],
   }];
   if (original) {
@@ -334,6 +341,22 @@ export async function startPluginLifecycleServer({ originalZipPath = '' } = {}) 
     toy101,
     toy100Sha,
     toy101Sha,
+    updateTrustedKey,
+    publishNextVersion: () => {
+      assert.equal(entries[0].releases.length, 1, 'fixture version must not already exist');
+      entries[0].releases.push({
+        version: VERSION_101,
+        asset: {
+          url: `${url}/fixture-1.0.1.zip`, size: toy101.length, sha256: toy101Sha,
+          target: TARGET, module_sha256: sha256Hex(TOY_WASM),
+        },
+        signature: {
+          algorithm: 'ed25519', key_id: updateKeyId,
+          signature: crypto.sign(null, Buffer.from(toy101Sha, 'hex'), updateKey.privateKey).toString('hex'),
+        },
+      });
+      catalogBytes = Buffer.from(JSON.stringify({ schemaVersion: 2, plugins: entries }), 'utf8');
+    },
     original,
     state: () => ({ ...counts }),
     close: () => new Promise((resolve) => {
@@ -501,7 +524,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   // ── 1. Source → refresh → verify → approve → enable (toy package) ─────
   const sourceUrl = `${fixture.url}/catalog.json`;
   const saved = await data('PUT', sourcePath(SOURCE_ID), {
-    url: sourceUrl, trusted_keys: [], expected_revision: 0,
+    url: sourceUrl, trusted_keys: [fixture.updateTrustedKey], expected_revision: 0,
   });
   assert.equal(saved.mode, 'plugin_source_configuration');
   assert.equal(saved.install_approved, false);
@@ -523,9 +546,26 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.ok(snapshot, 'refresh must store a catalog snapshot');
   assert.equal(snapshot.source_revision, source.revision);
   assert.equal(snapshot.revision, 1);
+  const officialTaskPath = `${sourcePath(SOURCE_ID)}/upstream-task/verify`;
+  const officialStagePath = `${sourcePath(SOURCE_ID)}/upstream-task/stage`;
+  const officialShape = {
+    plugin_id: FIXTURE_ID, version: VERSION_100, release_ref: 'fixture-1.0',
+    archive_sha256: '1'.repeat(64), expected_source_revision: source.revision,
+    expected_snapshot_revision: snapshot.revision, expected_catalog_sha256: snapshot.catalog_sha256,
+  };
+  const unchangedSourceCounts = fixture.state();
+  const urlRefused = await request('POST', officialTaskPath, { ...officialShape, url: sourceUrl });
+  assert.equal(urlRefused.status, 400, 'official task bridge must not accept a URL from the caller');
+  const defaultSourceRefused = await request('POST', officialTaskPath, officialShape);
+  assert.equal(defaultSourceRefused.status, 422, 'a default loopback catalog cannot enter the official task bridge');
+  const stagedUrlRefused = await request('POST', officialStagePath, { ...officialShape, url: sourceUrl });
+  assert.equal(stagedUrlRefused.status, 400, 'official custody must not accept a caller download URL');
+  const defaultStageRefused = await request('POST', officialStagePath, officialShape);
+  assert.equal(defaultStageRefused.status, 422, 'a default catalog cannot create an official custody record');
+  assert.deepEqual(fixture.state(), unchangedSourceCounts, 'refused requests must not download');
   const fixtureEntry = snapshot.entries.find((entry) => entry.id === FIXTURE_ID);
   assert.ok(fixtureEntry?.releases?.some((release) => release.version === VERSION_100));
-  assert.ok(fixtureEntry?.releases?.some((release) => release.version === VERSION_101));
+  assert.ok(!fixtureEntry?.releases?.some((release) => release.version === VERSION_101));
 
   const toyPreview = await verifyRelease(SOURCE_ID, source, snapshot, FIXTURE_ID, VERSION_100);
   const preview100 = toyPreview.preview;
@@ -615,7 +655,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(renewed.id, lifecycleAccount.id);
   log('PASS — 插件源/校验/批准/启用真实装配 runner，供应账号真实 login 轮询/续期且响应不泄密');
 
-  // ── 3. Pre-enrollment mapping, real models.list sync, failure codes ───
+  // ── 3. Pre-enrollment mapping, real models.refresh sync, failure codes ───
   const mappedPre = (await data('POST', preEnrollPath, lock)).account;
   assert.ok(mappedPre.id);
   assert.equal(mappedPre.revision, 1);
@@ -670,6 +710,20 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   });
   assert.equal(lateSync.status, 409, 'stale catalog revision must conflict');
 
+  const inspectPath = `${preAccountPath(mappedPre.id)}/catalog/inspect`;
+  const inspected = await data('POST', inspectPath, {
+    expected_account_revision: mappedPre.revision,
+    expected_catalog_revision: 1,
+  });
+  assert.equal(inspected.inspection.account_id, mappedPre.id);
+  assert.equal(inspected.inspection.method, 'models.list');
+  assert.equal(inspected.inspection.remote_refresh_verified, false);
+  assert.equal(inspected.inspection.catalog_changed, false);
+  assert.equal(inspected.inspection.error_code, null);
+  assert.deepEqual(inspected.inspection.model_ids, ['deepseek-chat']);
+  const afterInspect = await data('GET', `${preAccountPath(mappedPre.id)}/catalog`);
+  assert.deepEqual(afterInspect.catalog, untouched.catalog);
+
   const synced = await data('POST', syncPath, {
     expected_account_revision: mappedPre.revision,
     expected_catalog_revision: 1,
@@ -705,7 +759,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   });
   assert.equal(resetApprove.catalog.catalog_revision, 2);
   assert.equal(resetApprove.catalog.state, 'approved');
-  const resetSynced = await data('POST', `${preAccountPath(resetPre.id)}/catalog/sync`, {
+  const resetSynced = await data('POST', `${preAccountPath(resetPre.id)}/catalog/refresh`, {
     expected_account_revision: resetPre.revision,
     expected_catalog_revision: 2,
   });
@@ -773,6 +827,15 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(activity.runtime_verified, false);
   assert.equal(activity.manual_reward_claim_supported, false);
   assert.equal(activity.scheduled_reward_claim_supported, false);
+  assert.deepEqual(activity.actions.daily, {
+    manual_preview: 'claims_only_not_checkin',
+    capability_evidence: 'admin_recorded',
+    schedule_configuration: 'not_available',
+  });
+  assert.deepEqual(activity.actions.independent_activity, {
+    reference_evidence: 'not_observed', execution: 'not_implemented',
+  });
+  assert.deepEqual(activity.actions.reward_claim, { manual: 'not_implemented', schedule: 'not_implemented' });
   assert.equal(activity.customer_checkin_separate, true);
   assert.equal((await request('POST', activityPath, {})).status, 405, 'no reward action endpoint');
   assert.deepEqual(await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}`), beforeActivityLookup);
@@ -832,6 +895,11 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     auto_enabled: false,
   });
   assert.equal(staleSchedule.status, 409, 'stale plan revision must conflict');
+  const cronAction = await data('GET', activityPath);
+  assert.equal(cronAction.actions.daily.manual_preview, 'eligible');
+  assert.equal(cronAction.actions.daily.schedule_configuration, 'legacy_cron_enabled');
+  assert.equal(cronAction.runtime_verified, false, 'previewability is not proof of provider success');
+  assert.equal(cronAction.actions.reward_claim.schedule, 'not_implemented');
   const scheduleOff = await data('PUT', schedulePath, {
     expected_account_revision: mappedPre.revision,
     expected_plan_revision: 1,
@@ -865,6 +933,10 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   const outcomes = simultaneous.map(x => x.results[0]);
   assert.deepEqual(outcomes.map(x => x.outcome).sort(), ['already_claimed', 'confirmed']);
   const manualRun = outcomes.find(x => x.outcome === 'confirmed');
+  const executedAction = await data('GET', activityPath);
+  assert.equal(executedAction.actions.daily.manual_preview, 'already_claimed');
+  assert.equal(executedAction.actions.daily.schedule_configuration, 'configured_disabled');
+  assert.equal(executedAction.actions.reward_claim.manual, 'not_implemented');
   const spent = await preview();
   assert.equal(spent.results[0].outcome, 'already_claimed');
   assert.equal(spent.results[0].fence, null);
@@ -928,7 +1000,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     });
   assert.equal(verifyWithoutPending.status, 404,
     'verify must not fabricate success for an already confirmed occurrence');
-  log('PASS — 来源锁、映射账号 models.list 同步/无映射失败固定码、签到能力/计划/手动去重/历史');
+  log('PASS — 来源锁、映射账号 models.refresh 同步/无映射失败固定码、签到能力/计划/手动去重/历史');
 
   const windowPath = `/api/plugins/checkins/accounts/${mappedPre.id}/calendar-window`;
   const windowBody = {
@@ -940,6 +1012,9 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(savedWindow.status, 'planned');
   assert.equal(savedWindow.catch_up, false);
   assert.equal(savedWindow.rolling_windows_supported, false);
+  const windowActions = await data('GET', activityPath);
+  assert.equal(windowActions.actions.daily.schedule_configuration, 'calendar_window_enabled');
+  assert.equal(windowActions.actions.reward_claim.schedule, 'not_implemented');
   assert.ok(savedWindow.calendar.next.at_utc_ms > Date.now(), 'never ask a provider to catch up an elapsed window');
   assert.deepEqual((await data('GET', windowPath)).calendar.next, savedWindow.calendar.next, 'reading the page must not redraw the planned minute');
   assert.equal((await request('PUT', windowPath, windowBody)).status, 409);
@@ -948,6 +1023,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   });
   assert.equal(canceledWindow.status, 'disabled');
   assert.equal(canceledWindow.calendar.next, null);
+  assert.equal((await data('GET', activityPath)).actions.daily.schedule_configuration, 'configured_disabled');
   assert.equal((await data('GET', windowPath)).calendar.next, null);
   assert.equal((await request('PUT', windowPath, windowBody)).status, 409, 'stale client must not recreate a canceled window');
   const afterWindow = await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}/history?limit=50`);
@@ -977,12 +1053,30 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assertRunner(reenabled, { attached: true, authorized: true }, 're-enable 1.0.0');
   const gateActive = await loginActive(gateAccount.id, gateAccount.revision, 'login after re-enable');
 
-  const preview101 = (await verifyRelease(SOURCE_ID, source, snapshot, FIXTURE_ID, VERSION_101)).preview;
+  const unavailable = await request('POST', `${sourcePath(SOURCE_ID)}/verify`, {
+    plugin_id: FIXTURE_ID, version: VERSION_101, expected_source_revision: source.revision,
+    expected_snapshot_revision: snapshot.revision,
+  });
+  assert.equal(unavailable.status, 422);
+  assert.equal(fixture.state().fixture101, 0, 'unlisted version must not download');
+  fixture.publishNextVersion();
+  const futureSource = (await data('POST', `${sourcePath(SOURCE_ID)}/refresh`, {
+    expected_revision: source.revision,
+  })).source;
+  assert.equal(futureSource.revision, source.revision, 'publication does not reconfigure the source');
+  assert.equal(futureSource.snapshot.revision, snapshot.revision + 1);
+  assert.ok(futureSource.snapshot.entries.find((row) => row.id === FIXTURE_ID)
+    ?.releases.some((release) => release.version === VERSION_101));
+  assert.equal(fixture.state().fixture101, 0, 'refresh is metadata-only');
+  const preview101 = (await verifyRelease(
+    SOURCE_ID, futureSource, futureSource.snapshot, FIXTURE_ID, VERSION_101,
+  )).preview;
   assert.equal(preview101.plugin_id, FIXTURE_ID);
   assert.equal(preview101.version, VERSION_101);
   assert.equal(preview101.digest_state, 'matched');
-  assert.equal(preview101.signature_state, 'unsigned');
-  assert.equal(preview101.verification_state, 'unsigned');
+  assert.equal(preview101.signature_state, 'verified');
+  assert.equal(preview101.verification_state, 'verified');
+  assert.equal(preview101.module_digest_state, 'matched_catalog');
   assert.equal(preview101.archive_sha256, fixture.toy101Sha);
   assert.equal(preview101.archive_bytes, fixture.toy101.length);
   assert.ok(fixture.state().fixture101 >= 1, 'verify 1.0.1 must fetch from the loopback source');
@@ -1042,7 +1136,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.deepEqual(afterUninstallLogin.body?.blockers, ['plugin_login_failed']);
   assert.equal(afterUninstallLogin.body?.plugin_error_code, 'not_ready');
   assertNoSecretLeak(afterUninstallLogin.text, 'login after uninstall');
-  log('PASS — disable/enable 围栏、1.0.1 升级/回滚与卸载 fail-closed');
+  log('PASS — 动态插件身份、新发布签名下载、显式升级/回滚与卸载 fail-closed');
 
   // ── 6. Optional pinned AtomCode original ZIP install lifecycle ────────
   if (fixture.original) {
@@ -1116,6 +1210,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.ok(session.ok && ordinaryToken, `ordinary plugin boundary user login: HTTP ${session.status}`);
   const restricted = [
     ['GET', '/api/plugins/sources'],
+    ['POST', officialTaskPath, officialShape],
+    ['POST', officialStagePath, officialShape],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
     ['GET', activityPath],
@@ -1130,7 +1226,18 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
       expected_account_revision: mappedPre.revision,
     }],
   ];
-  for (const [method, path, body] of restricted) {
+  // Independent catalog boundary cases leave the shared check-in list intact.
+  const catalogRestricted = [
+    ['POST', `${preAccountPath(resetPre.id)}/catalog/refresh`, {
+      expected_account_revision: resetPre.revision,
+      expected_catalog_revision: resetCatalog.catalog_revision,
+    }],
+    ['POST', inspectPath, {
+      expected_account_revision: mappedPre.revision,
+      expected_catalog_revision: syncedCatalog.catalog_revision,
+    }],
+  ];
+  for (const [method, path, body] of [...restricted, ...catalogRestricted]) {
     const anonymous = await request(method, path, body, '');
     assert.ok([401, 403].includes(anonymous.status),
       `anonymous ${method} ${path}: HTTP ${anonymous.status}`);

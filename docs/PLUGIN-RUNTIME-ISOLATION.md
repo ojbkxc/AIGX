@@ -126,6 +126,14 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
   - `models.list` params `{account}` / `models.refresh` params `{account,force}`；
   - `account.normalize` params `NormalizeInput` → `{secret,public,identity,...}`；
     `account.view` / `account.identity` params `{secret}`。
+- 账号目录管理接口（每次显式 POST 均绑定账号、原包证据及预期账号/草稿修订号）：
+  - `.../catalog/inspect` 仅调 `models.list`，可查看静态数组或列表信封中的模型 ID，不写草稿、不证明远端已刷新。
+  - `.../catalog/refresh` 调 A2A v3.7.3 的 `models.refresh`（`force: true`）。同一响应必须声明 `refreshed: true`、有等于实际条数的整数 `count`、`meta.remote: true` 及非负整数 `meta.refreshed_at`。仅此时更新私有草稿。未刷新、认证失败、静态结果等均不转而调用列表。
+  - `.../catalog/sync` 保留旧 AIGX v1 调用约定：只调 `models.list` 并沿用既有远端快照证据校验。不会猜测插件方言，不会在两个方法间自动回退。三个端点均不授予路由或自动发布模型。
+  - **CodeArts 0.1.3 尚不兼容**：[发布方的版本清单](https://github.com/ProvidersPlugin/Agent2Providers/blob/19df4babfbb6dde1ddc4dec74ce5cbbbbfa6286f/wasm/codearts/pack.json)与[权限清单](https://github.com/ProvidersPlugin/Agent2Providers/blob/19df4babfbb6dde1ddc4dec74ce5cbbbbfa6286f/wasm/codearts/wasm.json)声明 `http.codearts-session.v1`、`login.codearts.v1`、`sessions.v1` 与 `catalog.accounts.v1`；它不是上文的退役 Beta。AIGX 能识别声明并不表示宿主已实现专属会话能力，也不表示此版本的原始发布包已完成验证。
+  - [A2A v3.7.3](https://github.com/aimod-cc/Agent2API/blob/f1f77a082ddfc76733e9c6980f1136a9388bad84/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs#L344-L358) 会在 `models.refresh` 前对选中的同一账号调用 `token.ensure`，失败即停止。AIGX 已有的显式 `token.refresh` 与通用目录刷新不是这个预检的替代品。接入仍需服务商授权的托管续期契约及受控宿主，不能回退到旧凭证桥、其他账号或静态目录。
+  - 合成测试覆盖续期写入令凭证代际变化时，旧代际即使返回有效远端回执也不得产出新目录；显式重发才绑定同一账号的当前代际。它不执行 CodeArts 原包、不访问上游，不能作为登录、续期、签到或路由验收。
+  - 参照：[A2A v3.7.3 提供商协议](https://github.com/aimod-cc/Agent2API/blob/v3.7.3/docs/provider-plugins.md) 和[同版本刷新收据消费实现](https://github.com/aimod-cc/Agent2API/blob/v3.7.3/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs)。
 - P7 路由：`lease.invoke_stream(InvocationRequest{method:"conversation", params,
   timeout, cancel}, events)`；事件为 `Head/Chunk/Usage/Output/Terminated`，失败为
   `RuntimeFailure{code,message,retryable}`；`models.list` 用 `invoke`。请求绑定

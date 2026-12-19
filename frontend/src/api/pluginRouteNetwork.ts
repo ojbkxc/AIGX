@@ -156,3 +156,100 @@ export function readNetwork(value: unknown): RouteNetwork {
 export type AccountLine = {
   account_id: string; role: 'primary' | 'backup'; priority: number; weight: number; available: boolean;
 };
+
+export type DraftRoute = { name: string; mode: NetworkChannel['mode']; accounts: AccountLine[]; expected_revision: number; expected_route_version: number };
+type ImpactCandidate = Pick<NetworkCandidate,'account_id'|'model_id'|'eligible'|'role'|'reason'|'channel_name'>;
+type ModelImpact = { alias: string; before: number; after: number; lost: boolean; candidates: ImpactCandidate[] };
+export type RouteImpact = { token: string; changes: ModelImpact[] };
+
+// The gateway folds only ASCII case; Å and å are distinct public aliases.
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, letter => letter.toLowerCase());
+}
+
+function nonnegative(n: unknown): n is number {
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+}
+
+// This response authorizes a *subsequent confirmation*, never a write on its own.
+type RouteVersion = { expected_revision: number; expected_route_version: number };
+export type RollbackDraft = RouteVersion & {target_revision: number};
+export type RollbackImpact = RouteImpact & { forced: Array<{account_id:string; reason:string}> };
+export function readImpact(data: unknown, id: string, draft: RouteVersion): RouteImpact {
+  return parseImpact(data,id,draft,'draft_impact');
+}
+export function readRollbackImpact(data:unknown, id:string, draft:RollbackDraft, target:HistoryRow): RollbackImpact {
+  const impact = parseImpact(data,id,draft,'rollback_impact');
+  const row = object(object(data)?.impact);
+  if (target.revision !== draft.target_revision || row?.restored_from_revision !== draft.target_revision ||
+      !Array.isArray(row.forced_unavailable)) throw new Error('Invalid rollback target');
+  const seen = new Set<string>();
+  const forced = row.forced_unavailable.map(raw => {
+    const account = object(raw);
+    if (!account || typeof account.account_id !== 'string' || seen.has(account.account_id) ||
+        typeof account.reason !== 'string' || !account.reason ||
+        !target.accounts.some(a => a.account_id === account.account_id && a.available))
+      throw new Error('Invalid forced-unavailable account');
+    seen.add(account.account_id);
+    return { account_id:account.account_id, reason:account.reason };
+  });
+  return {...impact,forced};
+}
+function parseImpact(data: unknown, id: string, draft: RouteVersion, kind: 'draft_impact' | 'rollback_impact'): RouteImpact {
+  const r = object(object(data)?.impact);
+  if (!r || r.kind !== kind || r.scope !== 'plugin_routes_only' || r.channel_id !== id ||
+      r.base_channel_revision !== draft.expected_revision || r.base_route_version !== draft.expected_route_version ||
+      typeof r.impact_token !== 'string' || !/^[a-f0-9]{64}$/.test(r.impact_token) || !Array.isArray(r.changed_models))
+    throw new Error('Invalid route impact');
+  const seen = new Set<string>();
+  const changes = r.changed_models.map(entry => {
+    const m = object(entry);
+    if (!m || typeof m.public_model !== 'string' || !m.public_model || seen.has(asciiLower(m.public_model)) ||
+        !nonnegative(m.before_eligible_count) || !nonnegative(m.after_eligible_count) ||
+        m.lost_last_eligible_plugin_route !== (m.before_eligible_count > 0 && m.after_eligible_count === 0) ||
+        !Array.isArray(m.candidates)) throw new Error('Invalid route impact model');
+    seen.add(asciiLower(m.public_model));
+    const candidates: ImpactCandidate[] = m.candidates.map(raw => {
+      const c = object(raw);
+      if (!c || typeof c.public_model !== 'string' || asciiLower(c.public_model) !== asciiLower(String(m.public_model)) ||
+          typeof c.account_id !== 'string' || typeof c.model_id !== 'string' || typeof c.eligible !== 'boolean' ||
+          typeof c.reason !== 'string' || (c.channel_name !== null && typeof c.channel_name !== 'string') ||
+          (c.role !== 'primary' && c.role !== 'backup' && c.role !== null) || (c.eligible && c.role === null))
+        throw new Error('Invalid route impact candidate');
+      return { account_id:c.account_id, model_id:c.model_id, eligible:c.eligible, role:c.role, reason:c.reason, channel_name:c.channel_name };
+    });
+    if (candidates.filter(c => c.eligible).length !== m.after_eligible_count) throw new Error('Inconsistent route impact');
+    return {alias:m.public_model, before:m.before_eligible_count, after:m.after_eligible_count, lost:m.lost_last_eligible_plugin_route as boolean, candidates};
+  });
+  return { token:r.impact_token, changes };
+}
+
+type HistoryRow = {revision:number;name:string;mode:NetworkChannel['mode'];accounts:AccountLine[]};
+export function readRouteHistory(data:unknown, id:string, currentRevision:number, routeVersion:number) {
+  const history = object(object(data)?.history);
+  if (!history || history.channel_id !== id || !nonnegative(history.current_revision) || !nonnegative(history.route_version) ||
+      !nonnegative(history.retention) || history.retention < 1 || !Array.isArray(history.revisions) ||
+      history.revisions.length > history.retention) throw new Error('Invalid route history');
+  if (history.current_revision !== currentRevision || history.route_version !== routeVersion)
+    throw Object.assign(new Error('History snapshot changed'),{status:409});
+  let prior = history.current_revision;
+  const revisions: HistoryRow[] = history.revisions.map(raw => {
+    const r=object(raw);
+    if (!r || !nonnegative(r.revision) || r.revision < 1 || r.revision >= prior ||
+        currentRevision-r.revision > Number(history.retention) || typeof r.name !== 'string' ||
+        (r.mode !== 'ordinary' && r.mode !== 'single_key' && r.mode !== 'upstream_managed') ||
+        !Array.isArray(r.accounts) || !r.accounts.length || r.accounts.length > 64) throw new Error('Invalid route revision');
+    prior=r.revision;
+    const seen=new Set<string>();
+    const accounts: AccountLine[] = r.accounts.map(entry => {
+      const a=object(entry);
+      if(!a || typeof a.account_id !== 'string' || seen.has(a.account_id) || (a.role !== 'primary' && a.role !== 'backup') ||
+         typeof a.priority !== 'number' || !Number.isSafeInteger(a.priority) || Math.abs(a.priority)>1000000 ||
+         !nonnegative(a.weight) || a.weight<1 || a.weight>1000 || typeof a.available !== 'boolean') throw new Error('Invalid archived account');
+      seen.add(a.account_id);
+      return {account_id:a.account_id, role:a.role, priority:a.priority, weight:a.weight, available:a.available};
+    });
+    return {revision:r.revision,name:r.name,mode:r.mode,accounts};
+  });
+  return {retention:history.retention,revisions};
+}

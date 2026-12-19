@@ -149,10 +149,45 @@ pub(crate) async fn sync_catalog(
     Path(id): Path<String>,
     request: Request,
 ) -> Reply {
+    catalog_read(state, id, request, CatalogOperation::LegacySync).await
+}
+
+/// Explicit operator action. Never called implicitly by listing accounts.
+pub(crate) async fn inspect_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    catalog_read(state, id, request, CatalogOperation::Inspect).await
+}
+
+/// Explicit A2A v3.7.3 refresh; the legacy sync route retains its old dialect.
+pub(crate) async fn refresh_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    catalog_read(state, id, request, CatalogOperation::Refresh).await
+}
+
+#[derive(Clone, Copy)]
+enum CatalogOperation {
+    Inspect,
+    LegacySync,
+    Refresh,
+}
+
+async fn catalog_read(
+    state: AppState,
+    id: String,
+    request: Request,
+    op: CatalogOperation,
+) -> Reply {
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        use crate::plugin_package::account_registry::{Registry, SyncInput, SyncOutcome};
+        use crate::plugin_package::account_registry::{Registry, SyncInput};
+        use crate::plugin_package::catalog_runtime::{read_models_for_pre_enrollment, CatalogRead};
         let input: SyncInput = read_json(request, 8 * 1024).await?;
         let runtime_ready = state.plugin_transport.ready();
         // Carry the entire server-derived source lock across the account mapping.
@@ -170,30 +205,50 @@ pub(crate) async fn sync_catalog(
             .map_err(|error| registry_error(&error))?
         };
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let outcome = match crate::plugin_package::catalog_runtime::sync_models_for_pre_enrollment(
+        let result = read_models_for_pre_enrollment(
             state.alert_store.clone(),
             state.data_dir.clone(),
             id.clone(),
             &target.source_lock,
             now_ms,
-        )
-        .await
-        {
-            Ok(model_ids) => SyncOutcome::Synced { model_ids },
-            Err(error_code) => SyncOutcome::Failed {
-                error_code: error_code.to_string(),
+            match op {
+                CatalogOperation::Inspect => CatalogRead::Inspect,
+                CatalogOperation::LegacySync => CatalogRead::LegacySync,
+                CatalogOperation::Refresh => CatalogRead::Refresh,
             },
-        };
+        )
+        .await;
+        if matches!(op, CatalogOperation::Inspect) {
+            return run(state, move |registry| {
+                // Refuse to return a result for a superseded enrollment/catalog.
+                registry.catalog_sync_target(&id, &input)?;
+                let (ids, error) = match result {
+                    Ok(list) => (Some(list.into_model_ids()), None),
+                    Err(code) => (None, Some(code)),
+                };
+                Ok(serde_json::json!({"inspection": {
+                    "account_id": id,
+                    "account_revision": input.expected_account_revision,
+                    "catalog_revision": input.expected_catalog_revision,
+                    "method": "models.list",
+                    "model_ids": ids,
+                    "error_code": error,
+                    "remote_refresh_verified": false,
+                    "catalog_changed": false
+                }}))
+            })
+            .await;
+        }
         run(state, move |registry| {
             Ok(serde_json::json!({
-                "catalog": registry.sync_catalog(id, input, target, outcome, actor)?
+                "catalog": registry.sync_runtime_catalog(id, input, target, result, actor)?
             }))
         })
         .await
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (actor, id);
+        let _ = (actor, id, op);
         Err(unavailable())
     }
 }

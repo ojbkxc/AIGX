@@ -675,6 +675,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
                 .post(api::admin::plugin_catalog::account_registry::change_catalog),
         )
         .route(
+            "/api/plugins/accounts/pre-enrollments/:id/catalog/refresh",
+            post(api::admin::plugin_catalog::account_registry::refresh_catalog),
+        )
+        .route(
+            "/api/plugins/accounts/pre-enrollments/:id/catalog/inspect",
+            post(api::admin::plugin_catalog::account_registry::inspect_catalog),
+        )
+        .route(
             "/api/plugins/accounts/pre-enrollments/:id/catalog/sync",
             post(api::admin::plugin_catalog::account_registry::sync_catalog),
         )
@@ -851,6 +859,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/sources/:id/verify",
             post(api::admin::plugin_catalog::center::verify_release),
+        )
+        .route(
+            "/api/plugins/sources/:id/upstream-task/verify",
+            post(api::admin::plugin_catalog::center::verify_official_task_read_only),
+        )
+        .route(
+            "/api/plugins/sources/:id/upstream-task/stage",
+            post(api::admin::plugin_catalog::center::stage_official_task),
         )
         .route(
             "/api/plugins/installs",

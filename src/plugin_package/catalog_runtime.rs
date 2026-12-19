@@ -1,22 +1,24 @@
-//! Runtime-backed `models.list` sync for pre-enrollment-mapped provider
+//! Runtime-backed model catalog reads for pre-enrollment-mapped provider
 //! accounts.
 //!
 //! The sync resolves the pre-enrollment UUID to its mapped provider account
 //! in the local sealed store, requires the exact source-lock plugin
 //! id/version, an active eligible account with a credential, and acquires a
-//! pinned lease whose family/version/archive digest match. Only ids are
-//! returned; credential material never leaves the server-side host bridge.
+//! pinned lease whose family/version/archive digest match. Returns model IDs
+//! and a server-side commit fence, never credential material.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::login_runtime::binding_source_lock;
-use super::provider_accounts::{ProviderAccounts, Status};
+use super::provider_accounts::{CatalogCredentialFence, ProviderAccounts, Status};
 use super::source_match::source_locks::Lock;
-use crate::plugin_runtime::auth::{parse_models_list, METHOD_MODELS_LIST};
+use crate::plugin_runtime::auth::{
+    parse_declared_model_ids, parse_models_list, METHOD_MODELS_LIST, METHOD_MODELS_REFRESH,
+};
 use crate::plugin_runtime::{
     failure_code, global_registry, invoke_provider_auth, ProviderAuthBinding, ProviderAuthCall,
     RuntimeFailure,
@@ -55,19 +57,44 @@ fn map_runtime_failure(failure: &RuntimeFailure) -> &'static str {
     }
 }
 
-/// Fetches the remote model ids for a mapped pre-enrollment account through
-/// the isolated plugin runtime's `models.list` method.
+#[derive(Clone, Copy)]
+pub(crate) enum CatalogRead {
+    LegacySync,
+    Inspect,
+    Refresh,
+}
+
+#[derive(Debug)]
+pub(crate) struct RuntimeCatalogModels {
+    model_ids: Vec<String>,
+    credential_fence: Option<CatalogCredentialFence>,
+}
+
+impl RuntimeCatalogModels {
+    pub(crate) fn into_model_ids(self) -> Vec<String> {
+        self.model_ids
+    }
+
+    pub(crate) fn into_fenced_models(self) -> Option<(Vec<String>, CatalogCredentialFence)> {
+        self.credential_fence.map(|fence| (self.model_ids, fence))
+    }
+}
+
+/// Inspect (`models.list`) and refresh (`models.refresh`) never fall back
+/// to one another. AIGX v1 legacy sync alone selects the old remote-list
+/// dialect explicitly. Static model arrays can only be shown for inspection.
 ///
 /// Error codes are fixed and non-leaking: `account_unavailable`,
 /// `runner_unavailable`, `forbidden`, `protocol`, `timeout`, `worker_failed`
 /// or `invalid_models`.
-pub(crate) async fn sync_models_for_pre_enrollment(
+pub(crate) async fn read_models_for_pre_enrollment(
     store: Arc<FileStore>,
     data_dir: PathBuf,
     pre_enroll_account_id: String,
     expected_lock: &Lock,
     now_ms: u64,
-) -> Result<Vec<String>, &'static str> {
+    mode: CatalogRead,
+) -> Result<RuntimeCatalogModels, &'static str> {
     const ACCOUNT_UNAVAILABLE: &str = "account_unavailable";
     const RUNNER_UNAVAILABLE: &str = "runner_unavailable";
     const FORBIDDEN: &str = "forbidden";
@@ -85,6 +112,12 @@ pub(crate) async fn sync_models_for_pre_enrollment(
         return Err(ACCOUNT_UNAVAILABLE);
     }
 
+    let credential_fence = match mode {
+        CatalogRead::Inspect => None,
+        CatalogRead::LegacySync | CatalogRead::Refresh => {
+            Some(view.catalog_credential_fence().ok_or(ACCOUNT_UNAVAILABLE)?)
+        }
+    };
     let lease = global_registry()
         .acquire(lock.id())
         .map_err(|_| RUNNER_UNAVAILABLE)?;
@@ -111,20 +144,62 @@ pub(crate) async fn sync_models_for_pre_enrollment(
         package_sha256: Some(lock.archive_sha256().to_owned()),
         source_lock: binding_source_lock(lock),
     };
-    let params = json!({
+    let mut params = json!({
         "provider": view.provider(),
         "account": provider_account_id.as_str(),
     });
-    let call = ProviderAuthCall::new(binding, METHOD_MODELS_LIST, params, MODELS_TIMEOUT);
+    let method = match mode {
+        CatalogRead::LegacySync | CatalogRead::Inspect => METHOD_MODELS_LIST,
+        CatalogRead::Refresh => {
+            params["force"] = json!(true);
+            METHOD_MODELS_REFRESH
+        }
+    };
+    let started = std::time::Instant::now();
+    let call = ProviderAuthCall::new(binding, method, params, MODELS_TIMEOUT);
     let outcome = invoke_provider_auth(&lease, call)
         .await
         .map_err(|failure| map_runtime_failure(&failure))?;
-    let ids =
-        parse_models_list(&outcome.result).map_err(|failure| map_runtime_failure(&failure))?;
+    let ids = match mode {
+        CatalogRead::Inspect => parse_declared_model_ids(&outcome.result),
+        CatalogRead::LegacySync => parse_models_list(&outcome.result),
+        CatalogRead::Refresh => {
+            let receipt = &outcome.result;
+            match receipt.get("refreshed").and_then(Value::as_bool) {
+                Some(true) => {}
+                Some(false) => return Err("not_refreshed"),
+                None => return Err("protocol"),
+            }
+            let ids = parse_models_list(&outcome.result)
+                .map_err(|failure| map_runtime_failure(&failure))?;
+            let count = receipt.get("count").and_then(Value::as_u64);
+            if count != Some(ids.len() as u64) {
+                return Err("protocol");
+            }
+            Ok(ids)
+        }
+    }
+    .map_err(|failure| map_runtime_failure(&failure))?;
     if !valid_models(&ids) {
         return Err("invalid_models");
     }
-    Ok(ids)
+    // Recheck after the await: a credential may have been disabled, renewed
+    // or expired while the plugin was returning a syntactically valid list.
+    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let current = accounts
+        .find_by_pre_enrollment(&pre_enroll_account_id, now_ms.saturating_add(elapsed))
+        .map_err(|_| ACCOUNT_UNAVAILABLE)?;
+    if current.id() != view.id()
+        || current.generation() != view.generation()
+        || !current.dispatch_eligible()
+        || current.source_lock() != expected_lock
+    {
+        return Err(ACCOUNT_UNAVAILABLE);
+    }
+    Ok(RuntimeCatalogModels {
+        model_ids: ids,
+        credential_fence,
+    })
 }
 
 #[cfg(test)]
@@ -134,13 +209,12 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use serde_json::{json, Value};
     use uuid::Uuid;
 
     use crate::plugin_package::provider_accounts::{
-        source_lock_evidence, ActionInput, CreateInput, CredentialMaterial, DriverError,
-        DriverStep, FlowOptions, LoginDriverStart, LoginDriverStep, ProviderAccounts,
-        ProviderLoginDriver, RenewalDriverRequest,
+        source_lock_evidence, ActionInput, CasUpdateInput, CasUpdateOutcome, CreateInput,
+        CredentialMaterial, DriverError, DriverStep, FlowOptions, LoginDriverStart,
+        LoginDriverStep, ProviderAccounts, ProviderLoginDriver, RenewalDriverRequest,
     };
     use crate::plugin_runtime::{
         EventSender, InvocationContext, InvocationRequest, PluginFamily, PluginRunner,
@@ -156,6 +230,8 @@ mod tests {
 
     fn models_json(ids: &[String]) -> Value {
         json!({
+            "refreshed": true,
+            "count": ids.len(),
             "models": ids
                 .iter()
                 .map(|id| json!({"id": id.as_str()}))
@@ -176,6 +252,7 @@ mod tests {
         digest: Option<String>,
         result: Mutex<Result<Value, RuntimeFailure>>,
         seen: Mutex<Vec<SeenCall>>,
+        before_return: Option<Box<dyn Fn() + Send + Sync>>,
     }
 
     impl ModelsTestRunner {
@@ -185,6 +262,7 @@ mod tests {
                 digest: Some(digest()),
                 result: Mutex::new(result),
                 seen: Mutex::new(Vec::new()),
+                before_return: None,
             }
         }
 
@@ -227,6 +305,9 @@ mod tests {
                 params: request.params.clone(),
                 context: request.context.clone(),
             });
+            if let Some(hook) = &self.before_return {
+                hook();
+            }
             self.result.lock().unwrap().clone()
         }
     }
@@ -287,7 +368,11 @@ mod tests {
             )
             .unwrap();
         let lock: Lock = serde_json::from_value(lock_json).unwrap();
-        let pre_enroll_id = Uuid::new_v4().to_string();
+        let pre_enroll_id = crate::plugin_package::account_registry::Registry::new(&store)
+            .unwrap()
+            .create(lock.clone(), "fixture-admin".to_owned())
+            .unwrap()
+            .id;
         let data_dir = dir.path().to_path_buf();
         let account_id = {
             let accounts = ProviderAccounts::new(&store, data_dir.clone()).unwrap();
@@ -353,14 +438,16 @@ mod tests {
     }
 
     async fn sync(fixture: &Fixture, now_ms: u64) -> Result<Vec<String>, &'static str> {
-        sync_models_for_pre_enrollment(
+        read_models_for_pre_enrollment(
             fixture.store.clone(),
             fixture.data_dir.clone(),
             fixture.pre_enroll_id.clone(),
             &fixture.lock,
             now_ms,
+            CatalogRead::Refresh,
         )
         .await
+        .map(RuntimeCatalogModels::into_model_ids)
     }
 
     fn install(fixture: &Fixture, runner: Arc<ModelsTestRunner>) {
@@ -374,7 +461,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catalog_sync_models_list_binds_pre_enrollment_account_and_returns_ids() {
+    async fn catalog_refresh_binds_pre_enrollment_account_and_returns_ids() {
         let fixture = setup(true, None).await;
         let runner = Arc::new(ModelsTestRunner::new(Ok(models_json(&model_ids(&[
             "model-a", "model-b",
@@ -387,10 +474,10 @@ mod tests {
 
         let seen = runner.seen();
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].method, METHOD_MODELS_LIST);
+        assert_eq!(seen[0].method, METHOD_MODELS_REFRESH);
         assert_eq!(
             seen[0].params,
-            json!({"provider": "provider-a", "account": fixture.account_id.as_str()})
+            json!({"provider": "provider-a", "account": fixture.account_id.as_str(), "force": true})
         );
         let context = seen[0].context.as_ref().unwrap();
         assert_eq!(context.tenant_id, "tenant-a");
@@ -400,6 +487,205 @@ mod tests {
             context.source_lock.as_deref(),
             Some(expected_evidence.as_str())
         );
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn static_model_array_is_inspectable_but_never_marks_a_remote_refresh_fresh() {
+        use crate::plugin_package::account_registry::{Refusal, Registry};
+
+        let fixture = setup(true, None).await;
+        let runner = Arc::new(ModelsTestRunner::new(Ok(json!([{"id": "listed-only"}]))));
+        install(&fixture, runner.clone());
+        let inspected = read_models_for_pre_enrollment(
+            fixture.store.clone(),
+            fixture.data_dir.clone(),
+            fixture.pre_enroll_id.clone(),
+            &fixture.lock,
+            2_000,
+            CatalogRead::Inspect,
+        )
+        .await
+        .unwrap();
+        assert_eq!(inspected.model_ids, model_ids(&["listed-only"]));
+        let registry = Registry::new(&fixture.store).unwrap();
+        let original = registry.catalog(&fixture.pre_enroll_id).unwrap();
+        let before = serde_json::to_value(original).unwrap();
+        let input = serde_json::from_value(json!({
+            "expected_account_revision": 1,
+            "expected_catalog_revision": 0,
+        }))
+        .unwrap();
+        let target = registry
+            .catalog_sync_target(&fixture.pre_enroll_id, &input)
+            .unwrap();
+        let error = registry
+            .sync_runtime_catalog(
+                fixture.pre_enroll_id.clone(),
+                input,
+                target,
+                Ok(inspected),
+                "fixture-admin".to_owned(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Refusal>(),
+            Some(Refusal::Conflict)
+        ));
+        assert_eq!(
+            serde_json::to_value(registry.catalog(&fixture.pre_enroll_id).unwrap()).unwrap(),
+            before
+        );
+        assert_eq!(sync(&fixture, 2_000).await, Err("protocol"));
+        runner.set_result(Err(RuntimeFailure::new("forbidden", "denied", false)));
+        assert_eq!(sync(&fixture, 2_000).await, Err("forbidden"));
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].method, METHOD_MODELS_LIST);
+        assert_eq!(seen[1].method, METHOD_MODELS_REFRESH);
+        assert_eq!(seen[2].method, METHOD_MODELS_REFRESH);
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn refresh_requires_same_response_receipt_but_legacy_remote_list_still_works() {
+        let fixture = setup(true, None).await;
+        let remote = json!({
+            "models": [{"id": "legacy"}],
+            "meta": {"remote": true, "refreshed_at": 23}
+        });
+        let runner = Arc::new(ModelsTestRunner::new(Ok(remote.clone())));
+        install(&fixture, runner.clone());
+        assert_eq!(
+            read_models_for_pre_enrollment(
+                fixture.store.clone(),
+                fixture.data_dir.clone(),
+                fixture.pre_enroll_id.clone(),
+                &fixture.lock,
+                2_000,
+                CatalogRead::LegacySync,
+            )
+            .await
+            .map(RuntimeCatalogModels::into_model_ids),
+            Ok(model_ids(&["legacy"]))
+        );
+        assert_eq!(sync(&fixture, 2_000).await, Err("protocol"));
+        for (receipt, expected) in [
+            (json!({"refreshed": true}), "protocol"),
+            (json!({"refreshed": true, "count": 9}), "protocol"),
+            (json!({"refreshed": false, "count": 1}), "not_refreshed"),
+        ] {
+            let mut result = remote.clone();
+            for (field, value) in receipt.as_object().unwrap() {
+                result[field.as_str()] = value.clone();
+            }
+            runner.set_result(Ok(result));
+            assert_eq!(sync(&fixture, 2_000).await, Err(expected));
+        }
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 5);
+        assert_eq!(seen[0].method, METHOD_MODELS_LIST);
+        assert!(seen[0].params.get("force").is_none());
+        for call in &seen[1..] {
+            assert_eq!(call.method, METHOD_MODELS_REFRESH);
+        }
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn late_models_after_provider_account_disable_are_not_returned() {
+        let fixture = setup(true, None).await;
+        let store = fixture.store.clone();
+        let dir = fixture.data_dir.clone();
+        let account_id = fixture.account_id.clone();
+        let mut runner = ModelsTestRunner::new(Ok(models_json(&model_ids(&["late"]))));
+        runner.before_return = Some(Box::new(move || {
+            ProviderAccounts::new(&store, dir.clone())
+                .unwrap()
+                .disable(
+                    "tenant-a",
+                    &account_id,
+                    ActionInput {
+                        expected_revision: 2,
+                        actor: "fixture-admin".to_owned(),
+                    },
+                    2_001,
+                )
+                .unwrap();
+        }));
+        let runner = Arc::new(runner);
+        install(&fixture, runner.clone());
+        assert_eq!(sync(&fixture, 2_000).await, Err("account_unavailable"));
+        assert_eq!(runner.seen().len(), 1);
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
+    async fn late_models_after_credential_rotation_are_rejected_until_explicit_refresh() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let fixture = setup(true, None).await;
+        let store = fixture.store.clone();
+        let dir = fixture.data_dir.clone();
+        let account_id = fixture.account_id.clone();
+        let rotated = AtomicBool::new(false);
+        let mut runner = ModelsTestRunner::new(Ok(models_json(&model_ids(&["old-generation"]))));
+        runner.before_return = Some(Box::new(move || {
+            if rotated.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            let accounts = ProviderAccounts::new(&store, dir.clone()).unwrap();
+            assert!(matches!(
+                accounts
+                    .update_credential_cas(
+                        "tenant-a",
+                        &account_id,
+                        CasUpdateInput {
+                            expected_generation: 2,
+                            expect_secret: json!({"accessToken": "catalog-secret-marker"}),
+                            secret: json!({"accessToken": "rotated-fixture-marker"}),
+                            public: json!({}),
+                        },
+                        2_001,
+                    )
+                    .unwrap(),
+                CasUpdateOutcome::Updated(_)
+            ));
+        }));
+        let runner = Arc::new(runner);
+        install(&fixture, runner.clone());
+
+        // A valid same-call receipt is still stale if credentials rotated
+        // while it was in flight. No implicit extra plugin call is allowed.
+        assert_eq!(sync(&fixture, 2_000).await, Err("account_unavailable"));
+        assert_eq!(runner.seen().len(), 1);
+        let current = ProviderAccounts::new(&fixture.store, fixture.data_dir.clone())
+            .unwrap()
+            .find_by_pre_enrollment(&fixture.pre_enroll_id, 2_002)
+            .unwrap();
+        assert_eq!(current.id(), fixture.account_id.as_str());
+        assert_eq!(current.status(), Status::Active);
+        assert_eq!(current.generation(), 3);
+        assert_eq!(current.source_lock(), &fixture.lock);
+
+        runner.set_result(Ok(models_json(&model_ids(&["new-generation"]))));
+        assert_eq!(
+            sync(&fixture, 2_002).await,
+            Ok(model_ids(&["new-generation"]))
+        );
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 2);
+        for (call, generation) in seen.iter().zip([2, 3]) {
+            assert_eq!(call.method, METHOD_MODELS_REFRESH);
+            assert_eq!(
+                call.params,
+                json!({"provider": "provider-a", "account": fixture.account_id.as_str(), "force": true})
+            );
+            let context = call.context.as_ref().unwrap();
+            assert_eq!(context.account_generation, generation);
+            assert_eq!(context.account_id, fixture.account_id);
+            assert_eq!(context.tenant_id, "tenant-a");
+        }
         cleanup(&fixture);
     }
 
@@ -486,18 +772,195 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rotation_after_runtime_receipt_refuses_final_catalog_commit() {
+        use crate::plugin_package::account_registry::{Refusal, Registry};
+        use crate::plugin_package::provider_accounts::{CasUpdateInput, CasUpdateOutcome};
+
+        let fixture = setup(true, None).await;
+        let registry = Registry::new(&fixture.store).unwrap();
+        let actor = "fixture-admin";
+        let staged = registry
+            .stage_catalog(
+                fixture.pre_enroll_id.clone(),
+                serde_json::from_value(json!({
+                    "expected_account_revision": 1,
+                    "expected_catalog_revision": 0,
+                    "model_ids": ["prior-draft"],
+                }))
+                .unwrap(),
+                actor.to_owned(),
+            )
+            .unwrap();
+        let prior = serde_json::to_value(staged).unwrap();
+        let input = serde_json::from_value(json!({
+            "expected_account_revision": 1,
+            "expected_catalog_revision": 1,
+        }))
+        .unwrap();
+        let target = registry
+            .catalog_sync_target(&fixture.pre_enroll_id, &input)
+            .unwrap();
+        let runner = Arc::new(ModelsTestRunner::new(Ok(models_json(&model_ids(&[
+            "stale",
+        ])))));
+        install(&fixture, runner.clone());
+
+        let stale = super::read_models_for_pre_enrollment(
+            fixture.store.clone(),
+            fixture.data_dir.clone(),
+            fixture.pre_enroll_id.clone(),
+            &fixture.lock,
+            2_000,
+            CatalogRead::Refresh,
+        )
+        .await
+        .unwrap();
+
+        // Already past the runtime's post-await check. Rotate the exact
+        // credential through an independent SQLite connection before commit.
+        let independent = FileStore::open(fixture.data_dir.clone()).unwrap();
+        let independent_accounts =
+            ProviderAccounts::new(&independent, fixture.data_dir.clone()).unwrap();
+        assert!(matches!(
+            independent_accounts
+                .update_credential_cas(
+                    "tenant-a",
+                    &fixture.account_id,
+                    CasUpdateInput {
+                        expected_generation: 2,
+                        expect_secret: json!({"accessToken": "catalog-secret-marker"}),
+                        secret: json!({"accessToken": "committed-rotation-marker"}),
+                        public: json!({}),
+                    },
+                    2_001,
+                )
+                .unwrap(),
+            CasUpdateOutcome::Updated(_)
+        ));
+        let audit_prefix = "plugin_account_pre_enrollment_audit:v1:";
+        let prior_audit = independent.list(audit_prefix).unwrap();
+        let error = registry
+            .sync_runtime_catalog(
+                fixture.pre_enroll_id.clone(),
+                input.clone(),
+                target.clone(),
+                Ok(stale),
+                actor.to_owned(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Refusal>(),
+            Some(Refusal::Conflict)
+        ));
+        assert_eq!(independent.list(audit_prefix).unwrap(), prior_audit);
+        let read_back = Registry::new(&independent)
+            .unwrap()
+            .catalog(&fixture.pre_enroll_id)
+            .unwrap();
+        assert_eq!(serde_json::to_value(read_back).unwrap(), prior);
+        assert_eq!(runner.seen().len(), 1);
+
+        // Disable/re-enable can change the account revision without rotating
+        // its credential generation. This old view is also unsafe to commit.
+        let stale_revision = super::read_models_for_pre_enrollment(
+            fixture.store.clone(),
+            fixture.data_dir.clone(),
+            fixture.pre_enroll_id.clone(),
+            &fixture.lock,
+            2_002,
+            CatalogRead::Refresh,
+        )
+        .await
+        .unwrap();
+        independent_accounts
+            .disable(
+                "tenant-a",
+                &fixture.account_id,
+                ActionInput {
+                    expected_revision: 3,
+                    actor: actor.to_owned(),
+                },
+                2_003,
+            )
+            .unwrap();
+        let enabled = independent_accounts
+            .enable(
+                "tenant-a",
+                &fixture.account_id,
+                ActionInput {
+                    expected_revision: 4,
+                    actor: actor.to_owned(),
+                },
+                2_004,
+            )
+            .unwrap();
+        assert_eq!(enabled.generation(), 3);
+        let error = registry
+            .sync_runtime_catalog(
+                fixture.pre_enroll_id.clone(),
+                input.clone(),
+                target.clone(),
+                Ok(stale_revision),
+                actor.to_owned(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Refusal>(),
+            Some(Refusal::Conflict)
+        ));
+        assert_eq!(independent.list(audit_prefix).unwrap(), prior_audit);
+        assert_eq!(runner.seen().len(), 2);
+
+        runner.set_result(Ok(models_json(&model_ids(&["new-generation"]))));
+        let current = super::read_models_for_pre_enrollment(
+            fixture.store.clone(),
+            fixture.data_dir.clone(),
+            fixture.pre_enroll_id.clone(),
+            &fixture.lock,
+            2_005,
+            CatalogRead::Refresh,
+        )
+        .await;
+        let saved = registry
+            .sync_runtime_catalog(
+                fixture.pre_enroll_id.clone(),
+                input,
+                target,
+                current,
+                actor.to_owned(),
+            )
+            .unwrap();
+        let saved = serde_json::to_value(saved).unwrap();
+        assert_eq!(saved["model_ids"], json!(["new-generation"]));
+        assert_eq!(saved["sync_state"], json!("fresh"));
+        assert_eq!(saved["catalog_revision"], json!(2));
+        assert_eq!(
+            independent.list(audit_prefix).unwrap().len(),
+            prior_audit.len() + 1
+        );
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[2].method, METHOD_MODELS_REFRESH);
+        let context = seen[2].context.as_ref().unwrap();
+        assert_eq!(context.account_id, fixture.account_id);
+        assert_eq!(context.account_generation, 3);
+        cleanup(&fixture);
+    }
+
+    #[tokio::test]
     async fn catalog_sync_models_fails_closed_without_account_or_matching_runner() {
         // Unknown pre-enrollment mapping.
         let fixture = setup(true, None).await;
-        let unknown = sync_models_for_pre_enrollment(
+        let unknown = read_models_for_pre_enrollment(
             fixture.store.clone(),
             fixture.data_dir.clone(),
             Uuid::new_v4().to_string(),
             &fixture.lock,
             2_000,
+            CatalogRead::Refresh,
         )
         .await;
-        assert_eq!(unknown, Err("account_unavailable"));
+        assert_eq!(unknown.unwrap_err(), "account_unavailable");
 
         // None of these source locks may invoke the mapped account's runner.
         let probe = Arc::new(ModelsTestRunner::new(Ok(models_json(&model_ids(&["m"])))));
@@ -513,15 +976,16 @@ mod tests {
             let mut evidence = serde_json::to_value(&fixture.lock).unwrap();
             evidence[field] = value;
             let mismatched = serde_json::from_value(evidence).unwrap();
-            let result = sync_models_for_pre_enrollment(
+            let result = read_models_for_pre_enrollment(
                 fixture.store.clone(),
                 fixture.data_dir.clone(),
                 fixture.pre_enroll_id.clone(),
                 &mismatched,
                 2_000,
+                CatalogRead::Refresh,
             )
             .await;
-            assert_eq!(result, Err("account_unavailable"), "{field}");
+            assert_eq!(result.unwrap_err(), "account_unavailable", "{field}");
         }
         assert!(probe.seen().is_empty());
         cleanup(&fixture);

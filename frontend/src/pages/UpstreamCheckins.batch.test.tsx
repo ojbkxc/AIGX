@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import UpstreamCheckins from './UpstreamCheckins';
@@ -72,14 +72,30 @@ describe('standalone check-in: explicit reviewed batch',()=>{
     expect(screen.queryByRole('button',{name:/确认执行签到/})).toBeNull();expect(fetch).toHaveBeenCalledTimes(2);
   });
   it('keeps filtered selections explicit, limits batches to 16 and invalidates review on editing',async()=>{
-    const fetch=vi.fn(async(path:string)=>path===base?reply(index(17)):reply({mode:'manual_preview',results:ids.slice(0,16).map(eligible)}));
-    vi.stubGlobal('fetch',fetch);mount();await start(...ids.slice(0,16).map((_,i)=>i));
-    expect((screen.getByRole('checkbox',{name:'选择账号 '+ids[16]}) as HTMLInputElement).disabled).toBe(true);
-    fireEvent.change(screen.getByRole('searchbox'),{target:{value:'provider13'}});
-    fireEvent.click(screen.getByRole('button',{name:'预检所选账号'}));
-    await screen.findByRole('button',{name:'确认执行签到 (16)'});
-    fireEvent.click(screen.getByRole('checkbox',{name:'选择账号 '+ids[13]}));
-    await waitFor(()=>expect(screen.queryByRole('button',{name:/确认执行签到/})).toBeNull());
+    const expected = ids.slice(0, 16);
+    const fetch = vi.fn(async (path: string, init: RequestInit) => {
+      if (path === base) return reply(index(17));
+      expect(path).toBe(base + '/batch/preview');
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(String(init.body))).toEqual({ accounts: expected.map(selected) });
+      return reply({ mode: 'manual_preview', results: expected.map(eligible) });
+    });
+    vi.stubGlobal('fetch', fetch);
+    await act(async () => { mount(); });
+    fireEvent.click(screen.getByRole('button', { name: '批量签到' }));
+
+    // Discover the sixteen targets once. A full accessibility-tree search per
+    // click made this single business assertion depend on CI CPU contention.
+    const boxes = screen.getAllByLabelText<HTMLInputElement>(/^选择账号 /);
+    expect(boxes.map(box => box.getAttribute('aria-label'))).toEqual(ids.map(id => '选择账号 ' + id));
+    act(() => boxes.slice(0, 16).forEach(box => fireEvent.click(box)));
+    expect(boxes[16].disabled).toBe(true);
+
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'provider13' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '预检所选账号' })); });
+    expect(screen.getByRole('button', { name: '确认执行签到 (16)' })).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('选择账号 ' + ids[13]));
+    expect(screen.queryByRole('button', { name: /确认执行签到/ })).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

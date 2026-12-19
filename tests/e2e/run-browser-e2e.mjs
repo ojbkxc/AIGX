@@ -12,6 +12,7 @@
 // - env 注入 AIGX_E2E_BASE / AIGX_E2E_USER / AIGX_E2E_PASS / CHROME_PATH
 //
 // 失败时把 server.log 尾部打印到 stdout，并复制到 AIGX_E2E_ARTIFACT_DIR（如设置）。
+// --native-discovery-only 使用完全独立的空数据库，不启动或允许 HTTP 插件测试源。
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -28,10 +29,12 @@ import { verifyLocalQuickJsZip } from './quickjs-local-zip.mjs';
 import { usagePackPlanIds, verifyUsagePacks } from './usage-packs.mjs';
 import { verifyPricingGaAcceptance } from './pricing-ga-acceptance.mjs';
 import { startPluginLifecycleServer, verifyPluginLifecycle } from './plugin-lifecycle.mjs';
+import { verifyNativeDiscovery } from './plugin-native-discovery.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
-const AIGX_BIN = process.argv[2] || path.join(REPO, 'target', 'debug', 'aigx');
+const nativeDiscoveryOnly = process.argv[2] === '--native-discovery-only';
+const AIGX_BIN = process.argv[nativeDiscoveryOnly ? 3 : 2] || path.join(REPO, 'target', 'debug', 'aigx');
 const ARTIFACT_DIR = process.env.AIGX_E2E_ARTIFACT_DIR || '';
 
 // 测试密码每次运行随机生成（不回写仓库；run-e2e.mjs 通过 env 拿到）
@@ -39,6 +42,7 @@ const E2E_PASS = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
 
 const log = (msg) => console.log(`[runner] ${msg}`);
 const die = (msg) => {
+  if (nativeDiscoveryOnly) throw new Error(msg);
   console.error(`[runner] FATAL: ${msg}`);
   process.exit(1);
 };
@@ -147,47 +151,52 @@ const children = [];
 let workdir = '';
 let pluginLifecycle = null;
 
-try {
+suite: try {
   if (!fs.existsSync(AIGX_BIN)) {
     die(`aigx 二进制不存在: ${AIGX_BIN}（先 cargo build）`);
   }
 
-  // ── mock 上游 ──
-  const mockPort = await freePort();
-  const mock = spawn(process.execPath, [path.join(HERE, 'mock-upstream.mjs')], {
-    cwd: HERE,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  children.push(mock);
-  mock.stderr.on('data', (d) => console.error('[mock]', String(d)));
-  const mockInfo = await readFirstLine(mock);
-  if (mockInfo.port !== mockPort) {
-    // mock 自报端口以它实际 bind 的为准（防竞态）
-    log(`mock 端口以子进程自报为准: ${mockInfo.port}（预选 ${mockPort}）`);
+  let mockInfo;
+  let pluginUpstreamUrl;
+  if (!nativeDiscoveryOnly) {
+    // ── mock 上游 ──
+    const mockPort = await freePort();
+    const mock = spawn(process.execPath, [path.join(HERE, 'mock-upstream.mjs')], {
+      cwd: HERE,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(mock);
+    mock.stderr.on('data', (d) => console.error('[mock]', String(d)));
+    mockInfo = await readFirstLine(mock);
+    if (mockInfo.port !== mockPort) {
+      // mock 自报端口以它实际 bind 的为准（防竞态）
+      log(`mock 端口以子进程自报为准: ${mockInfo.port}（预选 ${mockPort}）`);
+    }
+    log(`mock upstream 就绪: http://127.0.0.1:${mockInfo.port}`);
+
+    // ── isolated plugin route upstream (injectable PluginTransport) ──
+    const pluginUpstream = spawn(process.execPath, [path.join(HERE, 'plugin-route-upstream.mjs')], {
+      cwd: HERE,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(pluginUpstream);
+    pluginUpstream.stderr.on('data', (d) => console.error('[plugin-upstream]', String(d)));
+    const pluginUpstreamInfo = await readFirstLine(pluginUpstream);
+    pluginUpstreamUrl = `http://127.0.0.1:${pluginUpstreamInfo.port}`;
+    log(`plugin route isolated upstream 就绪: ${pluginUpstreamUrl}`);
+
+    // ── in-process loopback plugin source (catalog + synthetic packages) ──
+    pluginLifecycle = await startPluginLifecycleServer({
+      originalZipPath: process.env.AIGX_E2E_ORIGINAL_ATOMCODE_ZIP || '',
+    });
+    log(`plugin lifecycle source 就绪: ${pluginLifecycle.url}` +
+      `（AtomCode 原包: ${pluginLifecycle.original ? '已加载' : '未设置，跳过'}）`);
   }
-  log(`mock upstream 就绪: http://127.0.0.1:${mockInfo.port}`);
-
-  // ── isolated plugin route upstream (injectable PluginTransport) ──
-  const pluginUpstream = spawn(process.execPath, [path.join(HERE, 'plugin-route-upstream.mjs')], {
-    cwd: HERE,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  children.push(pluginUpstream);
-  pluginUpstream.stderr.on('data', (d) => console.error('[plugin-upstream]', String(d)));
-  const pluginUpstreamInfo = await readFirstLine(pluginUpstream);
-  const pluginUpstreamUrl = `http://127.0.0.1:${pluginUpstreamInfo.port}`;
-  log(`plugin route isolated upstream 就绪: ${pluginUpstreamUrl}`);
-
-  // ── in-process loopback plugin source (catalog + synthetic packages) ──
-  pluginLifecycle = await startPluginLifecycleServer({
-    originalZipPath: process.env.AIGX_E2E_ORIGINAL_ATOMCODE_ZIP || '',
-  });
-  log(`plugin lifecycle source 就绪: ${pluginLifecycle.url}` +
-    `（AtomCode 原包: ${pluginLifecycle.original ? '已加载' : '未设置，跳过'}）`);
 
   // ── 起后端（499 spawn_server 姿势）──
   const port = await freePort();
-  workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'aigx-browser-e2e-'));
+  const workdirPrefix = nativeDiscoveryOnly ? 'aigx-browser-e2e-native-discovery-' : 'aigx-browser-e2e-';
+  workdir = fs.mkdtempSync(path.join(os.tmpdir(), workdirPrefix));
   const dataDir = path.join(workdir, 'data');
   const aigxDir = path.join(workdir, '.aigx');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -195,7 +204,7 @@ try {
   const cfgDataDir = dataDir.replace(/\\/g, '/');
   fs.writeFileSync(
     path.join(aigxDir, 'config.toml'),
-    `[server]\nhost = "127.0.0.1"\nport = ${port}\ndata_dir = "${cfgDataDir}"\n[usage]\nallow_internal_upstream = true\n[agent]\nenabled = true\nmodel = "deepseek-chat"\n`,
+    `[server]\nhost = "127.0.0.1"\nport = ${port}\ndata_dir = "${cfgDataDir}"\n[usage]\nallow_internal_upstream = ${!nativeDiscoveryOnly}\n[agent]\nenabled = ${!nativeDiscoveryOnly}\nmodel = "deepseek-chat"\n`,
   );
   const serverLog = path.join(workdir, 'server.log');
   const logStream = fs.openSync(serverLog, 'a');
@@ -205,7 +214,19 @@ try {
   delete aigxEnv.AIGX_DATABASE__URL;
   aigxEnv.AIGX_PLUGIN_ACCOUNT_REGISTRY = 'local_metadata_single_instance';
   delete aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL;
-  if (process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL = '1';
+  if (!nativeDiscoveryOnly && process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') {
+    aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL = '1';
+  }
+  if (nativeDiscoveryOnly) {
+    // Do not inherit fixture allowances even if the caller exported them.
+    delete aigxEnv.AIGX_E2E_LOOPBACK_PLUGIN_SOURCE;
+    delete aigxEnv.AIGX_PLUGIN_ROUTE_UPSTREAM;
+    aigxEnv.AIGX_USAGE__ALLOW_INTERNAL_UPSTREAM = 'false';
+    aigxEnv.AIGX_AGENT__ENABLED = 'false';
+  } else {
+    aigxEnv.AIGX_E2E_LOOPBACK_PLUGIN_SOURCE = '1';
+    aigxEnv.AIGX_PLUGIN_ROUTE_UPSTREAM = pluginUpstreamUrl;
+  }
   for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
     delete aigxEnv[k];
   }
@@ -217,8 +238,6 @@ try {
     AIGX_SERVER__HOST: '127.0.0.1',
     AIGX_PLUS_USAGE_PLAN_ID: usagePackPlanIds.plus,
     AIGX_PRO_USAGE_PLAN_ID: usagePackPlanIds.pro,
-    AIGX_PLUGIN_ROUTE_UPSTREAM: pluginUpstreamUrl,
-    AIGX_E2E_LOOPBACK_PLUGIN_SOURCE: '1',
   });
   const aigx = spawn(AIGX_BIN, [], {
     // cwd 必须 = REPO：find_static_dir()（src/web/mod.rs）的候选全是
@@ -287,6 +306,23 @@ try {
     die(`改密后重登失败: ${relogin.text.slice(0, 300)}`);
   }
   log('管理员改密完成，测试密码就绪');
+  if (nativeDiscoveryOnly) {
+    const email = 'native-discovery-viewer@example.test';
+    const password = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
+    const created = await api(base, 'POST', '/api/users', {
+      email, password, quota: 0, role: 'user',
+    }, adminToken);
+    if (!created.ok || !created.body?.data?.id) {
+      throw new Error(`创建原生目录测试用户失败: HTTP ${created.status}`);
+    }
+    const session = await login(password, email);
+    const customerToken = session.body?.data?.token ?? session.body?.token;
+    if (!session.ok || !customerToken || customerToken === adminToken) {
+      throw new Error('原生目录验收必须使用独立的普通用户会话');
+    }
+    await verifyNativeDiscovery({ workdir, dataDir, base, api, adminToken, customerToken, log });
+    break suite;
+  }
   await verifyUsagePacks({ base, mockPort: mockInfo.port, api, login, adminToken, log });
   await verifyPricingGaAcceptance({ base, mockPort: mockInfo.port, api, login, adminToken, log });
   await verifyRawTaskPreview({ base, adminToken });
@@ -2409,6 +2445,23 @@ try {
         (await pluginState()).calls.length !== 1) {
       throw new Error('隔离上游成功必须只扣一次账且只计一次来源请求');
     }
+    const routeEvidencePath = `/api/routing/trace/request?${new URLSearchParams({
+      id: billedRouteRow.id, ts: String(billedRouteRow.created_at), view: 'plugin',
+    })}`;
+    const liveBeforeTrace = (await pluginState()).calls.length;
+    const forbiddenTrace = await api(base, 'GET', routeEvidencePath, undefined, inviteeToken);
+    const anonymousTrace = await api(base, 'GET', routeEvidencePath);
+    const storedTrace = await api(base, 'GET', routeEvidencePath, undefined, adminToken);
+    const recorded = storedTrace.body?.data;
+    const safeTrace = storedTrace.text;
+    if (forbiddenTrace.status !== 403 || anonymousTrace.status !== 401 || !storedTrace.ok ||
+        recorded?.source !== 'terminal_request_log' || recorded.evidence !== 'recorded' ||
+        recorded.statusCode !== 200 || recorded.loggedTarget?.accountId !== routeA.id ||
+        recorded.loggedTarget?.routeVersion !== routeVersion ||
+        /route-success|plugin reply|credential|authorization|error_msg|request_body|response_body|api_key/.test(safeTrace) ||
+        (await pluginState()).calls.length !== liveBeforeTrace) {
+      throw new Error('只允许管理员查看脱敏历史插件路由证据；不得上游重放或返回请求正文');
+    }
     log('PASS — 插件路由统一资格、主备/权重、精确版本绑定与只在成功时单次计费');
 
     const retryStream = await api(base, 'POST', '/v1/chat/completions', {
@@ -2526,6 +2579,12 @@ try {
         revokedView?.reason !== 'account_revoked') {
       throw new Error('撤销账号后路由网络必须显示撤销排除原因');
     }
+    const historic = await api(base, 'GET', routeEvidencePath, undefined, adminToken);
+    if (!historic.ok || JSON.stringify(historic.body?.data) !== JSON.stringify(recorded) ||
+        (await pluginState()).calls.length !== beforeBlockedCalls) {
+      throw new Error('保存/撤销后的当前状态不得改写旧请求路由证据或触发重放');
+    }
+    log('PASS — 插件路由终态证据按管理员授权只读，撤销后不改写历史、不重放');
     const staleApply = await api(base, 'PUT', routeDraftPath, {
       ...draftChange(false, true), expected_revision: 2,
       expected_route_version: revokedNetwork.body?.data?.network?.route_version,
@@ -2618,8 +2677,8 @@ try {
   } else if (workdir && ARTIFACT_DIR) {
     try {
       fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
-      for (const f of fs.readdirSync(workdir)) {
-        fs.copyFileSync(path.join(workdir, f), path.join(ARTIFACT_DIR, f));
+      for (const f of fs.readdirSync(workdir, { withFileTypes: true })) {
+        if (f.isFile()) fs.copyFileSync(path.join(workdir, f.name), path.join(ARTIFACT_DIR, f.name));
       }
       log(`失败工件已复制到 ${ARTIFACT_DIR}`);
     } catch {
