@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Review, Target } from '../../api/officialTaskCustody';
-import OfficialTaskPrivateInstall from './OfficialTaskPrivateInstall';
+import OfficialTaskPrivateInstall, { PrivateInstallEligibility } from './OfficialTaskPrivateInstall';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const h = (n: string) => n.repeat(64);
 const target: Target = { source: 'official', bytes: 16, candidate: { plugin_id: 'fixture', version: '1.2.3',
   release_ref: 'v1.2.3', archive_sha256: h('a'), expected_source_revision: 1, expected_snapshot_revision: 2,
@@ -56,4 +56,26 @@ it('does not surface confirmation for another exact release', async () => {
   click('Review disabled installation');
   await screen.findByRole('alert');
   expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
+it('mounts only after an explicit exact ready response and never retries a refusal', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ success: false }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ success: true, data: { ...response, runtime_authorized: true } }))
+    .mockResolvedValueOnce(Response.json({ success: true, data: response }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<PrivateInstallEligibility target={target} approved={approved}/>);
+  expect(fetcher).not.toHaveBeenCalled();
+  const check = 'Check private disabled install eligibility';
+  for (const count of [1, 2]) {
+    click(check);
+    await screen.findByRole('alert');
+    expect(fetcher).toHaveBeenCalledTimes(count);
+    expect(screen.queryByRole('region', { name: 'Private disabled installation' })).toBeNull();
+  }
+  click(check);
+  await screen.findByRole('region', { name: 'Private disabled installation' });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(fetcher.mock.calls[2][0]).toContain('/api/plugins/sources/official/upstream-task/install-review');
+  expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual(target.candidate);
 });

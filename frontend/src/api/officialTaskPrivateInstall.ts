@@ -1,5 +1,6 @@
-// Response normalizer only: do not attach an HTTP client while the admin API is gated.
-import { isPermissionSet } from './pluginCenter';
+// Normalize exact evidence before enabling a private installation operation.
+import { authHeaders } from './auth-session';
+import { isPermissionSet, requestPluginCenter } from './pluginCenter';
 import { permissionKeys, stageProof, type Review, type Target } from './officialTaskCustody';
 
 export type InstallReview = Omit<Review, 'revision'> & {
@@ -40,4 +41,28 @@ export function verifyPrivateInstallReceipt(data: unknown, target: Target, revie
     p.keyId === review.keyId && p.keyHash === review.keyHash && typeof i.installation_id === 'string' &&
     /^[A-Za-z0-9_-]{1,128}$/.test(i.installation_id));
   return i.installation_id;
+}
+
+export function privateInstallAdapter(target: Target) {
+  const prefix = '/api/plugins/sources/' + encodeURIComponent(target.source) + '/upstream-task/';
+  function post(endpoint: 'install-review' | 'install', payload: unknown, signal: AbortSignal) {
+    return requestPluginCenter(prefix + endpoint, { method: 'POST', signal, body: JSON.stringify(payload),
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' } });
+  }
+  return {
+    review: (current: Target, signal: AbortSignal) => {
+      assert(current.source === target.source && sameCandidate(current.candidate, target.candidate));
+      return post('install-review', current.candidate, signal);
+    },
+    install: (input: ReturnType<typeof privateInstallInput>, signal: AbortSignal) => {
+      assert(sameCandidate(input.candidate, target.candidate));
+      return post('install', input, signal);
+    },
+  };
+}
+
+function sameCandidate(a: Target['candidate'], b: Target['candidate']) {
+  return a.plugin_id === b.plugin_id && a.version === b.version && a.release_ref === b.release_ref &&
+    a.archive_sha256 === b.archive_sha256 && a.expected_source_revision === b.expected_source_revision &&
+    a.expected_snapshot_revision === b.expected_snapshot_revision && a.expected_catalog_sha256 === b.expected_catalog_sha256;
 }
