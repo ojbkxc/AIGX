@@ -200,7 +200,8 @@ fn plugin_route_channel_op(preview: bool) -> Value {
         },
     );
     endpoint["parameters"] = json!([path_param("id")]);
-    endpoint["responses"]["409"] = json!({"description": "渠道、路由版本或草稿预演依据已变化，需重新预演"});
+    endpoint["responses"]["409"] =
+        json!({"description": "渠道、路由版本或草稿预演依据已变化，需重新预演"});
     endpoint
 }
 
@@ -2085,6 +2086,7 @@ mod tests {
         add("/api/plugins/route-network", &["get"]);
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);
+        add("/api/plugins/route-channels/{id}/preview", &["post"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);

@@ -44,7 +44,11 @@ impl Book {
 
     // This is an optimistic concurrency precondition, NOT an authorization.
     // A catalog, validation or account may change without increasing routes.version.
-    pub(super) fn impact_token(&self, proposed: &RouteChannel, ready: bool) -> anyhow::Result<String> {
+    pub(super) fn impact_token(
+        &self,
+        proposed: &RouteChannel,
+        ready: bool,
+    ) -> anyhow::Result<String> {
         let bytes = serde_json::to_vec(&("route-impact-v1", self, proposed, ready))?;
         Ok(format!("{:x}", Sha256::digest(bytes)))
     }
