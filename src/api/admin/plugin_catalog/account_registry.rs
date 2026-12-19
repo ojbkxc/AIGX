@@ -311,6 +311,63 @@ pub(crate) async fn preview_route_channel(
     }
 }
 
+pub(crate) async fn route_channel_history(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        run(state, move |registry| {
+            Ok(serde_json::json!({"history": registry.route_history(&id)?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = id;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn preview_rollback_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    route_rollback(state, id, request, false).await
+}
+
+pub(crate) async fn rollback_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    route_rollback(state, id, request, true).await
+}
+
+async fn route_rollback(state: AppState, id: String, request: Request, apply: bool) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input = read_json(request, 1024).await?;
+        run(state, move |registry| {
+            if apply {
+                Ok(serde_json::json!({"network": registry.rollback_channel(id, input, actor)?}))
+            } else {
+                Ok(serde_json::json!({"impact": registry.preview_rollback(id, input)?}))
+            }
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, apply);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn configure_route_channel(
     State(state): State<AppState>,
     Path(id): Path<String>,

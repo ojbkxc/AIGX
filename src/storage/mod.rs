@@ -925,6 +925,25 @@ impl FileStore {
         }
     }
 
+    /// Local plugin registry only: strict insert-only audit/snapshot writes,
+    /// plus eviction of one prior configuration (never of audit entries).
+    pub(crate) fn mutate_with_pruned_history<T, F>(
+        &self,
+        key: &str,
+        prune: Option<&str>,
+        f: F,
+    ) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce(Option<T>) -> anyhow::Result<(T, AtomicKvWrites)>,
+    {
+        match &self.inner {
+            FileStoreInner::Sqlite(s) => s.mutate_with_pruned_history(key, f, prune),
+            #[cfg(feature = "postgres")]
+            FileStoreInner::Postgres(_) => anyhow::bail!("local plugin history unavailable"),
+        }
+    }
+
     /// Like [`Self::mutate_with_writes`], but the auxiliary writes may replace
     /// existing keys (credential tombstones). Journal-style callers should use
     /// the insert-only method above.
