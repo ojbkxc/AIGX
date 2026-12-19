@@ -123,6 +123,6 @@ pub(super) async fn run() -> Result<()> {
         sandbox.count.get() == 1,
         "unexpected duplicate or post-revoke launch"
     );
-    println!("synthetic-status-watch-reset-verified delete=1 info=1 refused=0 post_revoke_launch=0 original_executed=false");
+    println!("\nsynthetic-status-watch-reset-verified delete=1 info=1 refused=0 post_revoke_launch=0 original_executed=false");
     Ok(())
 }
