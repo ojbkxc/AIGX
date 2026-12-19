@@ -290,3 +290,4 @@ fn tampered_custody_and_unknown_request_fields_are_refused() {
 }
 
 mod private_install;
+mod revocation;
