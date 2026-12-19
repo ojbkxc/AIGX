@@ -8,7 +8,9 @@ use crate::plugin_package::center::official_task::RevokeOfficialTaskInput;
 use crate::plugin_package::PackageKind;
 use crate::storage::FileStore;
 
-fn prepare_inputs(registry: &Registry<'_>) -> (PrivateInstallInput, CustodyRevocationReview, Vec<u8>) {
+fn prepare_inputs(
+    registry: &Registry<'_>,
+) -> (PrivateInstallInput, CustodyRevocationReview, Vec<u8>) {
     let (candidate, archive) = stage_fixture(registry);
     let review = registry
         .review_official_task_custody(SOURCE, candidate.clone())
@@ -84,7 +86,9 @@ fn private_install_bootstrap_then_exact_disabled_cas_and_audit_survive_restart()
     let pin = input.expected_receipt_sha256.clone();
     let package_pin = input.candidate.archive_sha256.clone();
     let before = serde_json::to_vec(&registry.load_book().unwrap().unwrap()).unwrap();
-    let not_ready = registry.prepare_private_install(SOURCE, retry_input()).unwrap();
+    let not_ready = registry
+        .prepare_private_install(SOURCE, retry_input())
+        .unwrap();
     assert!(matches!(
         registry
             .commit_private_install(not_ready, ACTOR)
@@ -92,8 +96,12 @@ fn private_install_bootstrap_then_exact_disabled_cas_and_audit_survive_restart()
             .downcast::<PrivateInstallRefusal>(),
         Ok(PrivateInstallRefusal::AuthorityUnavailable)
     ));
-    registry.initialize_official_task_private_authority(ACTOR).unwrap();
-    other.initialize_official_task_private_authority("second-admin").unwrap();
+    registry
+        .initialize_official_task_private_authority(ACTOR)
+        .unwrap();
+    other
+        .initialize_official_task_private_authority("second-admin")
+        .unwrap();
     let mut retry = retry_input();
     retry.expected_install_revision = 1;
     assert!(matches!(
@@ -122,8 +130,12 @@ fn private_install_bootstrap_then_exact_disabled_cas_and_audit_survive_restart()
         Ok(CustodyApprovalRefusal::ReviewMismatch)
     ));
     assert_eq!(persisted_rows(&first), (0, 0));
-    let loser = other.prepare_private_install(SOURCE, retry_input()).unwrap();
-    let installed = registry.install_official_task_privately(SOURCE, input, ACTOR).unwrap();
+    let loser = other
+        .prepare_private_install(SOURCE, retry_input())
+        .unwrap();
+    let installed = registry
+        .install_official_task_privately(SOURCE, input, ACTOR)
+        .unwrap();
     assert!(matches!(
         other
             .commit_private_install(loser, "second-admin")
@@ -159,7 +171,15 @@ fn private_install_bootstrap_then_exact_disabled_cas_and_audit_survive_restart()
                          ON a.installation_id=i.installation_id
                  WHERE i.installation_id=?1",
                 [&installed.installation_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
         })
         .unwrap()
@@ -174,7 +194,9 @@ fn private_install_and_real_revocation_serialize_on_independent_connections() {
     let first = FileStore::open(path.clone()).unwrap();
     let registry = Registry::new(&first).unwrap();
     let (input, reviewed, _) = prepare_inputs(&registry);
-    registry.initialize_official_task_private_authority(ACTOR).unwrap();
+    registry
+        .initialize_official_task_private_authority(ACTOR)
+        .unwrap();
     let prepared = registry.prepare_private_install(SOURCE, input).unwrap();
     let revoke = revoke_input(&reviewed);
     let barrier = Barrier::new(2);
@@ -228,7 +250,9 @@ fn real_denial_before_bootstrap_is_preserved_and_lost_ledger_is_not_recreated() 
     registry
         .revoke_official_task_custody(SOURCE, revoke_input(&receipt), ACTOR)
         .unwrap();
-    registry.initialize_official_task_private_authority(ACTOR).unwrap();
+    registry
+        .initialize_official_task_private_authority(ACTOR)
+        .unwrap();
     assert!(matches!(
         registry
             .commit_private_install(prepared, ACTOR)
@@ -237,7 +261,9 @@ fn real_denial_before_bootstrap_is_preserved_and_lost_ledger_is_not_recreated() 
         Ok(CustodyRevocationRefusal::Revoked)
     ));
     store
-        .with_sqlite(|conn| conn.execute_batch("DROP TABLE plugin_official_task_receipt_revocation_v1"))
+        .with_sqlite(|conn| {
+            conn.execute_batch("DROP TABLE plugin_official_task_receipt_revocation_v1")
+        })
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -267,7 +293,9 @@ fn verified_install_with_stale_catalog_changed_bytes_or_failed_audit_writes_noth
         let updater = Registry::new(&other).unwrap();
         let (input, _, bytes) = prepare_inputs(&registry);
         let source_revision = input.candidate.expected_source_revision;
-        registry.initialize_official_task_private_authority(ACTOR).unwrap();
+        registry
+            .initialize_official_task_private_authority(ACTOR)
+            .unwrap();
         let prepared = registry.prepare_private_install(SOURCE, input).unwrap();
         if case == "source-epoch" {
             refresh(
@@ -278,7 +306,10 @@ fn verified_install_with_stale_catalog_changed_bytes_or_failed_audit_writes_noth
         } else if case == "custody-bytes" {
             other
                 .with_sqlite(|conn| {
-                    conn.execute("UPDATE plugin_official_task_custody_v1 SET module=x'00'", [])
+                    conn.execute(
+                        "UPDATE plugin_official_task_custody_v1 SET module=x'00'",
+                        [],
+                    )
                 })
                 .unwrap()
                 .unwrap();
@@ -294,7 +325,9 @@ fn verified_install_with_stale_catalog_changed_bytes_or_failed_audit_writes_noth
                 .unwrap()
                 .unwrap();
         }
-        let error = registry.commit_private_install(prepared, ACTOR).unwrap_err();
+        let error = registry
+            .commit_private_install(prepared, ACTOR)
+            .unwrap_err();
         if case == "source-epoch" {
             assert!(matches!(error.downcast::<Refusal>(), Ok(Refusal::Conflict)));
         } else if case == "custody-bytes" {
