@@ -7,6 +7,15 @@ on:
         description: Run fixed synthetic account and cancellation fixtures without network access
         type: boolean
         default: false
+      production_worker_metadata:
+        description: Run only provider.info via the production worker in a no-mount offline OCI fixture
+        type: boolean
+        default: false
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/atomcode-original-evidence.yml
+      - tests/fixtures/atomcode_production_worker.py
   push:
     branches: [main]
     paths:
@@ -14,6 +23,7 @@ on:
       - src/api/admin/plugin_catalog.rs
       - tests/a2a_original_discovery.rs
       - tests/fixtures/atomcode_login_cancel.rs
+      - tests/fixtures/atomcode_production_worker.py
       - tools/a2a-wasm-probe/codearts.rs
       - tools/a2a-wasm-probe/atomcode_operator.rs
 
@@ -22,15 +32,26 @@ permissions:
 
 jobs:
   inspect-original:
+    # PRs run the read-only metadata fixture from this repository only.
+    # Keep the separate account evidence limited to main's existing opt-ins.
     if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-       contains(github.event.head_commit.message, '[atomcode-origin-evidence]') ||
-       contains(github.event.head_commit.message, '[atomcode-offline-account]'))
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.head.repo.fork == false) ||
+      (github.ref == 'refs/heads/main' &&
+       (github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' &&
+         (contains(github.event.head_commit.message, '[atomcode-origin-evidence]') ||
+          contains(github.event.head_commit.message, '[atomcode-offline-account]')))))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      AIGX_ATOMCODE_RUN_ACCOUNT: ${{ inputs.offline_account == true || contains(github.event.head_commit.message, '[atomcode-offline-account]') }}
+      AIGX_ATOMCODE_RUN_ACCOUNT: >-
+        ${{ (github.event_name == 'workflow_dispatch' && inputs.offline_account == true) ||
+            (github.event_name == 'push' && contains(github.event.head_commit.message, '[atomcode-offline-account]')) }}
+      AIGX_ATOMCODE_RUN_PRODUCTION_WORKER: >-
+        ${{ github.event_name == 'pull_request' ||
+            (github.event_name == 'workflow_dispatch' && inputs.production_worker_metadata == true) }}
       OCI_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +72,9 @@ jobs:
             'https://github.com/ProvidersPlugin/Agent2Providers/releases/download/v3.5.0-beta.2/agent2api-wasm-atomcode-0.1.0-beta.2-wasm32-unknown-unknown.zip'
           printf '%s  %s\n' 3a507e30bc32df58335e904c961f57f08203fe48dd159f363b70b4ced781c3ce "$stage/original.zip" |
             sha256sum --check --strict
-          python3 - "$stage" "$AIGX_ATOMCODE_RUN_ACCOUNT" <<'PY'
+          capture=false
+          if [[ "$AIGX_ATOMCODE_RUN_ACCOUNT" == true || "$AIGX_ATOMCODE_RUN_PRODUCTION_WORKER" == true ]]; then capture=true; fi
+          python3 - "$stage" "$capture" <<'PY'
           import hashlib, json, re, stat, sys, zipfile
           from pathlib import Path, PurePosixPath
           stage = Path(sys.argv[1])
@@ -124,10 +147,61 @@ jobs:
                   pinned.chmod(0o444)
           print(f"atomcode-original-static-evidence version=0.1.0-beta.2 wasm_bytes={count} wasm_sha256={digest.hexdigest()} declared_capabilities={len(expected)} verified=false")
           PY
-          rm -- "$stage/original.zip"
-          if [[ "$AIGX_ATOMCODE_RUN_ACCOUNT" == true ]]; then trap - EXIT; fi
+          if [[ "$AIGX_ATOMCODE_RUN_PRODUCTION_WORKER" != true ]]; then rm -- "$stage/original.zip"; fi
+          if [[ "$capture" == true ]]; then trap - EXIT; fi
       - uses: dtolnay/rust-toolchain@stable
-        if: env.AIGX_ATOMCODE_RUN_ACCOUNT == 'true'
+        if: env.AIGX_ATOMCODE_RUN_ACCOUNT == 'true' || env.AIGX_ATOMCODE_RUN_PRODUCTION_WORKER == 'true'
+      - name: Read fixed AtomCode metadata through the real worker with zero host access
+        if: env.AIGX_ATOMCODE_RUN_PRODUCTION_WORKER == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$AIGX_ATOMCODE_STAGE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export CARGO_TARGET_DIR="$stage/target"
+          export AIGX_TEST_ATOMCODE_ORIGINAL_ZIP="$stage/original.zip"
+          cargo test --locked --bin aigx pinned_original_atomcode_inactive_assembly_when_supplied \
+            -- --ignored --nocapture 2>&1 | tee "$stage/inactive-assembly.log"
+          grep -F 'pinned-original-atomcode-inactive-assembly: no worker invoked, no route' "$stage/inactive-assembly.log"
+          rm -- "$AIGX_TEST_ATOMCODE_ORIGINAL_ZIP"
+          unset AIGX_TEST_ATOMCODE_ORIGINAL_ZIP
+          cargo build --locked --bin aigx
+          context="$stage/worker-image"
+          mkdir -- "$context"
+          install -m 0555 "$CARGO_TARGET_DIR/debug/aigx" "$context/aigx"
+          cmp -- "$context/aigx" "$CARGO_TARGET_DIR/debug/aigx"
+          printf 'FROM %s\nCOPY --chmod=0555 aigx /aigx\n' "$OCI_IMAGE" > "$context/Dockerfile"
+          docker pull --platform linux/amd64 "$OCI_IMAGE"
+          image="aigx-atomcode-worker-evidence:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          id=""
+          cleanup() {
+            if [[ -n "$id" ]]; then timeout 20s docker rm --force "$id" >/dev/null || true; fi
+            timeout 20s docker image rm "$image" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker build --platform linux/amd64 --network none --pull=false -t "$image" "$context"
+          id="$(docker create -i --platform linux/amd64 --pull never --network none --ipc none \
+            --cgroupns private --read-only --user 65534:65534 --cap-drop ALL \
+            --security-opt no-new-privileges=true --pids-limit 64 --cpus 1 \
+            --memory 384m --memory-swap 384m --no-healthcheck \
+            --env HOME=/nonexistent --entrypoint /aigx "$image" --internal-aigx-plugin-worker-v1)"
+          docker inspect "$id" | python3 -I -c '
+          import json,sys
+          [d]=json.load(sys.stdin)
+          h,c=d["HostConfig"],d["Config"]
+          assert c["User"]=="65534:65534" and c["Entrypoint"]==["/aigx"]
+          assert c["Cmd"]==["--internal-aigx-plugin-worker-v1"] and c["OpenStdin"] and not c["Tty"]
+          assert h["NetworkMode"]==h["IpcMode"]=="none" and h["CgroupnsMode"]=="private"
+          assert h["ReadonlyRootfs"] and not h["Privileged"] and not d["Mounts"]
+          assert h["CapDrop"]==["ALL"] and not h["CapAdd"]
+          assert set(h["SecurityOpt"])=={"no-new-privileges=true"}
+          assert h["PidsLimit"]==64 and h["NanoCpus"]==10**9
+          assert h["Memory"]==h["MemorySwap"]==384*1024**2
+          '
+          timeout --kill-after=5s 75s python3 -I tests/fixtures/atomcode_production_worker.py \
+            "$id" "$stage/verified-atomcode.wasm" | tee "$stage/production-worker.log"
+          test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")" = "exited 0"
+          grep -Fx 'pinned-atomcode-production-worker-metadata-verified host_calls=0 runtime_authorized=false' "$stage/production-worker.log"
       - name: Build the exact account test from this commit
         if: env.AIGX_ATOMCODE_RUN_ACCOUNT == 'true'
         shell: bash
