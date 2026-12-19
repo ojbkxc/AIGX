@@ -34,8 +34,9 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
   `permissions` 构建；未声明能力/来源/根目录一律拒绝。Provider 宿主只实现
   `clock`、`runtime.*`、`random`、`http.*`(仅 https + 声明 origins + 公网 DNS
   检查、不跟随重定向)、`stream.*`(需事件 sink + `chat.stream.v1`)、只读注入
-  `account.get`；`account.update`/`state.*` 返回 `unimplemented`，文件/环境/凭据
-  访问在结构上不存在。Task 宿主限制 `domains<=32`（禁止私有/回环/本机名）、
+  `account.get`；声明 `accounts.cas.v1` 且携带 InvocationContext 时
+  `account.update` 走服务端账号库 CAS（`SealedProviderAccountBook::update_credential_material`），
+  `state.*` 仍返回 `unimplemented`，文件/环境/凭据访问在结构上不存在。Task 宿主限制 `domains<=32`（禁止私有/回环/本机名）、
   storage 256 键/256 KiB、HTTP 2 MiB、notify/captcha 必须声明且未配置宿主时
   永不伪报成功。Collector 宿主离线、`PathGuard` 拒绝 `..`、相对路径、符号链接
   逃逸与字符串前缀伪兄弟目录，SQL 仅 SELECT/WITH、无注释/分号/写关键字，必要时
@@ -195,9 +196,12 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
   - `AccountResolvingHostBridge` / `provider_host_bridge(policy, accounts)`：
     只对声明 `accounts.cas.v1` 的 provider 家族、且携带 InvocationContext 的
     `account.get` 调用 resolver；缺失上下文/未声明能力/解析失败返回 `forbidden`；
-    `account.update`、`state.get`、`state.compare_exchange` 固定返回
-    `unimplemented`（不绕过 P4 账号库 CAS/generation 围栏）；其余 `clock.*`、
-    `http.*`、`stream.*`、`log.write` 等委托 `ProviderHost`。
+    `account.update` 仅在声明 `accounts.cas.v1` 且携带匹配 InvocationContext 时
+    调用 `SealedProviderAccountBook::update_credential_material`（expect/secret/public
+    校验与大小上限，返回 `{"updated": bool}`，错误固定不泄漏），`state.get`、
+    `state.compare_exchange` 仍固定返回 `unimplemented`（不绕过 P4 账号库
+    CAS/generation 围栏）；其余 `clock.*`、`http.*`、`stream.*`、`log.write`
+    等委托 `ProviderHost`。
 - 凭据边界（如实说明）：凭据不会进入 invocation params、worker 环境变量、日志
   或浏览器响应；P4 sealed store 与解封密钥只存在于父进程。由于 A2A provider ABI
   规定 `account.get` 必须向插件返回账号记录（含 `secret`）才能让原始插件构造
@@ -236,29 +240,27 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
 3. 喜鹊提供商脚本缺少固定 Bun 脚本宿主，保持 `blocked`。
 4. 本地无 Rust 编译环境，全部 Rust 验证依赖 CI；`tests/plugin_runtime_worker_process.rs`
    依赖 CI 的 `CARGO_BIN_EXE_aigx`。
-5. **装配接线仍需集成层调用**：P2 插件中心不保存原包/模块字节（仅审批元数据），
-   bootstrap/安装完成后必须把已批准版本的 `archive_sha256`/`module_sha256`/
-   `permissions_policy` 与真实包字节（或受控路径）交给
-   `install_approved_runner(_global)`；无字节时保持未安装/`blocked`，不得激活。
-   真实原包接入后还需在 CI/验收环境做端到端验证。
-6. **P4 适配器实现**：`SealedProviderAccountBook` 需由 `provider_accounts` 侧实现
-   （活跃/过期/来源锁 + `reveal_credential`）并注入 `provider_host_bridge`；
-   当前主分支尚未落地该胶水，未注入时不返回任何账号记录（fail closed）。
-   `account.update`/`state.*` 仍为 `unimplemented`：若原包在 `token.refresh` 中
-   依赖 `account.update` 写回新凭据，需要在 P4 账号库 CAS 接口上补齐宿主侧
-   update 适配（并保持 generation/revision 围栏），否则续期插件链路可能失败。
+5. **【已接线】装配与制品持久化**：`ArtifactStore` 将已校验 ZIP/WASM 按内容寻址
+   落盘到 `data_dir/plugin-artifacts/{archives,modules}`（原子写、拒绝 symlink/
+   穿越、读取重算摘要）；审批/启用/升级/回滚/卸载通过 `runner_install` 同步
+   `global_registry`，bootstrap 也会在本地 SQLite 下装配已启用安装。无字节或
+   摘要不符时仍 fail-closed。
+6. **【已接线】P4 适配器与 account.update**：`provider_accounts` 已实现
+   `SealedProviderAccountBook`（active/generation/过期/来源锁 + 解密规范化账号记录 +
+   `update_credential_material_at` CAS 回写）并注入 `provider_host_bridge`；
+   `login.interaction`/`login.callback` 解析与 `login.callback` 调用已接入登录
+   driver（`state.*` 仍为 `unimplemented`）。
 7. **P5 统一**：`checkin_runtime.rs` 目前有私有的 `CheckinAccountRecords`/
    `AccountResolvingHostBridge`/`provider_host_bridge` 实现；合并后应改为复用
    `plugin_runtime::assembly` 的 `RuntimeAccountResolver` 与
    `provider_host_bridge`（带 `accounts.cas.v1` 能力检查），避免两套解析语义。
 8. **凭据送 worker 的 ABI 取舍**：见第 6 节末尾；如需“明文凭据绝不进入 worker
    内存”则必须改为宿主侧按插件注入上游凭据，超出通用 A2A 插件 ABI。
-9. **批准 runner 安装入口缺失**：插件中心 `install_approved` 只持久化审批元数据
-   （`archive_sha256`/`module_sha256`/`permissions`），预览阶段下载的 ZIP/WASM 字节
-   不落盘；离线原包 CLI 也只核验保管目录字节，不安装 runner。bootstrap 已能选择
-   runtime transport，但在接入原始 ZIP/WASM 字节存储或受控离线安装入口前，global
-   registry 仍为空，`runner_unavailable`/`UnavailablePluginTransport` 是如实结果，
-   不得用合成包伪造安装。
+9. **【已接线】批准 runner 安装入口**：插件中心审批落盘 ZIP/WASM 字节并通过
+   `runner_install` 装配 `global_registry`（`provider_wasm` 用
+   `install_approved_provider_runner(_global)` + `ProviderAccountBook`，其他族用
+   Task/Collector 宿主）；bootstrap 同步已启用安装。未安装或已卸载时仍如实返回
+   `runner_unavailable`/`not_ready`。
 
 ## 9. P7 运行时路由传输与 bootstrap 选择
 
@@ -300,8 +302,8 @@ Magpie 中间件/页面扩展 `@magpie-community/middleware-session-title`。
 - bootstrap：`AIGX_PLUGIN_ROUTE_UPSTREAM` 非空仍走原 `HttpPluginTransport`（隔离验收
   路径不变）；未设置时若 `global_registry()` 已有 Wasm provider runner 安装记录，
   使用 `RuntimePluginTransport` + `StoredRouteAccounts`，否则保持
-  `UnavailablePluginTransport`。runner 安装/boot 装配需发生在构造 `AppState` 之前
-  （当前尚无批准字节安装入口，见第 8 节）。
+  `UnavailablePluginTransport`。runner 安装/boot 装配在构造 `AppState` 之前由
+  bootstrap 同步已启用安装（见第 8 节）。
 - 账号解析 HostBridge 接线 helper（依赖 `SealedProviderAccountBook` trait）：
   `install_approved_provider_runner(&registry, ApprovedRunnerInstall, Arc<B>, activate)`
   / `install_approved_provider_runner_global(...)` 会用

@@ -7,16 +7,42 @@
 
 ## 0. 结论（发版门禁）
 
-**#9 验收未通过发版门禁；#10 不得打 tag / 创建 GitHub Release。** 关键阻塞：
+**2026-12-19 W2 复核**：产品实现阻塞 #2/#3/#4/#5 已解除并通过真实后端 e2e；
+#1 的真实 AtomCode 原包 ZIP 已完成「源→校验→批准→启用→停用→重新启用→卸载」并
+由真实 Wasm 运行器装配（`workflow_dispatch` run `50436335389` success），但原包
+真实账号的登录/续期/签到/模型同步/客户调用仍需真实凭据，未在本轮执行；#6 范围
+阻塞（Magpie 无 Bun 宿主、CodeArts 被 A2A 拒绝、AI Status Watch ZIP/Claude Code
+缺固定摘要、多实例/PostgreSQL 元数据 503）仍在。**本轮未打新 tag/发布/部署生产。**
+阻塞项现状（2026-12-19 复核）：
 
-1. **真实原包链路 BLOCKED**：本机无当前 `main` 的后端二进制且按约定不本地编译 Rust；仓库/CI 的 `e2e-browser` 也只使用合成来源锁与可注入 HTTP 插件上游。未改动原包（AtomCode / DeepSeek Web / AI Status Watch / Claude Code / Magpie LiteLLM）未在任何真实后端完成「安装→登录→签到/同步→发布→客户调用→撤销/回滚」验收；兼容矩阵「通过」仍为 **0**。
-2. **已批准原包字节不落盘，运行器无法装配**：`global_registry` 无任何已安装 provider runner，bootstrap 对登录/签到/路由/模型验证均如实 fail-closed（`not_ready` / `runner_unavailable` / `UnavailablePluginTransport`），真实原包登录/续期/签到/转发/取消未端到端验证（`src/plugin_runtime/assembly.rs`、`src/app/bootstrap.rs:676-712,1293-1297`）。
-3. **插件驱动的模型同步与真实运行器未接线**：`POST /api/plugins/accounts/pre-enrollments/:id/catalog/sync` 只记录调用方提交的 `synced/failed` 结果，不调用运行器 `models.list`（`src/plugin_package/account_registry.rs:1416`）；`account.update` HostBridge 固定 `unimplemented`（`docs/PLUGIN-RUNTIME-ISOLATION.md` §6）；`login.interaction` / `login.callback` 未接入（`login.submit` Form 链路已有）。
-4. **真实后端 e2e 覆盖缺口**：`run-browser-e2e.mjs` 未调用插件中心 `POST /api/plugins/sources*` / `installs*`（源添加、批准安装、启停、升级、回滚）与 `/api/plugins/checkins*`；新插件页面（`/plugin-center`、`/plugin-compatibility`、PluginCenter/ProviderAccounts/Checkin 组件）只经过 API 桩/stateful mock 的 Playwright，真实后端 UI 点击流未验收。
-5. **风险（非默认行为）**：默认配置下 `plugin_account_registry_local=false`，原生路由确认无额外运行器调用/查库；但显式开启 `AIGX_PLUGIN_ACCOUNT_REGISTRY=local_metadata_single_instance` 后，**每个原生对话请求与模型列表/详情请求**都会同步查一次 SQLite `kv`（`plugin_account_pre_enrollments:v1`）并校验整簿（`src/api/openai/resolve.rs:1389-1397,1730`、`src/api/openai/models.rs:126,725`、`src/plugin_package/account_registry.rs:1914-1950`、`src/storage/sqlite.rs:114-123`）。无缓存/快照、无计数回归测试。
-6. **范围阻塞**：Magpie 无固定 Bun 宿主（`blocked`）；CodeArts 被 A2A v3.7.2 拒绝；AI Status Watch ZIP 与 Claude Code 采集器无固定原包 ZIP 摘要；`AIGX_PLUGIN_ACCOUNT_REGISTRY` 仅本地单实例 SQLite 元数据，多实例/PostgreSQL 元数据接口返回 503。
-
-> 已解除（历史阻塞 #4）：数据库（PostgreSQL）专项 e2e 证据已在 `main` `803042e35`（产品代码 = `f7cb56102`）通过 `workflow_dispatch` 重跑成功——run `50380014841`，job `155429826762`，`2026-12-18T20:17:09Z–20:21:11Z`（https://github.com/ojbkxc/AIGX/actions/runs/50380014841 ）。此前 `ca3b7a2055` 的失败 run `50357308118` 为中间提交历史，不再构成阻塞。
+1. ~~**已批准原包字节不落盘，运行器无法装配**~~（2026-12-19 解除）：`ArtifactStore`
+   内容寻址落盘已校验 ZIP/WASM，审批/启用/升级/回滚/卸载与 bootstrap 通过
+   `runner_install` 装配 `global_registry`；真实后端 e2e 验证 toy 包与真实 AtomCode
+   ZIP 的运行器附加/授权状态与卸载 fail-closed。
+2. ~~**插件驱动的模型同步与真实运行器未接线**~~（2026-12-19 解除）：
+   `catalog/sync` 仅接受两个修订号，服务端解析预登记映射后经已安装 runner 调用
+   `models.list` 并校验模型清单（失败固定码 `account_unavailable`/
+   `runner_unavailable` 等）；`account.update` CAS 宿主桥与 `login.interaction`/
+   `login.callback`（含 API `callback_url`）已接线；`state.*` 仍为 `unimplemented`。
+   前端登录挑战已支持 `awaiting_callback` 的继续检查与表单输入，但回调 URL 提交
+   按钮/真实后端插件管理页点击流仍未补。
+3. ~~**真实后端 e2e 覆盖缺口**~~（2026-12-19 部分解除）：
+   `tests/e2e/plugin-lifecycle.mjs` 已在 `e2e-browser` 真实后端覆盖
+   `/api/plugins/sources*`、`/installs*`、`/provider-accounts*`、`/checkins*`、
+   预登记映射与 `catalog/sync`、升级/回滚/卸载与 401/403；新插件页面的真实后端
+   浏览器点击流仍只有 Playwright API 桩/mock。
+4. ~~**风险（非默认行为）**~~（2026-12-19 解除）：`account_registry` 增加按
+   `FileStore::cache_id` 隔离的已校验 Book 缓存，热读路径命中缓存，7 个写路径成功
+   后失效，并有多 store 隔离与 `get_calls` 计数回归测试。
+5. **范围阻塞（仍在）**：Magpie 无固定 Bun 宿主（`blocked`）；CodeArts 被 A2A
+   v3.7.2 拒绝；AI Status Watch ZIP 与 Claude Code 采集器无固定原包 ZIP 摘要；
+   `AIGX_PLUGIN_ACCOUNT_REGISTRY` 仅本地单实例 SQLite 元数据，多实例/PostgreSQL
+   元数据接口返回 503。
+6. **真实原包账号链路（仍在）**：AtomCode 原包安装生命周期已通过，但上游包内嵌
+   `pack.json` 签名覆盖其自身内容布局，AIGX 无法在无官方公钥时验证；e2e 用临时
+   测试密钥对归档摘要提供 detached catalog 签名并在 source `trusted_keys` 信任后
+   验证 `signature_state=verified`。真实原包账号的登录/续期/签到/模型同步/客户
+   路由仍需真实凭据在隔离环境执行。
 
 ## 1. CI 证据（被测提交 `f7cb56102` / 报告提交 `803042e35`（产品代码相同），实查 GitHub Actions API）
 
@@ -59,6 +85,8 @@
 | 原包摘要核对（临时目录 `D:/tmp/verifier-originals`，不入库） | `curl` 下载 + `sha256sum` | AtomCode ZIP `3a507e30…c3ce`、DeepSeek Web ZIP `ebe80068…b3b`、Magpie LiteLLM tgz `2cf8727c…f7`、AI Status Watch `script.js` `a40a225d…5c8`，**均与 `frontend/src/lib/plugin-compatibility.json` 固定摘要一致**；仅证明来源可达/摘要正确，不构成运行验收 |
 
 ## 3. 逐项验收矩阵
+
+> 2026-12-19 W2 复核：本表保留 2026-12-18 原始快照；当前实现与 e2e 证据见 §0 与 §7。
 
 状态口径：PASS = 真实/托管实测通过；PARTIAL = 仅合成夹具或单测/桩覆盖，不满足完整验收；BLOCKED = 缺原包字节/运行器/环境；FAIL = 实测失败。
 
@@ -123,3 +151,25 @@
 - 容器镜像：tag 推送触发 `Docker Publish`，构建推送 `docker.io/ojbkxc/aigx`（`linux/amd64` + `linux/arm64`，tag/latest/sha），核对 Docker Hub 凭据为仓库 Secrets，不硬编码。
 - 回滚步骤：按 `DEPLOYMENT.md`「回滚到旧版本」——应用内 `POST /api/update/rollback`（`aigx.bak`/`static.bak` 仅保留一代），手动回滚用备份；Docker 部署回退旧镜像 tag；不触碰生产渠道/凭据/部署。
 - 本验收文档与上述阻塞未解除前，**不得打 tag、不得公开 Release、不得部署生产**。
+
+
+## 7. 2026-12-19 W2 实现与复核证据
+
+- 产品提交：`main` `1d525662f`（含 W2-a~e 实现、clippy/测试修复、真实后端 e2e 与原包夹具修复）。
+- CI（push）：run `50436318442`（`1d525662f`）全部 job success：lint（fmt+clippy）、
+  cargo test（含 `Verify release build`）、6 组 `cargo check`、build frontend、e2e
+  playwright、route inventory gate、cargo audit。
+- e2e-browser（push）：run `50436318386` success（job `155621711109`），真实后端
+  执行 `plugin-lifecycle.mjs` 合成 provider 全链路与原有浏览器/API 段。
+- e2e-browser（workflow_dispatch，`plugin_original_e2e=true`）：run `50436335389`
+  success（job `155621773242`，`2026-12-19T03:13:59Z–03:22:06Z`）；日志含
+  `PASS — 真实 AtomCode 原包（固定 SHA-256）经源/校验/批准/启用/停用/卸载真实运行器装配`。
+- 原包证据口径：AtomCode ZIP `3a507e30…c3ce` 字节与固定摘要一致；因官方公钥未发布，
+  e2e 以临时 ed25519 测试密钥签发 detached catalog 签名（覆盖 ZIP 摘要），在源配置
+  `trusted_keys` 信任该密钥后 `signature_state=verified`；不宣称官方签名已验证，也不
+  宣称真实账号登录/签到/路由已通过。
+- 本轮 e2e 覆盖：自定义源 PUT/refresh（含 stale 409）、verify（toy 1.0.0/1.0.1 与
+  AtomCode）、approve（无确认 409 `unsigned_acknowledgement_required`）、enable/
+  disable/re-enable/upgrade/rollback/uninstall、source-locks 上传、provider account
+  login 轮询/续期/无泄漏、预登记映射 `models.list` 同步与无映射/卸载后固定失败码、
+  checkin 能力/计划/手动去重/历史/verify 404、401/403 管理边界。
