@@ -1629,7 +1629,7 @@ fn paths_settings_ops() -> Value {
             "get": op("插件", "列出管理员配置的 HTTPS 插件源、可信公钥与目录快照（不批准安装）")
         },
         "/api/plugins/sources/{id}": {
-            "put": op_body("插件", "创建或修订 HTTPS 插件源配置（需 expected_revision）", "url, trusted_keys[], expected_revision")
+            "put": op_body("插件", "创建或修订 HTTPS 插件源配置（签名模式仅创建时选择，需 expected_revision）", "url, trusted_keys[], signature_format?, expected_revision")
         },
         "/api/plugins/sources/{id}/refresh": {
             "post": op_body("插件", "服务端拉取并保存源目录快照（单进程配额、大小上限与超时）", "expected_revision")
