@@ -1536,6 +1536,10 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins/accounts/{id}/schedule": {
             "put": op_body("插件", "保存上游账号签到计划；自动签到默认关闭，仅支持签到的账号可开启", "{expected_account_revision, expected_plan_revision, cron, timezone, auto_enabled}")
         },
+        "/api/plugins/checkins/accounts/{id}/calendar-window": {
+            "get": op_params("插件", "读取此账号实际保存的日历窗口与下次执行时间；不是 Cron 预测", &[path_param("id")]),
+            "put": op_body("插件", "明确启用/关闭日历签到窗口；按账号本地日期分散执行，错过不补签；不处理滚动奖励", "{expected_account_revision,expected_plan_revision,timezone,enabled,window:{start_minute,end_minute}}")
+        },
         "/api/plugins/checkins/accounts/{id}/capability": {
             "put": op_body("插件", "记录观察到的 provider.info 签到能力声明（不是运行授权）", "{expected_account_revision, declared_checkin, declared_claims}")
         },
@@ -2089,6 +2093,10 @@ mod tests {
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
         add("/api/plugins/checkins/accounts/{id}/capability", &["put"]);
+        add(
+            "/api/plugins/checkins/accounts/{id}/calendar-window",
+            &["get", "put"],
+        );
         add("/api/plugins/checkins/accounts/{id}/verify", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/history", &["get"]);
         add("/api/plugins/route-network", &["get"]);

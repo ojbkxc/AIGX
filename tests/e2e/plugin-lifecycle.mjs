@@ -882,6 +882,29 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     'verify must not fabricate success for an already confirmed occurrence');
   log('PASS — 来源锁、映射账号 models.list 同步/无映射失败固定码、签到能力/计划/手动去重/历史');
 
+  const windowPath = `/api/plugins/checkins/accounts/${mappedPre.id}/calendar-window`;
+  const windowBody = {
+    expected_account_revision: mappedPre.revision, expected_plan_revision: scheduleOff.account.plan.revision,
+    enabled: true, timezone: 'Asia/Shanghai', window: { start_minute: 0, end_minute: 1439 },
+  };
+  assert.equal((await data('GET', windowPath)).status, 'no_current_window');
+  const savedWindow = await data('PUT', windowPath, windowBody);
+  assert.equal(savedWindow.status, 'planned');
+  assert.equal(savedWindow.catch_up, false);
+  assert.equal(savedWindow.rolling_windows_supported, false);
+  assert.ok(savedWindow.calendar.next.at_utc_ms > Date.now(), 'never ask a provider to catch up an elapsed window');
+  assert.deepEqual((await data('GET', windowPath)).calendar.next, savedWindow.calendar.next, 'reading the page must not redraw the planned minute');
+  assert.equal((await request('PUT', windowPath, windowBody)).status, 409);
+  const canceledWindow = await data('PUT', windowPath, {
+    ...windowBody, enabled: false, expected_plan_revision: savedWindow.calendar.plan_revision,
+  });
+  assert.equal(canceledWindow.status, 'disabled');
+  assert.equal(canceledWindow.calendar.next, null);
+  assert.equal((await data('GET', windowPath)).calendar.next, null);
+  assert.equal((await request('PUT', windowPath, windowBody)).status, 409, 'stale client must not recreate a canceled window');
+  const afterWindow = await data('GET', `/api/plugins/checkins/accounts/${mappedPre.id}/history?limit=50`);
+  assert.equal(afterWindow.history.filter(e => e.outcome === 'dispatched').length, 1);
+
   // ── 5. Disable/enable fence, upgrade, rollback, uninstall ────────────
   const gateAccount = await createProviderAccount(channel.id, 'tenant-gate');
   assert.equal(gateAccount.status, 'pending_login');
@@ -1047,6 +1070,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['GET', '/api/plugins/sources'],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
+    ['GET', windowPath],
+    ['PUT', windowPath, windowBody],
     ['POST', previewPath, { accounts: [selected] }],
     ['POST', batchPath, { accounts: [{ ...selected, fence }] }],
     ['PUT', `${sourcePath('e2e-forbidden-source')}`, { url: sourceUrl, expected_revision: 0 }],
