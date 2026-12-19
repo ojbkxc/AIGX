@@ -426,6 +426,10 @@ mod tests {
             ("worker_crashed", "worker_failed"),
             ("host_call", "worker_failed"),
         ] {
+            // Reinstall per case so repeated runner failures do not trip the
+            // registry failure threshold and mask the code mapping under test.
+            cleanup(&fixture);
+            install(&fixture, runner.clone());
             runner.set_result(Err(RuntimeFailure::new(
                 runtime_code,
                 "catalog-secret-marker detail",

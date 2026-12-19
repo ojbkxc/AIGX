@@ -167,7 +167,11 @@ impl ArtifactStore {
                 if meta.file_type().is_symlink() || !meta.is_file() {
                     return Err(ArtifactError::UnsafePath);
                 }
-                let existing = read_bounded_file(&target, bytes.len())?;
+                let existing = match read_bounded_file(&target, bytes.len()) {
+                    Ok(existing) => existing,
+                    Err(ArtifactError::TooLarge) => return Err(ArtifactError::DigestMismatch),
+                    Err(error) => return Err(error),
+                };
                 if existing.len() != bytes.len() || sha256_hex(&existing) != digest {
                     return Err(ArtifactError::DigestMismatch);
                 }

@@ -3018,6 +3018,7 @@ impl ProviderAccountBook {
     /// Server-side CAS update for the runtime `account.update` host call.
     /// Returns `Ok(true)` on commit, `Ok(false)` when the expected secret does
     /// not match, and a fixed non-leaking error string for every other failure.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_credential_material_at(
         &self,
         tenant_id: &str,

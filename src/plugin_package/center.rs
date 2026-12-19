@@ -703,6 +703,7 @@ pub(crate) struct Registry<'a> {
 }
 
 impl<'a> Registry<'a> {
+    #[cfg(test)]
     pub(crate) fn new(store: &'a FileStore) -> anyhow::Result<Self> {
         anyhow::ensure!(store.is_local_sqlite(), Refusal::Storage);
         Ok(Self {

@@ -859,6 +859,7 @@ mod tests {
     #[tokio::test]
     async fn loopback_fetch_override_serves_direct_http_only_when_enabled() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::install_rustls_provider_for_tests();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

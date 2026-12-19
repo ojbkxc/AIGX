@@ -390,8 +390,8 @@ pub trait RuntimeAccountResolver: Send + Sync {
 /// - [`update_credential_material`](Self::update_credential_material) to the
 ///   server-side `update_credential_cas` (`Updated => true`, `NotUpdated =>
 ///   false`).
-/// All operations must fail closed on any mismatch or storage error; errors
-/// must never embed credential material or parameters.
+///   All operations must fail closed on any mismatch or storage error; errors
+///   must never embed credential material or parameters.
 pub trait SealedProviderAccountBook: Send + Sync {
     fn eligible_provider(
         &self,
