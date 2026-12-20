@@ -13,6 +13,7 @@ import {
   buildFingerprintRecord,
   candidateScoreText,
   displayFingerprintCandidates,
+  fingerprintRefreshFailure,
   formatFingerprintTime,
   formatProbabilityPct,
   isFingerprintStaleRecord,
@@ -208,6 +209,37 @@ describe('modelFingerprint — 纯函数口径', () => {
   });
 });
 
+describe('fingerprintRefreshFailure — 刷新失败原因口径', () => {
+  it('reports failures even when an old ready bank is kept, but not for "already latest"', () => {
+    expect(fingerprintRefreshFailure({
+      updated: false,
+      message: '拉取指纹参考库失败：timeout',
+      status: { ready: true, error: '拉取指纹参考库失败：timeout' },
+    })).toBe('拉取指纹参考库失败：timeout');
+    // 旧后端/缺 status.error 时，updated:false 的非「已是最新」文案仍视为失败
+    expect(fingerprintRefreshFailure({
+      updated: false,
+      message: '拉取指纹参考库失败：timeout',
+      status: { ready: true },
+    })).toBe('拉取指纹参考库失败：timeout');
+    expect(fingerprintRefreshFailure({
+      updated: false,
+      message: '本地指纹库已是最新版本',
+      status: { ready: true, error: null },
+    })).toBe('');
+    expect(fingerprintRefreshFailure({
+      updated: true,
+      message: '指纹库已就绪（共 120 个基准模型）',
+      status: { ready: true, error: null },
+    })).toBe('');
+    expect(fingerprintRefreshFailure({
+      updated: false,
+      message: '拉取指纹参考库失败：x',
+      status: { ready: false, error: null },
+    })).toBe('拉取指纹参考库失败：x');
+  });
+});
+
 describe('modelFingerprintStore — 读取 / 固化 / 删除', () => {
   it('loads records, persists a record and removes it via the records endpoints', async () => {
     const initial = {
@@ -233,6 +265,21 @@ describe('modelFingerprintStore — 读取 / 固化 / 删除', () => {
     const delRes = await removeFingerprintRecord('p', 'm');
     expect(delRes).toMatchObject({ ok: true, deleted: true });
     expect(delSpy).toHaveBeenCalledWith({ provider: 'p', model: 'm' });
+    expect(getFingerprintRecord('p', 'm')).toBeUndefined();
+  });
+
+  it('reports deleted:false from the server instead of claiming a deletion', async () => {
+    vi.spyOn(api, 'getFingerprintRecords').mockResolvedValue({
+      records: [{
+        provider: 'p', model: 'm', verdict: 'match', top_model: 'GPT-4o', probability: 0.9,
+        summary: '', reference_model: null, bank_built_at: '2026-12-01', updated_at_ms: 1,
+      }],
+      bank_built_at: '2026-12-01',
+    } as never);
+    await loadFingerprintRecords();
+    vi.spyOn(api, 'deleteFingerprintRecord').mockResolvedValue({ deleted: false } as never);
+    const res = await removeFingerprintRecord('p', 'm');
+    expect(res).toMatchObject({ ok: true, deleted: false });
     expect(getFingerprintRecord('p', 'm')).toBeUndefined();
   });
 
@@ -537,5 +584,101 @@ describe('ModelManage — 单模型行为指纹检测', () => {
     expect(within(dialog).getByTestId('fp-round-2')).toHaveTextContent('探针 2 · FR');
     expect(within(dialog).getByTestId('fp-probability')).toHaveTextContent('88.0%');
     expect(within(dialog).queryByTestId('fp-supplement')).toBeNull();
+  });
+
+  it('shows delete errors even when no analysis was run in this dialog session', async () => {
+    mockBank(true);
+    vi.spyOn(api, 'getFingerprintRecords').mockResolvedValue({
+      records: [{
+        provider: 'openai_compatible',
+        model: 'alpha-model',
+        verdict: 'drift',
+        top_model: 'Old-Model',
+        probability: 0.5,
+        summary: '旧记录仍在',
+        reference_model: null,
+        bank_built_at: '2026-12-01',
+        updated_at_ms: Date.now() - 60_000,
+      }],
+      bank_built_at: '2026-12-01',
+    } as never);
+    vi.spyOn(api, 'deleteFingerprintRecord').mockRejectedValue(
+      Object.assign(new Error('Forbidden'), { status: 403 }),
+    );
+
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId(`fp-cell-${KEY_ALPHA}`)).toHaveTextContent('存在漂移'));
+    const dialog = await openFingerprintDialog();
+    await waitFor(() => expect(within(dialog).getByTestId('fp-bank-state')).toHaveTextContent('指纹库就绪'));
+    // 本会话尚未运行检测（无 analysis / fp-result），删除失败仍必须可见
+    expect(within(dialog).queryByTestId('fp-result')).toBeNull();
+    expect(within(dialog).getByTestId('fp-saved-record')).toHaveTextContent('旧记录仍在');
+
+    fireEvent.click(within(dialog).getByTestId('fp-delete-record'));
+    await waitFor(() => expect(within(dialog).getByTestId('fp-record-error')).toHaveTextContent('Forbidden'));
+    expect(within(dialog).getByTestId('fp-record-error')).toHaveAttribute('role', 'alert');
+    // 失败不删本地记录，且同时给出 toast
+    expect(within(dialog).getByTestId('fp-saved-record')).toHaveTextContent('旧记录仍在');
+    expect(within(screen.getByRole('region', { name: '通知' })).getByText('Forbidden')).toBeInTheDocument();
+  });
+
+  it('reports a not-found message instead of "deleted" when the server returns deleted:false', async () => {
+    mockBank(true);
+    vi.spyOn(api, 'getFingerprintRecords').mockResolvedValue({
+      records: [{
+        provider: 'openai_compatible',
+        model: 'alpha-model',
+        verdict: 'drift',
+        top_model: 'Old-Model',
+        probability: 0.5,
+        summary: '旧记录仍在',
+        reference_model: null,
+        bank_built_at: '2026-12-01',
+        updated_at_ms: Date.now() - 60_000,
+      }],
+      bank_built_at: '2026-12-01',
+    } as never);
+    const del = vi.spyOn(api, 'deleteFingerprintRecord').mockResolvedValue({ deleted: false } as never);
+
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId(`fp-cell-${KEY_ALPHA}`)).toHaveTextContent('存在漂移'));
+    const dialog = await openFingerprintDialog();
+    await waitFor(() => expect(within(dialog).getByTestId('fp-saved-record')).toHaveTextContent('旧记录仍在'));
+    fireEvent.click(within(dialog).getByTestId('fp-delete-record'));
+    await waitFor(() => expect(del).toHaveBeenCalledWith({ provider: 'openai_compatible', model: 'alpha-model' }));
+    await waitFor(() => expect(screen.getByText('指纹记录不存在或已被删除（未找到）')).toBeInTheDocument());
+    expect(screen.queryByText('已删除固化指纹记录')).toBeNull();
+    await waitFor(() => expect(within(dialog).queryByTestId('fp-saved-record')).toBeNull());
+    expect(within(dialog).queryByTestId('fp-record-error')).toBeNull();
+  });
+
+  it('shows the refresh failure reason while an old ready bank is kept, and stays quiet for already-latest', async () => {
+    mockBank(true);
+    const refresh = vi.spyOn(api, 'refreshFingerprintBank')
+      .mockResolvedValueOnce({
+        updated: false,
+        message: '拉取指纹参考库失败：timeout',
+        status: { ...BANK_READY, error: '拉取指纹参考库失败：timeout' },
+      } as never)
+      .mockResolvedValueOnce({
+        updated: false,
+        message: '本地指纹库已是最新版本',
+        status: { ...BANK_READY, error: null },
+      } as never);
+
+    renderPage();
+    const dialog = await openFingerprintDialog();
+    await waitFor(() => expect(within(dialog).getByTestId('fp-bank-state')).toHaveTextContent('指纹库就绪'));
+    fireEvent.click(within(dialog).getByRole('button', { name: '刷新指纹库' }));
+
+    await waitFor(() => expect(within(dialog).getByTestId('fp-bank-error')).toHaveTextContent('拉取指纹参考库失败：timeout'));
+    // 旧库仍可用：徽标仍「指纹库就绪」、可运行，但失败原因如实显示
+    expect(within(dialog).getByTestId('fp-bank-state')).toHaveTextContent('指纹库就绪');
+    expect(within(dialog).getByTestId('fp-run')).toBeEnabled();
+
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '刷新指纹库' })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole('button', { name: '刷新指纹库' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(dialog).queryByTestId('fp-bank-error')).toBeNull());
   });
 });

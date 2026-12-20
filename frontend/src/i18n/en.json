@@ -11250,5 +11250,6 @@
   "指纹检测服务当前不可用（503）": "Fingerprint detection service is unavailable (503)",
   "指纹检测结果": "Fingerprint detection result",
   "指纹一致": "Fingerprint match",
-  "最接近指纹": "Closest fingerprint"
+  "最接近指纹": "Closest fingerprint",
+  "指纹记录不存在或已被删除（未找到）": "Fingerprint record not found (it did not exist or was already removed)"
 }
