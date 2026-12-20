@@ -12,6 +12,7 @@ import {
   ChevronUp,
   Download,
   DownloadCloud,
+  Fingerprint,
   FlaskConical,
   Image as ImageIcon,
   Lightbulb,
@@ -35,7 +36,24 @@ import PageHeader from '../components/PageHeader';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import ModelTestDialog from '../components/ModelTestDialog';
 import ModelsBatchTestDialog from '../components/ModelsBatchTestDialog';
-import type { BatchTestMode } from '../lib/modelBatchTest';
+import ModelFingerprintDialog from '../components/ModelFingerprintDialog';
+import { blockReasonLabel, verdictLabel } from '../components/ModelsBatchTestRow';
+import {
+  fingerprintBlockReason,
+  isNonChatModel,
+  type BatchTestMode,
+} from '../lib/modelBatchTest';
+import {
+  fingerprintVerdictTone,
+  formatFingerprintTime,
+  formatProbabilityPct,
+} from '../lib/modelFingerprint';
+import {
+  getFingerprintRecord,
+  getFingerprintStoreState,
+  loadFingerprintRecords,
+  useFingerprintStoreState,
+} from '../lib/modelFingerprintStore';
 import ModelCapabilityDialog from '../components/ModelCapabilityDialog';
 import ModelDrawer from '../components/ModelDrawer';
 import { fmtCompact, isAdmin } from '../lib/utils';
@@ -315,10 +333,13 @@ interface MmRowProps {
   row: ManagedModel;
   visibleCols: AnyCol[];
   isSelected: boolean;
+  /** 已固化指纹缓存 revision：primitive 变化时让 memo 行重渲染（指纹列内容随之刷新） */
+  fpRevision: number;
   callbacks: React.MutableRefObject<MmRowCallbacks>;
 }
 
-const MmRow = memo(function MmRow({ row, visibleCols, isSelected, callbacks }: MmRowProps): JSX.Element {
+const MmRow = memo(function MmRow({ row, visibleCols, isSelected, fpRevision, callbacks }: MmRowProps): JSX.Element {
+  void fpRevision;
   return (
     <tr className={`${row.enabled ? '' : 'mm-off'}${isSelected ? ' mm-sel' : ''}`}>
       {visibleCols.map((col) => callbacks.current.renderCell(col, row))}
@@ -541,6 +562,17 @@ export default function ModelManage(): JSX.Element {
   }, [view, aliasTarget]);
 
   const [testTarget, setTestTarget] = useState<ManagedModel | null>(null);
+  /** 单模型行为指纹检测弹窗目标（null = 未打开） */
+  const [fpTarget, setFpTarget] = useState<ManagedModel | null>(null);
+  const fpStore = useFingerprintStoreState();
+  useEffect(() => {
+    void loadFingerprintRecords();
+  }, []);
+  const openFingerprint = (row: ManagedModel): void => {
+    setFpTarget(row);
+    // 首次读取失败时，打开弹窗顺带重试一次（不阻塞；再次失败由弹窗显式提示）
+    void loadFingerprintRecords();
+  };
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [pendingRow, setPendingRow] = useState<string | null>(null);
@@ -1611,6 +1643,72 @@ export default function ModelManage(): JSX.Element {
             </span>
           </td>
         );
+      case 'fingerprint': {
+        // 「行为指纹」列（对齐 A2A models-cells.tsx 的 `case 'fingerprint'`）：
+        // 只展示服务端已固化记录（/api/models/fingerprint/records），点击单元格打开
+        // 详情弹窗查看探针明细 / 重新检测 / 固化 / 删除。非对话模型不参与指纹检测。
+        if (isNonChatModel(row)) {
+          return (
+            <td key={col} className={`mm-c-fingerprint ta-${colAlign.fingerprint}`}>
+              <span className="mm-fp-na" title={t('非对话模型暂不支持行为指纹检测')}>—</span>
+            </td>
+          );
+        }
+        const fpRecord = getFingerprintRecord(row.provider, row.id);
+        if (fpRecord) {
+          const tone = fingerprintVerdictTone(fpRecord.verdict);
+          const probText = formatProbabilityPct(fpRecord.probability);
+          const subText = fpRecord.top_model || fpRecord.summary || '';
+          const updatedText = formatFingerprintTime(fpRecord.updated_at_ms);
+          const verdictText = verdictLabel(fpRecord.verdict, (k, o) => String(t(k, o)));
+          const title = `${t('上次指纹检测')}${updatedText ? `（${updatedText}）` : ''}：${fpRecord.summary || verdictText}`;
+          return (
+            <td key={col} className={`mm-c-fingerprint ta-${colAlign.fingerprint}`}>
+              <button
+                type="button"
+                className={`mm-fp-btn tone-${tone}`}
+                data-testid={`fp-cell-${key}`}
+                title={title}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openFingerprint(row);
+                }}
+              >
+                <span className="mm-fp-top">
+                  <span className={`mm-fp-badge ${tone}`}>{verdictText}</span>
+                  {probText && <span className="mm-fp-prob">{probText}</span>}
+                </span>
+                {subText && <span className="mm-fp-sub">{subText}</span>}
+              </button>
+            </td>
+          );
+        }
+        const fpStoreNow = getFingerprintStoreState();
+        const loadingFirst = fpStoreNow.loading && !fpStoreNow.loaded;
+        const loadFailed = Boolean(fpStoreNow.error) && !fpStoreNow.loaded && !loadingFirst;
+        return (
+          <td key={col} className={`mm-c-fingerprint ta-${colAlign.fingerprint}`}>
+            <button
+              type="button"
+              className="mm-fp-btn is-empty"
+              data-testid={`fp-cell-${key}`}
+              title={
+                loadFailed
+                  ? t('读取已固化指纹记录失败：{{error}}', { error: fpStoreNow.error })
+                  : t('尚未进行行为指纹探测，点击发起探测')
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                openFingerprint(row);
+              }}
+            >
+              <span className="mm-fp-empty-badge">
+                {loadingFirst ? t('加载中…') : loadFailed ? '—' : t('未探测')}
+              </span>
+            </button>
+          </td>
+        );
+      }
       case 'rate': {
         // 「倍率」列：**照 Agent2API models-cells.tsx 的 rate 分支落**——渲染清单上的
         // `credits` 文本（formatCredits），没有就读 `—`。
@@ -1948,7 +2046,15 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
           </td>
         );
       }
-      case 'act':
+      case 'act': {
+        const fpReason = isNonChatModel(row) ? '' : fingerprintBlockReason(row);
+        const fpNonChat = isNonChatModel(row);
+        const fpDisabled = fpNonChat || Boolean(fpReason);
+        const fpTitle = fpNonChat
+          ? t('非对话模型暂不支持行为指纹检测')
+          : fpReason
+            ? blockReasonLabel(fpReason, (k, o) => String(t(k, o)))
+            : t('发送跨语言随机整数探针，检测模型指纹一致性');
         return (
           <td key={col} className={`mm-c-act ta-${colAlign.act}`}>
             <div className="mm-actions">
@@ -1964,6 +2070,16 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                 onClick={() => setTestTarget(row)}
               >
                 <FlaskConical size={11} /> {t('测试')}
+              </button>
+              <button
+                type="button"
+                className="mm-act-btn"
+                data-testid={`fp-open-${key}`}
+                disabled={fpDisabled}
+                title={fpTitle}
+                onClick={() => openFingerprint(row)}
+              >
+                <Fingerprint size={11} /> {t('指纹检测')}
               </button>
               <button
                 type="button"
@@ -1987,6 +2103,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
             </div>
           </td>
         );
+      }
       default:
         return null;
     }
@@ -2000,6 +2117,10 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
   const COL_HEAD: Record<AnyCol, { label: string; tip?: string }> = {
     check: { label: '' },
     model: { label: t('上游模型') },
+    fingerprint: {
+      label: t('行为指纹'),
+      tip: t('模型行为指纹探测结论，结果固化保存在服务端，点击单元格可查看详情或重新探测'),
+    },
     rate: { label: t('倍率'), tip: t('按提供商分组排序，已启用模型优先；未知倍率排在末尾') },
     price: {
       label: t('计价'),
@@ -2708,6 +2829,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                                     row={row}
                                     visibleCols={visibleCols}
                                     isSelected={selected.has(rowKey(row))}
+                                    fpRevision={fpStore.revision}
                                     callbacks={rowCallbacks}
                                   />
                                 ))}
@@ -2733,13 +2855,14 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                             );
                           })
                         : pageRows.map((row) => (
-                            <MmRow
-                              key={rowKey(row)}
-                              row={row}
-                              visibleCols={visibleCols}
-                              isSelected={selected.has(rowKey(row))}
-                              callbacks={rowCallbacks}
-                            />
+                          <MmRow
+                            key={rowKey(row)}
+                            row={row}
+                            visibleCols={visibleCols}
+                            isSelected={selected.has(rowKey(row))}
+                            fpRevision={fpStore.revision}
+                            callbacks={rowCallbacks}
+                          />
                           ))}
                     </tbody>
                   </table>
@@ -3504,6 +3627,15 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
           models={selectedRows}
           hiddenModels={hiddenSelected}
           onClose={() => setBatchTestMode(null)}
+        />
+      )}
+
+      {/* ── 单模型行为指纹检测 / 固化记录弹窗（对齐 Agent2API model-test-dialog）── */}
+      {fpTarget && (
+        <ModelFingerprintDialog
+          key={rowKey(fpTarget)}
+          target={fpTarget}
+          onClose={() => setFpTarget(null)}
         />
       )}
 

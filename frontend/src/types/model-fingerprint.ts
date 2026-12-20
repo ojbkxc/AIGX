@@ -68,6 +68,22 @@ export interface FingerprintCandidate {
   relative_share?: number;
 }
 
+export interface FingerprintProbeDiagnostic {
+  index: number;
+  parsed_numbers: number;
+  minimum_numbers: number;
+  accepted: boolean;
+  raw_out_of_range_count?: number;
+  round_top_model?: string | null;
+  round_top_name?: string | null;
+}
+
+export interface FingerprintEvidence {
+  label: string;
+  reason: string;
+  method: string;
+}
+
 export interface FingerprintAnalysis {
   decision?: string;
   verdict: FingerprintVerdict | string;
@@ -82,7 +98,9 @@ export interface FingerprintAnalysis {
   can_supplement?: boolean;
   used_outputs?: number;
   total_outputs?: number;
+  diagnostics?: FingerprintProbeDiagnostic[];
   results?: FingerprintCandidate[];
+  evidence?: FingerprintEvidence;
   summary?: string;
   bank_built_at?: string;
   bank_model_count?: number;
@@ -95,4 +113,30 @@ export interface FingerprintChallengesResponse {
 export interface FingerprintAnalyzeResponse {
   analysis: FingerprintAnalysis;
   status?: FingerprintBankStatus;
+}
+
+/** 已固化到服务端的单条指纹标记（每个 (provider, model) 仅保留最近一次）。 */
+export interface SavedFingerprintRecord {
+  provider: string;
+  model: string;
+  verdict: FingerprintVerdict;
+  top_model?: string;
+  probability?: number | null;
+  summary?: string;
+  reference_model?: string | null;
+  bank_built_at?: string;
+  updated_at_ms?: number;
+}
+
+export interface FingerprintRecordsResponse {
+  records: SavedFingerprintRecord[];
+  bank_built_at?: string | null;
+}
+
+export interface FingerprintSaveRecordResponse {
+  record?: SavedFingerprintRecord;
+}
+
+export interface FingerprintDeleteRecordResponse {
+  deleted?: boolean;
 }

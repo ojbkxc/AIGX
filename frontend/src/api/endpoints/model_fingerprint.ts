@@ -10,9 +10,13 @@
 import type {
   FingerprintAnalyzeResponse,
   FingerprintChallengesResponse,
+  FingerprintDeleteRecordResponse,
   FingerprintProbeOutput,
+  FingerprintRecordsResponse,
   FingerprintRefreshResponse,
+  FingerprintSaveRecordResponse,
   FingerprintStatusResponse,
+  SavedFingerprintRecord,
 } from '@/types/model-fingerprint';
 import { API_BASE, request } from '../client';
 
@@ -54,4 +58,25 @@ export const endpoints = {
   ): Promise<FingerprintAnalyzeResponse> =>
     request<unknown>('POST', `${API_BASE}/models/fingerprint/analyze`, data, { signal })
       .then((res) => unwrapEnvelope<FingerprintAnalyzeResponse>(res)),
+
+  /** 读取全部已固化指纹标记（服务端每个 (provider, model) 仅保留最近一次）。 */
+  getFingerprintRecords: (signal?: AbortSignal): Promise<FingerprintRecordsResponse> =>
+    request<unknown>('GET', `${API_BASE}/models/fingerprint/records`, null, { signal })
+      .then((res) => unwrapEnvelope<FingerprintRecordsResponse>(res)),
+
+  /** 固化 / 覆盖单条指纹标记（失败态 verdict 会被后端拒绝）。 */
+  saveFingerprintRecord: (
+    data: SavedFingerprintRecord,
+    signal?: AbortSignal,
+  ): Promise<FingerprintSaveRecordResponse> =>
+    request<unknown>('POST', `${API_BASE}/models/fingerprint/records`, data, { signal })
+      .then((res) => unwrapEnvelope<FingerprintSaveRecordResponse>(res)),
+
+  /** 删除单条已固化的指纹标记。 */
+  deleteFingerprintRecord: (
+    data: { provider: string; model: string },
+    signal?: AbortSignal,
+  ): Promise<FingerprintDeleteRecordResponse> =>
+    request<unknown>('POST', `${API_BASE}/models/fingerprint/records/delete`, data, { signal })
+      .then((res) => unwrapEnvelope<FingerprintDeleteRecordResponse>(res)),
 };
