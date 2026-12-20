@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TaskExecutionOutcome, TaskPluginAction } from '../../api/taskPlugins';
 import { Button, Input } from '../ui';
@@ -100,6 +100,14 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
   const [busyActionId, setBusyActionId] = useState('');
   const [failure, setFailure] = useState<Failure | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const deletionActions = useRef<HTMLDivElement>(null);
+  const pendingDeleteFocus = useRef<'cancel' | 'trigger' | null>(null);
+  useLayoutEffect(() => {
+    const target = pendingDeleteFocus.current;
+    if (!target || (target === 'cancel') !== confirm) return;
+    pendingDeleteFocus.current = null;
+    deletionActions.current?.querySelector<HTMLButtonElement>(`button[data-delete-focus="${target}"]:not([disabled])`)?.focus();
+  }, [confirm]);
   const [settled, setSettled] = useState(false);
   const [clearRevision, confirmClear] = useState<string | null>(null);
   const [clearedRevision, setCleared] = useState<string | null>(null);
@@ -241,15 +249,15 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
         {t('请填写必填项：{{fields}}', { fields: missingRequired.map(field => field.label).join('、') })}
       </p>
     )}
-    <div className="plugin-job-actions">
+    <div className="plugin-job-actions" ref={deletionActions}>
       <Button disabled={!eligible || !gateway?.save || !draft.cron.trim() || !draft.timezone.trim()
         || missingRequired.length > 0} onClick={() => void submit('save')}>{t('保存')}</Button>
       <Button variant="outline" disabled={!eligible || !gateway?.run || !instance.enabled} onClick={() => void submit('run')}>{t('运行')}</Button>
       {!instance.enabled && gateway?.enable && <Button disabled={!eligible} onClick={() => void submit('enable')}>{t('启用')}</Button>}
       <Button variant="outline" disabled={!eligible || !gateway?.disable || !instance.enabled} onClick={() => void submit('disable')}>{t('停用')}</Button>
-      {!confirm && <Button variant="outline" disabled={!eligible || !gateway?.delete} onClick={() => setConfirm(true)}>{t('删除')}</Button>}
+      {!confirm && <Button variant="outline" disabled={!eligible || !gateway?.delete} data-delete-focus="trigger" onClick={() => { pendingDeleteFocus.current = 'cancel'; setConfirm(true); }}>{t('删除')}</Button>}
       {confirm && <>
-        <Button variant="outline" disabled={busy} onClick={() => setConfirm(false)}>{t('取消')}</Button>
+        <Button variant="outline" disabled={busy} data-delete-focus="cancel" onClick={() => { pendingDeleteFocus.current = 'trigger'; setConfirm(false); }}>{t('取消')}</Button>
         <Button variant="danger" disabled={!eligible} onClick={() => void submit('delete')}>{t('确认删除')}</Button>
       </>}
     </div>
