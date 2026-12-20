@@ -297,8 +297,17 @@ export default function Profile(): JSX.Element {
       {firstLogin && <p className="profile-notice" role="status">
         {t('请先修改初始密码。')}{' '}<a href="#profile-password">{t('修改密码')}</a>
       </p>}
+      <nav className="profile-quicknav" aria-label={t('个人中心导航')}>
+        <a href="#profile-account">{t('账户信息')}</a>
+        <a href="#profile-wallet">{t('余额与签到')}</a>
+        <a href="#daily-checkin">{t('每日签到')}</a>
+        <a href="#profile-password">{t('修改密码')}</a>
+        <a href="#profile-totp">{t('两步验证')}</a>
+        <a href="#profile-oauth">{t('第三方账号')}</a>
+      </nav>
 
-      <section aria-label={t('账户信息')} className="profile-section">
+      <section id="profile-account" aria-label={t('账户信息')} className="profile-section">
+        <h2 className="profile-section-title">{t('账户信息')}</h2>
         <Card className="profile-account">
           {loading && !me ? (
             <p className="profile-message" role="status">{t('加载中…')}</p>
@@ -314,16 +323,19 @@ export default function Profile(): JSX.Element {
                 {me.id && <ProfilePlanStatus key={me.id} owner={me.id} />}
                 <span className="profile-caption">{t('注册时间')} · {formatDateTime(me.created_at, i18n.language)}</span>
               </div>
-              <form className="profile-name-form" onSubmit={(event) => {
-                event.preventDefault(); void handleUpdateUsername();
-              }}>
-                <Input label={t('用户名')} value={usernameEdit} onChange={(e) => setUsernameEdit(e.target.value)} />
-                <button type="submit" className="btn btn-outline btn-sm"
-                  disabled={usernameSaving || usernameEdit.trim() === (me.username ?? '')}>
-                  {usernameSaving ? t('保存中...') : t('保存')}
-                </button>
-                {usernameError && <p className="error-message" role="alert">{usernameError}</p>}
-              </form>
+              <details className="profile-identity-edit">
+                <summary>{t('修改用户名')}</summary>
+                <form className="profile-name-form" onSubmit={(event) => {
+                  event.preventDefault(); void handleUpdateUsername();
+                }}>
+                  <Input label={t('用户名')} value={usernameEdit} onChange={(e) => setUsernameEdit(e.target.value)} />
+                  <button type="submit" className="btn btn-outline btn-sm"
+                    disabled={usernameSaving || usernameEdit.trim() === (me.username ?? '')}>
+                    {usernameSaving ? t('保存中...') : t('保存')}
+                  </button>
+                  {usernameError && <p className="error-message" role="alert">{usernameError}</p>}
+                </form>
+              </details>
             </div>
           ) : (
             <div className="profile-message" role="alert">
@@ -336,7 +348,8 @@ export default function Profile(): JSX.Element {
         </Card>
       </section>
 
-      <section aria-label={t('余额与签到')} className="profile-section profile-summary">
+      <section id="profile-wallet" aria-label={t('余额与签到')} className="profile-section profile-summary">
+        <h2 className="profile-section-title profile-summary-title">{t('余额与签到')}</h2>
         <Card title={t('个人钱包')} className="profile-balance">
           <dl className="profile-wallet-metrics">
             <div className="profile-wallet-primary">
@@ -390,6 +403,7 @@ export default function Profile(): JSX.Element {
       </Card>
       </div>
 
+      <div id="profile-totp" className="profile-totp">
       <Card title={t('两步验证（TOTP）')}>
         <div className="settings-form">
           <div className="form-group">
@@ -494,7 +508,9 @@ export default function Profile(): JSX.Element {
           )}
         </div>
       </Card>
+      </div>
 
+      <div id="profile-oauth" className="profile-oauth">
       <Card title={t('第三方账号')} className="profile-connected">
         <div className="settings-form">
           <p className="form-hint" style={{ margin: '0 0 4px' }}>
@@ -536,7 +552,7 @@ export default function Profile(): JSX.Element {
                     {oauthBusy === p.key ? t('处理中...') : t('解绑')}
                   </button>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                  <div className="profile-provider-action">
                     <button
                       type="button"
                       className="btn btn-primary"
@@ -557,6 +573,7 @@ export default function Profile(): JSX.Element {
           })}
         </div>
       </Card>
+      </div>
 
 
         </div>

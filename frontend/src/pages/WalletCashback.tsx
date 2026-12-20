@@ -68,6 +68,7 @@ export default function WalletCashback() {
           {data.items.length === 0 ? (
             <p className="wallet-referral-status">{t('暂无返现记录')}</p>
           ) : (
+            <div className="wallet-cashback-scroll">
             <table className="wallet-cashback-table">
               <caption>{t('最近返现记录')}</caption>
               <thead>
@@ -81,14 +82,15 @@ export default function WalletCashback() {
               <tbody>
                 {data.items.map((item, index) => (
                   <tr key={index}>
-                    <td>{formatDateTime(item.created_at, i18n.language)}</td>
-                    <td>{item.invitee}</td>
-                    <td>{formatCurrency(item.paid_cents / 100, i18n.language, 'CNY')}</td>
-                    <td><QuotaAmount value={item.cashback_quota} unit /></td>
+                    <td data-label={t('时间')}>{formatDateTime(item.created_at, i18n.language)}</td>
+                    <td data-label={t('受邀用户')}>{item.invitee}</td>
+                    <td data-label={t('实际支付金额')}>{formatCurrency(item.paid_cents / 100, i18n.language, 'CNY')}</td>
+                    <td data-label={t('返现额度')}><QuotaAmount value={item.cashback_quota} unit /></td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </>
       )}

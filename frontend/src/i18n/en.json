@@ -11151,5 +11151,15 @@
   "主备账号": "Primary/backup accounts",
   "组内覆盖": "Group overrides",
   "加入对比": "Add to compare",
-  "能力标签": "Capability tags"
+  "能力标签": "Capability tags",
+  "资产概览": "Asset overview",
+  "生效额度包": "Active quota packs",
+  "套餐剩余额度": "Plan quota remaining",
+  "最近到期": "Next expiry",
+  "扣费规则": "Charging rules",
+  "{{count}} 个": "{{count}} pack(s)",
+  "优先从生效中的套餐额度包扣减；套餐额度包用尽后是否回退钱包余额，以对应套餐规则为准。套餐额度包不计入钱包可用额度。": "Usage is deducted from active plan quota packs first. Whether to fall back to wallet balance after a pack is exhausted depends on the plan rules. Plan quota packs are not included in your available wallet balance.",
+  "在售": "On sale",
+  "个人中心导航": "Profile navigation",
+  "修改用户名": "Change username"
 }

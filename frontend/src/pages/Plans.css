@@ -2,7 +2,7 @@
 
 .plans-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -21,8 +21,14 @@
   box-shadow: 0 4px 16px -8px rgba(47, 111, 237, 0.25);
 }
 
+/* 停售态：保留标题/价格/状态徽标的可读性，只降低正文与操作区的存在感 */
 .plan-card.plan-disabled {
-  opacity: 0.6;
+  opacity: 1;
+  border-style: dashed;
+}
+.plan-card.plan-disabled .plan-card-body,
+.plan-card.plan-disabled .plan-card-actions {
+  opacity: 0.62;
 }
 
 .plan-card-head {
@@ -36,6 +42,7 @@
 .plan-card-title {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }
@@ -47,6 +54,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 100%;
 }
 
 .plan-price {
@@ -68,14 +76,28 @@
 .plan-meta {
   display: flex;
   justify-content: space-between;
+  gap: 12px;
   font-size: 12.5px;
   color: var(--text-main);
   font-variant-numeric: tabular-nums;
 }
 
+.plan-meta > span:last-child {
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
 .plan-meta-label {
   color: var(--text-muted);
+  flex: 0 0 auto;
 }
+
+/* 额度/订阅配额是套餐的核心信息：字号与字重拉开层级 */
+.plan-meta-primary {
+  font-size: 14px;
+  font-weight: 700;
+}
+.plan-meta-primary > span:last-child { color: var(--text-main); }
 
 .plan-desc {
   margin-top: 6px;
@@ -106,4 +128,34 @@
   border: 1px dashed var(--border-color, #d1d5db);
   border-radius: 6px;
   padding: 4px 10px;
+}
+
+/* ── 移动端：单列卡片，主操作整行、其余按钮等宽 44px 触控 ── */
+@media (max-width: 767px) {
+  .plans-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .plan-card { padding: 14px; }
+  .plan-card-head { align-items: flex-start; gap: 10px; }
+  .plan-price { font-size: 18px; }
+  .plan-card-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .plan-card-actions > :first-child {
+    flex: 1 1 100%;
+    margin-right: 0;
+  }
+  .plan-card-actions .plan-sub-hint {
+    text-align: center;
+    padding: 8px 10px;
+  }
+  .plan-card-actions .btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+  .plan-card-actions .btn:only-child { flex-basis: 100%; }
+  .plan-card-actions .btn[aria-label] { flex: 0 0 44px; min-width: 44px; padding: 0; }
 }

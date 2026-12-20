@@ -119,3 +119,17 @@ it('keeps amounts and the order number without leaking unknown backend status or
   expect(screen.queryByText('internal_order_pending_callback')).toBeNull();
   expect(screen.queryByText('provider_mode_internal')).toBeNull();
 });
+
+describe('我的订单：移动端卡片字段', () => {
+  it('keeps mobile card column labels and action cells on order rows', async () => {
+    localStorage.setItem('role', 'user');
+    apiMock.myOrders.mockReturnValue(ok([{ trade_no: 'MOBILE-ORDER-1', amount: 10, money: 9, status: 'paid' }]));
+    renderAt('/my-orders');
+    const row = (await screen.findByRole('button', { name: 'MOBILE-ORDER-1' })).closest('tr')!;
+    expect(row.querySelector('td[data-col="订单号"]')?.className).toContain('ord-cell-no');
+    expect(row.querySelector('td[data-col="实付"]')?.textContent).toBe('¥9.00');
+    expect(row.querySelector('td[data-col="状态"]')?.className).toContain('ord-cell-status');
+    expect(row.querySelector('td[data-col="操作"]')?.className).toContain('ord-cell-actions');
+    expect(within(row).getByRole('link', { name: '订单求助' }).getAttribute('href')).toBe('/tickets');
+  });
+});

@@ -460,3 +460,55 @@ describe('订单管理：筛选参数契约', () => {
     })));
   });
 });
+
+describe('订单管理：移动端筛选', () => {
+  function stubMobile(): void {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }));
+  }
+
+  it('充值订单在窄屏把状态筛选放到主筛选栏，账号筛选保留在高级面板', async () => {
+    stubMobile();
+    try {
+      renderOrders();
+      const status = await screen.findByLabelText('充值订单状态筛选');
+      expect(status.closest('.filter-disclosure-bar')).toBeTruthy();
+      const account = screen.getByLabelText('按邮箱或用户名筛选');
+      expect(account.closest('.filter-disclosure-panel')).toBeTruthy();
+      const toggle = screen.getByRole('button', { name: '筛选' });
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.change(status, { target: { value: 'paid' } });
+      await waitFor(() => expect(apiMock.listOrders).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'paid' })));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('订阅订单在窄屏把状态分段放到主筛选栏，类型与账号仍在高级面板', async () => {
+    stubMobile();
+    try {
+      renderOrders();
+      fireEvent.click(screen.getByRole('tab', { name: '订阅订单' }));
+      await screen.findByText('SUB-1');
+      const activePanel = screen.getAllByRole('tabpanel').find((panel) => !panel.hidden)!;
+      const statusSeg = within(activePanel).getByRole('tablist', { name: '订单状态筛选' });
+      expect(statusSeg.closest('.filter-disclosure-bar')).toBeTruthy();
+      const typeSeg = within(activePanel).getByRole('tablist', { name: '订单类型筛选', hidden: true });
+      expect(typeSeg.closest('.filter-disclosure-panel')).toBeTruthy();
+      expect(within(activePanel).getByLabelText('按邮箱或用户名筛选').closest('.filter-disclosure-panel')).toBeTruthy();
+      fireEvent.click(within(statusSeg).getByRole('button', { name: '已支付' }));
+      await waitFor(() => expect(apiMock.adminListSubscriptionOrders).toHaveBeenLastCalledWith(
+        expect.objectContaining({ status: 'paid' }),
+      ));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

@@ -286,7 +286,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
       {error && <div className="error-message">{error}</div>}
 
       <Card className="" bodyClassName="">
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+        <div className="rd-toolbar">
           <Button onClick={() => (showGen ? setShowGen(false) : openGen())}>
             {showGen ? t('取消') : t('批量生成兑换码')}
           </Button>
@@ -297,7 +297,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
             {exporting ? t('导出中…') : t('导出 CSV')}
           </Button>
         </div>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+        <label className="rd-retention">
           {t('已用和过期码自动归档')}
           <select className="form-input" style={{ width: 'auto' }} disabled={listQuery.data?.retention == null}
             value={listQuery.data?.retention ?? 0} onChange={e => {
@@ -322,7 +322,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
 
       {showGen && (
         <Card title={t('生成兑换码')} className="" bodyClassName="">
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 16, maxWidth: 800 }}>
+          <div className="rd-gen-grid">
             <div className="form-group">
               <label>{t('数量')}</label>
               <input className="form-input" type="number" min="1" value={genForm.count}
@@ -397,14 +397,14 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
           </div>
         }
       >
-        <div role="group" aria-label={t('兑换码视图')} style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+        <div role="group" aria-label={t('兑换码视图')} className="rd-filters">
           <Button size="sm" variant={archived ? 'outline' : 'primary'} aria-pressed={!archived} onClick={() => setArchived(false)}>
             {t('当前列表')}
           </Button>
           <Button size="sm" variant={archived ? 'primary' : 'outline'} aria-pressed={archived} onClick={() => setArchived(true)}>
             {t('已归档')}
           </Button>
-          <select className="form-input" style={{ width: 'auto' }} aria-label={t('兑换码状态')} value={status} onChange={e => setStatus(e.target.value)}>
+          <select className="form-input rd-status-select" aria-label={t('兑换码状态')} value={status} onChange={e => setStatus(e.target.value)}>
             <option value="">{t('全部状态')}</option>
             {Object.entries({ unused: t('未使用'), used: t('已使用'), expired: t('已过期'), pending: t('核销处理中'), disabled: t('已禁用') }).map(([k, label]) =>
               <option key={k} value={k}>{label}{!status && listQuery.data?.counts ? ` (${listQuery.data.counts[k] ?? 0})` : ''}</option>)}
@@ -417,7 +417,7 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
           <EmptyState message={archived ? t('暂无已归档兑换码') : t('暂无兑换码')} />
         ) : (
           <div className="table-wrapper table-wrapper-scroll">
-            <table className="dense-table">
+            <table className="dense-table rd-table">
               <colgroup>
                 {appliedCols.map((c) => (
                   <col key={c.key} data-col-key={c.key} style={c.width != null ? { width: `${c.width}px` } : undefined} />
@@ -449,8 +449,8 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
                 {items.map((r) => (
                   <tr key={r.id}>
                     {visibleKeySet.has('code') && (
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <td className="rd-cell-code" data-col={t('兑换码')}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <code className="key-value" style={{ maxWidth: 200 }}>{r.code || (r.code_suffix ? `••••${r.code_suffix}` : '—')}</code>
                         {r.code && (
                           <button className="btn btn-outline btn-sm" onClick={() => copyToClipboard(r.code as string)}>{t('复制')}</button>
@@ -459,25 +459,25 @@ export default function Redemptions({ embedded = false }: { embedded?: boolean }
                     </td>
                     )}
                     {visibleKeySet.has('name') && (
-                    <td>{r.name || '—'}{r.batch_id && <div><button type="button" className="btn btn-sm btn-outline" title={r.batch_id} onClick={() => setBatch(r.batch_id ?? '')}>{t('批次')} {r.batch_id.slice(0, 8)}</button></div>}</td>
+                    <td data-col={t('名称')}>{r.name || '—'}{r.batch_id && <div><button type="button" className="btn btn-sm btn-outline" title={r.batch_id} onClick={() => setBatch(r.batch_id ?? '')}>{t('批次')} {r.batch_id.slice(0, 8)}</button></div>}</td>
                     )}
                     {visibleKeySet.has('quota') && (
-                    <td>{r.plan_id ? t('订阅套餐') : <QuotaAmount value={r.quota} />}</td>
+                    <td data-col={t('面额')}>{r.plan_id ? t('订阅套餐') : <QuotaAmount value={r.quota} />}</td>
                     )}
                     {visibleKeySet.has('status') && (
-                    <td>{statusBadge(r)}</td>
+                    <td className="rd-cell-status" data-col={t('状态')}>{statusBadge(r)}</td>
                     )}
                     {visibleKeySet.has('used_by') && (
-                    <td style={{ overflowWrap: 'anywhere' }}>{r.used_by_email || (r.used_by ? t('邮箱不可用') : '—')}</td>
+                    <td data-col={t('使用者')} style={{ overflowWrap: 'anywhere' }}>{r.used_by_email || (r.used_by ? t('邮箱不可用') : '—')}</td>
                     )}
                     {visibleKeySet.has('created') && (
-                    <td>{r.created_at ? new Date(r.created_at > 1e12 ? r.created_at : r.created_at * 1000).toLocaleString() : '—'}</td>
+                    <td data-col={t('创建时间')}>{r.created_at ? new Date(r.created_at > 1e12 ? r.created_at : r.created_at * 1000).toLocaleString() : '—'}</td>
                     )}
                     {visibleKeySet.has('expires') && (
-                    <td>{fmtTime(r.expires_at)}</td>
+                    <td data-col={t('过期时间')}>{fmtTime(r.expires_at)}</td>
                     )}
                     {visibleKeySet.has('act') && (
-                    <td>
+                    <td className="rd-cell-actions" data-col={t('操作')}>
                       {!archived && r.status === 1 && (
                         <button className="btn btn-outline btn-sm" style={{ color: 'var(--danger-color)' }} onClick={() => handleDelete(r.id)}>{t('删除')}</button>
                       )}

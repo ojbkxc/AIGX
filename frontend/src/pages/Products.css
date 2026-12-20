@@ -31,3 +31,49 @@
   gap: 8px;
   margin-bottom: 14px;
 }
+
+/* ── 兑换码管理（Redemptions）：工具栏 / 生成表单 / 筛选 / 移动端卡片 ── */
+.rd-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.rd-retention {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.rd-retention select { width: auto; }
+.rd-gen-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 16px;
+  max-width: 800px;
+}
+.rd-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.rd-status-select { width: auto; }
+
+@media (max-width: 767px) {
+  .rd-toolbar .btn,
+  .rd-filters .btn,
+  .rd-cell-actions .btn { min-height: 44px; }
+  .rd-retention select,
+  .rd-status-select { min-height: 44px; font-size: 16px; }
+  .rd-gen-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  /* 移动端卡片：兑换码/操作前置，其余字段带列名成清单 */
+  .table-wrapper .rd-table .rd-cell-code { order: 1; grid-column: 1 / -1; }
+  .table-wrapper .rd-table .rd-cell-code code { max-width: none !important; word-break: break-all; }
+  .table-wrapper .rd-table .rd-cell-status { order: 2; }
+  .table-wrapper .rd-table .rd-cell-actions { order: 3; grid-column: 1 / -1; }
+  .table-wrapper .rd-table .rd-cell-actions .btn { width: 100%; }
+  .table-wrapper .rd-table .key-value { white-space: normal; }
+}
