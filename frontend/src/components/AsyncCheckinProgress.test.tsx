@@ -10,7 +10,7 @@ it('requires a separate confirmation and never treats the stop request as comple
  const stop=vi.fn().mockResolvedValue(undefined),off=vi.fn();
  const monitor:BatchMonitor={subscribe:cb=>{cb(receipt);return off;},stop};
  const v=render(<MemoryRouter><AsyncCheckinProgress monitor={monitor}/></MemoryRouter>);
- expect(screen.getByRole('link').getAttribute('href')).toBe('/channels/checkins?account=a%2Fb');
+ expect(screen.getByRole('link').getAttribute('href')).toBe('/channels/checkins?account=a%2Fb&batch=batch-a');
  expect(document.getElementById('batch-progress')).toBeTruthy();
  fireEvent.click(screen.getByText('停止此批次'));expect(stop).not.toHaveBeenCalled();
  fireEvent.click(screen.getByText('确认停止'));expect(stop).toHaveBeenCalledWith('batch-a',8);
@@ -49,7 +49,7 @@ it('shows terminal batches without stop or retry controls',()=>{
   const v=render(<MemoryRouter><AsyncCheckinProgress monitor={monitor}/></MemoryRouter>);
   expect(screen.queryByRole('button')).toBeNull();
   expect(screen.queryByText(/继续执行/)).toBeNull();
-  expect(screen.getByRole('link').getAttribute('href')).toBe('/channels/checkins?account=acc%2Fmanual');
+  expect(screen.getByRole('link').getAttribute('href')).toBe('/channels/checkins?account=acc%2Fmanual&batch=batch-'+phase);
   v.unmount();
  }
 });
@@ -76,7 +76,7 @@ it('uses a real HTTP monitor to hydrate, poll progress and detach without stop',
  expect(await screen.findByText('运行中 · batch-real')).toBeTruthy();
  await waitFor(()=>expect(screen.getByText('1 / 2')).toBeTruthy());
  expect(await screen.findByText('已结束 · batch-real')).toBeTruthy();
- expect(screen.getByRole('link').getAttribute('href')).toBe('/channels/checkins?account=acc%2Fmanual');
+ expect(screen.getByRole('link').getAttribute('href')).toBe('/channels/checkins?account=acc%2Fmanual&batch=batch-real');
  const settled=calls.length;
  await new Promise(resolve=>setTimeout(resolve,30));
  expect(calls.length).toBe(settled);

@@ -16,9 +16,10 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
   const { t } = useTranslation();
   const [params] = useSearchParams();
   const account = params.get('account');
-  const batch = params.get('batch')?.trim() || null;
+  const batch = params.get('batch');
   const historyView = params.get('tab') === 'history';
   const plansView = params.get('tab') === 'plans';
+  const pinned = batch !== null && !account && !historyView && !plansView;
   const overviewLink = plansView ? '/channels/checkins?tab=plans' : historyView ? '/channels/checkins?tab=history' : '/channels/checkins';
   const [index, setIndex] = useState<Index | null>(null);
   const [query, setQuery] = useState('');
@@ -28,6 +29,7 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
   const [failed, setFailed] = useState(false);
   const [generation, reload] = useState(0);
   useEffect(() => {
+    if (pinned) return;
     const controller = new AbortController();
     setFailed(false);
     setIndex(null);
@@ -35,7 +37,12 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
       if (!controller.signal.aborted) setIndex(value);
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [generation, account]);
+  }, [generation, account, pinned]);
+  if (pinned) return <div className="space-y-4">
+    <Link to="/channels/checkins">{t('返回上游签到总览')}</Link>
+    <h1>{t('上游签到')}</h1>
+    <AsyncCheckinProgress monitor={batchMonitor} batchId={batch}/>
+  </div>;
   const selected = index?.accounts.find(row => row.account_id === account);
   const plugins = [...new Set(index?.accounts.map(row => row.plugin_id))].sort();
   const activePlugin = plugins.includes(plugin) ? plugin : '';

@@ -33,6 +33,7 @@ test('real async batch progress shows manual handoff, filters derived status and
   });
   const writes: string[] = [];
   const reads: string[] = [];
+  let latest = 'batch-e2e-1';
   await page.route('**' + base + '**', route => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
@@ -49,8 +50,11 @@ test('real async batch progress shows manual handoff, filters derived status and
     }
     if (pathname === base + '/batch/status' || pathname === base + '/batch/status/batch-e2e-1') {
       return route.fulfill({ json: { success: true, data: {
-        receipt: receipt({ manualAccountIds: [manualId] }),
+        receipt: receipt({ id: pathname.endsWith('/batch/status') ? latest : 'batch-e2e-1', manualAccountIds: [manualId] }),
       } } });
+    }
+    if (pathname === base + '/batch/status/batch-missing') {
+      return route.fulfill({ json: { success: true, data: { receipt: null } } });
     }
     if (pathname === base + '/accounts/' + manualId) {
       return route.fulfill({ json: { success: true, data: { account: manual, history: [] } } });
@@ -65,7 +69,7 @@ test('real async batch progress shows manual handoff, filters derived status and
   await expect(region.getByText('30', { exact: true })).toBeVisible();
   await expect(region.getByRole('progressbar', { name: '批次进度' })).toHaveAttribute('value', '1');
   const manualLink = region.getByRole('link', { name: manualId });
-  await expect(manualLink).toHaveAttribute('href', '/channels/checkins?account=' + manualId);
+  await expect(manualLink).toHaveAttribute('href', '/channels/checkins?account=' + manualId + '&batch=batch-e2e-1');
   await expect(region.getByText('结果待核对，需人工核对，不自动补签')).toBeVisible();
 
   const rowText = async (plugin: string) => page.getByRole('link', { name: new RegExp(plugin) }).locator('..');
@@ -80,7 +84,7 @@ test('real async batch progress shows manual handoff, filters derived status and
   await expect(page.getByRole('link', { name: /unsupported-plugin/ })).toHaveCount(0);
   await page.getByLabel('签到处理状态').selectOption('all');
 
-  await page.goto('/channels/checkins?account=' + manualId + '&batch=batch-e2e-1');
+  await manualLink.click();
   await expect(page.locator('[data-checkin-status="manual"]')).toContainText('待人工处理');
   await expect(page.locator('[data-checkin-status="manual"]')).toContainText('结果待核对，需人工核对，不自动补签');
   await expect(page.getByRole('link', { name: '返回上游签到总览' })).toHaveAttribute('href', '/channels/checkins');
@@ -88,10 +92,18 @@ test('real async batch progress shows manual handoff, filters derived status and
   const backToBatch = page.getByRole('link', { name: '返回批次 batch-e2e-1' });
   await expect(backToBatch).toHaveAttribute('href', '/channels/checkins?batch=batch-e2e-1#batch-progress');
   await expect(page.getByRole('button', { name: '继续执行' })).toHaveCount(0);
+  latest = 'batch-e2e-newer';
+  const readsBeforeReturn = reads.length;
   await backToBatch.click();
   await expect(page).toHaveURL(/\/channels\/checkins\?batch=batch-e2e-1/);
   await expect(page.locator('#batch-progress')).toBeVisible();
   await expect(page.getByRole('region', { name: '异步批量签到' }).getByText('运行中 · batch-e2e-1')).toBeVisible();
+  expect(reads.slice(readsBeforeReturn)).toContain(base + '/batch/status/batch-e2e-1');
+  expect(reads.slice(readsBeforeReturn)).not.toContain(base + '/batch/status');
+  await page.goto('/channels/checkins?batch=batch-missing');
+  await expect(page.locator('#batch-progress')).toContainText('暂无可确认的批次进度。');
+  await expect.poll(() => reads.includes(base + '/batch/status/batch-missing')).toBe(true);
+  expect(reads.slice(readsBeforeReturn)).not.toContain(base + '/batch/status');
 
   expect(writes).toEqual([]);
   expect(reads.every(path => path.startsWith(base))).toBe(true);

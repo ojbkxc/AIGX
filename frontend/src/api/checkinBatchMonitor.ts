@@ -36,7 +36,8 @@ function receiptFrom(data: Record<string, unknown>): BatchReceipt | null {
 }
 
 function active(receipt: BatchReceipt): boolean {
-  return receipt.phase === 'running' || receipt.phase === 'stopping';
+  return receipt.phase === 'running' || receipt.phase === 'stopping'
+    || (receipt.phase === 'deadline' && receipt.settled === false);
 }
 
 export function createCheckinBatchMonitor(options: {
@@ -69,8 +70,8 @@ export function createCheckinBatchMonitor(options: {
     emit();
     schedule();
   };
-  const getStatus = async (id?: string): Promise<BatchReceipt | null> => {
-    const data = await request(fetcher, BASE + '/status' + (id ? '/' + encodeURIComponent(id) : ''));
+  const getStatus = async (id?: string, signal?: AbortSignal): Promise<BatchReceipt | null> => {
+    const data = await request(fetcher, BASE + '/status' + (id === undefined ? '' : '/' + encodeURIComponent(id)), { signal });
     return receiptFrom(data);
   };
   const schedule = () => {
@@ -85,8 +86,13 @@ export function createCheckinBatchMonitor(options: {
         const next = await getStatus(id);
         if (token !== generation || listeners.size === 0 || !current || current.id !== id) return;
         if (next && next.id === id) apply(next);
-      } catch {
-        // Keep the last known receipt and retry the read on the next tick while subscribed.
+      } catch (error) {
+        const status = object(error)?.status;
+        if (token === generation && (status === 404 || status === 401 || status === 403)) {
+          apply(null);
+          return;
+        }
+        // Keep the last known receipt and retry transient read failures while subscribed.
       }
       if (token === generation && listeners.size > 0 && current?.id === id && active(current)) schedule();
     }, pollMs);
@@ -113,7 +119,41 @@ export function createCheckinBatchMonitor(options: {
   };
 
   return {
-    subscribe(notify) {
+    subscribe(notify, batchId) {
+      if (batchId !== undefined) {
+        // A pinned view reads only this ID; neither cached nor newer batches can replace it.
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let last: BatchReceipt | undefined;
+        const poll = async () => {
+          try {
+            const next = await getStatus(batchId, controller.signal);
+            if (controller.signal.aborted) return;
+            if (!next || next.id !== batchId) {
+              notify(null);
+              return;
+            }
+            if (!last || next.revision >= last.revision) {
+              last = next;
+              notify(next);
+            }
+          } catch (error) {
+            if (controller.signal.aborted) return;
+            const status = object(error)?.status;
+            if (!last || status === 404 || status === 401 || status === 403) {
+              notify(null);
+              return;
+            }
+          }
+          if (!controller.signal.aborted && last && active(last)) timer = setTimeout(poll, pollMs);
+        };
+        notify(null);
+        if (batchId) void poll();
+        return () => {
+          controller.abort();
+          clearTimeout(timer);
+        };
+      }
       listeners.add(notify);
       notify(current);
       if (current && active(current)) schedule();

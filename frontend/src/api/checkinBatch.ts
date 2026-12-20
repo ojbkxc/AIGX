@@ -11,12 +11,13 @@ export type Receipt = { account_id: string; outcome: string; checked: boolean };
 export type BatchPhase = 'running' | 'stopping' | 'completed' | 'cancelled' | 'deadline' | 'unknown';
 export type BatchReceipt = {
   id: string; revision: number; phase: BatchPhase;
+  settled?: boolean;
   total: number; done: number; failed: number; remainingSeconds: number | null;
   manualAccountIds: readonly string[];
 };
 // Read-only subscription; unsubscribe detaches the viewer, never the upstream job.
 export type BatchMonitor = {
-  subscribe: (notify: (receipt: BatchReceipt | null) => void) => () => void;
+  subscribe: (notify: (receipt: BatchReceipt | null) => void, batchId?: string) => () => void;
   stop?: (id: string, expectedRevision: number) => Promise<void>;
   // Optional explicit async start for reviewed selections; never auto-invoked.
   start?: (accounts: readonly Selection[]) => Promise<void>;
@@ -28,12 +29,14 @@ export function readBatchReceipt(value: unknown): BatchReceipt | null {
   const r = value as Record<string, unknown>;
   if (typeof r.id !== 'string' || !r.id || !count(r.revision) ||
       !BATCH_PHASES.some(phase => phase === r.phase) ||
+      (r.settled !== undefined && typeof r.settled !== 'boolean') ||
       !count(r.total) || !count(r.done) || !count(r.failed) || r.done > r.total || r.failed > r.done ||
       !(r.remainingSeconds === null || count(r.remainingSeconds)) ||
       !Array.isArray(r.manualAccountIds) ||
       !r.manualAccountIds.every(id => typeof id === 'string' && id.length > 0)) return null;
   return {
     id: r.id, revision: r.revision, phase: r.phase as BatchPhase,
+    ...(typeof r.settled === 'boolean' ? { settled: r.settled } : {}),
     total: r.total, done: r.done, failed: r.failed,
     remainingSeconds: r.remainingSeconds, manualAccountIds: [...r.manualAccountIds] as string[],
   };

@@ -46,6 +46,7 @@ pub(crate) struct BatchReceipt {
     pub(crate) id: String,
     pub(crate) revision: u64,
     pub(crate) phase: BatchPhase,
+    pub(crate) settled: bool,
     pub(crate) total: usize,
     pub(crate) done: usize,
     pub(crate) failed: usize,
@@ -95,6 +96,7 @@ struct JobInner {
     id: String,
     revision: u64,
     phase: BatchPhase,
+    settled: bool,
     total: usize,
     done: usize,
     failed: usize,
@@ -114,6 +116,7 @@ impl JobState {
                 id,
                 revision: 1,
                 phase: BatchPhase::Running,
+                settled: false,
                 total,
                 done: 0,
                 failed: 0,
@@ -145,6 +148,7 @@ impl JobState {
             id: inner.id.clone(),
             revision: inner.revision,
             phase: inner.phase,
+            settled: inner.settled,
             total: inner.total,
             done: inner.done,
             failed: inner.failed,
@@ -163,7 +167,7 @@ impl JobState {
     }
 
     fn is_active(&self) -> bool {
-        self.lock().phase.active()
+        !self.lock().settled
     }
 
     fn request_stop(&self, expected_revision: u64) -> Result<BatchReceipt, BatchStopError> {
@@ -228,6 +232,9 @@ impl JobState {
 
     fn finish(&self) {
         let mut inner = self.lock();
+        if inner.settled {
+            return;
+        }
         let next = match inner.phase {
             BatchPhase::Running => match inner.stop_reason {
                 Some(StopReason::Deadline) => BatchPhase::Deadline,
@@ -235,12 +242,11 @@ impl JobState {
                 None => BatchPhase::Completed,
             },
             BatchPhase::Stopping => BatchPhase::Cancelled,
-            BatchPhase::Completed | BatchPhase::Cancelled | BatchPhase::Deadline => return,
+            BatchPhase::Completed | BatchPhase::Cancelled | BatchPhase::Deadline => inner.phase,
         };
-        if inner.phase != next {
-            inner.phase = next;
-            inner.revision = inner.revision.saturating_add(1);
-        }
+        inner.phase = next;
+        inner.settled = true;
+        inner.revision = inner.revision.saturating_add(1);
     }
 }
 
@@ -380,7 +386,7 @@ mod tests {
     async fn wait_terminal(manager: &BatchJobManager) -> BatchReceipt {
         for _ in 0..400 {
             let receipt = manager.status().expect("job receipt");
-            if !matches!(receipt.phase, BatchPhase::Running | BatchPhase::Stopping) {
+            if receipt.settled {
                 return receipt;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -617,14 +623,24 @@ mod tests {
         assert_eq!(deadline.remaining_seconds, 0);
         assert!(deadline.revision > receipt.revision);
         assert_eq!(deadline.done, 0);
+        assert!(!deadline.settled);
+
+        assert!(matches!(
+            manager.start(
+                vec![BatchRow::Excluded],
+                Duration::from_secs(1),
+                1,
+                Box::new(|_, _| unreachable!("excluded rows do not dispatch")),
+            ),
+            Err(BatchStartError::Busy)
+        ));
 
         gate.add_permits(4);
-        // The deadline transition is already terminal, so wait for the four
-        // in-flight accounts to be recorded instead of polling for a phase change.
+        // Deadline closes dispatch; settlement follows the last accepted result.
         let mut done = None;
         for _ in 0..400 {
             let current = manager.status().unwrap();
-            if current.done == 4 && current.revision == deadline.revision + 4 {
+            if current.settled && current.done == 4 {
                 done = Some(current);
                 break;
             }
@@ -641,7 +657,8 @@ mod tests {
             4,
             "fifth row must not dispatch"
         );
-        assert_eq!(done.revision, deadline.revision + 4);
+        assert!(done.settled);
+        assert_eq!(done.revision, deadline.revision + 5);
     }
 
     #[tokio::test]

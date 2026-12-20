@@ -195,3 +195,49 @@ describe('checkin batch monitor adapter', () => {
     off();
   });
 });
+
+it('reads only the requested batch through deadline drainage and stops on settlement', async () => {
+  let polls = 0;
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    expect(init?.method ?? 'GET').toBe('GET');
+    expect(String(input)).toBe(BASE + '/status/batch%2Fpin');
+    const settled = ++polls > 1;
+    return reply({ receipt: receipt({
+      id: 'batch/pin', revision: settled ? 5 : 4, phase: 'deadline', settled,
+      done: settled ? 1 : 0, failed: settled ? 1 : 0,
+      remainingSeconds: 0, manualAccountIds: settled ? ['late-account'] : [],
+    }) });
+  });
+  const monitor = createCheckinBatchMonitor({ fetchImpl: fetchImpl as unknown as typeof fetch, pollMs: 5 });
+  const seen: (BatchReceipt | null)[] = [];
+  const off = monitor.subscribe(value => seen.push(value), 'batch/pin');
+  try {
+    await until(() => seen.some(value => value?.settled === true));
+    expect(seen.some(value => value?.phase === 'deadline' && !value.settled)).toBe(true);
+    expect(seen[seen.length - 1]?.manualAccountIds).toEqual(['late-account']);
+    await wait(25);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  } finally {
+    off();
+  }
+});
+
+it('never falls back to latest for missing or mismatched pinned IDs', async () => {
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/missing')) return reply(null, 404);
+    return reply({ receipt: receipt({ id: 'unrelated-latest' }) });
+  });
+  const monitor = createCheckinBatchMonitor({ fetchImpl: fetchImpl as unknown as typeof fetch, pollMs: 5 });
+  const seen: (BatchReceipt | null)[] = [];
+  const offMissing = monitor.subscribe(value => seen.push(value), 'missing');
+  const offMismatch = monitor.subscribe(value => seen.push(value), 'mismatch');
+  try {
+    await until(() => seen.length === 4);
+    expect(seen.every(value => value === null)).toBe(true);
+    expect(fetchImpl.mock.calls.map(([path]) => path)).toEqual([BASE + '/status/missing', BASE + '/status/mismatch']);
+  } finally {
+    offMissing();
+    offMismatch();
+  }
+});

@@ -23,6 +23,7 @@
   "id": "…",
   "revision": 3,
   "phase": "running",
+  "settled": false,
   "total": 5,
   "done": 2,
   "failed": 1,
@@ -32,6 +33,7 @@
 ```
 
 - `phase`: `running` → `stopping` → `cancelled`；正常跑完 `completed`；预算到期 `deadline`。
+- `settled`: 全部在途结果记入后才为 true。预算到期暂停新派发，仍按原 ID 读取直至收尾；收尾前不得用新批次覆盖。
 - `revision`: 每次状态/进度变更单调 +1；`stop` 的 `expected_revision` 为 CAS 围栏。
 - 不变量：`done <= total`、`failed <= done`；终态 `remainingSeconds = 0`。
 - `done` 含已处理的 excluded 行；`failed` 只统计已派发但未 `checked_in` 的账号（excluded 不计失败）。
