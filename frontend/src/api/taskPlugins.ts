@@ -105,6 +105,29 @@ export type TaskJobInput = {
   clearSecrets?: string[];
 };
 
+/** Normalized sandbox result returned by `/run` and `/action` (A2A camelCase). */
+export type TaskExecutionOutcome = {
+  success: boolean;
+  uncertain: boolean;
+  durationMs: number;
+  output: string;
+  error: string | null;
+  failureCode?: string;
+  message: string | null;
+  level: string | null;
+  qrText: string | null;
+  qrImageDataUrl: string | null;
+  imageDataUrl: string | null;
+  statusPatch: Record<string, string> | null;
+  patchForm: Record<string, unknown> | null;
+  storageUpdated: boolean;
+};
+
+export type TaskJobOutcome = {
+  outcome: TaskExecutionOutcome;
+  job: TaskJob | null;
+};
+
 function objectOf(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -177,6 +200,29 @@ function isPlugin(value: unknown): value is TaskPlugin {
     && typeof row.moduleSha256 === 'string'
     && typeof row.notifyChannel === 'string'
     && typeof row.captchaChannel === 'string';
+}
+
+function isStringOrNull(value: unknown): value is string | null {
+  return value === null || typeof value === 'string';
+}
+
+function isOutcome(value: unknown): value is TaskExecutionOutcome {
+  const row = objectOf(value);
+  if (!row) return false;
+  return typeof row.success === 'boolean'
+    && typeof row.uncertain === 'boolean'
+    && isFiniteNumber(row.durationMs)
+    && typeof row.output === 'string'
+    && isStringOrNull(row.error)
+    && (row.failureCode === undefined || typeof row.failureCode === 'string')
+    && isStringOrNull(row.message)
+    && isStringOrNull(row.level)
+    && isStringOrNull(row.qrText)
+    && isStringOrNull(row.qrImageDataUrl)
+    && isStringOrNull(row.imageDataUrl)
+    && (row.statusPatch === null || isStringRecord(row.statusPatch))
+    && (row.patchForm === null || !!objectOf(row.patchForm))
+    && typeof row.storageUpdated === 'boolean';
 }
 
 function isJob(value: unknown): value is TaskJob {
@@ -300,8 +346,27 @@ export async function deleteTaskJob(id: string): Promise<void> {
   await requestData(`${JOBS_PATH}/${encodeURIComponent(id)}`, jsonInit('DELETE'));
 }
 
-export async function runTaskJob(id: string): Promise<void> {
-  await requestData(`${JOBS_PATH}/${encodeURIComponent(id)}/run`, jsonInit('POST'));
+function parseOutcomePayload(data: Record<string, unknown>): TaskJobOutcome {
+  if (!isOutcome(data.outcome)) throw new Error('Invalid task outcome response');
+  if (data.job === null || data.job === undefined) return { outcome: data.outcome, job: null };
+  if (!isJob(data.job)) throw new Error('Invalid task job response');
+  return { outcome: data.outcome, job: data.job };
+}
+
+export async function runTaskJob(id: string): Promise<TaskJobOutcome> {
+  const data = await requestData(`${JOBS_PATH}/${encodeURIComponent(id)}/run`, jsonInit('POST'));
+  return parseOutcomePayload(data);
+}
+
+export async function triggerTaskJobAction(
+  id: string,
+  actionId: string,
+  values?: Record<string, unknown>,
+): Promise<TaskJobOutcome> {
+  const body: Record<string, unknown> = { actionId };
+  if (values !== undefined) body.values = values;
+  const data = await requestData(`${JOBS_PATH}/${encodeURIComponent(id)}/action`, jsonInit('POST', body));
+  return parseOutcomePayload(data);
 }
 
 export async function clearTaskJobRuns(id: string): Promise<void> {
