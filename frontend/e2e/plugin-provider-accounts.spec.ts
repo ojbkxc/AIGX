@@ -193,3 +193,62 @@ test('cancels a login session and reports the unavailable runner blocker honestl
     { path: `${root}/${accountId}/login`, body: { expected_revision: 1, method_index: 0 } },
   ]);
 });
+
+test('account cards show unlinked state and load catalog summaries on demand', async ({ page }) => {
+  await loginAsAdmin(page);
+  const catalogId = '00000000-0000-4000-8000-000000000031';
+  const linkedAccountId = '00000000-0000-4000-8000-000000000032';
+  const linkedAccount = {
+    ...activeAccount, id: linkedAccountId, pre_enroll_account_id: catalogId,
+    dispatch: { ...activeAccount.dispatch, account_id: linkedAccountId },
+  };
+  const catalogPath = `/api/plugins/accounts/pre-enrollments/${catalogId}/catalog`;
+  let catalogRequests = 0;
+  let mode: 'published' | 'empty' | 'conflict' = 'published';
+  await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?$/, route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'GET' && path === root) {
+      return route.fulfill({ json: { success: true, data: { accounts: [baseAccount, linkedAccount] } } });
+    }
+    return route.fulfill({ status: 500, json: { success: false } });
+  });
+  await page.route(`**${catalogPath}`, route => {
+    catalogRequests += 1;
+    if (mode === 'conflict') return route.fulfill({ status: 409, json: { success: false, error: 'secret-conflict' } });
+    if (mode === 'empty') {
+      return route.fulfill({ json: { success: true, data: { catalog: {
+        account_id: catalogId, catalog_revision: 0, model_ids: [], state: 'not_staged',
+        approved_model_ids: [], approved_aliases: [], published: false, customer_visible: false,
+        route_eligible: false, published_models: [], publication_blockers: ['not_staged'],
+      } } } });
+    }
+    return route.fulfill({ json: { success: true, data: { catalog: {
+      account_id: catalogId, catalog_revision: 3, model_ids: ['m1', 'm2'], state: 'approved',
+      approved_model_ids: ['m1'], approved_aliases: [{ alias: 'pub1', model_id: 'm1' }],
+      published: true, customer_visible: true, route_eligible: true,
+      published_models: [{ public_model: 'pub1', model_id: 'm1', account_id: catalogId }],
+      publication_blockers: [],
+    } } } });
+  });
+  await page.goto('/channels?tab=provider-accounts');
+  await expect(page.getByText('未关联模型目录')).toBeVisible();
+  expect(catalogRequests).toBe(0);
+  await page.getByRole('button', { name: '读取模型目录摘要' }).click();
+  expect(catalogRequests).toBe(1);
+  const linkedRow = page.locator('li').filter({ hasText: linkedAccountId });
+  await expect(linkedRow.getByText('已审核', { exact: true })).toBeVisible();
+  await expect(linkedRow.locator('.plugin-provider-catalog-summary dl')).toContainText('公开别名：1');
+  await expect(linkedRow.getByRole('link', { name: 'pub1', exact: true })).toHaveAttribute(
+    'href', `/routing?tab=plugins&model=pub1&fromCatalog=${catalogId}`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(linkedRow.getByRole('button', { name: '刷新目录摘要' })).toBeVisible();
+  mode = 'empty';
+  await linkedRow.getByRole('button', { name: '刷新目录摘要' }).click();
+  await expect(linkedRow.getByText('尚未暂存模型草稿。')).toBeVisible();
+  await expect(linkedRow.getByText('尚未暂存', { exact: true })).toBeVisible();
+  mode = 'conflict';
+  await linkedRow.getByRole('button', { name: '刷新目录摘要' }).click();
+  await expect(linkedRow.getByText('预登记账号已撤销或状态已变化，无法读取模型目录。')).toBeVisible();
+  expect(await page.content()).not.toContain('secret-conflict');
+});
