@@ -40,20 +40,6 @@
   flex-wrap: wrap;
 }
 
-.dashboard-next {
-  min-width: 0;
-  margin-bottom: 14px;
-}
-
-.report-actions .dashboard-next { margin-bottom: 0; }
-
-.dashboard-next > p {
-  margin: 0 0 6px;
-  color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
 .quick-toolbar a.quick-primary {
   border-radius: var(--r-pill);
   color: var(--card-bg);

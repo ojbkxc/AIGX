@@ -382,7 +382,7 @@ export default function ModelManage(): JSX.Element {
   }, [view]);
 
   // ── 筛选（落盘记忆，对齐 Agent2API models-filters） ──
-  const mmFilters = getFilter<Record<string, string>>(LS_FILTERS, { state: 'all', visibility: 'visible', price: 'all', source: 'all', sort: 'default', navKey: 'all', query: '' });
+  const [mmFilters] = useState(() => getFilter<Record<string, string>>(LS_FILTERS, { state: 'all', visibility: 'visible', price: 'all', source: 'all', sort: 'default', navKey: 'all', query: '' }));
   const [navKey, setNavKey] = useState<string>(mmFilters.navKey || 'all');
   const [stateFilter, setStateFilter] = useState<StateFilter>(
     STATE_FILTER_VALUES.includes(mmFilters.state as StateFilter) ? (mmFilters.state as StateFilter) : 'all',
@@ -921,7 +921,7 @@ export default function ModelManage(): JSX.Element {
   };
 
   const selectedRows = useMemo(
-    () => (view?.models ?? []).filter((m) => selected.has(rowKey(m))),
+    () => selected.size ? (view?.models ?? []).filter((m) => selected.has(rowKey(m))) : [],
     [view, selected],
   );
 
@@ -1363,12 +1363,13 @@ export default function ModelManage(): JSX.Element {
 
   /** 面板头统计：总数 / 已启用 / 有映射（对齐 Agent2API mm-meta） */
   const headStats = useMemo(() => {
-    const list = filtered;
-    return {
-      total: list.length,
-      enabled: list.filter((m) => m.enabled).length,
-      mapped: list.filter((m) => (m.alias_entries?.length ?? m.aliases.length) > 0).length,
-    };
+    let enabled = 0;
+    let mapped = 0;
+    for (const model of filtered) {
+      if (model.enabled) enabled++;
+      if ((model.alias_entries?.length ?? model.aliases.length) > 0) mapped++;
+    }
+    return { total: filtered.length, enabled, mapped };
   }, [filtered]);
 
   /** 面板头标题：当前视图名 */
@@ -1412,8 +1413,9 @@ export default function ModelManage(): JSX.Element {
   // 视图刷新后清理已不存在的模型 key（模型被删除/下线时不让幽灵选择残留）
   useEffect(() => {
     if (!view) return;
-    const live = new Set(view.models.map(rowKey));
     setSelected((prev) => {
+      if (!prev.size) return prev;
+      const live = new Set(view.models.map(rowKey));
       let changed = false;
       const next = new Set<string>();
       for (const key of prev) {
@@ -1424,12 +1426,19 @@ export default function ModelManage(): JSX.Element {
     });
   }, [view]);
 
-  /** 当前筛选结果对应的 key 集合 + 被筛选隐藏但仍在已选集合里的模型 */
-  const filteredKeySet = useMemo(() => new Set(filtered.map(rowKey)), [filtered]);
+  // 表头各列共用选择统计。无勾选时搜索无需为所有匹配行构建 key 集合。
+  const hasSelection = selected.size > 0;
+  const filteredKeySet = useMemo(
+    () => hasSelection ? new Set(filtered.map(rowKey)) : null,
+    [filtered, hasSelection],
+  );
   const hiddenSelected = useMemo(
-    () => selectedRows.filter((m) => !filteredKeySet.has(rowKey(m))),
+    () => filteredKeySet ? selectedRows.filter((m) => !filteredKeySet.has(rowKey(m))) : [],
     [selectedRows, filteredKeySet],
   );
+  const visibleSelectedCount = selectedRows.length - hiddenSelected.length;
+  const allFilteredChecked = filtered.length > 0 && visibleSelectedCount === filtered.length;
+  const someFilteredChecked = visibleSelectedCount > 0;
 
   const renderHiddenSelectedNotice = (extraClass = ''): JSX.Element | null => {
     if (hiddenSelected.length === 0) return null;
@@ -2018,8 +2027,6 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
       : rateDir === 'desc'
         ? t('倍率降序，点击切换为升序')
         : t('按倍率升序排列');
-    const allFilteredChecked = filtered.length > 0 && filtered.every((r) => selected.has(rowKey(r)));
-    const someFilteredChecked = filtered.some((r) => selected.has(rowKey(r)));
     return (
       <th
         key={col}
@@ -2341,7 +2348,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
               panelClassName="mm-filters" activeCount={linkedModelId ? 0 : [stateFilter !== 'all', visibilityFilter !== 'visible', sortMode !== 'default', sourceFilter !== 'all', channelFilter !== 'all', priceFilter !== 'all'].filter(Boolean).length}
               primary={<>
                   <div className="models-search mm-search">
-                    <Search size={13} className="models-search-icon" />
+                    <Search size={16} className="models-search-icon" />
                     <input
                       className="form-input"
                       placeholder={t('搜索模型 ID / 名称 / 映射名 / 来源…')}

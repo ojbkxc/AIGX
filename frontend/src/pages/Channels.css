@@ -614,27 +614,48 @@
 .channels-search {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  background: var(--bg-color);
+  gap: 8px;
+  min-height: 38px;
+  padding: 3px 10px 3px 12px;
+  background: var(--surface-bg);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
-  font-size: 12.5px;
+  border-radius: var(--r-pill);
   min-width: 220px;
 }
 
+.channels-search:focus-within {
+  border-color: var(--text-muted);
+  background: var(--card-bg);
+}
+
 .channels-search input {
+  min-width: 0;
   border: none;
   outline: none;
   background: transparent;
   color: var(--text-main);
-  font-size: 12.5px;
+  font-size: 14px;
   flex: 1;
 }
 
 .channels-search svg {
   color: var(--text-muted);
   flex-shrink: 0;
+}
+
+.channels-search button {
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  width: 30px;
+  height: 30px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.channels-search button:hover {
+  background: var(--border-color);
 }
 
 /* "更多"下拉 */
@@ -1459,19 +1480,18 @@ table tbody td input[type="checkbox"] {
   overflow-x: auto;
   scrollbar-width: thin;
   padding: 2px;
-  gap: 1px;
-  border-radius: 8px;
+  gap: 2px;
+  border-radius: var(--r-pill);
   background: var(--surface-bg);
-  border: 1px solid var(--border-color);
 }
 
 .ch-seg-btn {
   border: 0;
   background: transparent;
   color: var(--text-muted);
-  font-size: 11.5px;
-  padding: 4px 8px;
-  border-radius: 6px;
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: var(--r-pill);
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.12s, color 0.12s;
@@ -1481,9 +1501,14 @@ table tbody td input[type="checkbox"] {
   color: var(--text-main);
 }
 
+.ch-seg-btn:focus-visible {
+  outline: 2px solid var(--text-muted);
+  outline-offset: -2px;
+}
+
 .ch-seg-btn.active {
   background: var(--card-bg);
-  color: var(--accent-color);
+  color: var(--text-main);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
@@ -1688,6 +1713,8 @@ body.ch-colset-dragging {
    避免同一逻辑在页内与公共层各留一套（两套必然漂移）。 */
 
 @media (max-width: 767px) {
+  .channels-search input { font-size: 16px; }
+  .ch-filters .ch-seg-btn { min-height: 38px; }
   .ch-filters {
     padding: 10px 14px;
   }
