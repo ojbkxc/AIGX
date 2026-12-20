@@ -423,6 +423,7 @@ fn artifact(
         target: category.target().to_owned(),
         sha256: super::normalize_digest(digest)?,
         size,
+        asset_url: None,
     })
 }
 
