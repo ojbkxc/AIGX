@@ -8,7 +8,7 @@ import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
  * datetime-local/select 高度各异、按钮另起一行）—— 「高度参差、不居中」。
  *
  * 本用例锁的是**结构性不变量**（不锁像素级视觉）：容器单行 + align-items:center、
- * 筛选控件统一 30px 高（--control-h-sm）、分段控件按钮不高过输入框。像素微调不应让本用例红，
+ * 筛选输入框在同一断点保持等高，窄屏增加触控高度。像素微调不应让本用例红，
  * 但「谁把 40px 的全尺寸 input 又塞回来」必须红。
  */
 
@@ -18,7 +18,7 @@ async function cssOf(locator: import('@playwright/test').Locator, prop: string):
 }
 
 test.describe('筛选工具条观感统一', () => {
-  test('日志与审计：单行工具条 + 30px 控件 + 状态分段触发查询', async ({ page, pageErrors }) => {
+  test('日志与审计：工具条对齐 + 响应式控件 + 状态分段触发查询', async ({ page, pageErrors }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/logs');
 
@@ -35,11 +35,11 @@ test.describe('筛选工具条观感统一', () => {
     const statusSeg = bar.locator('.lg-seg[aria-label="状态筛选"]');
     await expect(statusSeg.locator('.lg-seg-btn')).toHaveText(['全部状态', '成功', '失败']);
 
-    // 筛选输入统一 30px（--control-h-sm；全局 .form-input 是 40px —— 必须被页内规则压回）
+    // 桌面使用紧凑输入框，手机增大点击区域
     const heights = await bar.locator('.form-input').evaluateAll((els) =>
       els.map((el) => getComputedStyle(el).height));
     expect(heights.length).toBeGreaterThan(0);
-    expect(new Set(heights)).toEqual(new Set(['30px']));
+    expect(new Set(heights)).toEqual(new Set([page.viewportSize()!.width <= 767 ? '42px' : '34px']));
 
     // 右侧计数（复用 i18n「共 {{count}} 条」）
     await expect(page.locator('.lg-filters-count')).toContainText('条');
