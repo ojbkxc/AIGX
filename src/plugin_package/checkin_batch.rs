@@ -619,7 +619,18 @@ mod tests {
         assert_eq!(deadline.done, 0);
 
         gate.add_permits(4);
-        let done = wait_terminal(&manager).await;
+        // The deadline transition is already terminal, so wait for the four
+        // in-flight accounts to be recorded instead of polling for a phase change.
+        let mut done = None;
+        for _ in 0..400 {
+            let current = manager.status().unwrap();
+            if current.done == 4 && current.revision == deadline.revision + 4 {
+                done = Some(current);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let done = done.expect("in-flight accounts must be recorded after the deadline");
         assert_eq!(done.phase, BatchPhase::Deadline);
         assert_eq!(done.total, 5);
         assert_eq!(done.done, 4);
