@@ -10,6 +10,7 @@ use crate::storage::FileStore;
 pub mod capability;
 pub mod capability_overrides;
 pub mod catalog;
+pub mod fingerprint;
 pub mod manage;
 pub mod metadata;
 pub mod models_dev;
