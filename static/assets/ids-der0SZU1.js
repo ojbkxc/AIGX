@@ -1,0 +1,1 @@
+function r(){const t=globalThis.crypto?.getRandomValues(new Uint8Array(12));return t?Array.from(t,n=>n.toString(16).padStart(2,"0")).join(""):`${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`}export{r as n};
