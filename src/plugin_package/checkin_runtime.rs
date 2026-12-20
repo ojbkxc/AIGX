@@ -196,6 +196,7 @@ impl CheckinHost for RuntimeCheckinHost {
         match report.claim_decision() {
             CheckinClaimDecision::Confirmed { .. } => UpstreamOutcome::Confirmed,
             CheckinClaimDecision::Rejected { .. } => UpstreamOutcome::Rejected,
+            CheckinClaimDecision::Captcha { .. } => UpstreamOutcome::Captcha,
             CheckinClaimDecision::Indeterminate { .. } => UpstreamOutcome::Indeterminate,
         }
     }
@@ -321,6 +322,10 @@ mod tests {
         fn set_claim(&self, outcome: &str) {
             *self.claim.lock().unwrap() = Ok(json!({"outcome": outcome}));
         }
+
+        fn set_claim_report(&self, report: Value) {
+            *self.claim.lock().unwrap() = Ok(report);
+        }
     }
 
     #[async_trait::async_trait]
@@ -411,8 +416,21 @@ mod tests {
 
         runner.set_claim("done");
         assert_eq!(host.claim(&context).await, UpstreamOutcome::Confirmed);
+        // Captcha stays distinguishable from a generic upstream rejection and
+        // raw challenge material from the plugin report never leaks.
         runner.set_claim("captcha");
-        assert_eq!(host.claim(&context).await, UpstreamOutcome::Rejected);
+        assert_eq!(host.claim(&context).await, UpstreamOutcome::Captcha);
+        runner.set_claim_report(json!({
+            "outcome": "captcha",
+            "message": "raw captcha token=session-secret https://captcha.example/challenge",
+            "captcha": {"gt": "raw-captcha-payload"}
+        }));
+        let captcha = host.claim(&context).await;
+        assert_eq!(captcha, UpstreamOutcome::Captcha);
+        let serialized = serde_json::to_string(&captcha).unwrap();
+        assert!(!serialized.contains("secret"));
+        assert!(!serialized.contains("captcha.example"));
+        assert!(!serialized.contains("raw-captcha-payload"));
         runner.set_claim("failed");
         assert_eq!(host.claim(&context).await, UpstreamOutcome::Rejected);
         runner.set_claim("unknown");

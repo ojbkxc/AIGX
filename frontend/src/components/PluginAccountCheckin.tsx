@@ -10,7 +10,7 @@ import './PluginAccountCheckin.css';
 const BASE = '/api/plugins/checkins';
 const CAPABILITY_STATES = ['supported', 'unsupported', 'unknown'] as const;
 const TRIGGERS = ['manual', 'scheduled'] as const;
-const STATUSES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected'] as const;
+const STATUSES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected', 'captcha'] as const;
 const VERIFICATIONS = ['checked_in', 'not_checked_in', 'unknown'] as const;
 
 type Capability = {
@@ -218,6 +218,8 @@ function runMessage(result: RunResult, t: (key: string) => string): string {
       return result.checked_in ? t('今日已确认签到（本次未重复发起）。') : t('今日已有记录（本次未重复发起）。');
     case 'rejected':
       return t('上游拒绝本次签到。');
+    case 'captcha':
+      return t('需人工处理（人机验证），不会自动解或重试。');
     case 'unconfirmed':
       return t('结果待核对（不会自动补签）。');
     case 'unsupported':
@@ -280,6 +282,8 @@ function occurrenceStatusText(status: Occurrence['status'], t: (key: string) => 
       return t('已确认签到成功');
     case 'rejected':
       return t('上游拒绝');
+    case 'captcha':
+      return t('需人工处理（人机验证）');
     default:
       return t('未知状态');
   }
@@ -306,6 +310,8 @@ function historyOutcomeText(outcome: string, t: (key: string) => string): string
       return t('已确认签到成功');
     case 'rejected':
       return t('上游拒绝');
+    case 'captcha':
+      return t('需人工处理（人机验证）');
     case 'unconfirmed':
       return t('结果待核对（不会自动补签）');
     case 'already_claimed':

@@ -25,6 +25,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::plugin_package::task_calendar;
+use crate::plugin_runtime::auth::CAPTCHA_REQUIRED_CODE;
 use crate::storage::FileStore;
 
 #[cfg(feature = "sqlite-kv")]
@@ -113,6 +114,10 @@ pub(crate) enum OccStatus {
     Indeterminate,
     Confirmed,
     Rejected,
+    /// Upstream required human verification (captcha). Never treated as
+    /// success, never auto-solved, never retried automatically; administrators
+    /// must handle it manually.
+    Captcha,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -121,6 +126,8 @@ pub(crate) enum UpstreamOutcome {
     Confirmed,
     Rejected,
     Indeterminate,
+    /// Sanitized manual-verification outcome; carries no raw captcha payload.
+    Captcha,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -394,16 +401,18 @@ pub(crate) struct RunResult {
 
 /// Whether one async batch result row needs an administrator to verify the
 /// outcome. Only real result evidence counts: unconfirmed/indeterminate
-/// outcomes, or an occurrence whose verification is still unknown or was
-/// observed as not checked in. Explicit terminal failure outcomes are never
-/// promoted to "manual review" here.
+/// outcomes, a captcha that requires human verification, or an occurrence
+/// whose verification is still unknown or was observed as not checked in.
+/// Explicit terminal failure outcomes are never promoted to "manual review"
+/// here.
 #[cfg(feature = "sqlite-kv")]
 pub(crate) fn outcome_requires_manual_review(
     outcome: &str,
     verification: Option<VerificationOutcome>,
 ) -> bool {
     match outcome {
-        "unconfirmed" | "indeterminate" => true,
+        // Captcha is never auto-solved or retried; it always needs a human.
+        "unconfirmed" | "indeterminate" | "captcha" => true,
         "rejected"
         | "unsupported"
         | "ineligible"
@@ -1255,6 +1264,7 @@ fn complete_occurrence(
     let outcome = match status {
         OccStatus::Confirmed => "confirmed",
         OccStatus::Rejected => "rejected",
+        OccStatus::Captcha => "captcha",
         _ => "completed",
     };
     push_history(
@@ -1361,14 +1371,24 @@ async fn dispatch_with_postgres_slots(
     }
     let host_for_call = host.clone();
     let context = context.clone();
+    let saw_captcha = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_captcha_for_call = saw_captcha.clone();
     let dispatch = slots
         .dispatch(slot, move |_slot| {
             let host = host_for_call.clone();
             let context = context.clone();
+            let saw_captcha = saw_captcha_for_call.clone();
             Box::pin(async move {
                 match host.claim(&context).await {
                     UpstreamOutcome::Confirmed => UpstreamResult::Confirmed,
                     UpstreamOutcome::Rejected => UpstreamResult::Rejected,
+                    // The slot ledger only knows confirmed/rejected. A captcha
+                    // is a non-success rejection for admission purposes; the
+                    // flag preserves the captcha distinction for the result.
+                    UpstreamOutcome::Captcha => {
+                        saw_captcha.store(true, std::sync::atomic::Ordering::SeqCst);
+                        UpstreamResult::Rejected
+                    }
                     UpstreamOutcome::Indeterminate => UpstreamResult::Indeterminate,
                 }
             })
@@ -1379,7 +1399,11 @@ async fn dispatch_with_postgres_slots(
             DispatchResult::Upstream(UpstreamOutcome::Confirmed)
         }
         Ok(Dispatch::Recorded(UpstreamResult::Rejected)) => {
-            DispatchResult::Upstream(UpstreamOutcome::Rejected)
+            if saw_captcha.load(std::sync::atomic::Ordering::SeqCst) {
+                DispatchResult::Upstream(UpstreamOutcome::Captcha)
+            } else {
+                DispatchResult::Upstream(UpstreamOutcome::Rejected)
+            }
         }
         Ok(Dispatch::Recorded(UpstreamResult::Indeterminate)) | Ok(Dispatch::Indeterminate) => {
             DispatchResult::Upstream(UpstreamOutcome::Indeterminate)
@@ -1804,6 +1828,39 @@ async fn run_fenced_checkin(
             })?;
             if completed.kind == CompleteKind::Recorded(OccStatus::Rejected) {
                 ("rejected", None, false, completed.occurrence)
+            } else {
+                (
+                    "unconfirmed",
+                    Some("stale_completion"),
+                    false,
+                    completed.occurrence,
+                )
+            }
+        }
+        DispatchResult::Upstream(UpstreamOutcome::Captcha) => {
+            // Human verification is required. Record a distinct captcha
+            // status so the UI derives "manual"; never auto-solve or retry.
+            let actor_for_complete = actor.clone();
+            let day_for_complete = day.clone();
+            let owner_for_complete = owner.clone();
+            let completed = mutate_ledger(store.as_ref(), &authority.account_id, move |ledger| {
+                Ok(complete_occurrence(
+                    ledger,
+                    &day_for_complete,
+                    &owner_for_complete,
+                    trigger,
+                    Some(OccStatus::Captcha),
+                    now_ms,
+                    actor_for_complete.as_deref(),
+                ))
+            })?;
+            if completed.kind == CompleteKind::Recorded(OccStatus::Captcha) {
+                (
+                    "captcha",
+                    Some(CAPTCHA_REQUIRED_CODE),
+                    false,
+                    completed.occurrence,
+                )
             } else {
                 (
                     "unconfirmed",
@@ -2992,6 +3049,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn captcha_outcome_is_recorded_as_manual_without_auto_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = authority();
+        let store = Arc::new(enabled_store(dir.path(), &authority));
+        let host = Arc::new(FakeHost::new(
+            UpstreamOutcome::Captcha,
+            VerificationOutcome::Unknown,
+        ));
+        let now = 1_800_000_000_000i64;
+        let result = run_checkin(
+            store.clone(),
+            host.clone(),
+            authority.clone(),
+            Trigger::Manual,
+            Some("admin".to_owned()),
+            now,
+        )
+        .await
+        .unwrap();
+        // Sanitized stable code only; never success, never raw captcha data.
+        assert_eq!(result.outcome, "captcha");
+        assert_eq!(result.reason, Some(CAPTCHA_REQUIRED_CODE));
+        assert_eq!(result.reason, Some("captcha_required"));
+        assert!(!result.checked_in);
+        assert_eq!(
+            result.occurrence.as_ref().unwrap().status,
+            OccStatus::Captcha
+        );
+        assert!(run_result_requires_manual_review(&result));
+        assert!(outcome_requires_manual_review("captcha", None));
+        assert!(outcome_requires_manual_review(
+            "captcha",
+            Some(VerificationOutcome::CheckedIn)
+        ));
+        assert_eq!(host.claims.load(Ordering::SeqCst), 1);
+
+        let view = account_view(store.as_ref(), &authority).unwrap();
+        assert_eq!(view.latest.unwrap().status, OccStatus::Captcha);
+        let history_text =
+            serde_json::to_string(&history(store.as_ref(), &authority.account_id, 10).unwrap())
+                .unwrap();
+        assert!(history_text.contains("captcha"));
+        assert!(!history_text.contains("token"));
+
+        // A later trigger the same day never replays the claim.
+        let again = run_checkin(
+            store.clone(),
+            host.clone(),
+            authority.clone(),
+            Trigger::Manual,
+            Some("admin".to_owned()),
+            now + 60_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.outcome, "already_claimed");
+        assert!(!again.checked_in);
+        assert_eq!(host.claims.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn manual_and_scheduled_share_daily_dedup_across_restart() {
         let dir = tempfile::tempdir().unwrap();
         let authority = authority();
@@ -3821,6 +3939,16 @@ mod tests {
             );
         }
         assert!(!outcome_requires_manual_review("confirmed", None));
+        // Captcha always needs a human, even if a stale verification exists.
+        assert!(outcome_requires_manual_review("captcha", None));
+        assert!(outcome_requires_manual_review(
+            "captcha",
+            Some(VerificationOutcome::CheckedIn)
+        ));
+        assert!(outcome_requires_manual_review(
+            "captcha",
+            Some(VerificationOutcome::NotCheckedIn)
+        ));
         assert!(outcome_requires_manual_review(
             "already_claimed",
             Some(VerificationOutcome::Unknown)
@@ -3870,6 +3998,7 @@ mod tests {
             "unconfirmed",
             None
         )));
+        assert!(run_result_requires_manual_review(&result("captcha", None)));
         assert!(!run_result_requires_manual_review(&result(
             "rejected", None
         )));

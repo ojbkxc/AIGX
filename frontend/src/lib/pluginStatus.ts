@@ -210,6 +210,7 @@ export const CHECKIN_OCCURRENCE_TEXT: Record<string, string> = {
   indeterminate: '结果待核对（不会自动补签）',
   confirmed: '已确认签到成功',
   rejected: '上游拒绝',
+  captcha: '需人工处理（人机验证）',
 };
 
 export function checkinOccurrenceLabel(status: string, t: TFunction): string {

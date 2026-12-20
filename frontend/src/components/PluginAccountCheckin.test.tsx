@@ -321,4 +321,30 @@ describe('plugin upstream check-in panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '手动签到' }));
     await screen.findByText('供应账号尚未绑定或不可用，未发起签到。');
   });
+
+  it('shows captcha as manual without auto-solve, retry or continue controls', async () => {
+    const captcha = {
+      occurrence_day: '2026-12-20',
+      due_utc_ms: 1_800_000_000_000,
+      trigger: 'manual',
+      status: 'captcha',
+      claimed_utc_ms: 1_800_000_000_000,
+      started_utc_ms: 1_800_000_000_000,
+      finished_utc_ms: 1_800_000_000_500,
+      verification: null,
+    };
+    const fetch = vi.fn(async () => reply({
+      account: view({ latest: captcha, history_count: 1 }),
+      history: [{ seq: 1, at_utc_ms: 1_800_000_000_500, trigger: 'manual', occurrence_day: '2026-12-20', outcome: 'captcha', detail: null, actor: 'admin' }],
+    }));
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginAccountCheckin accountId={ACCOUNT_ID} />);
+    fireEvent.click(screen.getByRole('button', { name: '上游签到' }));
+    await waitFor(() => expect(document.querySelector('[data-checkin-status="manual"]')).toBeTruthy());
+    expect(document.querySelector('[data-checkin-status="manual"]')?.textContent).toContain('待人工处理');
+    expect(screen.getAllByText(/需人工处理（人机验证）/).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /核对上游状态/ })).toBeNull();
+    expect(screen.queryByText(/继续执行/)).toBeNull();
+    expect(screen.queryByText(/自动重试/)).toBeNull();
+  });
 });

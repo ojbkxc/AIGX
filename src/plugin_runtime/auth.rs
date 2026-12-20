@@ -757,6 +757,10 @@ pub struct ProviderCheckinReport {
     pub message: Option<String>,
 }
 
+/// Stable, sanitized error code for a check-in that requires human captcha
+/// verification. Administrators only ever see this code (never raw payloads).
+pub const CAPTCHA_REQUIRED_CODE: &str = "captcha_required";
+
 /// Neutral decision shape schedulers can map to their own claim outcome.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
@@ -772,6 +776,11 @@ pub enum CheckinClaimDecision {
         message: String,
         retryable: bool,
     },
+    /// Upstream requires human verification (e.g. a captcha). Only the stable
+    /// sanitized code and a fixed generic message leave this layer; raw
+    /// captcha payloads, tokens, sessions, cookies and URLs are never carried,
+    /// and the claim is never auto-solved or retried.
+    Captcha { code: String, message: String },
     /// Transport/timeout/cancel/worker failures are always indeterminate and
     /// must not trigger an automatic replay of a side-effecting claim.
     Indeterminate { code: String, message: String },
@@ -813,13 +822,12 @@ impl ProviderCheckinReport {
                     .unwrap_or_else(|| "no active checkin campaign".into()),
                 retryable: false,
             },
-            ProviderCheckinOutcome::Captcha => CheckinClaimDecision::Rejected {
-                code: "captcha".into(),
-                message: self
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "upstream requires manual verification".into()),
-                retryable: false,
+            // Never surface the plugin-supplied message or payload: a captcha
+            // report may embed raw challenge material. Keep only the stable
+            // code and fixed sanitized text for manual handling.
+            ProviderCheckinOutcome::Captcha => CheckinClaimDecision::Captcha {
+                code: CAPTCHA_REQUIRED_CODE.into(),
+                message: "upstream requires manual verification".into(),
             },
             ProviderCheckinOutcome::Failed => CheckinClaimDecision::Rejected {
                 code: "failed".into(),
@@ -1130,13 +1138,33 @@ mod tests {
             CheckinClaimDecision::Confirmed { .. }
         ));
         let captcha = parse_checkin_report(&json!({"outcome": "captcha"})).unwrap();
-        assert!(matches!(
+        assert_eq!(
             captcha.claim_decision(),
-            CheckinClaimDecision::Rejected {
-                retryable: false,
-                ..
+            CheckinClaimDecision::Captcha {
+                code: CAPTCHA_REQUIRED_CODE.into(),
+                message: "upstream requires manual verification".into(),
             }
-        ));
+        );
+        // Raw captcha payloads/tokens/messages from the plugin never surface.
+        let captcha_payload = parse_checkin_report(&json!({
+            "outcome": "captcha",
+            "message": "captcha token=secret-session-cookie https://challenge.example/x",
+            "captcha": {"gt": "challenge-secret", "challenge": "raw-cookie-value"}
+        }))
+        .unwrap();
+        let decision = captcha_payload.claim_decision();
+        assert_eq!(
+            decision,
+            CheckinClaimDecision::Captcha {
+                code: CAPTCHA_REQUIRED_CODE.into(),
+                message: "upstream requires manual verification".into(),
+            }
+        );
+        let serialized = serde_json::to_string(&decision).unwrap();
+        assert!(serialized.contains("captcha_required"));
+        assert!(!serialized.contains("secret"));
+        assert!(!serialized.contains("cookie"));
+        assert!(!serialized.contains("http"));
         let failed = parse_checkin_report(&json!({"outcome": "failed", "message": "x"})).unwrap();
         assert!(matches!(
             failed.claim_decision(),

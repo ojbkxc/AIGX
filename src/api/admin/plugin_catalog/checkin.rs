@@ -646,11 +646,18 @@ mod enabled {
                 let batch_state = batch_state.clone();
                 async move {
                     let id = row.account_id;
-                    let output = match row.fence {
-                        None => serde_json::json!({"account_id": id, "outcome": "excluded"}),
+                    let (output, manual_id) = match row.fence {
+                        None => (
+                            serde_json::json!({"account_id": id, "outcome": "excluded"}),
+                            None,
+                        ),
                         Some(fence) => {
                             let Ok(_permit) = BATCH_SLOTS.try_acquire() else {
-                                return (i, serde_json::json!({"account_id": id, "outcome": "busy"}));
+                                return (
+                                    i,
+                                    serde_json::json!({"account_id": id, "outcome": "busy"}),
+                                    None,
+                                );
                             };
                             match load_account(store.as_ref(), &id) {
                                 Ok(account) => match checkin::run_reviewed_manual(
@@ -665,25 +672,51 @@ mod enabled {
                                 )
                                 .await
                                 {
-                                    Ok(result) => serde_json::json!(result),
-                                    Err(err) => serde_json::json!({"account_id": id, "outcome": if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Conflict)) { "stale_preview" } else { "unconfirmed" }}),
+                                    Ok(result) => {
+                                        // Captcha (and other manual states) are
+                                        // reported as manual ids, never success.
+                                        let manual_id =
+                                            if checkin::run_result_requires_manual_review(&result)
+                                            {
+                                                Some(id.clone())
+                                            } else {
+                                                None
+                                            };
+                                        (serde_json::json!(result), manual_id)
+                                    }
+                                    Err(err) => (
+                                        serde_json::json!({"account_id": id, "outcome": if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Conflict)) { "stale_preview" } else { "unconfirmed" }}),
+                                        None,
+                                    ),
                                 },
-                                Err((StatusCode::NOT_FOUND, _)) => serde_json::json!({"account_id": id, "outcome": "account_not_found"}),
-                                Err(_) => serde_json::json!({"account_id": id, "outcome": "storage_unavailable"}),
+                                Err((StatusCode::NOT_FOUND, _)) => (
+                                    serde_json::json!({"account_id": id, "outcome": "account_not_found"}),
+                                    None,
+                                ),
+                                Err(_) => (
+                                    serde_json::json!({"account_id": id, "outcome": "storage_unavailable"}),
+                                    None,
+                                ),
                             }
                         }
                     };
-                    (i, output)
+                    (i, output, manual_id)
                 }
             })
             .buffer_unordered(PER_BATCH)
             .collect::<Vec<_>>()
             .await;
-        results.sort_by_key(|(index, _)| *index);
-        let results: Vec<_> = results.into_iter().map(|(_, value)| value).collect();
-        Ok(no_store(
-            serde_json::json!({"mode": "manual_run", "results": results}),
-        ))
+        results.sort_by_key(|(index, _, _)| *index);
+        let manual_account_ids: Vec<String> = results
+            .iter()
+            .filter_map(|(_, _, manual_id)| manual_id.clone())
+            .collect();
+        let results: Vec<_> = results.into_iter().map(|(_, value, _)| value).collect();
+        Ok(no_store(serde_json::json!({
+            "mode": "manual_run",
+            "results": results,
+            "manual_account_ids": manual_account_ids,
+        })))
     }
 
     fn receipt_reply(receipt: Option<BatchReceipt>) -> Reply {
@@ -703,6 +736,30 @@ mod enabled {
             .collect()
     }
 
+    /// Maps one async batch dispatch result to the receipt step flags. Captcha
+    /// and other manual outcomes set `manual` (entering `manualAccountIds`) and
+    /// never report success; a stale preview stays a non-manual conflict.
+    fn batch_step_result(result: anyhow::Result<checkin::RunResult>) -> BatchStepResult {
+        match result {
+            Ok(result) => BatchStepResult {
+                success: result.checked_in,
+                manual: checkin::run_result_requires_manual_review(&result),
+            },
+            Err(error) => {
+                let outcome = if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Conflict))
+                {
+                    "stale_preview"
+                } else {
+                    "unconfirmed"
+                };
+                BatchStepResult {
+                    success: false,
+                    manual: checkin::outcome_requires_manual_review(outcome, None),
+                }
+            }
+        }
+    }
+
     pub(super) async fn batch_start(state: &AppState, request: Request, actor: String) -> Reply {
         let rows = selection(request, true).await?;
         let rows = batch_rows(rows)?;
@@ -720,33 +777,20 @@ mod enabled {
                 };
                 let store = state.alert_store.clone();
                 match load_account(store.as_ref(), &account_id) {
-                    Ok(account) => match checkin::run_reviewed_manual(
-                        store,
-                        account_authority(&state, &account, chrono::Utc::now().timestamp_millis()),
-                        actor,
-                        fence,
-                    )
-                    .await
-                    {
-                        Ok(result) => BatchStepResult {
-                            success: result.checked_in,
-                            manual: checkin::run_result_requires_manual_review(&result),
-                        },
-                        Err(error) => {
-                            let outcome = if matches!(
-                                error.downcast_ref::<Refusal>(),
-                                Some(Refusal::Conflict)
-                            ) {
-                                "stale_preview"
-                            } else {
-                                "unconfirmed"
-                            };
-                            BatchStepResult {
-                                success: false,
-                                manual: checkin::outcome_requires_manual_review(outcome, None),
-                            }
-                        }
-                    },
+                    Ok(account) => {
+                        let result = checkin::run_reviewed_manual(
+                            store,
+                            account_authority(
+                                &state,
+                                &account,
+                                chrono::Utc::now().timestamp_millis(),
+                            ),
+                            actor,
+                            fence,
+                        )
+                        .await;
+                        batch_step_result(result)
+                    }
                     Err(_) => BatchStepResult {
                         success: false,
                         manual: false,
@@ -1110,6 +1154,57 @@ mod enabled {
             );
             let (status, _) = selection(request(&duplicate), true).await.unwrap_err();
             assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+
+        fn captcha_run_result() -> checkin::RunResult {
+            checkin::RunResult {
+                account_id: "00000000-0000-0000-0000-000000000001".to_owned(),
+                outcome: "captcha",
+                checked_in: false,
+                reason: Some("captcha_required"),
+                capability: checkin::CapabilityView {
+                    state: "supported",
+                    reason: "provider_declares_checkin",
+                    method: Some("checkin.claim"),
+                    declared: None,
+                    claims: false,
+                    tasks: false,
+                    status_query: false,
+                },
+                plan: checkin::PlanView {
+                    cron: "0 8 * * *".to_owned(),
+                    timezone: "Asia/Shanghai".to_owned(),
+                    auto_enabled: false,
+                    revision: 0,
+                    exists: false,
+                    updated_utc_ms: None,
+                },
+                occurrence: None,
+            }
+        }
+
+        #[test]
+        fn captcha_batch_step_is_manual_and_never_success() {
+            let captcha = batch_step_result(Ok(captcha_run_result()));
+            assert!(!captcha.success);
+            assert!(captcha.manual, "captcha must enter manualAccountIds");
+            // Stale preview remains a non-manual conflict; unknown errors stay manual.
+            let stale = batch_step_result(Err(anyhow::Error::new(Refusal::Conflict)));
+            assert_eq!(
+                stale,
+                BatchStepResult {
+                    success: false,
+                    manual: false
+                }
+            );
+            let unconfirmed = batch_step_result(Err(anyhow::anyhow!("worker lost")));
+            assert_eq!(
+                unconfirmed,
+                BatchStepResult {
+                    success: false,
+                    manual: true
+                }
+            );
         }
     }
 }
