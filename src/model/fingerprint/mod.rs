@@ -368,40 +368,43 @@ fn score_with_data(
         score_gap,
     );
 
-    let (decision, probability_status, calibration, evidence) = if is_complete {
-        if let Some((cal, _)) = data.calibration.as_ref() {
-            (
-                "scored".to_string(),
-                "reference_calibrated".to_string(),
-                Some(cal.clone()),
-                EvidenceInfo {
-                    label: "闭集校准排名".to_string(),
-                    reason: "置信度为参考库内的闭集相对概率，不包含参考库之外的新模型或微调模型。"
-                        .to_string(),
-                    method: "reference-calibrated-ranking".to_string(),
-                },
-            )
-        } else {
-            (
-                "scored".to_string(),
-                "unavailable".to_string(),
-                None,
-                EvidenceInfo {
-                    label: "未校准排名".to_string(),
-                    reason: "当前权重缺少匹配的校准参数，仅按排序分展示候选顺序。".to_string(),
-                    method: "uncalibrated-ranking".to_string(),
-                },
-            )
-        }
+    let calibrated = if is_complete {
+        data.calibration.as_ref()
+    } else {
+        None
+    };
+    let (decision, probability_status, calibration, evidence) = if let Some((cal, _)) = calibrated {
+        (
+            "scored".to_string(),
+            "reference_calibrated".to_string(),
+            Some(cal.clone()),
+            EvidenceInfo {
+                label: "闭集校准排名".to_string(),
+                reason: "置信度为参考库内的闭集相对概率，不包含参考库之外的新模型或微调模型。"
+                    .to_string(),
+                method: "reference-calibrated-ranking".to_string(),
+            },
+        )
+    } else if is_complete {
+        (
+            "scored".to_string(),
+            "unavailable".to_string(),
+            None,
+            EvidenceInfo {
+                label: "未校准排名".to_string(),
+                reason: "当前权重缺少匹配的校准参数，仅按排序分展示候选顺序。".to_string(),
+                method: "uncalibrated-ranking".to_string(),
+            },
+        )
     } else {
         let reason = if invalid > 0 {
             format!(
-                "已发送 {total} 轮探针，其中 {invalid} 轮请求失败或有效数字不足，当前仅 {used}/{TARGET_VALID_ROUNDS} 轮有效；需凑齐 {TARGET_VALID_ROUNDS} 轮有效探针后才可计算闭集校准置信度。"
-            )
+                    "已发送 {total} 轮探针，其中 {invalid} 轮请求失败或有效数字不足，当前仅 {used}/{TARGET_VALID_ROUNDS} 轮有效；需凑齐 {TARGET_VALID_ROUNDS} 轮有效探针后才可计算闭集校准置信度。"
+                )
         } else {
             format!(
-                "已使用 {used}/{TARGET_VALID_ROUNDS} 轮有效探针生成候选排序；补齐 {TARGET_VALID_ROUNDS} 轮有效探针后可计算闭集校准置信度。"
-            )
+                    "已使用 {used}/{TARGET_VALID_ROUNDS} 轮有效探针生成候选排序；补齐 {TARGET_VALID_ROUNDS} 轮有效探针后可计算闭集校准置信度。"
+                )
         };
         (
             "partial".to_string(),
@@ -465,64 +468,71 @@ fn build_verdict_and_summary(
     score_gap: f64,
 ) -> (String, String) {
     let tail = partial_supplement_tail(can_supplement);
+    let clean = invalid == 0;
     let Some(ref_m) = reference_model else {
-        let summary = if is_complete {
-            if let Some(prob) = top_prob {
-                if invalid == 0 {
-                    format!(
-                        "盲测最接近 {first_name}（闭集置信度 {:.1}%）。",
-                        prob * 100.0
-                    )
-                } else {
-                    format!(
-                        "盲测最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮，闭集置信度 {:.1}%）。",
-                        prob * 100.0
-                    )
-                }
-            } else if invalid == 0 {
+        let summary = match (is_complete, clean, top_prob) {
+            (true, true, Some(prob)) => {
+                format!(
+                    "盲测最接近 {first_name}（闭集置信度 {:.1}%）。",
+                    prob * 100.0
+                )
+            }
+            (true, false, Some(prob)) => {
+                format!(
+                    "盲测最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮，闭集置信度 {:.1}%）。",
+                    prob * 100.0
+                )
+            }
+            (true, true, None) => {
                 format!("已完成 {used} 轮盲测，最接近 {first_name}（当前指纹库缺少校准参数，仅展示排序）。")
-            } else {
+            }
+            (true, false, None) => {
                 format!("盲测最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮；当前指纹库缺少校准参数，仅展示排序）。")
             }
-        } else if invalid == 0 {
-            format!(
-                "当前已测 {used}/{TARGET_VALID_ROUNDS} 轮，盲测暂排首位为 {first_name}（补齐 {TARGET_VALID_ROUNDS} 轮可解锁闭集校准置信度）。"
-            )
-        } else {
-            format!(
-                "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），盲测暂排首位为 {first_name}{tail}。"
-            )
+            (false, true, _) => {
+                format!(
+                    "当前已测 {used}/{TARGET_VALID_ROUNDS} 轮，盲测暂排首位为 {first_name}（补齐 {TARGET_VALID_ROUNDS} 轮可解锁闭集校准置信度）。"
+                )
+            }
+            (false, false, _) => {
+                format!(
+                    "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），盲测暂排首位为 {first_name}{tail}。"
+                )
+            }
         };
         return ("blind".to_string(), summary);
     };
 
     if model_matches_reference(first_id, ref_m) {
-        let summary = if is_complete {
-            if let Some(prob) = top_prob {
-                if invalid == 0 {
-                    format!(
-                        "与对照 {ref_m} 行为指纹一致（闭集置信度 {:.1}%）。",
-                        prob * 100.0
-                    )
-                } else {
-                    format!(
-                        "与对照 {ref_m} 行为指纹一致（已凑齐 {used} 轮有效样本 / 共测 {total} 轮，闭集置信度 {:.1}%）。",
-                        prob * 100.0
-                    )
-                }
-            } else if invalid == 0 {
+        let summary = match (is_complete, clean, top_prob) {
+            (true, true, Some(prob)) => {
+                format!(
+                    "与对照 {ref_m} 行为指纹一致（闭集置信度 {:.1}%）。",
+                    prob * 100.0
+                )
+            }
+            (true, false, Some(prob)) => {
+                format!(
+                    "与对照 {ref_m} 行为指纹一致（已凑齐 {used} 轮有效样本 / 共测 {total} 轮，闭集置信度 {:.1}%）。",
+                    prob * 100.0
+                )
+            }
+            (true, true, None) => {
                 format!("已完成 {used} 轮有效探测，排序首位与对照 {ref_m} 一致（当前指纹库缺少校准参数，仅展示排序）。")
-            } else {
+            }
+            (true, false, None) => {
                 format!("排序首位与对照 {ref_m} 一致（已凑齐 {used} 轮有效样本 / 共测 {total} 轮；当前指纹库缺少校准参数，仅展示排序）。")
             }
-        } else if invalid == 0 {
-            format!(
-                "当前已测 {used}/{TARGET_VALID_ROUNDS} 轮，排序首位与对照 {ref_m} 一致（补齐 {TARGET_VALID_ROUNDS} 轮可计算校准置信度）。"
-            )
-        } else {
-            format!(
-                "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），排序首位与对照 {ref_m} 一致{tail}。"
-            )
+            (false, true, _) => {
+                format!(
+                    "当前已测 {used}/{TARGET_VALID_ROUNDS} 轮，排序首位与对照 {ref_m} 一致（补齐 {TARGET_VALID_ROUNDS} 轮可计算校准置信度）。"
+                )
+            }
+            (false, false, _) => {
+                format!(
+                    "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），排序首位与对照 {ref_m} 一致{tail}。"
+                )
+            }
         };
         return ("match".to_string(), summary);
     }
@@ -530,50 +540,56 @@ fn build_verdict_and_summary(
     let is_drift = (ref_in_top2 && (!is_complete || score_gap < 0.8))
         || (top_prob.is_some_and(|p| p < 0.6) && top_share - second_share < 0.25);
     if is_drift {
-        let summary = if is_complete {
-            if invalid == 0 {
+        let summary = match (is_complete, clean) {
+            (true, true) => {
                 format!("最接近 {first_name}，但与对照 {ref_m} 分差较近，可能受思考档位或邻近版本影响。")
-            } else {
+            }
+            (true, false) => {
                 format!(
                     "最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮），但与对照 {ref_m} 分差较近，可能受思考档位或邻近版本影响。"
                 )
             }
-        } else if invalid == 0 {
-            format!("最接近 {first_name}，但与对照 {ref_m} 分差较近，建议补测 1 轮进一步收敛。")
-        } else {
-            format!(
-                "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），当前最接近 {first_name}，与对照 {ref_m} 分差较近{tail}。"
-            )
+            (false, true) => {
+                format!("最接近 {first_name}，但与对照 {ref_m} 分差较近，建议补测 1 轮进一步收敛。")
+            }
+            (false, false) => {
+                format!(
+                    "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），当前最接近 {first_name}，与对照 {ref_m} 分差较近{tail}。"
+                )
+            }
         };
         return ("drift".to_string(), summary);
     }
 
-    let summary = if is_complete {
-        if let Some(prob) = top_prob {
-            if invalid == 0 {
-                format!(
-                    "最接近 {first_name}（闭集置信度 {:.1}%），与对照 {ref_m} 存在明显差异。",
-                    prob * 100.0
-                )
-            } else {
-                format!(
-                    "最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮，闭集置信度 {:.1}%），与对照 {ref_m} 存在明显差异。",
-                    prob * 100.0
-                )
-            }
-        } else if invalid == 0 {
+    let summary = match (is_complete, clean, top_prob) {
+        (true, true, Some(prob)) => {
+            format!(
+                "最接近 {first_name}（闭集置信度 {:.1}%），与对照 {ref_m} 存在明显差异。",
+                prob * 100.0
+            )
+        }
+        (true, false, Some(prob)) => {
+            format!(
+                "最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮，闭集置信度 {:.1}%），与对照 {ref_m} 存在明显差异。",
+                prob * 100.0
+            )
+        }
+        (true, true, None) => {
             format!("已完成 {used} 轮有效探测，最接近 {first_name}，与对照 {ref_m} 存在明显差异（当前指纹库缺少校准参数，仅展示排序）。")
-        } else {
+        }
+        (true, false, None) => {
             format!("最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮；当前指纹库缺少校准参数），与对照 {ref_m} 存在明显差异。")
         }
-    } else if invalid == 0 {
-        format!(
-            "当前已测 {used}/{TARGET_VALID_ROUNDS} 轮，最接近 {first_name}，与对照 {ref_m} 不一致（可补测至 {TARGET_VALID_ROUNDS} 轮确认）。"
-        )
-    } else {
-        format!(
-            "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），当前最接近 {first_name}，与对照 {ref_m} 不一致{tail}。"
-        )
+        (false, true, _) => {
+            format!(
+                "当前已测 {used}/{TARGET_VALID_ROUNDS} 轮，最接近 {first_name}，与对照 {ref_m} 不一致（可补测至 {TARGET_VALID_ROUNDS} 轮确认）。"
+            )
+        }
+        (false, false, _) => {
+            format!(
+                "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），当前最接近 {first_name}，与对照 {ref_m} 不一致{tail}。"
+            )
+        }
     };
     ("mismatch".to_string(), summary)
 }
