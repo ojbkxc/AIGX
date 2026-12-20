@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { PLUGIN_SOURCE_ID, PLUGIN_SOURCE_VERSION } from '../../api/pluginPreview';
 import { Button } from '../ui';
 import { request, readNetwork, readImpact, type DraftRoute, type RouteImpact, object, routeReasonText, MODE_TEXT, type NetworkChannel, type RouteNetwork, type AccountLine } from '../../api/pluginRouteNetwork';
+import AdvancedPluginRouting, {type AdvancedAdapter} from './AdvancedPluginRouting';
 import RouteHistory from './PluginRouteHistory';
 import RouteImpactModels from './PluginRouteImpactModels';
 import './PluginRouting.css';
@@ -16,7 +17,7 @@ function fromChannel(c: NetworkChannel): Editor {
   return { id: c.channel_id, name: c.name, revision: c.revision, mode: c.mode, accounts: c.accounts.map(({account_id,role,priority,weight,available}) => ({account_id,role,priority,weight,available})) };
 }
 
-export default function PluginRouting({model, onModel}: {model: string; onModel: (value: string) => void}) {
+export default function PluginRouting({model, onModel, advanced}: {model: string; onModel: (value: string) => void; advanced?: AdvancedAdapter}) {
   const { t } = useTranslation();
   const [network, setNetwork] = useState<RouteNetwork | null>(null);
   const [labels, setLabels] = useState<Map<string,string>>(new Map());
@@ -111,6 +112,7 @@ export default function PluginRouting({model, onModel}: {model: string; onModel:
   };
 
   return <section className="pr-work" aria-label={t('插件路由')}>
+    <AdvancedPluginRouting adapter={advanced}/>
     <div className="pr-head"><h2>{t('插件路由')}</h2><Button variant="outline" size="sm" disabled={!!editor || busy || (!!historyId && !!network)} onClick={() => setReload(x => x + 1)}>{t('刷新路由网络')}</Button></div>
     {notice && <p role="status">{t(notice)}</p>}
     {!network && !notice && <p role="status">{t('加载中…')}</p>}

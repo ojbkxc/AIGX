@@ -4,14 +4,17 @@ import { Button, Input } from '../ui';
 
 type Draft = { cron: string; timezone: string; parameters: Record<string, string> };
 type Instance = { id: string; revision: string; name: string; enabled: boolean; draft: Draft;
-  history?: readonly { id: string; status: 'running' | 'succeeded' | 'failed'; finishedAt?: string; summary?: string }[] };
+  nextAt?: string; historyRevision?: string;
+  history?: readonly { id: string; status: 'running' | 'succeeded' | 'failed'; startedAt?: string; finishedAt?: string; durationMs?: number; trigger?: 'manual' | 'schedule' | 'action'; summary?: string }[] };
 type Action = { id: string; revision: string } & (
   { kind: 'save'; draft: Draft } | { kind: 'run' | 'enable' | 'disable' | 'delete' });
 type ApprovedVersion = { pluginId: string; version: string };
 type CreateDraft = ApprovedVersion & { cron: string; timezone: string; enabled: false };
 type Creation = { approved: readonly ApprovedVersion[]; submit: (draft: CreateDraft) => Promise<void> };
 
-type Gateway = Partial<Record<Action['kind'], (action: Action) => Promise<void>>>;
+type Gateway = Partial<Record<Action['kind'], (action: Action) => Promise<void>>> & {
+  clearHistory?: (input: { id: string; revision: string; historyRevision: string }) => Promise<void>;
+};
 
 function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: Gateway }) {
   const { t } = useTranslation();
@@ -20,6 +23,8 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
   const [error, setError] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [settled, setSettled] = useState(false);
+  const [clearRevision, confirmClear] = useState<string | null>(null);
+  const [clearedRevision, setCleared] = useState<string | null>(null);
   const eligible = !busy && !settled;
   async function submit(kind: Action['kind']) {
     const handler = gateway?.[kind];
@@ -39,6 +44,7 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
   }
   return <article className="space-y-3 py-3">
     <h3>{instance.name} · {instance.enabled ? t('已启用') : t('已禁用')}</h3>
+    {instance.enabled && instance.nextAt && <p>{t('下次执行')}：<time dateTime={instance.nextAt}>{instance.nextAt}</time></p>}
     <fieldset disabled={!eligible} className="grid gap-2 sm:grid-cols-2">
       <Input label={'Cron'} value={draft.cron}
         onChange={event => setDraft({ ...draft, cron: event.target.value })} />
@@ -64,9 +70,26 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
       <summary>{t('执行记录')}</summary>
       {instance.history.length === 0 ? <p>{t('暂无记录')}</p> : <ul>{instance.history.map(event => <li key={event.id}>
         {t(event.status === 'running' ? '运行中' : event.status === 'succeeded' ? '成功' : '失败')}
+        {event.trigger && <> · {t(event.trigger === 'schedule' ? '定时触发' : event.trigger === 'manual' ? '手动运行' : '按钮操作')}</>}
+        {event.startedAt && <> · {t('开始时间')} <time dateTime={event.startedAt}>{event.startedAt}</time></>}
+        {Number.isFinite(event.durationMs) && event.durationMs! >= 0 && <> · {event.durationMs} ms</>}
         {event.finishedAt && <> · <time dateTime={event.finishedAt}>{event.finishedAt}</time></>}
         {event.summary && <p className="break-all">{event.summary}</p>}
       </li>)}</ul>}
+      {!!instance.history.length && instance.historyRevision && gateway?.clearHistory && <>
+        <Button disabled={!eligible || clearedRevision === instance.historyRevision} onClick={() => confirmClear(instance.historyRevision!)}>{t('清空记录')}</Button>
+        {clearRevision === instance.historyRevision && <>
+          <Button disabled={!eligible} onClick={async () => {
+            if (!eligible || !clearRevision || !gateway.clearHistory) return;
+            setBusy(true); setError(false);
+            try {
+              await gateway.clearHistory({ id: instance.id, revision: instance.revision, historyRevision: clearRevision });
+              setCleared(clearRevision);
+            } catch { setError(true); } finally { setBusy(false); confirmClear(null); }
+          }}>{t('确认清空记录')}</Button>
+          <Button disabled={busy} onClick={() => confirmClear(null)}>{t('取消')}</Button>
+        </>}
+      </>}
     </details>}
   </article>;
 }

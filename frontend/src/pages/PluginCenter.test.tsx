@@ -78,6 +78,28 @@ function buttonOf(text: string): HTMLButtonElement {
 }
 
 describe('plugin center lifecycle UI', () => {
+  it('filters the shared workspace without writing or inventing Magpie installs', async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      switch (String(input)) {
+        case '/api/plugins/sources': return envelope({mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,sources:[source]});
+        case '/api/plugins/installs': return envelope({mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[]});
+        case '/api/plugins/installs/audit': return envelope({mode:'plugin_center_audit',events:[]});
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch',fetch);
+    render(<PluginCenter autoOpen initialEcosystem="magpie" />);
+    expect(await screen.findByRole('region',{name:'Magpie 软件包'})).toBeTruthy();
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole('button',{name:'保存插件源'})).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'A2A'}));
+    expect(await screen.findByRole('button',{name:'保存插件源'})).toBeTruthy();
+    expect(screen.queryByRole('region',{name:'Magpie 软件包'})).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'全部'}));
+    expect(await screen.findByRole('region',{name:'Magpie 软件包'})).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it.each([false, true])('confirms revision-bound source removal (conflict: %s)', async conflict => {
     let removed = false;
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

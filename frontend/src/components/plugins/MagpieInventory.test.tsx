@@ -62,3 +62,16 @@ it.each([['disable','禁用'],['enable','启用'],['upgrade','升级'],['remove'
   await waitFor(() => expect(screen.queryByRole('button',{name:'确认操作'})).toBeNull());
   expect(perform).toHaveBeenCalledTimes(1); expect(perform).toHaveBeenCalledWith(grant);
 });
+
+it('searches exact package fields and recorded provider IDs without retaining a pending write', () => {
+  const perform = vi.fn();
+  const other = { id: 'other-row', packageName: '@test/other', artifacts: [a], installation: install, tier: 'community' as const };
+  render(<MagpieInventory contract={{ sources: [{ ...sources[0], packages: [pkg, other] }], grants: [target], perform }} />);
+  fireEvent.click(screen.getByText(pkg.packageName));
+  fireEvent.click(screen.getByRole('button', { name: '安装' }));
+  fireEvent.change(screen.getByRole('searchbox', { name: '搜索插件' }), { target: { value: 'two' } });
+  expect(screen.queryByText(pkg.packageName)).toBeNull();
+  expect(screen.getByText(other.packageName)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '确认操作' })).toBeNull();
+  expect(perform).not.toHaveBeenCalled();
+});

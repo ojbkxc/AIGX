@@ -9,7 +9,10 @@ type Installation = {
   runtime: 'unknown' | 'stopped' | 'running' | 'failed';
   providerIds: readonly string[];
 };
+type Tier = 'official' | 'recommended' | 'community';
+const tierLabels = { official: 'Magpie 官方', recommended: 'Magpie 推荐', community: 'Magpie 社区' };
 type Package = {
+  tier?: Tier;
   id: string; packageName: string; artifacts: readonly Artifact[]; installation?: Installation;
 };
 type Source = { id: string; label: string; packages: readonly Package[] };
@@ -34,15 +37,21 @@ const runtimeLabel: Record<Installation['runtime'], string> = {
 
 export default function MagpieInventory({ contract }: { contract?: MagpieInventoryContract }) {
   const { t } = useTranslation();
+  const [tier, setTier] = useState<Tier | 'all'>('all');
+  const [search, setSearch] = useState('');
   const [sourceId, selectSource] = useState('');
   const [pending, confirm] = useState<Request>();
   const [busy, setBusy] = useState(false);
   const activeRequest = useRef(false);
   const [failed, setFailed] = useState(false);
   const source = contract?.sources.find(s => s.id === sourceId) ?? contract?.sources[0];
+  const query = search.trim().toLowerCase();
+  const packages = source?.packages.filter(pkg => (tier === 'all' || pkg.tier === tier) &&
+    (!query || [pkg.packageName, pkg.id, ...pkg.artifacts.map(artifact => artifact.version),
+      ...(pkg.installation?.providerIds ?? [])].some(field => field.toLowerCase().includes(query)))) ?? [];
   const grants = contract?.perform ? contract.grants.filter(grant => {
     if (!source || grant.sourceId !== source.id || !grant.integrity) return false;
-    const pkg = source.packages.find(item => item.id === grant.packageId);
+    const pkg = packages.find(item => item.id === grant.packageId);
     if (!pkg) return false;
     const installed = pkg.installation;
     if (grant.installId !== (installed?.id ?? null) || grant.revision !== (installed?.revision ?? null)) return false;
@@ -85,12 +94,24 @@ export default function MagpieInventory({ contract }: { contract?: MagpieInvento
     {!contract ? <p role="status">{t('当前部署未提供 Magpie 软件包管理。')}</p>
       : !source ? <p>{t('暂无 Magpie 插件源。')}</p> : <>
         <label>{t('插件源')} <select value={source.id} disabled={busy} onChange={event => {
-          selectSource(event.target.value); confirm(undefined); setFailed(false);
+          selectSource(event.target.value); setTier('all'); setSearch(''); confirm(undefined); setFailed(false);
         }}>
           {contract.sources.map(s => <option key={s.id} value={s.id}>{s.label} · {s.id}</option>)}
         </select></label>
-        {!source.packages.length && <p>{t('暂无软件包。')}</p>}
-        {source.packages.map(pkg => <details key={JSON.stringify([source.id, pkg.id])}>
+        {source.packages.some(pkg => pkg.tier && Object.prototype.hasOwnProperty.call(tierLabels, pkg.tier)) && (
+          <label>{t('Magpie 来源分级')} <select value={tier} disabled={busy}
+            onChange={event => { const value = event.currentTarget.value;
+              setTier(Object.prototype.hasOwnProperty.call(tierLabels, value) ? value as Tier : 'all');
+              confirm(undefined); setFailed(false); }}>
+            <option value="all">{t('全部')}</option>
+            {Object.entries(tierLabels).map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}
+          </select></label>
+        )}
+        <label>{t('搜索插件')} <input type="search" disabled={busy} value={search} onChange={event => {
+          setSearch(event.target.value); confirm(undefined); setFailed(false);
+        }} /></label>
+        {!packages.length && <p role="status">{t(query || tier !== 'all' ? '没有匹配的软件包。' : '暂无软件包。')}</p>}
+        {packages.map(pkg => <details key={JSON.stringify([source.id, pkg.id])}>
           <summary><code>{pkg.packageName}</code>{' '}
             <Badge tone="neutral">{t(pkg.installation ? '已安装' : '未安装')}</Badge></summary>
           <ul>{pkg.artifacts.map(artifact => <li key={JSON.stringify([artifact.version, artifact.integrity])}>

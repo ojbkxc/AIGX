@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import AsyncCheckinProgress, { type BatchMonitor } from '../components/AsyncCheckinProgress';
 import CheckinBatch from '../components/CheckinBatch';
 import CheckinRetainedHistory from '../components/CheckinRetainedHistory';
 import PluginAccountCheckin, { fetchCheckinIndex } from '../components/PluginAccountCheckin';
@@ -10,7 +11,7 @@ import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificatio
 type Index = Awaited<ReturnType<typeof fetchCheckinIndex>>;
 const OCCURRENCES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected'] as const;
 
-export default function UpstreamCheckins() {
+export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: BatchMonitor } = {}) {
   const { t } = useTranslation();
   const [params] = useSearchParams();
   const account = params.get('account');
@@ -84,6 +85,7 @@ export default function UpstreamCheckins() {
             </Select>
           </div>
           {visible.length === 0 && <p role="status">{t('没有匹配的上游账号。')}</p>}
+          <AsyncCheckinProgress monitor={batchMonitor}/>
           <CheckinBatch accounts={index.accounts} visible={visible}>{row => <>
           <Link to={'?account=' + encodeURIComponent(row.account_id)} className="break-all underline">
             {row.plugin_id} · <code>{row.account_id}</code></Link>

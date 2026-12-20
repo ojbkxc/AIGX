@@ -14,6 +14,8 @@ type Result =
   | { outcome: 'failure'; at: string; reason?: 'timeout' | 'unavailable' };
 
 export type MaintenanceControlsProps = {
+  magpiePlan?: { enabled: boolean; intervalMinutes: number; nextAt?: string;
+    setEnabled?: (enabled: boolean) => void; pending?: boolean };
   preferences?: Partial<Record<MaintenanceScope, Preference>>;
   results?: Partial<Record<MaintenanceScope, Result>>;
   actions?: Partial<Record<MaintenanceScope, {
@@ -25,10 +27,19 @@ export type MaintenanceControlsProps = {
 
 const scopeKeys = ['nativeDirectory', 'magpieCatalog', 'magpieInstalled'] as const;
 
-export function PluginMaintenanceControls({ preferences, results, actions }: MaintenanceControlsProps) {
+export function PluginMaintenanceControls({ preferences, results, actions, magpiePlan }: MaintenanceControlsProps) {
   const { t } = useTranslation();
   const id = useId();
   return <div className="grid gap-3 lg:grid-cols-3">
+    {magpiePlan && <section aria-labelledby={id + 'magpie-plan'} className="space-y-2 rounded-lg border p-3 lg:col-span-3">
+      <h3 id={id + 'magpie-plan'}>{t('Magpie 目录与已安装版本检查计划')}</h3>
+      <p>{t('自动执行')}：{t(magpiePlan.enabled ? '已启用' : '已停用')}</p>
+      {Number.isSafeInteger(magpiePlan.intervalMinutes) && magpiePlan.intervalMinutes > 0 &&
+        <p>{t('间隔（分钟）')}：{magpiePlan.intervalMinutes}</p>}
+      {magpiePlan.enabled && magpiePlan.nextAt && <p>{t('下次执行')}：<time dateTime={magpiePlan.nextAt}>{magpiePlan.nextAt}</time></p>}
+      {magpiePlan.setEnabled && <button type="button" className="rounded border px-2 py-1" disabled={magpiePlan.pending}
+        onClick={() => magpiePlan.setEnabled?.(!magpiePlan.enabled)}>{t(magpiePlan.enabled ? '停用自动执行' : '启用自动执行')}</button>}
+    </section>}
     {scopeKeys.map(scope => {
       const preference = preferences?.[scope];
       const result = results?.[scope];
@@ -36,7 +47,7 @@ export function PluginMaintenanceControls({ preferences, results, actions }: Mai
       const setEnabled = action?.setEnabled;
       return <section key={scope} aria-labelledby={id + scope} className="min-w-0 space-y-2 rounded-lg border p-3">
         <h3 id={id + scope} className="font-semibold">{t(scopes[scope])}</h3>
-        {preference ? <>
+        {magpiePlan && scope !== 'nativeDirectory' ? <p>{t('使用 Magpie 共享检查计划')}</p> : preference ? <>
           <p>{t('自动执行')}：{t(preference.enabled ? '已启用' : '已停用')}</p>
           <p className="break-words">{t('执行计划')}：{preference.schedule}</p>
           {preference.enabled && preference.nextAt && <p>{t('下次执行')}：<time dateTime={preference.nextAt}>{preference.nextAt}</time></p>}
