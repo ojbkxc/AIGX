@@ -2473,6 +2473,9 @@ code {
   }
 
   .tbl-foot-info {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
     text-align: center;
   }
 
@@ -2482,7 +2485,31 @@ code {
   }
 
   .tbl-foot-right .pagination-bar {
+    order: -1;
+    flex-basis: 100%;
+    min-width: 0;
     justify-content: center;
+  }
+
+  .pagination-bar .pagination-item {
+    height: 44px;
+    flex: 0 1 44px;
+    min-width: 0;
+    border-radius: 12px;
+  }
+
+  .pagination-bar .pagination-num.is-active {
+    flex: 0 0 auto;
+    min-width: 44px;
+    width: auto;
+    padding-inline: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tbl-foot .tbl-pagesize,
+  .tbl-foot .tbl-jump-input {
+    height: 44px;
+    font-size: 16px;
   }
 
   /* 窄屏隐藏中间页码后只剩 5 个按钮，禁止内部再折行 */
