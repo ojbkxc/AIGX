@@ -706,6 +706,8 @@ export interface ManagedModelSource {
   account_id?: string;
   /** 来源细分（可选，新后端提供）：remote=远程拉取 / modelsdev=社区目录补齐 / manual=手动登记 */
   source?: string;
+  /** Structural support in the admin direct-model test; absent on older snapshots. */
+  supports_direct_model_test?: boolean;
 }
 
 /** 统一模型管理里的定价条目（对应后端 `pricing::ModelPrice`） */
@@ -901,6 +903,11 @@ export interface ModelTestPayload {
   proxy?: string;
   /** `proxy` 的别名（A2A 叫「测试节点」）；与 proxy 同时给出时 proxy 优先。 */
   node?: string;
+  /**
+   * 单次测试超时（秒，A2A 口径 10..=600，缺省 = 180）。
+   * 批量测试弹窗与单模型测试共用同一 `/api/models/test` 端点。
+   */
+  timeout_secs?: number;
 }
 
 /** 实际承载本次测试的来源 */

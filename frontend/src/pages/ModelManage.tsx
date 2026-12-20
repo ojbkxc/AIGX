@@ -34,6 +34,8 @@ import { Button, Loading, EmptyState, Switch, Combobox, Tooltip, Modal } from '.
 import PageHeader from '../components/PageHeader';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import ModelTestDialog from '../components/ModelTestDialog';
+import ModelsBatchTestDialog from '../components/ModelsBatchTestDialog';
+import type { BatchTestMode } from '../lib/modelBatchTest';
 import ModelCapabilityDialog from '../components/ModelCapabilityDialog';
 import ModelDrawer from '../components/ModelDrawer';
 import { fmtCompact, isAdmin } from '../lib/utils';
@@ -91,6 +93,9 @@ type SortMode = 'default' | 'ratio-asc' | 'ratio-desc' | 'price-asc' | 'price-de
 const STATE_FILTER_VALUES: readonly StateFilter[] = ['all', 'on', 'off', 'mapped'];
 const PRICE_FILTER_VALUES: readonly PriceFilter[] = ['all', 'priced', 'unpriced'];
 const SORT_MODES: readonly SortMode[] = ['default', 'ratio-asc', 'ratio-desc', 'price-asc', 'price-desc'];
+
+/** 批量选择 key：provider|id（与 A2A rowKeyOf 同口径） */
+const rowKey = (m: { provider: string; id: string }): string => `${m.provider}|${m.id}`;
 
 /** 精确模型链接（?model=）：忽略大小写，命中模型 ID 或任一对外别名，但不做部分匹配。 */
 function matchesLinkedModel(model: ManagedModel, linked: string): boolean {
@@ -424,6 +429,8 @@ export default function ModelManage(): JSX.Element {
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchReport, setBatchReport] = useState('');
   const [batchReasoning, setBatchReasoning] = useState('');
+  /** 批量测试 / 批量指纹检测弹窗（null = 未打开） */
+  const [batchTestMode, setBatchTestMode] = useState<BatchTestMode | null>(null);
 
   // 列配置已迁公共层（tableColumns v2：顺序/显隐/对齐/列宽统一记忆）。
   // 旧键一次性搬迁：mm-colcfg（数组：顺序+显隐+对齐）转 v1 形态喂公共层；
@@ -904,8 +911,6 @@ export default function ModelManage(): JSX.Element {
   };
 
   // ── 批量操作 ──
-  const rowKey = (m: ManagedModel) => `${m.provider}|${m.id}`;
-
   const toggleSelect = (key: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
@@ -1398,10 +1403,45 @@ export default function ModelManage(): JSX.Element {
     return Array.from(map.entries()).sort((a, b) => a[1].localeCompare(b[1]));
   }, [view]);
 
+  // 筛选变更只回到第一页，**不清空勾选**（对齐 A2A models-page：切换筛选后已选模型
+  // 仍保留；被当前筛选隐藏的已选模型在批量条/弹窗里明确警告并列出）。
   useEffect(() => {
     setPage(1);
-    setSelected(new Set());
   }, [navKey, stateFilter, visibilityFilter, priceFilter, sourceFilter, channelFilter, query, sortMode, linkedModelId]);
+
+  // 视图刷新后清理已不存在的模型 key（模型被删除/下线时不让幽灵选择残留）
+  useEffect(() => {
+    if (!view) return;
+    const live = new Set(view.models.map(rowKey));
+    setSelected((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const key of prev) {
+        if (live.has(key)) next.add(key);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [view]);
+
+  /** 当前筛选结果对应的 key 集合 + 被筛选隐藏但仍在已选集合里的模型 */
+  const filteredKeySet = useMemo(() => new Set(filtered.map(rowKey)), [filtered]);
+  const hiddenSelected = useMemo(
+    () => selectedRows.filter((m) => !filteredKeySet.has(rowKey(m))),
+    [selectedRows, filteredKeySet],
+  );
+
+  const renderHiddenSelectedNotice = (extraClass = ''): JSX.Element | null => {
+    if (hiddenSelected.length === 0) return null;
+    return (
+      <div className={`mm-batch-hidden ${extraClass}`.trim()} role="status" data-testid="batch-hidden-notice">
+        <span>{t('当前筛选隐藏了 {{n}} 个已选模型，仍会纳入本次操作：', { n: hiddenSelected.length })}</span>
+        {hiddenSelected.map((m) => (
+          <code key={rowKey(m)}>{m.id}</code>
+        ))}
+      </div>
+    );
+  };
 
   // 渠道页「在模型管理中维护」跳转：预选该渠道
   useEffect(() => {
@@ -1978,6 +2018,8 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
       : rateDir === 'desc'
         ? t('倍率降序，点击切换为升序')
         : t('按倍率升序排列');
+    const allFilteredChecked = filtered.length > 0 && filtered.every((r) => selected.has(rowKey(r)));
+    const someFilteredChecked = filtered.some((r) => selected.has(rowKey(r)));
     return (
       <th
         key={col}
@@ -1993,7 +2035,10 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
             // allPickNode 同一口径（它的 title 原文就是「全选当前筛选出的模型（跨分页）；再点取消」）。
             // 早先只勾「当前页」，用户在分页视图里点它再删，会以为清掉了筛选结果。
             title={t('全选当前筛选出的模型（跨分页）；再点取消')}
-            checked={filtered.length > 0 && filtered.every((r) => selected.has(rowKey(r)))}
+            checked={allFilteredChecked}
+            ref={(el) => {
+              if (el) el.indeterminate = !allFilteredChecked && someFilteredChecked;
+            }}
             onChange={toggleSelectAllFiltered}
           />
         ) : rateSorting ? (
@@ -2494,21 +2539,44 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
 
             {/* 批量条（勾选后出现，对齐 Agent2API batch-chip） */}
             {selected.size > 0 && (
-              <div className="mm-batch-chip">
-                <span>
-                  {t('已选')} <strong>{selected.size}</strong> {t('个')}
-                </span>
-                <Button variant="outline" size="sm" onClick={() => { setBatchReport(''); setBatchOpen(true); }}>
-                  {t('批量操作')}
-                </Button>
-                {/* 批量映射前缀：给选中模型统一加「前缀+sep+原ID」的对外名 */}
-                <Button variant="outline" size="sm" onClick={openPrefixBatch}>
-                  {t('批量映射前缀')}
-                </Button>
-                <button type="button" className="mm-batch-clear" title={t('清除选择')} onClick={() => setSelected(new Set())}>
-                  ×
-                </button>
-              </div>
+              <>
+                <div className="mm-batch-chip">
+                  <span>
+                    {t('已选')} <strong>{selected.size}</strong> {t('个')}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    id="btn-batch-test"
+                    data-testid="batch-open-connectivity"
+                    disabled={selectedRows.length === 0}
+                    onClick={() => setBatchTestMode('connectivity')}
+                  >
+                    {t('批量测试')}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    id="btn-batch-fingerprint"
+                    data-testid="batch-open-fingerprint"
+                    disabled={selectedRows.length === 0}
+                    onClick={() => setBatchTestMode('fingerprint')}
+                  >
+                    {t('批量指纹')}
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => { setBatchReport(''); setBatchOpen(true); }}>
+                    {t('批量操作')}
+                  </Button>
+                  {/* 批量映射前缀：给选中模型统一加「前缀+sep+原ID」的对外名 */}
+                  <Button variant="outline" size="sm" onClick={openPrefixBatch}>
+                    {t('批量映射前缀')}
+                  </Button>
+                  <button type="button" className="mm-batch-clear" title={t('清除选择')} onClick={() => setSelected(new Set())}>
+                    ×
+                  </button>
+                </div>
+                {renderHiddenSelectedNotice('mm-batch-hidden-bar')}
+              </>
             )}
 
             {loading ? (
@@ -3018,6 +3086,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
         )}
       >
               {prefixError && <div className="error-message">{prefixError}</div>}
+              {renderHiddenSelectedNotice()}
               <div className="mm-batch-models">
                 {selectedRows.map((m) => (
                   <code key={rowKey(m)}>{m.id}</code>
@@ -3325,6 +3394,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
           </>
         )}
       >
+              {renderHiddenSelectedNotice()}
               <div className="mm-batch-models">
                 {selectedRows.map((m) => (
                   <code key={rowKey(m)}>{m.id}</code>
@@ -3372,6 +3442,17 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
               )}
               {batchReport && <div className="error-message">{batchReport}</div>}
       </Modal>
+
+      {/* ── 批量测试 / 批量指纹检测弹窗（对齐 Agent2API models-batch-test-dialog） ── */}
+      {batchTestMode && (
+        <ModelsBatchTestDialog
+          key={batchTestMode}
+          mode={batchTestMode}
+          models={selectedRows}
+          hiddenModels={hiddenSelected}
+          onClose={() => setBatchTestMode(null)}
+        />
+      )}
 
       {/* ── 模型测试弹窗 ── */}
       {testTarget && (
