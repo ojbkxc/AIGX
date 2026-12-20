@@ -84,6 +84,7 @@
 @media (max-width: 900px) {
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
   }
 
   .settings-nav {
@@ -91,6 +92,8 @@
     max-height: none;
     flex-direction: row;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
+    padding: 4px;
     scrollbar-width: none;
   }
 
@@ -226,7 +229,7 @@
 .settings-search {
   position: relative;
   margin-bottom: 16px;
-  max-width: 460px;
+  max-width: 560px;
 }
 
 .settings-search-box {
@@ -262,6 +265,8 @@
   font-family: inherit;
 }
 
+.settings-search-box input::-webkit-search-cancel-button { display: none; }
+
 .settings-search-clear {
   min-height: 32px;
   min-width: 32px;
@@ -288,6 +293,7 @@
   right: 0;
   max-height: min(360px, 50dvh);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   background: var(--card-bg);
   border: 1px solid var(--border-color);
@@ -314,9 +320,11 @@
   align-items: baseline;
   gap: 6px;
   width: 100%;
-  padding: 8px 10px;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+  padding: 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: transparent;
   text-align: left;
   font-family: inherit;
@@ -327,6 +335,12 @@
 .settings-search-item:hover,
 .settings-search-item:focus-visible {
   background: var(--btn-secondary-hover);
+}
+
+.settings-search-item:focus-visible,
+.settings-search-clear:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
 }
 
 .settings-search-item-title {
@@ -413,4 +427,11 @@
 
 @media (max-width: 600px) {
   .settings-disclosure-body { padding-inline: 6px; }
+  .settings-search { margin-bottom: 12px; }
+  .settings-search-box { padding-inline: 12px 4px; }
+  .settings-search-clear { min-width: 44px; min-height: 44px; }
+  .settings-search-item-desc { font-size: 13px; }
+  .settings-search-results {
+    max-height: min(320px, 40dvh);
+  }
 }

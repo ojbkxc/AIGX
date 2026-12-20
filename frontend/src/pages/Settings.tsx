@@ -192,6 +192,131 @@ function SettingsDisclosure({ title, focusSection, keepMounted = true, children 
   );
 }
 
+// Keep typing local so filtering never re-renders the active configuration form.
+function SettingsSearch({ onSelect }: { onSelect: (result: SettingsSearchResult) => void }) {
+  const { t } = useTranslation();
+  // ── 页内搜索（对齐 A2A settings-search）：按标题/描述/分类过滤设置区块，
+  //    点击结果切到对应 Tab 并滚动高亮。索引见 lib/settings-search.ts。 ──
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchResults = useMemo(() => searchSettings(SETTINGS_SECTIONS, searchQuery, t, (tab) => {
+    const cat = SETTINGS_CATEGORIES.find((category) => category.key === tab);
+    return cat ? t(cat.label) : tab;
+  }), [searchQuery, t]);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchResultsRef = useRef<HTMLDivElement>(null);
+
+  const container = useRef<HTMLDivElement>(null);
+  const hasQuery = Boolean(searchQuery.trim());
+
+  useEffect(() => {
+    if (!hasQuery) return;
+    const dismissOutside = (event: Event): void => {
+      if (event.target instanceof Node && !container.current?.contains(event.target)) setSearchQuery('');
+    };
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('focusin', dismissOutside);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('focusin', dismissOutside);
+    };
+  }, [hasQuery]);
+
+  const select = (result: SettingsSearchResult): void => {
+    setSearchQuery('');
+    onSelect(result);
+  };
+
+  return (
+    <div className="settings-search" ref={container}>
+      <div className="settings-search-box">
+        <Search size={17} aria-hidden="true" />
+        <input
+          ref={searchInputRef}
+          type="search"
+          role="searchbox"
+          aria-label={t('搜索设置项')}
+          placeholder={t('搜索设置项')}
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || !searchQuery.trim()) return;
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setSearchQuery('');
+            } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              const results = searchResultsRef.current?.querySelectorAll<HTMLButtonElement>('button');
+              if (!results?.length) return;
+              e.preventDefault();
+              results[e.key === 'ArrowDown' ? 0 : results.length - 1].focus();
+            } else if (e.key === 'Enter' && searchResults[0]) {
+              e.preventDefault();
+              select(searchResults[0]);
+            }
+          }}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            className="settings-search-clear"
+            aria-label={t('清除搜索')}
+            onClick={() => { setSearchQuery(''); searchInputRef.current?.focus(); }}
+          >
+            ×
+          </button>
+        )}
+      </div>
+      {hasQuery && (
+        <div
+          ref={searchResultsRef}
+          className="settings-search-results"
+          role="group"
+          aria-label={t('设置项')}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setSearchQuery('');
+              searchInputRef.current?.focus();
+              return;
+            }
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+            const items = Array.from(event.currentTarget.querySelectorAll('button'));
+            const current = items.findIndex((item) => item === event.target);
+            if (current === -1) return;
+            event.preventDefault();
+            if (event.key === 'ArrowDown') items[(current + 1) % items.length].focus();
+            else if (current === 0) searchInputRef.current?.focus();
+            else items[current - 1].focus();
+          }}
+        >
+          {searchResults.length === 0 ? (
+            <div className="settings-search-empty" role="status">{t('无匹配设置项')}</div>
+          ) : (
+            <>
+              <div className="settings-search-count" role="status">{searchResults.length} {t('个设置项')}</div>
+              {searchResults.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  className="settings-search-item"
+                  onClick={() => select(r)}
+                >
+                  <span className="settings-search-item-title">{r.title}</span>
+                  <span className="settings-search-item-cat">{r.category}</span>
+                  {r.description && (
+                    <span className="settings-search-item-desc">{r.description}</span>
+                  )}
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Settings() {
   const [limits, setLimits] = useState<LimitsForm>({
     daily_limit: '',
@@ -237,16 +362,7 @@ export default function Settings() {
 
   const section = SETTINGS_SECTIONS.find((entry) => !entry.path && entry.tab === activeTab && entry.id === location.section);
 
-  // ── 页内搜索（对齐 A2A settings-search）：按标题/描述/分类过滤设置区块，
-  //    点击结果切到对应 Tab 并滚动高亮。索引见 lib/settings-search.ts。 ──
-  const [searchQuery, setSearchQuery] = useState('');
-  const searchResults = useMemo(() => searchSettings(SETTINGS_SECTIONS, searchQuery, t, (tab) => {
-    const cat = SETTINGS_CATEGORIES.find((category) => category.key === tab);
-    return cat ? t(cat.label) : tab;
-  }), [searchQuery, t]);
   const [jumpTick, setJumpTick] = useState(0);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const searchResultsRef = useRef<HTMLDivElement>(null);
 
   const selectSettingsTab = (key: SettingsTab): void => {
     const next = new URLSearchParams(searchParams);
@@ -257,7 +373,6 @@ export default function Settings() {
 
   const handleSelectSearchResult = (result: SettingsSearchResult): void => {
     if (result.path) {
-      setSearchQuery('');
       navigate(result.path);
       return;
     }
@@ -266,7 +381,6 @@ export default function Settings() {
     next.set('section', result.id);
     if (next.toString() !== searchParams.toString()) setSearchParams(next);
     else setJumpTick((n) => n + 1);
-    setSearchQuery('');
   };
 
   useEffect(() => {
@@ -582,95 +696,7 @@ export default function Settings() {
         </div>
       )}
 
-      {/* 页内搜索（对齐 A2A settings-search）：按标题/描述/分类过滤设置区块，
-          点击结果切到对应 Tab 并滚动高亮。 */}
-      <div className="settings-search">
-        <div className="settings-search-box">
-          <Search size={14} />
-          <input
-            ref={searchInputRef}
-            type="search"
-            role="searchbox"
-            aria-label={t('搜索设置项')}
-            placeholder={t('搜索设置项')}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || !searchQuery.trim()) return;
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                setSearchQuery('');
-              } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                const results = searchResultsRef.current?.querySelectorAll<HTMLButtonElement>('button');
-                if (!results?.length) return;
-                e.preventDefault();
-                results[e.key === 'ArrowDown' ? 0 : results.length - 1].focus();
-              } else if (e.key === 'Enter' && searchResults[0]) {
-                e.preventDefault();
-                handleSelectSearchResult(searchResults[0]);
-              }
-            }}
-            autoComplete="off"
-            spellCheck={false}
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              className="settings-search-clear"
-              aria-label={t('清除搜索')}
-              onClick={() => { setSearchQuery(''); searchInputRef.current?.focus(); }}
-            >
-              ×
-            </button>
-          )}
-        </div>
-        {searchQuery.trim() && (
-          <div
-            ref={searchResultsRef}
-            className="settings-search-results"
-            role="group"
-            aria-label={t('设置项')}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                setSearchQuery('');
-                searchInputRef.current?.focus();
-                return;
-              }
-              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-              const items = Array.from(event.currentTarget.querySelectorAll('button'));
-              const current = items.findIndex((item) => item === event.target);
-              if (current === -1) return;
-              event.preventDefault();
-              if (event.key === 'ArrowDown') items[(current + 1) % items.length].focus();
-              else if (current === 0) searchInputRef.current?.focus();
-              else items[current - 1].focus();
-            }}
-          >
-            {searchResults.length === 0 ? (
-              <div className="settings-search-empty">{t('无匹配设置项')}</div>
-            ) : (
-              <>
-                <div className="settings-search-count">{searchResults.length} {t('个设置项')}</div>
-                {searchResults.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    className="settings-search-item"
-                    onClick={() => handleSelectSearchResult(r)}
-                  >
-                    <span className="settings-search-item-title">{r.title}</span>
-                    <span className="settings-search-item-cat">{r.category}</span>
-                    {r.description && (
-                      <span className="settings-search-item-desc">{r.description}</span>
-                    )}
-                  </button>
-                ))}
-              </>
-            )}
-          </div>
-        )}
-      </div>
+      <SettingsSearch onSelect={handleSelectSearchResult} />
 
       <div className="settings-layout">
         {/* Seven primary categories; rarely used panels sit behind contextual disclosures. */}
