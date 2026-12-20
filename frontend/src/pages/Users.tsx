@@ -3,7 +3,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3, ScrollText, Scale, Plus, Users as UsersIcon } from 'lucide-react';
+import { Search, X, Pencil, Power, PowerOff, MoreHorizontal, KeyRound, Trash2, Columns3, ScrollText, Scale, Plus, Users as UsersIcon } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -117,6 +117,8 @@ export default function Users(): JSX.Element {
   // Keep exact requests in memory while this page is open, including after closing a dialog.
   const pendingAdjustments = useRef(new Map<string, PendingAdjustment>());
   // 搜索关键字（邮箱/昵称/备注，走后端 keyword 过滤以覆盖全量数据）
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [composing, setComposing] = useState(false);
   const [query, setQuery] = useState(initialQuery);
   const [keyword, setKeyword] = useState(initialQuery.trim());
   // 分页（服务端真分页）：公共 hook 统一承担越界钳位 / size 变更回第 1 页 /
@@ -220,11 +222,12 @@ export default function Users(): JSX.Element {
   // 搜索输入防抖：本地 query 立即响应，停顿 300ms 后触发后端 keyword 查询
   // （回第 1 页由 useServerPaging 的 resetDeps:[keyword] 统一处理，无需手动 reset）
   useEffect(() => {
+    if (composing) return;
     const timer = window.setTimeout(() => {
       setKeyword(query.trim());
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [query, composing]);
 
   // A-21：URL 里的页码要等首屏总数回来后再设置（useServerPaging 在 total=0 时
   // 会把页码钳到 1，提前设置会被吃掉）。
@@ -259,7 +262,7 @@ export default function Users(): JSX.Element {
       return;
     }
     const next = new URLSearchParams(params);
-    if (query.trim()) next.set('q', query.trim());
+    if (keyword) next.set('q', keyword);
     else next.delete('q');
     if (page > 1) next.set('page', String(page));
     else next.delete('page');
@@ -269,7 +272,7 @@ export default function Users(): JSX.Element {
       setParams(next, { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, page, params, setParams]);
+  }, [keyword, page, params, setParams]);
 
   const load = async () => {
     const seq = ++loadSeqRef.current;
@@ -497,7 +500,7 @@ export default function Users(): JSX.Element {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
             <div>
               <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('当前登录')}</div>
-              <div style={{ fontSize: 18, fontWeight: 600 }}>{me.email}</div>
+              <div style={{ fontSize: 18, fontWeight: 600, overflowWrap: 'anywhere' }}>{me.email}</div>
               {me.username && <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{me.username}</div>}
             </div>
             <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
@@ -515,14 +518,30 @@ export default function Users(): JSX.Element {
         )}
         listTitle={`${t('所有用户')} (${total})`}
         toolbar={
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <Input
-              placeholder={t('搜索邮箱 / 昵称 / 备注…')}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              disabled={Boolean(targetUserId)}
-              style={{ width: 220, maxWidth: '100%' }}
-            />
+          <div className="us-toolbar">
+            <div className="us-search">
+              <Search size={16} aria-hidden="true" />
+              <input
+                ref={searchRef}
+                className="form-input"
+                aria-label={t('搜索邮箱 / 昵称 / 备注…')}
+                placeholder={t('搜索邮箱 / 昵称 / 备注…')}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={() => setComposing(false)}
+                disabled={Boolean(targetUserId)}
+              />
+              {query && !targetUserId && (
+                <button type="button" aria-label={t('清除搜索')} onClick={() => {
+                  setQuery('');
+                  setKeyword('');
+                  searchRef.current?.focus();
+                }}>
+                  <X size={16} aria-hidden="true" />
+                </button>
+              )}
+            </div>
             {targetUserId && (
               <Button variant="outline" size="sm" onClick={() => {
                 const next = new URLSearchParams(params);
