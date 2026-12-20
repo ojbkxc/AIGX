@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PluginAccountPreEnrollments, {
   CATALOG_LIMITS,
@@ -297,6 +297,53 @@ describe('account model aliases and publication overview', () => {
     await within(row).findByRole('button', { name: '只读检查模型' });
     return row;
   }
+
+  it.each(['matched', 'wrong-case', 'ambiguous', 'duplicate-query', 'stale-read'] as const)(
+    'opens only the exact published alias in the requested account (%s)', async scenario => {
+      const original = window.location.href;
+      const alias = 'vendor/Shared+Beta';
+      const other = { ...account, id: '00000000-0000-4000-8000-00000000000a' };
+      const params = new URLSearchParams({
+        tab: 'plugin-accounts', account: account.id, model: scenario === 'wrong-case' ? alias.toLowerCase() : alias,
+      });
+      if (scenario === 'duplicate-query') params.append('model', alias);
+      window.history.replaceState({}, '', '/channels?' + params);
+      const model = { public_model: alias, model_id: 'm1', account_id: account.id };
+      const published = scenario === 'ambiguous' ? [model, { ...model, model_id: 'm2' }] : [model];
+      const path = '/api/plugins/accounts/pre-enrollments';
+      const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
+        if (url === path) return { ok: true, status: 200, json: async () => ({ success: true, data: { accounts: [account, other] } }) };
+        if (url !== `${path}/${account.id}/catalog`) throw new Error('Unexpected request: ' + url);
+        if (scenario === 'stale-read') return { ok: false, status: 404, json: async () => ({}) };
+        return { ok: true, status: 200, json: async () => ({ success: true,
+          data: { catalog: baseCatalog({ published_models: published }) } }) };
+      });
+      vi.stubGlobal('fetch', fetch);
+      try {
+        render(<PluginAccountPreEnrollments />);
+        await screen.findByText(account.id);
+        expect(screen.queryByText(other.id)).toBeNull();
+        if (scenario === 'matched') {
+          const link = await screen.findByRole('link', { name: alias });
+          const row = link.closest('tr')!;
+          expect(within(row).getByText('m1')).toBeTruthy();
+          expect(row.tabIndex).toBe(-1);
+          await waitFor(() => expect(document.activeElement).toBe(row));
+        } else if (scenario === 'stale-read') {
+          expect(await screen.findByText('无法读取模型草稿。')).toBeTruthy();
+        } else {
+          await screen.findByText(scenario === 'duplicate-query'
+            ? '无法定位链接指定的账号或模型。' : '此账号没有唯一匹配的已发布模型别名。');
+          expect(document.activeElement?.tagName).not.toBe('TR');
+        }
+        expect(fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+          [path, 'GET'], ...(scenario === 'duplicate-query' ? [] : [[`${path}/${account.id}/catalog`, 'GET']]),
+        ]);
+      } finally {
+        window.history.replaceState({}, '', original);
+      }
+    },
+  );
 
   it('groups public aliases by upstream model and flags selected models without one', async () => {
     const row = await openEditor(baseCatalog({ state: 'draft', approved_model_ids: [], approved_aliases: [],

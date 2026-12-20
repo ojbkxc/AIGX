@@ -65,7 +65,7 @@ describe('plugin unified status dictionary', () => {
     expect(nextStepForReason('runner_unavailable')).toEqual({
       path: '/plugin-installations', labelKey: '前往安装管理',
     });
-    expect(nextStepForReason('eligible')?.path).toBe('/routing');
+    expect(nextStepForReason('eligible')?.path).toBe('/routing?tab=plugins');
     expect(nextStepForReason('unknown-code')).toBeNull();
   });
 

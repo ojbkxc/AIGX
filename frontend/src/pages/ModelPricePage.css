@@ -13,7 +13,12 @@
   .mpg-model-access .btn { min-height: 44px; }
 }
 .mpg-account-price { color: var(--text-main); }
-.mpg-quote-action { margin-top: 4px; }
+.mpg-table .mpg-quote-action {
+  margin-top: 6px;
+  border-radius: var(--r-pill);
+  padding-inline: 14px;
+  box-shadow: none;
+}
 .mpg-quote { display: grid; gap: 16px; color: var(--text-main); }
 .mpg-quote > p, .mpg-quote-result small { margin: 0; color: var(--text-muted); line-height: 1.5; }
 .mpg-quote-model { overflow-wrap: anywhere; }
@@ -142,6 +147,12 @@
   background: var(--surface-bg);
   font-size: 14px;
 }
+.mpg-search > .form-input:focus {
+  background: var(--card-bg);
+  border-color: var(--text-muted);
+  box-shadow: 0 0 0 3px var(--hover-bg);
+}
+.mpg-search:focus-within .models-search-icon { color: var(--text-main); }
 .mpg-clear-search {
   position: absolute;
   top: 1px;
@@ -738,18 +749,20 @@
   gap: 8px;
   padding: 6px 10px;
   min-height: 34px;
-  border-radius: 9px;
-  border: 1px solid var(--border-color);
-  background: var(--card-bg);
-  color: var(--text-secondary);
+  border-radius: var(--r-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
   cursor: pointer;
   font: inherit;
   font-size: 13px;
 }
-.mpg-status button:is(:hover, [aria-pressed="true"]) {
-  color: var(--accent-color);
-  border-color: var(--accent-color);
-  background: color-mix(in srgb, var(--accent-color) 8%, var(--card-bg));
+.mpg-status button:hover { background: var(--hover-bg); color: var(--text-main); }
+.mpg-status button[aria-pressed="true"] {
+  color: var(--text-main);
+  border-color: var(--border-color);
+  background: var(--surface-bg);
+  font-weight: 600;
 }
 .mpg-status button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
 .mpg-status button span { font-weight: 600; font-variant-numeric: tabular-nums; }

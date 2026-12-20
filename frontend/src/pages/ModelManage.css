@@ -10,7 +10,7 @@
 
 @media (max-width: 900px) {
   .mm-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -27,6 +27,63 @@
   top: 12px;
   max-height: calc(100vh - 140px);
   overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.mm-rail-summary { display: none; }
+.mm-rail-options { display: contents; }
+
+@media (max-width: 900px) {
+  .mm-rail {
+    position: static;
+    max-height: none;
+    padding: 2px 8px;
+  }
+
+  .mm-rail-summary,
+  .mm-rail-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .mm-rail-toggle {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .mm-rail-toggle strong {
+    text-align: start;
+    color: var(--text-main);
+    font-weight: 600;
+  }
+
+  .mm-rail-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+
+  .mm-rail-options {
+    display: none;
+    max-height: clamp(148px, 32dvh, 280px);
+    overflow-y: auto;
+    padding: 4px 0 8px;
+    border-top: 1px solid var(--border-color);
+  }
+
+  .mm-rail-options.open { display: block; }
+  .mm-rail .mm-rail-search input { min-height: 40px; font-size: 16px; }
+
+  .mm-rail .mm-rail-item {
+    min-height: 40px;
+    flex-shrink: 0;
+  }
 }
 
 .mm-rail-title {
@@ -42,9 +99,9 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 8px 10px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 10px;
   background: transparent;
   color: var(--text-main);
   font-size: 12.5px;
@@ -58,13 +115,13 @@
 }
 
 .mm-rail-item.active {
-  background: var(--accent-soft);
-  color: var(--accent-color);
+  background: var(--hover-bg);
+  color: var(--text-main);
   font-weight: 600;
 }
 
 .mm-rail-item.active .mm-rail-count {
-  color: var(--accent-color);
+  color: inherit;
 }
 
 .mm-rail-name {
@@ -167,7 +224,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 14px 6px;
+  padding: 16px 16px 8px;
+  flex-wrap: wrap;
 }
 
 .mm-title {
@@ -179,16 +237,18 @@
 }
 
 .mm-title-name {
-  font-size: 14.5px;
+  overflow-wrap: anywhere;
+  font-size: 16px;
   font-weight: 650;
   color: var(--text-main);
 }
 
 .mm-meta {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .mm-head-actions {
@@ -245,9 +305,9 @@
 
 .mm-search {
   position: relative;
-  flex: 1 1 150px;
+  flex: 1 1 280px;
   min-width: 0;
-  max-width: 240px;
+  max-width: 460px;
 }
 
 @media (max-width: 767px) {
@@ -259,7 +319,7 @@
 
 .mm-search .models-search-icon {
   position: absolute;
-  left: 9px;
+  left: 13px;
   top: 50%;
   transform: translateY(-50%);
   color: var(--text-faint);
@@ -268,9 +328,23 @@
 
 .mm-search .form-input {
   width: 100%;
-  padding-left: 28px;
-  height: var(--control-h-sm);
-  font-size: 12px;
+  padding-inline: 38px 14px;
+  height: 38px;
+  font-size: 13px;
+  border-radius: var(--r-pill);
+  background: var(--surface-bg);
+}
+
+.mm-search .form-input:focus {
+  background: var(--card-bg);
+  border-color: var(--text-muted);
+}
+
+@media (max-width: 767px) {
+  .mm-search .form-input {
+    height: 44px;
+    font-size: 16px;
+  }
 }
 
 .mm-mini-select {
@@ -1721,10 +1795,6 @@ body.mm-colset-dragging {
 
   /* 标题栏动作区（获取模型/添加模型/覆盖管理/列设置）：390px 下横排放不下，
      允许换行——否则整页横向滚动条出现（覆盖管理按钮是新增项，不能再靠 shrink）。 */
-  .mm-titlebar {
-    flex-wrap: wrap;
-  }
-
   .mm-head-actions {
     flex-wrap: wrap;
     flex-shrink: 1;
