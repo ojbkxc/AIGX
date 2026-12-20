@@ -15,7 +15,7 @@
   right: 0;
   top: calc(100% + 6px);
   z-index: 30;
-  width: 340px;
+  width: min(360px, calc(100vw - 24px));
   display: flex;
   flex-direction: column;
   background: var(--card-bg);
@@ -28,11 +28,11 @@
 @media (max-width: 640px) {
   .tbl-colset {
     position: fixed;
-    top: var(--tbl-colset-top, 260px);
-    bottom: 12px;
+    top: clamp(12px, var(--tbl-colset-top, 24dvh), 28dvh);
+    bottom: max(32px, env(safe-area-inset-bottom));
     left: 12px;
-    right: auto;
-    width: min(340px, calc(100vw - 24px));
+    right: 12px;
+    margin-inline: auto;
   }
 }
 
@@ -62,7 +62,10 @@
 /* 行区滚动：列多时面板不跟着长 */
 .tbl-colset-rows {
   max-height: 320px;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 4px 12px 6px;
 }
 
@@ -129,7 +132,10 @@
 }
 
 .tbl-colset-switch {
-  justify-self: center;
+  justify-self: stretch;
+  display: grid;
+  place-items: center;
+  margin: 0;
 }
 
 .tbl-colset-switch input[type='checkbox'] {
@@ -145,6 +151,8 @@
 
 .tbl-colset-align button {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 10.5px;
   padding: 3px 0;
   text-align: center;
@@ -212,4 +220,44 @@
 body.tbl-colset-dragging {
   cursor: grabbing;
   user-select: none;
+}
+
+.tbl-colset-close {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tbl-colset-close:hover { background: var(--hover-bg); }
+
+.tbl-colset :is(button, input):focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 1px;
+}
+
+@media (max-width: 640px) {
+  .tbl-colset-grid {
+    grid-template-columns: 36px minmax(0, 1fr) 40px minmax(96px, 36%);
+    gap: 4px;
+  }
+  .tbl-colset-name,
+  .tbl-colset-head span,
+  .tbl-colset-tip {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .tbl-colset-row { padding-block: 2px; }
+  .tbl-colset-grip,
+  .tbl-colset-switch,
+  .tbl-colset-align button,
+  .tbl-colset-reset { min-height: 40px; }
+  .tbl-colset-close { width: 40px; height: 40px; }
+  .tbl-colset-reset { max-width: 42%; }
 }

@@ -3,13 +3,14 @@
 .cb-wrap {
   position: relative;
   width: 100%;
+  min-width: 0;
 }
 
 .cb-input {
   width: 100%;
   padding: 6px 10px;
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 10px;
   background: var(--card-bg, #fff);
   color: var(--text-main);
   font-size: 12.5px;
@@ -31,8 +32,10 @@
   left: 0;
   right: 0;
   z-index: 60;
-  max-height: 240px;
+  max-height: min(240px, 40dvh);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   border: 1px solid var(--border-color);
   border-radius: 8px;
   background: var(--card-bg, #fff);
@@ -48,11 +51,14 @@
   width: 100%;
   padding: 6px 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: 10px;
   background: transparent;
   color: var(--text-main);
   font-size: 12.5px;
-  text-align: left;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
   cursor: pointer;
 }
 
@@ -81,4 +87,9 @@
   text-align: center;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+@media (max-width: 767px) {
+  .cb-wrap input { min-height: 44px; font-size: 16px; }
+  .cb-item { min-height: 44px; font-size: 14px; }
 }

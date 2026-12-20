@@ -10,9 +10,9 @@
  * 状态由页面持有（受控组件）：本面板只出事件，落盘时机由页面定
  * （开关/对齐即时落盘；拖序松手落盘）——与 ModelManage 既有交互口径一致。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GripVertical } from 'lucide-react';
+import { GripVertical, X } from 'lucide-react';
 import type { TableColumnAlign, TableColumnDef, TableColumnItem } from '../../lib/tableColumns';
 import './TableColumnSettings.css';
 
@@ -52,13 +52,22 @@ export default function TableColumnSettings({
   const dragCleanup = useRef<(() => void) | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
 
-  const defByKey = new Map(defs.map((d) => [d.key, d]));
+  const defByKey = useMemo(() => new Map(defs.map((d) => [d.key, d])), [defs]);
   // #39 方案 B：套 t() 使列名随语言切换（四处渲染点共用这一个出口）
   const labelOf = (key: string): string => t(defByKey.get(key)?.label ?? key);
   // 拖拽会话期间面板会因父级 setState 重渲染，闭包里的 items 会过期；
   // 指针事件回调一律读 ref 拿最新序（否则 onUp 会把拖前的顺序落盘）。
   const itemsRef = useRef<TableColumnItem[]>(items);
   itemsRef.current = items;
+
+  const closePanel = (): void => {
+    onClose();
+    anchorRef?.current?.querySelector('button')?.focus({ preventScroll: true });
+  };
+
+  useEffect(() => {
+    if (open) panelRef.current?.focus({ preventScroll: true });
+  }, [open]);
 
   // 点外面收面板（mousedown 口径与 ModelManage 既有面板一致）
   useEffect(() => {
@@ -134,6 +143,7 @@ export default function TableColumnSettings({
     const teardown = (): void => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       document.body.classList.remove('tbl-colset-dragging');
       dragCleanup.current = null;
       setDraggingKey(null);
@@ -162,10 +172,23 @@ export default function TableColumnSettings({
     dragCleanup.current = teardown;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   return (
-    <div className="tbl-colset" ref={panelRef} role="group" aria-label={t('列设置')}>
+    <div
+      className="tbl-colset"
+      ref={panelRef}
+      role="group"
+      tabIndex={-1}
+      aria-label={t('列设置')}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          closePanel();
+        }
+      }}
+    >
       <div className="tbl-colset-grid tbl-colset-head">
         <span />
         <span>{t('列名')}</span>
@@ -202,7 +225,7 @@ export default function TableColumnSettings({
                 {labelOf(item.key)}
                 {locked && <em className="tbl-colset-locked">{t('锁定')}</em>}
               </span>
-              <span className="tbl-colset-switch">
+              <label className="tbl-colset-switch">
                 <input
                   type="checkbox"
                   checked={item.visible || locked}
@@ -210,7 +233,7 @@ export default function TableColumnSettings({
                   onChange={() => toggleVisible(item.key)}
                   aria-label={`${t('显示')}：${labelOf(item.key)}`}
                 />
-              </span>
+              </label>
               <span className="tbl-colset-align" role="group" aria-label={`${t('对齐')}：${labelOf(item.key)}`}>
                 {ALIGN_OPTIONS.map((a) => (
                   <button
@@ -233,6 +256,9 @@ export default function TableColumnSettings({
         <span className="tbl-colset-tip">{t('拖动手柄调整顺序；双击表头把手还原列宽')}</span>
         <button type="button" className="tbl-colset-reset" onClick={onReset}>
           {t('恢复默认')}
+        </button>
+        <button type="button" className="tbl-colset-close" onClick={closePanel} aria-label={t('关闭')}>
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
     </div>

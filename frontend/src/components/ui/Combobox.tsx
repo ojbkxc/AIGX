@@ -67,7 +67,7 @@ export default function Combobox({
     () => new Set((disabledOptions ?? []).map((o) => o.toLowerCase())),
     [disabledOptions],
   );
-  const isDisabledOption = (option: string): boolean => disabledSet.has(option.toLowerCase());
+  const isDisabledOption = (option: string): boolean => disabledSet.size > 0 && disabledSet.has(option.toLowerCase());
 
   // 未编辑（text 与受控值一致）时展示全部候选，编辑后按输入过滤
   const dirty = text !== value;
@@ -114,6 +114,13 @@ export default function Combobox({
   const listId = `${baseId}-listbox`;
   const optionId = (i: number): string => `${baseId}-opt-${i}`;
   const activeId = open && visible.length > 0 ? optionId(clamp(idx)) : undefined;
+  const keyboardMove = useRef(false);
+  useEffect(() => {
+    if (keyboardMove.current && activeId) {
+      document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' });
+    }
+    keyboardMove.current = false;
+  }, [activeId]);
 
   return (
     <div className="cb-wrap" ref={rootRef}>
@@ -128,6 +135,7 @@ export default function Combobox({
         aria-expanded={open}
         aria-controls={open && visible.length > 0 ? listId : undefined}
         aria-activedescendant={activeId}
+        onClick={() => setOpen(true)}
         onFocus={(e) => {
           setOpen(true);
           setIdx(0);
@@ -140,12 +148,15 @@ export default function Combobox({
           setIdx(0);
         }}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          keyboardMove.current = e.key === 'ArrowDown' || e.key === 'ArrowUp';
           if (e.key === 'ArrowDown') {
             e.preventDefault();
             if (!open) setOpen(true);
             else setIdx((i) => step(i, 1));
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
+            setOpen(true);
             setIdx((i) => step(i, -1));
           } else if (e.key === 'Enter') {
             e.preventDefault();
@@ -155,7 +166,7 @@ export default function Combobox({
             } else {
               commitFreeText();
             }
-          } else if (e.key === 'Escape') {
+          } else if (e.key === 'Escape' && open) {
             // 只关本地下拉，阻止冒泡：外层弹窗（useDialogBehavior 在 document
             // 上监听 Escape）若也收到会连带把整张弹窗关掉。
             e.stopPropagation();
@@ -173,7 +184,7 @@ export default function Combobox({
       />
       {open && visible.length > 0 && (
         <div className="cb-list" role="listbox" id={listId}>
-          {visible.slice(0, 100).map((option, i) => {
+          {visible.slice(0, Math.max(100, idx + 1)).map((option, i) => {
             const isDisabled = isDisabledOption(option);
             return (
               <button
@@ -187,10 +198,9 @@ export default function Combobox({
                 }`}
                 disabled={isDisabled}
                 title={isDisabled ? t('已被占用') : undefined}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  pick(option);
-                }}
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(option)}
                 onMouseEnter={() => setIdx(i)}
               >
                 {option}
