@@ -3628,12 +3628,7 @@ fn private_catalog_link_refuses_live_session_but_scrubs_expired_session() {
         is_conflict,
     );
     let after = registry
-        .link_private_catalog(
-            &account.id,
-            "fixture",
-            action(before.revision),
-            2_000 + TTL,
-        )
+        .link_private_catalog(&account.id, "fixture", action(before.revision), 2_000 + TTL)
         .unwrap();
     assert_eq!(after.generation, before.generation);
     assert_eq!(after.status, before.status);

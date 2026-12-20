@@ -2200,7 +2200,10 @@ mod tests {
         add("/api/plugins/provider-accounts", &["get", "post"]);
         add("/api/plugins/provider-accounts/{id}", &["get"]);
         add("/api/plugins/provider-accounts/{id}/login", &["post"]);
-        add("/api/plugins/provider-accounts/{id}/catalog/link", &["post"]);
+        add(
+            "/api/plugins/provider-accounts/{id}/catalog/link",
+            &["post"],
+        );
         add(
             "/api/plugins/provider-accounts/{id}/login-methods",
             &["get"],

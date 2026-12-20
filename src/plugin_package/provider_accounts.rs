@@ -1040,14 +1040,15 @@ impl<'a> ProviderAccounts<'a> {
                     && book.accounts.iter().all(|row| row.id != account.id),
                 Refusal::Capacity
             );
-            let duplicate_pre_enroll = account
-                .pre_enroll_account_id
-                .as_deref()
-                .is_some_and(|pre_enroll_id| {
-                    book.accounts
-                        .iter()
-                        .any(|row| row.pre_enroll_account_id.as_deref() == Some(pre_enroll_id))
-                });
+            let duplicate_pre_enroll =
+                account
+                    .pre_enroll_account_id
+                    .as_deref()
+                    .is_some_and(|pre_enroll_id| {
+                        book.accounts
+                            .iter()
+                            .any(|row| row.pre_enroll_account_id.as_deref() == Some(pre_enroll_id))
+                    });
             anyhow::ensure!(!duplicate_pre_enroll, Refusal::Conflict);
             book.accounts.push(account);
             Ok((book, vec![event]))

@@ -546,7 +546,9 @@ impl SqliteStore {
             let linked = Self::read_snapshot(conn, linked_key)?;
             let (next, next_linked, writes) = f(current, linked)?;
             anyhow::ensure!(
-                writes.iter().all(|(audit_key, _)| audit_key != key && audit_key != linked_key),
+                writes
+                    .iter()
+                    .all(|(audit_key, _)| audit_key != key && audit_key != linked_key),
                 "audit must not overwrite a registry snapshot"
             );
             Self::put_conn(conn, linked_key, &serde_json::to_value(next_linked)?)?;
@@ -766,17 +768,13 @@ mod tests {
         assert_eq!(store.get::<u64>("first-audit").unwrap(), None);
 
         store
-            .mutate_with_linked_snapshot(
-                "provider",
-                "catalog",
-                |_: Option<u64>, _: Option<u64>| {
-                    Ok((
-                        4_u64,
-                        5_u64,
-                        vec![("new-audit".to_owned(), serde_json::json!(6))],
-                    ))
-                },
-            )
+            .mutate_with_linked_snapshot("provider", "catalog", |_: Option<u64>, _: Option<u64>| {
+                Ok((
+                    4_u64,
+                    5_u64,
+                    vec![("new-audit".to_owned(), serde_json::json!(6))],
+                ))
+            })
             .unwrap();
         assert_eq!(store.get::<u64>("provider").unwrap(), Some(4));
         assert_eq!(store.get::<u64>("catalog").unwrap(), Some(5));
