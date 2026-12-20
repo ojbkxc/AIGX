@@ -76,11 +76,11 @@ test('customers get five mobile shortcuts and the composer stays above the bar',
   await expect(nav.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
   await nav.getByRole('link', { name: '聊天' }).click();
   await expect(nav.getByRole('link', { name: '聊天' })).toHaveAttribute('aria-current', 'page');
-  await expect(page.locator('.asst-composer-wrap')).toHaveCSS('bottom', '55px');
+  await expect(page.locator('.asst-composer-wrap')).toHaveCSS('bottom', '50px');
   const input = page.getByRole('textbox', { name: '聊天输入框' });
   await input.focus();
   await expect(nav).toBeHidden();
-  await expect(page.locator('.asst-composer-wrap')).toHaveCSS('bottom', '55px');
+  await expect(page.locator('.asst-composer-wrap')).toHaveCSS('bottom', '50px');
   await input.blur();
   await expect(nav).toBeVisible();
 

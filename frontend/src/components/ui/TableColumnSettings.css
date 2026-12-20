@@ -24,23 +24,12 @@
   box-shadow: var(--shadow-md, 0 8px 28px rgba(0, 0, 0, 0.14));
 }
 
-/* 手机端底部抽屉的遮罩（桌面端隐藏） */
 .tbl-colset-backdrop {
   display: none;
 }
 
-/* 窄屏：贴底抽屉，从视口底部升起；继续保留 fixed 以逃逸 .card 的 overflow 裁剪。
-   行高/开关/对齐三档放大到 44px 触控目标，底部留出安全区。 */
+/* 手机端底部抽屉（不设模态遮罩，避免阻断页面其余控件；点击外部仍由组件逻辑收起） */
 @media (max-width: 640px) {
-  .tbl-colset-backdrop {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 949;
-    background: var(--modal-overlay-bg);
-    animation: fade-in 0.16s ease;
-  }
-
   .tbl-colset {
     position: fixed;
     top: auto;
@@ -56,7 +45,6 @@
     box-shadow: var(--shadow-md, var(--shadow));
     z-index: 950;
     padding-bottom: env(safe-area-inset-bottom);
-    animation: tbl-colset-sheet-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .tbl-colset-grid {
@@ -75,12 +63,12 @@
   }
 
   .tbl-colset-row {
-    min-height: 44px;
-    padding: 4px 0;
+    min-height: 0;
+    padding: 2px 0;
   }
 
   .tbl-colset-grip {
-    min-height: 44px;
+    min-height: 32px;
     opacity: 0.8;
   }
 
@@ -90,7 +78,7 @@
   }
 
   .tbl-colset-align button {
-    min-height: 36px;
+    min-height: 30px;
     font-size: 12px;
   }
 
@@ -321,7 +309,7 @@ body.tbl-colset-dragging {
   .tbl-colset-row { padding-block: 2px; }
   .tbl-colset-grip,
   .tbl-colset-switch,
-  .tbl-colset-align button,
+  .tbl-colset-align button { min-height: 32px; }
   .tbl-colset-reset { min-height: 44px; }
   .tbl-colset-close { width: 44px; height: 44px; }
   .tbl-colset-reset { max-width: 42%; }

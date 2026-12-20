@@ -54,7 +54,7 @@ test.describe('筛选工具条观感统一', () => {
     const heights = await bar.locator('.form-input').evaluateAll((els) =>
       els.map((el) => getComputedStyle(el).height));
     expect(heights.length).toBeGreaterThan(0);
-    expect(new Set(heights)).toEqual(new Set([page.viewportSize()!.width <= 767 ? '42px' : '34px']));
+    expect(new Set(heights)).toEqual(new Set([page.viewportSize()!.width <= 767 ? '44px' : '34px']));
 
     // 右侧计数（复用 i18n「共 {{count}} 条」）
     await expect(page.locator('.lg-filters-count')).toContainText('条');

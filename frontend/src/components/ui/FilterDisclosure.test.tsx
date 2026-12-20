@@ -77,8 +77,8 @@ describe('FilterDisclosure 桌面', () => {
   });
 });
 
-describe('FilterDisclosure 手机底部抽屉', () => {
-  it('默认收起；展开后渲染遮罩；点遮罩收起并归还焦点', () => {
+describe('FilterDisclosure 手机内联展开', () => {
+  it('默认收起；点筛选展开，再次点击收起并回调 onOpenChange', () => {
     stubMatchMedia(true);
     const onOpenChange = vi.fn();
     const { container } = render(
@@ -89,19 +89,15 @@ describe('FilterDisclosure 手机底部抽屉', () => {
     const toggle = screen.getByRole('button', { name: '筛选' });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector('.filter-disclosure-panel')?.hasAttribute('hidden')).toBe(true);
-    expect(container.querySelector('.filter-disclosure-backdrop')).toBeNull();
 
     fireEvent.click(toggle);
     expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('.filter-disclosure-panel')?.hasAttribute('hidden')).toBe(false);
-    const backdrop = container.querySelector('.filter-disclosure-backdrop');
-    expect(backdrop).not.toBeNull();
 
-    (toggle as HTMLElement).focus();
-    fireEvent.click(backdrop!);
+    fireEvent.click(toggle);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
     expect(container.querySelector('.filter-disclosure-panel')?.hasAttribute('hidden')).toBe(true);
-    expect(document.activeElement).toBe(toggle);
   });
 
   it('焦点在组件内按 Esc 收起抽屉', () => {

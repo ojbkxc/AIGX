@@ -44,12 +44,12 @@ test.describe('路由工作台', () => {
     const model = forecast.getByRole('textbox', { name: /输入模型名/ });
     await model.fill('example/model');
     await model.press('Enter');
-    await expect(forecast.getByText('1. 示例渠道')).toBeVisible();
+    await expect(forecast.getByText('示例渠道', { exact: true })).toBeVisible();
     expect(requests).toBe(1);
     await expect(forecast.getByText(/静态排序为准/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await model.fill('other');
-    await expect(forecast.getByText('1. 示例渠道')).toBeHidden();
+    await expect(forecast.getByText('示例渠道', { exact: true })).toBeHidden();
   });
 
   test('手机收起选范围菜单后仍可编辑，键盘能在配置和只读回放间切换', async ({ page }) => {

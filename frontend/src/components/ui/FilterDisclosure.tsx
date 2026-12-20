@@ -82,14 +82,6 @@ export default function FilterDisclosure({
           </button>
         )}
       </div>
-      {/* 手机端将高级筛选面板变成底部抽屉：点遮罩收起（桌面端 CSS 隐藏）。 */}
-      {open && (
-        <div
-          className="filter-disclosure-backdrop"
-          aria-hidden="true"
-          onClick={closeAndRestoreFocus}
-        />
-      )}
       {/* Keep controls mounted to preserve draft values and avoid reloading data. */}
       <div id={id} className={['filter-disclosure-panel', panelClassName].filter(Boolean).join(' ')} hidden={!open}>
         {children}

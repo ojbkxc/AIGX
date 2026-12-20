@@ -2372,13 +2372,6 @@ button.ch-breaker-badge:hover .ch-breaker-reset {
     justify-content: flex-start;
     gap: 6px;
   }
-  /* 精简低优先列（桌面仍可在列设置中管理） */
-  .channels-table-wrap .channels-table td.col-id,
-  .channels-table-wrap .channels-table td.col-testtime,
-  .channels-table-wrap .channels-table td.col-priority,
-  .channels-table-wrap .channels-table td.col-weight {
-    display: none;
-  }
   .channels-table-wrap .channels-table tr.ch-off td { opacity: 0.65; }
   .channels-table-wrap .channels-table tr.ch-off td.col-actions {
     background: transparent;

@@ -68,7 +68,7 @@ test('wallet plan terms and per-package balances stay explicit', async ({ page }
   await expect(table).toContainText('已用（含预占）：100 额度');
   await expect(page.getByText('每笔额度单独列出，按到期时间排列，不计入钱包余额；已过期额度包不计入当前可用额度，也不显示为当前额度包。')).toBeVisible();
   await expect(page.getByText('部分旧额度包未提供预占拆分，其中的「已用（含预占）」可能包含在途预占。')).toBeVisible();
-  await expect(page.getByText('钱包可用额度')).toBeVisible();
+  await expect(page.getByText('钱包可用额度', { exact: true })).toBeVisible();
   await expect(page.getByText('750 额度', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /其他订阅记录（1）/ })).toBeVisible();
 

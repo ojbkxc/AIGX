@@ -30,8 +30,13 @@ function panel(page: Page, title: string) {
 
 /** 窄屏（mobile project）默认折叠低频分组：交互/可见断言前先全部展开。 */
 async function expandDashboardSections(page: Page): Promise<void> {
+  await expect(page.locator('.dash-section').first()).toBeVisible();
   const collapsed = page.locator('.dash-section .dash-section-toggle[aria-expanded="false"]');
-  await collapsed.evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).click()));
+  for (let i = 0; i < 3; i++) {
+    if ((await collapsed.count()) === 0) break;
+    await collapsed.evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).click()));
+    await page.waitForTimeout(50);
+  }
   await expect(collapsed).toHaveCount(0);
 }
 

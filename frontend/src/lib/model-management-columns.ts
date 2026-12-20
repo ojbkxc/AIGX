@@ -36,22 +36,21 @@ const COL_ORDER: AnyCol[] = ['check', 'model', 'fingerprint', 'rate', 'price', '
  * 装不下就滚」同一条取舍（见 ui/table-columns.js 模块头）。
  */
 export const COL_DEFAULT_W: Record<AnyCol, string> = {
-  check: '3.5%',
-  model: '14.5%',
-  // 行为指纹（对齐 A2A：model 之后紧邻；宽度取 9%，从 alias 里让出同等份额保持合计 91.5%）
-  fingerprint: '9%',
-  rate: '6%',
-  price: '10.5%',
-  visibility: '6%',
-  source: '5.5%',
-  budget: '9.5%',
-  caps: '11%',
-  alias: '16%',
+  check: '3%',
+  model: '12%',
+  // 行为指纹（对齐 A2A：model 之后紧邻）
+  fingerprint: '7.5%',
+  rate: '5%',
+  price: '8.5%',
+  visibility: '5%',
+  source: '4.5%',
+  budget: '7.5%',
+  caps: '8%',
+  alias: '10%',
   // 唯一不由 A2A 数值决定的列：A2A 的 act 只有「测试/指纹/删除」三颗小按钮，8.5% 够用；
   // AIGX 为「测试 / 指纹检测 / 查看定价关联」三颗文字按钮 + 自定义删除图标，约 268px，
-  // 加上 td 横向 padding 20px 需 ≥288px；不够会让内容向左溢出进映射列（Playwright 报
-  // subtree intercepts pointer events）。这里用 292px 定宽：桌面端装得下、窄屏由
-  // .mm-table-wrap 横向滚动兜住（移动端卡片内按钮换行并放大到 44px 触控目标）。
+  // 加上 td 横向 padding 20px 需 ≥288px；这里用 292px 定宽。其余 % 列合计 71%，
+  // 保证 292px + 71% ≤ 桌面表宽（约 1010px），避免百分比列被挤压导致表头勾选框被列宽把手覆盖。
   act: '292px',
 };
 /** 锁定列：恒显示（表不能没有勾选框 / 模型名 / 操作），但可参与拖序 */

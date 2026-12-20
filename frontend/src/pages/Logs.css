@@ -569,8 +569,8 @@
     bottom: calc(100% + 6px);
   }
 
-  /* 日志密集表在手机上的卡片化：保留 时间/用户/模型/供应商/费用/延迟，
-     其余列（客户端、Tokens、速度、尝试次数、状态码、破甲、审计目标/变更）
+  /* 日志密集表在手机上的卡片化：保留 时间/用户/模型/供应商/Tokens/费用/延迟，
+     其余列（客户端、速度、尝试次数、状态码、破甲、审计目标/变更）
      收进详情抽屉，避免每行一张超长卡片。 */
   .table-wrapper table.lg-logs-table colgroup {
     display: none;
@@ -593,7 +593,6 @@
   }
 
   .table-wrapper table.lg-logs-table td[data-log-col='client'],
-  .table-wrapper table.lg-logs-table td[data-log-col='tokens'],
   .table-wrapper table.lg-logs-table td[data-log-col='speed'],
   .table-wrapper table.lg-logs-table td[data-log-col='retry'],
   .table-wrapper table.lg-logs-table td[data-log-col='status'],
