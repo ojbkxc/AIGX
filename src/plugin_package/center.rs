@@ -1336,7 +1336,8 @@ impl<'a> Registry<'a> {
     }
 
     /// Evaluate real `updatable` state for every install record without
-    /// mutating the book. Shared by the installs API and maintenance checks.
+    /// mutating the book. Reused by maintenance checks and unit tests.
+    #[allow(dead_code)] // 由 pluginCatalogCheck 维护任务（#225，stacked）与单测复用；#218 单 PR 期间非 test 构建无生产调用
     pub(crate) fn plugin_update_assessments(
         &self,
     ) -> anyhow::Result<Vec<updatable::PluginUpdateAssessment>> {
