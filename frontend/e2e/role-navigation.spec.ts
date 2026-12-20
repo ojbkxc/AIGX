@@ -35,7 +35,9 @@ test('administrator searches by record ID and the dashboard opens the limits for
     json: { success: true, data: [user], total: 1 },
   }));
   await page.goto('/');
-  await page.getByRole('link', { name: '调整限额' }).click();
+  const actions = page.getByRole('navigation', { name: '快捷操作', exact: true });
+  await actions.locator('summary').click();
+  await actions.getByRole('link', { name: '调整限额', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\?tab=limit$/);
   const search = await openSearch(page);
   await search.getByRole('textbox', { name: '全局搜索' }).fill(user.username);
