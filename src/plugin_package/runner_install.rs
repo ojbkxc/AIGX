@@ -1257,27 +1257,10 @@ mod tests {
         assert_eq!(registry.versions("fixture").len(), 1);
         assert!(runner_status(&registry, "fixture").runtime_authorized);
 
-        // 1.0.1 passes verification/approval but its manifest declares an
-        // unknown capability, so runner assembly fails at sync time.
-        let pack = serde_json::to_vec(&json!({
-            "id": "fixture",
-            "version": "1.0.1",
-            "protocol": 1,
-            "providers": [{"id": "fixture"}],
-            "entry": {"wasm32-unknown-unknown": "fixture.wasm"}
-        }))
-        .unwrap();
-        let wasm = serde_json::to_vec(&json!({
-            "abi": 1,
-            "requires": ["clock.v1", "unknown.capability.v1"],
-            "origins": []
-        }))
-        .unwrap();
-        let v2_archive = zip(&[
-            ("pack.json", pack.as_slice()),
-            ("wasm.json", wasm.as_slice()),
-            ("fixture.wasm", MODULE),
-        ]);
+        // 1.0.1 verifies and approves normally; its persisted archive is then
+        // removed so runner assembly fails at sync time (also independent of
+        // the verify-side policy gate).
+        let v2_archive = provider_zip("fixture", "1.0.1");
         let center = Registry::with_artifacts(store.as_ref(), dir.path()).unwrap();
         let source = center
             .list_sources()
@@ -1338,11 +1321,19 @@ mod tests {
                     expected_install_revision: install.revision,
                     expected_preview_revision: preview.preview_revision,
                     acknowledge_unsigned: true,
-                    confirm_permission_change: true,
+                    confirm_permission_change: false,
                 },
                 "admin-a".to_owned(),
             )
             .unwrap();
+        let v2_archive_digest = hex::encode(Sha256::digest(&v2_archive));
+        std::fs::remove_file(
+            ArtifactStore::new(dir.path())
+                .root()
+                .join("archives")
+                .join(format!("{v2_archive_digest}.bin")),
+        )
+        .unwrap();
         let upgraded = center
             .upgrade(
                 "fixture".to_owned(),
@@ -1357,12 +1348,7 @@ mod tests {
 
         let error =
             sync_plugin_with_registry(&registry, &store, dir.path(), "fixture").unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unknown or unsupported capability"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("archive unavailable"), "{error}");
         // The failed upgrade leaves no authorized stale runner behind.
         let descriptors = registry.versions("fixture");
         assert_eq!(descriptors.len(), 1);
