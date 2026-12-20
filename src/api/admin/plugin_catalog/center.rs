@@ -323,6 +323,22 @@ fn center_error(error: &anyhow::Error) -> ReplyError {
             "Could not persist plugin package artifact",
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
+        Some(Refusal::FeedRefreshRequired) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "success": false,
+                "error": "Refresh the plugin source to capture feed download metadata",
+                "code": "feed_refresh_required"
+            })),
+        ),
+        Some(Refusal::FeedCustodyRequired) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "success": false,
+                "error": "Official task packages must use the custody verification path",
+                "code": "feed_custody_required"
+            })),
+        ),
         _ => internal_error(),
     }
 }

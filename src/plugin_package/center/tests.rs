@@ -1892,3 +1892,827 @@ fn list_installs_with_updates_aligns_each_install_with_its_own_assessment() {
         assert_eq!(view.update, assessment.update);
     }
 }
+
+const OFFICIAL_FEED_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json";
+const COMMUNITY_V2_FEED_URL: &str =
+    "https://cdn.agent2api.dev/agent2api/feeds/plugins/community-plugins.json";
+
+fn feed_zip(id: &str, version: &str, requires: &[&str], origins: &[&str], signed: bool) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("pack.json", options).unwrap();
+    let mut pack = json!({
+        "id": id,
+        "version": version,
+        "protocol": 1,
+        "providers": [{"id": "fixture"}],
+        "entry": {"wasm32-unknown-unknown": "fixture.wasm"}
+    });
+    if signed {
+        pack["signature"] = json!({
+            "algorithm": "ed25519",
+            "keyId": "official-2026",
+            "value": general_purpose::STANDARD.encode([3_u8; 64]),
+            "target": "wasm32-unknown-unknown"
+        });
+    }
+    serde_json::to_writer(&mut zip, &pack).unwrap();
+    zip.start_file("wasm.json", options).unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({"abi": 1, "requires": requires, "origins": origins}),
+    )
+    .unwrap();
+    zip.start_file("fixture.wasm", options).unwrap();
+    zip.write_all(MODULE).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+fn official_feed_payload(revision: u64, plugins: Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({"schema": 1, "revision": revision, "plugins": plugins})).unwrap()
+}
+
+fn official_feed_release(id: &str, version: &str, zip: &[u8], category: &str) -> Value {
+    let tag = format!("v{version}");
+    let target = if category == "scheduled_task" {
+        "task-script"
+    } else {
+        "wasm32-unknown-unknown"
+    };
+    let name = format!("{id}-{version}-{target}.zip");
+    json!({
+        "tag_name": tag,
+        "name": tag,
+        "draft": false,
+        "prerelease": false,
+        "assets": [{
+            "name": name,
+            "size": zip.len(),
+            "digest": format!("sha256:{}", hex::encode(Sha256::digest(zip))),
+            "browser_download_url": format!("https://agent2api.dev/downloads/plugins/{id}/{tag}/{name}")
+        }]
+    })
+}
+
+fn official_feed_plugin(id: &str, category: &str, releases: Vec<Value>) -> Value {
+    json!({
+        "id": id,
+        "name": "Fixture Feed",
+        "category": category,
+        "protocol": 1,
+        "requireSigned": true,
+        "releases": releases
+    })
+}
+
+fn community_feed_payload(last_synced: u64, plugins: Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "schemaVersion": 2,
+        "lastSyncedAt": last_synced,
+        "enabled": true,
+        "plugins": plugins
+    }))
+    .unwrap()
+}
+
+fn community_feed_plugin(id: &str, version: &str, zip: &[u8]) -> Value {
+    let tag = format!("v{version}");
+    let name = format!("{id}-{version}-wasm32-unknown-unknown.zip");
+    let asset = json!({
+        "name": name,
+        "target": "wasm32-unknown-unknown",
+        "url": format!(
+            "https://agent2api.dev/api/plugins/community-plugins/download?repo=owner%2F{id}&tag={tag}&asset={name}"
+        ),
+        "size": zip.len(),
+        "sha256": hex::encode(Sha256::digest(zip))
+    });
+    json!({
+        "id": id,
+        "name": "Community Fixture",
+        "category": "agent",
+        "protocol": 1,
+        "abi": 1,
+        "version": version,
+        "tag": tag,
+        "prerelease": false,
+        "asset": asset.clone(),
+        "releases": [{"version": version, "tag": tag, "prerelease": false, "asset": asset}]
+    })
+}
+
+#[test]
+fn official_feed_discovery_installs_as_unsigned_with_explicit_acknowledgement() {
+    use super::upstream_catalog::FeedKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let zip = feed_zip(
+        "fixture-feed",
+        "1.0.0",
+        &["clock.v1"],
+        &["https://example.test"],
+        true,
+    );
+    let payload = official_feed_payload(
+        7,
+        json!([official_feed_plugin(
+            "fixture-feed",
+            "agent",
+            vec![official_feed_release(
+                "fixture-feed",
+                "1.0.0",
+                &zip,
+                "agent"
+            )]
+        )]),
+    );
+    let source = registry
+        .save_source(
+            "official".to_owned(),
+            SourceInput {
+                url: OFFICIAL_FEED_URL.to_owned(),
+                trusted_keys: Vec::new(),
+                signature_format: None,
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let target = registry
+        .prepare_refresh(
+            "official",
+            RefreshInput {
+                expected_revision: source.revision,
+            },
+        )
+        .unwrap();
+    let refreshed = registry
+        .record_refresh(target, &payload, "admin-a".to_owned())
+        .unwrap();
+    let snapshot = refreshed.snapshot.unwrap();
+    assert!(snapshot.entries.is_empty());
+    assert_eq!(
+        snapshot.upstream_discovery.as_ref().unwrap().feed_kind,
+        FeedKind::Official
+    );
+
+    let target = registry
+        .prepare_verify(
+            "official".to_owned(),
+            VerifyInput {
+                plugin_id: "fixture-feed".to_owned(),
+                version: "1.0.0".to_owned(),
+                expected_source_revision: source.revision,
+                expected_snapshot_revision: snapshot.revision,
+            },
+        )
+        .unwrap();
+    assert!(target.is_feed_candidate());
+    assert_eq!(
+        target.asset_url(),
+        "https://agent2api.dev/downloads/plugins/fixture-feed/v1.0.0/fixture-feed-1.0.0-wasm32-unknown-unknown.zip"
+    );
+    let preview = registry
+        .record_verify(target, &zip, "admin-a".to_owned())
+        .unwrap();
+    assert!(preview.feed_candidate);
+    assert_eq!(preview.verification_state, VerificationState::Unsigned);
+    assert_eq!(preview.signature_state, SignatureState::Unsigned);
+    assert_eq!(
+        preview.signature_detail,
+        "feed_embedded_signature_unverified"
+    );
+    assert_eq!(preview.digest_state, DigestState::Matched);
+    assert_eq!(
+        preview.module_digest_state,
+        ModuleDigestState::ComputedBinding
+    );
+    assert!(preview.permissions.is_some());
+
+    let mut input = approve_input("1.0.0", &preview);
+    assert_eq!(input.source_id, "official");
+    input.acknowledge_unsigned = false;
+    let err = registry
+        .approve("fixture-feed".to_owned(), input, "admin-a".to_owned())
+        .unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<Refusal>(),
+        Some(Refusal::UnsignedNotAcknowledged)
+    ));
+
+    let approved = registry
+        .approve(
+            "fixture-feed".to_owned(),
+            approve_input("1.0.0", &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(approved.state, PluginState::Approved);
+    let record = approved.versions.get("1.0.0").unwrap();
+    assert_eq!(
+        record.signature_format,
+        SourceSignatureFormat::DetachedZipSha256
+    );
+    assert_eq!(record.signature_state, SignatureState::Unsigned);
+    assert_eq!(record.verification_state, VerificationState::Unsigned);
+    assert_eq!(record.approval.signature_state, SignatureState::Unsigned);
+    let enabled = registry
+        .enable(
+            "fixture-feed".to_owned(),
+            VersionActionInput {
+                version: "1.0.0".to_owned(),
+                expected_revision: approved.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(enabled.state, PluginState::Enabled);
+    assert!(enabled.versions.get("1.0.0").unwrap().installed);
+    let views = registry.list_installs_with_updates().unwrap();
+    assert_eq!(views.len(), 1);
+    assert!(!views[0].updatable);
+    assert_eq!(views[0].update_status, "up_to_date");
+}
+
+#[test]
+fn community_feed_asset_url_is_captured_and_approval_requires_acknowledgement() {
+    use super::upstream_catalog::FeedKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let zip = feed_zip("comm-fixture", "0.2.0", &["clock.v1"], &[], false);
+    let payload = community_feed_payload(
+        1_797_784_234_665,
+        json!([community_feed_plugin("comm-fixture", "0.2.0", &zip)]),
+    );
+    let source = registry
+        .save_source(
+            "community".to_owned(),
+            SourceInput {
+                url: COMMUNITY_V2_FEED_URL.to_owned(),
+                trusted_keys: Vec::new(),
+                signature_format: None,
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let target = registry
+        .prepare_refresh(
+            "community",
+            RefreshInput {
+                expected_revision: source.revision,
+            },
+        )
+        .unwrap();
+    let snapshot = registry
+        .record_refresh(target, &payload, "admin-a".to_owned())
+        .unwrap()
+        .snapshot
+        .unwrap();
+    assert_eq!(
+        snapshot.upstream_discovery.as_ref().unwrap().feed_kind,
+        FeedKind::CommunityNativeV2
+    );
+    let expected_url = "https://agent2api.dev/api/plugins/community-plugins/download?repo=owner%2Fcomm-fixture&tag=v0.2.0&asset=comm-fixture-0.2.0-wasm32-unknown-unknown.zip";
+    let artifact = snapshot.upstream_discovery.as_ref().unwrap().packages[0].releases[0]
+        .artifact
+        .as_ref()
+        .unwrap();
+    assert_eq!(artifact.asset_url.as_deref(), Some(expected_url));
+    let target = registry
+        .prepare_verify(
+            "community".to_owned(),
+            VerifyInput {
+                plugin_id: "comm-fixture".to_owned(),
+                version: "0.2.0".to_owned(),
+                expected_source_revision: source.revision,
+                expected_snapshot_revision: snapshot.revision,
+            },
+        )
+        .unwrap();
+    assert_eq!(target.asset_url(), expected_url);
+    let preview = registry
+        .record_verify(target, &zip, "admin-a".to_owned())
+        .unwrap();
+    assert!(preview.feed_candidate);
+    assert_eq!(preview.verification_state, VerificationState::Unsigned);
+    assert_eq!(preview.signature_detail, "feed_digest_only");
+    let mut input = approve_input("0.2.0", &preview);
+    input.acknowledge_unsigned = false;
+    let err = registry
+        .approve("comm-fixture".to_owned(), input, "admin-a".to_owned())
+        .unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<Refusal>(),
+        Some(Refusal::UnsignedNotAcknowledged)
+    ));
+    let approved = registry
+        .approve(
+            "comm-fixture".to_owned(),
+            approve_input("0.2.0", &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(
+        approved.versions["0.2.0"].signature_detail,
+        "feed_digest_only"
+    );
+}
+
+#[test]
+fn feed_discovery_target_refuses_custody_duplicates_stale_meta_and_disabled_rows() {
+    use super::upstream_catalog::{
+        DiscoveredPackage, DiscoveredRelease, DiscoveryArtifact, DiscoveryStatus, FeedKind,
+        UpstreamDiscovery,
+    };
+
+    fn release(version: &str, asset_url: Option<&str>) -> DiscoveredRelease {
+        DiscoveredRelease {
+            release_ref: format!("v{version}"),
+            prerelease: false,
+            official_task_delivery: false,
+            artifact: Some(DiscoveryArtifact {
+                version: version.to_owned(),
+                target: "wasm32-unknown-unknown".to_owned(),
+                sha256: hex::encode([5_u8; 32]),
+                size: 10,
+                asset_url: asset_url.map(str::to_owned),
+            }),
+        }
+    }
+    fn snapshot(
+        family: &str,
+        status: DiscoveryStatus,
+        releases: Vec<DiscoveredRelease>,
+    ) -> Snapshot {
+        Snapshot {
+            revision: 1,
+            source_revision: 1,
+            catalog_sha256: hex::encode([9_u8; 32]),
+            fetched_at_utc_ms: 1,
+            schema_version: 2,
+            entries: Vec::new(),
+            omitted_entries: 0,
+            upstream_discovery: Some(UpstreamDiscovery {
+                feed_kind: FeedKind::CommunityNativeV2,
+                reported_revision: Some(1),
+                packages: vec![DiscoveredPackage {
+                    id: "fixture-feed".to_owned(),
+                    name: "Fixture".to_owned(),
+                    family: family.to_owned(),
+                    enabled: status != DiscoveryStatus::UpstreamDisabled,
+                    require_signed: None,
+                    status,
+                    releases,
+                }],
+            }),
+            official_task_transport: false,
+        }
+    }
+    let source = SourceConfig {
+        id: "feed".to_owned(),
+        url: COMMUNITY_V2_FEED_URL.to_owned(),
+        revision: 1,
+        trusted_keys: Vec::new(),
+        signature_format: SourceSignatureFormat::DetachedZipSha256,
+    };
+    let lookup = |snapshot: &Snapshot, version: &str| -> Result<(), anyhow::Error> {
+        lookup_discovery_target("feed", &source, snapshot, "fixture-feed", version, 1, 1)
+            .map(|_| ())
+    };
+
+    let old_snapshot = snapshot(
+        "agent",
+        DiscoveryStatus::ListedOnly,
+        vec![release("0.2.0", None)],
+    );
+    assert!(matches!(
+        lookup(&old_snapshot, "0.2.0")
+            .unwrap_err()
+            .downcast_ref::<Refusal>(),
+        Some(Refusal::FeedRefreshRequired)
+    ));
+
+    let task = snapshot(
+        "scheduled_task",
+        DiscoveryStatus::ListedOnly,
+        vec![release("0.2.0", Some("https://agent2api.dev/api/plugins/community-plugins/download?repo=a&tag=v0.2.0&asset=b"))],
+    );
+    assert!(matches!(
+        lookup(&task, "0.2.0")
+            .unwrap_err()
+            .downcast_ref::<Refusal>(),
+        Some(Refusal::FeedCustodyRequired)
+    ));
+
+    let duplicate = snapshot(
+        "agent",
+        DiscoveryStatus::ListedOnly,
+        vec![
+            release("0.2.0", Some("https://agent2api.dev/api/plugins/community-plugins/download?repo=a&tag=v0.2.0&asset=b")),
+            release("0.2.0", Some("https://agent2api.dev/api/plugins/community-plugins/download?repo=a&tag=v0.2.0&asset=b")),
+        ],
+    );
+    assert!(matches!(
+        lookup(&duplicate, "0.2.0")
+            .unwrap_err()
+            .downcast_ref::<Refusal>(),
+        Some(Refusal::VersionEvidenceConflict)
+    ));
+
+    let disabled = snapshot(
+        "agent",
+        DiscoveryStatus::UpstreamDisabled,
+        vec![release("0.2.0", Some("https://agent2api.dev/api/plugins/community-plugins/download?repo=a&tag=v0.2.0&asset=b"))],
+    );
+    assert!(matches!(
+        lookup(&disabled, "0.2.0")
+            .unwrap_err()
+            .downcast_ref::<Refusal>(),
+        Some(Refusal::ReleaseNotFound)
+    ));
+}
+
+#[test]
+fn feed_install_updatable_tracks_newer_discovery_preview_and_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let v1 = feed_zip("fixture-feed", "1.0.0", &["clock.v1"], &[], true);
+    let v2 = feed_zip("fixture-feed", "1.0.1", &["clock.v1"], &[], true);
+    let first_payload = official_feed_payload(
+        10,
+        json!([official_feed_plugin(
+            "fixture-feed",
+            "agent",
+            vec![official_feed_release("fixture-feed", "1.0.0", &v1, "agent")]
+        )]),
+    );
+    let source = registry
+        .save_source(
+            "official".to_owned(),
+            SourceInput {
+                url: OFFICIAL_FEED_URL.to_owned(),
+                trusted_keys: Vec::new(),
+                signature_format: None,
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let target = registry
+        .prepare_refresh(
+            "official",
+            RefreshInput {
+                expected_revision: source.revision,
+            },
+        )
+        .unwrap();
+    let snapshot = registry
+        .record_refresh(target, &first_payload, "admin-a".to_owned())
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let verify = |version: &str, zip: &[u8], snapshot_revision: u64| {
+        let target = registry
+            .prepare_verify(
+                "official".to_owned(),
+                VerifyInput {
+                    plugin_id: "fixture-feed".to_owned(),
+                    version: version.to_owned(),
+                    expected_source_revision: source.revision,
+                    expected_snapshot_revision: snapshot_revision,
+                },
+            )
+            .unwrap();
+        registry
+            .record_verify(target, zip, "admin-a".to_owned())
+            .unwrap()
+    };
+    let preview = verify("1.0.0", &v1, snapshot.revision);
+    let approved = registry
+        .approve(
+            "fixture-feed".to_owned(),
+            approve_input("1.0.0", &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    registry
+        .enable(
+            "fixture-feed".to_owned(),
+            VersionActionInput {
+                version: "1.0.0".to_owned(),
+                expected_revision: approved.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+
+    let second_payload = official_feed_payload(
+        11,
+        json!([official_feed_plugin(
+            "fixture-feed",
+            "agent",
+            vec![
+                official_feed_release("fixture-feed", "1.0.0", &v1, "agent"),
+                official_feed_release("fixture-feed", "1.0.1", &v2, "agent")
+            ]
+        )]),
+    );
+    let target = registry
+        .prepare_refresh(
+            "official",
+            RefreshInput {
+                expected_revision: source.revision,
+            },
+        )
+        .unwrap();
+    let second = registry
+        .record_refresh(target, &second_payload, "admin-a".to_owned())
+        .unwrap()
+        .snapshot
+        .unwrap();
+
+    let before = registry.list_installs_with_updates().unwrap();
+    assert!(!before[0].updatable);
+    assert_eq!(before[0].update_status, "unverified_candidate");
+
+    let candidate = verify("1.0.1", &v2, second.revision);
+    let assessed = registry.plugin_update_assessments().unwrap();
+    assert_eq!(assessed[0].status.as_str(), "updatable");
+    let update = assessed[0].update.as_ref().unwrap();
+    assert_eq!(update.candidate_version, "1.0.1");
+    assert_eq!(update.archive_bytes, v2.len() as u64);
+    assert!(!update.already_approved);
+
+    let mut input = approve_input("1.0.1", &candidate);
+    input.expected_install_revision = before[0].install.revision;
+    let approved = registry
+        .approve("fixture-feed".to_owned(), input, "admin-a".to_owned())
+        .unwrap();
+    assert!(
+        registry.plugin_update_assessments().unwrap()[0]
+            .update
+            .as_ref()
+            .unwrap()
+            .already_approved
+    );
+    registry
+        .upgrade(
+            "fixture-feed".to_owned(),
+            VersionActionInput {
+                version: "1.0.1".to_owned(),
+                expected_revision: approved.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let after = registry.list_installs_with_updates().unwrap();
+    assert!(!after[0].updatable);
+    assert_eq!(after[0].update_status, "up_to_date");
+    assert_eq!(after[0].install.active_version.as_deref(), Some("1.0.1"));
+}
+
+fn perform_zip_with_wasm(id: &str, version: &str, wasm: Value) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("pack.json", options).unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({
+            "id": id,
+            "version": version,
+            "protocol": 1,
+            "providers": [{"id": "fixture"}],
+            "entry": {"wasm32-unknown-unknown": "fixture.wasm"}
+        }),
+    )
+    .unwrap();
+    zip.start_file("wasm.json", options).unwrap();
+    serde_json::to_writer(&mut zip, &wasm).unwrap();
+    zip.start_file("fixture.wasm", options).unwrap();
+    zip.write_all(MODULE).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+fn task_script_with_header(header: Value) -> Vec<u8> {
+    format!("/* @agent2api-task-plugin\n{header}\n*/\n// inert fixture\n").into_bytes()
+}
+
+fn collector_zip(id: &str, version: &str, requires: &[&str], roots: usize) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("pack.json", options).unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({
+            "id": id,
+            "version": version,
+            "category": "local_collector",
+            "protocol": 1,
+            "collector": {"id": "fixture-collector", "name": "Fixture Collector"},
+            "entry": {"wasm32-unknown-unknown": "fixture.wasm"}
+        }),
+    )
+    .unwrap();
+    zip.start_file("wasm.json", options).unwrap();
+    let allowed_roots = (0..roots)
+        .map(|index| {
+            json!({
+                "base": "home",
+                "rel": format!(".fixture{index}"),
+                "kind": "desktop",
+                "label": "Fixture"
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({"abi": 1, "requires": requires, "allowed_roots": allowed_roots}),
+    )
+    .unwrap();
+    zip.start_file("fixture.wasm", options).unwrap();
+    zip.write_all(MODULE).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn verify_rejects_provider_manifests_the_runner_policy_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let unknown_capability = perform_zip("fixture", "1.0.0", &["unknown.capability.v1"], &[]);
+    let unknown_field = perform_zip_with_wasm(
+        "fixture",
+        "1.0.1",
+        json!({"abi": 1, "requires": ["clock.v1"], "origins": [], "unknown_field": true}),
+    );
+    let zero_memory = perform_zip_with_wasm(
+        "fixture",
+        "1.0.2",
+        json!({"abi": 1, "requires": ["clock.v1"], "origins": [], "memory_mib": 0}),
+    );
+    install_source(
+        &store,
+        "custom",
+        vec![],
+        &catalog(json!([{
+            "id": "fixture",
+            "category": "agent",
+            "releases": [
+                release("1.0.0", &unknown_capability, Some(&module_sha256()), None),
+                release("1.0.1", &unknown_field, Some(&module_sha256()), None),
+                release("1.0.2", &zero_memory, Some(&module_sha256()), None),
+            ]
+        }])),
+    );
+    for (version, zip) in [
+        ("1.0.0", &unknown_capability),
+        ("1.0.1", &unknown_field),
+        ("1.0.2", &zero_memory),
+    ] {
+        let preview = verify_release(&registry, "custom", "fixture", version, zip).unwrap();
+        assert_eq!(
+            preview.verification_state,
+            VerificationState::LayoutRejected,
+            "{version}"
+        );
+        assert_eq!(preview.signature_state, SignatureState::NotChecked);
+        assert_eq!(
+            preview.layout_findings,
+            vec!["runtime_provider_policy_rejected"]
+        );
+        assert!(!preview.installable());
+        let err = registry
+            .approve(
+                "fixture".to_owned(),
+                approve_input(version, &preview),
+                "admin-a".to_owned(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<Refusal>(),
+            Some(Refusal::NotInstallable)
+        ));
+    }
+}
+
+#[test]
+fn verify_rejects_scheduled_task_headers_the_runner_task_parser_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let long_version = format!("1.0.0-{}", "a".repeat(59));
+    let cases: Vec<(&str, String, Vec<u8>)> = vec![
+        (
+            "task-bad-timeout",
+            "1.0.0".to_owned(),
+            task_script_with_header(json!({
+                "id": "task-bad-timeout",
+                "name": "Bad timeout",
+                "version": "1.0.0",
+                "defaultTimeout": 301,
+                "permissions": {"domains": [], "notify": false, "captcha": false}
+            })),
+        ),
+        (
+            "task-long-version",
+            long_version.clone(),
+            task_script_with_header(json!({
+                "id": "task-long-version",
+                "name": "Long version",
+                "version": long_version,
+                "permissions": {"domains": [], "notify": false, "captcha": false}
+            })),
+        ),
+        (
+            "task-unknown-permission",
+            "1.0.0".to_owned(),
+            task_script_with_header(json!({
+                "id": "task-unknown-permission",
+                "name": "Unknown permission",
+                "version": "1.0.0",
+                "permissions": {"domains": [], "notify": false, "captcha": false, "extra": true}
+            })),
+        ),
+    ];
+    for (id, version, script) in &cases {
+        let archive = embedded_task_archive(*id, version, script, None);
+        let module_sha = hex::encode(Sha256::digest(script));
+        let source_id = format!("custom-{id}");
+        install_source(
+            &store,
+            &source_id,
+            vec![],
+            &catalog(json!([{
+                "id": id,
+                "category": "scheduled_task",
+                "releases": [signed_task_catalog_release(version, &archive, &module_sha)]
+            }])),
+        );
+        let preview = verify_release(&registry, &source_id, *id, version, &archive).unwrap();
+        assert_eq!(
+            preview.verification_state,
+            VerificationState::LayoutRejected,
+            "{id}"
+        );
+        assert_eq!(
+            preview.layout_findings,
+            vec!["runtime_task_policy_rejected"],
+            "{id}"
+        );
+        assert!(!preview.installable());
+    }
+}
+
+#[test]
+fn verify_checks_local_collector_roots_and_capabilities_against_runner_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let too_many_roots = collector_zip("collector", "1.0.0", &["collector.fs.v1"], 33);
+    let no_data_capability = collector_zip("collector", "1.0.1", &["clock.v1"], 1);
+    let valid = collector_zip("collector", "1.0.2", &["collector.fs.v1"], 1);
+    install_source(
+        &store,
+        "custom",
+        vec![],
+        &catalog(json!([{
+            "id": "collector",
+            "category": "local_collector",
+            "releases": [
+                release("1.0.0", &too_many_roots, None, None),
+                release("1.0.1", &no_data_capability, None, None),
+                release("1.0.2", &valid, None, None),
+            ]
+        }])),
+    );
+    for (version, zip) in [("1.0.0", &too_many_roots), ("1.0.1", &no_data_capability)] {
+        let preview = verify_release(&registry, "custom", "collector", version, zip).unwrap();
+        assert_eq!(
+            preview.verification_state,
+            VerificationState::LayoutRejected,
+            "{version}"
+        );
+        assert_eq!(
+            preview.layout_findings,
+            vec!["runtime_collector_policy_rejected"]
+        );
+    }
+    let preview = verify_release(&registry, "custom", "collector", "1.0.2", &valid).unwrap();
+    assert_eq!(preview.verification_state, VerificationState::Unsigned);
+    assert_eq!(preview.package_kind, "local_collector");
+    assert!(preview.installable());
+    let approved = registry
+        .approve(
+            "collector".to_owned(),
+            approve_input("1.0.2", &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(approved.state, PluginState::Approved);
+}

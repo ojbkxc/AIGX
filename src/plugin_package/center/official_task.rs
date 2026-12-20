@@ -74,7 +74,7 @@ pub(crate) struct OfficialTaskEvidence {
     permissions_digest: Option<String>,
 }
 
-fn segment(s: &str) -> bool {
+pub(super) fn segment(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && s != "."
@@ -218,6 +218,7 @@ fn target(
             declared_module_sha256: None,
             declared_signature: DeclaredSignature::absent(),
             signature_format: SourceSignatureFormat::A2aTaskV1,
+            feed_candidate: false,
         },
         selected: input,
     })
