@@ -8,6 +8,7 @@
   z-index: 990;
   display: flex;
   justify-content: flex-end;
+  max-height: 100dvh;
   background: var(--modal-overlay-bg);
   animation: fadeIn 0.18s ease;
 }
@@ -17,6 +18,9 @@
   flex-direction: column;
   width: min(440px, calc(100vw - 32px));
   height: 100%;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           max(env(safe-area-inset-bottom), env(keyboard-inset-height, 0px))
+           env(safe-area-inset-left);
   border-left: 1px solid var(--border-color);
   background: var(--card-bg);
   box-shadow: var(--shadow);
@@ -46,7 +50,8 @@
   .ui-drawer-panel--sm,
   .ui-drawer-panel--md,
   .ui-drawer-panel--lg {
-    width: 100vw;
+    width: 100%;
+    border-left: none;
   }
 }
 
@@ -61,6 +66,7 @@
 }
 
 .ui-drawer-heading {
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
@@ -99,6 +105,11 @@
   color: var(--text-main);
 }
 
+.ui-drawer-close:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
 .ui-drawer-close:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -108,12 +119,15 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-padding-block: 16px;
   padding: 16px 18px;
   font-size: 13px;
   color: var(--text-main);
 }
 
 .ui-drawer-footer {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -122,4 +136,24 @@
   border-top: 1px solid var(--border-color);
   background: var(--surface-2);
   flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  .ui-drawer-close { width: 44px; height: 44px; }
+  .ui-drawer-header { align-items: center; padding: 8px 10px 8px 16px; }
+  .ui-drawer-footer > button { min-height: 44px; }
+  .ui-drawer-body :is(input, select, textarea) { font-size: 16px; }
+}
+
+@media (max-height: 480px) {
+  .ui-drawer-panel {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scroll-padding-block: 12px;
+  }
+  .ui-drawer-body { flex: none; overflow: visible; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-drawer-overlay, .ui-drawer-panel { animation: none; }
 }
