@@ -2,6 +2,20 @@
 
 前端核对基线：AIGX `7dcc04858e3652cb9feb73e519a6f0d162ab50b8`。上游比较基线：[Agent2API v3.7.4](https://github.com/aimod-cc/Agent2API/releases/tag/v3.7.4) (`ba2afa31f8b6f81df4b37682f774e7399563aa49`)、[Magpie v0.1.6842](https://github.com/yetone/magpie/releases/tag/v0.1.6842)、[Magpie 社区 registry（schema 1，独立更新）](https://raw.githubusercontent.com/magpie-community/plugins/main/registry.json)。后者并非固定包版本，不作为安装授权；按 [A2A 官方源基线](PLUGIN-A2A-V374-CATALOG-BASELINE.md) 核对具体 A2A 包版本，按原始发行物核对其他包，不以目录类别推断实际能力。
 
+## 喜鹊在 A2A 中的位置：统一提供商目录
+
+以下是**操作验收条件**，不是已通过的测试。AIGX 核对基线为 `1e92229`：当时仍有独立的 `/magpie-plugins` 链接。以 A2A v3.7.4 的实际接入为本期目标；下表原有的 Magpie 独立宿主扩展清单仅记录产品差异，不等于本期要再造一套桌面管理台。
+
+|操作|应观察到的结果|
+|---|---|
+|进入插件页，切换全部 / Agent2API / Magpie|同一个提供商目录；切换生态重置来源分级。上游有脚本能力才显示 Magpie 选项；AIGX 的只读发现不能冒充可执行能力。|
+|选 Agent2API 或 Magpie 后筛来源|前者为官方、社区；后者为官方、推荐、社区。没有可核对的来源分级时不得推断，未知与已知分开；「全部」视图可筛受信来源。|
+|由模型或提供商定位插件|回到同一插件页并定位对应详情，不能将目录包名直接当作账号或 provider ID；找不到或有歧义时不默认选择另一条记录。|
+|从原喜鹊链接进入、后退、刷新|保持生态筛选，不重复创建入口、来源或安装记录；单纯导航不应下载或启用包。|
+|两种生态均有同名条目，或一个包有多个提供商|名称可相同，实际身份、来源和版本不能混用；逐条核对安装、账号授权与运行状态，不能把目录搜索命中当作运行成功。|
+
+上游依据：[目录及来源分级](https://github.com/aimod-cc/Agent2API/blob/ba2afa31f8b6f81df4b37682f774e7399563aa49/desktop-tauri/ui-islands/src/islands/plugins-filter-bar.tsx#L96-L164)、[提供商到插件详情的导航](https://github.com/aimod-cc/Agent2API/blob/ba2afa31f8b6f81df4b37682f774e7399563aa49/desktop-tauri/ui-islands/src/islands/plugins-navigation.ts#L15-L42)。建议桌面及窄屏分别测试同名条目、无脚本能力、旧链接、空目录、分级未知与取消操作。不以页面数量计算兼容率。
+
 **判据**：UI=静态界面可达；Mock=已有本地浏览器用例、不是实测运行；契约=未见完成该操作所需的 AIGX API/UI 闭环；宿主=能力只属于本机/专属宿主，主控制台不得冒充支持。不将“来源可核对”“已安装”“已启用”“实际运行过”“对客户可见”合并。
 
 |工作台 / 操作|当前边界|验收及缺口|

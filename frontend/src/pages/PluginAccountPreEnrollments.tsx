@@ -230,6 +230,7 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   const [syncConfirmed, setSyncConfirmed] = useState(false);
   const [input, setInput] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  const [modelFilter, setModelFilter] = useState('');
   const [aliasInput, setAliasInput] = useState('');
   const [bindConfirmed, setBindConfirmed] = useState(false);
   const [notice, setNotice] = useState('');
@@ -426,10 +427,13 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   };
   const orderedSelected = draft ? draft.ids.filter(id => selected.includes(id)) : [];
   const parsedAliases = parseAliasLines(aliasInput);
+  const query = modelFilter.trim().toLowerCase();
+  const aliasMatches = new Set(query ? parsedAliases.aliases.filter(binding => binding.alias.toLowerCase().includes(query)).map(binding => binding.model_id) : []);
+  const visibleIds = (draft?.ids ?? []).filter(id => !query || id.toLowerCase().includes(query) || aliasMatches.has(id));
   const aliasesValid = parsedAliases.valid &&
     parsedAliases.aliases.every(binding => orderedSelected.includes(binding.model_id));
   const canApprove = !!draft && !busy && !disabled && orderedSelected.length > 0 && aliasesValid &&
-    bindConfirmed && draft.revision < CATALOG_LIMITS.revision;
+    !query && bindConfirmed && draft.revision < CATALOG_LIMITS.revision;
   const canPublish = !!draft && !busy && !disabled && draft.state === 'approved' &&
     draft.blockers.length === 0 && !draft.published && draft.revision < CATALOG_LIMITS.revision;
   const canUnpublish = !!draft && !busy && !disabled && draft.published;
@@ -543,8 +547,15 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
         {draft.ids.length > 0 && <fieldset className="plugin-account-review">
           <legend>{t('审核模型、别名与账号绑定')}</legend>
           <p>{t('选择允许的模型并填写公开别名（每行“公开别名 => 模型标识”）。')}</p>
+          <label>{t('筛选此账号的模型或公开别名')}
+            <input type="search" value={modelFilter} onChange={event => { setModelFilter(event.target.value); setBindConfirmed(false); }} />
+          </label>
+          {query && <p role="status">{t('筛选不会改变勾选。清除筛选后可保存审核。')}
+            <Button size="sm" variant="outline" onClick={() => setModelFilter('')}>{t('清除筛选')}</Button>
+          </p>}
+          {query && visibleIds.length === 0 && <p>{t('没有匹配的模型。')}</p>}
           <div className="plugin-account-model-choices">
-            {draft.ids.map(id => <label key={id} className="inline-flex items-center gap-1">
+            {visibleIds.map(id => <label key={id} className="inline-flex items-center gap-1">
               <input
                 type="checkbox"
                 checked={selected.includes(id)}

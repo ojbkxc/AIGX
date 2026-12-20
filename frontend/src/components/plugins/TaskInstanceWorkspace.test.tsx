@@ -58,3 +58,18 @@ it('only exposes enable for disabled instances with explicit adapter capability'
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '启用' })); });
   expect(enable).toHaveBeenCalledWith({ kind: 'enable', id: 'task-1', revision: '8' });
 });
+it('shows supplied schedule and run evidence; clearing history requires its current revision', async () => {
+  const clearHistory = vi.fn().mockResolvedValue(undefined);
+  const row = { ...instance, nextAt: '2026-12-21T08:00:00Z', historyRevision: 'h1',
+    history: [{id:'r1', status:'succeeded' as const, trigger:'schedule' as const, durationMs:250}] };
+  const { rerender } = render(<TaskInstanceWorkspace instances={[row]} gateway={{ clearHistory }}/>);
+  expect(screen.getByText(row.nextAt)).toBeTruthy();
+  fireEvent.click(screen.getByText('执行记录'));
+  expect(screen.getByText(/250 ms/)).toBeTruthy();
+  fireEvent.click(screen.getByText('清空记录'));
+  rerender(<TaskInstanceWorkspace instances={[{...row, historyRevision:'h2'}]} gateway={{clearHistory}}/>);
+  expect(screen.queryByText('确认清空记录')).toBeNull();
+  fireEvent.click(screen.getByText('清空记录'));
+  await act(async () => { fireEvent.click(screen.getByText('确认清空记录')); });
+  expect(clearHistory).toHaveBeenCalledWith({id:row.id, revision:'8', historyRevision:'h2'});
+});

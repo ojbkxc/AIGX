@@ -5,7 +5,6 @@ import { emptyPluginState, installPluginMock } from './pluginFixtures';
 // that any upstream package, supplier account or customer route actually works.
 const workspaces = [
   ['插件安装管理', '/plugin-installations'],
-  ['喜鹊插件管理', '/magpie-plugins'],
   ['插件定时任务', '/plugin-tasks'],
   ['插件账号', '/channels?tab=provider-accounts'],
   ['插件账号预登记与模型审核', '/channels?tab=plugin-accounts'],
@@ -32,17 +31,13 @@ test('admin can traverse all plugin workspaces without submitting changes or inv
       unexpected.push(req.method() + ' ' + path);
   });
   await page.goto('/plugin-center');
+  await expect(page.getByRole('link', { name: '喜鹊插件管理', exact: true })).toHaveCount(0);
   for (const [label, url] of workspaces) {
     const link = page.getByTestId('plugin-overview-page').getByRole('link', { name: label, exact: true }).first();
     await expect(link).toHaveAttribute('href', url);
     await link.click();
     await expect(page).toHaveURL(current => current.pathname + current.search === url);
     await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
-    if (url === '/magpie-plugins') {
-      await expect(page.getByRole('region', { name: 'Magpie 软件包' }).getByRole('status')).toContainText('当前部署未提供 Magpie 软件包管理');
-      await expect(page.getByRole('region', { name: 'Magpie 软件包' }).getByRole('button')).toHaveCount(0);
-      await expect(page.getByText('AIGX 尚未验证', { exact: true })).toHaveCount(5);
-    }
     if (url === '/plugin-tasks') {
       await expect(page.getByRole('region', { name: '任务实例' }).getByRole('status')).toContainText('任务实例接口尚未接入');
       await expect(page.getByRole('link', { name: '浏览定时插件目录' })).toHaveAttribute('href', '/plugin-installations?kind=scheduled_task');
@@ -71,4 +66,25 @@ test('customer direct links to plugin management never load private plugin data'
     await expect(page.getByRole('heading', { name: '无权访问' })).toBeVisible();
   }
   expect(privateRequests).toEqual([]);
+});
+
+test('Magpie is a source filter in the same admin installation workspace', async ({ page }) => {
+  await loginAsAdmin(page);
+  await installPluginMock(page, emptyPluginState());
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/api/plugins/') && request.method() !== 'GET')
+      writes.push(request.method());
+  });
+  await page.goto('/magpie-plugins');
+  await expect(page).toHaveURL(/\/plugin-installations\?ecosystem=magpie$/);
+  await expect(page.getByRole('heading', { level: 1, name: '插件安装管理' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Magpie', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const magpie = page.getByRole('region', { name: 'Magpie 软件包' });
+  await expect(magpie.getByRole('status')).toContainText('当前部署未提供 Magpie 软件包管理');
+  await expect(magpie.getByRole('button')).toHaveCount(0);
+  await page.getByRole('button', { name: 'A2A', exact: true }).click();
+  await expect(magpie).toHaveCount(0);
+  await expect(page.getByRole('region', { name: '插件源', exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
 });

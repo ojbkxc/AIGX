@@ -7,6 +7,8 @@ export default function PluginInstallations(): JSX.Element {
   const { t } = useTranslation();
   const [params] = useSearchParams();
   const scheduled = params.get('kind') === 'scheduled_task';
+  const ecosystem = params.get('ecosystem');
+  const initialEcosystem = scheduled ? 'a2a' : ecosystem === 'magpie' || ecosystem === 'a2a' ? ecosystem : 'all';
   return (
     <>
       <header className="page-header">
@@ -19,7 +21,7 @@ export default function PluginInstallations(): JSX.Element {
           {scheduled && <Link to={PLUGIN_PAGES.scheduledTasks}>{t('插件定时任务')}</Link>}
         </nav>
       </header>
-      <PluginCenter autoOpen key={String(scheduled)} initialGroup={scheduled ? 'scheduled_task' : 'all'} />
+      <PluginCenter autoOpen key={String(scheduled)} initialGroup={scheduled ? 'scheduled_task' : 'all'} initialEcosystem={initialEcosystem} />
     </>
   );
 }

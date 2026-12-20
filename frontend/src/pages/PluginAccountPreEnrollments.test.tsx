@@ -233,6 +233,13 @@ describe('plugin account lifecycle', () => {
     expect(within(row).getByRole('list', { name: '逐模型路由预演' }).textContent).toContain('模型未审核通过');
     const publishButton = within(row).getByRole('button', { name: '发布模型' });
     expect((publishButton as HTMLButtonElement).disabled).toBe(true);
+    const filter = within(row).getByRole('searchbox', { name: '筛选此账号的模型或公开别名' });
+    const callsBeforeFilter = fetch.mock.calls.length;
+    fireEvent.change(filter, {target: {value: 'missing-model'}});
+    expect(within(row).getByText('没有匹配的模型。')).toBeTruthy();
+    expect((within(row).getByRole('button', {name:'保存审核'}) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(row).getByRole('button', {name:'清除筛选'}));
+    expect(fetch.mock.calls.length).toBe(callsBeforeFilter);
     fireEvent.click(bind);
     fireEvent.click(within(row).getByRole('button', { name: '保存审核' }));
     await vi.waitFor(() => expect(

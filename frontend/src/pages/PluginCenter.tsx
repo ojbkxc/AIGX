@@ -22,6 +22,7 @@ import {
   type PluginSource,
   type TrustedKey,
 } from '../api/pluginCenter';
+import MagpieInventory, { type MagpieInventoryContract } from '../components/plugins/MagpieInventory';
 import PluginSourceDiscovery, { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
 import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory, type CatalogFilter } from '../components/plugins/PluginCatalogControls';
 import './PluginCenter.css';
@@ -63,9 +64,16 @@ async function fetchLists(signal: AbortSignal): Promise<Lists> {
   return Promise.all([listPluginSources(signal), listPluginInstalls(signal), listPluginAudit(signal)]);
 }
 
-export default function PluginCenter({ autoOpen = false, initialGroup = 'all' }: { autoOpen?: boolean; initialGroup?: CatalogFilter['group'] }): JSX.Element {
+export type PluginEcosystem = 'all' | 'a2a' | 'magpie';
+
+export default function PluginCenter({ autoOpen = false, initialGroup = 'all', initialEcosystem = 'all', magpieContract }: {
+  autoOpen?: boolean; initialGroup?: CatalogFilter['group']; initialEcosystem?: PluginEcosystem;
+  magpieContract?: MagpieInventoryContract;
+}): JSX.Element {
   const { t } = useTranslation();
   const prefix = useId();
+  const [ecosystem, setEcosystem] = useState<PluginEcosystem>(initialEcosystem);
+  useEffect(() => setEcosystem(initialEcosystem), [initialEcosystem]);
   const [state, setState] = useState<LoadState>('closed');
   const [sources, setSources] = useState<PluginSource[]>([]);
   const [installs, setInstalls] = useState<PluginInstall[]>([]);
@@ -391,32 +399,46 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all' }:
         <p className="form-hint">
           {t('管理员配置 HTTPS 插件源、目录快照、包校验预览与安装生命周期。校验只是预览，批准安装与启用分开；不改变原生请求。')}
         </p>
-        <details className="plugin-center-entry">
-          <summary>{t('Magpie 社区插件能在哪里使用？')}</summary>
-          <p>{t('这里管理 HTTPS 目录源。npm 包名（如 @scope/name）、目录条目标识和插件提供的供应商标识是不同字段，请勿互相替代。')}</p>
-          <p>{t('此页不提供 Magpie 社区包安装。清单预览不代表已验签、已授权或运行器可用。')}</p>
-          <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>
-        </details>
+        {state === 'closed' && <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>}
+        {state !== 'closed' && initialGroup !== 'scheduled_task' && (
+          <fieldset className="plugin-center-actions">
+            <legend>{t('按生态来源筛选')}</legend>
+            {(['all', 'a2a', 'magpie'] as const).map(option => (
+              <Button key={option} type="button" size="sm" disabled={pending}
+                aria-pressed={ecosystem === option} variant={ecosystem === option ? 'primary' : 'outline'}
+                onClick={() => { setEcosystem(option); setPreview(null); }}>
+                {option === 'all' ? t('全部') : option === 'a2a' ? 'A2A' : 'Magpie'}
+              </Button>
+            ))}
+          </fieldset>
+        )}
+        {state !== 'closed' && initialGroup !== 'scheduled_task' && ecosystem !== 'a2a' && (
+          <section className="plugin-center-section" aria-labelledby={`${prefix}-magpie`}>
+            <h4 id={`${prefix}-magpie`}>Magpie</h4>
+            <MagpieInventory contract={magpieContract} />
+            <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>
+          </section>
+        )}
         {state === 'closed' && (
           <>
             <p className="form-hint">{t('插件中心默认收起；打开后才会读取插件源、校验预览与安装状态。')}</p>
             <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('打开插件中心')}</Button>
           </>
         )}
-        {state === 'loading' && <p role="status">{t('正在加载插件中心…')}</p>}
-        {state === 'disabled' && (
+        {ecosystem !== 'magpie' && state === 'loading' && <p role="status">{t('正在加载插件中心…')}</p>}
+        {ecosystem !== 'magpie' && state === 'disabled' && (
           <>
             <p>{t('当前部署未启用插件中心。需要本机 SQLite 事务存储。')}</p>
             <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('重新加载')}</Button>
           </>
         )}
-        {state === 'error' && (
+        {ecosystem !== 'magpie' && state === 'error' && (
           <>
             <p role="alert">{t('无法读取插件中心。')}</p>
             <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('重新加载')}</Button>
           </>
         )}
-        {state === 'ready' && (
+        {ecosystem !== 'magpie' && state === 'ready' && (
           <>
             <div role="status" aria-live="polite" className="form-hint">{notice}</div>
             {error && <p role="alert" className="plugin-center-alert">{error}</p>}

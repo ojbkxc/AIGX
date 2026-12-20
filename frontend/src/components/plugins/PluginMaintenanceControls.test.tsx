@@ -32,3 +32,17 @@ it('runs only explicit scoped actions and shows retry only for a supported failu
   fireEvent.click(screen.getByRole('button', { name: '重试' }));
   expect(retry).toHaveBeenCalledTimes(1);
 });
+
+it('represents the upstream Magpie list and update check as one schedule with separate outcomes', () => {
+  const setEnabled = vi.fn();
+  const wrong = vi.fn();
+  render(<PluginMaintenanceControls magpiePlan={{ enabled: true, intervalMinutes: 10, setEnabled }}
+    preferences={{magpieInstalled:{enabled:true,schedule:'legacy'}}}
+    actions={{magpieInstalled:{setEnabled:wrong}}}
+    results={{magpieCatalog:{outcome:'success',at:'2026-12-20'},magpieInstalled:{outcome:'failure',at:'2026-12-20'}}} />);
+  expect(screen.getAllByText('使用 Magpie 共享检查计划')).toHaveLength(2);
+  expect(screen.queryByText('legacy')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'停用自动执行'}));
+  expect(setEnabled).toHaveBeenCalledWith(false);
+  expect(wrong).not.toHaveBeenCalled();
+});
