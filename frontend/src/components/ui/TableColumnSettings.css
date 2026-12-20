@@ -20,19 +20,87 @@
   flex-direction: column;
   background: var(--card-bg);
   border: 1px solid var(--border-color);
-  border-radius: 10px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-md, 0 8px 28px rgba(0, 0, 0, 0.14));
 }
 
-/* 窄屏：fixed 逃逸 .card 的 overflow 裁剪；top 由 JS 注入 --tbl-colset-top */
+/* 手机端底部抽屉的遮罩（桌面端隐藏） */
+.tbl-colset-backdrop {
+  display: none;
+}
+
+/* 窄屏：贴底抽屉，从视口底部升起；继续保留 fixed 以逃逸 .card 的 overflow 裁剪。
+   行高/开关/对齐三档放大到 44px 触控目标，底部留出安全区。 */
 @media (max-width: 640px) {
+  .tbl-colset-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 949;
+    background: var(--modal-overlay-bg);
+    animation: fade-in 0.16s ease;
+  }
+
   .tbl-colset {
     position: fixed;
-    top: var(--tbl-colset-top, 260px);
-    bottom: 12px;
-    left: 12px;
-    right: auto;
-    width: min(340px, calc(100vw - 24px));
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-height: min(82vh, 620px);
+    max-height: min(82vh, 82dvh, 620px);
+    border: none;
+    border-top: 1px solid var(--border-color);
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+    box-shadow: var(--shadow-md, var(--shadow));
+    z-index: 950;
+    padding-bottom: env(safe-area-inset-bottom);
+    animation: tbl-colset-sheet-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .tbl-colset-grid {
+    grid-template-columns: 34px minmax(70px, 1fr) 44px 112px;
+    gap: 8px;
+  }
+
+  .tbl-colset-head {
+    padding: 12px 14px 8px;
+  }
+
+  .tbl-colset-rows {
+    max-height: none;
+    flex: 1 1 auto;
+    padding: 4px 14px 8px;
+  }
+
+  .tbl-colset-row {
+    min-height: 44px;
+    padding: 4px 0;
+  }
+
+  .tbl-colset-grip {
+    min-height: 44px;
+    opacity: 0.8;
+  }
+
+  .tbl-colset-switch input[type='checkbox'] {
+    width: 20px;
+    height: 20px;
+  }
+
+  .tbl-colset-align button {
+    min-height: 36px;
+    font-size: 12px;
+  }
+
+  .tbl-colset-foot {
+    padding: 10px 14px 12px;
+  }
+
+  .tbl-colset-reset {
+    min-height: 44px;
+    padding: 0 14px;
   }
 }
 
@@ -64,14 +132,6 @@
   max-height: 320px;
   overflow-y: auto;
   padding: 4px 12px 6px;
-}
-
-@media (max-width: 640px) {
-  /* 窄屏面板锚定视口底部：max-height 让位于 flex 自适应（源顺序靠后胜出） */
-  .tbl-colset-rows {
-    max-height: none;
-    flex: 1 1 auto;
-  }
 }
 
 .tbl-colset-row {
@@ -206,6 +266,11 @@
 .tbl-colset-reset:hover {
   color: var(--accent-color);
   border-color: var(--accent-color);
+}
+
+@keyframes tbl-colset-sheet-in {
+  from { transform: translateY(22px); opacity: 0.7; }
+  to { transform: translateY(0); opacity: 1; }
 }
 
 /* 拖动期间：全局 grabbing 光标 + 禁选中（对齐上游 colset-dragging） */

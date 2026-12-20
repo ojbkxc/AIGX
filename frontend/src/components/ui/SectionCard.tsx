@@ -2,7 +2,8 @@ import React from 'react';
 import { cn } from '../../lib/utils';
 
 export interface SectionCardProps {
-  title?: string;
+  /** 标题（字符串或任意 ReactNode；字符串直接渲染为 h2 文本） */
+  title?: React.ReactNode;
   actions?: React.ReactNode;
   children: React.ReactNode;
   className?: string;

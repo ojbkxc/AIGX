@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2 } from 'lucide-react';
+import { AlertTriangle, Loader2 } from 'lucide-react';
 import { overlayAboveModalsZIndex } from './ui/Modal';
 import { useDialogBehavior } from '../lib/useDialogBehavior';
 
@@ -166,7 +166,7 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
 
   return (
     <div
-      className="modal-overlay"
+      className="modal-overlay confirm-dialog-overlay"
       onClick={handleClose}
       style={{ zIndex: overlayZ }}
       role="dialog"
@@ -175,12 +175,18 @@ export default function ConfirmDialog({ state, onClose }: ConfirmDialogProps): J
     >
       <div
         ref={dialogRef}
-        className="modal"
-        style={{ maxWidth: 420, width: '90%' }}
+        className={`modal confirm-dialog-modal${danger ? ' confirm-dialog-modal--danger' : ''}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h3 id={titleId}>{titleLabel}</h3>
+          <div className="confirm-dialog-heading">
+            {danger && (
+              <span className="confirm-dialog-icon" aria-hidden="true">
+                <AlertTriangle size={18} />
+              </span>
+            )}
+            <h3 id={titleId}>{titleLabel}</h3>
+          </div>
           <button className="modal-close" onClick={handleClose} aria-label={t('关闭')}>
             &times;
           </button>

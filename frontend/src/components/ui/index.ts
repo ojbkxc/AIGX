@@ -38,3 +38,5 @@ export {
 export type { PageSize, ServerPaging, UseServerPagingOptions } from './TableShell';
 export { default as TableColumnSettings } from './TableColumnSettings';
 export { default as PagedText } from './PagedText';
+export { default as BulkActionBar } from './BulkActionBar';
+export type { BulkActionBarProps } from './BulkActionBar';

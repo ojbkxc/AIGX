@@ -12,6 +12,7 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
   margin-bottom: 14px;
+  overflow-wrap: anywhere;
 }
 
 .ui-form-dialog-spin {
@@ -21,4 +22,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ui-form-dialog-spin { animation: none; }
+}
+
+/* 手机端输入框 16px 防 iOS 自动缩放（字段较多时表单整屏滚动）。 */
+@media (max-width: 767px) {
+  .ui-modal-body .form-input {
+    font-size: 16px;
+  }
 }

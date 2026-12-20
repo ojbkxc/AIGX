@@ -90,3 +90,70 @@
     min-width: 0;
   }
 }
+
+/* 手机端底部抽屉：收起时零占位，展开时贴底、独立滚动、点遮罩/再次点筛选收起。
+   桌面端遮罩节点保留在 DOM 但 display:none，避免影响既有内联展开布局。 */
+.filter-disclosure-backdrop {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .filter-disclosure-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 240;
+    background: var(--modal-overlay-bg);
+    animation: filter-sheet-fade 0.16s ease;
+  }
+
+  /* 打开时整组抬到遮罩之上：筛选开关/重置按钮仍可直接点按收起。 */
+  .filter-disclosure.is-open {
+    position: relative;
+    z-index: 242;
+  }
+
+  .filter-disclosure .filter-disclosure-panel[hidden] {
+    display: none;
+  }
+
+  .filter-disclosure .filter-disclosure-panel:not([hidden]) {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 241;
+    max-height: min(78vh, 560px);
+    max-height: min(78vh, 78dvh, 560px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 16px max(14px, env(safe-area-inset-right))
+      calc(16px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+    background: var(--card-bg);
+    border-top: 1px solid var(--border-color);
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+    box-shadow: var(--shadow-md, var(--shadow));
+    animation: filter-sheet-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  /* 抽屉展开后内部控件统一 44px 触控高度；输入框 16px 防 iOS 自动缩放。 */
+  .filter-disclosure .filter-disclosure-panel:not([hidden]) :is(button, select, .form-input) {
+    min-height: 44px;
+  }
+
+  .filter-disclosure .filter-disclosure-panel:not([hidden]) input.form-input,
+  .filter-disclosure .filter-disclosure-panel:not([hidden]) select.form-input {
+    font-size: 16px;
+  }
+}
+
+@keyframes filter-sheet-in {
+  from { transform: translateY(22px); opacity: 0.7; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes filter-sheet-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

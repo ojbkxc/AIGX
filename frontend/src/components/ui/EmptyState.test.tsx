@@ -103,3 +103,30 @@ describe('GuideEmptyState 兼容壳', () => {
     expect(container.querySelector('.sr-only')?.textContent).toBe('暂无数据');
   });
 });
+
+describe('EmptyState error 变体', () => {
+  it('role=alert，渲染主文案/补充说明/重试行动与危险色图标容器', () => {
+    const { container, getByRole, getByText } = render(
+      <EmptyState
+        variant="error"
+        message="加载失败"
+        hint="请检查网络后重试"
+        action={<button type="button">重试</button>}
+      />,
+    );
+    const alert = getByRole('alert');
+    expect(alert.className).toContain('empty-state--error');
+    expect(getByText('加载失败')).toBeTruthy();
+    expect(container.querySelector('.empty-state-detail')?.textContent).toBe('请检查网络后重试');
+    expect(container.querySelector('.empty-state-actions button')?.textContent).toBe('重试');
+    // 默认图标（未传 icon）渲染为 svg
+    expect(container.querySelector('.empty-state-icon svg')).not.toBeNull();
+  });
+
+  it('无 hint/action 时不渲染对应节点；未传 message 时回退标题/默认文案', () => {
+    const { container, getByText } = render(<EmptyState variant="error" title="请求失败" />);
+    expect(getByText('请求失败')).toBeTruthy();
+    expect(container.querySelector('.empty-state-detail')).toBeNull();
+    expect(container.querySelector('.empty-state-actions')).toBeNull();
+  });
+});

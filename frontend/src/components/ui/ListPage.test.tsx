@@ -138,6 +138,8 @@ describe('ListPage 内容态', () => {
   it('错误条：非空时渲染，清空后不渲染', () => {
     const { container, rerender } = render(<ListPage title={HEADER} error="出错了" />);
     expect(container.querySelector('.error-message')?.textContent).toBe('出错了');
+    // 错误条 role=alert：异步失败时读屏即时播报
+    expect(container.querySelector('.list-error')?.getAttribute('role')).toBe('alert');
     rerender(<ListPage title={HEADER} />);
     expect(container.querySelector('.error-message')).toBeNull();
   });

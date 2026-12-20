@@ -251,13 +251,28 @@
   --user-bubble-bg: #f4f4f4;
   --glass-border: rgb(255 255 255 / 0.14);
   --font-mono: 'JetBrainsMono', 'SF Mono', 'Consolas', ui-monospace, monospace;
-  /* —— 圆角 / 布局 utility（主题无关的纯度量值，dark 块不覆盖）——
-     统一圆角：控件 10px / 卡片 16px / 小件 6px / 大浮层 20px。 */
+  /* —— 圆角 / 间距 / 图标 / 阴影 utility（主题无关的纯度量值，dark 块不覆盖）——
+     统一圆角：控件 10px / 卡片 16px / 小件 6px / 大浮层 20px；
+     间距 4/8/12/16/20/24；图标 12/14/16/20/24；阴影 sm/md 用于浮层/卡片。 */
+  --r-xs: 4px;
   --r-sm: 6px;
   --r-md: 10px;
   --r-lg: 16px;
   --r-xl: 20px;
   --r-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --icon-xs: 12px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --icon-xl: 24px;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 6%), 0 1px 3px rgb(0 0 0 / 4%);
+  --shadow-md: 0 8px 24px rgb(0 0 0 / 10%), 0 2px 6px rgb(0 0 0 / 5%);
   --docs-api-side-w: 280px;
   --skel-cols: 5;
   --ch-colset-top: 260px;
@@ -310,11 +325,11 @@
   --rail-bg: #171717;
   --text-1: #f2f2f2;
   --text-2: #c4c4c4;
-  --text-3: #a8a8a8;
+  --text-3: #b4b4b4;
   --control-bg: #282828;
-  --control-border: #484848;
-  --control-hover: #383838;
-  --border-color: #383838;
+  --control-border: #585858;
+  --control-hover: #3d3d3d;
+  --border-color: #414141;
   --accent-color: #f3f3f3;
   --primary-hover: #dddddd;
   --btn-secondary-bg: var(--surface-2);
@@ -327,9 +342,11 @@
   --code-color: #e4e4e7;
   --code-border: rgba(255, 255, 255, 0.1);
   --accent-contrast: #171717;
-  --line-strong: rgba(255, 255, 255, 0.18);
+  --line-strong: rgba(255, 255, 255, 0.26);
   --hover-bg: rgba(255, 255, 255, 0.06);
   --danger-soft: rgba(239, 68, 68, 0.18);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
   /* 暗色主题换成浅色变体（深色语义色在深底上不可读） */
   --danger-text: #f87171;
   --success-text: #34d399;
@@ -449,7 +466,8 @@ code, pre, .mono {
 .shell-skip-link:focus { transform: none; }
 
 .app-container {
-  --mobile-bar-height: 56px;
+  /* 移动端顶部栏高度：触控按钮仍 44px，栏体收紧到 52px，给内容区多留空间。 */
+  --mobile-bar-height: 52px;
   display: flex;
   min-height: 100vh;
   position: relative;
@@ -896,13 +914,15 @@ table tbody tr:hover td {
 
 /* Message */
 .error-message {
-  background: rgba(239, 68, 68, 0.1);
-  border: 1px solid rgba(239, 68, 68, 0.2);
+  background: var(--danger-soft, rgba(239, 68, 68, 0.1));
+  border: 1px solid color-mix(in srgb, var(--danger-color) 35%, transparent);
   color: var(--danger-text);
   padding: 10px 14px;
   border-radius: 8px;
   font-size: 12px;
+  line-height: 1.55;
   margin-bottom: 14px;
+  overflow-wrap: anywhere;
 }
 
 /* ListPage 错误态（错误条 + 重试）：错误与空态互斥，重试按钮紧随错误条 */
@@ -919,13 +939,15 @@ table tbody tr:hover td {
 }
 
 .success-message {
-  background: rgba(16, 185, 129, 0.1);
-  border: 1px solid rgba(16, 185, 129, 0.2);
+  background: var(--success-bg, rgba(16, 185, 129, 0.1));
+  border: 1px solid color-mix(in srgb, var(--success-color) 35%, transparent);
   color: var(--success-text);
   padding: 10px 14px;
   border-radius: 8px;
   font-size: 12px;
+  line-height: 1.55;
   margin-bottom: 14px;
+  overflow-wrap: anywhere;
 }
 
 /* Modal */
@@ -1357,7 +1379,13 @@ code {
   .page-fade-enter,
   .skeleton::after,
   .mobile-drawer,
-  .glass-tooltip {
+  .glass-tooltip,
+  .ui-drawer-panel,
+  .filter-disclosure-backdrop,
+  .filter-disclosure .filter-disclosure-panel:not([hidden]),
+  .tbl-colset-backdrop,
+  .confirm-dialog-overlay .confirm-dialog-modal,
+  .ui-bulk-bar {
     animation: none;
   }
   .mobile-drawer-overlay,
@@ -1368,7 +1396,8 @@ code {
   .glass-switch-thumb,
   .main-content,
   .sidebar-aside,
-  .sub-tab {
+  .sub-tab,
+  .ui-bulk-bar {
     animation: none;
     transition: none;
   }
@@ -1466,7 +1495,7 @@ code {
   .mobile-brand span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-brand img { flex: none; height: 26px; object-fit: contain; }
   .mobile-drawer { width: min(76vw, 264px); }
-  html { scroll-padding-top: 68px; }
+  html { scroll-padding-top: 64px; }
 
   .sidebar-desktop {
     display: none;
@@ -3430,5 +3459,250 @@ td.align-right, th.align-right { text-align: right; }
 
   .mtp-wrap .mtp-head {
     flex-wrap: wrap;
+  }
+}
+
+/* ── 第四批共享层：全站移动端 / 深色对比 / 交互一致性 ─────────────────
+   只收敛共享原语与全局类；各业务页的专属样式不动。 */
+
+/* 加载 / 空 / 错误 / 权限态统一视觉：错误态图标用危险色，正文维持主文本层级。 */
+.empty-state--error .empty-state-icon {
+  color: var(--danger-text);
+}
+
+.empty-state--error p {
+  color: var(--text-main);
+}
+
+.empty-state .empty-state-detail {
+  margin: -8px 0 16px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.empty-state .empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+/* ListPage 错误条：占满内容宽度，重试按钮紧随其后。 */
+.list-error .error-message {
+  width: 100%;
+}
+
+/* 危险操作确认：标题左侧警示图标 + 危险色描边（桌面居中卡片）。 */
+.confirm-dialog-overlay {
+  padding: 16px;
+}
+
+.confirm-dialog-modal {
+  max-width: 420px;
+  width: 90%;
+}
+
+.confirm-dialog-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.confirm-dialog-heading h3 {
+  margin: 0;
+  min-width: 0;
+}
+
+.confirm-dialog-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--danger-text);
+  background: var(--danger-soft);
+}
+
+.confirm-dialog-modal--danger {
+  border-color: color-mix(in srgb, var(--danger-color) 45%, var(--border-color));
+}
+
+/* 全局搜索：桌面居中面板不变；手机改为近全屏，输入与结果更易触达。 */
+@media (max-width: 767px) {
+  .global-search-overlay {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .global-search-panel {
+    width: 100%;
+    max-width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100vh;
+    max-height: 100dvh;
+    border: none;
+    border-radius: 0;
+    animation: none;
+  }
+
+  .global-search-input-row {
+    padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 12px
+      max(14px, env(safe-area-inset-left));
+  }
+
+  .global-search-input-row input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .global-search-close {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--r-md);
+  }
+
+  .global-search-results {
+    padding: 6px 8px calc(8px + env(safe-area-inset-bottom));
+  }
+
+  .global-search-item {
+    min-height: 44px;
+    padding: 10px;
+    font-size: 13.5px;
+  }
+}
+
+/* 移动端全屏弹窗：通用 .modal（各页手写）与 ConfirmDialog 统一口径。 */
+@media (max-width: 640px) {
+  .modal-overlay {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .modal {
+    width: 100%;
+    max-width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100vh;
+    max-height: 100dvh;
+    margin: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .modal-header {
+    padding-top: max(12px, env(safe-area-inset-top));
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+
+  .modal-body {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+
+  .modal-footer {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  /* 确认/危险操作弹窗在手机上是底部抽屉而非整页：短内容不拉满屏幕，拇指可达。 */
+  .modal-overlay.confirm-dialog-overlay {
+    align-items: flex-end;
+  }
+
+  .confirm-dialog-overlay .confirm-dialog-modal {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    max-height: 88vh;
+    max-height: 88dvh;
+    overflow-y: auto;
+    margin: 0;
+    border: none;
+    border-top: 1px solid var(--border-color);
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+    box-shadow: var(--shadow-md);
+    animation: confirm-sheet-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .confirm-dialog-overlay .confirm-dialog-modal .modal-footer {
+    padding-bottom: max(14px, env(safe-area-inset-bottom));
+  }
+}
+
+@keyframes confirm-sheet-in {
+  from { transform: translateY(18px); opacity: 0.7; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+/* 移动端表格卡片化（延续既有 .table-wrapper 契约，只做质感/触达增强）。
+   .keys-table-wrap 有专属移动端策略（横向滚动表），排除在外。 */
+@media (max-width: 767px) {
+  .table-wrapper:not(.keys-table-wrap) tr {
+    border-radius: var(--r-md);
+    border-color: color-mix(in srgb, var(--border-color) 82%, transparent);
+    padding: 12px;
+    gap: 8px 12px;
+    box-shadow: var(--card-shadow);
+  }
+
+  .table-wrapper:not(.keys-table-wrap) td {
+    padding: 4px 6px;
+  }
+
+  .table-wrapper:not(.keys-table-wrap) td::before {
+    letter-spacing: 0.03em;
+  }
+
+  /* 操作列：按钮等宽拉伸、44px 触控高度，落在卡片底部的独立动作带。 */
+  .table-wrapper:not(.keys-table-wrap) td:has(> .actions-cell, > button, > .btn) {
+    padding-top: 8px;
+    margin-top: 2px;
+    border-top: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+  }
+
+  .table-wrapper:not(.keys-table-wrap) td > .actions-cell {
+    gap: 8px;
+  }
+
+  .table-wrapper:not(.keys-table-wrap) td > .actions-cell .btn,
+  .table-wrapper:not(.keys-table-wrap) td > .actions-cell button:not(.glass-switch) {
+    flex: 1 1 auto;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .table-wrapper:not(.keys-table-wrap) td:has(> .btn, > button):not(:has(.glass-switch, .ui-tab, .pagination-item)) {
+    align-items: stretch;
+  }
+}
+
+/* 权限不足 / 路由错误页移动端：卡片内边距与按钮触控高度收紧适配。 */
+@media (max-width: 640px) {
+  .route-error-page {
+    padding: 16px;
+  }
+
+  .route-error-card {
+    padding: 24px 18px;
+  }
+
+  .route-error-actions {
+    flex-wrap: wrap;
+  }
+
+  .route-error-actions .btn {
+    flex: 1 1 8rem;
+    min-height: 44px;
   }
 }

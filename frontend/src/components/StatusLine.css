@@ -57,13 +57,22 @@
   font-weight: 600;
 }
 
-/* 移动端：底部状态行避让内容且缩窄间距；隐藏非核心段避免溢出 */
+/* 移动端：底部状态行瘦身为 22px 细条并避让安全区；缩窄间距，窄屏只保留核心段。 */
 @media (max-width: 767px) {
   :root[data-sidebar-collapsed="true"] .statusline,
   .statusline {
     left: 0;
-    gap: 10px;
-    padding: 0 12px;
+    height: 22px;
+    gap: 8px;
+    padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+    font-size: 10.5px;
+  }
+}
+
+@media (max-width: 480px) {
+  /* 点(1) + 今日请求(2) + 错误率(3) + 熔断供应商(4) 之后的分段（RPS / 平均延迟）在窄屏隐藏； */
+  .statusline-seg:nth-child(n + 6) {
+    display: none;
   }
 }
 
