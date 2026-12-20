@@ -183,6 +183,7 @@ test('published alias opens its route with the source account, without modifying
   const view = page.getByRole('region', { name: '插件路由', exact: true });
   await expect(view.getByLabel('统一模型别名')).toHaveValue(alias);
   await expect(view.getByRole('listitem').filter({ hasText: upstream })).toContainText('来源账号');
+  await expect(view.getByRole('listitem').filter({ hasText: upstream })).toContainText(alias);
   await expect(view.getByRole('heading', { name: '已排除 (1)' })).toBeVisible();
   await view.getByRole('link', { name: '返回来源账号的模型' }).click();
   await expect(page).toHaveURL(url => url.pathname === '/channels' && url.searchParams.get('account') === enrolled.id);
@@ -193,4 +194,39 @@ test('published alias opens its route with the source account, without modifying
   await expect(view.getByRole('heading', { name: '已排除 (1)' })).toBeVisible();
   await expect(view.getByRole('link', { name: '返回来源账号的模型' })).toHaveCount(0);
   expect(writes).toEqual([]);
+});
+
+test('shows grouped aliases, merged preflight/publication table and holds up on narrow screens', async ({ page }) => {
+  await loginAsAdmin(page);
+  const alias = 'pub1';
+  const catalogPath = `${root}/${enrolled.id}/catalog`;
+  await page.route(registry, route => route.fulfill({ json: { success: true, data: { accounts: [enrolled] } } }));
+  await page.route(`**${catalogPath}`, route => route.fulfill({ json: { success: true, data: { catalog: {
+    account_id: enrolled.id, account_revision: 1, instance_id: enrolled.instance_id,
+    source_lock: pin, catalog_revision: 3, model_ids: ['m1', 'm2'], origin: 'manual_staging',
+    state: 'approved', sync_state: 'manual', sync_error: null, customer_visible: true,
+    approved_model_ids: ['m1', 'm2'], approved_aliases: [{ alias, model_id: 'm1' }],
+    route_preflight: [
+      { model_id: 'm1', route_eligible: true, reason: 'eligible' },
+      { model_id: 'm2', route_eligible: false, reason: 'alias_binding_missing' },
+    ],
+    publication_blockers: [], published: true, route_eligible: true, route_version: 4,
+    published_models: [{ public_model: alias, model_id: 'm1', account_id: enrolled.id }],
+  } } } }));
+  await page.goto('/channels?tab=plugin-accounts&account=' + enrolled.id);
+  await expect(page.getByText(/这里管理账号预登记（不验证发布者签名、不保存凭据）、模型草稿审核发布与路由网络/)).toBeVisible();
+  await page.getByRole('button', { name: '模型草稿', exact: true }).click();
+  const panel = page.getByRole('region', { name: '模型草稿', exact: true });
+  await expect(panel.getByText(/已选 2 \/ 草稿 2 · 公开别名 1 条/)).toBeVisible();
+  await expect(panel.locator('.plugin-account-alias-chip').filter({ hasText: 'pub1' })).toBeVisible();
+  await expect(panel.getByText('此模型无公开别名，保存后无法参与路由')).toBeVisible();
+  const table = panel.getByRole('table', { name: '模型审核与发布总览' });
+  await expect(table.getByRole('columnheader', { name: '上游模型 id' })).toBeVisible();
+  await expect(table.getByRole('link', { name: alias, exact: true })).toHaveAttribute(
+    'href', `/routing?tab=plugins&model=${alias}&fromCatalog=${enrolled.id}`);
+  await expect(table.getByRole('row').filter({ hasText: 'm2' })).toContainText('缺少别名绑定');
+  await expect(table.getByRole('row').filter({ hasText: 'm2' })).toContainText('未发布');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(table).toBeVisible();
+  expect(await panel.locator('.plugin-account-table-wrap').evaluate(el => getComputedStyle(el).overflowX)).toBe('auto');
 });

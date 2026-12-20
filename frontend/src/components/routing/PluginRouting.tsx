@@ -129,7 +129,9 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
         {!selected ? <p>{t('没有与此别名匹配的已审核模型。')}</p> : [true,false].map(ok => <div key={String(ok)}>
           <h4>{ok ? t('可参与路由') : t('已排除')} ({matched.filter(c => c.eligible === ok).length})</h4>
           <ul>{matched.filter(c => c.eligible === ok).map(c => <li key={JSON.stringify([c.channel_id,c.account_id,c.model_id])}>
-            <strong>{c.model_id}</strong> · {c.plugin_id}@{c.plugin_version}<br/>
+            <strong>{c.public_model || c.model_id}</strong>
+            {c.public_model && c.public_model !== c.model_id && <> · {t('上游模型')} <code>{c.model_id}</code></>}
+            {' · '}{c.plugin_id}@{c.plugin_version}<br/>
             <small title={c.account_id}>{t('账号')}：{labels.get(c.account_id) ?? c.account_id} · {c.channel_name || t('未绑定渠道')}</small>
             {c.account_id === focusedCatalog && <span> · {t('来源账号')}</span>}
             {labels.has(c.account_id) && <div><Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts',account:c.account_id})}`}>{t('查看此账号的模型')}</Link>{' · '}<Link to={`/channels/checkins?${new URLSearchParams({account:c.account_id})}`}>{t('签到记录')}</Link></div>}

@@ -260,3 +260,82 @@ describe('plugin account lifecycle', () => {
     expect(approveBody.aliases).toEqual([{ alias: 'm1', model_id: 'm1' }]);
   });
 });
+
+describe('account model aliases and publication overview', () => {
+  const source = {
+    id: 'agent2api-wasm-atomcode', version: '0.1.0-beta.2', target: 'wasm32-unknown-unknown',
+    catalog_sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), archive_bytes: 1234,
+  };
+  const account = {
+    id: '00000000-0000-4000-8000-000000000001', instance_id: '00000000-0000-4000-8000-000000000003',
+    revision: 1, status: 'pre_enrolled', runtime_authorized: false, source_lock: source,
+  };
+  const baseCatalog = (overrides: Record<string, unknown> = {}) => ({
+    instance_id: account.instance_id, account_id: account.id, account_revision: 1,
+    source_lock: source, catalog_revision: 3, model_ids: ['m1', 'm2'], origin: 'manual_staging',
+    state: 'approved', approved_model_ids: ['m1'], approved_aliases: [{ alias: 'pub1', model_id: 'm1' }],
+    sync_state: 'manual', sync_error: null,
+    route_preflight: [
+      { model_id: 'm1', route_eligible: true, reason: 'eligible' },
+      { model_id: 'm2', route_eligible: false, reason: 'model_not_approved' },
+    ],
+    publication_blockers: [], published: true, customer_visible: true, route_eligible: true,
+    route_version: 2,
+    published_models: [{ public_model: 'pub1', model_id: 'm1', account_id: account.id }],
+    ...overrides,
+  });
+
+  async function openEditor(catalog: Record<string, unknown>) {
+    const data = (value: unknown) => ({ success: true, data: value });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+      url === '/api/plugins/accounts/pre-enrollments'
+        ? { ok: true, status: 200, json: async () => data({ accounts: [account] }) }
+        : { ok: true, status: 200, json: async () => data({ catalog }) }));
+    render(<PluginAccountPreEnrollments />);
+    const row = (await screen.findByText(account.id)).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '模型草稿' }));
+    await within(row).findByRole('button', { name: '只读检查模型' });
+    return row;
+  }
+
+  it('groups public aliases by upstream model and flags selected models without one', async () => {
+    const row = await openEditor(baseCatalog({ state: 'draft', approved_model_ids: [], approved_aliases: [],
+      published: false, customer_visible: false, route_eligible: false, published_models: [],
+      publication_blockers: ['model_not_approved'] }));
+    expect(within(row).getByText(/已选 2 \/ 草稿 2 · 公开别名 2 条/)).toBeTruthy();
+    expect(within(row).getAllByText('默认绑定')).toHaveLength(2);
+    const aliases = within(row).getByLabelText('模型别名绑定（每行：公开别名 => 模型标识）') as HTMLTextAreaElement;
+    fireEvent.change(aliases, { target: { value: 'pub1 => m1' } });
+    expect(within(row).getByText(/已选 2 \/ 草稿 2 · 公开别名 1 条/)).toBeTruthy();
+    expect(within(row).getByText('pub1')).toBeTruthy();
+    expect(within(row).getByText('此模型无公开别名，保存后无法参与路由')).toBeTruthy();
+    expect(within(row).queryByText('默认绑定')).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: '为无别名的已选模型生成默认别名' }));
+    expect(aliases.value).toBe('pub1 => m1\nm2 => m2');
+    expect(within(row).getByText(/已选 2 \/ 草稿 2 · 公开别名 2 条/)).toBeTruthy();
+    expect(within(row).getByText('默认绑定')).toBeTruthy();
+    expect(within(row).queryByText('此模型无公开别名，保存后无法参与路由')).toBeNull();
+  });
+
+  it('merges preflight and published models with public alias links and status', async () => {
+    const row = await openEditor(baseCatalog());
+    const table = within(row).getByRole('table', { name: '模型审核与发布总览' });
+    expect(within(table).getByRole('columnheader', { name: '上游模型 id' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: '审核别名 / 公开名' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: '预演结论 / 原因' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: '是否已发布' })).toBeTruthy();
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('m1');
+    expect(within(rows[0]).getByRole('link', { name: 'pub1' }).getAttribute('href'))
+      .toBe('/routing?tab=plugins&model=pub1&fromCatalog=' + account.id);
+    expect(rows[0].textContent).toContain('可参与路由');
+    expect(rows[0].textContent).toContain('已发布');
+    expect(rows[1].textContent).toContain('m2');
+    expect(rows[1].textContent).toContain('无');
+    expect(rows[1].textContent).toContain('模型未审核通过');
+    expect(rows[1].textContent).toContain('未发布');
+    expect(screen.getByText(/这里管理账号预登记（不验证发布者签名、不保存凭据）、模型草稿审核发布与路由网络/)).toBeTruthy();
+    expect(screen.queryByText('这里只保存账号预登记，不验证发布者签名，不保存凭据，也不会运行插件或接入路由。')).toBeNull();
+  });
+});
