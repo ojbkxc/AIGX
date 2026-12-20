@@ -7,8 +7,10 @@
 .btn.login-modal-submit {
   width: 100%;
   justify-content: center;
+  min-height: 46px;
   padding: 9px;
-  font-size: 13px;
+  font-size: 15px;
+  border-radius: 999px;
 }
 
 /* 文字型链接按钮（返回重新登录 / 忘记密码） */
@@ -16,9 +18,13 @@
   background: none;
   border: none;
   cursor: pointer;
-  font-size: 12px;
-  color: var(--text-2);
-  padding: 8px 0 0;
+  display: block;
+  min-height: 44px;
+  margin: 4px auto 0;
+  font-size: 14px;
+  color: var(--access-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* Turnstile 校验失败重试（红色、独立内边距） */
@@ -35,6 +41,11 @@
 .login-code-row {
   display: flex;
   gap: 8px;
+}
+
+.login-page--minimal input[autocomplete="one-time-code"]:not(:placeholder-shown) {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .12em;
 }
 
 .login-code-input {
@@ -94,6 +105,15 @@
   margin-bottom: 12px;
 }
 
+/* 重置密码弹窗可挂载在页面外，使用全局主题色。 */
+.login-modal .form-input {
+  min-height: 48px;
+  border-radius: 12px;
+  font-size: 16px;
+}
+.login-modal .password-input-wrap .password-input { padding-inline-end: 56px; }
+.login-modal .password-input-toggle { width: 44px; height: 44px; }
+
 /* Controls share one visual hierarchy without changing auth state or tab behavior. */
 .login-page--minimal .login-tabs.ui-tabs {
   width: 100%;
@@ -146,7 +166,7 @@
 }
 
 .login-page--minimal .login-form .password-input {
-  padding-inline-end: 48px;
+  padding-inline-end: 56px;
 }
 
 .login-page--minimal .login-form .password-input-toggle {
@@ -178,6 +198,12 @@
   max-width: 48%;
   min-height: 52px;
   white-space: normal;
+}
+
+@media (max-width: 360px) {
+  .login-page--minimal .login-code-row { flex-direction: column; }
+  .login-page--minimal .login-code-input { flex: none; }
+  .login-page--minimal .login-send-btn { max-width: none; min-height: 44px; }
 }
 
 .login-page--minimal .login-register-row {

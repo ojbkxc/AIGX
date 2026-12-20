@@ -225,3 +225,15 @@ test.describe('分页统一控件（渠道页）', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });
+
+test('320px 窄屏分页可触控，换页不造成横向溢出', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await openChannels(page);
+  const footer = page.locator('.tbl-foot').filter({ has: page.locator('.pagination-bar') });
+  const next = footer.getByRole('button', { name: '下一页' });
+  await expect(next).toHaveCSS('height', '44px');
+  await next.click();
+  await expect(footer.locator('[aria-current="page"]')).toHaveText('2');
+  await expect(footer.locator('.tbl-jump-input')).toHaveCSS('font-size', '16px');
+  expect(await footer.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});

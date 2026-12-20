@@ -37,9 +37,9 @@
     gap: 6px;
   }
 
-  .email-split .email-split-domain {
-    font-size: 13px;
-    padding-left: 6px;
+  .login-page--minimal .email-split .email-split-domain {
+    padding-inline: 6px 4px;
+    text-overflow: ellipsis;
   }
 }
 
