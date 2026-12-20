@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import UpstreamCheckins from './UpstreamCheckins';
@@ -116,5 +116,83 @@ describe('upstream check-in workspace', () => {
     mount('/channels/checkins');
     expect((await screen.findByRole('alert')).textContent).toBe('无法读取上游签到状态。');
     expect(screen.queryByText('暂无上游签到账号。')).toBeNull();
+  });
+
+  const occurrence = (status: string, verification: string | null = null) => ({
+    occurrence_day: '2026-12-19', due_utc_ms: 1, trigger: 'manual', status,
+    claimed_utc_ms: 1, started_utc_ms: null, finished_utc_ms: null,
+    verification: verification ? { outcome: verification, at_utc_ms: 2 } : null,
+  });
+  const account = (index: number, overrides: Record<string, unknown> = {}) => ({
+    ...row,
+    account_id: id.slice(0, -1) + String(index),
+    plugin_id: 'plugin-' + index,
+    ...overrides,
+  });
+
+  it('shows one derived status per account and offers a real manual filter without writing', async () => {
+    const rows = [
+      account(1, { latest: occurrence('confirmed') }),
+      account(2, { latest: occurrence('started') }),
+      account(3, { latest: occurrence('indeterminate', 'unknown') }),
+      account(4, { latest: occurrence('rejected') }),
+      account(5, { latest: null }),
+      account(6, { account_active: false, latest: occurrence('confirmed') }),
+      account(7, { capability: { state: 'unsupported', reason: 'provider_declares_no_checkin', method: null }, latest: occurrence('confirmed') }),
+    ];
+    const fetch = vi.fn(async (_path: string, init: RequestInit) => {
+      expect(init.method).toBe('GET');
+      return { ok: true, status: 200, json: async () => ({ success: true, data: {
+        mode: 'admin_upstream_checkin', accounts: rows, host_available: true, customer_checkin_separate: true,
+      } }) };
+    });
+    vi.stubGlobal('fetch', fetch);
+    mount('/channels/checkins');
+    await screen.findByRole('link', { name: /plugin-1/ });
+    expect(document.getElementById('batch-progress')).toBeTruthy();
+    const text = (name: RegExp) => screen.getByRole('link', { name }).closest('li')?.textContent ?? '';
+    expect(text(/plugin-1/)).toContain('已签');
+    expect(text(/plugin-2/)).toContain('处理中');
+    expect(text(/plugin-3/)).toContain('待人工处理');
+    expect(text(/plugin-3/)).toContain('结果待核对，需人工核对，不自动补签');
+    expect(text(/plugin-4/)).toContain('失败');
+    expect(text(/plugin-5/)).toContain('待签');
+    expect(text(/plugin-6/)).toContain('已撤销');
+    expect(text(/plugin-6/)).not.toContain('已签');
+    expect(text(/plugin-7/)).toContain('不适用');
+    expect(text(/plugin-7/)).not.toContain('已签');
+    expect(text(/plugin-7/)).not.toContain('已确认签到成功');
+    fireEvent.change(screen.getByLabelText('签到处理状态'), { target: { value: 'manual' } });
+    expect(screen.getByRole('link', { name: /plugin-3/ })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /plugin-1/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: /plugin-4/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText('签到处理状态'), { target: { value: 'unsupported' } });
+    expect(screen.getByRole('link', { name: /plugin-7/ })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /plugin-3/ })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows derived status on detail and links back to the batch progress and overview', async () => {
+    const manual = account(3, { latest: occurrence('indeterminate', 'unknown') });
+    const fetch = vi.fn(async (path: string, init: RequestInit) => {
+      expect(init.method).toBe('GET');
+      const data = path === '/api/plugins/checkins' ? {
+        mode: 'admin_upstream_checkin', accounts: [manual], host_available: true, customer_checkin_separate: true,
+      } : path === '/api/plugins/checkins/accounts/' + manual.account_id ? { account: manual, history: [] } : null;
+      expect(data).not.toBeNull();
+      return { ok: true, status: 200, json: async () => ({ success: true, data }) };
+    });
+    vi.stubGlobal('fetch', fetch);
+    mount('/channels/checkins?account=' + manual.account_id + '&batch=batch-123');
+    await waitFor(() => expect(document.querySelector('[data-checkin-status="manual"]')).toBeTruthy());
+    const status = document.querySelector('[data-checkin-status="manual"]') as HTMLElement;
+    expect(status.textContent).toContain('待人工处理');
+    expect(status.textContent).toContain('结果待核对，需人工核对，不自动补签');
+    expect(screen.getByRole('link', { name: '返回上游签到总览' }).getAttribute('href')).toBe('/channels/checkins');
+    expect(screen.getByRole('link', { name: '返回批次进度' }).getAttribute('href')).toBe('/channels/checkins#batch-progress');
+    expect(screen.getByRole('link', { name: '返回批次 {{id}}' }).getAttribute('href'))
+      .toBe('/channels/checkins?batch=batch-123#batch-progress');
+    expect(screen.queryByRole('button', { name: '继续执行' })).toBeNull();
+    expect(fetch.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true);
   });
 });
