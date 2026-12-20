@@ -110,7 +110,7 @@ pub fn list(store: &FileStore) -> Result<Vec<SavedFingerprintRecord>, String> {
         .map_err(|err| format!("读取指纹记录失败：{err}"))?
         .unwrap_or_default();
     let mut items: Vec<SavedFingerprintRecord> = map.into_values().collect();
-    items.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+    items.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
     Ok(items)
 }
 

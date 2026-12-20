@@ -39,7 +39,7 @@ fn default_challenge_count() -> usize {
     3
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct AnalyzeRequest {
     outputs: Vec<ProbeOutput>,
     #[serde(default)]
