@@ -46,7 +46,7 @@ test('ordinary users can copy the gateway endpoint and a credential-free model-l
 
   await quickStart.getByRole('link', { name: '模型价格' }).click();
   await expect(page).toHaveURL(/\/pricing$/);
-  await expect(page.getByRole('heading', { name: '模型价格' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '模型广场' })).toBeVisible();
 });
 
 test('keys defers reference and pricing assets until their tabs, retaining old links', async ({ page }) => {
