@@ -619,7 +619,16 @@ mod tests {
         assert_eq!(deadline.done, 0);
 
         gate.add_permits(4);
-        let done = wait_terminal(&manager).await;
+        // Deadline is already the terminal phase while in-flight tasks finish;
+        // wait for every in-flight result to be recorded before asserting.
+        let mut done = manager.status().unwrap();
+        for _ in 0..400 {
+            done = manager.status().unwrap();
+            if done.done == 4 && done.revision == deadline.revision + 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         assert_eq!(done.phase, BatchPhase::Deadline);
         assert_eq!(done.total, 5);
         assert_eq!(done.done, 4);
