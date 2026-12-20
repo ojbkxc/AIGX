@@ -70,6 +70,24 @@ jobs:
         id: frontend_build
         working-directory: frontend
         run: npm run build
+      - name: Verify pinned AI Status Watch through the scheduler (loopback only)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/a2a-acceptance'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d "$RUNNER_TEMP/official-task.XXXXXX")"
+          trap 'rm -rf -- "$stage"' EXIT
+          archive="$stage/fixture.zip"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 10 --max-time 50 --max-filesize 10625 -o "$archive" \
+            'https://agent2api.dev/downloads/plugins/agent2api-task-ai-status-watch/task-ai-status-watch-v1.0.0/agent2api-task-ai-status-watch-1.0.0-task-script.zip'
+          printf '%s  %s\n' 06eb45d958cf3e5f67d464aa27e1fa91ea353d48582d191870d1a286d0149256 "$archive" | sha256sum --check --strict
+          sudo unshare --net --mount --propagation private bash -eu -c '
+            mount -t sysfs sysfs /sys
+            ip link set lo up
+            exec runuser -u runner -- env -i PATH="$1" HOME="$2" AIGX_E2E_OFFICIAL_TASK_ONLY=1 \
+              AIGX_TEST_PINNED_SIGNED_TASK_ZIP="$3" node tests/e2e/run-browser-e2e.mjs
+          ' fixture "$PATH" "$HOME" "$archive"
       - name: Verify official custody in a browser against the isolated real router
         shell: bash
         env:
