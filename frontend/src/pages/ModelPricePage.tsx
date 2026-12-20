@@ -1345,8 +1345,31 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           setSelected(next);
         }}
       />
+      {/* 移动端可见的对比引导文案（桌面 CSS 隐藏；复选框可访问名仍由 aria-label 决定）。 */}
+      <span className="mpg-compare-label" aria-hidden="true">{t('加入对比')}</span>
     </label>
   );
+
+  /** 移动端能力标签（≤767px 可见，桌面 CSS 隐藏）：点击按能力筛选，再点取消。 */
+  const renderMobileCapabilities = (row: PublicPricingModel): ReactNode => {
+    const caps = row.capabilities ?? [];
+    if (caps.length === 0) return null;
+    return (
+      <div className="mpg-mobile-caps" role="group" aria-label={t('能力标签')}>
+        {caps.map((cap) => (
+          <button
+            key={cap}
+            type="button"
+            className="mpg-mobile-cap"
+            aria-pressed={capability === cap}
+            onClick={() => setCapability(capability === cap ? '' : cap)}
+          >
+            {capabilityLabel(cap, t)}
+          </button>
+        ))}
+      </div>
+    );
+  };
 
   const capabilityOptions = useMemo(() => Array.from(new Set(baseRows.flatMap(row => row.capabilities ?? []))).sort(), [baseRows]);
   // 新增维度（vendor / tags / endpoints / context）：只基于当前可见行派生；空则界面不渲染对应筛选项。
@@ -2959,6 +2982,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             i18n.language,
                             displayRowOf(row),
                           )}
+                          {renderMobileCapabilities(row)}
                           <button
                             type="button"
                             className="mpg-detail-trigger"
@@ -3090,6 +3114,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             i18n.language,
                             displayRowOf(row),
                           )}
+                          {renderMobileCapabilities(row)}
                           <button
                             type="button"
                             className="mpg-detail-trigger"

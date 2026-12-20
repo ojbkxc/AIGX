@@ -56,6 +56,7 @@ export default function ModelSquareCard({
     <article
       className={`mpg-card mpg-market-card${selected ? ' is-selected' : ''}${className ? ` ${className}` : ''}`}
       data-model={modelName}
+      data-picked={selected ? 'true' : undefined}
     >
       <header className="mpg-card-head">
         {compare}
@@ -79,7 +80,7 @@ export default function ModelSquareCard({
       </div>
       {meta && <div className="mpg-card-meta mpg-market-tags">{meta}</div>}
       {perf && <div className="mpg-card-perf">{perf}</div>}
-      {footer && <footer className="mpg-card-foot">{footer}</footer>}
+      {footer && <footer className="mpg-card-foot mpg-market-actions">{footer}</footer>}
       {children}
     </article>
   );

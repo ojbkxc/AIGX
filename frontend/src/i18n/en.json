@@ -11149,5 +11149,7 @@
   "主备候选": "Primary/backup candidates",
   "主备候选顺序": "Primary/backup candidate order",
   "主备账号": "Primary/backup accounts",
-  "组内覆盖": "Group overrides"
+  "组内覆盖": "Group overrides",
+  "加入对比": "Add to compare",
+  "能力标签": "Capability tags"
 }
