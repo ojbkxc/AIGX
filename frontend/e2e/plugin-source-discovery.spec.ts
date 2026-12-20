@@ -226,7 +226,19 @@ test('同名来源只打开本卡片的插件详情，精确旧链接不触发�
   await page.goto('/plugin-installations');
   const gallery = page.getByRole('region', { name: '提供商插件', exact: true });
   await expect(gallery.getByRole('button', { name: named, exact: true })).toHaveCount(2);
+  const mobile = page.viewportSize()!.width <= 767;
+  const toggle = gallery.getByRole('button', { name: '筛选', exact: true });
+  if (mobile) {
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(gallery.getByRole('searchbox')).toBeVisible();
+    await toggle.click();
+  }
   await gallery.getByRole('button', { name: '仅官方与推荐', exact: true }).click();
+  if (mobile) {
+    await toggle.click();
+    await expect(toggle).toContainText('1');
+    await expect(gallery.getByLabel('安装状态')).toBeHidden();
+  }
   await expect(gallery.getByRole('button', { name: named, exact: true })).toHaveCount(1);
   await gallery.getByRole('button', { name: named, exact: true }).click();
   const dialog = page.getByRole('dialog', { name: named, exact: true });

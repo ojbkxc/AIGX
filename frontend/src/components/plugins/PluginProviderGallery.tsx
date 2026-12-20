@@ -1,4 +1,5 @@
-import { useDeferredValue, useEffect, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useState } from 'react'
+import FilterDisclosure from '../ui/FilterDisclosure'
 import { useTranslation } from 'react-i18next'
 import { LayoutGrid, List, Package, Search } from 'lucide-react'
 
@@ -42,6 +43,7 @@ export function PluginProviderGallery({
   hasMagpieCapability, hasCustomSources, onManageCustomSources, onSelect, searchSeed,
 }: Props) {
   const { t } = useTranslation()
+  const [mobile] = useState(() => !!window.matchMedia?.('(max-width: 767px)').matches)
   const [localEcosystem, setEcosystem] = useState(initialEcosystem)
   const active = ecosystem ?? localEcosystem
   const [tier, setTier] = useState<Tier>('all')
@@ -69,7 +71,19 @@ export function PluginProviderGallery({
   const sourceLabel = (row: PluginProviderGalleryRow) =>
     row.sourceName || (row.ecosystem === 'a2a' ? 'Agent2API' : row.ecosystem === 'magpie' ? 'Magpie' : t('pluginGallery.custom', '自定义源'))
 
-  const scoped = rows.filter(row => active === 'all' || row.ecosystem === active)
+  // Search text never changes source or tier totals.
+  const { scoped, sourceCounts, tierCounts } = useMemo(() => {
+    const sourceCounts = { all: rows.length, a2a: 0, magpie: 0, custom: 0 }
+    const tierCounts = { all: 0, official: 0, community: 0, recommended: 0 }
+    const scoped = rows.filter(row => {
+      sourceCounts[row.ecosystem]++
+      if (active !== 'all' && row.ecosystem !== active) return false
+      tierCounts.all++
+      if (row.tier) tierCounts[row.tier]++
+      return true
+    })
+    return { scoped, sourceCounts, tierCounts }
+  }, [active, rows])
   const anyMissing = scoped.some(row => row.installed === false)
   const anyUnknown = scoped.some(row => row.installed === undefined)
   // Update state needs backend update-check data. Only offer the filter when at
@@ -108,6 +122,38 @@ export function PluginProviderGallery({
     tiers.push(['official', t('pluginGallery.magpieOfficial', 'Magpie 官方')], ['recommended', t('pluginGallery.magpieRecommended', 'Magpie 推荐')], ['community', t('pluginGallery.magpieCommunity', 'Magpie 社区')])
   }
 
+  const advanced = (
+    <>
+      {(active === 'a2a' || active === 'magpie') && (active !== 'magpie' || magpieVisible) && (
+        <div role="group" aria-label={active === 'a2a' ? t('pluginGallery.a2aTiers', 'Agent2API 来源分级') : t('pluginGallery.magpieTiers', 'Magpie 来源分级')} className="flex flex-wrap rounded-lg border border-hairline p-0.5">
+          {tiers.map(([value, label]) => (
+            <button type="button" key={value} aria-pressed={tier === value} onClick={() => setTier(value)} className={segmentClass}>
+              {label}<span aria-hidden="true" className="ml-1 tabular-nums text-glass-muted">{tierCounts[value]}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {active === 'all' && (
+        <button type="button" aria-pressed={trusted} onClick={() => setTrusted(!trusted)} className={`${segmentClass} border border-hairline`}>
+          {t('pluginGallery.trusted', '仅官方与推荐')}
+        </button>
+      )}
+      {active === 'custom' && customVisible && onManageCustomSources && (
+        <button type="button" onClick={onManageCustomSources} className={`${segmentClass} border border-hairline`}>
+          {t('pluginGallery.manageCustom', '管理自定义源')}
+        </button>
+      )}
+      <select aria-label={t('pluginGallery.installStatus', '安装状态')} value={effectiveInstall} onChange={event => setInstall(event.target.value as InstallFilter)}
+        className="ml-auto rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-xs">
+        <option value="all">{t('pluginGallery.allStatuses', '全部状态')}</option>
+        <option value="installed">{t('pluginGallery.installed', '已安装')}</option>
+        {anyMissing && <option value="missing">{t('pluginGallery.missing', '未安装')}</option>}
+        {anyUnknown && <option value="unknown">{t('pluginGallery.unknownInstall', '安装状态未确认')}</option>}
+        {anyUpdatable && <option value="updatable">{t('pluginGallery.updatable', '可更新')}</option>}
+      </select>
+    </>
+  )
+
   return (
     <section className="space-y-3" aria-label={t('pluginGallery.title', '提供商插件')}>
       <div className="flex flex-wrap items-center gap-2">
@@ -127,37 +173,19 @@ export function PluginProviderGallery({
         <div role="group" aria-label={t('pluginCenter.catalog.ecosystemLabel', '按生态来源筛选')} className="flex flex-wrap rounded-lg border border-hairline p-0.5">
           {ecosystems.map(([value, label]) => (
             <button type="button" key={value} aria-pressed={active === value} onClick={() => changeScope(value)} className={segmentClass}>
-              {label}<span aria-hidden="true" className="ml-1 tabular-nums text-glass-muted">{value === 'all' ? rows.length : rows.filter(row => row.ecosystem === value).length}</span>
+              {label}<span aria-hidden="true" className="ml-1 tabular-nums text-glass-muted">{sourceCounts[value]}</span>
             </button>
           ))}
         </div>
-        {(active === 'a2a' || active === 'magpie') && (active !== 'magpie' || magpieVisible) && (
-          <div role="group" aria-label={active === 'a2a' ? t('pluginGallery.a2aTiers', 'Agent2API 来源分级') : t('pluginGallery.magpieTiers', 'Magpie 来源分级')} className="flex flex-wrap rounded-lg border border-hairline p-0.5">
-            {tiers.map(([value, label]) => (
-              <button type="button" key={value} aria-pressed={tier === value} onClick={() => setTier(value)} className={segmentClass}>
-                {label}<span aria-hidden="true" className="ml-1 tabular-nums text-glass-muted">{value === 'all' ? scoped.length : scoped.filter(row => row.tier === value).length}</span>
-              </button>
-            ))}
-          </div>
-        )}
-        {active === 'all' && (
-          <button type="button" aria-pressed={trusted} onClick={() => setTrusted(!trusted)} className={`${segmentClass} border border-hairline`}>
-            {t('pluginGallery.trusted', '仅官方与推荐')}
-          </button>
-        )}
-        {active === 'custom' && customVisible && onManageCustomSources && (
-          <button type="button" onClick={onManageCustomSources} className={`${segmentClass} border border-hairline`}>
-            {t('pluginGallery.manageCustom', '管理自定义源')}
-          </button>
-        )}
-        <select aria-label={t('pluginGallery.installStatus', '安装状态')} value={effectiveInstall} onChange={event => setInstall(event.target.value as InstallFilter)}
-          className="ml-auto rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-xs">
-          <option value="all">{t('pluginGallery.allStatuses', '全部状态')}</option>
-          <option value="installed">{t('pluginGallery.installed', '已安装')}</option>
-          {anyMissing && <option value="missing">{t('pluginGallery.missing', '未安装')}</option>}
-          {anyUnknown && <option value="unknown">{t('pluginGallery.unknownInstall', '安装状态未确认')}</option>}
-          {anyUpdatable && <option value="updatable">{t('pluginGallery.updatable', '可更新')}</option>}
-        </select>
+        {mobile ? (
+          <FilterDisclosure
+            panelClassName="flex flex-wrap items-center gap-2"
+            activeCount={Number(effectiveInstall !== 'all') + Number(active === 'all' ? trusted : tier !== 'all')}
+            onResetAdvanced={() => { setTier('all'); setTrusted(false); setInstall('all') }}
+          >
+            {advanced}
+          </FilterDisclosure>
+        ) : advanced}
       </div>
       {visible.length === 0 ? (
         <p role="status" className="rounded-lg border border-dashed border-hairline p-5 text-center text-sm text-glass-muted">
