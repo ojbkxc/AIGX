@@ -2683,3 +2683,165 @@ body.mm-colset-dragging {
     min-height: 40px;
   }
 }
+
+/* ── 名称截断修复：上游模型名最多两行并可折行（完整值仍由 title 首行提供）── */
+.mm-mid {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+  max-width: 100%;
+}
+
+.mm-model-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+
+/* ── 供应商侧栏：未定价计数 + 当前项指示 + 可读性 ── */
+.mm-rail-item {
+  position: relative;
+}
+
+.mm-rail-item:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
+.mm-rail-item.active {
+  background: var(--accent-soft, var(--hover-bg));
+  box-shadow: inset 2px 0 0 var(--accent-color);
+}
+
+.mm-rail-warn {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.6;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: var(--warning-text, #b45309);
+  background: color-mix(in srgb, var(--warning-color, #d97706) 14%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+.mm-rail-summary-meta {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .mm-rail-summary-meta {
+    display: inline;
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .mm-rail-toggle strong {
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* ── 价格列清晰度：主读数加粗、比例小徽标、空态与免费态区分 ── */
+.mm-table td.mm-c-price {
+  white-space: nowrap;
+}
+
+.mm-c-price .mm-price {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.mm-c-price .mm-price-ratio {
+  margin-left: 0;
+  margin-top: 1px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--chip-bg);
+  font-size: 10px;
+  opacity: 1;
+}
+
+.mm-c-price .mm-price-free {
+  border: 1px solid color-mix(in srgb, var(--success-color, #16a34a) 40%, transparent);
+}
+
+.mm-c-price .mm-price-empty {
+  font-weight: 600;
+}
+
+/* ── 模型映射展示：给映射名更多可用宽度，目标名清晰可辨 ── */
+.mm-alias-name {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+.mm-alias-name .mm-alias-text {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.mm-alias-name .mm-alias-target {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-muted);
+}
+
+.mm-alias-cell .mm-alias-add {
+  flex-shrink: 0;
+}
+
+/* ── 批量操作条：仅勾选后展开，高亮可辨认 ── */
+.mm-batch-chip {
+  flex-wrap: wrap;
+  row-gap: 6px;
+  margin: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent-color) 35%, var(--border-color));
+  border-radius: var(--r-md);
+  background: var(--accent-soft, var(--surface-bg));
+  color: var(--text-main);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
+  animation: mm-batch-in 0.16s ease-out;
+}
+
+@keyframes mm-batch-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ── 移动端：卡片内模型/价格/映射整行，批量条换行 ── */
+@media (max-width: 767px) {
+  .mm-layout {
+    gap: 10px;
+  }
+  .mm-titlebar {
+    padding: 12px 12px 6px;
+    gap: 8px;
+  }
+  .mm-table-wrap {
+    padding-bottom: 0;
+  }
+  .mm-table tbody tr:not(.mm-tr-group):not(.mm-tr-more) td.mm-c-model,
+  .mm-table tbody tr:not(.mm-tr-group):not(.mm-tr-more) td.mm-c-price,
+  .mm-table tbody tr:not(.mm-tr-group):not(.mm-tr-more) td.mm-c-alias {
+    grid-column: 1 / -1;
+  }
+  .mm-table td {
+    padding: 6px 8px;
+  }
+  .mm-batch-chip {
+    margin: 8px;
+  }
+  .mm-batch-chip .btn {
+    flex: 1 1 auto;
+  }
+}

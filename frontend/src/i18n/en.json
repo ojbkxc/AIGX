@@ -11092,5 +11092,22 @@
   "目录中未找到": "Not found in catalog",
   "候选身份不匹配": "Candidate identity mismatch",
   "候选版本未通过校验": "Candidate version failed verification",
-  "无法确定": "Undetermined"
+  "无法确定": "Undetermined",
+  "{{count}} 个渠道上次查询失败": "{{count}} channels failed the last balance check",
+  "基于当前页 {{count}} 个已加载供应商（共 {{total}} 个）": "Based on {{count}} loaded providers on this page (of {{total}} total)",
+  "基于已加载的 {{count}} 个供应商": "Based on {{count}} loaded providers",
+  "可用 {{available}} · 冷却 {{cooling}} · 停用 {{disabled}}": "Available {{available}} · Cooling {{cooling}} · Disabled {{disabled}}",
+  "平均 {{avg}}ms · 慢响应 {{slow}} 个（{{samples}}/{{total}} 有读数）": "Avg {{avg}}ms · {{slow}} slow ({{samples}}/{{total}} measured)",
+  "其中 {{count}} 个未定价": "{{count}} unpriced",
+  "启用 {{enabled}} 个 / 停用 {{disabled}} 个": "{{enabled}} enabled / {{disabled}} disabled",
+  "启用 / 停用": "Enabled / disabled",
+  "熔断 {{open}} · 半开 {{half}}": "Open {{open}} · half-open {{half}}",
+  "实测响应": "Measured latency",
+  "响应分布：快 {{fast}} / 中 {{medium}} / 慢 {{slow}}": "Latency distribution: fast {{fast}} / medium {{medium}} / slow {{slow}}",
+  "已跟踪 {{count}} 个，均闭合": "{{count}} tracked, all closed",
+  "运行状态摘要": "Runtime status summary",
+  "暂无 Key 健康数据": "No key health data yet",
+  "暂无断路器快照": "No circuit breaker snapshot",
+  "暂无实测响应数据": "No measured latency data yet",
+  "Key 状态": "Key status"
 }

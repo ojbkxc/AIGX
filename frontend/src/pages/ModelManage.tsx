@@ -1322,28 +1322,36 @@ export default function ModelManage(): JSX.Element {
     [filtered, currentPage, pageSizeNum],
   );
 
-  // 左栏数据
+  // 左栏数据：每家供应商的真实模型数 + 其中未定价数（供侧栏直接定位需补价的供应商）
   const channelRails = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; count: number }>();
+    const map = new Map<string, { id: string; name: string; count: number; unpriced: number }>();
     for (const m of view?.models ?? []) {
+      const unpriced = modelManagementPriceCell(m.price).kind === 'unpriced';
       for (const s of m.sources) {
         if (s.kind !== 'channel' || !s.channel_id) continue;
         const hit = map.get(s.channel_id);
-        if (hit) hit.count += 1;
-        else map.set(s.channel_id, { id: s.channel_id, name: s.name || s.channel_id, count: 1 });
+        if (hit) {
+          hit.count += 1;
+          if (unpriced) hit.unpriced += 1;
+        } else {
+          map.set(s.channel_id, { id: s.channel_id, name: s.name || s.channel_id, count: 1, unpriced: unpriced ? 1 : 0 });
+        }
       }
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [view]);
 
   /** 自定义提供商分组：providers 里 account=false 但 id 带 custom 前缀的分组（后端就绪后自动出现） */
-  const customProviders = useMemo(
-    () =>
-      (view?.providers ?? []).filter(
-        (g) => !g.account && (g.id.startsWith('custom:') || g.id === 'custom'),
-      ),
-    [view],
-  );
+  const customProviders = useMemo(() => {
+    const unpricedByProvider = new Map<string, number>();
+    for (const m of view?.models ?? []) {
+      if (modelManagementPriceCell(m.price).kind !== 'unpriced') continue;
+      unpricedByProvider.set(m.provider, (unpricedByProvider.get(m.provider) ?? 0) + 1);
+    }
+    return (view?.providers ?? [])
+      .filter((g) => !g.account && (g.id.startsWith('custom:') || g.id === 'custom'))
+      .map((g) => ({ ...g, unpriced: unpricedByProvider.get(g.id) ?? 0 }));
+  }, [view]);
 
   /** 左栏按 provider 名过滤（只动左栏导航，不影响右侧表格的筛选/搜索） */
   const railFilter = useMemo(() => {
@@ -1369,11 +1377,13 @@ export default function ModelManage(): JSX.Element {
   const headStats = useMemo(() => {
     let enabled = 0;
     let mapped = 0;
+    let unpriced = 0;
     for (const model of filtered) {
       if (model.enabled) enabled++;
       if ((model.alias_entries?.length ?? model.aliases.length) > 0) mapped++;
+      if (modelManagementPriceCell(model.price).kind === 'unpriced') unpriced++;
     }
-    return { total: filtered.length, enabled, mapped };
+    return { total: filtered.length, enabled, mapped, unpriced };
   }, [filtered]);
 
   /** 面板头标题：当前视图名 */
@@ -1605,7 +1615,7 @@ export default function ModelManage(): JSX.Element {
             >
               {row.id}
             </span>
-            <span className="mm-model-sub">
+            <span className="mm-model-sub" title={`${row.provider_label}${row.context_length ? ` · ${fmtCompact(row.context_length, i18n.language)}` : ''}`}>
               {row.provider_label}
               {row.context_length ? ` · ${fmtCompact(row.context_length, i18n.language)}` : ''}
             </span>
@@ -2163,6 +2173,11 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                 <Boxes size={16} aria-hidden="true" />
                 <span>{t('供应商')}</span>
                 <strong className="mm-rail-name">{linkedModelId ? t('全部') : viewTitle}</strong>
+                <span className="mm-rail-summary-meta">
+                  {headStats.unpriced > 0
+                    ? `${headStats.total} ${t('个模型')} · ${t('未定价')} ${headStats.unpriced}`
+                    : `${headStats.total} ${t('个模型')}`}
+                </span>
                 <ChevronDown size={16} aria-hidden="true" />
               </button>
               {(!linkedModelId && navKey !== 'all') && (
@@ -2191,6 +2206,11 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                 <Boxes size={13} />
               </span>
               <span className="mm-rail-name">{t('全部')}</span>
+              {providerStats.unpriced > 0 && (
+                <span className="mm-rail-warn" title={t('其中 {{count}} 个未定价', { count: providerStats.unpriced })}>
+                  {providerStats.unpriced}
+                </span>
+              )}
               <span className="mm-rail-count">{providerStats.total}</span>
             </button>
 
@@ -2217,7 +2237,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   type="button"
                   className={`mm-rail-item${navKey === `ch:${c.id}` ? ' active' : ''}`}
                   onClick={() => chooseProvider(`ch:${c.id}`)}
-                  title={`${c.name} · ${c.count} ${t('个模型')}`}
+                  title={`${c.name} · ${c.count} ${t('个模型')}${c.unpriced > 0 ? ` · ${t('其中 {{count}} 个未定价', { count: c.unpriced })}` : ''}`}
                 >
                   <span
                     className="mm-mono"
@@ -2229,6 +2249,11 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                     {monogramChar(c.name)}
                   </span>
                   <span className="mm-rail-name">{c.name}</span>
+                  {c.unpriced > 0 && (
+                    <span className="mm-rail-warn" title={t('其中 {{count}} 个未定价', { count: c.unpriced })}>
+                      {c.unpriced}
+                    </span>
+                  )}
                   <span className="mm-rail-count">{c.count}</span>
                 </button>
               ))
@@ -2246,7 +2271,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   type="button"
                   className={`mm-rail-item${navKey === `pv:${p.id}` ? ' active' : ''}`}
                   onClick={() => chooseProvider(`pv:${p.id}`)}
-                  title={`${p.label} · ${p.total} ${t('个模型')}`}
+                  title={`${p.label} · ${p.total} ${t('个模型')}${p.unpriced > 0 ? ` · ${t('其中 {{count}} 个未定价', { count: p.unpriced })}` : ''}`}
                 >
                   <span
                     className="mm-mono"
@@ -2258,6 +2283,11 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                     {monogramChar(p.label)}
                   </span>
                   <span className="mm-rail-name">{p.label}</span>
+                  {p.unpriced > 0 && (
+                    <span className="mm-rail-warn" title={t('其中 {{count}} 个未定价', { count: p.unpriced })}>
+                      {p.unpriced}
+                    </span>
+                  )}
                   <span className="mm-rail-count">{p.total}</span>
                 </button>
               ))
@@ -2593,7 +2623,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
             {/* 批量条（勾选后出现，对齐 Agent2API batch-chip） */}
             {selected.size > 0 && (
               <>
-                <div className="mm-batch-chip">
+                <div className="mm-batch-chip" role="region" aria-label={t('批量操作')}>
                   <span>
                     {t('已选')} <strong>{selected.size}</strong> {t('个')}
                   </span>

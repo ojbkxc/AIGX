@@ -64,7 +64,7 @@ export { KeyPoolDrawer } from '../components/channels/KeyPoolDrawer';
 export { buildApiKeysPayload, channelKeyRows, emptyKeyRow, legacyKeyRow, LEGACY_KEY_ID } from '../lib/channelKeys';
 export type { ChannelKeyForm } from '../lib/channelKeys';
 
-interface ChannelItem extends ChannelKeySnapshot {
+export interface ChannelItem extends ChannelKeySnapshot {
   id: string | number;
   /** 展示用短编号（后端按创建顺序注入 1..N；旧数据可能缺失，回退取 id 前 8 位） */
   seq?: number;
@@ -558,6 +558,91 @@ function summarizeKeyHealth(ch: Pick<ChannelItem, 'api_keys' | 'key_count'>) {
     }
   }
   return { available, cooling, disabled, unknown, received, total };
+}
+
+export interface ChannelHealthSummary {
+  total: number;
+  enabled: number;
+  disabled: number;
+  /** 熔断快照覆盖数（仅已跟踪的渠道）；0 表示没有真实快照数据。 */
+  breakerTracked: number;
+  breakerOpen: number;
+  breakerHalfOpen: number;
+  /** 实测响应样本数（仅统计带有 response_time 的渠道）；0 表示尚无实测数据。 */
+  responseSamples: number;
+  avgResponseMs: number | null;
+  responseFast: number;
+  responseMedium: number;
+  responseSlow: number;
+  /** Key 池健康（仅统计已收到脱敏状态的 Key）；knownKeys=0 表示尚无数据。 */
+  knownKeys: number;
+  keysAvailable: number;
+  keysCooling: number;
+  keysDisabled: number;
+  keysUnknown: number;
+  /** 余额自动巡检失败的渠道数（真实 balance_last_error）。 */
+  balanceErrors: number;
+}
+
+/**
+ * 运行状态摘要：**只聚合已加载行上真实返回的字段**，不推测、不补零。
+ * 返回 0 / null 时由界面明确显示「暂无…数据」，而不是画成正常。
+ */
+export function summarizeChannelHealth(
+  channels: readonly ChannelItem[],
+  breakerMap: Record<string, BreakerInfo>,
+): ChannelHealthSummary {
+  const summary: ChannelHealthSummary = {
+    total: channels.length,
+    enabled: 0,
+    disabled: 0,
+    breakerTracked: 0,
+    breakerOpen: 0,
+    breakerHalfOpen: 0,
+    responseSamples: 0,
+    avgResponseMs: null,
+    responseFast: 0,
+    responseMedium: 0,
+    responseSlow: 0,
+    knownKeys: 0,
+    keysAvailable: 0,
+    keysCooling: 0,
+    keysDisabled: 0,
+    keysUnknown: 0,
+    balanceErrors: 0,
+  };
+  let responseSum = 0;
+  for (const ch of channels) {
+    if (ch.status === 'enabled') summary.enabled += 1;
+    else summary.disabled += 1;
+    const breaker = breakerMap[String(ch.id)];
+    if (breaker && BREAKER_LABEL[breaker.state]) {
+      summary.breakerTracked += 1;
+      if (breaker.state === 'open') summary.breakerOpen += 1;
+      else if (breaker.state === 'halfopen') summary.breakerHalfOpen += 1;
+    }
+    if (typeof ch.response_time === 'number' && Number.isFinite(ch.response_time) && ch.response_time >= 0) {
+      summary.responseSamples += 1;
+      responseSum += ch.response_time;
+      if (ch.response_time < 500) summary.responseFast += 1;
+      else if (ch.response_time < 2000) summary.responseMedium += 1;
+      else summary.responseSlow += 1;
+    }
+    if (ch.channel_type !== 'account') {
+      const health = summarizeKeyHealth(ch);
+      const known = health.available + health.cooling + health.disabled + health.unknown;
+      summary.knownKeys += known;
+      summary.keysAvailable += health.available;
+      summary.keysCooling += health.cooling;
+      summary.keysDisabled += health.disabled;
+      summary.keysUnknown += health.unknown;
+    }
+    if (typeof ch.balance_last_error === 'string' && ch.balance_last_error) summary.balanceErrors += 1;
+  }
+  summary.avgResponseMs = summary.responseSamples > 0
+    ? Math.round(responseSum / summary.responseSamples)
+    : null;
+  return summary;
 }
 
 interface ChannelRowProps {
@@ -1593,6 +1678,12 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
     ? pageRows.slice(0, MAX_RENDER_ROWS)
     : pageRows;
 
+  // 运行状态摘要：只聚合已加载渠道上真实存在的字段（无数据显示占位，不伪造正常）。
+  const healthSummary = useMemo(
+    () => summarizeChannelHealth(channels, breakerMap),
+    [channels, breakerMap],
+  );
+
   // 档位变化时收敛页码（删渠道后当前页可能越界）
   useEffect(() => {
     if (!serverPaging || serverPageCurrent) setPage((prev) => Math.min(prev, totalPages));
@@ -2459,11 +2550,6 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
         listTitle={`${t('所有供应商')} (${allTotal})`}
         toolbar={
           <div className="channels-toolbar">
-            {legacyRequired && (
-              <Link className="btn btn-outline btn-sm" to="/channels?workspace=legacy">
-                {t('使用兼容管理列表')}
-              </Link>
-            )}
             {/* 搜索框：服务端模式会合并连续输入 */}
             <div className="channels-search">
               <Search size={16} aria-hidden="true" />
@@ -2499,6 +2585,12 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                 setSearch('');
               }}>{t('全部供应商')}</Button>
             )}
+
+            {/* 常用操作前置：主按钮紧跟搜索框，低频入口（列设置/分页浏览/更多）靠后 */}
+            <Button size="sm" className="ch-toolbar-add" onClick={openAdd} style={{ gap: 6 }}>
+              <Plus size={13} />
+              {t('添加供应商')}
+            </Button>
 
             {/* 列设置（顺序 / 显隐 / 对齐浮层，localStorage 记忆，对齐模型管理页） */}
             <div className="ch-colset" ref={colPanelRef}>
@@ -2561,14 +2653,14 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                       {t('删除所有已禁用供应商')}
                     </button>
                   )}
+                  {legacyRequired && (
+                    <Link className="ch-setup-menu-link" to="/channels?workspace=legacy">
+                      {t('使用兼容管理列表')}
+                    </Link>
+                  )}
                 </div>
               )}
             </div>
-
-            <Button size="sm" onClick={openAdd} style={{ gap: 6 }}>
-              <Plus size={13} />
-              {t('添加供应商')}
-            </Button>
           </div>
         }
         isEmpty={allTotal === 0}
@@ -2690,6 +2782,103 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                 : `${filteredTotal} / ${allTotal} ${t('个供应商')}`}
             </span>
           </FilterDisclosure>
+
+          {/* 运行状态摘要 + 健康度可视化：仅用真实字段（breaker / response_time / key 状态），
+              缺失时明确写「暂无…数据」，不把未知画成正常。 */}
+          {healthSummary.total > 0 && (
+            <section className="ch-health-summary" aria-label={t('运行状态摘要')}>
+              <div className="ch-health-head">
+                <strong>{t('运行状态')}</strong>
+                <span className="ch-health-scope">
+                  {serverPaging
+                    ? t('基于当前页 {{count}} 个已加载供应商（共 {{total}} 个）', { count: healthSummary.total, total: allTotal })
+                    : t('基于已加载的 {{count}} 个供应商', { count: healthSummary.total })}
+                </span>
+              </div>
+              <div className="ch-health-metrics">
+                <div className="ch-health-metric">
+                  <span className="ch-health-label">{t('启用 / 停用')}</span>
+                  <span className="ch-health-value">
+                    <strong>{healthSummary.enabled}</strong> / {healthSummary.disabled}
+                  </span>
+                </div>
+                <div className={`ch-health-metric${healthSummary.breakerOpen + healthSummary.breakerHalfOpen > 0 ? ' is-warn' : ''}${healthSummary.breakerTracked === 0 ? ' is-empty' : ''}`}>
+                  <span className="ch-health-label">{t('断路器')}</span>
+                  <span className="ch-health-value">
+                    {healthSummary.breakerTracked === 0
+                      ? t('暂无断路器快照')
+                      : healthSummary.breakerOpen + healthSummary.breakerHalfOpen > 0
+                        ? t('熔断 {{open}} · 半开 {{half}}', { open: healthSummary.breakerOpen, half: healthSummary.breakerHalfOpen })
+                        : t('已跟踪 {{count}} 个，均闭合', { count: healthSummary.breakerTracked })}
+                  </span>
+                </div>
+                <div className={`ch-health-metric${healthSummary.responseSamples === 0 ? ' is-empty' : ''}`}>
+                  <span className="ch-health-label">{t('实测响应')}</span>
+                  <span className="ch-health-value">
+                    {healthSummary.responseSamples === 0 || healthSummary.avgResponseMs === null
+                      ? t('暂无实测响应数据')
+                      : t('平均 {{avg}}ms · 慢响应 {{slow}} 个（{{samples}}/{{total}} 有读数）', {
+                        avg: healthSummary.avgResponseMs,
+                        slow: healthSummary.responseSlow,
+                        samples: healthSummary.responseSamples,
+                        total: healthSummary.total,
+                      })}
+                  </span>
+                </div>
+                <div className={`ch-health-metric${healthSummary.knownKeys === 0 ? ' is-empty' : ''}`}>
+                  <span className="ch-health-label">{t('Key 状态')}</span>
+                  <span className="ch-health-value">
+                    {healthSummary.knownKeys === 0
+                      ? t('暂无 Key 健康数据')
+                      : t('可用 {{available}} · 冷却 {{cooling}} · 停用 {{disabled}}', {
+                        available: healthSummary.keysAvailable,
+                        cooling: healthSummary.keysCooling,
+                        disabled: healthSummary.keysDisabled,
+                      }) + (healthSummary.keysUnknown > 0 ? ` · ${t('未知')} ${healthSummary.keysUnknown}` : '')}
+                  </span>
+                </div>
+                {healthSummary.balanceErrors > 0 && (
+                  <div className="ch-health-metric is-warn">
+                    <span className="ch-health-label">{t('余额自动查询')}</span>
+                    <span className="ch-health-value">{t('{{count}} 个渠道上次查询失败', { count: healthSummary.balanceErrors })}</span>
+                  </div>
+                )}
+              </div>
+              <div className="ch-health-bars">
+                <div
+                  className="ch-health-bar"
+                  role="img"
+                  aria-label={t('启用 {{enabled}} 个 / 停用 {{disabled}} 个', { enabled: healthSummary.enabled, disabled: healthSummary.disabled })}
+                >
+                  {healthSummary.enabled > 0 && (
+                    <span className="ch-health-seg s-on" style={{ width: `${(healthSummary.enabled / healthSummary.total) * 100}%` }} />
+                  )}
+                  {healthSummary.disabled > 0 && (
+                    <span className="ch-health-seg s-off" style={{ width: `${(healthSummary.disabled / healthSummary.total) * 100}%` }} />
+                  )}
+                </div>
+                {healthSummary.responseSamples > 0 && (
+                  <div
+                    className="ch-health-bar"
+                    role="img"
+                    aria-label={t('响应分布：快 {{fast}} / 中 {{medium}} / 慢 {{slow}}', {
+                      fast: healthSummary.responseFast, medium: healthSummary.responseMedium, slow: healthSummary.responseSlow,
+                    })}
+                  >
+                    {healthSummary.responseFast > 0 && (
+                      <span className="ch-health-seg s-fast" style={{ width: `${(healthSummary.responseFast / healthSummary.responseSamples) * 100}%` }} />
+                    )}
+                    {healthSummary.responseMedium > 0 && (
+                      <span className="ch-health-seg s-medium" style={{ width: `${(healthSummary.responseMedium / healthSummary.responseSamples) * 100}%` }} />
+                    )}
+                    {healthSummary.responseSlow > 0 && (
+                      <span className="ch-health-seg s-slow" style={{ width: `${(healthSummary.responseSlow / healthSummary.responseSamples) * 100}%` }} />
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
 
           {/* 批量条（勾选后出现，对齐 ModelManage mm-batch-chip：批量操作进弹窗） */}
           {selected.size > 0 && (

@@ -366,3 +366,30 @@ describe('ModelManage — catalog filters', () => {
     expect(persisted.sort).toBe('default');
   });
 });
+
+describe('ModelManage — provider rail unpriced counts', () => {
+  it('shows unpriced counts per provider and in the mobile summary from real model data', async () => {
+    vi.mocked(api.listManageModels).mockResolvedValue({
+      success: true,
+      data: {
+        ...VIEW,
+        models: [
+          { ...MODEL, id: 'priced-via-channel', price: null, sources: [{ kind: 'channel', channel_id: 'ch-1', name: 'lxchat-glm' }] },
+          { ...MODEL, id: 'free-model', price: { model_name: 'free-model', input_price: 0, output_price: 0, price_type: 'token' },
+            sources: [{ kind: 'channel', channel_id: 'ch-1', name: 'lxchat-glm' }] },
+        ],
+        unpriced: 1,
+      } as ManageView,
+    } as never);
+    const { container } = renderPage();
+    await waitFor(() => expect(container.querySelector('.mm-rail-warn')?.textContent).toBe('1'));
+    const channelItem = [...container.querySelectorAll('.mm-rail-item')]
+      .find((el) => el.textContent?.includes('lxchat-glm')) as HTMLElement | undefined;
+    expect(channelItem).toBeTruthy();
+    expect(channelItem?.querySelector('.mm-rail-warn')?.textContent).toBe('1');
+    expect(channelItem?.getAttribute('title')).toContain('其中 1 个未定价');
+    expect(channelItem?.querySelector('.mm-rail-count')?.textContent).toBe('2');
+    expect(container.querySelector('.mm-rail-summary-meta')?.textContent).toContain('个模型');
+    expect(container.querySelector('.mm-rail-summary-meta')?.textContent).toContain('未定价 1');
+  });
+});
