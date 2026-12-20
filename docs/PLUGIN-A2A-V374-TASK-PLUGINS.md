@@ -116,8 +116,10 @@ OpenAPI 自描述与路由门禁：`src/api/admin/openapi.rs` 的
 - `capture_state` 信封缺省/旧 runtime 返回裸值时，driver 仍按 A2A 规则归一化
   脚本返回值，但 `storageUpdated=false`，不写入 storage（不伪造持久化）。
 - 真实落地依赖 plugin-runtime 分支 `fix/backend-runtime-gaps`
-  （commit 由 plugin-runtime 给出）：initial_storage 注入、capture_state 信封、
-  ctx.task 默认值、request.timeout 透传、task HTTP 3xx 逐跳重验/响应头合并。
+  （commit `534113743`，字段与本文冻结契约一致，无偏差）：initial_storage 注入、
+  capture_state 信封、ctx.task 默认值/补齐、request.timeout 透传与
+  `timeout_ms`、task HTTP 3xx 逐跳重验/响应头合并；IPC `RunPayload::Task`
+  与进程内 QuickJS 两条路径均通过 `TaskStateOverlayBridge` 输出同一信封。
   本分支的 `driver.rs` 已按冻结字段实现，未重复修改 `src/plugin_runtime/*`。
 
 ## 5. 测试
