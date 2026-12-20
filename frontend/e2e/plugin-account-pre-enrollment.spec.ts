@@ -149,3 +149,48 @@ test('loads the manual draft only on demand, preserves IDs, and reconciles confl
   await expect(page.getByRole('button', { name: '模型草稿', exact: true })).toHaveCount(0);
   await expect(panel).toHaveCount(0);
 });
+
+test('published alias opens its route with the source account, without modifying either workspace', async ({ page }) => {
+  await loginAsAdmin(page);
+  const alias = 'vendor/Shared+Beta';
+  const upstream = 'Vendor/Alpha';
+  const other = { ...enrolled, id: '00000000-0000-4000-8000-000000000003' };
+  const model = { public_model: alias, model_id: upstream, account_id: enrolled.id };
+  const writes: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if ((path.startsWith('/api/plugins/') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method())) || path.startsWith('/v1/')) writes.push(path);
+  });
+  await page.route(registry, route => route.fulfill({ json: { success: true, data: { accounts: [enrolled, other] } } }));
+  await page.route(`**${root}/${enrolled.id}/catalog`, route => route.fulfill({ json: { success: true, data: { catalog: {
+    account_id: enrolled.id, account_revision: enrolled.revision, instance_id: enrolled.instance_id,
+    source_lock: pin, origin: 'manual_staging', catalog_revision: 3, model_ids: [upstream],
+    state: 'approved', sync_state: 'manual', sync_error: null, customer_visible: false,
+    approved_model_ids: [upstream], approved_aliases: [{ alias, model_id: upstream }], route_preflight: [],
+    published: true, route_eligible: false, route_version: 5, publication_blockers: [], published_models: [model],
+  } } } }));
+  const candidate = { ...model, plugin_id: pin.id, plugin_version: pin.version, channel_id: null, channel_name: null,
+    channel_revision: null, role: null, priority: null, weight: null, eligible: false, reason: 'runner_unavailable' };
+  await page.route('**/api/plugins/route-network', route => route.fulfill({ json: { success: true, data: { network: {
+    route_version: 5, runner_ready: false, channels: [],
+    models: [{ public_model: alias, candidates: [candidate] }],
+  } } } }));
+  await page.goto('/channels?tab=plugin-accounts&account=' + enrolled.id);
+  await page.getByRole('button', { name: '模型草稿', exact: true }).click();
+  await page.getByRole('link', { name: alias, exact: true }).click();
+  await expect(page).toHaveURL(url => url.pathname === '/routing' && url.searchParams.get('model') === alias
+    && url.searchParams.get('fromCatalog') === enrolled.id && !url.searchParams.has('account'));
+  const view = page.getByRole('region', { name: '插件路由', exact: true });
+  await expect(view.getByLabel('统一模型别名')).toHaveValue(alias);
+  await expect(view.getByRole('listitem').filter({ hasText: upstream })).toContainText('来源账号');
+  await expect(view.getByRole('heading', { name: '已排除 (1)' })).toBeVisible();
+  await view.getByRole('link', { name: '返回来源账号的模型' }).click();
+  await expect(page).toHaveURL(url => url.pathname === '/channels' && url.searchParams.get('account') === enrolled.id);
+  await expect(page.getByText(enrolled.id, { exact: true })).toBeVisible();
+  await expect(page.getByText(other.id, { exact: true })).toHaveCount(0);
+
+  await page.goto('/routing?' + new URLSearchParams({ tab: 'plugins', model: alias, fromCatalog: other.id }));
+  await expect(view.getByRole('heading', { name: '已排除 (1)' })).toBeVisible();
+  await expect(view.getByRole('link', { name: '返回来源账号的模型' })).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
