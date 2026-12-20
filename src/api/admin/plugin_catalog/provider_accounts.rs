@@ -237,6 +237,7 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
         use crate::plugin_package::provider_accounts::{CreateInput, CreateRequest};
         let request: CreateRequest = read_json(request, 8 * 1024).await?;
         let provider = channel_provider(&state, &request.channel_id)?;
+        let expected_pre_enroll_revision = request.expected_pre_enroll_revision;
         let input = CreateInput {
             tenant_id: request.tenant_id,
             channel_id: request.channel_id,
@@ -246,7 +247,7 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
         };
         run(state, move |accounts| {
             Ok(serde_json::json!({
-                "account": accounts.create(input, actor, now_ms())?
+                "account": accounts.create_with_mapping_revision(input, expected_pre_enroll_revision, actor, now_ms())?
             }))
         })
         .await
@@ -254,6 +255,41 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
     #[cfg(not(feature = "sqlite-kv"))]
     {
         let _ = actor;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn link_private_catalog(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: RevisionRequest = read_json(request, 1024).await?;
+        let channel_state = state.clone();
+        run(state, move |accounts| {
+            let now = now_ms();
+            let account = accounts.get(&id, now)?;
+            let provider = channel_provider(&channel_state, account.channel_id())
+                .map_err(|_| provider_accounts::Refusal::Conflict)?;
+            let linked = accounts.link_private_catalog(
+                &id,
+                &provider,
+                ActionInput {
+                    expected_revision: input.expected_revision,
+                    actor,
+                },
+                now,
+            )?;
+            Ok(serde_json::json!({ "account": linked }))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
         Err(unavailable())
     }
 }

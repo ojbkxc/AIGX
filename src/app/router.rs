@@ -704,6 +704,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::get),
         )
         .route(
+            "/api/plugins/provider-accounts/:id/catalog/link",
+            post(api::admin::plugin_catalog::provider_accounts::link_private_catalog),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id/login",
             post(api::admin::plugin_catalog::provider_accounts::login),
         )
