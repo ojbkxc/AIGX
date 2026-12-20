@@ -377,6 +377,32 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route("/api/models/state", post(api::admin::handle_set_state))
         // 模型测试（模型管理页「测试」按钮：钉 provider+model 走真实链路）
         .route("/api/models/test", post(api::admin::handle_model_test))
+        // 模型行为指纹（参考库/探针/本地评分/结果持久化，对齐 Agent2API v3.7.4）
+        .route(
+            "/api/models/fingerprint/status",
+            get(api::admin::handle_fingerprint_status),
+        )
+        .route(
+            "/api/models/fingerprint/refresh",
+            post(api::admin::handle_fingerprint_refresh),
+        )
+        .route(
+            "/api/models/fingerprint/challenges",
+            post(api::admin::handle_fingerprint_challenges),
+        )
+        .route(
+            "/api/models/fingerprint/analyze",
+            post(api::admin::handle_fingerprint_analyze),
+        )
+        .route(
+            "/api/models/fingerprint/records",
+            get(api::admin::handle_fingerprint_records)
+                .post(api::admin::handle_fingerprint_save_record),
+        )
+        .route(
+            "/api/models/fingerprint/records/delete",
+            post(api::admin::handle_fingerprint_delete_record),
+        )
         .route(
             "/api/models/price",
             post(api::admin::handle_upsert_model_price),
