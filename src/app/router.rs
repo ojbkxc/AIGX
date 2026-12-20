@@ -789,6 +789,50 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::checkin::history),
         )
         .route(
+            "/api/plugins/task-plugins",
+            get(api::admin::plugin_catalog::task_jobs::list_plugins),
+        )
+        .route(
+            "/api/plugins/task-plugins/parse-script",
+            post(api::admin::plugin_catalog::task_jobs::parse_script),
+        )
+        .route(
+            "/api/plugins/task-jobs",
+            get(api::admin::plugin_catalog::task_jobs::list_jobs)
+                .post(api::admin::plugin_catalog::task_jobs::create_job),
+        )
+        .route(
+            "/api/plugins/task-jobs/cron-preview",
+            post(api::admin::plugin_catalog::task_jobs::cron_preview),
+        )
+        .route(
+            "/api/plugins/task-jobs/:id",
+            put(api::admin::plugin_catalog::task_jobs::update_job)
+                .patch(api::admin::plugin_catalog::task_jobs::patch_job)
+                .delete(api::admin::plugin_catalog::task_jobs::delete_job),
+        )
+        .route(
+            "/api/plugins/task-jobs/:id/run",
+            post(api::admin::plugin_catalog::task_jobs::run_job),
+        )
+        .route(
+            "/api/plugins/task-jobs/:id/stop",
+            post(api::admin::plugin_catalog::task_jobs::stop_job),
+        )
+        .route(
+            "/api/plugins/task-jobs/:id/action",
+            post(api::admin::plugin_catalog::task_jobs::trigger_action),
+        )
+        .route(
+            "/api/plugins/task-jobs/:id/duplicate",
+            post(api::admin::plugin_catalog::task_jobs::duplicate_job),
+        )
+        .route(
+            "/api/plugins/task-jobs/:id/runs",
+            get(api::admin::plugin_catalog::task_jobs::list_runs)
+                .delete(api::admin::plugin_catalog::task_jobs::clear_runs),
+        )
+        .route(
             "/api/plugins/route-network",
             get(api::admin::plugin_catalog::account_registry::route_network),
         )

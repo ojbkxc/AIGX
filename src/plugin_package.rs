@@ -40,6 +40,8 @@ pub(crate) mod runner_install;
 mod scheduled_task;
 pub(crate) mod source_match;
 pub(crate) mod task_calendar;
+#[cfg(feature = "sqlite-kv")]
+pub(crate) mod task_plugins;
 pub(crate) mod wasm_attestation;
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
