@@ -16,7 +16,7 @@ mod route_impact;
 #[cfg(test)]
 mod tests;
 
-const KEY: &str = "plugin_account_pre_enrollments:v1";
+pub(super) const KEY: &str = "plugin_account_pre_enrollments:v1";
 const AUDIT: &str = "plugin_account_pre_enrollment_audit:v1";
 const MAX_ACCOUNTS: usize = 128;
 // Align with the A2A provider catalog contract (up to 4096 records, ids up to
@@ -707,7 +707,7 @@ fn publication_blockers_for(
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Book {
+pub(super) struct Book {
     schema: u8,
     instance_id: String,
     accounts: Vec<Account>,
@@ -728,6 +728,60 @@ impl Book {
             catalogs: BTreeMap::new(),
             routes: RouteBook::default(),
         }
+    }
+
+    // Provider bindings must not make a previously configured route live.
+    // Caller reads this book under the same transaction as the provider write.
+    pub(super) fn accepts_provider_binding(
+        &self,
+        account_id: &str,
+        expected_revision: u64,
+        source_lock: &Lock,
+    ) -> anyhow::Result<bool> {
+        self.validate()?;
+        let matches = self.accounts.iter().any(|account| {
+            account.id == account_id
+                && account.status == Status::PreEnrolled
+                && account.revision == expected_revision
+                && &account.source_lock == source_lock
+                && !account.runtime_authorized
+        });
+        let configured = self.routes.channels.values().any(|channel| {
+            channel
+                .accounts
+                .iter()
+                .any(|entry| entry.account_id == account_id)
+        });
+        Ok(matches
+            && !configured
+            && !self.routes.published.contains_key(account_id)
+            && !self.routes.validations.contains_key(account_id))
+    }
+
+    pub(super) fn prepare_private_binding(
+        prior: Option<Self>,
+        source_lock: Lock,
+        actor: &str,
+    ) -> anyhow::Result<(Self, String, (String, serde_json::Value))> {
+        let mut book = prior.unwrap_or_else(Self::new);
+        book.validate()?;
+        anyhow::ensure!(book.accounts.len() < MAX_ACCOUNTS, Refusal::Capacity);
+        let id = Uuid::new_v4().to_string();
+        anyhow::ensure!(
+            book.accounts.iter().all(|account| account.id != id),
+            Refusal::Corrupt
+        );
+        let account = Account {
+            id: id.clone(),
+            instance_id: book.instance_id.clone(),
+            revision: 1,
+            status: Status::PreEnrolled,
+            source_lock,
+            runtime_authorized: false,
+        };
+        let event = audit(&account, actor, "pre_enrolled");
+        book.accounts.push(account);
+        Ok((book, id, event))
     }
 
     fn publication_live(&self, account_id: &str) -> Option<&PublishedAccount> {
@@ -1288,7 +1342,7 @@ fn book_cache() -> &'static BookCache {
     BOOK_CACHE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
 }
 
-fn invalidate_cached_book(store: &FileStore) {
+pub(super) fn invalidate_cached_book(store: &FileStore) {
     book_cache()
         .write()
         .unwrap_or_else(|error| error.into_inner())

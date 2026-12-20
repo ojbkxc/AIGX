@@ -232,7 +232,7 @@ test('account cards show unlinked state and load catalog summaries on demand', a
     } } } });
   });
   await page.goto('/channels?tab=provider-accounts');
-  await expect(page.getByText('未关联预登记账号，无模型目录')).toBeVisible();
+  await expect(page.getByText('未关联模型目录')).toBeVisible();
   expect(catalogRequests).toBe(0);
   await page.getByRole('button', { name: '读取模型目录摘要' }).click();
   expect(catalogRequests).toBe(1);

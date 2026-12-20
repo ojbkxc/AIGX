@@ -10,6 +10,7 @@ import { CATALOG_STATE_TEXT, readCatalogSummary, type CatalogSummary } from '../
 import { PUBLICATION_BLOCKER_TEXT } from '../api/pluginRouteNetwork';
 
 const PATH = '/api/plugins/provider-accounts';
+const PRE_ENROLLMENTS = '/api/plugins/accounts/pre-enrollments';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SLUG = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -116,11 +117,19 @@ type Account = {
   updated_at_ms: number;
 };
 type Accounts = { kind: 'loading' | 'disabled' | 'error' } | { kind: 'ready'; accounts: Account[]; unsupported: Set<string> };
+type PreEnrollment = {
+  id: string;
+  instance_id: string;
+  revision: 1 | 2;
+  status: 'pre_enrolled' | 'revoked';
+  source_lock: PluginSourceMatch;
+  runtime_authorized: false;
+};
 type CreateState =
   | { kind: 'closed' }
   | { kind: 'loading' }
   | { kind: 'error' }
-  | { kind: 'ready'; locks: PluginSourceMatch[]; channels: { id: string; provider: string }[] };
+  | { kind: 'ready'; locks: PluginSourceMatch[]; channels: { id: string; provider: string }[]; preEnrollments: PreEnrollment[] };
 
 const STATUS_TEXT: Record<AccountStatus, string> = {
   pending_login: '待登录',
@@ -429,6 +438,23 @@ async function request(signal: AbortSignal, path = PATH, body?: object) {
   const data = object(envelope?.data);
   if (envelope?.success !== true || !data) throw new Error('Invalid provider account response');
   return data;
+}
+
+async function loadPreEnrollments(signal: AbortSignal): Promise<PreEnrollment[]> {
+  const { accounts } = await request(signal, PRE_ENROLLMENTS);
+  function isPreEnrollment(value: unknown): value is PreEnrollment {
+    const row = object(value);
+    return !!row && typeof row.id === 'string' && UUID.test(row.id) &&
+      typeof row.instance_id === 'string' && UUID.test(row.instance_id) &&
+      ((row.status === 'pre_enrolled' && row.revision === 1) || (row.status === 'revoked' && row.revision === 2)) &&
+      row.runtime_authorized === false && isSourceEvidence(row.source_lock);
+  }
+  if (!Array.isArray(accounts) || accounts.length > 128 || !accounts.every(isPreEnrollment) ||
+      new Set(accounts.map(row => row.id)).size !== accounts.length ||
+      new Set(accounts.map(row => row.instance_id)).size > 1) {
+    throw new Error('Invalid model pre-enrollment list');
+  }
+  return accounts;
 }
 
 async function loadChannels(signal: AbortSignal): Promise<{ id: string; provider: string }[]> {
@@ -774,6 +800,7 @@ export default function PluginProviderAccounts(): JSX.Element {
   const [create, setCreate] = useState<CreateState>({ kind: 'closed' });
   const [selectedChannel, setSelectedChannel] = useState('');
   const [selectedLock, setSelectedLock] = useState('');
+  const [selectedPreEnrollment, setSelectedPreEnrollment] = useState('');
   const [tenant, setTenant] = useState('');
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
@@ -852,14 +879,18 @@ export default function PluginProviderAccounts(): JSX.Element {
     const signal = controller.current?.signal;
     if (!signal || signal.aborted) return;
     const generation = ++createGeneration.current;
+    setSelectedChannel('');
+    setSelectedLock('');
+    setSelectedPreEnrollment('');
     setCreate({ kind: 'loading' });
     try {
-      const [locks, channels] = await Promise.all([
+      const [locks, channels, preEnrollments] = await Promise.all([
         listPluginSourceLocks(signal),
         loadChannels(signal),
+        loadPreEnrollments(signal),
       ]);
       if (!signal.aborted && generation === createGeneration.current) {
-        setCreate({ kind: 'ready', locks, channels });
+        setCreate({ kind: 'ready', locks, channels, preEnrollments });
       }
     } catch {
       if (!signal.aborted && generation === createGeneration.current) setCreate({ kind: 'error' });
@@ -892,31 +923,52 @@ export default function PluginProviderAccounts(): JSX.Element {
     return t('无法确认操作结果，请先核对列表再试。');
   };
 
+  const readyCreate = create.kind === 'ready' ? create : null;
+  const boundChannel = readyCreate && selectedChannel !== '' ? readyCreate.channels[Number(selectedChannel)] : undefined;
+  const boundLock = readyCreate && selectedLock !== '' ? readyCreate.locks[Number(selectedLock)] : undefined;
+  const usedPreEnrollments = new Set(state.kind === 'ready' ? state.accounts.map(account => account.pre_enroll_account_id) : []);
+  const eligiblePreEnrollments = readyCreate && boundChannel && boundLock && state.kind === 'ready'
+    ? readyCreate.preEnrollments.filter(account => account.status === 'pre_enrolled' &&
+      !usedPreEnrollments.has(account.id) && sameEvidence(account.source_lock, boundLock))
+    : [];
+  const boundPreEnrollment = eligiblePreEnrollments.find(account => account.id === selectedPreEnrollment);
+
   const bind = () => {
-    const ready = create.kind === 'ready' ? create : null;
-    const channel = ready?.channels[Number(selectedChannel)];
-    const lock = ready?.locks[Number(selectedLock)];
-    if (!channel || !lock) return;
+    const channel = boundChannel, lock = boundLock, preEnrollment = boundPreEnrollment;
+    if (!channel || !lock || !preEnrollment) return;
+    const expectedTenant = tenant.trim() || 'default';
     void mutate(async signal => {
       try {
         const payload: Record<string, unknown> = {
           channel_id: channel.id,
           source_lock: lock,
+          pre_enroll_account_id: preEnrollment.id,
+          expected_pre_enroll_revision: preEnrollment.revision,
         };
-        if (tenant.trim() !== '') payload.tenant_id = tenant.trim();
+        if (tenant.trim() !== '') payload.tenant_id = expectedTenant;
         const { account } = await request(signal, PATH, payload);
         if (!isAccount(account) || account.status !== 'pending_login' || account.channel_id !== channel.id ||
-            account.provider !== channel.provider || !sameEvidence(account.source_lock, lock)) {
+            account.provider !== channel.provider || account.tenant_id !== expectedTenant ||
+            account.pre_enroll_account_id !== preEnrollment.id ||
+            account.revision !== 1 || account.generation !== 1 || account.login_session !== null ||
+            account.credential.present || account.dispatch.eligible || account.dispatch.reason !== 'login_pending' ||
+            !sameEvidence(account.source_lock, lock)) {
           throw new Error('Invalid provider account receipt');
         }
         if (signal.aborted) return;
-        setNotice(t('账号已绑定到供应渠道，尚未完成授权登录。'));
+        setNotice(t('账号已关联模型目录，尚未完成授权登录。'));
+        setCreate({ kind: 'closed' });
         setSelectedChannel('');
         setSelectedLock('');
+        setSelectedPreEnrollment('');
         await reload(signal);
       } catch (error) {
         if (signal.aborted) return;
-        if (status(error) === 422) {
+        setSelectedPreEnrollment('');
+        if (status(error) === 409) {
+          setCreate({ kind: 'closed' });
+          setNotice(t('模型目录预登记已变化，请重新读取后再选择。'));
+        } else if (status(error) === 422) {
           setNotice(t('渠道或来源记录无效，请重新选择。'));
         } else if (status(error) === 400) {
           setNotice(t('输入无效，请核对渠道、来源与租户标识。'));
@@ -1115,6 +1167,54 @@ export default function PluginProviderAccounts(): JSX.Element {
     });
   };
 
+  const canLinkPrivateCatalog = (account: Account) =>
+    state.kind === 'ready' && !state.unsupported.has(account.id) &&
+    !account.pre_enroll_account_id && account.status !== 'revoked' && account.login_session?.phase !== 'pending';
+
+  const confirmLinkPrivateCatalog = (account: Account) => {
+    if (!canLinkPrivateCatalog(account)) return;
+    setConfirm({
+      title: t('创建并关联模型目录'),
+      message: (
+        <>
+          <p>{t('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')}</p>
+          <div className="break-all">
+            <strong>{account.source_lock.id} · {account.source_lock.version}</strong><br />
+            <strong>{account.channel_id} · {account.provider} · {t('租户')} {account.tenant_id}</strong><br />
+            <code>SHA-256 · {account.source_lock.archive_sha256}</code><br />
+            <code>{account.id}</code>
+          </div>
+        </>
+      ),
+      confirmText: t('创建并关联模型目录'),
+      onConfirm: () => mutate(async signal => {
+        try {
+          const { account: result } = await request(signal, `${PATH}/${encodeURIComponent(account.id)}/catalog/link`, {
+            expected_revision: account.revision,
+          });
+          if (!isAccount(result) || result.id !== account.id || result.tenant_id !== account.tenant_id ||
+              result.channel_id !== account.channel_id || result.provider !== account.provider ||
+              !sameEvidence(result.source_lock, account.source_lock) || !result.pre_enroll_account_id ||
+              result.revision <= account.revision || result.generation !== account.generation ||
+              result.status !== account.status || result.login_session?.phase === 'pending' ||
+              result.credential.present !== account.credential.present ||
+              result.credential.version !== account.credential.version ||
+              result.credential.updated_at_ms !== account.credential.updated_at_ms ||
+              result.credential.expires_at_ms !== account.credential.expires_at_ms) {
+            throw new Error('Invalid private catalog link receipt');
+          }
+          if (!signal.aborted) setNotice(t('已关联新的私有模型目录，未发布模型。'));
+        } catch (error) {
+          if (signal.aborted) return;
+          setNotice(status(error) === 409 || status(error) === 404
+            ? t('账号已变化，请核对更新后的列表。')
+            : t('无法确认操作结果，请先核对列表再试。'));
+        }
+        if (!signal.aborted) await reload(signal);
+      }),
+    });
+  };
+
   const confirmRevoke = (account: Account) => setConfirm({
     title: t('撤销上游账号'),
     message: (
@@ -1145,10 +1245,6 @@ export default function PluginProviderAccounts(): JSX.Element {
       if (!signal.aborted) await reload(signal);
     }),
   });
-
-  const readyCreate = create.kind === 'ready' ? create : null;
-  const boundChannel = readyCreate && selectedChannel !== '' ? readyCreate.channels[Number(selectedChannel)] : undefined;
-  const boundLock = readyCreate && selectedLock !== '' ? readyCreate.locks[Number(selectedLock)] : undefined;
 
   const params = new URLSearchParams(window.location.search);
   const catalog = params.get('catalogAccount');
@@ -1203,15 +1299,22 @@ export default function PluginProviderAccounts(): JSX.Element {
                     <dd>{t(DISPATCH_REASON_TEXT[account.dispatch.reason] ?? '未知派发资格')}</dd>
                   </dl>
                 </details>
-                {account.pre_enroll_account_id ? <>
-                  <a href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看此账号的模型')}</a>
-                  <CatalogSummaryBox
-                    catalogId={account.pre_enroll_account_id}
-                    state={catalogSummaries[account.pre_enroll_account_id]}
-                    disabled={pending}
-                    onLoad={refresh => void loadCatalogSummary(account.pre_enroll_account_id!, refresh)}
-                  />
-                </> : <span className="basis-full text-xs">{t('未关联预登记账号，无模型目录')}</span>}
+                {account.pre_enroll_account_id
+                  ? <>
+                      <a href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看此账号的模型')}</a>
+                      <CatalogSummaryBox
+                        catalogId={account.pre_enroll_account_id}
+                        state={catalogSummaries[account.pre_enroll_account_id]}
+                        disabled={pending}
+                        onLoad={refresh => void loadCatalogSummary(account.pre_enroll_account_id!, refresh)}
+                      />
+                    </>
+                  : <span>{t('未关联模型目录')}</span>}
+                {canLinkPrivateCatalog(account) && (
+                  <Button variant="outline" size="sm" disabled={pending} onClick={() => confirmLinkPrivateCatalog(account)}>
+                    {t('创建并关联模型目录')}
+                  </Button>
+                )}
                 {state.unsupported.has(account.id) && <p role="status">{t('当前页面不支持此登录方式。其他账号不受影响。')}</p>}
                 {!state.unsupported.has(account.id) && account.login_session && (
                   <ChallengeBox
@@ -1276,7 +1379,7 @@ export default function PluginProviderAccounts(): JSX.Element {
         )}
         {create.kind === 'loading' && <SkeletonList rows={1} />}
         {create.kind === 'error' && <>
-          <p role="alert">{t('无法读取可绑定的渠道或来源记录。')}</p>
+          <p role="alert">{t('无法读取可绑定的渠道、来源或模型目录预登记。')}</p>
           <Button variant="outline" size="sm" disabled={pending} onClick={() => void loadCreateOptions()}>
             {t('重新读取')}
           </Button>
@@ -1284,21 +1387,35 @@ export default function PluginProviderAccounts(): JSX.Element {
         {readyCreate && (
           <section aria-label={t('绑定供应渠道')} className="mt-3 flex flex-wrap items-end gap-2">
             <Select label={t('插件供应渠道')} value={selectedChannel} disabled={pending}
-              onChange={event => setSelectedChannel(event.target.value)}>
+              onChange={event => { setSelectedChannel(event.target.value); setSelectedPreEnrollment(''); }}>
               <option value="">{t('选择插件供应渠道')}</option>
               {readyCreate.channels.map((channel, index) => (
                 <option key={channel.id} value={String(index)}>{channel.id} · {channel.provider}</option>
               ))}
             </Select>
             <Select label={t('已记录的原包来源')} value={selectedLock} disabled={pending}
-              onChange={event => setSelectedLock(event.target.value)}>
+              onChange={event => { setSelectedLock(event.target.value); setSelectedPreEnrollment(''); }}>
               <option value="">{t('选择已记录的来源')}</option>
               {readyCreate.locks.map((lock, index) => (
-                <option key={`${lock.id}:${lock.version}:${lock.target}`} value={String(index)}>
+                <option key={`${lock.id}:${lock.version}:${lock.target}:${lock.catalog_sha256}:${lock.archive_sha256}`} value={String(index)}>
                   {lock.id} · {lock.version} · {lock.archive_sha256.slice(0, 12)}
                 </option>
               ))}
             </Select>
+            <Select label={t('模型目录预登记')} value={selectedPreEnrollment}
+              disabled={pending || !eligiblePreEnrollments.length}
+              onChange={event => setSelectedPreEnrollment(event.target.value)}>
+              <option value="">{t('选择要关联的预登记')}</option>
+              {eligiblePreEnrollments.map(account => (
+                <option key={account.id} value={account.id}>{account.id} · {account.source_lock.id} · {account.source_lock.version}</option>
+              ))}
+            </Select>
+            {boundChannel && boundLock && state.kind === 'ready' && !eligiblePreEnrollments.length && (
+              <p className="basis-full" role="status">
+                {t('没有未关联且与选定原包完全匹配的预登记。')}{' '}
+                <a href="/channels?tab=plugin-accounts">{t('前往模型审核')}</a>
+              </p>
+            )}
             <label className="grid gap-1">
               <span>{t('租户标识（可选）')}</span>
               <input
@@ -1306,11 +1423,11 @@ export default function PluginProviderAccounts(): JSX.Element {
                 value={tenant}
                 maxLength={64}
                 disabled={pending}
-                onChange={event => setTenant(event.target.value)}
+                onChange={event => { setTenant(event.target.value); setSelectedPreEnrollment(''); }}
                 placeholder="default"
               />
             </label>
-            <Button size="sm" loading={pending} disabled={!boundChannel || !boundLock} onClick={bind}>
+            <Button size="sm" loading={pending} disabled={!boundChannel || !boundLock || !boundPreEnrollment} onClick={bind}>
               {t('保存绑定')}
             </Button>
           </section>

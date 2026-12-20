@@ -68,6 +68,128 @@ function ok(data: unknown) {
 }
 
 describe('plugin provider accounts', () => {
+  it.each([true, false])('requires explicit exact account mapping and validates the receipt (match=%s)', async match => {
+    const mismatched = { ...source, archive_sha256: 'c'.repeat(64) };
+    const instance_id = '00000000-0000-4000-8000-000000000099';
+    const pre = (id: string, lock = source) => ({
+      id, instance_id, status: 'pre_enrolled', runtime_authorized: false, revision: 1, source_lock: lock,
+    });
+    const existing = account(activeId, 'tenant-a', { pre_enroll_account_id: disabledId });
+    const legacy = account(revokedId, 'tenant-a');
+    const newId = '00000000-0000-4000-8000-000000000029';
+    const desiredReceipt = account(newId, 'default', { pre_enroll_account_id: pendingId });
+    let created = false;
+    const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+      switch (path) {
+        case '/api/plugins/provider-accounts':
+          if (init?.method === 'POST') {
+            created = match;
+            return ok({ account: match ? desiredReceipt : { ...desiredReceipt, pre_enroll_account_id: revokedId } });
+          }
+          return ok({ accounts: [existing, legacy, ...(created ? [desiredReceipt] : [])] });
+        case '/api/plugins/package/source-locks':
+          return ok({ mode: 'offline_source_evidence', locks: [source, mismatched] });
+        case '/api/channels?channel_type=plugin':
+          return ok([{ id: 'channel-default', channel_type: 'plugin', plugin_provider: 'provider-a' },
+            { id: 'channel-other', channel_type: 'plugin', plugin_provider: 'provider-b' }]);
+        case '/api/plugins/accounts/pre-enrollments':
+          return ok({ accounts: [
+            pre(pendingId), pre(disabledId), { ...pre(revokedId), status: 'revoked', revision: 2 },
+          ] });
+        default: throw new Error(`Unexpected request: ${path}`);
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    expect(within((await screen.findByText(revokedId)).closest('li')!).getByText('未关联模型目录')).toBeTruthy();
+    expect(fetch.mock.calls).toHaveLength(1);
+    fireEvent.click(await screen.findByRole('button', { name: '绑定供应渠道' }));
+    const channel = await screen.findByRole('combobox', { name: '插件供应渠道' }) as HTMLSelectElement;
+    const lock = screen.getByRole('combobox', { name: '已记录的原包来源' }) as HTMLSelectElement;
+    const catalog = screen.getByRole('combobox', { name: '模型目录预登记' }) as HTMLSelectElement;
+    const save = screen.getByRole('button', { name: '保存绑定' }) as HTMLButtonElement;
+    fireEvent.change(channel, { target: { value: '0' } });
+    fireEvent.change(lock, { target: { value: '0' } });
+    expect(Array.from(catalog.options).map(option => option.value)).toEqual(['', pendingId]);
+    expect(catalog.value).toBe('');
+    expect(save.disabled).toBe(true);
+    fireEvent.change(catalog, { target: { value: pendingId } });
+    fireEvent.change(channel, { target: { value: '1' } });
+    expect(catalog.value).toBe('');
+    fireEvent.change(channel, { target: { value: '0' } });
+    fireEvent.change(catalog, { target: { value: pendingId } });
+    fireEvent.change(lock, { target: { value: '1' } });
+    expect(catalog.value).toBe('');
+    expect(screen.getByText('没有未关联且与选定原包完全匹配的预登记。')).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    fireEvent.change(lock, { target: { value: '0' } });
+    fireEvent.change(catalog, { target: { value: pendingId } });
+    fireEvent.click(save);
+    await screen.findByText(match ? '账号已关联模型目录，尚未完成授权登录。' : '无法确认操作结果，请先核对列表再试。');
+    const writes = fetch.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(writes.map(([path, init]) => [path, JSON.parse(String(init?.body))])).toEqual([
+      ['/api/plugins/provider-accounts', { channel_id: 'channel-default', source_lock: source,
+        pre_enroll_account_id: pendingId, expected_pre_enroll_revision: 1 }],
+    ]);
+    if (match) {
+      const row = (await screen.findByText(newId)).closest('li')!;
+      expect(within(row).getByRole('link', { name: '查看此账号的模型' }).getAttribute('href'))
+        .toBe(`/channels?tab=plugin-accounts&account=${pendingId}&fromProvider=${newId}`);
+    } else {
+      expect(screen.queryByText('账号已关联模型目录，尚未完成授权登录。')).toBeNull();
+    }
+  });
+
+  it.each(['ok', 'conflict', 'wrong-credential'] as const)('repairs only the explicitly confirmed existing mapping (%s)', async outcome => {
+    const prior = active(activeId, 'tenant-a');
+    const targetId = '00000000-0000-4000-8000-000000000089';
+    const session = { id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+      created_at_ms: 1100, expires_at_ms: 61100, failure_code: null,
+      challenge: { kind: 'awaiting_callback', instructions: 'Awaiting authorization' } };
+    const receipt = { ...prior, revision: 3, pre_enroll_account_id: targetId };
+    let linked = false;
+    const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/plugins/provider-accounts' && init?.method === 'GET') return ok({ accounts: [
+        linked ? receipt : prior, revoked(revokedId, 'tenant-a'), account(pendingId, 'tenant-a', { login_session: session }),
+      ] });
+      if (path === `/api/plugins/provider-accounts/${activeId}/catalog/link` && init?.method === 'POST') {
+        if (outcome === 'conflict') return { ok: false, status: 409, json: async () => ({}) };
+        if (outcome === 'wrong-credential') return ok({ account: { ...receipt, credential: { ...prior.credential, version: 3 } } });
+        linked = true;
+        return ok({ account: receipt });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    const row = within((await screen.findByText(activeId)).closest('li')!);
+    const action = '创建并关联模型目录';
+    for (const id of [pendingId, revokedId]) {
+      expect(within(screen.getByText(id).closest('li')!).queryByRole('button', { name: action })).toBeNull();
+    }
+    fireEvent.click(row.getByRole('button', { name: action }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')).toBeTruthy();
+    expect(fetch.mock.calls).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole('button', { name: action }));
+    await screen.findByText(outcome === 'ok' ? '已关联新的私有模型目录，未发布模型。' :
+      outcome === 'conflict' ? '账号已变化，请核对更新后的列表。' : '无法确认操作结果，请先核对列表再试。');
+    await waitFor(() => expect(fetch.mock.calls).toHaveLength(3));
+    const writes = fetch.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(writes.map(([path, init]) => [path, JSON.parse(String(init?.body))])).toEqual([
+      [`/api/plugins/provider-accounts/${activeId}/catalog/link`, { expected_revision: 2 }],
+    ]);
+    const updatedRow = within((await screen.findByText(activeId)).closest('li')!);
+    if (outcome === 'ok') {
+      expect(updatedRow.getByRole('link', { name: '查看此账号的模型' }).getAttribute('href'))
+        .toBe(`/channels?tab=plugin-accounts&account=${targetId}&fromProvider=${activeId}`);
+      expect(updatedRow.queryByRole('button', { name: action })).toBeNull();
+    } else {
+      expect(updatedRow.queryByRole('link', { name: '查看此账号的模型' })).toBeNull();
+    }
+  });
+
   it('passes only this account’s pinned source lock when opening installation management', async () => {
     const fetch = vi.fn(async () => ok({ accounts: [
       account(pendingId, 'tenant-a'), account(activeId, 'tenant-b', { source_lock: { ...source, archive_sha256: 'c'.repeat(64) } }),
@@ -710,7 +832,7 @@ describe('plugin provider account catalog summary', () => {
     vi.stubGlobal('fetch', fetch);
     render(<PluginProviderAccounts />);
     const row = (await screen.findByText(pendingId)).closest('li')!;
-    expect(within(row).getByText('未关联预登记账号，无模型目录')).toBeTruthy();
+    expect(within(row).getByText('未关联模型目录')).toBeTruthy();
     expect(within(row).queryByRole('button', { name: '读取模型目录摘要' })).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
