@@ -28,6 +28,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::api::openai::AppState;
+#[cfg(feature = "sqlite-kv")]
 use crate::plugin_package::center::updatable::{PluginUpdateAssessment, UpdateStatus};
 use crate::storage::FileStore;
 
@@ -327,6 +328,7 @@ fn plugin_catalog_unavailable_row() -> Value {
 /// 所有判定都来自 `Registry::plugin_update_assessments()`：这里只做展示映射，
 /// 不重新判断、不升级、不授予批准。发现可更新也只记为 skipped（仅报告），
 /// 未核验 / 未启用 / 来源不可信等状态如实标注，绝不标成成功更新。
+#[cfg(feature = "sqlite-kv")]
 fn plugin_assessment_row(assessment: &PluginUpdateAssessment) -> Value {
     let plugin_id = assessment.plugin_id.as_str();
     let mut row = json!({
@@ -497,7 +499,7 @@ async fn complete_plugin_catalog_check(
 ) -> Result<Detail, String> {
     let started = std::time::Instant::now();
     let mut items: Vec<Item> = Vec::new();
-    let mut metadata: Option<Item> = None;
+    let metadata: Option<Item>;
 
     #[cfg(feature = "sqlite-kv")]
     {
@@ -814,6 +816,7 @@ mod tests {
         assert!(!is_maintenance_task("unknown"));
     }
 
+    #[cfg(feature = "sqlite-kv")]
     fn assessment(
         plugin_id: &str,
         status: UpdateStatus,
@@ -838,6 +841,7 @@ mod tests {
 
     /// 可更新候选只报告、不升级：明细为 skipped + 「可更新 x」+ 版本与来源，
     /// 消息里明确「仅检查，未自动升级」。
+    #[cfg(feature = "sqlite-kv")]
     #[test]
     fn plugin_assessment_row_reports_update_without_upgrading() {
         let row = plugin_assessment_row(&assessment(
@@ -859,6 +863,7 @@ mod tests {
     }
 
     /// 非可更新状态各自有真实文案，绝不报成成功更新；均无版本候选字段。
+    #[cfg(feature = "sqlite-kv")]
     #[test]
     fn plugin_assessment_row_marks_non_updatable_states_honestly() {
         let cases = [

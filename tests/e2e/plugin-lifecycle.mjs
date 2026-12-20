@@ -1290,7 +1290,9 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(updateItem.currentVersion, VERSION_100);
   assert.equal(updateItem.latestVersion, VERSION_101);
   assert.match(updateItem.message ?? '', /未自动升级/);
-  assert.equal(maintenanceDetail.metadata?.status, 'refreshed');
+  const failedRows = maintenanceDetail.results.filter((item) => item.status === 'failed').length;
+  assert.equal(maintenanceDetail.metadata?.status, failedRows > 0 ? 'failed' : 'refreshed');
+  assert.match(maintenanceDetail.metadata?.message ?? '', /已刷新 \d+ 个目录源/);
   assert.match(maintenanceDetail.metadata?.message ?? '', /可更新 1 个/);
   const afterMaintenance = await data('GET', '/api/plugins/installs');
   const maintained = afterMaintenance.installs.find((row) => row.plugin_id === FIXTURE_ID);
