@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use super::manifest_declarations;
 use super::PluginFamily;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,8 +32,8 @@ impl std::fmt::Display for PolicyError {
 
 impl std::error::Error for PolicyError {}
 
-/// Provider/collector capabilities recognized by the pinned A2A baseline
-/// (documented in `provider-plugins.md` and `collector-plugins.md`).
+/// Provider (agent/web) capabilities recognized by the A2A v3.7.4 manifest
+/// contract (`wasm/manifest.rs::CAPABILITIES`).
 pub const PROVIDER_CAPABILITIES: &[&str] = &[
     "http.v1",
     "http.timeout.v1",
@@ -70,16 +71,11 @@ pub const PROVIDER_CAPABILITIES: &[&str] = &[
     "sessions.v1",
     "runtime.platform.v1",
     "runtime.architecture.v1",
-    "runtime.install_root.v1",
-    "runtime.version.v1",
     "runtime.client-fingerprint.v1",
     "request.context.v1",
-    "client_headers.v1",
     "images.v1",
     "errors.v1",
     "protocol.convert.v1",
-    // v3.5.x-era capabilities retained so older packages are diagnosed at
-    // host-call time instead of being misclassified as unknown.
     "checkin.rolling.v1",
     "native.helpers.v1",
     "login.desktop.chatglm.v1",
@@ -88,14 +84,35 @@ pub const PROVIDER_CAPABILITIES: &[&str] = &[
     "http.managed-task.v1",
     "http.codearts-session.v1",
     "login.codearts.v1",
-    "credential.codearts-refresh.v1",
-    "credentials.legacy-import.v1",
     "desktop.credentials.v1",
     "http.doubao-turn.v1",
     "crypto.deepseek-pow.v1",
     "crypto.monkeycode-cap.v1",
     "resources.cookie-file.v1",
     "credential.kiro-external-refresh.v1",
+    "antigravity.acp.v1",
+    // Retired upstream in v3.7.4 (`RETIRED_CAPABILITIES`); still recognized so
+    // older packages are diagnosed at host-call time (fail-closed) instead of
+    // being misclassified as unknown.
+    "credential.codearts-refresh.v1",
+    "credentials.legacy-import.v1",
+];
+
+/// Top-level `wasm.json` fields accepted by A2A v3.7.4 `wasm/manifest.rs`.
+const PROVIDER_WASM_FIELDS: &[&str] = &[
+    "abi",
+    "requires",
+    "origins",
+    "account_origin",
+    "desktop_launch",
+    "managed_login",
+    "managed_task",
+    "helpers",
+    "memory_mib",
+    "concurrency",
+    "concurrency_hard_limit",
+    "sanitize_rules",
+    "verified",
 ];
 
 pub const COLLECTOR_CAPABILITIES: &[&str] = &[
@@ -279,6 +296,13 @@ impl RootRule {
         if let Some(fallback) = &fallback_rel {
             validate_rel_path(fallback)?;
         }
+        let kind = obj.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let label = obj.get("label").and_then(|v| v.as_str()).unwrap_or("");
+        if kind.trim().is_empty() || label.trim().is_empty() {
+            return Err(PolicyError::new(
+                "allowed_roots entries require non-empty kind and label",
+            ));
+        }
         Ok(Self {
             base,
             env,
@@ -380,17 +404,123 @@ impl PermissionPolicy {
         let wasm_obj = wasm
             .as_object()
             .ok_or_else(|| PolicyError::new("wasm.json must be an object"))?;
+        if wasm_obj
+            .keys()
+            .any(|key| !PROVIDER_WASM_FIELDS.contains(&key.as_str()))
+        {
+            return Err(PolicyError::new(
+                "wasm.json contains an unknown permission field",
+            ));
+        }
         if wasm_obj.get("abi").and_then(|v| v.as_u64()) != Some(1) {
             return Err(PolicyError::new("wasm.json abi must be 1"));
         }
-        let requires = string_array(wasm_obj.get("requires"), 64, "requires")?;
+        let requires = string_array(
+            wasm_obj.get("requires"),
+            PROVIDER_CAPABILITIES.len(),
+            "requires",
+        )?;
         validate_provider_capabilities(&requires)?;
-        let helpers = string_array(wasm_obj.get("helpers"), 16, "helpers")?;
+        let helpers = string_array(wasm_obj.get("helpers"), 8, "helpers")?;
         validate_provider_helpers(&provider_id, &requires, &helpers)?;
-        let origin_strings = string_array(wasm_obj.get("origins"), 64, "origins")?;
+        let has = |name: &str| requires.iter().any(|capability| capability == name);
+
+        // Structured declaration coupling (A2A v3.7.4 `wasm/manifest.rs`).
+        let present = |key: &str| wasm_obj.get(key).filter(|value| !value.is_null()).is_some();
+        let desktop_launch = present("desktop_launch");
+        if has("desktop.launch.v1") != desktop_launch {
+            return Err(PolicyError::new(
+                "desktop.launch.v1 requires a matching desktop_launch declaration and vice versa",
+            ));
+        }
+        if let Some(value) = wasm_obj.get("desktop_launch").filter(|v| !v.is_null()) {
+            manifest_declarations::validate_desktop_launch(value)
+                .map_err(|error| PolicyError::new(format!("invalid desktop_launch: {error}")))?;
+        }
+        let managed_login = present("managed_login");
+        if has("login.managed.v1") != managed_login {
+            return Err(PolicyError::new(
+                "login.managed.v1 requires a matching managed_login declaration and vice versa",
+            ));
+        }
+        if let Some(value) = wasm_obj.get("managed_login").filter(|v| !v.is_null()) {
+            manifest_declarations::validate_managed_login(&provider_id, value)
+                .map_err(|error| PolicyError::new(format!("invalid managed_login: {error}")))?;
+            let loopback_declared = value
+                .get("loopback_profiles")
+                .and_then(|v| v.as_array())
+                .is_some_and(|rows| !rows.is_empty())
+                || value
+                    .get("custom_loopback_profiles")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|rows| !rows.is_empty());
+            if loopback_declared && !has("login.loopback.v1") {
+                return Err(PolicyError::new(
+                    "managed_login loopback profiles require login.loopback.v1",
+                ));
+            }
+        }
+        let account_origin =
+            match wasm_obj.get("account_origin").filter(|v| !v.is_null()) {
+                Some(value) => Some(manifest_declarations::parse_account_origin(value).map_err(
+                    |error| PolicyError::new(format!("invalid account_origin: {error}")),
+                )?),
+                None => None,
+            };
+        if has("http.account-origin.v1") != account_origin.is_some() {
+            return Err(PolicyError::new(
+                "http.account-origin.v1 requires a matching account_origin declaration and vice versa",
+            ));
+        }
+        // `managed_task` rejects explicit null (upstream custom deserializer).
+        if wasm_obj.get("managed_task") == Some(&serde_json::Value::Null) {
+            return Err(PolicyError::new(
+                "managed_task declaration must not be null",
+            ));
+        }
+        let managed_task_profile = match wasm_obj.get("managed_task") {
+            Some(value) => {
+                let profile = manifest_declarations::parse_managed_task(value)
+                    .map_err(|error| PolicyError::new(format!("invalid managed_task: {error}")))?;
+                manifest_declarations::managed_task_matches_provider(
+                    &provider_id,
+                    profile.as_deref(),
+                )
+                .map_err(|error| PolicyError::new(format!("invalid managed_task: {error}")))?;
+                Some(profile)
+            }
+            None => None,
+        };
+        if has("http.managed-task.v1") {
+            let region_ok = matches!(provider_id.as_str(), "monkeycode" | "monkeycode-intl");
+            let has_profile = managed_task_profile
+                .as_ref()
+                .is_some_and(|profile| profile.is_some());
+            if !region_ok || !has_profile {
+                return Err(PolicyError::new(
+                    "http.managed-task.v1 requires a matching managed_task profile declaration",
+                ));
+            }
+        }
+        if let Some(value) = wasm_obj.get("sanitize_rules") {
+            manifest_declarations::validate_sanitize_rules(value)
+                .map_err(|error| PolicyError::new(format!("invalid sanitize_rules: {error}")))?;
+        }
+        let origin_strings = string_array(
+            wasm_obj.get("origins"),
+            manifest_declarations::origin_limit(&provider_id),
+            "origins",
+        )?;
         let mut origins = Vec::with_capacity(origin_strings.len());
         for raw in &origin_strings {
             let rule = OriginRule::parse(raw)?;
+            if let Some(declaration) = &account_origin {
+                if declaration.overlaps_origin(&rule) {
+                    return Err(PolicyError::new(
+                        "account_origin suffix cannot overlap a static origin declaration",
+                    ));
+                }
+            }
             if origins.contains(&rule) {
                 return Err(PolicyError::new("duplicate origin in wasm.json"));
             }
@@ -407,8 +537,23 @@ impl PermissionPolicy {
             .get("concurrency")
             .and_then(|v| v.as_u64())
             .map(|value| value as usize);
-        if concurrency.is_some_and(|value| !(1..=1_024).contains(&value)) {
-            return Err(PolicyError::new("concurrency must be within 1..=1024"));
+        if wasm_obj.get("concurrency").is_some_and(|value| {
+            !value.is_null()
+                && value
+                    .as_u64()
+                    .is_none_or(|value| !(1..=4096).contains(&value))
+        }) {
+            return Err(PolicyError::new("concurrency must be within 1..=4096"));
+        }
+        if wasm_obj.get("concurrency_hard_limit").is_some_and(|value| {
+            !value.is_null()
+                && value
+                    .as_u64()
+                    .is_none_or(|value| !(1..=4096).contains(&value))
+        }) {
+            return Err(PolicyError::new(
+                "concurrency_hard_limit must be within 1..=4096",
+            ));
         }
         Ok(Self {
             family,
@@ -461,13 +606,23 @@ impl PermissionPolicy {
                 )));
             }
         }
+        if !requires.iter().any(|capability| {
+            matches!(
+                capability.as_str(),
+                "collector.fs.v1" | "collector.sqlite.v1"
+            )
+        }) {
+            return Err(PolicyError::new(
+                "collector requires at least collector.fs.v1 or collector.sqlite.v1",
+            ));
+        }
         let roots = wasm_obj
             .get("allowed_roots")
             .and_then(|v| v.as_array())
             .ok_or_else(|| PolicyError::new("collector wasm.json misses allowed_roots"))?;
-        if roots.is_empty() || roots.len() > 64 {
+        if roots.is_empty() || roots.len() > 32 {
             return Err(PolicyError::new(
-                "collector allowed_roots must contain 1..=64 entries",
+                "collector allowed_roots must contain 1..=32 entries",
             ));
         }
         let mut allowed_roots = Vec::with_capacity(roots.len());
@@ -870,35 +1025,17 @@ fn validate_provider_capabilities(requires: &[String]) -> Result<(), PolicyError
     }
     let has = |name: &str| set.contains(name);
     for (capability, dependencies) in [
+        ("request.context.v1", &["chat.stream.v1"][..]),
         ("http.timeout.v1", &["http.v1"][..]),
         (
-            "http.account-origin.v1",
-            &["http.v1", "accounts.cas.v1"][..],
-        ),
-        ("websocket.v1", &[][..]),
-        ("resources.inbound-images.v1", &["resources.v1"][..]),
-        ("resources.fetch-public.v1", &["resources.v1"][..]),
-        ("settings.schema.v1", &["settings.v1"][..]),
-        (
-            "catalog.accounts.v1",
-            &["catalog.v1", "accounts.cas.v1"][..],
-        ),
-        ("accounts.identity.v1", &["accounts.cas.v1"][..]),
-        ("login.interaction.v1", &["login.forms.v1"][..]),
-        ("login.sms.v1", &["login.forms.v1", "http.v1"][..]),
-        ("login.device.v1", &["login.sms.v1"][..]),
-        (
-            "login.sms.alicom4.v1",
-            &["login.sms.v1", "login.captcha.alicom4.v1"][..],
-        ),
-        ("login.loopback.v1", &["login.managed.v1"][..]),
-        ("verification.claim.v1", &["verification.account.v1"][..]),
-        ("tasks.v1", &["chat.stream.v1"][..]),
-        ("desktop.launch.v1", &["accounts.cas.v1"][..]),
-        ("request.context.v1", &["chat.stream.v1"][..]),
-        (
-            "desktop.credentials.v1",
-            &["accounts.cas.v1", "login.forms.v1", "native.helpers.v1"][..],
+            "http.doubao-turn.v1",
+            &[
+                "http.v1",
+                "http.timeout.v1",
+                "accounts.cas.v1",
+                "chat.stream.v1",
+                "request.context.v1",
+            ][..],
         ),
         (
             "http.codearts-session.v1",
@@ -910,6 +1047,103 @@ fn validate_provider_capabilities(requires: &[String]) -> Result<(), PolicyError
             ][..],
         ),
         ("login.codearts.v1", &["login.forms.v1", "sessions.v1"][..]),
+        ("desktop.launch.v1", &["accounts.cas.v1"][..]),
+        (
+            "antigravity.acp.v1",
+            &[
+                "accounts.cas.v1",
+                "chat.stream.v1",
+                "catalog.v1",
+                "login.forms.v1",
+            ][..],
+        ),
+        (
+            "desktop.credentials.v1",
+            &["accounts.cas.v1", "login.forms.v1", "native.helpers.v1"][..],
+        ),
+        (
+            "http.managed-task.v1",
+            &[
+                "http.v1",
+                "accounts.cas.v1",
+                "chat.stream.v1",
+                "request.context.v1",
+            ][..],
+        ),
+        (
+            "crypto.deepseek-pow.v1",
+            &[
+                "http.v1",
+                "http.timeout.v1",
+                "accounts.cas.v1",
+                "chat.stream.v1",
+                "clock.v1",
+            ][..],
+        ),
+        (
+            "crypto.monkeycode-cap.v1",
+            &["http.v1", "http.timeout.v1", "accounts.cas.v1", "clock.v1"][..],
+        ),
+        (
+            "http.catpaw-turn.v1",
+            &[
+                "http.v1",
+                "http.timeout.v1",
+                "accounts.cas.v1",
+                "chat.stream.v1",
+                "request.context.v1",
+            ][..],
+        ),
+        (
+            "http.account-origin.v1",
+            &["http.v1", "accounts.cas.v1"][..],
+        ),
+        ("settings.schema.v1", &["settings.v1"][..]),
+        ("resources.fetch-public.v1", &["resources.v1"][..]),
+        (
+            "credential.kiro-external-refresh.v1",
+            &["accounts.cas.v1", "accounts.identity.v1", "locks.v1"][..],
+        ),
+        (
+            "resources.cookie-file.v1",
+            &["accounts.cas.v1", "login.forms.v1"][..],
+        ),
+        (
+            "resources.inbound-images.v1",
+            &["resources.v1", "chat.stream.v1"][..],
+        ),
+        (
+            "login.desktop.chatglm.v1",
+            &["login.forms.v1", "accounts.cas.v1"][..],
+        ),
+        (
+            "catalog.accounts.v1",
+            &["catalog.v1", "accounts.cas.v1"][..],
+        ),
+        ("accounts.identity.v1", &["accounts.cas.v1"][..]),
+        (
+            "claim.doubao-tasks.v1",
+            &[
+                "accounts.cas.v1",
+                "accounts.identity.v1",
+                "http.v1",
+                "http.timeout.v1",
+            ][..],
+        ),
+        (
+            "verification.account.v1",
+            &["accounts.cas.v1", "state.v1"][..],
+        ),
+        ("verification.claim.v1", &["verification.account.v1"][..]),
+        ("login.interaction.v1", &["login.forms.v1", "state.v1"][..]),
+        ("login.sms.v1", &["login.forms.v1", "http.v1"][..]),
+        ("login.sms.alicom4.v1", &["login.sms.v1"][..]),
+        ("login.device.v1", &["login.sms.v1"][..]),
+        ("login.captcha.geetest.v1", &["login.interaction.v1"][..]),
+        ("login.captcha.alicom4.v1", &["login.interaction.v1"][..]),
+        ("login.managed.v1", &["login.forms.v1", "state.v1"][..]),
+        ("login.loopback.v1", &["login.managed.v1"][..]),
+        // Retired legacy capabilities retained for older packages.
         (
             "credential.codearts-refresh.v1",
             &["accounts.cas.v1", "accounts.identity.v1"][..],
@@ -935,7 +1169,8 @@ fn validate_provider_capabilities(requires: &[String]) -> Result<(), PolicyError
     Ok(())
 }
 
-/// Provider-id and native-helper restrictions from the A2A manifest contract.
+/// Provider-id, capability and native-helper restrictions from the A2A
+/// v3.7.4 manifest contract (`wasm/manifest.rs`).
 fn validate_provider_helpers(
     provider_id: &str,
     requires: &[String],
@@ -950,7 +1185,7 @@ fn validate_provider_helpers(
     }
     for helper in helpers {
         if helper.is_empty()
-            || helper.len() > 128
+            || helper.len() > 80
             || helper.chars().any(char::is_control)
             || !helper
                 .bytes()
@@ -967,14 +1202,27 @@ fn validate_provider_helpers(
             }
         }
     }
-    for capability in [
-        "http.codearts-session.v1",
-        "login.codearts.v1",
-        "credential.codearts-refresh.v1",
+    for (capability, allowed) in [
+        ("http.codearts-session.v1", &["codearts"][..]),
+        ("login.codearts.v1", &["codearts"][..]),
+        ("credential.codearts-refresh.v1", &["codearts"][..]),
+        ("crypto.deepseek-pow.v1", &["deepseek-web"][..]),
+        (
+            "crypto.monkeycode-cap.v1",
+            &["monkeycode", "monkeycode-intl"][..],
+        ),
+        ("credential.kiro-external-refresh.v1", &["kiro"][..]),
+        ("antigravity.acp.v1", &["antigravity"][..]),
+        ("resources.cookie-file.v1", &["kuku"][..]),
+        ("login.desktop.chatglm.v1", &["chatglm"][..]),
+        ("http.doubao-turn.v1", &["doubaowork"][..]),
+        ("http.catpaw-turn.v1", &["catpaw"][..]),
+        ("claim.doubao-tasks.v1", &["doubaowork"][..]),
     ] {
-        if has(capability) && provider_id != "codearts" {
+        if has(capability) && !allowed.contains(&provider_id) {
             return Err(PolicyError::new(format!(
-                "capability {capability} is only allowed for provider codearts"
+                "capability {capability} is only allowed for provider {}",
+                allowed.join(" or ")
             )));
         }
     }
@@ -989,10 +1237,14 @@ fn validate_provider_helpers(
         ));
     }
     if has("desktop.credentials.v1") {
-        let expected = format!("desktop.credentials.{provider_id}.v1");
-        if !helpers.iter().any(|helper| helper == &expected) {
+        let expected = super::desktop_credentials::helper_id(provider_id);
+        if expected.is_none()
+            || !helpers
+                .iter()
+                .any(|helper| expected == Some(helper.as_str()))
+        {
             return Err(PolicyError::new(
-                "desktop.credentials.v1 requires a provider-matching native helper",
+                "desktop.credentials.v1 requires a provider-matching native helper supported by this host",
             ));
         }
     }
@@ -1003,6 +1255,46 @@ fn validate_provider_helpers(
     {
         return Err(PolicyError::new(
             "desktop.refresh.raccoon.v1 is only allowed for raccoon with desktop.credentials.v1",
+        ));
+    }
+    for provider in ["kiro", "autoclaw", "autoclaw-intl", "cline-free"] {
+        let expected = format!("desktop.refresh.{provider}.v1");
+        if helpers.iter().any(|helper| helper == &expected)
+            && (provider_id != provider || !has("desktop.credentials.v1"))
+        {
+            return Err(PolicyError::new(
+                "desktop refresh helper is only allowed for its provider with desktop.credentials.v1",
+            ));
+        }
+    }
+    if helpers
+        .iter()
+        .any(|helper| helper == "desktop.qoder-umid.v1")
+        && provider_id != "qoder-intl"
+    {
+        return Err(PolicyError::new(
+            "desktop.qoder-umid.v1 is only allowed for provider qoder-intl",
+        ));
+    }
+    for (provider, helper) in [
+        ("qwenwork", "desktop.device.qwenwork.v1"),
+        ("qwenwork-intl", "desktop.device.qwenwork-intl.v1"),
+        ("qoder", "desktop.device.qoder.v1"),
+        ("qoder-intl", "desktop.device.qoder-intl.v1"),
+    ] {
+        if helpers.iter().any(|item| item == helper) && provider_id != provider {
+            return Err(PolicyError::new(
+                "desktop client device helper is only allowed for its provider",
+            ));
+        }
+    }
+    if helpers
+        .iter()
+        .any(|helper| helper == "desktop.device.quwork.v1")
+        && provider_id != "quwork"
+    {
+        return Err(PolicyError::new(
+            "desktop.device.quwork.v1 is only allowed for provider quwork",
         ));
     }
     Ok(())
@@ -1168,7 +1460,7 @@ fn validate_env_name(name: &str) -> Result<(), PolicyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn provider_wasm(extra: serde_json::Value) -> serde_json::Value {
         let mut base = json!({
@@ -1279,8 +1571,290 @@ mod tests {
         assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_err());
         let wasm = provider_wasm(json!({"requires": ["made.up.v1"]}));
         assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_err());
-        let wasm = provider_wasm(json!({"requires": ["login.interaction.v1", "login.forms.v1"]}));
+        let wasm = provider_wasm(json!({
+            "requires": ["login.interaction.v1", "login.forms.v1", "state.v1"]
+        }));
         assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_ok());
+        // v3.7.4: login.interaction.v1 requires state.v1.
+        let wasm = provider_wasm(json!({"requires": ["login.interaction.v1", "login.forms.v1"]}));
+        assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_err());
+        // v3.7.4: tasks.v1 has no chat.stream.v1 dependency.
+        let wasm =
+            provider_wasm(json!({"requires": ["tasks.v1", "clock.v1", "runtime.platform.v1"]}));
+        assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_ok());
+        // v3.7.4: resources.inbound-images.v1 requires resources.v1 + chat.stream.v1.
+        let wasm = provider_wasm(json!({
+            "requires": ["resources.inbound-images.v1", "resources.v1", "chat.stream.v1"]
+        }));
+        assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_ok());
+        let wasm = provider_wasm(json!({
+            "requires": ["resources.inbound-images.v1", "resources.v1"]
+        }));
+        assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_err());
+        // v3.7.4: login.sms.alicom4.v1 only requires login.sms.v1.
+        let wasm = provider_wasm(json!({
+            "requires": ["login.sms.alicom4.v1", "login.sms.v1", "login.forms.v1", "http.v1"]
+        }));
+        assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_ok());
+        // v3.7.4: geetest/alicom4 captcha require login.interaction.v1.
+        let wasm = provider_wasm(json!({
+            "requires": [
+                "login.captcha.geetest.v1", "login.captcha.alicom4.v1",
+                "login.interaction.v1", "login.forms.v1", "state.v1"
+            ]
+        }));
+        assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_ok());
+        let wasm = provider_wasm(json!({
+            "requires": ["login.captcha.geetest.v1", "login.forms.v1"]
+        }));
+        assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_err());
+    }
+
+    #[test]
+    fn v374_manifest_limits_and_unknown_fields_are_enforced() {
+        let pack = provider_pack("agent");
+        // concurrency range is 1..=4096 upstream.
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"concurrency": 4096}))
+        )
+        .is_ok());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"concurrency": 4097}))
+        )
+        .is_err());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"concurrency_hard_limit": 4096}))
+        )
+        .is_ok());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"concurrency_hard_limit": 0}))
+        )
+        .is_err());
+        // helpers: at most 8 ids, each <= 80 bytes, requires native.helpers.v1.
+        let requires = [
+            "native.helpers.v1",
+            "http.v1",
+            "clock.v1",
+            "runtime.platform.v1",
+        ];
+        let many: Vec<String> = (0..9).map(|index| format!("helper.{index}.v1")).collect();
+        let many_refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"requires": requires, "helpers": many_refs}))
+        )
+        .is_err());
+        let long_helper = format!("h{}", "a".repeat(80));
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"requires": requires, "helpers": [long_helper]}))
+        )
+        .is_err());
+        // origins: at most 32 upstream.
+        let many_origins: Vec<String> = (0..33)
+            .map(|index| format!("https://host{index}.example.com"))
+            .collect();
+        let many_origins_refs: Vec<&str> = many_origins.iter().map(String::as_str).collect();
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"origins": many_origins_refs}))
+        )
+        .is_err());
+        let thirty_two: Vec<String> = many_origins[..32].to_vec();
+        let thirty_two_refs: Vec<&str> = thirty_two.iter().map(String::as_str).collect();
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"origins": thirty_two_refs}))
+        )
+        .is_ok());
+        // unknown top-level wasm.json fields are rejected.
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"mystery_permission": true}))
+        )
+        .is_err());
+        // upstream-only capabilities that AIGX used to accept are gone.
+        for capability in [
+            "runtime.install_root.v1",
+            "runtime.version.v1",
+            "client_headers.v1",
+        ] {
+            assert!(PermissionPolicy::provider_from_manifests(
+                &pack,
+                &provider_wasm(json!({"requires": [capability]}))
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn v374_capabilities_are_provider_scoped() {
+        let cases: Vec<(&str, &str, Vec<&str>, Vec<&str>)> = vec![
+            (
+                "antigravity",
+                "antigravity.acp.v1",
+                vec![
+                    "accounts.cas.v1",
+                    "chat.stream.v1",
+                    "catalog.v1",
+                    "login.forms.v1",
+                ],
+                vec![],
+            ),
+            (
+                "deepseek-web",
+                "crypto.deepseek-pow.v1",
+                vec![
+                    "http.v1",
+                    "http.timeout.v1",
+                    "accounts.cas.v1",
+                    "chat.stream.v1",
+                    "clock.v1",
+                ],
+                vec![],
+            ),
+            (
+                "monkeycode-intl",
+                "crypto.monkeycode-cap.v1",
+                vec!["http.v1", "http.timeout.v1", "accounts.cas.v1", "clock.v1"],
+                vec![],
+            ),
+            (
+                "kuku",
+                "resources.cookie-file.v1",
+                vec!["accounts.cas.v1", "login.forms.v1"],
+                vec![],
+            ),
+            (
+                "chatglm",
+                "login.desktop.chatglm.v1",
+                vec!["login.forms.v1", "accounts.cas.v1"],
+                vec![],
+            ),
+            (
+                "doubaowork",
+                "http.doubao-turn.v1",
+                vec![
+                    "http.v1",
+                    "http.timeout.v1",
+                    "accounts.cas.v1",
+                    "chat.stream.v1",
+                    "request.context.v1",
+                ],
+                vec![],
+            ),
+            (
+                "catpaw",
+                "http.catpaw-turn.v1",
+                vec![
+                    "http.v1",
+                    "http.timeout.v1",
+                    "accounts.cas.v1",
+                    "chat.stream.v1",
+                    "request.context.v1",
+                ],
+                vec![],
+            ),
+            (
+                "kiro",
+                "credential.kiro-external-refresh.v1",
+                vec!["accounts.cas.v1", "accounts.identity.v1", "locks.v1"],
+                vec![],
+            ),
+        ];
+        for (provider, capability, mut requires, _) in cases {
+            requires.push(capability);
+            assert!(
+                PermissionPolicy::provider_from_manifests(
+                    &original_pack(provider),
+                    &original_wasm(&requires, &[])
+                )
+                .is_ok(),
+                "{provider} should accept {capability}"
+            );
+            assert!(
+                PermissionPolicy::provider_from_manifests(
+                    &original_pack("demo"),
+                    &original_wasm(&requires, &[])
+                )
+                .is_err(),
+                "{capability} must reject other providers"
+            );
+        }
+        // antigravity.acp.v1 requires its dependency set.
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("antigravity"),
+            &original_wasm(&["accounts.cas.v1"], &[])
+        )
+        .is_err());
+        // claim.doubao-tasks.v1 is doubaowork-only.
+        let claim = [
+            "accounts.cas.v1",
+            "accounts.identity.v1",
+            "http.v1",
+            "http.timeout.v1",
+            "claim.doubao-tasks.v1",
+        ];
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("doubaowork"),
+            &original_wasm(&claim, &[])
+        )
+        .is_ok());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("catpaw"),
+            &original_wasm(&claim, &[])
+        )
+        .is_err());
+        // helper scoping (qoder umid / client device / quwork / refresh).
+        let native = [
+            "native.helpers.v1",
+            "clock.v1",
+            "http.v1",
+            "runtime.platform.v1",
+        ];
+        for (provider, helper) in [
+            ("qoder-intl", "desktop.qoder-umid.v1"),
+            ("qwenwork", "desktop.device.qwenwork.v1"),
+            ("qwenwork-intl", "desktop.device.qwenwork-intl.v1"),
+            ("qoder", "desktop.device.qoder.v1"),
+            ("qoder-intl", "desktop.device.qoder-intl.v1"),
+            ("quwork", "desktop.device.quwork.v1"),
+        ] {
+            assert!(PermissionPolicy::provider_from_manifests(
+                &original_pack(provider),
+                &original_wasm(&native, &[helper])
+            )
+            .is_ok());
+            assert!(PermissionPolicy::provider_from_manifests(
+                &original_pack("demo"),
+                &original_wasm(&native, &[helper])
+            )
+            .is_err());
+        }
+        // desktop.refresh.<provider>.v1 needs the provider and desktop.credentials.v1.
+        let refresh = [
+            "native.helpers.v1",
+            "accounts.cas.v1",
+            "login.forms.v1",
+            "desktop.credentials.v1",
+        ];
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("kiro"),
+            &original_wasm(
+                &refresh,
+                &["desktop.credentials.kiro.v1", "desktop.refresh.kiro.v1"]
+            )
+        )
+        .is_err()); // kiro desktop.credentials reader is not wired in this host yet
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("autoclaw"),
+            &original_wasm(&native, &["desktop.refresh.autoclaw.v1"])
+        )
+        .is_err());
     }
 
     #[test]
@@ -1296,9 +1870,9 @@ mod tests {
             "abi": 1,
             "requires": ["collector.fs.v1", "clock.v1", "runtime.platform.v1"],
             "allowed_roots": [
-                {"base": "home", "rel": ".demo"},
-                {"base": "env_or_home", "env": "DEMO_HOME", "fallbackRel": ".demo"},
-                {"base": "app_config", "rel": "Demo/*/state"}
+                {"base": "home", "rel": ".demo", "kind": "cli", "label": "Demo CLI"},
+                {"base": "env_or_home", "env": "DEMO_HOME", "fallbackRel": ".demo", "kind": "cli", "label": "Demo CLI"},
+                {"base": "app_config", "rel": "Demo/*/state", "kind": "desktop", "label": "Demo Desktop"}
             ]
         });
         let policy = PermissionPolicy::collector_from_manifests(&pack, &wasm).unwrap();
@@ -1309,22 +1883,55 @@ mod tests {
             .is_err());
         assert!(PermissionPolicy::collector_from_manifests(
             &pack,
-            &json!({"abi": 1, "origins": ["https://example.com"], "allowed_roots": [{"base": "home"}]})
+            &json!({"abi": 1, "origins": ["https://example.com"], "allowed_roots": [{"base": "home", "kind": "cli", "label": "Demo"}]})
         )
         .is_err());
         assert!(PermissionPolicy::collector_from_manifests(
             &pack,
-            &json!({"abi": 1, "requires": ["http.v1"], "allowed_roots": [{"base": "home"}]})
+            &json!({"abi": 1, "requires": ["http.v1"], "allowed_roots": [{"base": "home", "kind": "cli", "label": "Demo"}]})
+        )
+        .is_err());
+        // v3.7.4: must declare collector.fs.v1 or collector.sqlite.v1.
+        assert!(PermissionPolicy::collector_from_manifests(
+            &pack,
+            &json!({"abi": 1, "requires": ["clock.v1"], "allowed_roots": [{"base": "home", "kind": "cli", "label": "Demo"}]})
         )
         .is_err());
         assert!(PermissionPolicy::collector_from_manifests(
             &pack,
-            &json!({"abi": 1, "allowed_roots": [{"base": "home", "rel": "../escape"}]})
+            &json!({"abi": 1, "requires": ["collector.sqlite.v1"], "allowed_roots": [{"base": "home", "kind": "cli", "label": "Demo"}]})
+        )
+        .is_ok());
+        // v3.7.4: allowed_roots at most 32 entries.
+        let thirty_two: Vec<Value> = (0..32)
+            .map(|_| json!({"base": "home", "kind": "cli", "label": "Demo"}))
+            .collect();
+        assert!(PermissionPolicy::collector_from_manifests(
+            &pack,
+            &json!({"abi": 1, "requires": ["collector.fs.v1"], "allowed_roots": thirty_two.clone()})
+        )
+        .is_ok());
+        let mut thirty_three = thirty_two;
+        thirty_three.push(json!({"base": "home", "kind": "cli", "label": "Demo"}));
+        assert!(PermissionPolicy::collector_from_manifests(
+            &pack,
+            &json!({"abi": 1, "requires": ["collector.fs.v1"], "allowed_roots": thirty_three})
+        )
+        .is_err());
+        // v3.7.4: kind/label must be non-empty.
+        assert!(PermissionPolicy::collector_from_manifests(
+            &pack,
+            &json!({"abi": 1, "requires": ["collector.fs.v1"], "allowed_roots": [{"base": "home"}]})
         )
         .is_err());
         assert!(PermissionPolicy::collector_from_manifests(
             &pack,
-            &json!({"abi": 1, "allowed_roots": [{"base": "home", "rel": "a/*/b/*"}]})
+            &json!({"abi": 1, "requires": ["collector.fs.v1"], "allowed_roots": [{"base": "home", "rel": "../escape", "kind": "cli", "label": "Demo"}]})
+        )
+        .is_err());
+        assert!(PermissionPolicy::collector_from_manifests(
+            &pack,
+            &json!({"abi": 1, "requires": ["collector.fs.v1"], "allowed_roots": [{"base": "home", "rel": "a/*/b/*", "kind": "cli", "label": "Demo"}]})
         )
         .is_err());
         assert!(PermissionPolicy::collector_from_manifests(
@@ -1677,5 +2284,476 @@ mod tests {
             )
         )
         .is_err());
+    }
+
+    #[test]
+    fn newer_agent2providers_manifests_validate() {
+        // Agent2Providers main (post-v3.7.2): CodeArts 0.1.3 no longer declares
+        // the retired `credential.codearts-refresh.v1`; refresh now uses
+        // http.v1 + account.update, and the sts origin was added.
+        let codearts = PermissionPolicy::provider_from_manifests(
+            &json!({
+                "id": "agent2api-wasm-codearts",
+                "version": "0.1.3",
+                "protocol": 1,
+                "provider_category": "agent",
+                "providers": [{"id": "codearts"}],
+                "entry": {"wasm32-unknown-unknown": "codearts.wasm"}
+            }),
+            &json!({
+                "abi": 1,
+                "verified": false,
+                "requires": [
+                    "http.v1", "resources.v1", "http.timeout.v1", "accounts.cas.v1",
+                    "accounts.identity.v1", "clock.v1", "random.v1", "locks.v1", "state.v1",
+                    "catalog.v1", "catalog.accounts.v1", "login.forms.v1", "errors.v1",
+                    "chat.stream.v1", "request.context.v1", "sessions.v1",
+                    "http.codearts-session.v1", "login.codearts.v1"
+                ],
+                "origins": [
+                    "https://snap-access.cn-north-4.myhuaweicloud.com",
+                    "https://opengw.developer.huaweicloud.com",
+                    "https://sts.cn-north-4.myhuaweicloud.com"
+                ],
+                "helpers": [],
+                "memory_mib": 128,
+                "concurrency": 8
+            }),
+        )
+        .unwrap();
+        assert!(codearts.allows_capability("http.codearts-session.v1"));
+        assert!(codearts
+            .authorize_provider_url("https://sts.cn-north-4.myhuaweicloud.com/v3/auth/tokens")
+            .is_ok());
+        // New raccoon manifest adds sessions.v1 and drops credentials.legacy-import.v1.
+        let raccoon = PermissionPolicy::provider_from_manifests(
+            &original_pack("raccoon"),
+            &json!({
+                "abi": 1,
+                "verified": false,
+                "requires": [
+                    "http.v1", "http.timeout.v1", "accounts.cas.v1", "accounts.identity.v1",
+                    "clock.v1", "random.v1", "locks.v1", "state.v1", "sessions.v1",
+                    "catalog.v1", "settings.v1", "settings.schema.v1",
+                    "runtime.platform.v1", "runtime.architecture.v1", "chat.stream.v1",
+                    "errors.v1", "login.forms.v1", "login.interaction.v1",
+                    "native.helpers.v1", "desktop.credentials.v1", "images.v1",
+                    "resources.v1", "resources.fetch-public.v1"
+                ],
+                "origins": ["https://xiaohuanxiong.com"],
+                "helpers": [
+                    "desktop.credentials.raccoon.v1",
+                    "desktop.refresh.raccoon.v1"
+                ],
+                "memory_mib": 128,
+                "concurrency": 8
+            }),
+        )
+        .unwrap();
+        assert!(raccoon.allows_capability("sessions.v1"));
+        assert!(!raccoon.allows_capability("credentials.legacy-import.v1"));
+    }
+
+    fn desktop_launch_declaration() -> serde_json::Value {
+        json!({
+            "version": 1,
+            "clients": [
+                {
+                    "id": "cli",
+                    "label": "Demo CLI",
+                    "platform": "windows",
+                    "switch_only": true,
+                    "executables": ["demo.exe"],
+                    "locations": [{"root": "local_app_data", "path": "Demo/bin/demo.exe"}],
+                    "identity": {"kind": "authenticode", "signers": ["Demo Inc"]},
+                    "resources": [{
+                        "id": "oauth",
+                        "label": "Demo credential",
+                        "storage": {"kind": "keyring", "target": "demo:oauth", "username": "demo"}
+                    }]
+                },
+                {
+                    "id": "cli-linux",
+                    "label": "Demo CLI Linux",
+                    "platform": "linux",
+                    "switch_only": true,
+                    "executables": ["demo"],
+                    "locations": [{"root": "home", "path": ".local/bin/demo"}],
+                    "identity": {"kind": "elf_executable"},
+                    "resources": [
+                        {
+                            "id": "oauth",
+                            "label": "Demo credential",
+                            "storage": {
+                                "kind": "json_file",
+                                "location": {"root": "home", "path": ".demo/oauth-token"},
+                                "create": true,
+                                "fields": ["token"]
+                            }
+                        },
+                        {
+                            "id": "unified_session",
+                            "label": "Unified session presence",
+                            "storage": {
+                                "kind": "presence_file",
+                                "location": {"root": "home", "path": ".demo/unified-session"}
+                            }
+                        }
+                    ]
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn v374_desktop_launch_declarations_are_validated() {
+        let pack = original_pack("demo");
+        let requires = ["accounts.cas.v1", "desktop.launch.v1"];
+        let ok = PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&requires, &[])
+                .clone_with(json!({"desktop_launch": desktop_launch_declaration()})),
+        )
+        .unwrap();
+        assert!(ok.allows_capability("desktop.launch.v1"));
+        // presence_file was added in v3.7.4: unsafe locations are rejected.
+        let mut unsafe_decl = desktop_launch_declaration();
+        unsafe_decl["clients"][1]["resources"][1]["storage"]["location"]["path"] =
+            json!(".ssh/authorized_keys");
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&requires, &[]).clone_with(json!({"desktop_launch": unsafe_decl}))
+        )
+        .is_err());
+        // keyring is Windows-only; declaring it on a Linux client is rejected.
+        let mut linux_keyring = desktop_launch_declaration();
+        linux_keyring["clients"][1]["resources"][1]["storage"] =
+            json!({"kind": "keyring", "target": "demo:linux", "username": "demo"});
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&requires, &[]).clone_with(json!({"desktop_launch": linux_keyring}))
+        )
+        .is_err());
+        // Capability and declaration must be paired.
+        assert!(
+            PermissionPolicy::provider_from_manifests(&pack, &original_wasm(&requires, &[]))
+                .is_err()
+        );
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&["accounts.cas.v1"], &[])
+                .clone_with(json!({"desktop_launch": desktop_launch_declaration()}))
+        )
+        .is_err());
+        // switch_only clients cannot declare proxy_launch.
+        let mut conflict = desktop_launch_declaration();
+        conflict["clients"][0]["proxy_launch"] = json!({"kind": "chromium_env"});
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&requires, &[]).clone_with(json!({"desktop_launch": conflict}))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn v374_managed_login_and_loopback_declarations_are_validated() {
+        let pack = original_pack("catpaw");
+        let base_requires = [
+            "accounts.cas.v1",
+            "login.forms.v1",
+            "state.v1",
+            "login.managed.v1",
+            "login.loopback.v1",
+        ];
+        let login = json!({
+            "methods": [0],
+            "loopback_profiles": ["catpaw.passport.v1"],
+            "authorization_origins": ["https://catpaw.meituan.com"]
+        });
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&base_requires, &[]).clone_with(json!({"managed_login": login.clone()}))
+        )
+        .is_ok());
+        // Loopback profiles require login.loopback.v1.
+        let without_loopback = [
+            "accounts.cas.v1",
+            "login.forms.v1",
+            "state.v1",
+            "login.managed.v1",
+        ];
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&without_loopback, &[])
+                .clone_with(json!({"managed_login": login.clone()}))
+        )
+        .is_err());
+        // Unapproved profile id.
+        let unapproved = json!({
+            "methods": [0],
+            "loopback_profiles": ["catpaw.unknown.v1"],
+            "authorization_origins": []
+        });
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&base_requires, &[]).clone_with(json!({"managed_login": unapproved}))
+        )
+        .is_err());
+        // Authorization origins must include the approved profile origin.
+        let missing_origin = json!({
+            "methods": [0],
+            "loopback_profiles": ["catpaw.passport.v1"],
+            "authorization_origins": []
+        });
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&base_requires, &[])
+                .clone_with(json!({"managed_login": missing_origin}))
+        )
+        .is_err());
+        // Custom loopback profile (v3.7.x generic OAuth callback).
+        let custom = json!({
+            "methods": [1],
+            "custom_loopback_profiles": [{
+                "id": "demo.oauth",
+                "method": 1,
+                "host": "127.0.0.1",
+                "path": "/callback",
+                "ports": [18432],
+                "authorization_origins": ["https://login.example.com"]
+            }],
+            "authorization_origins": ["https://login.example.com"]
+        });
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&base_requires, &[]).clone_with(json!({"managed_login": custom}))
+        )
+        .is_ok());
+        // require_state=false forces random port [0].
+        let custom_bad = json!({
+            "methods": [1],
+            "custom_loopback_profiles": [{
+                "id": "demo.oauth",
+                "method": 1,
+                "host": "127.0.0.1",
+                "path": "/callback",
+                "ports": [18432],
+                "authorization_origins": ["https://login.example.com"],
+                "require_state": false
+            }]
+        });
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&base_requires, &[]).clone_with(json!({"managed_login": custom_bad}))
+        )
+        .is_err());
+        // Capability and declaration must be paired.
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(&base_requires, &[])
+        )
+        .is_err());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &original_wasm(
+                &[
+                    "accounts.cas.v1",
+                    "login.forms.v1",
+                    "state.v1",
+                    "login.managed.v1",
+                    "login.loopback.v1"
+                ],
+                &[]
+            )
+            .clone_with(json!({"managed_login": json!({"methods": []})}))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn v374_account_origin_and_managed_task_declarations_are_validated() {
+        let account_origin = json!({
+            "secret_field": "baseUrl",
+            "base_path": "/v2",
+            "host_suffix": ".officeace.cn-southwest-2.huaweicloud-agentarts.com",
+            "routes": [{"method": "GET", "path": "/me"}]
+        });
+        let requires = ["http.v1", "accounts.cas.v1", "http.account-origin.v1"];
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("demo"),
+            &original_wasm(&requires, &[])
+                .clone_with(json!({"account_origin": account_origin.clone()}))
+        )
+        .is_ok());
+        // Static origins must not overlap the delegated account origin suffix.
+        let overlap = json!({
+            "abi": 1,
+            "requires": requires,
+            "origins": ["https://*.officeace.cn-southwest-2.huaweicloud-agentarts.com"],
+            "memory_mib": 64,
+            "concurrency": 8,
+            "account_origin": account_origin.clone()
+        });
+        assert!(
+            PermissionPolicy::provider_from_manifests(&original_pack("demo"), &overlap).is_err()
+        );
+        let mut overlapping_exact =
+            original_wasm(&requires, &[]).clone_with(json!({"account_origin": account_origin}));
+        overlapping_exact["origins"] =
+            json!(["https://api.officeace.cn-southwest-2.huaweicloud-agentarts.com"]);
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("demo"),
+            &overlapping_exact
+        )
+        .is_err());
+        // Capability and declaration must be paired.
+        let mut without_declaration = original_wasm(&requires, &[]);
+        without_declaration
+            .as_object_mut()
+            .unwrap()
+            .remove("account_origin");
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("demo"),
+            &without_declaration
+        )
+        .is_err());
+        let mut bad_suffix = account_origin.clone();
+        bad_suffix["host_suffix"] = json!(".example.com");
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("demo"),
+            &original_wasm(&requires, &[]).clone_with(json!({"account_origin": bad_suffix}))
+        )
+        .is_err());
+        let mut bad_method = account_origin;
+        bad_method["routes"] = json!([{"method": "DELETE", "path": "/me"}]);
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("demo"),
+            &original_wasm(&requires, &[]).clone_with(json!({"account_origin": bad_method}))
+        )
+        .is_err());
+
+        // http.managed-task.v1 needs a provider-matching monkeycode profile.
+        let managed_requires = [
+            "http.v1",
+            "accounts.cas.v1",
+            "chat.stream.v1",
+            "request.context.v1",
+            "http.managed-task.v1",
+        ];
+        let declaration = json!({"profiles": [{"profile": "monkeycode.cn.task.v1"}]});
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("monkeycode"),
+            &original_wasm(&managed_requires, &[])
+                .clone_with(json!({"managed_task": declaration.clone()}))
+        )
+        .is_ok());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("monkeycode-intl"),
+            &original_wasm(&managed_requires, &[])
+                .clone_with(json!({"managed_task": declaration.clone()}))
+        )
+        .is_err());
+        let intl = json!({"profiles": [{"profile": "monkeycode.intl.task.v1"}]});
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("monkeycode-intl"),
+            &original_wasm(&managed_requires, &[])
+                .clone_with(json!({"managed_task": intl.clone()}))
+        )
+        .is_ok());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("monkeycode"),
+            &original_wasm(&managed_requires, &[])
+        )
+        .is_err());
+        let empty = json!({"profiles": []});
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("monkeycode"),
+            &original_wasm(&managed_requires, &[]).clone_with(json!({"managed_task": empty}))
+        )
+        .is_err());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("monkeycode"),
+            &original_wasm(&managed_requires, &[]).clone_with(json!({"managed_task": null}))
+        )
+        .is_err());
+        let unknown = json!({"profiles": [{"profile": "monkeycode.us.task.v1"}]});
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("monkeycode"),
+            &original_wasm(&managed_requires, &[]).clone_with(json!({"managed_task": unknown}))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn v374_sanitize_rules_are_validated() {
+        let pack = original_pack("demo");
+        let valid = json!([
+            {"id": "rule-one", "name": "Rule One", "pattern": "secret", "replacement": "x"},
+            {
+                "id": "rule-two",
+                "name": "Regex deletion",
+                "matchType": "regex",
+                "pattern": "\\[\\d+\\]",
+                "repeat": true,
+                "roles": ["user", "assistant"]
+            }
+        ]);
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"sanitize_rules": valid}))
+        )
+        .is_ok());
+        // Invalid regex, repeat on literal, and repeat with non-empty replacement.
+        for bad in [
+            json!([{"id": "a", "name": "n", "matchType": "regex", "pattern": "("}]),
+            json!([{"id": "a", "name": "n", "pattern": "x", "repeat": true}]),
+            json!([{
+                "id": "a", "name": "n", "matchType": "regex",
+                "pattern": "x", "replacement": "y", "repeat": true
+            }]),
+            json!([{"id": "a", "name": "n", "pattern": "x", "unknown": 1}]),
+            json!([{"id": "a", "name": "n", "pattern": "x", "roles": ["bogus"]}]),
+            json!([{"id": "bad id", "name": "n", "pattern": "x"}]),
+            json!([{"id": "a", "name": "n", "pattern": "   "}]),
+        ] {
+            assert!(
+                PermissionPolicy::provider_from_manifests(
+                    &pack,
+                    &provider_wasm(json!({"sanitize_rules": bad}))
+                )
+                .is_err(),
+                "should reject {bad}"
+            );
+        }
+        // At most 32 plugin rules.
+        let rows: Vec<Value> = (0..33)
+            .map(|index| {
+                json!({
+                    "id": format!("r{index}"),
+                    "name": "Rule",
+                    "pattern": format!("p{index}")
+                })
+            })
+            .collect();
+        assert!(PermissionPolicy::provider_from_manifests(
+            &pack,
+            &provider_wasm(json!({"sanitize_rules": rows}))
+        )
+        .is_err());
+    }
+
+    trait CloneWith {
+        fn clone_with(self, extra: serde_json::Value) -> Self;
+    }
+
+    impl CloneWith for serde_json::Value {
+        fn clone_with(mut self, extra: serde_json::Value) -> Self {
+            if let (Some(target), Some(extra)) = (self.as_object_mut(), extra.as_object()) {
+                for (key, value) in extra {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+            self
+        }
     }
 }

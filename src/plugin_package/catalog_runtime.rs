@@ -21,8 +21,8 @@ use crate::plugin_runtime::auth::{
     parse_declared_model_ids, parse_models_list, METHOD_MODELS_LIST, METHOD_MODELS_REFRESH,
 };
 use crate::plugin_runtime::{
-    failure_code, global_registry, invoke_provider_auth, ProviderAuthBinding, ProviderAuthCall,
-    RuntimeFailure,
+    failure_code, global_registry, invoke_provider_auth, parse_provider_http_metadata,
+    ProviderAuthBinding, ProviderAuthCall, RuntimeFailure,
 };
 use crate::storage::FileStore;
 
@@ -30,6 +30,12 @@ const MODELS_REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 const MODELS_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn map_runtime_failure(failure: &RuntimeFailure) -> &'static str {
+    if let Some(metadata) = parse_provider_http_metadata(&failure.code) {
+        if matches!(metadata.status, 400 | 401 | 403 | 404 | 422) {
+            return "forbidden";
+        }
+        return "worker_failed";
+    }
     match failure.code.as_str() {
         failure_code::CANCELLED | failure_code::TIMEOUT | "timed_out" => "timeout",
         failure_code::NOT_READY | "runner_unavailable" => "runner_unavailable",

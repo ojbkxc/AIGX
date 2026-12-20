@@ -83,6 +83,8 @@ impl Fixture {
                 form: json!({}),
                 task: json!({ "id": "fixture" }),
                 initial_storage: BTreeMap::new(),
+                capture_state: false,
+                timeout_ms: None,
             },
         })
     }

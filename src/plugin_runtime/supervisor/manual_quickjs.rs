@@ -164,6 +164,8 @@ fn handoff<S: Isolated>(
             form: json!({}),
             task: json!({"id":grant.binding.plugin}),
             initial_storage: BTreeMap::new(),
+            capture_state: false,
+            timeout_ms: None,
         },
     };
     ensure!(grant.expires_ms > now_ms()?, "manual action expired");

@@ -93,6 +93,12 @@ pub enum RunPayload {
         form: Value,
         task: Value,
         initial_storage: std::collections::BTreeMap<String, String>,
+        /// Return the `aigx_task_state` envelope (v3.7.4 task state capture).
+        #[serde(default)]
+        capture_state: bool,
+        /// Per-job timeout override in milliseconds (1..=300000).
+        #[serde(default)]
+        timeout_ms: Option<u64>,
     },
 }
 
@@ -150,7 +156,12 @@ impl RunJob {
                 }
                 Ok(())
             }
-            RunPayload::Task { script, .. } => {
+            RunPayload::Task {
+                script,
+                initial_storage,
+                timeout_ms,
+                ..
+            } => {
                 if self.family != PluginFamily::QuickJsTask {
                     return Err(RuntimeFailure::protocol(
                         "task payload used for non-task family",
@@ -159,6 +170,13 @@ impl RunJob {
                 if script.is_empty() || script.len() > TASK_SCRIPT_MAX_BYTES {
                     return Err(RuntimeFailure::protocol(
                         "task script is empty or exceeds 256 KiB",
+                    ));
+                }
+                super::task::validate_initial_storage_map(initial_storage)
+                    .map_err(|message| RuntimeFailure::protocol(message))?;
+                if timeout_ms.is_some_and(|ms| !(1..=300_000).contains(&ms)) {
+                    return Err(RuntimeFailure::protocol(
+                        "task timeout_ms must be within 1..=300000",
                     ));
                 }
                 Ok(())

@@ -16,7 +16,9 @@ use rquickjs::function::Async;
 use rquickjs::{async_with, AsyncContext, AsyncRuntime, Function, Promise};
 use serde_json::{json, Value};
 
-use super::host::{crypto_helper, HostBridge, HostCallRequest, TaskHost};
+use super::host::{
+    crypto_helper, HostBridge, HostCallRequest, TaskHost, MAX_STORAGE_BYTES, MAX_STORAGE_KEYS,
+};
 use super::limits::{ResourceLimits, TASK_SCRIPT_MAX_BYTES};
 use super::policy::PermissionPolicy;
 use super::registry::PluginRunner;
@@ -188,6 +190,119 @@ impl TaskRunInput {
     }
 }
 
+/// Per-invocation task options parsed from `InvocationRequest::params`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TaskInvocationOptions {
+    pub(crate) initial_storage: BTreeMap<String, String>,
+    pub(crate) capture_state: bool,
+}
+
+fn invalid_task_request(message: impl Into<String>) -> RuntimeFailure {
+    RuntimeFailure::new(failure_code::INVALID_REQUEST, message, false)
+}
+
+/// Validate the bounded `initial_storage` map (≤256 keys, key 1..=128 without
+/// control characters, combined key+value bytes ≤256 KiB).
+pub(crate) fn validate_initial_storage_map(map: &BTreeMap<String, String>) -> Result<(), String> {
+    if map.len() > MAX_STORAGE_KEYS {
+        return Err(format!(
+            "initial_storage allows at most {MAX_STORAGE_KEYS} keys"
+        ));
+    }
+    let mut total = 0usize;
+    for (key, value) in map {
+        if key.is_empty() || key.len() > 128 || key.chars().any(char::is_control) {
+            return Err(
+                "initial_storage keys must be 1..=128 characters without control characters"
+                    .to_string(),
+            );
+        }
+        total = total.saturating_add(key.len()).saturating_add(value.len());
+        if total > MAX_STORAGE_BYTES {
+            return Err("initial_storage exceeds the 256 KiB storage limit".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Parse optional `initial_storage` and `capture_state` task invocation params.
+pub(crate) fn parse_task_invocation_options(
+    params: &Value,
+) -> Result<TaskInvocationOptions, RuntimeFailure> {
+    let capture_state = match params.get("capture_state") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(invalid_task_request("capture_state must be a boolean")),
+    };
+    let initial_storage = match params.get("initial_storage") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(Value::Object(rows)) => {
+            let mut map = BTreeMap::new();
+            for (key, value) in rows {
+                let Some(text) = value.as_str() else {
+                    return Err(invalid_task_request(
+                        "initial_storage values must be strings",
+                    ));
+                };
+                map.insert(key.clone(), text.to_string());
+            }
+            validate_initial_storage_map(&map).map_err(invalid_task_request)?;
+            map
+        }
+        Some(_) => return Err(invalid_task_request("initial_storage must be an object")),
+    };
+    Ok(TaskInvocationOptions {
+        initial_storage,
+        capture_state,
+    })
+}
+
+/// Build the `capture_state` envelope returned by task invocations.
+pub(crate) fn task_state_envelope(result: Value, host: &TaskHost) -> Value {
+    let (storage_dirty, storage) = host
+        .storage_snapshot()
+        .unwrap_or_else(|| (false, BTreeMap::new()));
+    let logs: Vec<Value> = host
+        .logs()
+        .entries()
+        .into_iter()
+        .map(|(level, message)| json!({ "level": level, "message": message }))
+        .collect();
+    json!({
+        "aigx_task_state": {
+            "storage": storage,
+            "storage_dirty": storage_dirty,
+            "logs": logs,
+        },
+        "result": result,
+    })
+}
+
+/// A2A v3.7.4 `ctx.task` metadata: keep caller fields and fill upstream
+/// defaults (`pluginId`, `trigger`, `action`, RFC3339 `triggerTime`).
+fn normalize_task_meta(spec_id: &str, action: Option<&str>, task: &Value) -> Value {
+    let mut map = match task.as_object() {
+        Some(rows) => rows.clone(),
+        None => serde_json::Map::new(),
+    };
+    map.entry("pluginId".to_string())
+        .or_insert_with(|| json!(spec_id));
+    map.entry("trigger".to_string()).or_insert_with(|| {
+        json!(if action.is_some() {
+            "action"
+        } else {
+            "schedule"
+        })
+    });
+    if let Some(action_id) = action {
+        map.entry("action".to_string())
+            .or_insert_with(|| json!(action_id));
+    }
+    map.entry("triggerTime".to_string())
+        .or_insert_with(|| json!(chrono::Utc::now().to_rfc3339()));
+    Value::Object(map)
+}
+
 impl QuickJsTaskRunner {
     pub fn new(spec: TaskSpec) -> Self {
         let limits = ResourceLimits::quickjs_task(spec.default_timeout);
@@ -251,11 +366,7 @@ impl QuickJsTaskRunner {
                 false,
             ));
         }
-        let task_meta = if input.task.is_object() {
-            input.task.clone()
-        } else {
-            json!({})
-        };
+        let task_meta = normalize_task_meta(&self.spec.id, input.action.as_deref(), &input.task);
         let meta = json!({ "form": input.form, "task": task_meta });
         let meta_json = serde_json::to_string(&meta)
             .map_err(|_| RuntimeFailure::protocol("task context cannot be serialized"))?;
@@ -447,6 +558,8 @@ impl PluginRunner for QuickJsTaskRunner {
             .get("task")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        let options = parse_task_invocation_options(&request.params)?;
+        let capture_state = options.capture_state;
         let input = TaskRunInput {
             action,
             form,
@@ -454,8 +567,13 @@ impl PluginRunner for QuickJsTaskRunner {
             timeout: Some(request.timeout),
             cancel: request.cancel,
         };
-        let host = self.task_host(BTreeMap::new());
-        self.run_task(input, host).await
+        let host = self.task_host(options.initial_storage);
+        let result = self.run_task(input, host.clone()).await?;
+        if capture_state {
+            Ok(task_state_envelope(result, &host))
+        } else {
+            Ok(result)
+        }
     }
 }
 
@@ -1248,5 +1366,137 @@ mod tests {
             .unwrap();
         assert_eq!(result, json!({"ok": true}));
         let _ = runner.task_host(BTreeMap::new());
+    }
+
+    #[tokio::test]
+    async fn invoke_capture_state_returns_envelope_with_seeded_storage() {
+        let runner = QuickJsTaskRunner::new(spec(
+            "export async function onSchedule(ctx) {\n\
+             const seed = await ctx.storage.get('seed');\n\
+             await ctx.storage.set('leaf', seed + '!');\n\
+             ctx.log('ran', ctx.task.pluginId);\n\
+             return { ok: true, seed };\n\
+             }",
+        ));
+        let result = runner
+            .invoke(
+                InvocationRequest::new(
+                    "onSchedule",
+                    json!({
+                        "form": {},
+                        "task": {"id": "job-1", "name": "daily"},
+                        "initial_storage": {"seed": "s"},
+                        "capture_state": true
+                    }),
+                    Duration::from_secs(3),
+                ),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["result"], json!({"ok": true, "seed": "s"}));
+        let state = &result["aigx_task_state"];
+        assert_eq!(state["storage"], json!({"seed": "s", "leaf": "s!"}));
+        assert_eq!(state["storage_dirty"], json!(true));
+        assert_eq!(
+            state["logs"],
+            json!([{"level": "log", "message": "ran demo-task"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn invoke_fills_task_meta_defaults_and_validates_capture_options() {
+        let runner = QuickJsTaskRunner::new(spec(
+            "export async function onAction(action, ctx) { return { action, task: ctx.task }; }",
+        ));
+        let result = runner
+            .invoke(
+                InvocationRequest::new(
+                    "onAction",
+                    json!({
+                        "action": "go",
+                        "form": {},
+                        "task": {"id": "job-1", "triggerTime": "fixed"}
+                    }),
+                    Duration::from_secs(3),
+                ),
+                None,
+            )
+            .await
+            .unwrap();
+        let task = &result["task"];
+        assert_eq!(task["id"], json!("job-1"));
+        assert_eq!(task["pluginId"], json!("demo-task"));
+        assert_eq!(task["trigger"], json!("action"));
+        assert_eq!(task["action"], json!("go"));
+        assert_eq!(task["triggerTime"], json!("fixed"));
+
+        let bad_capture = runner
+            .invoke(
+                InvocationRequest::new(
+                    "onSchedule",
+                    json!({"capture_state": "yes"}),
+                    Duration::from_secs(3),
+                ),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(bad_capture.code, failure_code::INVALID_REQUEST);
+        let bad_storage = runner
+            .invoke(
+                InvocationRequest::new(
+                    "onSchedule",
+                    json!({"initial_storage": {"k": 1}}),
+                    Duration::from_secs(3),
+                ),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(bad_storage.code, failure_code::INVALID_REQUEST);
+        let bad_key = runner
+            .invoke(
+                InvocationRequest::new(
+                    "onSchedule",
+                    json!({"initial_storage": {"": "v"}}),
+                    Duration::from_secs(3),
+                ),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(bad_key.code, failure_code::INVALID_REQUEST);
+        let bad_total = runner
+            .invoke(
+                InvocationRequest::new(
+                    "onSchedule",
+                    json!({"initial_storage": {"k": "x".repeat(MAX_STORAGE_BYTES + 1)}}),
+                    Duration::from_secs(3),
+                ),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(bad_total.code, failure_code::INVALID_REQUEST);
+        // initial_storage without capture_state seeds the run and returns the
+        // raw script result without an envelope.
+        let raw = runner
+            .invoke(
+                InvocationRequest::new(
+                    "onAction",
+                    json!({
+                        "action": "go",
+                        "task": {},
+                        "initial_storage": {"k": "v"}
+                    }),
+                    Duration::from_secs(3),
+                ),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(raw.get("aigx_task_state").is_none());
+        assert_eq!(raw["action"], json!("go"));
     }
 }

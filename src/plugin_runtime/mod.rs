@@ -40,6 +40,7 @@ pub mod ipc;
 pub mod limits;
 mod magpie_identity_contract;
 mod magpie_session;
+mod manifest_declarations;
 pub mod policy;
 mod provider_checkin_evidence;
 pub mod registry;
@@ -92,6 +93,8 @@ pub use registry::{
 #[allow(unused_imports)]
 pub use supervisor::ProcessRunner;
 pub(crate) use supervisor::{run_worker, worker_mode};
+#[allow(unused_imports)]
+pub use wasm::{parse_provider_http_metadata, ProviderHttpErrorMetadata, PROVIDER_HTTP_PREFIX};
 
 /// Pinned compatibility baseline used by manifests and docs.
 pub const A2A_COMPAT_BASELINE: &str = "Agent2API v3.7.2 d11b649bac0042cc5afbe8e0b36de5fedfd6f8db";

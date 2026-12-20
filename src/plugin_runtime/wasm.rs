@@ -9,6 +9,7 @@
 //! - guest replies/envelopes are length-checked and range-checked.
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -31,6 +32,78 @@ use super::{
 const ABI_VERSION: i32 = 1;
 const YIELD_INTERVAL: u64 = 100_000;
 const WASM_V1_HEADER: [u8; 8] = *b"\0asm\x01\0\0\0";
+
+/// Wire prefix for structured plugin HTTP error metadata (A2A v3.7.4
+/// `wasm/errors.rs`). The JSON payload carries `{status, code, upstreamCode,
+/// resetAt, credentialScope}`.
+pub const PROVIDER_HTTP_PREFIX: &str = "provider_http:";
+const MAX_PLUGIN_ERROR_MESSAGE_BYTES: usize = 16 * 1024;
+const MAX_PLUGIN_ERROR_CODE_BYTES: usize = 4096;
+const MAX_PROVIDER_HTTP_METADATA_BYTES: usize = 16 * 1024;
+const MAX_SAFE_TIMESTAMP_MS: i64 = (1_i64 << 53) - 1;
+
+/// Structured `provider_http:<json>` metadata for plugin-returned HTTP errors.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHttpErrorMetadata {
+    pub status: u16,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default, alias = "upstream_code")]
+    pub upstream_code: Option<i64>,
+    #[serde(default, alias = "reset_at")]
+    pub reset_at: Option<i64>,
+    #[serde(default, alias = "credential_scope")]
+    pub credential_scope: Option<String>,
+}
+
+/// Decode `provider_http:<json>` metadata from a runtime failure code.
+pub fn parse_provider_http_metadata(code: &str) -> Option<ProviderHttpErrorMetadata> {
+    let payload = code.strip_prefix(PROVIDER_HTTP_PREFIX)?;
+    if payload.is_empty() || payload.len() > MAX_PROVIDER_HTTP_METADATA_BYTES {
+        return None;
+    }
+    let metadata: ProviderHttpErrorMetadata = serde_json::from_str(payload).ok()?;
+    (400..600).contains(&metadata.status).then_some(metadata)
+}
+
+fn credential_scope_allowed(scope: &str) -> bool {
+    matches!(
+        scope,
+        "account"
+            | "provider"
+            | "local"
+            | "source"
+            | "session"
+            | "subscription"
+            | "oauth"
+            | "api"
+            | "credential"
+            | "refresh"
+            | "token"
+            | "model"
+            | "request"
+            | "usage"
+            | "none"
+            | "unknown"
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginErrorEnvelope {
+    message: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    status: Option<u16>,
+    #[serde(default)]
+    upstream_code: Option<i64>,
+    #[serde(default)]
+    reset_at: Option<i64>,
+    #[serde(default)]
+    credential_scope: Option<String>,
+}
 
 struct RuntimeLimiter {
     store: StoreLimits,
@@ -786,21 +859,51 @@ fn decode_reply_envelope(bytes: &[u8]) -> Result<Value, RuntimeFailure> {
         return Err(wasm_failure("Wasm reply must be a JSON object"));
     };
     if let Some(error) = obj.get("error") {
-        let code = error
-            .get("code")
-            .and_then(Value::as_str)
-            .filter(|code| !code.is_empty() && code.len() <= 64)
-            .unwrap_or(failure_code::HOST_CALL)
-            .to_string();
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("plugin returned an error")
-            .chars()
-            .take(1024)
-            .collect::<String>();
+        // A2A v3.7.4 `wasm/errors.rs`: strict error envelope validation.
+        let invalid = || wasm_failure("Wasm plugin returned an invalid error envelope");
+        let parsed: PluginErrorEnvelope =
+            serde_json::from_value(error.clone()).map_err(|_| invalid())?;
+        if parsed.message.len() > MAX_PLUGIN_ERROR_MESSAGE_BYTES
+            || parsed
+                .code
+                .as_ref()
+                .is_some_and(|code| code.len() > MAX_PLUGIN_ERROR_CODE_BYTES)
+            || parsed.reset_at.is_some_and(|reset| {
+                !(0..=MAX_SAFE_TIMESTAMP_MS).contains(&reset)
+                    || chrono::DateTime::from_timestamp_millis(reset).is_none()
+            })
+            || parsed
+                .credential_scope
+                .as_deref()
+                .is_some_and(|scope| !credential_scope_allowed(scope))
+        {
+            return Err(invalid());
+        }
+        if let Some(status) = parsed.status {
+            if !(400..600).contains(&status) {
+                return Err(invalid());
+            }
+            let metadata = ProviderHttpErrorMetadata {
+                status,
+                code: parsed.code,
+                upstream_code: parsed.upstream_code,
+                reset_at: parsed.reset_at,
+                credential_scope: parsed.credential_scope,
+            };
+            let payload = serde_json::to_string(&metadata).map_err(|_| invalid())?;
+            let retryable = status == 408 || status == 429 || status >= 500;
+            return Err(RuntimeFailure::new(
+                format!("{PROVIDER_HTTP_PREFIX}{payload}"),
+                parsed.message,
+                retryable,
+            ));
+        }
+        let code = parsed
+            .code
+            .filter(|code| !code.is_empty())
+            .unwrap_or_else(|| failure_code::HOST_CALL.to_string());
         let retryable = matches!(code.as_str(), "timeout" | "io" | "failed");
-        return Err(RuntimeFailure::new(code, message, retryable));
+        return Err(RuntimeFailure::new(code, parsed.message, retryable));
     }
     obj.get("result")
         .cloned()
@@ -1305,7 +1408,7 @@ mod tests {
             &json!({
                 "abi": 1,
                 "requires": ["collector.fs.v1"],
-                "allowed_roots": [{"base": "home", "rel": ".demo"}]
+                "allowed_roots": [{"base": "home", "rel": ".demo", "kind": "cli", "label": "Demo CLI"}]
             }),
         )
         .unwrap();
@@ -1325,5 +1428,63 @@ mod tests {
         assert!(!gate.allow_host_method("http.open"));
         assert_eq!(module.family(), PluginFamily::LocalCollector);
         assert_eq!(module.module_digest().len(), 64);
+    }
+
+    #[test]
+    fn error_envelope_status_maps_to_provider_http_metadata() {
+        let err = decode_reply_envelope(br#"{"error":{"message":"invalid phone","status":400}}"#)
+            .unwrap_err();
+        assert_eq!(err.message, "invalid phone");
+        assert!(!err.retryable);
+        let metadata = parse_provider_http_metadata(&err.code).expect("provider_http metadata");
+        assert_eq!(metadata.status, 400);
+        assert_eq!(metadata.code, None);
+        assert_eq!(metadata.upstream_code, None);
+        assert_eq!(metadata.reset_at, None);
+        assert_eq!(metadata.credential_scope, None);
+        assert!(err.code.starts_with(PROVIDER_HTTP_PREFIX));
+
+        let rate = decode_reply_envelope(
+            br#"{"error":{"message":"limited","status":429,"code":"rate_limited","upstream_code":42,"reset_at":1760000000000,"credential_scope":"account"}}"#,
+        )
+        .unwrap_err();
+        assert!(rate.retryable);
+        let metadata = parse_provider_http_metadata(&rate.code).unwrap();
+        assert_eq!(metadata.status, 429);
+        assert_eq!(metadata.code.as_deref(), Some("rate_limited"));
+        assert_eq!(metadata.upstream_code, Some(42));
+        assert_eq!(metadata.reset_at, Some(1_760_000_000_000));
+        assert_eq!(metadata.credential_scope.as_deref(), Some("account"));
+    }
+
+    #[test]
+    fn error_envelope_codes_and_strict_validation_match_v374() {
+        let coded = decode_reply_envelope(
+            br#"{"error":{"message":"denied","code":"invalid_credentials"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(coded.code, "invalid_credentials");
+        assert_eq!(coded.message, "denied");
+        let uncoded = decode_reply_envelope(br#"{"error":{"message":"boom"}}"#).unwrap_err();
+        assert_eq!(uncoded.code, failure_code::HOST_CALL);
+        for bad in [
+            br#"{"error":{"message":"x","unknown":1}}"#.as_slice(),
+            br#"{"error":{"message":"x","status":399}}"#.as_slice(),
+            br#"{"error":{"message":"x","status":600}}"#.as_slice(),
+            br#"{"error":{"status":400}}"#.as_slice(),
+            br#"{"error":{"message":"x","status":400,"reset_at":-1}}"#.as_slice(),
+            br#"{"error":{"message":"x","status":400,"reset_at":9223372036854775807}}"#.as_slice(),
+            br#"{"error":{"message":"x","status":400,"credential_scope":"secret"}}"#.as_slice(),
+        ] {
+            let err = decode_reply_envelope(bad).unwrap_err();
+            assert_eq!(
+                err.code,
+                failure_code::PROTOCOL,
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        let ok = decode_reply_envelope(br#"{"result":{"ok":true}}"#).unwrap();
+        assert_eq!(ok, json!({"ok": true}));
     }
 }
