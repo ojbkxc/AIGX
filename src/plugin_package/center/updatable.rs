@@ -135,7 +135,7 @@ pub(super) fn assess_install(
         return PluginUpdateAssessment::without_update(plugin_id, UpdateStatus::SnapshotStale);
     }
     if let Some(discovery) = &snapshot.upstream_discovery {
-        return assess_feed_install(install, current, source, snapshot, discovery);
+        return assess_feed_install(install, current, source, snapshot, discovery, previews);
     }
     let Some(entry) = snapshot
         .entries
@@ -213,6 +213,7 @@ fn assess_feed_install(
     source: &SourceConfig,
     snapshot: &Snapshot,
     discovery: &UpstreamDiscovery,
+    previews: &BTreeMap<String, PreviewRecord>,
 ) -> PluginUpdateAssessment {
     let plugin_id = install.plugin_id.as_str();
     let Some(package) = discovery
