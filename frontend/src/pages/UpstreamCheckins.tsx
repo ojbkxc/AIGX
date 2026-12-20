@@ -4,13 +4,31 @@ import { useTranslation } from 'react-i18next';
 import AsyncCheckinProgress, { type BatchMonitor } from '../components/AsyncCheckinProgress';
 import CheckinBatch from '../components/CheckinBatch';
 import CheckinRetainedHistory from '../components/CheckinRetainedHistory';
-import PluginAccountCheckin, { fetchCheckinIndex } from '../components/PluginAccountCheckin';
+import PluginAccountCheckin, { fetchCheckinIndex, readCheckinSchedule } from '../components/PluginAccountCheckin';
 import { Badge, Button, Card, Input, Select, SkeletonList } from '../components/ui';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../lib/pluginStatus';
 import { CHECKIN_ACCOUNT_STATUSES, checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../lib/checkinAccountStatus';
 
 type Index = Awaited<ReturnType<typeof fetchCheckinIndex>>;
 const OCCURRENCES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected'] as const;
+
+function CheckinScheduleBadge({ row, details = false }: { row: Index['accounts'][number]; details?: boolean }) {
+  const { t } = useTranslation();
+  const schedule = readCheckinSchedule(row);
+  const labels = {
+    legacy_active: t('自动签到已开启'),
+    legacy_disabled: t('自动签到关闭'),
+    window_active: t('每日签到时段已开启'),
+    window_disabled: t('每日签到时段未启用。'),
+    unconfigured: t('未配置'),
+    unknown: t('签到计划状态未知'),
+  };
+  return <><Badge>{labels[schedule.state]}</Badge>
+    {details && schedule.timezone && <span className="break-all">
+      {schedule.cron && <><code>{schedule.cron}</code> · </>}{schedule.timezone}
+    </span>}
+  </>;
+}
 
 export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: BatchMonitor } = {}) {
   const { t } = useTranslation();
@@ -83,8 +101,7 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
             <Link to={'?tab=plans&account=' + encodeURIComponent(row.account_id)} className="break-all underline">
               {row.plugin_id} · <code>{row.account_id}</code>
             </Link>
-            <Badge>{!row.plan.exists ? t('未配置') : row.plan.auto_enabled ? t('自动签到已开启') : t('自动签到关闭')}</Badge>
-            {row.plan.exists && <span><code>{row.plan.cron}</code> · {row.plan.timezone}</span>}
+            <CheckinScheduleBadge row={row} details />
             {!row.account_active && <Badge>{t('已撤销')}</Badge>}
           </li>)}
         </ul> : <>
@@ -116,7 +133,7 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
           <span>{checkinAccountStatusHint(derived, t)}</span>
           <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
           {!row.account_active && <Badge>{t('已撤销')}</Badge>}
-          <span>{row.plan.auto_enabled ? t('自动签到已开启') : t('自动签到关闭')}</span>
+          <CheckinScheduleBadge row={row} />
           {rawVisible && row.latest && <span>{row.latest.occurrence_day} · {checkinOccurrenceLabel(row.latest.status, t)}</span>}
           {rawVisible && row.latest?.verification && <span>{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}
         </>;}}</CheckinBatch>

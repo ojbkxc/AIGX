@@ -85,7 +85,7 @@ describe('PluginProviderGallery', () => {
     render(<PluginProviderGallery rows={withoutUpdates} />)
     const status = screen.getByRole('combobox', { name: '安装状态' })
     expect(within(status).queryByRole('option', { name: '可更新' })).toBeNull()
-    expect(within(status).getAllByRole('option').map(option => option.textContent)).toEqual(['全部状态', '已安装', '未安装'])
+    expect(within(status).getAllByRole('option').map(option => option.textContent)).toEqual(['全部状态', '已安装', '未安装', '安装状态未确认'])
   })
 
   it('offers the updatable filter and badge only when rows carry real update evidence', () => {
@@ -98,4 +98,20 @@ describe('PluginProviderGallery', () => {
     fireEvent.change(status, { target: { value: 'updatable' } })
     expect(screen.getAllByRole('listitem')).toHaveLength(1)
   })
+
+  it('labels and filters unknown rows separately, and removes missing when the selected scope has no negative evidence', () => {
+    render(<PluginProviderGallery rows={rows} />)
+    const status = screen.getByRole('combobox', { name: '安装状态' })
+    expect(within(screen.getByText('Beta').closest('li')!).getByText('未安装')).toBeTruthy()
+    expect(within(screen.getByText('Delta').closest('li')!).getByText('安装状态未确认')).toBeTruthy()
+    fireEvent.change(status, { target: { value: 'unknown' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(3)
+    expect(screen.queryByText('Beta')).toBeNull()
+    fireEvent.change(status, { target: { value: 'missing' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Magpie' }))
+    expect(within(status).queryByRole('option', { name: '未安装' })).toBeNull()
+    expect(status).toHaveProperty('value', 'all')
+    expect(screen.getAllByRole('listitem')).toHaveLength(2)
+  })
+
 })

@@ -40,6 +40,14 @@ export default function PluginInstallations(): JSX.Element {
             query.set('entry', target.entry);
             return query;
           }, { replace: true, state: null });
+        }} onDismissLinkedDetail={(source, entry) => {
+          if (params.get('source') !== source || params.get('entry') !== entry) return;
+          setParams(current => {
+            const query = new URLSearchParams(current);
+            query.delete('source');
+            query.delete('entry');
+            return query;
+          }, { replace: true });
         }} />
     </>
   );

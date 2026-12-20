@@ -8,18 +8,23 @@ const OFFICIAL = 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json
 
 type ReleaseIdentity = { version: string; sha256: string; size: number };
 
-function installedEvidence(installs: readonly PluginInstall[], id: string, sourceId: string,
-  releases: readonly ReleaseIdentity[]) {
-  const record = installs.find(item => item.plugin_id === id && item.state !== 'uninstalled');
-  if (!record) return undefined;
-  for (const release of releases) {
+function exactInstalled(installs: readonly PluginInstall[], id: string, sourceId: string,
+  releases: readonly (ReleaseIdentity | undefined)[]) {
+  const record = installs.find(item => item.plugin_id === id);
+  // An uninstall tombstone has no source/archive identity. Do not inherit
+  // its negative status on a newer or competing source's catalog entry.
+  if (!record || record.state === 'uninstalled' || releases.length === 0) return undefined;
+  const exact = releases.map(release => {
+    if (!release) return undefined;
     const version = record.versions[release.version];
-    if (version?.installed && version.source_id === sourceId && version.archive_sha256 === release.sha256
-        && version.archive_bytes === release.size) {
-      return { record, version };
-    }
-  }
-  return undefined;
+    return version?.version === release.version && version.source_id === sourceId
+      && version.archive_sha256 === release.sha256 && version.archive_bytes === release.size
+      ? version.installed : undefined;
+  });
+  // A row represents the package, not a single release. A known installed
+  // release wins; missing is certain only when every displayed release is known not installed.
+  if (exact.includes(true)) return true;
+  return exact.every(value => value === false) ? false : undefined;
 }
 
 /**
@@ -29,18 +34,19 @@ function installedEvidence(installs: readonly PluginInstall[], id: string, sourc
  * mismatched evidence stays unknown instead of claiming an update.
  */
 function hasUpdateEvidence(installs: readonly PluginInstall[], id: string, sourceId: string,
-  releases: readonly ReleaseIdentity[]): boolean {
-  const record = installs.find(item => item.plugin_id === id && item.state !== 'uninstalled');
+  releases: readonly (ReleaseIdentity | undefined)[]): boolean {
+  const record = installs.find(item => item.plugin_id === id);
   if (!record || record.state !== 'enabled' || record.updatable !== true || !record.update) return false;
   const update = record.update;
   if (record.active_version === null || update.current_version !== record.active_version) return false;
   if (update.source_id !== sourceId || update.candidate_version === record.active_version) return false;
   const active = record.versions[record.active_version];
   if (!active?.installed || active.version !== record.active_version || active.source_id !== sourceId) return false;
-  const installedMatches = releases.some(release => release.version === active.version
+  const candidates = releases.filter((release): release is ReleaseIdentity => release !== undefined);
+  const installedMatches = candidates.some(release => release.version === active.version
     && release.sha256 === active.archive_sha256 && release.size === active.archive_bytes);
   if (!installedMatches) return false;
-  return releases.some(release => release.version === update.candidate_version
+  return candidates.some(release => release.version === update.candidate_version
     && release.sha256 === update.archive_sha256 && release.size === update.archive_bytes);
 }
 
@@ -125,14 +131,14 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
       const tier = feed.feed_kind === 'official' ? 'official' : 'community';
       for (const entry of feed.packages) {
         if (entry.family !== 'agent' && entry.family !== 'web') continue;
-        const releases = entry.releases.flatMap(release => release.artifact ? [release.artifact] : []);
-        const versions = [...new Set(releases.map(release => release.version))];
+        const releases = entry.releases.map(release => release.artifact);
+        const versions = [...new Set(releases.flatMap(release => release ? [release.version] : []))];
         rows.push({
           id: JSON.stringify(['a2a', source.id, entry.id]), sourceId: source.id, entryId: entry.id,
           name: entry.name, searchTerms: [entry.id], ecosystem: 'a2a', sourceName: source.id, tier,
           ...(tier === 'official' && source.url === OFFICIAL ? {trust: 'verified'} : {}),
           version: versions.length === 1 ? versions[0] : undefined,
-          installed: installedEvidence(installs, entry.id, source.id, releases) ? true : undefined,
+          installed: exactInstalled(installs, entry.id, source.id, releases),
           // Discovery-only snapshots never carry verified native previews, so
           // they stay non-updatable (fail-closed).
         });
@@ -144,7 +150,7 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
           id: JSON.stringify(['custom', source.id, entry.id]), sourceId: source.id, entryId: entry.id,
           name: entry.name ?? entry.id, searchTerms: [entry.id], ecosystem:'custom', sourceName: source.id,
           version: entry.releases.length === 1 ? entry.releases[0].version : undefined,
-          installed: installedEvidence(installs, entry.id, source.id, entry.releases) ? true : undefined,
+          installed: exactInstalled(installs, entry.id, source.id, entry.releases),
           ...(hasUpdateEvidence(installs, entry.id, source.id, entry.releases) ? {updatable: true} : {}),
         });
       }

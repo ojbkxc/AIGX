@@ -145,11 +145,12 @@ async function fetchLists(signal: AbortSignal): Promise<Lists> {
 
 export type PluginEcosystem = PluginProviderGalleryEcosystem;
 
-export default function PluginCenter({ autoOpen = false, initialGroup = 'all', initialEcosystem = 'all', onEcosystemChange, magpieContract, detailSource, detailEntry, detailLock, onResolvedDetail }: {
+export default function PluginCenter({ autoOpen = false, initialGroup = 'all', initialEcosystem = 'all', onEcosystemChange, magpieContract, detailSource, detailEntry, detailLock, onResolvedDetail, onDismissLinkedDetail }: {
   autoOpen?: boolean; initialGroup?: CatalogFilter['group']; initialEcosystem?: PluginEcosystem;
   onEcosystemChange?: (next: PluginEcosystem) => void;
   magpieContract?: MagpieInventoryContract; detailSource?: string; detailEntry?: string; detailLock?: unknown;
   onResolvedDetail?: (target: NonNullable<ReturnType<typeof resolvePluginDetailTarget>>) => void;
+  onDismissLinkedDetail?: (source: string, entry: string) => void;
 }): JSX.Element {
   const { t, i18n } = useTranslation();
   const prefix = useId();
@@ -642,6 +643,15 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
     sources: magpieContract.sources.filter(source => source.id === magpieTarget.sourceId),
   } : undefined;
   const dismissGalleryDetail = () => { setGalleryId(''); setPreview(null); setAckUnsigned(false); setConfirmPermission(false); };
+  const closeGalleryDetail = () => {
+    if (pending) return;
+    dismissGalleryDetail();
+    if (galleryTarget && detailSource && detailEntry &&
+        galleryTarget.ecosystem === initialEcosystem &&
+        galleryTarget.sourceId === detailSource && galleryTarget.entryId === detailEntry) {
+      onDismissLinkedDetail?.(detailSource, detailEntry);
+    }
+  };
   const snapshot = activeSource?.snapshot ?? null;
   const catalogFilter = catalogSearch && catalogSearch.source === activeSource?.id
     ? catalogSearch.filter : { ...DEFAULT_CATALOG_FILTER, group: initialGroup };
@@ -1132,7 +1142,7 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
           </>
         )}
       </div>
-      <Modal open={!!galleryTarget} onClose={dismissGalleryDetail} title={galleryTarget?.name} size="lg" disabledClose={pending}>
+      <Modal open={!!galleryTarget} onClose={closeGalleryDetail} title={galleryTarget?.name} size="lg" disabledClose={pending}>
         {nativeTarget && <>
           <div role="status">{notice}</div>
           {error && <p role="alert">{error}</p>}

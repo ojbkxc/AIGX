@@ -3,15 +3,51 @@ import type { CatalogRelease, PermissionSet, PluginInstall, PluginSource, Versio
 import type { MagpieInventoryContract } from './MagpieInventory';
 import { comparePluginVersions, pluginGalleryRows } from './pluginGalleryRows';
 
+const id = 'fixture-plugin';
+const sha256 = 'a'.repeat(64);
+const size = 100;
+const release = { version: '1.0.0', sha256, size };
+const future = { version: '2.0.0', sha256: 'b'.repeat(64), size: 200 };
+const source = (releases = [release]) => ({
+  id: 'source-a', snapshot: { entries: [{ id, category: 'agent', releases }] },
+}) as PluginSource;
+const version = (installed: boolean, patch: Partial<VersionRecord> = {}) => ({
+  version: release.version, source_id: 'source-a', archive_sha256: sha256, archive_bytes: size, installed, ...patch,
+}) as VersionRecord;
+const install = (record: VersionRecord, state: PluginInstall['state'] = 'approved'): PluginInstall => ({
+  plugin_id: id, revision: 1, state, active_version: null, versions: { [record.version]: record },
+});
+const projected = (sources: PluginSource[], installs: PluginInstall[]) => pluginGalleryRows(sources, installs)[0].installed;
+
+describe('gallery install evidence', () => {
+  it('projects explicit true and false only for exact source, version and archive matches', () => {
+    expect(projected([source()], [install(version(false))])).toBe(false);
+    expect(projected([source()], [install(version(true), 'disabled')])).toBe(true);
+    for (const patch of [
+      { source_id: 'source-b' }, { version: '2.0.0' }, { archive_sha256: 'c'.repeat(64) }, { archive_bytes: 101 },
+    ]) {
+      expect(projected([source()], [install(version(false, patch))])).toBeUndefined();
+    }
+  });
+
+  it('keeps missing or tombstoned records unconfirmed and avoids overclaiming across releases', () => {
+    expect(projected([source()], [])).toBeUndefined();
+    expect(projected([source()], [{ ...install(version(false), 'uninstalled'), versions: {} }])).toBeUndefined();
+    expect(projected([source([release, future])], [install(version(false))])).toBeUndefined();
+    expect(projected([source([release, future])], [install(version(true), 'disabled')])).toBe(true);
+    expect(projected([source([])], [install(version(false))])).toBeUndefined();
+  });
+});
+
 const digest = (value: string) => value.repeat(64);
 const permissions: PermissionSet = {
   requires: ['clock.v1'], origins: [], helpers: [], domains: [], notify: false, captcha: false,
   additional_fields: [], roots: {}, uninspected_permission_fields: 0,
 };
 
-const release = (version: string, sha: string, size: number): CatalogRelease => ({
-  version, enabled: true, prerelease: false, target: 'wasm32-unknown-unknown',
-  asset_url: 'https://plugins.example.test/package.zip', size,
+const catalogRelease = (versionValue: string, sha: string, sizeValue: number): CatalogRelease => ({
+  version: versionValue, enabled: true, prerelease: false, target: 'wasm32-unknown-unknown',
+  asset_url: 'https://plugins.example.test/package.zip', size: sizeValue,
   sha256: digest(sha), signature: { state: 'absent' },
 });
 
@@ -23,15 +59,15 @@ const nativeSource: PluginSource = {
     schema_version: 2, omitted_entries: 0,
     entries: [{
       id: 'fixture', name: 'Fixture', category: 'agent', enabled: true, omitted_releases: 0,
-      releases: [release('1.0.0', 'c', 10), release('1.1.0', 'd', 11)],
+      releases: [catalogRelease('1.0.0', 'c', 10), catalogRelease('1.1.0', 'd', 11)],
     }],
   },
 };
 
-const versionRecord = (version: string, sha: string, size: number): VersionRecord => ({
-  version, package_kind: 'provider_wasm', category: 'agent', source_id: 'custom',
+const versionRecord = (versionValue: string, sha: string, sizeValue: number): VersionRecord => ({
+  version: versionValue, package_kind: 'provider_wasm', category: 'agent', source_id: 'custom',
   source_revision: 1, snapshot_revision: 1, catalog_sha256: digest('b'),
-  archive_sha256: digest(sha), archive_bytes: size, module_sha256: digest('e'), module_bytes: 8,
+  archive_sha256: digest(sha), archive_bytes: sizeValue, module_sha256: digest('e'), module_bytes: 8,
   signature_state: 'verified', signature_detail: 'verified', verification_state: 'verified',
   permissions, permissions_digest: digest('f'),
   approval: {
@@ -47,7 +83,7 @@ const candidate = {
   archive_sha256: digest('d'), archive_bytes: 11, already_approved: false,
 };
 
-const install = (overrides: Partial<PluginInstall> = {}): PluginInstall => ({
+const installFixture = (overrides: Partial<PluginInstall> = {}): PluginInstall => ({
   plugin_id: 'fixture', revision: 2, state: 'enabled', active_version: '1.0.0',
   versions: { '1.0.0': versionRecord('1.0.0', 'c', 10) },
   updatable: true,
@@ -57,15 +93,15 @@ const install = (overrides: Partial<PluginInstall> = {}): PluginInstall => ({
 });
 
 describe('pluginGalleryRows updatable evidence', () => {
-  it('marks a native row updatable only when backend and row release evidence agree', () => {
-    const rows = pluginGalleryRows([nativeSource], [install()]);
+  it('marks a custom row updatable only when backend and row release evidence agree', () => {
+    const rows = pluginGalleryRows([nativeSource], [installFixture()]);
     expect(rows).toHaveLength(1);
     expect(rows[0].installed).toBe(true);
     expect(rows[0].updatable).toBe(true);
   });
 
   it('keeps updatable unknown when the install has no verified backend evidence', () => {
-    const withoutUpdate = install({ updatable: undefined, update_status: undefined, update: undefined });
+    const withoutUpdate = installFixture({ updatable: undefined, update_status: undefined, update: undefined });
     const rows = pluginGalleryRows([nativeSource], [withoutUpdate]);
     expect(rows[0].installed).toBe(true);
     expect(rows[0].updatable).toBeUndefined();
@@ -84,7 +120,7 @@ describe('pluginGalleryRows updatable evidence', () => {
       ['contradictory updatable=false', { updatable: false }],
     ];
     for (const [label, overrides] of cases) {
-      const rows = pluginGalleryRows([nativeSource], [install(overrides)]);
+      const rows = pluginGalleryRows([nativeSource], [installFixture(overrides)]);
       expect(rows[0].installed, label).toBe(true);
       expect(rows[0].updatable, label).toBeUndefined();
     }
@@ -93,7 +129,7 @@ describe('pluginGalleryRows updatable evidence', () => {
   it('does not treat an install from another source or release digest as installed', () => {
     const otherVersion = versionRecord('1.0.0', 'c', 10);
     otherVersion.source_id = 'other';
-    const rows = pluginGalleryRows([nativeSource], [install({ versions: { '1.0.0': otherVersion } })]);
+    const rows = pluginGalleryRows([nativeSource], [installFixture({ versions: { '1.0.0': otherVersion } })]);
     expect(rows[0].installed).toBeUndefined();
     expect(rows[0].updatable).toBeUndefined();
   });
@@ -117,7 +153,7 @@ describe('pluginGalleryRows updatable evidence', () => {
         },
       },
     };
-    const installation = install({
+    const installation = installFixture({
       active_version: '1.1.0',
       versions: { '1.1.0': { ...versionRecord('1.1.0', 'd', 11), source_id: 'a2a-official' } },
     });
@@ -166,8 +202,8 @@ describe('pluginGalleryRows Magpie updates', () => {
     ]));
     const byId = new Map(rows.map(row => [row.entryId, row]));
     expect(byId.get('updatable')?.updatable).toBe(true);
-    for (const id of ['current', 'unverified', 'no-trust', 'disabled', 'empty-integrity', 'unparseable']) {
-      expect(byId.get(id)?.updatable, id).toBeUndefined();
+    for (const label of ['current', 'unverified', 'no-trust', 'disabled', 'empty-integrity', 'unparseable']) {
+      expect(byId.get(label)?.updatable, label).toBeUndefined();
     }
     expect(byId.get('prerelease-upgrade')?.updatable).toBe(true);
   });
