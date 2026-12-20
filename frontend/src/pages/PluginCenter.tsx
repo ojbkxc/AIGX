@@ -11,6 +11,7 @@ import {
   pluginInstallAction,
   pluginPreviewInstallable,
   refreshPluginSource,
+  removePluginSource,
   savePluginSource,
   supportsCatalogCategory,
   verifyPluginRelease,
@@ -220,6 +221,43 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all' }:
     });
   };
 
+  const confirmSourceRemoval = (source: PluginSource): void => {
+    const { id, revision } = source;
+    setConfirm({
+      title: t('移除插件源'),
+      message: (
+        <>
+          <p>{t('将移除目录快照和待确认的预览，保留审计记录。不会卸载插件。如果还有插件引用此源，服务器会拒绝移除。')}</p>
+          <strong>{id}</strong>
+        </>
+      ),
+      confirmText: t('确认移除插件源'),
+      danger: true,
+      onConfirm: () => perform(`remove:${id}`, async signal => {
+        try {
+          await removePluginSource(id, revision, signal);
+        } catch (failure) {
+          if (signal.aborted) return;
+          if (statusOf(failure) !== 409) throw failure;
+          setError(t('无法移除此源：源配置已变化，或仍有插件引用。请刷新列表并核对后再试。'));
+          return;
+        }
+        if (signal.aborted) return;
+        setSources(rows => rows.filter(row => row.id !== id));
+        setSelectedSourceId(value => value === id ? '' : value);
+        setCatalogSearch(value => value?.source === id ? null : value);
+        setForm(value => value.id.trim() === id ? { id: '', url: '', keys: '', expected_revision: 0 } : value);
+        setPreview(value => value?.preview.source_id === id ? null : value);
+        setNotice(t('已移除插件源。'));
+        try {
+          await reloadAfter(signal);
+        } catch {
+          if (!signal.aborted) setError(t('插件源已移除，但列表刷新失败。请重新加载列表。'));
+        }
+      }),
+    });
+  };
+
   const verifyRelease = (source: PluginSource, pluginId: string, version: string): void => {
     const snapshotRevision = source.snapshot?.revision;
     if (!snapshotRevision || source.snapshot?.upstream_discovery !== undefined) return;
@@ -416,6 +454,8 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all' }:
                           onClick={() => refreshSource(source)}>{t('刷新目录')}</Button>
                         <Button variant={activeSource?.id === source.id ? 'primary' : 'outline'} size="sm" disabled={pending}
                           onClick={() => { setSelectedSourceId(source.id); setPreview(null); }}>{t('查看目录')}</Button>
+                        <Button variant="outline" size="sm" disabled={pending} loading={busy === `remove:${source.id}`}
+                          onClick={() => confirmSourceRemoval(source)}>{t('移除插件源')}</Button>
                       </div>
                     </li>
                   ))}
