@@ -44,7 +44,7 @@ describe('official QuickJS version-bound custody workspace',()=>{
     expect(officialTarget(src,'official',{...entry,require_signed:false},release)).toBeNull();
     expect(officialTarget(src,'official',{...entry,releases:[release,{...release,release_ref:'other'}]},release)).toBeNull();
     expect(officialTarget(src,'official',entry,{...release,official_task_delivery:undefined})).toBeNull();
-    const f=scripted();render(panel({...src,signature_format:'detached'}));expand();
+    const f=scripted();render(panel({...src,signature_format:'detached_zip_sha256'}));expand();
     expect(screen.queryByText('Official task package custody')).toBeNull();expect(f).not.toHaveBeenCalled();
   });
   it('requires an explicit click at each stage, exact permission consent and never calls the legacy install API',async()=>{

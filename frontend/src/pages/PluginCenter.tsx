@@ -11,9 +11,11 @@ import {
   permissionChangeRequired,
   pluginInstallAction,
   pluginPreviewInstallable,
+  pluginRequestCode,
   refreshPluginSource,
   removePluginSource,
   savePluginSource,
+  SOURCE_SIGNATURE_FORMATS,
   supportsCatalogCategory,
   verifyPluginRelease,
   type InstallAction,
@@ -21,6 +23,7 @@ import {
   type PluginInstall,
   type PluginPreview,
   type PluginSource,
+  type SourceSignatureFormat,
   type TrustedKey,
   type VersionRecord,
 } from '../api/pluginCenter';
@@ -36,7 +39,8 @@ import './PluginCenter.css';
 
 type LoadState = 'closed' | 'loading' | 'ready' | 'disabled' | 'error';
 type Lists = [PluginSource[], PluginInstall[], PluginAuditEvent[]];
-type SourceForm = { id: string; url: string; keys: string; expected_revision: number };
+type SourceForm = { id: string; url: string; keys: string; format: SourceSignatureFormat; expected_revision: number };
+const EMPTY_SOURCE_FORM: SourceForm = { id: '', url: '', keys: '', format: 'detached_zip_sha256', expected_revision: 0 };
 type PreviewState = { preview: PluginPreview; key: string } | null;
 
 const SLUG = /^[a-z0-9-]{1,64}$/;
@@ -163,7 +167,7 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   const [selectedSourceId, setSelectedSourceId] = useState('');
   const [catalogSearch, setCatalogSearch] = useState<{source: string; filter: CatalogFilter} | null>(null);
   const [installSearch, setInstallSearch] = useState('');
-  const [form, setForm] = useState<SourceForm>({ id: '', url: '', keys: '', expected_revision: 0 });
+  const [form, setForm] = useState<SourceForm>(EMPTY_SOURCE_FORM);
   const [preview, setPreview] = useState<PreviewState>(null);
   const [ackUnsigned, setAckUnsigned] = useState(false);
   const [confirmPermission, setConfirmPermission] = useState(false);
@@ -213,6 +217,12 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   }, [autoOpen, openPanel]);
 
   function describeError(failure: unknown): string {
+    switch (pluginRequestCode(failure)) {
+      case 'unsigned_acknowledgement_required': return t('未签名插件包需要显式勾选确认后才能批准安装。');
+      case 'permission_change_requires_approval': return t('插件权限已变化，需要勾选确认权限变更。');
+      case 'feed_custody_required': return t('定时任务插件需要走官方任务原包保管流程，不能直接校验安装。');
+      case 'feed_refresh_required': return t('此社区目录快照缺少包地址，请先刷新目录后重试。');
+    }
     switch (statusOf(failure)) {
       case 400: return t('插件源 URL 必须是 HTTPS 域名地址。');
       case 401: return t('未登录或会话已过期，请重新登录。');
@@ -223,6 +233,7 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
       case 422: return t('插件目录、精确版本或包校验未通过。');
       case 429: return t('请求过于频繁，请稍后重试。');
       case 503: return t('当前部署未启用插件中心。');
+      case 507: return t('插件中心容量已满，无法保存更多记录。');
       default: return t('无法完成插件中心操作。');
     }
   }
@@ -268,6 +279,8 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
       id: source.id,
       url: source.url,
       keys: formatTrustedKeys(source.trusted_keys),
+      format: SOURCE_SIGNATURE_FORMATS.includes(source.signature_format as SourceSignatureFormat)
+        ? source.signature_format as SourceSignatureFormat : 'detached_zip_sha256',
       expected_revision: source.revision,
     });
     setError('');
@@ -275,7 +288,7 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   };
 
   const resetSourceForm = (): void => {
-    setForm({ id: '', url: '', keys: '', expected_revision: 0 });
+    setForm(EMPTY_SOURCE_FORM);
     setError('');
     setNotice('');
   };
@@ -293,11 +306,18 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
       setError(t('可信公钥格式无效。'));
       return;
     }
+    if (form.expected_revision === 0 && form.format === 'a2a_task_v1' && keys.length === 0) {
+      setError(t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。'));
+      return;
+    }
     void perform('source', async signal => {
+      // Signature format is selectable only when creating a source; editing
+      // omits it so the server keeps the existing (immutable) format.
       const source = await savePluginSource(id, {
         url,
         trusted_keys: keys,
         expected_revision: form.expected_revision,
+        ...(form.expected_revision === 0 ? { signature_format: form.format } : {}),
       }, signal);
       if (signal.aborted) return;
       await reloadAfter(signal);
@@ -307,6 +327,8 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
         id: source.id,
         url: source.url,
         keys: formatTrustedKeys(source.trusted_keys),
+        format: SOURCE_SIGNATURE_FORMATS.includes(source.signature_format as SourceSignatureFormat)
+          ? source.signature_format as SourceSignatureFormat : 'detached_zip_sha256',
         expected_revision: source.revision,
       });
       setPreview(null);
@@ -341,7 +363,7 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
       setConfirmPermission(false);
       setForm(value => value.expected_revision > 0
         && !nextSources.some(source => source.id === value.id && source.revision === value.expected_revision)
-        ? { id: '', url: '', keys: '', expected_revision: 0 }
+        ? EMPTY_SOURCE_FORM
         : value);
     });
   };
@@ -371,7 +393,7 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
         setSources(rows => rows.filter(row => row.id !== id));
         setSelectedSourceId(value => value === id ? '' : value);
         setCatalogSearch(value => value?.source === id ? null : value);
-        setForm(value => value.id.trim() === id ? { id: '', url: '', keys: '', expected_revision: 0 } : value);
+        setForm(value => value.id.trim() === id ? EMPTY_SOURCE_FORM : value);
         setPreview(value => value?.preview.source_id === id ? null : value);
         setNotice(t('已移除插件源。'));
         try {
@@ -385,7 +407,7 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
 
   const verifyRelease = (source: PluginSource, pluginId: string, version: string): void => {
     const snapshotRevision = source.snapshot?.revision;
-    if (!snapshotRevision || source.snapshot?.upstream_discovery !== undefined) return;
+    if (!snapshotRevision) return;
     const label = `verify:${pluginId}:${version}`;
     void perform(label, async signal => {
       const verified = await verifyPluginRelease(source.id, {
@@ -640,7 +662,10 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
     }
     if (!detailSource || !detailEntry || state !== 'ready' || initialGroup === 'scheduled_task') return;
     if (attemptedDetail.current === urlDetailKey) return;
-    const matches = galleryRows.filter(row => row.ecosystem === initialEcosystem && row.sourceId === detailSource && row.entryId === detailEntry);
+    // A link may omit the ecosystem parameter; then the source/entry pair must
+    // still identify exactly one row in the combined gallery.
+    const matches = galleryRows.filter(row => (initialEcosystem === 'all' || row.ecosystem === initialEcosystem)
+      && row.sourceId === detailSource && row.entryId === detailEntry);
     // A real Magpie adapter can attach after the native directory finishes.
     if (initialEcosystem === 'magpie' && !magpieContract) { setUnresolvedDetail(true); return; }
     attemptedDetail.current = urlDetailKey;
@@ -661,7 +686,7 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
     if (pending) return;
     dismissGalleryDetail();
     if (galleryTarget && detailSource && detailEntry &&
-        galleryTarget.ecosystem === initialEcosystem &&
+        (initialEcosystem === 'all' || galleryTarget.ecosystem === initialEcosystem) &&
         galleryTarget.sourceId === detailSource && galleryTarget.entryId === detailEntry) {
       onDismissLinkedDetail?.(detailSource, detailEntry);
     }
@@ -776,7 +801,8 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
               <section className="plugin-center-section" aria-labelledby={`${prefix}-catalog`}>
                 <h4 id={`${prefix}-catalog`}>{t('目录条目')} · {activeSource.id}</h4>
                 {!snapshot ? <p>{t('尚无目录快照，请先刷新目录。')}</p> : snapshot.upstream_discovery !== undefined
-                  ? <PluginSourceDiscovery key={JSON.stringify([activeSource.id,activeSource.revision,snapshot.revision,snapshot.catalog_sha256])} value={snapshot.upstream_discovery} snapshotRevision={snapshot.revision} source={pending?undefined:activeSource} initialGroup={initialGroup} entryId={nativeTarget?.entryId}/>
+                  ? <PluginSourceDiscovery key={JSON.stringify([activeSource.id,activeSource.revision,snapshot.revision,snapshot.catalog_sha256])} value={snapshot.upstream_discovery} snapshotRevision={snapshot.revision} source={pending?undefined:activeSource} initialGroup={initialGroup} entryId={nativeTarget?.entryId}
+                    onVerify={(pluginId, version) => verifyRelease(activeSource, pluginId, version)} pending={pending} busyLabel={busy}/>
                   : (
                   <>
                     <p className="form-hint">
@@ -897,6 +923,9 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
                     <li>{activePreview.permissions.captcha ? t('声明人机验证') : t('未声明人机验证')}</li>
                   </ul>
                 ) : <p>{t('无权限声明')}</p>}
+                {activePreview.feed_candidate && (
+                  <p className="form-hint">{t('此预览基于 A2A 目录声明的包摘要；未验证发布者签名，批准前请核对权限与来源。')}</p>
+                )}
                 <p className="form-hint">{t('仅预览：未批准安装，也未启用。')}</p>
                 {!previewInstallable && <p role="alert" className="plugin-center-alert">{t('未通过校验：不能批准安装。')}</p>}
                 {needsUnsignedAck && previewInstallable && (
@@ -988,6 +1017,21 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
                   <input id={`${prefix}-source-url`} type="url" value={form.url} disabled={pending}
                     autoComplete="off" spellCheck={false} placeholder="https://plugins.example.com/catalog.json"
                     onChange={event => setForm({ ...form, url: event.currentTarget.value })} />
+                </div>
+                <div className="form-group">
+                  <label htmlFor={`${prefix}-source-format`}>{t('签名格式')}</label>
+                  <select id={`${prefix}-source-format`} value={form.format} disabled={pending || form.expected_revision > 0}
+                    onChange={event => {
+                      const value = event.currentTarget.value;
+                      setForm({ ...form, format: SOURCE_SIGNATURE_FORMATS.includes(value as SourceSignatureFormat)
+                        ? value as SourceSignatureFormat : 'detached_zip_sha256' });
+                    }}>
+                    <option value="detached_zip_sha256">{t('分离式 ZIP 摘要签名（默认）')}</option>
+                    <option value="a2a_task_v1">{t('A2A 任务发布者签名（a2a_task_v1）')}</option>
+                  </select>
+                  {form.expected_revision > 0
+                    ? <span className="form-hint">{t('签名格式创建后不可更改。')}</span>
+                    : form.format === 'a2a_task_v1' && <span className="form-hint">{t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。')}</span>}
                 </div>
                 <div className="form-group">
                   <label htmlFor={`${prefix}-source-keys`}>{t('可信公钥（每行 key_id=公钥，十六进制或 Base64）')}</label>
@@ -1098,6 +1142,9 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
                             <Badge tone={install.state === 'enabled' ? 'info' : install.state === 'disabled' ? 'warning' : 'neutral'}>
                               {stateLabel(install.state)}
                             </Badge>
+                            {install.state === 'enabled' && install.runtime_authorized === false && (
+                              <> <Badge tone="warning">{t('运行器未就绪（不参与路由）')}</Badge></>
+                            )}
                             <span className="form-hint"> · {t('修订 {{revision}}', { revision: install.revision })}</span>
                           </div>
                           <div className="plugin-center-actions">
@@ -1194,6 +1241,9 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
                       <Badge tone={modalInstall.state === 'enabled' ? 'info' : modalInstall.state === 'disabled' ? 'warning' : 'neutral'}>
                         {stateLabel(modalInstall.state)}
                       </Badge>
+                      {modalInstall.state === 'enabled' && modalInstall.runtime_authorized === false && (
+                        <> <Badge tone="warning">{t('运行器未就绪（不参与路由）')}</Badge></>
+                      )}
                       <span className="form-hint"> · {t('修订 {{revision}}', { revision: modalInstall.revision })}</span>
                     </div>
                     <div className="plugin-center-actions">

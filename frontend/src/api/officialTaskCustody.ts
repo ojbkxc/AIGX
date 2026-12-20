@@ -13,7 +13,7 @@ function obj(x: unknown): Record<string,unknown> {
 }
 function assert(ok: unknown): asserts ok { if (!ok) throw new Error('Invalid official task custody evidence'); }
 
-export type Release = {release_ref:string;prerelease:boolean;official_task_delivery?:boolean;artifact?:{version:string;target:string;size:number;sha256:string}};
+export type Release = {release_ref:string;prerelease:boolean;official_task_delivery?:boolean;artifact?:{version:string;target:string;size:number;sha256:string;asset_url?:string}};
 export type Candidate = {plugin_id:string;version:string;release_ref:string;archive_sha256:string;expected_source_revision:number;expected_snapshot_revision:number;expected_catalog_sha256:string};
 export type Target = {source:string;bytes:number;candidate:Candidate};
 type Package = {id:string;family:string;enabled:boolean;require_signed?:boolean;status:string;releases:Release[]};

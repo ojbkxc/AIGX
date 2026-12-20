@@ -282,3 +282,116 @@ test('同名来源只打开本卡片的插件详情，精确旧链接不触发�
   await expect(dialog).toHaveCount(0);
   expect(writes).toEqual([]);
 });
+
+test('官方 feed 的 listed 包可在画廊详情校验、显式确认未签名并批准启用', async ({ page, pageErrors }) => {
+  await loginAsAdmin(page);
+  const h = (s: string) => s.repeat(64);
+  const artifact = { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: h('c'), size: 10 };
+  const permissions = {
+    requires: ['clock.v1'], origins: [], helpers: [], domains: [], notify: false, captcha: false,
+    additional_fields: [], roots: {}, uninspected_permission_fields: 0,
+  };
+  const source = {
+    id: 'official', url: 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json', revision: 1,
+    trusted_keys: [], signature_format: 'detached_zip_sha256',
+    snapshot: {
+      revision: 1, source_revision: 1, catalog_sha256: h('b'), fetched_at_utc_ms: 1, schema_version: 1,
+      entries: [], omitted_entries: 0,
+      upstream_discovery: {
+        feed_kind: 'official', reported_revision: 3,
+        packages: [{
+          id: 'feed-provider', name: 'Feed Provider', family: 'agent', enabled: true, status: 'listed_only',
+          releases: [{ release_ref: 'v1.0.0', prerelease: false, artifact }],
+        }],
+      },
+    },
+  };
+  const versionRecord = (installed: boolean) => ({
+    version: '1.0.0', package_kind: 'provider_wasm', category: 'agent', source_id: 'official',
+    source_revision: 1, snapshot_revision: 1, catalog_sha256: h('b'),
+    archive_sha256: h('c'), archive_bytes: 10, module_sha256: h('d'), module_bytes: 8,
+    signature_state: 'unsigned', signature_detail: 'feed_digest_only', verification_state: 'unsigned',
+    permissions, permissions_digest: h('e'),
+    approval: {
+      approved_by: 'admin', approved_at_utc_ms: 1, revision: 1, permissions_digest: h('e'),
+      archive_sha256: h('c'), module_sha256: h('d'), signature_state: 'unsigned',
+      permission_change_confirmed: false,
+    },
+    installed, installed_at_utc_ms: installed ? 2 : null, last_activated_at_utc_ms: installed ? 2 : null,
+  });
+  const preview = {
+    source_id: 'official', plugin_id: 'feed-provider', version: '1.0.0', preview_revision: 1,
+    source_revision: 1, snapshot_revision: 1, catalog_sha256: h('b'), package_kind: 'provider_wasm',
+    category: 'agent', target: 'wasm32-unknown-unknown', archive_sha256: h('c'), archive_bytes: 10,
+    declared_sha256: h('c'), declared_bytes: 10, module_sha256: h('d'), module_bytes: 8,
+    digest_state: 'matched', module_digest_state: 'computed_binding', signature_state: 'unsigned',
+    signature_detail: 'feed_digest_only', verification_state: 'unsigned', permissions,
+    permissions_digest: h('e'), layout_findings: [], verified_at_utc_ms: 1, feed_candidate: true,
+  };
+  let installs: unknown[] = [];
+  const writes: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/plugins/') && request.method() !== 'GET') writes.push(request.method() + ' ' + url.pathname);
+  });
+  await page.route('**/api/plugins/sources', route => route.fulfill({ json: { success: true, data: {
+    mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source],
+  } } }));
+  await page.route('**/api/plugins/installs', route => route.fulfill({ json: { success: true, data: {
+    mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs,
+  } } }));
+  await page.route('**/api/plugins/installs/audit', route => route.fulfill({ json: { success: true, data: { mode: 'plugin_center_audit', events: [] } } }));
+  await page.route('**/api/plugins/sources/official/verify', route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({
+      plugin_id: 'feed-provider', version: '1.0.0', expected_source_revision: 1, expected_snapshot_revision: 1,
+    });
+    return route.fulfill({ json: { success: true, data: {
+      mode: 'package_verification_preview', install_approved: false, runtime_authorized: false, preview,
+    } } });
+  });
+  await page.route('**/api/plugins/installs/feed-provider/approve', route => {
+    expect(route.request().postDataJSON()).toEqual({
+      source_id: 'official', version: '1.0.0', expected_install_revision: 0, expected_preview_revision: 1,
+      acknowledge_unsigned: true, confirm_permission_change: false,
+    });
+    const install = { plugin_id: 'feed-provider', revision: 1, state: 'approved', active_version: null,
+      versions: { '1.0.0': versionRecord(false) } };
+    installs = [install];
+    return route.fulfill({ json: { success: true, data: {
+      mode: 'plugin_install_approval', install_approved: true, enabled: false,
+      runner_attached: false, runtime_authorized: false, install,
+    } } });
+  });
+  await page.route('**/api/plugins/installs/feed-provider/enable', route => {
+    expect(route.request().postDataJSON()).toEqual({ expected_revision: 1, version: '1.0.0' });
+    const install = { plugin_id: 'feed-provider', revision: 2, state: 'enabled', active_version: '1.0.0',
+      versions: { '1.0.0': versionRecord(true) } };
+    installs = [install];
+    return route.fulfill({ json: { success: true, data: {
+      mode: 'plugin_install_lifecycle', runner_attached: false, runtime_authorized: false, install,
+    } } });
+  });
+  await page.goto('/plugin-installations');
+  const gallery = page.getByRole('region', { name: '提供商插件', exact: true });
+  await gallery.getByRole('button', { name: 'Feed Provider', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Feed Provider', exact: true });
+  await dialog.getByRole('button', { name: '校验版本', exact: true }).click();
+  const result = dialog.getByRole('region', { name: '校验结果', exact: true });
+  await expect(result.getByText('未签名（需显式确认）', { exact: true })).toBeVisible();
+  await expect(result.getByText('此预览基于 A2A 目录声明的包摘要；未验证发布者签名，批准前请核对权限与来源。', { exact: true })).toBeVisible();
+  const approve = result.getByRole('button', { name: '批准安装此版本', exact: true });
+  await expect(approve).toBeDisabled();
+  await result.getByLabel('我确认安装未签名的插件包').check();
+  await approve.click();
+  const installed = dialog.getByRole('region', { name: '已安装状态', exact: true });
+  await expect(installed.getByText('已批准', { exact: true })).toBeVisible();
+  await installed.getByRole('button', { name: '启用此版本', exact: true }).click();
+  await expect(installed.getByText('配置已启用', { exact: true })).toBeVisible();
+  expect(writes).toEqual([
+    'POST /api/plugins/sources/official/verify',
+    'POST /api/plugins/installs/feed-provider/approve',
+    'POST /api/plugins/installs/feed-provider/enable',
+  ]);
+  expect(pageErrors).toEqual([]);
+});

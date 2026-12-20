@@ -131,7 +131,9 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
       const tier = feed.feed_kind === 'official' ? 'official' : 'community';
       for (const entry of feed.packages) {
         if (entry.family !== 'agent' && entry.family !== 'web') continue;
-        const releases = entry.releases.map(release => release.artifact);
+        const releases = entry.releases.map(release => release.artifact
+          ? { version: release.artifact.version, sha256: release.artifact.sha256, size: release.artifact.size }
+          : undefined);
         const versions = [...new Set(releases.flatMap(release => release ? [release.version] : []))];
         rows.push({
           id: JSON.stringify(['a2a', source.id, entry.id]), sourceId: source.id, entryId: entry.id,
@@ -139,8 +141,9 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
           ...(tier === 'official' && source.url === OFFICIAL ? {trust: 'verified'} : {}),
           version: versions.length === 1 ? versions[0] : undefined,
           installed: exactInstalled(installs, entry.id, source.id, releases),
-          // Discovery-only snapshots never carry verified native previews, so
-          // they stay non-updatable (fail-closed).
+          // Feed installs carry the same source/version/archive identity as
+          // native installs; the backend assesses updates against the feed.
+          ...(hasUpdateEvidence(installs, entry.id, source.id, releases) ? {updatable: true} : {}),
         });
       }
     } else {

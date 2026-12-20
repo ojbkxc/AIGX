@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   approvePluginInstall, listPluginAudit, listPluginInstalls, listPluginSources,
-  permissionChangeRequired, pluginInstallAction, pluginPreviewInstallable,
+  permissionChangeRequired, pluginInstallAction, pluginPreviewInstallable, pluginRequestCode,
   refreshPluginSource, savePluginSource, verifyPluginRelease,
   type PluginInstall, type PluginPreview,
 } from './pluginCenter';
@@ -295,4 +295,91 @@ it('validates optional updatable evidence and rejects incomplete or contradictor
   for (let index = 0; index < 5; index += 1) {
     await expect(listPluginInstalls(signal)).rejects.toThrow('Invalid plugin install list');
   }
+});
+
+it('accepts documented source signature formats and forwards create-only signature_format', async () => {
+  const a2a = { ...source, signature_format: 'a2a_task_v1' };
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_source_configuration', install_approved: false,
+      runtime_authorized: false, sources: [source, a2a],
+    }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_source_configuration', install_approved: false,
+      runtime_authorized: false, source: a2a,
+    }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_source_configuration', install_approved: false,
+      runtime_authorized: false, sources: [{ ...source, signature_format: 'future_format' }],
+    }));
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+  await expect(listPluginSources(signal)).resolves.toEqual([source, a2a]);
+  const keys = [{ key_id: 'release-key', public_key: 'a'.repeat(64) }];
+  await expect(savePluginSource('custom', {
+    url: source.url, trusted_keys: keys, expected_revision: 0, signature_format: 'a2a_task_v1',
+  }, signal)).resolves.toEqual(a2a);
+  expect(JSON.parse(fetch.mock.calls[1][1].body as string)).toEqual({
+    url: source.url, trusted_keys: keys, expected_revision: 0, signature_format: 'a2a_task_v1',
+  });
+  await expect(listPluginSources(signal)).rejects.toThrow('Invalid plugin source list');
+  await expect(savePluginSource('custom', {
+    url: source.url, trusted_keys: [], expected_revision: 0, signature_format: 'detached' as never,
+  }, signal)).rejects.toThrow('Invalid plugin source input');
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('accepts feed previews and exposes machine-readable refusal codes', async () => {
+  const feedPreview = {
+    ...preview, source_id: 'official', feed_candidate: true,
+    signature_state: 'unsigned', signature_detail: 'feed_digest_only',
+    module_digest_state: 'computed_binding', verification_state: 'unsigned',
+  };
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(envelope({
+      mode: 'package_verification_preview', install_approved: false,
+      runtime_authorized: false, preview: feedPreview,
+    }))
+    .mockResolvedValueOnce(Response.json({
+      success: false, error: 'Community feed snapshot must be refreshed', code: 'feed_refresh_required',
+    }, { status: 409 }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'package_verification_preview', install_approved: false,
+      runtime_authorized: false, preview: { ...feedPreview, feed_candidate: 'yes' },
+    }))
+    .mockResolvedValueOnce(new Response('not json', { status: 502 }));
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+  const input = {
+    plugin_id: 'fixture', version: '1.0.0',
+    expected_source_revision: 1, expected_snapshot_revision: 1,
+  };
+  await expect(verifyPluginRelease('official', input, signal)).resolves.toEqual(feedPreview);
+  const failure = await verifyPluginRelease('official', input, signal).catch(error => error);
+  expect(failure).toMatchObject({ status: 409, code: 'feed_refresh_required' });
+  expect(pluginRequestCode(failure)).toBe('feed_refresh_required');
+  expect(pluginRequestCode(new Error('plain'))).toBeUndefined();
+  await expect(verifyPluginRelease('official', input, signal)).rejects.toThrow('Invalid plugin verification preview response');
+  await expect(verifyPluginRelease('official', input, signal)).rejects.toMatchObject({ status: 502 });
+});
+
+it('accepts optional per-install runner flags and rejects non-boolean values', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: true, runtime_authorized: false,
+      installs: [{ ...install, runner_attached: true, runtime_authorized: false }],
+    }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: true, runtime_authorized: false,
+      installs: [{ ...install, runner_attached: 'yes' }],
+    }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: true, runtime_authorized: false,
+      installs: [{ ...install, runtime_authorized: 1 }],
+    }));
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+  await expect(listPluginInstalls(signal)).resolves.toEqual([{ ...install, runner_attached: true, runtime_authorized: false }]);
+  await expect(listPluginInstalls(signal)).rejects.toThrow('Invalid plugin install list');
+  await expect(listPluginInstalls(signal)).rejects.toThrow('Invalid plugin install list');
 });
