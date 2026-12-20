@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TaskExecutionOutcome, TaskPluginAction } from '../../api/taskPlugins';
 import { Button, Input } from '../ui';
 import TaskDynamicForm, { OutcomePanel } from './TaskDynamicForm';
 import {
   applyFormPatch,
+  EMPTY_MANIFEST,
   fieldDefaultValues,
+  isFieldVisible,
+  isSecretField,
   missingRequiredFields,
   type TaskFormManifest,
 } from './taskFormValues';
@@ -25,6 +28,7 @@ export type Instance = {
   draft: Draft;
   manifest?: TaskFormManifest;
   savedSecrets?: Record<string, boolean>;
+  secretMigrationKeys?: readonly string[];
   statusSummary?: Record<string, string>;
   nextAt?: string;
   historyRevision?: string;
@@ -91,8 +95,40 @@ function cloneDraft(draft: Draft): Draft {
 function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: Gateway }) {
   const { t } = useTranslation();
   const manifest = instance.manifest;
-  const fields = manifest?.fields ?? [];
+  const fields = (manifest ?? EMPTY_MANIFEST).fields;
   const [draft, setDraft] = useState<Draft>(() => cloneDraft(instance.draft));
+  const [leaveEmpty, setLeaveEmpty] = useState<readonly string[]>([]);
+  const [scrubbedLegacyKeys, setScrubbedLegacyKeys] = useState<readonly string[]>([]);
+  const secretKeys = fields.filter(isSecretField).map(field => field.key).sort();
+  const secretKeyStamp = JSON.stringify(secretKeys);
+  const [previousSecretKeyStamp, setPreviousSecretKeyStamp] = useState(secretKeyStamp);
+  const contract = JSON.stringify(manifest ?? null);
+  const activeForm = useRef({ fields, contract, generation: 0 });
+  useLayoutEffect(() => {
+    const previous = activeForm.current;
+    activeForm.current = {
+      fields,
+      contract,
+      generation: previous.generation + (previous.contract === contract ? 0 : 1),
+    };
+  }, [fields, contract]);
+
+  if (previousSecretKeyStamp !== secretKeyStamp) {
+    const previous = new Set<string>(JSON.parse(previousSecretKeyStamp));
+    const current = new Set(secretKeys);
+    const changed = new Set([...previous, ...current].filter(key => previous.has(key) !== current.has(key)));
+    // Discard only draft values that crossed the plain/secret boundary before the form renders.
+    const newLegacy = secretKeys.filter(key => changed.has(key)
+      && Object.prototype.hasOwnProperty.call(draft.values, key) && draft.values[key] != null && draft.values[key] !== '');
+    setPreviousSecretKeyStamp(secretKeyStamp);
+    setDraft(next => ({
+      ...next,
+      values: Object.fromEntries(Object.entries(next.values).filter(([key]) => !changed.has(key))),
+      clearSecrets: next.clearSecrets.filter(key => !changed.has(key)),
+    }));
+    setLeaveEmpty(keys => keys.filter(key => !changed.has(key)));
+    setScrubbedLegacyKeys(keys => [...new Set([...keys.filter(key => current.has(key)), ...newLegacy])]);
+  }
   const [savedSecrets, setSavedSecrets] = useState<Record<string, boolean>>(() => ({ ...(instance.savedSecrets ?? {}) }));
   const [statusSummary, setStatusSummary] = useState<Record<string, string>>(() => ({ ...(instance.statusSummary ?? {}) }));
   const [outcome, setOutcome] = useState<TaskExecutionOutcome | null>(null);
@@ -100,12 +136,26 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
   const [busyActionId, setBusyActionId] = useState('');
   const [failure, setFailure] = useState<Failure | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const deletionActions = useRef<HTMLDivElement>(null);
+  const pendingDeleteFocus = useRef<'cancel' | 'trigger' | null>(null);
+  useLayoutEffect(() => {
+    const target = pendingDeleteFocus.current;
+    if (!target || (target === 'cancel') !== confirm) return;
+    pendingDeleteFocus.current = null;
+    deletionActions.current?.querySelector<HTMLButtonElement>(`button[data-delete-focus="${target}"]:not([disabled])`)?.focus();
+  }, [confirm]);
   const [settled, setSettled] = useState(false);
   const [clearRevision, confirmClear] = useState<string | null>(null);
   const [clearedRevision, setCleared] = useState<string | null>(null);
   const resetAfterSave = useRef(false);
   const eligible = !busy && !settled && !busyActionId;
   const missingRequired = manifest ? missingRequiredFields(fields, draft.values, savedSecrets) : [];
+  const pendingMigrations = fields.filter(field => {
+    const value = draft.values[field.key];
+    return (instance.secretMigrationKeys?.includes(field.key) || scrubbedLegacyKeys.includes(field.key))
+      && !savedSecrets[field.key] && !(typeof value === 'string' && value.length > 0);
+  });
+  const migrationBlocked = pendingMigrations.some(field => !leaveEmpty.includes(field.key));
 
   // Resync server metadata whenever the parent reloads this instance. Draft edits
   // survive run/action refreshes; a successful save resets the draft to the
@@ -118,24 +168,28 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
     if (resetAfterSave.current) {
       resetAfterSave.current = false;
       setDraft(cloneDraft(instance.draft));
+      setLeaveEmpty([]);
+      setScrubbedLegacyKeys([]);
       setOutcome(null);
       setFailure(null);
     }
   }, [instance]);
 
-  function applyOutcome(result: TaskExecutionOutcome | undefined) {
+  function applyOutcome(result: TaskExecutionOutcome | undefined, requestGeneration: number) {
     if (!result) return;
     setOutcome(result);
     if (result.statusPatch) setStatusSummary(prev => ({ ...prev, ...result.statusPatch }));
     if (manifest && result.patchForm) {
       setDraft(prev => {
-        const patched = applyFormPatch(fields, prev.values, result.patchForm);
+        if (activeForm.current.generation !== requestGeneration) return prev;
+        const patched = applyFormPatch(activeForm.current.fields, prev.values, result.patchForm);
         return patched ? { ...prev, values: patched } : prev;
       });
     }
   }
 
   function updateField(key: string, value: unknown) {
+    setLeaveEmpty(keys => keys.filter(item => item !== key));
     setDraft(prev => ({
       ...prev,
       values: { ...prev.values, [key]: value },
@@ -153,7 +207,7 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
   }
 
   async function submit(kind: 'save' | 'run' | 'enable' | 'disable' | 'delete') {
-    if (!eligible) return;
+    if (!eligible || (kind === 'save' && migrationBlocked)) return;
     const identity = { id: instance.id, revision: instance.revision };
     setBusy(true);
     setFailure(null);
@@ -166,7 +220,8 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
       } else if (kind === 'run') {
         const run = gateway?.run;
         if (!run) return;
-        applyOutcome(await run({ kind, ...identity }));
+        const generation = activeForm.current.generation;
+        applyOutcome(await run({ kind, ...identity }), generation);
       } else if (kind === 'enable') {
         const enable = gateway?.enable;
         if (!enable) return;
@@ -196,13 +251,14 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
     setBusyActionId(definition.id);
     setFailure(null);
     try {
+      const generation = activeForm.current.generation;
       applyOutcome(await trigger({
         kind: 'action',
         id: instance.id,
         revision: instance.revision,
         actionId: definition.id,
         values: draft.values,
-      }));
+      }), generation);
     } catch (cause) {
       setFailure(failureOf(cause));
     } finally {
@@ -241,15 +297,32 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
         {t('请填写必填项：{{fields}}', { fields: missingRequired.map(field => field.label).join('、') })}
       </p>
     )}
-    <div className="plugin-job-actions">
+    {pendingMigrations.length > 0 && (
+      <div className="space-y-2 rounded border border-current p-3 text-sm">
+        <p role="status">{t('这些字段已改为密钥。请重新输入，或确认留空后保存。')}</p>
+        {pendingMigrations.map(field => (
+          field.required && isFieldVisible(field, draft.values, fields)
+            ? <p key={field.key}>{t('请重新输入 {{field}}', { field: field.label })}</p>
+            : <label key={field.key} className="flex items-center gap-2">
+              <input type="checkbox" checked={leaveEmpty.includes(field.key)} disabled={!eligible}
+                onChange={event => {
+                  const checked = event.target.checked;
+                  setLeaveEmpty(keys => checked ? [...keys, field.key] : keys.filter(key => key !== field.key));
+                }} />
+              {t('将 {{field}} 留空，不沿用旧值', { field: field.label })}
+            </label>
+        ))}
+      </div>
+    )}
+    <div className="plugin-job-actions" ref={deletionActions}>
       <Button disabled={!eligible || !gateway?.save || !draft.cron.trim() || !draft.timezone.trim()
-        || missingRequired.length > 0} onClick={() => void submit('save')}>{t('保存')}</Button>
+        || missingRequired.length > 0 || migrationBlocked} onClick={() => void submit('save')}>{t('保存')}</Button>
       <Button variant="outline" disabled={!eligible || !gateway?.run || !instance.enabled} onClick={() => void submit('run')}>{t('运行')}</Button>
       {!instance.enabled && gateway?.enable && <Button disabled={!eligible} onClick={() => void submit('enable')}>{t('启用')}</Button>}
       <Button variant="outline" disabled={!eligible || !gateway?.disable || !instance.enabled} onClick={() => void submit('disable')}>{t('停用')}</Button>
-      {!confirm && <Button variant="outline" disabled={!eligible || !gateway?.delete} onClick={() => setConfirm(true)}>{t('删除')}</Button>}
+      {!confirm && <Button variant="outline" disabled={!eligible || !gateway?.delete} data-delete-focus="trigger" onClick={() => { pendingDeleteFocus.current = 'cancel'; setConfirm(true); }}>{t('删除')}</Button>}
       {confirm && <>
-        <Button variant="outline" disabled={busy} onClick={() => setConfirm(false)}>{t('取消')}</Button>
+        <Button variant="outline" disabled={busy} data-delete-focus="cancel" onClick={() => { pendingDeleteFocus.current = 'trigger'; setConfirm(false); }}>{t('取消')}</Button>
         <Button variant="danger" disabled={!eligible} onClick={() => void submit('delete')}>{t('确认删除')}</Button>
       </>}
     </div>

@@ -115,11 +115,18 @@ test('admin task page renders real instances and sends only real task API operat
   await card.getByRole('button', { name: '确认清空记录' }).click();
   await expect.poll(() => writes.some(item => item.method === 'DELETE' && item.path === '/api/task-jobs/job-1/runs')).toBe(true);
 
-  await card.getByRole('button', { name: '删除' }).click();
-  await expect(card.getByRole('button', { name: '删除', exact: true })).toHaveCount(0);
-  await card.getByRole('button', { name: '取消', exact: true }).click();
+  const deleteButton = card.getByRole('button', { name: '删除', exact: true });
+  const cancelDelete = card.getByRole('button', { name: '取消', exact: true });
+  await expect(deleteButton).toBeEnabled();
+  await deleteButton.focus();
+  await page.keyboard.press('Enter');
+  await expect(cancelDelete).toBeFocused();
+  await expect(deleteButton).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(deleteButton).toBeFocused();
   await expect(card.getByRole('button', { name: '确认删除' })).toHaveCount(0);
-  await card.getByRole('button', { name: '删除', exact: true }).click();
+  expect(writes.some(item => item.method === 'DELETE' && item.path === '/api/task-jobs/job-1')).toBe(false);
+  await deleteButton.click();
   await card.getByRole('button', { name: '确认删除' }).click();
   await expect.poll(() => writes.some(item => item.method === 'DELETE' && item.path === '/api/task-jobs/job-1')).toBe(true);
 });
@@ -297,3 +304,32 @@ test('admin creates a task with declared dynamic fields and keeps the secret out
     inputs => inputs.some(input => (input as HTMLInputElement).value.includes('first-secret')),
   )).toBe(false);
 });
+
+for (const keepEmpty of [true, false]) {
+  test(`an upgraded optional secret requires ${keepEmpty ? 'explicit discard' : 'new input'}`, async ({ page }) => {
+    await loginAsAdmin(page);
+    const state = emptyPluginState();
+    state.taskPlugins = [{ ...plugin, version: '2.0.0', fields: [taskField('converted', '升级后的令牌', 'password', { secret: true })] }];
+    state.taskJobs = [job({ values: { converted: 'old-fixture-ordinary-value', hidden: 17 } })];
+    state.taskRuns = { 'job-1': [] };
+    await installPluginMock(page, state);
+    await page.goto('/plugin-tasks');
+
+    const card = page.locator('article').filter({ hasText: 'Fixture Job' });
+    const save = card.getByRole('button', { name: '保存', exact: true });
+    await expect(card.getByLabel('升级后的令牌', { exact: true })).toHaveValue('');
+    await expect(card.getByText('old-fixture-ordinary-value', { exact: true })).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    if (keepEmpty) {
+      await card.getByRole('checkbox', { name: '将 升级后的令牌 留空，不沿用旧值' }).check();
+    } else {
+      await card.getByLabel('升级后的令牌', { exact: true }).fill('new-fixture-secret');
+    }
+    const [put] = await Promise.all([
+      page.waitForRequest(r => r.method() === 'PUT' && r.url().endsWith('/api/task-jobs/job-1')),
+      save.click(),
+    ]);
+    expect(put.postDataJSON().values).toEqual(keepEmpty ? { hidden: 17 } : { hidden: 17, converted: 'new-fixture-secret' });
+    expect(put.postDataJSON().clearSecrets).toEqual([]);
+  });
+}
