@@ -29,6 +29,11 @@ test('channel browse requests only the current server page and sends filters, pr
   await expect(browse.locator('tbody tr')).toHaveCount(2);
   await expect(browse.getByRole('status')).toHaveText('第 2 / 2 页 · 22 个匹配 · 共 22 个渠道');
   await browse.getByRole('textbox', { name: '搜索供应商' }).fill('Provider 2');
+  if (page.viewportSize()!.width <= 767) {
+    const toggle = browse.getByRole('button', { name: '筛选', exact: true });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+  }
   await browse.getByRole('combobox', { name: '形态', exact: true }).selectOption('key');
   await browse.getByRole('button', { name: '应用筛选' }).click();
   await expect(browse.getByRole('status')).toHaveText('第 1 / 1 页 · 2 个匹配 · 共 22 个渠道');
@@ -76,4 +81,26 @@ test('an out-of-range page keeps exact counts and offers a link to the last vali
   await browse.getByRole('link', { name: '返回最后一页' }).click();
   await expect(browse.getByRole('status')).toHaveText('第 1 / 1 页 · 1 个匹配 · 共 60 个渠道');
   await expect(browse.getByRole('row', { name: /remaining-provider/ })).toBeVisible();
+});
+
+test('供应商搜索常驻，手机可展开筛选并在收起后重置', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/channels');
+  const panel = page.locator('.ch-filters');
+  const toggle = page.locator('.filter-disclosure').filter({ has: panel }).locator('.filter-disclosure-toggle');
+  const search = page.locator('.channels-search input');
+  await expect(search).toBeVisible();
+  if (page.viewportSize()!.width <= 767) {
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(panel).toBeHidden();
+    await toggle.click();
+  }
+  await expect(panel).toBeVisible();
+  await panel.locator('.ch-seg').first().locator('button').nth(1).click();
+  await toggle.click();
+  await expect(panel).toBeHidden();
+  await expect(toggle.locator('.filter-disclosure-count')).toContainText('1');
+  await expect(search).toBeVisible();
+  await page.getByRole('button', { name: '重置高级筛选' }).click();
+  await expect(toggle.locator('.filter-disclosure-count')).toHaveCount(0);
 });
