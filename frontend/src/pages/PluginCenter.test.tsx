@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import PluginCenter from './PluginCenter';
+import PluginInstallations from './PluginInstallations';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string, values?: Record<string, unknown> | string) => {
   if (typeof values === 'string') return values;
@@ -98,6 +100,65 @@ describe('plugin center lifecycle UI', () => {
     expect(screen.queryByRole('region',{name:'Magpie 软件包'})).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'全部来源'}));
     expect(screen.queryByRole('button',{name:/^Magpie$/})).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  function mountHistory(paths: string[]) {
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method && init.method !== 'GET') throw Error('Gallery history unexpectedly wrote');
+      switch (String(input)) {
+        case '/api/plugins/sources': return envelope({mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,sources:[source]});
+        case '/api/plugins/installs': return envelope({mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[]});
+        case '/api/plugins/installs/audit': return envelope({mode:'plugin_center_audit',events:[]});
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    function HistoryHarness() {
+      const navigate = useNavigate();
+      return <>
+        <button onClick={() => navigate(-1)}>Back fixture</button>
+        <button onClick={() => navigate(1)}>Forward fixture</button>
+        <PluginInstallations />
+      </>;
+    }
+    render(<MemoryRouter initialEntries={paths}><HistoryHarness /></MemoryRouter>);
+    return fetch;
+  }
+
+  it('closes an incompatible local card on history navigation but retains user search and list view', async () => {
+    const fetch = mountHistory(['/plugin-installations?ecosystem=a2a']);
+    await screen.findByRole('button', { name: '保存插件源' });
+    fireEvent.click(screen.getByRole('button', { name: /^自定义源$/ }));
+    const search = screen.getByRole('searchbox', { name: '搜索提供商插件' });
+    fireEvent.change(search, { target: { value: 'Fixture' } });
+    fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Fixture$/ }));
+    expect(await screen.findByRole('dialog', { name: 'Fixture' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back fixture', hidden: true }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('button', { name: /^Agent2API$/ }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Forward fixture' }));
+    expect(await screen.findByRole('button', { name: /^Fixture$/ })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('button', { name: '列表视图' }).getAttribute('aria-pressed')).toBe('true');
+    expect(search).toHaveProperty('value', 'Fixture');
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['custom', 'magpie'])('removes broken %s link search and notice when going Back, without replacing manual input', async ecosystem => {
+    const fetch = mountHistory(['/plugin-installations?ecosystem=custom', `/plugin-installations?ecosystem=${ecosystem}&source=unknown&entry=old-entry`]);
+    await screen.findByText('未找到可唯一确认的插件详情。');
+    const search = screen.getByRole('searchbox', { name: '搜索提供商插件' });
+    expect(search).toHaveProperty('value', 'old-entry');
+    fireEvent.click(screen.getByRole('button', { name: 'Back fixture' }));
+    await waitFor(() => expect(screen.queryByText('未找到可唯一确认的插件详情。')).toBeNull());
+    expect(search).toHaveProperty('value', '');
+    expect(await screen.findByRole('button', { name: /^Fixture$/ })).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'Fixture' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Forward fixture' }));
+    await screen.findByText('未找到可唯一确认的插件详情。');
+    expect(search).toHaveProperty('value', 'Fixture');
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
