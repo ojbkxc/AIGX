@@ -1,11 +1,11 @@
 //! 间隔型定时任务的配置形状与键名常量（移植自 Agent2API `config/types.rs`）。
 //!
 //! ── 两类任务（区别是**谁来执行**，不是可配性）─────────────────
-//!   - `Runner::Backend`：模型目录刷新、软件版本检查。后端循环执行。
+//!   - `Runner::Backend`：模型目录刷新、软件版本检查、插件目录检查。后端循环执行。
 //!   - `Runner::Frontend`：日志页 / 请求日志页 / 报表页自动刷新。定时器长在页面。
 //!
 //! ── 配置存哪 ───────────────────────────────────────────────
-//! 五条任务的开关与间隔整份存进 `AppConfig.scheduled_tasks`（TOML，随配置持久化），
+//! 六条任务的开关与间隔整份存进 `AppConfig.scheduled_tasks`（TOML，随配置持久化），
 //! 不在 KV 里另存一份 —— 配置是「用户意图」，状态（上次执行 / 冷却）才是「运行记录」。
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,8 @@ pub const KEY_REQUESTS_AUTO_REFRESH: &str = "requestsAutoRefresh";
 pub const KEY_REPORT_AUTO_REFRESH: &str = "reportAutoRefresh";
 /// 软件版本检查（后端任务）。
 pub const KEY_UPDATE_CHECK: &str = "updateCheck";
+/// 原生插件目录检查（后端任务）：只刷新目录快照并检查更新，不自动升级。
+pub const KEY_PLUGIN_CATALOG_CHECK: &str = "pluginCatalogCheck";
 
 /// 模型目录刷新默认间隔（分钟）。
 ///
@@ -40,6 +42,9 @@ pub const DEFAULT_REPORT_AUTO_REFRESH_SECONDS: i64 = 1;
 
 /// 软件版本检查默认间隔（分钟）。
 pub const DEFAULT_UPDATE_CHECK_MINUTES: i64 = 20;
+
+/// 插件目录检查默认间隔（分钟）。插件源更新不频繁，默认 6 小时一次。
+pub const DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES: i64 = 360;
 
 /// 后端任务间隔下限（分钟）。
 pub const INTERVAL_MIN_MINUTES: i64 = 1;
@@ -60,7 +65,7 @@ pub struct IntervalTask {
     pub interval: i64,
 }
 
-/// 五条间隔型任务的配置整份（随 `AppConfig` 持久化）。
+/// 六条间隔型任务的配置整份（随 `AppConfig` 持久化）。
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ScheduledSettings {
@@ -68,6 +73,8 @@ pub struct ScheduledSettings {
     pub model_refresh: IntervalTask,
     /// 软件版本检查（后端）。
     pub update_check: IntervalTask,
+    /// 原生插件目录检查（后端）：只检查并报告可更新，不自动升级。
+    pub plugin_catalog_check: IntervalTask,
     /// 日志页自动刷新（前端）。
     pub logs_auto_refresh: IntervalTask,
     /// 请求日志页自动刷新（前端）。
@@ -86,6 +93,10 @@ impl Default for ScheduledSettings {
             update_check: IntervalTask {
                 enabled: true,
                 interval: DEFAULT_UPDATE_CHECK_MINUTES,
+            },
+            plugin_catalog_check: IntervalTask {
+                enabled: true,
+                interval: DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES,
             },
             logs_auto_refresh: IntervalTask {
                 enabled: true,
@@ -111,8 +122,8 @@ pub struct IntervalTaskPatch {
     pub enabled: Option<bool>,
     /// 间隔（`None` = 不改）。
     pub interval: Option<i64>,
-    /// 检查模式（老前端契约字段：插件检查任务已移除，传入会被拒绝）。
+    /// 检查模式（老前端契约字段：当前版本不支持，传入会被拒绝）。
     pub check_mode: Option<String>,
-    /// 是否随检查自动更新（老前端契约字段：插件检查任务已移除，传入会被拒绝）。
+    /// 是否随检查自动更新（当前版本不支持自动升级，传 `true` 会被拒绝）。
     pub auto_update: Option<bool>,
 }

@@ -2,10 +2,9 @@
 //
 // 维护任务明细面板（定时任务页「上次明细 / 重试」入口）。
 // 对照 A2A ui-shared maintenance-*.tsx：
-//   两类维护任务概览条 + 执行记录表 + 单次明细弹窗（逐项结果 + 单条快照）+ 重试。
-//   2026-12 瘦身：账号凭证维护（credentialMaintenance）随账号池下线、
-//   社区插件检查（pluginCatalog）随插件宿主下线，任务集合只剩
-//   模型目录更新 + 软件检查更新。
+//   三类维护任务概览条 + 执行记录表 + 单次明细弹窗（逐项结果 + 单条快照）+ 重试。
+//   2026-12 瘦身：账号凭证维护（credentialMaintenance）随账号池下线；插件目录检查
+//   （pluginCatalogCheck）刷新原生插件目录快照并报告可更新，只检查不自动升级。
 //
 // 与上游对齐的交互：
 //   · 明细弹窗：状态筛选（全部/失败/成功/跳过，条数随提供商联动）+ 提供商筛选 +
@@ -65,6 +64,7 @@ const INITIAL_QUERY: Query = { taskId: '', source: '', status: '', keyword: '', 
 function taskLabel(t: (s: string) => string, id: string): string {
   if (id === 'modelRefresh') return t('模型目录更新');
   if (id === 'updateCheck') return t('软件检查更新');
+  if (id === 'pluginCatalogCheck') return t('插件目录检查');
   return id;
 }
 
@@ -77,6 +77,7 @@ function taskLabel(t: (s: string) => string, id: string): string {
 function taskDescription(t: (s: string) => string, id: string): string {
   if (id === 'modelRefresh') return t('逐个提供商更新模型目录，模型基础信息单独列出结果');
   if (id === 'updateCheck') return t('定期向官网检查软件新版本；与「更新设置」同步');
+  if (id === 'pluginCatalogCheck') return t('刷新原生插件目录源快照并检查已安装插件更新；只报告可更新，不自动升级');
   return '';
 }
 
@@ -147,12 +148,14 @@ function RunCounts({ run, t }: { run: MaintenanceRunView; t: (s: string) => stri
 /** 明细表「对象」列标题：不同任务的检查对象不同。 */
 function targetColumnTitle(t: (s: string) => string, id: string | undefined): string {
   if (id === 'updateCheck') return t('检查对象');
+  if (id === 'pluginCatalogCheck') return t('插件');
   return t('提供商');
 }
 
-/** 明细表「范围」列标题：提供商 / 更新通道。 */
+/** 明细表「范围」列标题：提供商 / 更新通道 / 当前版本。 */
 function scopeColumnTitle(t: (s: string) => string, id: string | undefined): string {
   if (id === 'updateCheck') return t('更新通道');
+  if (id === 'pluginCatalogCheck') return t('当前版本');
   return t('提供商');
 }
 
@@ -174,8 +177,21 @@ function changeLabelText(t: (s: string, o?: Record<string, string | number>) => 
     case '未在目录中': return t('未在目录中');
     case '已切换通道': return t('已切换通道');
     case '已关闭': return t('已关闭');
+    case '已跳过': return t('已跳过');
     case '目录已刷新': return t('目录已刷新');
+    case '目录无变化': return t('目录无变化');
     case '目录刷新失败': return t('目录刷新失败');
+    case '检查完成': return t('检查完成');
+    case '未配置插件源': return t('未配置插件源');
+    case '无已安装插件': return t('无已安装插件');
+    case '未启用': return t('未启用');
+    case '待核验': return t('待核验');
+    case '来源不可信': return t('来源不可信');
+    case '缺少快照': return t('缺少快照');
+    case '快照过期': return t('快照过期');
+    case '身份不匹配': return t('身份不匹配');
+    case '需复核': return t('需复核');
+    case '无法判定': return t('无法判定');
   }
   const found = /^发现 (.+)$/.exec(label);
   if (found) return t('发现 {{version}}', { version: found[1] });
@@ -261,6 +277,7 @@ function describeItem(t: (s: string) => string, item: MaintenanceItemView, taskI
   if (item.status === 'refreshed') {
     if (taskId === 'modelRefresh') return t('已获取最新模型目录');
     if (taskId === 'updateCheck') return t('已完成版本检查');
+    if (taskId === 'pluginCatalogCheck') return t('已完成插件目录检查');
     return t('已刷新');
   }
   if (item.status === 'skipped') return t('本次无需更新，沿用现有状态');
@@ -323,7 +340,7 @@ interface MaintenancePanelProps {
 /**
  * MaintenancePanel — 维护任务执行记录。
  *
- * 一屏三段：四类任务概览（是否正常、下次何时跑）→ 筛选条 → 执行记录表。
+ * 一屏三段：三类任务概览（是否正常、下次何时跑）→ 筛选条 → 执行记录表。
  * 记录点「明细」开弹窗看逐账号结果并可重试失败项；点「上次明细」看最近一轮。
  */
 export default function MaintenancePanel({ embedded = false }: MaintenancePanelProps): JSX.Element {
@@ -983,7 +1000,10 @@ function MaintenanceDetailDialog({
                   <tbody>
                     {shown.map((item) => {
                       const s = itemStatus(t, item.status);
-                      const scope = detail.taskId === 'updateCheck' ? (item.currentVersion || '—') : '—';
+                      const scope =
+                        detail.taskId === 'updateCheck' || detail.taskId === 'pluginCatalogCheck'
+                          ? (item.currentVersion || '—')
+                          : '—';
                       const change = itemChange(t, item, detail.taskId);
                       return (
                         <tr
@@ -1040,7 +1060,9 @@ function MaintenanceDetailDialog({
                 {detail.metadata ? (
                   <div className="mtp-task-meta" style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <span>
-                      {`${t('模型基础信息')} · models.dev`}
+                      {detail.taskId === 'modelRefresh'
+                        ? `${t('模型基础信息')} · models.dev`
+                        : detail.metadata.providerLabel || detail.metadata.provider}
                     </span>
                     <Badge tone={itemStatus(t, detail.metadata.status).tone}>
                       {itemStatus(t, detail.metadata.status).label}
@@ -1088,11 +1110,11 @@ function ItemSnapshotDialog({
 }: ItemSnapshotDialogProps): JSX.Element {
   const { t } = useTranslation();
   const model = detail.taskId === 'modelRefresh';
-  const versioned = detail.taskId === 'updateCheck';
+  const versioned = detail.taskId === 'updateCheck' || detail.taskId === 'pluginCatalogCheck';
   const status = itemStatus(t, item.status);
 
   const scopeLabel = scopeColumnTitle(t, detail.taskId);
-  const scopeValue = detail.taskId === 'updateCheck' ? (item.currentVersion || '—') : '—';
+  const scopeValue = versioned ? (item.currentVersion || '—') : '—';
 
   const facts: Array<[string, string]> = [
     [t('执行时间'), fmtTime(detail.startedAt)],
@@ -1171,7 +1193,7 @@ interface MaintenanceSettingsProps {
 /**
  * 维护设置弹窗（对齐上游 `maintenance-settings.tsx`）。
  *
- * 两个 AIGX 维护任务（模型目录更新 / 软件检查更新）的开关 + 间隔，
+ * 三个 AIGX 维护任务（模型目录更新 / 软件检查更新 / 插件目录检查）的开关 + 间隔，
  * 保存走 `PATCH /api/scheduled-tasks/{id}` 的 `{enabled?, interval?}`。
  *
  * 与 A2A `maintenance-settings.tsx` 的细节对齐：
@@ -1302,6 +1324,11 @@ function MaintenanceSettingsDialog({ tasks, onClose, onSaved }: MaintenanceSetti
                     {t('可填 {{min}}–{{max}}', { min: task.min, max: task.max })}
                   </span>
                 </div>
+                {task.id === 'pluginCatalogCheck' ? (
+                  <p className="mtp-muted" style={{ margin: '6px 0 0' }}>
+                    {t('自动升级：未启用（当前版本仅检查并报告可更新，不自动升级插件）')}
+                  </p>
+                ) : null}
               </div>
             );
           })}

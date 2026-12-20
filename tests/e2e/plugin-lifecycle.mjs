@@ -1261,6 +1261,52 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   const gateRenewed = await renewAccount(gateActive, 'renew after rollback');
   assert.equal(gateRenewed.id, gateAccount.id);
 
+  // ── 5b. Automatic maintenance: pluginCatalogCheck refreshes snapshots and
+  // reports a verified same-source update without upgrading anything.
+  const scheduled = await data('GET', '/api/scheduled-tasks');
+  const catalogTask = scheduled.tasks.find((task) => task.id === 'pluginCatalogCheck');
+  assert.ok(catalogTask, 'pluginCatalogCheck task must be registered');
+  assert.equal(catalogTask.runner, 'backend');
+  assert.equal(catalogTask.autoUpdate, false, 'automatic upgrade must stay disabled');
+  const autoUpdateRefused = await request('PATCH', '/api/scheduled-tasks/pluginCatalogCheck', { autoUpdate: true });
+  assert.equal(autoUpdateRefused.status, 400, 'autoUpdate=true must be explicitly refused');
+  assert.match(errorText(autoUpdateRefused), /不支持自动升级/);
+  const launched = await data('POST', '/api/maintenance/run/pluginCatalogCheck');
+  assert.equal(launched.taskId, 'pluginCatalogCheck');
+  let maintenanceDetail = launched;
+  const maintenanceDeadline = Date.now() + 30_000;
+  while (maintenanceDetail.status === 'running' && Date.now() < maintenanceDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    maintenanceDetail = await data('GET',
+      `/api/maintenance/records/${encodeURIComponent(maintenanceDetail.id)}`);
+  }
+  assert.notEqual(maintenanceDetail.status, 'running', 'pluginCatalogCheck must finish');
+  const sourceItem = maintenanceDetail.results.find((item) => item.provider === SOURCE_ID);
+  assert.equal(sourceItem?.status, 'refreshed', 'maintenance must refresh the configured source snapshot');
+  const updateItem = maintenanceDetail.results.find((item) => item.provider === FIXTURE_ID);
+  assert.ok(updateItem, 'installed plugin assessment row must be present');
+  assert.equal(updateItem.status, 'skipped', 'update discovery is informational, never an upgrade result');
+  assert.equal(updateItem.changeLabel, `可更新 ${VERSION_101}`);
+  assert.equal(updateItem.currentVersion, VERSION_100);
+  assert.equal(updateItem.latestVersion, VERSION_101);
+  assert.match(updateItem.message ?? '', /未自动升级/);
+  const failedRows = maintenanceDetail.results.filter((item) => item.status === 'failed').length;
+  assert.equal(maintenanceDetail.metadata?.status, failedRows > 0 ? 'failed' : 'refreshed');
+  assert.match(maintenanceDetail.metadata?.message ?? '', /已刷新 \d+ 个目录源/);
+  assert.match(maintenanceDetail.metadata?.message ?? '', /可更新 1 个/);
+  const afterMaintenance = await data('GET', '/api/plugins/installs');
+  const maintained = afterMaintenance.installs.find((row) => row.plugin_id === FIXTURE_ID);
+  assert.equal(maintained?.state, 'enabled');
+  assert.equal(maintained?.active_version, VERSION_100,
+    'maintenance check must not change the active installed version');
+  assert.equal(maintained?.updatable, true);
+  assert.equal(maintained?.update_status, 'updatable');
+  assert.equal(maintained?.update?.candidate_version, VERSION_101);
+  const disabledTask = await data('PATCH', '/api/scheduled-tasks/pluginCatalogCheck', { enabled: false });
+  assert.equal(disabledTask.enabled, false);
+  assert.equal(disabledTask.autoUpdate, false, 'automatic upgrade remains explicitly off');
+  log('PASS — pluginCatalogCheck 刷新目录快照、报告可更新且默认不自动升级（autoUpdate 明确拒绝）');
+
   const uninstalled = await uninstallPlugin(FIXTURE_ID, installRecord.revision);
   installRecord = uninstalled.install;
   assert.equal(installRecord.state, 'uninstalled');

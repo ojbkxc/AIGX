@@ -7,6 +7,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 it('keeps all scopes separate and does not infer scheduling or expose unsupported actions', () => {
   render(<PluginMaintenanceControls />);
   expect(screen.getAllByRole('region')).toHaveLength(3);
+  expect(screen.getAllByText('当前部署不提供该项自动维护')).toHaveLength(3);
   expect(screen.queryByRole('button')).toBeNull();
   expect(screen.queryByText(/下次执行/)).toBeNull();
   expect(screen.queryByText(/最近执行结果/)).toBeNull();

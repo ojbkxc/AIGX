@@ -1,13 +1,16 @@
 // Ported from Agent2API v3.5.0-beta.1 (AGPL-3.0, Copyright (c) 2026 aimod-cc)
 //
-//! 维护（模型目录刷新 / 软件版本检查）执行记录与排期。
+//! 维护（模型目录刷新 / 软件版本检查 / 插件目录检查）执行记录与排期。
 //!
 //! ── 分工 ────────────────────────────────────────────────────
 //! `scheduled_tasks` 只决定「何时做」；本模块负责「做一次并留下完整记录」：
 //!   · 模型目录刷新：调用 `scheduled_tasks::model_refresh_work`（models.dev +
 //!     渠道清单 + 目录对账），逐启用渠道一条明细（成功 / 跳过 / 失败 + 条数），
 //!     models.dev 汇总另记在 `run.metadata` 一条；
-//!   · 软件版本检查：动作与排期都委托更新管理器，本模块只把结果写成一条记录。
+//!   · 软件版本检查：动作与排期都委托更新管理器，本模块只把结果写成一条记录；
+//!   · 插件目录检查：刷新原生插件目录源快照，并复用插件中心的
+//!     `Registry::plugin_update_assessments()` 判定已安装插件更新。**只检查并报告**，
+//!     不自动升级；未签名/未启用/未核验/来源不可信一律不报可更新。
 //!
 //! 排期状态仍委托 `scheduled_tasks::task_state`（租约 / 所有者 / 心跳 /
 //! 失败退避）；执行记录落在 [`storage`]（FileStore KV，有界保留）。
@@ -25,15 +28,18 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::api::openai::AppState;
+#[cfg(feature = "sqlite-kv")]
+use crate::plugin_package::center::updatable::{PluginUpdateAssessment, UpdateStatus};
 use crate::storage::FileStore;
 
 use self::types::{Detail, Item};
 
 pub const MODEL: &str = crate::scheduled_tasks::TASK_MODEL_REFRESH;
 pub const UPDATE_CHECK: &str = crate::scheduled_tasks::TASK_UPDATE_CHECK;
+pub const PLUGIN_CATALOG_CHECK: &str = crate::scheduled_tasks::TASK_PLUGIN_CATALOG_CHECK;
 
 /// 所有维护任务 id（`storage::latest()` / 维护总览遍历用）。
-pub const ALL_TASKS: [&str; 2] = [MODEL, UPDATE_CHECK];
+pub const ALL_TASKS: [&str; 3] = [MODEL, UPDATE_CHECK, PLUGIN_CATALOG_CHECK];
 
 /// 维护任务运行时句柄（执行记录/排期状态存储）。
 pub struct Maintenance {
@@ -83,7 +89,7 @@ impl Request {
 }
 
 pub fn is_maintenance_task(task_id: &str) -> bool {
-    matches!(task_id, MODEL | UPDATE_CHECK)
+    matches!(task_id, MODEL | UPDATE_CHECK | PLUGIN_CATALOG_CHECK)
 }
 
 pub fn summary(detail: &Detail) -> String {
@@ -99,10 +105,26 @@ pub fn summary(detail: &Detail) -> String {
             return message.to_string();
         }
     }
+    let unit = if run.task_id == PLUGIN_CATALOG_CHECK {
+        "个插件"
+    } else {
+        "项"
+    };
     let mut text = format!(
-        "成功 {} 项，跳过 {}，失败 {}",
+        "成功 {} {unit}，跳过 {}，失败 {}",
         run.refreshed, run.skipped, run.failed
     );
+    // 插件目录检查：目录刷新 / 更新检查汇总写在 metadata.message，直接带出。
+    if run.task_id == PLUGIN_CATALOG_CHECK {
+        if let Some(message) = run
+            .metadata
+            .as_ref()
+            .and_then(|item| item.message.as_deref())
+        {
+            text.push_str(&format!("；{message}"));
+        }
+        return text;
+    }
     if let Some(metadata) = &run.metadata {
         match metadata.status.as_str() {
             "refreshed" => text.push_str(&format!(
@@ -285,6 +307,381 @@ async fn complete_update_check(
     detail
 }
 
+#[cfg(feature = "sqlite-kv")]
+fn elapsed_ms(started: std::time::Instant) -> i64 {
+    started.elapsed().as_millis().min(i64::MAX as u128) as i64
+}
+
+/// 插件中心不可用时的维护明细行（真跳过，不伪造成功）。
+fn plugin_catalog_unavailable_row() -> Value {
+    json!({
+        "provider": "pluginCatalog",
+        "providerLabel": "原生插件目录",
+        "status": "skipped",
+        "changeLabel": "已跳过",
+        "message": "插件中心依赖本地 SQLite 事务存储，当前部署未启用，跳过插件目录检查",
+    })
+}
+
+/// 把包 4 的更新判定结果映射为一条维护明细行（纯函数，便于单测）。
+///
+/// 所有判定都来自 `Registry::plugin_update_assessments()`：这里只做展示映射，
+/// 不重新判断、不升级、不授予批准。发现可更新也只记为 skipped（仅报告），
+/// 未核验 / 未启用 / 来源不可信等状态如实标注，绝不标成成功更新。
+#[cfg(feature = "sqlite-kv")]
+fn plugin_assessment_row(assessment: &PluginUpdateAssessment) -> Value {
+    let plugin_id = assessment.plugin_id.as_str();
+    let mut row = json!({
+        "provider": plugin_id,
+        "providerLabel": plugin_id,
+        "status": "skipped",
+    });
+    let (change_label, message, current, latest) = match assessment.status {
+        UpdateStatus::Updatable => match &assessment.update {
+            Some(update) => (
+                format!("可更新 {}", update.candidate_version),
+                format!(
+                    "发现新版本 {}（当前 {}，来源 {}）；仅检查，未自动升级，请前往安装管理确认更新",
+                    update.candidate_version, update.current_version, update.source_id
+                ),
+                Some(update.current_version.clone()),
+                Some(update.candidate_version.clone()),
+            ),
+            None => (
+                "无法判定".to_string(),
+                "更新判定缺少候选信息，无法报告更新".to_string(),
+                None,
+                None,
+            ),
+        },
+        UpdateStatus::UpToDate => (
+            "已是最新".to_string(),
+            "已是最新版本".to_string(),
+            None,
+            None,
+        ),
+        UpdateStatus::NotEnabled => (
+            "未启用".to_string(),
+            "插件未启用，跳过更新检查".to_string(),
+            None,
+            None,
+        ),
+        UpdateStatus::NotInCatalog => (
+            "未在目录中".to_string(),
+            "目录中未找到该插件或条目未启用，无法检查更新".to_string(),
+            None,
+            None,
+        ),
+        UpdateStatus::UnverifiedCandidate => (
+            "待核验".to_string(),
+            "发现较新版本但尚未完成包核验，无法判定可更新；请在安装管理核验".to_string(),
+            None,
+            None,
+        ),
+        UpdateStatus::UntrustedSource => (
+            "来源不可信".to_string(),
+            "插件来源缺少可信公钥配置，无法检查更新".to_string(),
+            None,
+            None,
+        ),
+        UpdateStatus::SnapshotMissing => (
+            "缺少快照".to_string(),
+            "该来源尚无目录快照，无法检查更新".to_string(),
+            None,
+            None,
+        ),
+        UpdateStatus::SnapshotStale => (
+            "快照过期".to_string(),
+            "来源配置已变更但目录快照未刷新，无法检查更新".to_string(),
+            None,
+            None,
+        ),
+        UpdateStatus::IdentityMismatch => (
+            "身份不匹配".to_string(),
+            "目录条目类别与已安装版本不一致，无法检查更新".to_string(),
+            None,
+            None,
+        ),
+        UpdateStatus::CurrentUnverified => (
+            "需复核".to_string(),
+            "当前启用版本的批准证据无效，无法判定更新，请复核".to_string(),
+            None,
+            None,
+        ),
+        UpdateStatus::Undetermined => (
+            "无法判定".to_string(),
+            "版本无法解析，无法判定是否有更新".to_string(),
+            None,
+            None,
+        ),
+    };
+    if let Some(map) = row.as_object_mut() {
+        map.insert("changeLabel".to_string(), json!(change_label));
+        map.insert("message".to_string(), json!(message));
+        if let Some(current) = current {
+            map.insert("currentVersion".to_string(), json!(current));
+        }
+        if let Some(latest) = latest {
+            map.insert("latestVersion".to_string(), json!(latest));
+        }
+    }
+    row
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn plugin_catalog_sources(
+    state: &AppState,
+) -> Result<Vec<crate::plugin_package::center::SourceView>, String> {
+    let store = state.alert_store.clone();
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let registry =
+            crate::plugin_package::center::Registry::with_artifacts(store.as_ref(), &data_dir)
+                .map_err(|error| format!("打开插件中心失败：{error}"))?;
+        registry
+            .list_sources()
+            .map_err(|error| format!("读取插件源失败：{error}"))
+    })
+    .await
+    .map_err(|_| "读取插件源失败：任务异常中断".to_string())?
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn plugin_catalog_assessments(
+    state: &AppState,
+) -> Result<Vec<PluginUpdateAssessment>, String> {
+    let store = state.alert_store.clone();
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let registry =
+            crate::plugin_package::center::Registry::with_artifacts(store.as_ref(), &data_dir)
+                .map_err(|error| format!("打开插件中心失败：{error}"))?;
+        registry
+            .plugin_update_assessments()
+            .map_err(|error| format!("读取已安装插件更新状态失败：{error}"))
+    })
+    .await
+    .map_err(|_| "读取已安装插件更新状态失败：任务异常中断".to_string())?
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn refresh_plugin_source(
+    state: &AppState,
+    source_id: &str,
+    expected_revision: u64,
+) -> Result<crate::plugin_package::center::SourceView, String> {
+    crate::api::admin::plugin_catalog::center::refresh_source_now(
+        state,
+        source_id.to_string(),
+        crate::plugin_package::center::RefreshInput { expected_revision },
+        "maintenance".to_string(),
+    )
+    .await
+    .map_err(|(status, body)| {
+        let message = body
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("未知错误");
+        format!("插件源刷新失败（HTTP {}）：{message}", status.as_u16())
+    })
+}
+
+/// 插件目录检查：刷新原生插件目录源快照 → 复用 `updatable` 判定检查已安装插件。
+///
+/// 只检查并报告可更新项，**不自动升级、不授予批准、不安装**。来源刷新失败记
+/// failed，未核验/未启用/无法判定等如实记 skipped + 具体原因。
+async fn complete_plugin_catalog_check(
+    state: &AppState,
+    _request: Request,
+    guard: crate::scheduled_tasks::task_state::RunGuard,
+    recorder: storage::Recorder,
+    interval: i64,
+) -> Result<Detail, String> {
+    let started = std::time::Instant::now();
+    let mut items: Vec<Item> = Vec::new();
+    let metadata: Option<Item>;
+
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let config = state.config_manager.get().await;
+        let available = !config.database.is_enabled() && state.alert_store.is_local_sqlite();
+        if !available {
+            let row = plugin_catalog_unavailable_row();
+            items.push(types::item(&row, 0));
+            metadata = Some(types::item(&row, 0));
+        } else {
+            match plugin_catalog_sources(state).await {
+                Err(error) => {
+                    let row = json!({
+                        "provider": "pluginCatalog",
+                        "providerLabel": "原生插件目录",
+                        "status": "failed",
+                        "changeLabel": "检查失败",
+                        "message": error,
+                    });
+                    items.push(types::item(&row, 0));
+                    metadata = Some(types::item(&row, 0));
+                }
+                Ok(sources) if sources.is_empty() => {
+                    let row = json!({
+                        "provider": "pluginCatalog",
+                        "providerLabel": "原生插件目录",
+                        "status": "skipped",
+                        "changeLabel": "未配置插件源",
+                        "message": "未配置插件源，未执行目录刷新与更新检查",
+                    });
+                    items.push(types::item(&row, 0));
+                    metadata = Some(types::item(&row, 0));
+                }
+                Ok(sources) => {
+                    let mut refreshed_sources = 0usize;
+                    let mut failed_sources = 0usize;
+                    let mut catalog_entries = 0u64;
+                    for (index, source) in sources.iter().enumerate() {
+                        let row_started = std::time::Instant::now();
+                        let previous_revision =
+                            source.snapshot.as_ref().map(|snapshot| snapshot.revision);
+                        match refresh_plugin_source(state, &source.id, source.revision).await {
+                            Ok(updated) => {
+                                refreshed_sources += 1;
+                                let entry_count = updated
+                                    .snapshot
+                                    .as_ref()
+                                    .map(|snapshot| snapshot.entries.len() as u64)
+                                    .unwrap_or(0);
+                                catalog_entries += entry_count;
+                                let new_revision =
+                                    updated.snapshot.as_ref().map(|snapshot| snapshot.revision);
+                                let changed = new_revision != previous_revision;
+                                let message = if changed {
+                                    format!("目录已刷新（共 {entry_count} 个条目）")
+                                } else {
+                                    format!("目录无变化（共 {entry_count} 个条目）")
+                                };
+                                let row = json!({
+                                    "provider": source.id,
+                                    "providerLabel": source.id,
+                                    "accountName": source.url,
+                                    "status": "refreshed",
+                                    "count": entry_count,
+                                    "changeLabel": if changed { "目录已刷新" } else { "目录无变化" },
+                                    "message": message,
+                                    "durationMs": elapsed_ms(row_started),
+                                });
+                                items.push(types::item(&row, index));
+                            }
+                            Err(error) => {
+                                failed_sources += 1;
+                                let row = json!({
+                                    "provider": source.id,
+                                    "providerLabel": source.id,
+                                    "accountName": source.url,
+                                    "status": "failed",
+                                    "changeLabel": "目录刷新失败",
+                                    "message": error,
+                                    "durationMs": elapsed_ms(row_started),
+                                });
+                                items.push(types::item(&row, index));
+                            }
+                        }
+                    }
+
+                    let mut assessed = 0usize;
+                    let mut updatable = 0usize;
+                    let mut assess_error = false;
+                    match plugin_catalog_assessments(state).await {
+                        Ok(list) => {
+                            assessed = list.len();
+                            if list.is_empty() {
+                                let row = json!({
+                                    "provider": "installedPlugins",
+                                    "providerLabel": "已安装插件",
+                                    "status": "skipped",
+                                    "changeLabel": "无已安装插件",
+                                    "message": "没有已安装的原生插件，无需检查更新",
+                                });
+                                items.push(types::item(&row, items.len()));
+                            } else {
+                                for assessment in &list {
+                                    if assessment.update.is_some() {
+                                        updatable += 1;
+                                    }
+                                    let row = plugin_assessment_row(assessment);
+                                    items.push(types::item(&row, items.len()));
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            assess_error = true;
+                            let row = json!({
+                                "provider": "pluginAssessments",
+                                "providerLabel": "已安装插件更新检查",
+                                "status": "failed",
+                                "changeLabel": "检查失败",
+                                "message": error,
+                            });
+                            items.push(types::item(&row, items.len()));
+                        }
+                    }
+
+                    let metadata_failed = failed_sources > 0 || assess_error;
+                    let mut message = format!("已刷新 {refreshed_sources} 个目录源");
+                    if failed_sources > 0 {
+                        message.push_str(&format!("，{failed_sources} 个失败"));
+                    }
+                    if !assess_error {
+                        message.push_str(&format!(
+                            "；检查 {assessed} 个已安装插件，可更新 {updatable} 个（仅报告，不自动升级）"
+                        ));
+                    }
+                    metadata = Some(types::item(
+                        &json!({
+                            "provider": "pluginCatalog",
+                            "providerLabel": "原生插件目录",
+                            "status": if metadata_failed { "failed" } else { "refreshed" },
+                            "count": catalog_entries,
+                            "changeLabel": if metadata_failed { "检查失败" } else { "检查完成" },
+                            "message": message,
+                            "durationMs": elapsed_ms(started),
+                        }),
+                        0,
+                    ));
+                }
+            }
+        }
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = started;
+        let row = plugin_catalog_unavailable_row();
+        items.push(types::item(&row, 0));
+        metadata = Some(types::item(&row, 0));
+    }
+
+    let (refreshed, _, hard_failed) = types::summary(&items);
+    let success = hard_failed == 0 || refreshed > 0;
+    let detail_result = recorder.finish(items, metadata);
+    let note = match &detail_result {
+        Ok(detail) => summary(detail),
+        Err(error) => error.clone(),
+    };
+    let run_value = detail_result
+        .as_ref()
+        .ok()
+        .map(|detail| json!({ "runId": detail.run.id }));
+    let schedule = guard.finish(success, note.clone(), run_value, 0, interval);
+    if detail_result.is_err() {
+        tracing::error!("[Maintenance] 插件目录检查：{note}");
+    } else {
+        tracing::info!("[Maintenance] 插件目录检查：{note}");
+    }
+    let detail = detail_result?;
+    if let Err(error) = schedule {
+        return Err(format!("维护结果已保存，但排期更新失败：{error}"));
+    }
+    Ok(detail)
+}
+
 async fn complete_prepared(
     state: &AppState,
     request: Request,
@@ -298,6 +695,13 @@ async fn complete_prepared(
     // 软件版本检查：排期由更新管理器负责（它已 claim / finish 同一个键）。
     if request.task_id == UPDATE_CHECK {
         return complete_update_check(state, request, recorder).await;
+    }
+    // 插件目录检查：刷新目录快照 + 复用 updatable 判定，只检查不升级。
+    if request.task_id == PLUGIN_CATALOG_CHECK {
+        let Some(guard) = guard else {
+            return Err("插件检查缺少维护租约".to_string());
+        };
+        return complete_plugin_catalog_check(state, request, guard, recorder, interval).await;
     }
     let Some(guard) = guard else {
         return Err("维护任务缺少租约".to_string());
@@ -402,12 +806,125 @@ mod tests {
     fn task_constants_match_scheduled_tasks() {
         assert_eq!(MODEL, "modelRefresh");
         assert_eq!(UPDATE_CHECK, "updateCheck");
-        assert_eq!(ALL_TASKS.len(), 2);
+        assert_eq!(PLUGIN_CATALOG_CHECK, "pluginCatalogCheck");
+        assert_eq!(ALL_TASKS.len(), 3);
         for task in ALL_TASKS {
             assert!(is_maintenance_task(task), "{task} 应属维护任务");
         }
         assert!(!is_maintenance_task("logsAutoRefresh"));
+        assert!(!is_maintenance_task("pluginCatalog"));
         assert!(!is_maintenance_task("unknown"));
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    fn assessment(
+        plugin_id: &str,
+        status: UpdateStatus,
+        candidate: Option<(&str, &str, &str, bool)>,
+    ) -> PluginUpdateAssessment {
+        use crate::plugin_package::center::updatable::PluginUpdateCandidate;
+        PluginUpdateAssessment {
+            plugin_id: plugin_id.to_string(),
+            status,
+            update: candidate.map(
+                |(current, candidate, source, approved)| PluginUpdateCandidate {
+                    current_version: current.to_string(),
+                    candidate_version: candidate.to_string(),
+                    source_id: source.to_string(),
+                    archive_sha256: "a".repeat(64),
+                    archive_bytes: 123,
+                    already_approved: approved,
+                },
+            ),
+        }
+    }
+
+    /// 可更新候选只报告、不升级：明细为 skipped + 「可更新 x」+ 版本与来源，
+    /// 消息里明确「仅检查，未自动升级」。
+    #[cfg(feature = "sqlite-kv")]
+    #[test]
+    fn plugin_assessment_row_reports_update_without_upgrading() {
+        let row = plugin_assessment_row(&assessment(
+            "fixture",
+            UpdateStatus::Updatable,
+            Some(("1.0.0", "1.1.0", "custom", false)),
+        ));
+        let item = types::item(&row, 0);
+        assert_eq!(item.provider, "fixture");
+        assert_eq!(item.provider_label, "fixture");
+        assert_eq!(item.status, "skipped");
+        assert_eq!(item.change_label.as_deref(), Some("可更新 1.1.0"));
+        assert_eq!(item.current_version.as_deref(), Some("1.0.0"));
+        assert_eq!(item.latest_version.as_deref(), Some("1.1.0"));
+        let message = item.message.unwrap_or_default();
+        assert!(message.contains("1.1.0"));
+        assert!(message.contains("custom"));
+        assert!(message.contains("未自动升级"));
+    }
+
+    /// 非可更新状态各自有真实文案，绝不报成成功更新；均无版本候选字段。
+    #[cfg(feature = "sqlite-kv")]
+    #[test]
+    fn plugin_assessment_row_marks_non_updatable_states_honestly() {
+        let cases = [
+            (UpdateStatus::UpToDate, "已是最新"),
+            (UpdateStatus::NotEnabled, "未启用"),
+            (UpdateStatus::NotInCatalog, "未在目录中"),
+            (UpdateStatus::UnverifiedCandidate, "待核验"),
+            (UpdateStatus::UntrustedSource, "来源不可信"),
+            (UpdateStatus::SnapshotMissing, "缺少快照"),
+            (UpdateStatus::SnapshotStale, "快照过期"),
+            (UpdateStatus::IdentityMismatch, "身份不匹配"),
+            (UpdateStatus::CurrentUnverified, "需复核"),
+            (UpdateStatus::Undetermined, "无法判定"),
+        ];
+        for (status, expected_label) in cases {
+            let row = plugin_assessment_row(&assessment("fixture", status, None));
+            let item = types::item(&row, 0);
+            assert_eq!(item.status, "skipped", "{expected_label} 不应标成成功");
+            assert_eq!(
+                item.change_label.as_deref(),
+                Some(expected_label),
+                "状态 {status:?} 的结论标签"
+            );
+            assert!(item.message.is_some(), "{expected_label} 应带原因说明");
+            assert!(item.latest_version.is_none());
+        }
+    }
+
+    #[test]
+    fn plugin_summary_uses_plugin_unit_and_metadata_message() {
+        let metadata = types::item(
+            &json!({
+                "provider": "pluginCatalog",
+                "providerLabel": "原生插件目录",
+                "status": "refreshed",
+                "message": "已刷新 1 个目录源；检查 1 个已安装插件，可更新 1 个（仅报告，不自动升级）",
+            }),
+            0,
+        );
+        let detail = Detail {
+            run: types::Run {
+                id: "r".into(),
+                task_id: PLUGIN_CATALOG_CHECK.into(),
+                source: "manual".into(),
+                retry_of: None,
+                started_at: 1,
+                finished_at: Some(2),
+                duration_ms: Some(1),
+                status: "completed".into(),
+                refreshed: 1,
+                skipped: 1,
+                failed: 0,
+                total: 2,
+                error: None,
+                metadata: Some(metadata),
+            },
+            results: Vec::new(),
+        };
+        let text = summary(&detail);
+        assert!(text.contains("成功 1 个插件，跳过 1，失败 0"));
+        assert!(text.contains("仅报告，不自动升级"));
     }
 
     #[test]
@@ -418,6 +935,9 @@ mod tests {
         let manual = Request::full(UPDATE_CHECK, true);
         assert_eq!(manual.source, "manual");
         assert!(!manual.metadata);
+        let plugin = Request::full(PLUGIN_CATALOG_CHECK, true);
+        assert_eq!(plugin.source, "manual");
+        assert!(!plugin.metadata);
     }
 
     #[test]

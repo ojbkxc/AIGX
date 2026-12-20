@@ -53,7 +53,7 @@ export function PluginMaintenanceControls({ preferences, results, actions, magpi
           {preference.enabled && preference.nextAt && <p>{t('下次执行')}：<time dateTime={preference.nextAt}>{preference.nextAt}</time></p>}
           {setEnabled && <button type="button" className="rounded border px-2 py-1" disabled={action?.pending}
             onClick={() => setEnabled(!preference.enabled)}>{t(preference.enabled ? '停用自动执行' : '启用自动执行')}</button>}
-        </> : <p>{t('自动执行设置不可用')}</p>}
+        </> : <p>{t('当前部署不提供该项自动维护')}</p>}
         {result && <>
           <p>{t('最近执行结果')}：{t(result.outcome === 'success' ? '成功' : '失败')} · <time dateTime={result.at}>{result.at}</time></p>
           {result.outcome === 'failure' && result.reason && <p>{t(result.reason === 'timeout' ? '请求超时' : '服务暂不可用')}</p>}

@@ -24,7 +24,7 @@
 //!
 //! ── 与 `cron.rs` 的分工（页面模型只列本模块）──────────────────
 //! `cron.rs` 承载**用户不可配**的运维基础设施任务（会话清扫、预留解冻等），
-//! 不出现在设置页；本模块承载页面上的五条可配任务。新增后台任务先判断
+//! 不出现在设置页；本模块承载页面上的六条可配任务。新增后台任务先判断
 //! 「用户该不该配它」：不该 → `cron.rs`，该 → 本模块 `TASKS`（并同步页面）。
 //!
 //! ── 「软件版本检查」的状态键是特例 ────────────────────────────
@@ -44,10 +44,11 @@ pub mod types;
 use self::task_state::TaskState;
 use self::types::{
     IntervalTask, IntervalTaskPatch, ScheduledSettings, DEFAULT_LOGS_AUTO_REFRESH_SECONDS,
-    DEFAULT_MODEL_REFRESH_MINUTES, DEFAULT_REPORT_AUTO_REFRESH_SECONDS,
-    DEFAULT_REQUESTS_AUTO_REFRESH_SECONDS, DEFAULT_UPDATE_CHECK_MINUTES, INTERVAL_MAX_MINUTES,
-    INTERVAL_MAX_SECONDS, INTERVAL_MIN_MINUTES, INTERVAL_MIN_SECONDS, KEY_LOGS_AUTO_REFRESH,
-    KEY_MODEL_REFRESH, KEY_REPORT_AUTO_REFRESH, KEY_REQUESTS_AUTO_REFRESH, KEY_UPDATE_CHECK,
+    DEFAULT_MODEL_REFRESH_MINUTES, DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES,
+    DEFAULT_REPORT_AUTO_REFRESH_SECONDS, DEFAULT_REQUESTS_AUTO_REFRESH_SECONDS,
+    DEFAULT_UPDATE_CHECK_MINUTES, INTERVAL_MAX_MINUTES, INTERVAL_MAX_SECONDS, INTERVAL_MIN_MINUTES,
+    INTERVAL_MIN_SECONDS, KEY_LOGS_AUTO_REFRESH, KEY_MODEL_REFRESH, KEY_PLUGIN_CATALOG_CHECK,
+    KEY_REPORT_AUTO_REFRESH, KEY_REQUESTS_AUTO_REFRESH, KEY_UPDATE_CHECK,
 };
 
 /// 调度循环的判定间隔。
@@ -76,11 +77,12 @@ pub struct TaskDef {
 
 pub const TASK_MODEL_REFRESH: &str = KEY_MODEL_REFRESH;
 pub const TASK_UPDATE_CHECK: &str = KEY_UPDATE_CHECK;
+pub const TASK_PLUGIN_CATALOG_CHECK: &str = KEY_PLUGIN_CATALOG_CHECK;
 pub const TASK_LOGS_AUTO_REFRESH: &str = KEY_LOGS_AUTO_REFRESH;
 pub const TASK_REQUESTS_AUTO_REFRESH: &str = KEY_REQUESTS_AUTO_REFRESH;
 pub const TASK_REPORT_AUTO_REFRESH: &str = KEY_REPORT_AUTO_REFRESH;
 
-pub const TASKS: [TaskDef; 5] = [
+pub const TASKS: [TaskDef; 6] = [
     TaskDef {
         id: TASK_MODEL_REFRESH,
         label: "模型目录刷新",
@@ -100,6 +102,16 @@ pub const TASKS: [TaskDef; 5] = [
         min: INTERVAL_MIN_MINUTES,
         max: INTERVAL_MAX_MINUTES,
         default_interval: DEFAULT_UPDATE_CHECK_MINUTES,
+    },
+    TaskDef {
+        id: TASK_PLUGIN_CATALOG_CHECK,
+        label: "插件目录检查",
+        description: "定期刷新原生插件目录源快照，并按可信来源、身份匹配与已核验候选检查已安装插件是否有更新。只检查并报告可更新项，不自动升级插件；关闭不影响在安装管理手动刷新。",
+        unit: "minutes",
+        runner: Runner::Backend,
+        min: INTERVAL_MIN_MINUTES,
+        max: INTERVAL_MAX_MINUTES,
+        default_interval: DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES,
     },
     TaskDef {
         id: TASK_LOGS_AUTO_REFRESH,
@@ -142,6 +154,7 @@ fn settings_of(settings: &ScheduledSettings, id: &str) -> IntervalTask {
     match id {
         TASK_MODEL_REFRESH => settings.model_refresh,
         TASK_UPDATE_CHECK => settings.update_check,
+        TASK_PLUGIN_CATALOG_CHECK => settings.plugin_catalog_check,
         TASK_LOGS_AUTO_REFRESH => settings.logs_auto_refresh,
         TASK_REQUESTS_AUTO_REFRESH => settings.requests_auto_refresh,
         TASK_REPORT_AUTO_REFRESH => settings.report_auto_refresh,
@@ -182,7 +195,7 @@ fn task_json(
     let error = state.as_ref().err().cloned();
     let state = state.unwrap_or_default();
     let timestamp = |at: i64| if at > 0 { json!(at) } else { Value::Null };
-    let item = json!({
+    let mut item = json!({
         "id": task.id,
         "label": task.label,
         "description": task.description,
@@ -207,6 +220,11 @@ fn task_json(
         },
         "canRun": backend,
     });
+    if task.id == TASK_PLUGIN_CATALOG_CHECK {
+        // 当前版本只检查并报告可更新项；自动升级未实现，明确对外声明关闭，
+        // 不暴露不可用的「自动更新」开关。
+        item["autoUpdate"] = json!(false);
+    }
     item
 }
 
@@ -247,12 +265,13 @@ pub async fn task_by_id(state: &AppState, id: &str) -> Value {
 
 /// 把 patch 落到 `settings` 的对应字段（按 id 选中那一条）。
 ///
-/// 只处理 `enabled` / `interval`；`checkMode` / `autoUpdate` 属于已移除的
-/// 插件检查任务，`configure` 直接拒绝（避免静默无效）。
+/// 只处理 `enabled` / `interval`；`checkMode` 不属于任何任务，
+/// `autoUpdate` 仅支持显式关闭（自动升级未实现）。
 fn apply_patch(settings: &mut ScheduledSettings, id: &str, patch: &IntervalTaskPatch) {
     let target = match id {
         TASK_MODEL_REFRESH => &mut settings.model_refresh,
         TASK_UPDATE_CHECK => &mut settings.update_check,
+        TASK_PLUGIN_CATALOG_CHECK => &mut settings.plugin_catalog_check,
         TASK_LOGS_AUTO_REFRESH => &mut settings.logs_auto_refresh,
         TASK_REQUESTS_AUTO_REFRESH => &mut settings.requests_auto_refresh,
         TASK_REPORT_AUTO_REFRESH => &mut settings.report_auto_refresh,
@@ -304,14 +323,21 @@ pub async fn configure(
     if patch.enabled.is_none()
         && patch.interval.is_none()
         && patch.check_mode.is_none()
-        && patch.auto_update.is_none()
+        && patch.auto_update != Some(true)
     {
         return Err("没有需要更新的字段".to_string());
     }
-    // 插件检查任务已移除：老前端若仍提交这两个字段，明确拒绝而不是静默无效。
-    if patch.check_mode.is_some() || patch.auto_update.is_some() {
+    // 检查模式不属于本模块的开关/间隔契约；自动升级当前未实现（默认且明确关闭），
+    // 请求显式开启时明确拒绝，避免「保存成功但从未升级」的假开关。
+    if patch.check_mode.is_some() {
         return Err(format!(
-            "「{}」不支持 checkMode / autoUpdate（插件检查任务已移除）",
+            "「{}」不支持 checkMode（请使用 enabled / interval）",
+            task.label
+        ));
+    }
+    if patch.auto_update == Some(true) {
+        return Err(format!(
+            "「{}」不支持自动升级：当前版本仅检查并报告可更新，不会自动升级插件",
             task.label
         ));
     }
@@ -387,9 +413,12 @@ pub(crate) fn model_refresh_enabled(settings: &ScheduledSettings) -> bool {
 }
 
 async fn run_backend(state: &AppState, task: &TaskDef, manual: bool) -> Result<String, String> {
-    // 维护型任务（模型目录 / 软件版本）：完整执行记录由 maintenance 模块负责，
+    // 维护型任务（模型目录 / 软件版本 / 插件目录）：完整执行记录由 maintenance 模块负责，
     // 本函数只把结果摘要回给调用方（scheduled_tasks 仍只负责「何时做」）。
-    if matches!(task.id, TASK_MODEL_REFRESH | TASK_UPDATE_CHECK) {
+    if matches!(
+        task.id,
+        TASK_MODEL_REFRESH | TASK_UPDATE_CHECK | TASK_PLUGIN_CATALOG_CHECK
+    ) {
         let detail =
             crate::maintenance::execute(state, crate::maintenance::Request::full(task.id, manual))
                 .await?;
@@ -790,7 +819,10 @@ pub fn spawn(state: AppState) {
 
 #[cfg(test)]
 mod tests {
-    use super::{settings_of, state_key, task_interval_ms, TASK_MODEL_REFRESH, TASK_UPDATE_CHECK};
+    use super::{
+        settings_of, state_key, task_interval_ms, TASK_MODEL_REFRESH, TASK_PLUGIN_CATALOG_CHECK,
+        TASK_UPDATE_CHECK,
+    };
     use crate::scheduled_tasks::types::{IntervalTaskPatch, ScheduledSettings};
 
     /// 维护模块 claim 与调度循环共用同一排期口径。
@@ -805,8 +837,41 @@ mod tests {
             task_interval_ms(&settings, TASK_UPDATE_CHECK),
             settings.update_check.interval * 60_000
         );
+        assert_eq!(
+            task_interval_ms(&settings, TASK_PLUGIN_CATALOG_CHECK),
+            settings.plugin_catalog_check.interval * 60_000
+        );
         // 未知任务：1 分钟兜底（claim 不会因未知 id 卡死）
         assert_eq!(task_interval_ms(&settings, "nope"), 60_000);
+    }
+
+    /// 插件目录检查是独立的后端任务：默认启用、可单独开关/改间隔、状态键即任务 id。
+    #[test]
+    fn plugin_catalog_check_is_registered_backend_task() {
+        let task = super::find(TASK_PLUGIN_CATALOG_CHECK).expect("pluginCatalogCheck 应已注册");
+        assert_eq!(task.runner, super::Runner::Backend);
+        assert_eq!(task.unit, "minutes");
+        let config = crate::config::AppConfig::default();
+        assert_eq!(
+            state_key(&config, TASK_PLUGIN_CATALOG_CHECK),
+            TASK_PLUGIN_CATALOG_CHECK
+        );
+        let mut settings = ScheduledSettings::default();
+        assert!(settings_of(&settings, TASK_PLUGIN_CATALOG_CHECK).enabled);
+        super::apply_patch(
+            &mut settings,
+            TASK_PLUGIN_CATALOG_CHECK,
+            &IntervalTaskPatch {
+                enabled: Some(false),
+                interval: Some(180),
+                ..Default::default()
+            },
+        );
+        let updated = settings_of(&settings, TASK_PLUGIN_CATALOG_CHECK);
+        assert!(!updated.enabled);
+        assert_eq!(updated.interval, 180);
+        // 其它任务配置不受影响
+        assert!(settings_of(&settings, TASK_UPDATE_CHECK).enabled);
     }
 
     /// 版本检查的状态键必须与更新管理器同一口径（按仓库隔离），

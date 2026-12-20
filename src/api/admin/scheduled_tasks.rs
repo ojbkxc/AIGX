@@ -48,9 +48,9 @@ pub async fn list_handler(
 /// `PATCH /api/scheduled-tasks/{id}`：改一条任务（只改传进来的字段）。
 ///
 /// 通用字段：`{enabled?}` / `{interval?}`。
-/// 历史契约遗留字段 `{checkMode?}` / `{autoUpdate?:bool}`：前者传 `"follow"` 时
-/// 跳过 interval 范围强制校验；后者落 `update.auto_apply`。原属已移除的插件检查
-/// 任务，现仅在 `updateCheck` 等任务上兼容解析。
+/// 历史契约遗留字段 `{checkMode?}` / `{autoUpdate?:bool}`：`checkMode` 当前不支持；
+/// `autoUpdate=true` 明确拒绝（插件目录检查仅检查、不自动升级），`autoUpdate=false`
+/// 为无操作兼容。
 pub async fn configure_handler(
     State(state): State<AppState>,
     Path(id): Path<String>,

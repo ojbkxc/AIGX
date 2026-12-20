@@ -192,17 +192,20 @@ export interface ToolInstallInfo {
 // ==================== 维护任务明细（/api/maintenance，后端 maintenance 模块） ====================
 // 契约锚点：A2A api/maintenance.rs + core/maintenance/types.rs（serde camelCase）。
 
-// 2026-12 瘦身：账号凭证维护（credentialMaintenance）随账号池下线、
-// 社区插件检查（pluginCatalog）随插件宿主下线，任务集合收敛为下面两项。
+// 2026-12 瘦身：账号凭证维护（credentialMaintenance）随账号池下线；
+// 社区插件检查任务以 `pluginCatalogCheck` 回归：刷新原生插件目录快照并检查更新，
+// 只检查不自动升级。
 export type MaintenanceTaskId =
   | 'modelRefresh'
-  | 'updateCheck';
+  | 'updateCheck'
+  | 'pluginCatalogCheck';
 export type MaintenanceRunStatus = 'running' | 'completed' | 'partial' | 'failed' | 'skipped' | 'interrupted';
 
 /** 维护任务清单（概览条按顺序渲染）；与后端 maintenance 任务集合一致。 */
 export const MAINTENANCE_TASKS: readonly MaintenanceTaskId[] = [
   'modelRefresh',
   'updateCheck',
+  'pluginCatalogCheck',
 ];
 
 export interface MaintenanceTaskView {
@@ -217,6 +220,8 @@ export interface MaintenanceTaskView {
   lastError?: string | null;
   nextRunAt?: number | null;
   retryAt?: number | null;
+  /** 插件目录检查：自动升级当前未实现，后端恒返回 false（仅检查不升级）。 */
+  autoUpdate?: boolean;
   /** 改配置时后端是否已写盘（PATCH 响应携带；GET 概览没有该字段）。 */
   saved?: boolean;
 }

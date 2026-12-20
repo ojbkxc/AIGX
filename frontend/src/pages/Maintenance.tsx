@@ -9,7 +9,7 @@ export default function Maintenance(): JSX.Element {
   return (
     <>
       <h2>{t('自动维护')}</h2>
-      <p className="form-hint">{t('查看模型目录和软件更新的维护设置及执行记录。')}</p>
+      <p className="form-hint">{t('查看模型目录、软件更新和插件目录的维护设置及执行记录。')}</p>
       <MaintenancePanel embedded />
       <PluginMaintenanceSnapshots />
       <PluginPreviewPanel />
