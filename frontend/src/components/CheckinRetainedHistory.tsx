@@ -1,3 +1,4 @@
+import FilterDisclosure from './ui/FilterDisclosure';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -50,6 +51,7 @@ async function query(q:URLSearchParams,signal:AbortSignal){
 function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
 export default function CheckinRetainedHistory({plugins,visible=true}:{plugins:string[];visible?:boolean}){
   const {t}=useTranslation();
+  const [mobile]=useState(()=>!!window.matchMedia?.('(max-width: 767px)').matches);
   const [plugin,setPlugin]=useState('');
   const [source,setSource]=useState('');
   const [outcome,setOutcome]=useState('');
@@ -112,22 +114,34 @@ export default function CheckinRetainedHistory({plugins,visible=true}:{plugins:s
     }finally{if(!ctrl.signal.aborted){inflight.current=null;setLoading(false);}}
   };
   const edit=()=>{setPage(null);setFilters(null);setError('');};
+  const historyFilters=(
+    <div className="grid gap-2 sm:grid-cols-3">
+      <Select label={t('插件')} value={plugin} disabled={loading} onChange={e=>{edit();setPlugin(e.target.value);}}>
+        <option value="">{t('全部插件')}</option>{plugins.map(p=><option value={p} key={p}>{p}</option>)}
+      </Select>
+      <Select label={t('执行来源')} value={source} disabled={loading} onChange={e=>{edit();setSource(e.target.value);}}>
+        <option value="">{t('全部来源')}</option><option value="manual">{t('手动签到')}</option>
+        <option value="scheduled">{t('定时计划')}</option><option value="configuration">{t('配置变更')}</option>
+      </Select>
+      <Select label={t('签到记录结果')} value={outcome} disabled={loading} onChange={e=>{edit();setOutcome(e.target.value);}}>
+        <option value="">{t('全部状态')}</option>{Object.entries(labels).map(([name,label])=><option key={name} value={name}>{label}</option>)}
+      </Select>
+      <Input type="date" label={t('起始日期（UTC）')} value={from} disabled={loading} onChange={e=>{edit();setFrom(e.target.value);}}/>
+      <Input type="date" label={t('结束日期（UTC）')} value={to} disabled={loading} onChange={e=>{edit();setTo(e.target.value);}}/>
+    </div>
+  );
   return <section aria-label={t('跨账号签到历史')} className="space-y-3">
       <form className="space-y-2" onSubmit={e=>{e.preventDefault();void load(false);}}>
-        <div className="grid gap-2 sm:grid-cols-3">
-          <Select label={t('插件')} value={plugin} disabled={loading} onChange={e=>{edit();setPlugin(e.target.value);}}>
-            <option value="">{t('全部插件')}</option>{plugins.map(p=><option value={p} key={p}>{p}</option>)}
-          </Select>
-          <Select label={t('执行来源')} value={source} disabled={loading} onChange={e=>{edit();setSource(e.target.value);}}>
-            <option value="">{t('全部来源')}</option><option value="manual">{t('手动签到')}</option>
-            <option value="scheduled">{t('定时计划')}</option><option value="configuration">{t('配置变更')}</option>
-          </Select>
-          <Select label={t('签到记录结果')} value={outcome} disabled={loading} onChange={e=>{edit();setOutcome(e.target.value);}}>
-            <option value="">{t('全部状态')}</option>{Object.entries(labels).map(([name,label])=><option key={name} value={name}>{label}</option>)}
-          </Select>
-          <Input type="date" label={t('起始日期（UTC）')} value={from} disabled={loading} onChange={e=>{edit();setFrom(e.target.value);}}/>
-          <Input type="date" label={t('结束日期（UTC）')} value={to} disabled={loading} onChange={e=>{edit();setTo(e.target.value);}}/>
-        </div>
+        {mobile ? (
+          <FilterDisclosure
+            activeCount={[plugin,source,outcome,from,to].filter(Boolean).length}
+            onResetAdvanced={loading ? undefined : () => {
+              edit(); setPlugin(''); setSource(''); setOutcome(''); setFrom(''); setTo('');
+            }}
+          >
+            {historyFilters}
+          </FilterDisclosure>
+        ) : historyFilters}
         <Button type="submit" size="sm" variant="outline" loading={loading}>{t('查询签到记录')}</Button>
       </form>
       {error&&<p role="alert">{error}</p>}

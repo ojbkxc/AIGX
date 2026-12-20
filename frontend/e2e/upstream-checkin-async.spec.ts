@@ -78,11 +78,22 @@ test('real async batch progress shows manual handoff, filters derived status and
   await expect(await rowText('unsupported-plugin')).toContainText('不适用');
   await expect(await rowText('unsupported-plugin')).not.toContainText('已签');
 
+  const mobile = page.viewportSize()!.width <= 767;
+  const toggle = page.getByRole('button', { name: '筛选', exact: true });
+  if (mobile) {
+    await expect(page.getByLabel('签到处理状态')).toBeHidden();
+    await expect(page.getByLabel('按账号或插件搜索')).toBeVisible();
+    await toggle.click();
+  }
   await page.getByLabel('签到处理状态').selectOption('manual');
   await expect(page.getByRole('link', { name: /manual-plugin/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /done-plugin/ })).toHaveCount(0);
   await expect(page.getByRole('link', { name: /unsupported-plugin/ })).toHaveCount(0);
-  await page.getByLabel('签到处理状态').selectOption('all');
+  if (mobile) {
+    await toggle.click();
+    await page.getByRole('button', { name: '重置高级筛选' }).click();
+    await expect(page.getByRole('link', { name: /done-plugin/ })).toBeVisible();
+  } else await page.getByLabel('签到处理状态').selectOption('all');
 
   await manualLink.click();
   await expect(page.locator('[data-checkin-status="manual"]')).toContainText('待人工处理');

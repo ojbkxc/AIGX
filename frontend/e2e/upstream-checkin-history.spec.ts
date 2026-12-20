@@ -40,8 +40,18 @@ test('admin history keeps the full server cursor and labels retained records on 
   await page.getByRole('link',{name:'签到记录',exact:true}).click();
   expect(pages).toBe(0);
   const history=page.getByRole('region',{name:'跨账号签到历史'});
+  const mobile=page.viewportSize()!.width<=767;
+  const toggle=history.getByRole('button',{name:'筛选',exact:true});
+  if(mobile) {
+    await expect(toggle).toHaveAttribute('aria-expanded','false');
+    await toggle.click();
+  }
   await history.getByLabel('插件',{exact:true}).selectOption('history-fixture');
   await history.getByLabel('执行来源').selectOption('manual');
+  if(mobile) {
+    await toggle.click();
+    await expect(toggle).toContainText('2');
+  }
   await history.getByRole('button',{name:'查询签到记录'}).click();
   await expect(history.getByText('每个账号最多保留 200 条记录。')).toBeVisible();
   await expect(history.getByRole('list').getByText('已确认签到成功',{exact:true})).toBeVisible();

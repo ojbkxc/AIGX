@@ -1,3 +1,4 @@
+import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -43,6 +44,7 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
   const pinned = batch !== null && !account && !historyView && !plansView;
   const overviewLink = plansView ? '/channels/checkins?tab=plans' : historyView ? '/channels/checkins?tab=history' : '/channels/checkins';
   const [index, setIndex] = useState<Index | null>(null);
+  const [mobile] = useState(() => !!window.matchMedia?.('(max-width: 767px)').matches);
   const [query, setQuery] = useState('');
   const [outcome, setOutcome] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -79,6 +81,25 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
     (outcome === 'all' || (row.latest?.status ?? 'none') === outcome) &&
     (statusFilter === 'all' || deriveCheckinAccountStatus(row) === statusFilter)
   ) ?? [];
+  const searchField = <Input type="search" label={t('按账号或插件搜索')} value={query} onChange={event => setQuery(event.target.value)} />;
+  const accountFilters = (
+    <div className={mobile ? 'grid gap-2' : 'grid gap-2 sm:grid-cols-2 lg:grid-cols-4'}>
+      <Select label={t('按插件筛选')} value={activePlugin} onChange={event => setPlugin(event.target.value)}>
+        <option value="">{t('全部插件')}</option>
+        {plugins.map(id => <option key={id} value={id}>{id}</option>)}
+      </Select>
+      {!mobile && searchField}
+      <Select label={t('最近一次签到状态')} value={outcome} onChange={event => setOutcome(event.target.value)}>
+        <option value="all">{t('全部状态')}</option>
+        <option value="none">{t('暂无签到历史。')}</option>
+        {OCCURRENCES.map(status => <option key={status} value={status}>{checkinOccurrenceLabel(status, t)}</option>)}
+      </Select>
+      <Select label={t('签到处理状态')} value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+        <option value="all">{t('全部状态')}</option>
+        {CHECKIN_ACCOUNT_STATUSES.map(status => <option key={status} value={status}>{checkinAccountStatusLabel(status, t)}</option>)}
+      </Select>
+    </div>
+  );
   return <div className="space-y-4">
     <nav aria-label={t('供应渠道')}><Link to="/channels">{t('供应渠道')}</Link>
       {account && <> / <Link to={overviewLink}>{plansView ? t('签到计划') : historyView ? t('签到记录') : t('上游签到')}</Link></>}</nav>
@@ -112,22 +133,15 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
             {!row.account_active && <Badge>{t('已撤销')}</Badge>}
           </li>)}
         </ul> : <>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            <Select label={t('按插件筛选')} value={activePlugin} onChange={event => setPlugin(event.target.value)}>
-              <option value="">{t('全部插件')}</option>
-              {plugins.map(id => <option key={id} value={id}>{id}</option>)}
-            </Select>
-            <Input type="search" label={t('按账号或插件搜索')} value={query} onChange={event => setQuery(event.target.value)} />
-            <Select label={t('最近一次签到状态')} value={outcome} onChange={event => setOutcome(event.target.value)}>
-              <option value="all">{t('全部状态')}</option>
-              <option value="none">{t('暂无签到历史。')}</option>
-              {OCCURRENCES.map(status => <option key={status} value={status}>{checkinOccurrenceLabel(status, t)}</option>)}
-            </Select>
-            <Select label={t('签到处理状态')} value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
-              <option value="all">{t('全部状态')}</option>
-              {CHECKIN_ACCOUNT_STATUSES.map(status => <option key={status} value={status}>{checkinAccountStatusLabel(status, t)}</option>)}
-            </Select>
-          </div>
+          {mobile ? (
+            <FilterDisclosure
+              primary={searchField}
+              activeCount={[activePlugin, outcome !== 'all', statusFilter !== 'all'].filter(Boolean).length}
+              onResetAdvanced={() => { setPlugin(''); setOutcome('all'); setStatusFilter('all'); }}
+            >
+              {accountFilters}
+            </FilterDisclosure>
+          ) : accountFilters}
           {visible.length === 0 && <p role="status">{t('没有匹配的上游账号。')}</p>}
           <AsyncCheckinProgress monitor={batchMonitor}/>
           <CheckinBatch accounts={index.accounts} visible={visible} monitor={batchMonitor}>{row => {
