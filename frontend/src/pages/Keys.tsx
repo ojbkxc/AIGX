@@ -361,6 +361,7 @@ export function KeysPanel({
   const [ownerEmail, setOwnerEmail] = useState('');
   /** 状态分段筛选（对齐 A2A keys 页）：全部 / 启用 / 停用 / 设有限制 */
   const [statusFilter, setStatusFilter] = useState<KeyStatusFilter>('all');
+  const [filtersOpenByDefault] = useState(() => !window.matchMedia?.('(max-width: 767px)').matches);
   // 管理员视角切换（需求 4）：管理员进入本页**默认**查看全系统令牌，
   // 可显式切回「只看自己的」；普通用户恒 false（后端对普通用户无视 all=1
   // 只返回本人，且下方切换按钮仅管理员可见）。
@@ -1184,6 +1185,7 @@ export function KeysPanel({
             {/* 状态分段筛选（对齐 A2A keys 页）：左侧分段按钮，右侧各档计数。
                 与搜索框叠加过滤（AND）；计数对全量统计、不随筛选收缩。 */}
             <FilterDisclosure
+              defaultOpen={filtersOpenByDefault}
               onResetAdvanced={() => {
                 setStatusFilter('all');
                 setPage(1);
