@@ -254,10 +254,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::super::{
-        preview_key, ApprovalRecord, CatalogEntry, Category, DeclaredSignature, DigestState,
-        InstallRecord, ModuleDigestState, PermissionSet, PluginState, PreviewRecord,
-        SignatureState, Snapshot, SourceSignatureFormat, TrustedKey, VerificationState,
-        VersionRecord,
+        preview_key, ApprovalRecord, CatalogEntry, CatalogRelease, Category, DeclaredSignature,
+        DigestState, InstallRecord, ModuleDigestState, PermissionSet, PluginState, PreviewRecord,
+        SignatureState, Snapshot, SourceConfig, SourceSignatureFormat, TrustedKey,
+        VerificationState, VersionRecord,
     };
     use super::{
         assess_install, InstallWithUpdate, PluginUpdateAssessment, PluginUpdateCandidate,
