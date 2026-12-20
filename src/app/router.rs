@@ -858,7 +858,8 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         )
         .route(
             "/api/plugins/sources/:id",
-            put(api::admin::plugin_catalog::center::save_source),
+            put(api::admin::plugin_catalog::center::save_source)
+                .delete(api::admin::plugin_catalog::center::remove_source),
         )
         .route(
             "/api/plugins/sources/:id/refresh",

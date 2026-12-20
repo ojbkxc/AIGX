@@ -942,6 +942,85 @@ impl<'a> Registry<'a> {
             .ok_or_else(|| Refusal::Corrupt.into())
     }
 
+    pub(crate) fn remove_source(
+        &self,
+        source_id: String,
+        input: RevisionInput,
+        actor: String,
+    ) -> anyhow::Result<SourceView> {
+        anyhow::ensure!(
+            valid_slug_id(&source_id) && valid_actor_id(&actor) && input.expected_revision >= 1,
+            Refusal::Input
+        );
+        let before = self.load_book()?.ok_or(Refusal::NotFound)?;
+        let source = before
+            .sources
+            .get(&source_id)
+            .cloned()
+            .ok_or(Refusal::NotFound)?;
+        anyhow::ensure!(
+            source.revision == input.expected_revision,
+            Refusal::Conflict
+        );
+        let return_id = source_id.clone();
+        let removed = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let source = book
+                    .sources
+                    .get(&return_id)
+                    .cloned()
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    source.revision == input.expected_revision,
+                    Refusal::Conflict
+                );
+                anyhow::ensure!(
+                    !book.installs.values().any(|install| {
+                        install.state != PluginState::Uninstalled
+                            && install
+                                .versions
+                                .values()
+                                .any(|version| version.source_id.as_str() == return_id.as_str())
+                    }),
+                    Refusal::InvalidState
+                );
+                let removed_snapshot = usize::from(book.snapshots.remove(&return_id).is_some());
+                let previews_before = book.previews.len();
+                book.previews
+                    .retain(|_, preview| preview.source_id != return_id);
+                let removed_previews = previews_before - book.previews.len();
+                book.sources.remove(&return_id);
+                push_audit(
+                    &mut book,
+                    &actor,
+                    "source_removed",
+                    Some(&return_id),
+                    None,
+                    None,
+                    Some(source.revision),
+                    detail([
+                        ("removed_snapshot", removed_snapshot.to_string()),
+                        ("removed_previews", removed_previews.to_string()),
+                    ])?,
+                    now_utc_ms(),
+                )?;
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        let _ = removed;
+        Ok(SourceView {
+            id: source.id,
+            url: source.url,
+            revision: source.revision,
+            trusted_keys: source.trusted_keys,
+            signature_format: source.signature_format,
+            snapshot: None,
+        })
+    }
+
     pub(crate) fn prepare_refresh(
         &self,
         source_id: &str,
