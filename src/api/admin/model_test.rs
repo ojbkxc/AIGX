@@ -988,6 +988,27 @@ mod tests {
     }
 
     #[test]
+    fn request_ignores_a2a_only_probe_fields() {
+        // 指纹探针以 A2A 同形 payload 调用时，多出的 test_id / account_id 必须被
+        // 忽略而不是 422，确保单模型指纹前端可以沿用 A2A 的探测调用形状。
+        let parsed: ModelTestRequest = serde_json::from_value(serde_json::json!({
+            "provider": "openai_compatible",
+            "model": "gpt-test",
+            "prompt": "1 355 2 354",
+            "stream": false,
+            "protocol": "chat_completions",
+            "timeout_secs": 180,
+            "test_id": "a2a-style-test-id",
+            "account_id": "acc-1",
+        }))
+        .expect("unknown A2A fields should be ignored");
+        assert_eq!(parsed.provider, "openai_compatible");
+        assert_eq!(parsed.prompt.as_deref(), Some("1 355 2 354"));
+        assert!(!parsed.stream);
+        assert_eq!(parsed.protocol.as_deref(), Some("chat_completions"));
+    }
+
+    #[test]
     fn unsupported_protocols_are_identifiable_errors() {
         for raw in [
             "gemini",

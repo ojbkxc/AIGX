@@ -300,4 +300,63 @@ mod tests {
         let saved = upsert(&store, record).unwrap();
         assert!(saved.updated_at_ms > 0);
     }
+
+    #[test]
+    fn saved_record_json_matches_frontend_contract() {
+        let record = sample("anthropic", "claude-opus-4-6", "match", "2026-12-18");
+        let json = serde_json::to_value(&record).unwrap();
+        for key in [
+            "provider",
+            "model",
+            "verdict",
+            "top_model",
+            "probability",
+            "summary",
+            "reference_model",
+            "bank_built_at",
+            "updated_at_ms",
+        ] {
+            assert!(json.get(key).is_some(), "serialized record missing {key}");
+        }
+
+        // 前端保存 payload：可选字段可缺省，也可显式传 null。
+        let minimal: SavedFingerprintRecord = serde_json::from_value(serde_json::json!({
+            "provider": "p",
+            "model": "m",
+            "verdict": "blind"
+        }))
+        .unwrap();
+        assert_eq!(minimal.top_model, "");
+        assert_eq!(minimal.probability, None);
+        assert_eq!(minimal.reference_model, None);
+        assert_eq!(minimal.bank_built_at, "");
+        assert_eq!(minimal.updated_at_ms, 0);
+
+        let full: SavedFingerprintRecord = serde_json::from_value(serde_json::json!({
+            "provider": "anthropic",
+            "model": "claude-opus-4-6",
+            "verdict": "match",
+            "top_model": "Claude Opus 4.6",
+            "probability": null,
+            "summary": "行为指纹一致",
+            "reference_model": null,
+            "bank_built_at": "2026-12-18",
+            "updated_at_ms": 1_766_000_000_000_i64
+        }))
+        .unwrap();
+        assert_eq!(full.probability, None);
+        assert_eq!(full.reference_model, None);
+        assert_eq!(full.updated_at_ms, 1_766_000_000_000);
+    }
+
+    #[test]
+    fn corrupt_kv_payload_surfaces_as_list_error() {
+        // 与 A2A 返回空列表的有意分叉：损坏的存储必须报错（HTTP 500），
+        // 让前端知道标记读取失败，而不是误以为「没有已固化标记」。
+        let (_dir, store) = temp_store("corrupt");
+        store
+            .put(RECORDS_KEY, &serde_json::json!({ "not": "a record map" }))
+            .unwrap();
+        assert!(list(&store).is_err());
+    }
 }
