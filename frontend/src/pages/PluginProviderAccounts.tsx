@@ -704,7 +704,7 @@ export default function PluginProviderAccounts(): JSX.Element {
   const [tenant, setTenant] = useState('');
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
-  const [methodsFor, setMethodsFor] = useState<{ accountId: string; methods: LoginMethodInfo[] } | null>(null);
+  const [methodsFor, setMethodsFor] = useState<{ accountId: string; revision: number; generation: number; methods: LoginMethodInfo[] } | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const controller = useRef<AbortController | null>(null);
   const working = useRef(false);
@@ -868,6 +868,8 @@ export default function PluginProviderAccounts(): JSX.Element {
 
   const openLogin = (account: Account) => {
     void mutate(async signal => {
+      setNotice('');
+      setMethodsFor(null);
       let methods: LoginMethodInfo[] | null = null;
       try {
         const data = await request(signal, `${PATH}/${encodeURIComponent(account.id)}/login-methods`);
@@ -876,21 +878,14 @@ export default function PluginProviderAccounts(): JSX.Element {
             new Set(data.methods.map(method => method.method_index)).size === data.methods.length) {
           methods = data.methods;
         }
-      } catch { /* fall back to the legacy login.start path */ }
+      } catch { /* keep the picker read-only when discovery fails */ }
       if (signal.aborted) return;
       if (!methods) {
         setMethodsFor(null);
-        await startLogin(signal, account);
+        setNotice(t('无法确认此账号的登录方式，未开始授权。'));
         return;
       }
-      const first = methods[0];
-      if (methods.length === 1 && first.kind === 'oauth' && !first.unavailable_reason &&
-          (first.prompts ?? []).length === 0) {
-        setMethodsFor(null);
-        await startLogin(signal, account, { method: first, inputs: {} });
-        return;
-      }
-      setMethodsFor({ accountId: account.id, methods });
+      setMethodsFor({ accountId: account.id, revision: account.revision, generation: account.generation, methods });
     });
   };
 
@@ -1120,7 +1115,8 @@ export default function PluginProviderAccounts(): JSX.Element {
                     }}
                   />
                 )}
-                {methodsFor?.accountId === account.id && (
+                {methodsFor?.accountId === account.id && methodsFor.revision === account.revision &&
+                    methodsFor.generation === account.generation && account.status !== 'revoked' && (
                   <MethodPicker
                     account={account}
                     disabled={pending}

@@ -106,3 +106,20 @@ test('renders the matrix in English', async ({ page }) => {
   await expect(page.getByTestId('compat-verdict-magpie-session-title')).toHaveText('N/A');
   await expect(page.getByTestId('compat-summary-未验证')).toContainText('6');
 });
+
+test('deep-links to one ecosystem and keeps the other evidence out of the summary', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/plugin-compatibility?ecosystem=magpie');
+  const filters = page.getByRole('navigation', { name: '插件生态筛选' });
+  await expect(filters.getByRole('link', { name: '喜鹊（Magpie）插件' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByTestId('compat-summary-total')).toContainText('7');
+  await expect(page.getByTestId('compat-row-workbuddy')).toHaveCount(0);
+  await expect(page.getByTestId('compat-row-magpie-community-tools')).toBeVisible();
+  await filters.getByRole('link', { name: 'A2A 原生插件' }).click();
+  await expect(page).toHaveURL(url => url.searchParams.get('ecosystem') === 'a2a');
+  await expect(page.getByTestId('compat-summary-total')).toContainText('10');
+  await expect(page.getByTestId('compat-row-workbuddy')).toBeVisible();
+  await expect(page.getByTestId('compat-row-magpie-community-tools')).toHaveCount(0);
+  await filters.getByRole('link', { name: '全部生态' }).click();
+  await expect(page.getByTestId('compat-summary-total')).toContainText('17');
+});

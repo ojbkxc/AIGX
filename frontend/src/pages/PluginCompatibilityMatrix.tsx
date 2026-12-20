@@ -1,5 +1,6 @@
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { MagpieCapabilityInventory } from '../components/MagpieCapabilityInventory';
 import { Badge, Card } from '../components/ui';
 import matrixJson from '../lib/plugin-compatibility.json';
 import {
@@ -24,6 +25,8 @@ import { PLUGIN_PAGES } from '../lib/pluginStatus';
 import './PluginCompatibilityMatrix.css';
 
 const matrix = matrixJson as unknown as CompatibilityMatrix;
+const A2A_FAMILIES = new Set(['agent_wasm', 'web_wasm', 'quickjs_script', 'quickjs_zip', 'local_collector']);
+const MAGPIE_FAMILIES = new Set(['magpie_provider', 'magpie_non_provider']);
 
 const ROW_TONE: Record<RowVerdict, 'success' | 'neutral' | 'warning' | 'danger'> = {
   passed: 'success',
@@ -214,7 +217,17 @@ function RowDetail({ row }: { row: MatrixRow }): JSX.Element {
 
 export default function PluginCompatibilityMatrix(): JSX.Element {
   const { t } = useTranslation();
-  const summary = summarizeMatrix(matrix.rows, matrix.evidence);
+  const [params] = useSearchParams();
+  const ecosystem = params.get('ecosystem');
+  const scope = params.getAll('ecosystem').length === 1 && (ecosystem === 'a2a' || ecosystem === 'magpie') ? ecosystem : 'all';
+  const families = scope === 'a2a' ? A2A_FAMILIES : scope === 'magpie' ? MAGPIE_FAMILIES : null;
+  const visible = families ? matrix.rows.filter(row => families.has(row.family)) : matrix.rows;
+  const summary = summarizeMatrix(visible, matrix.evidence);
+  function linkFor(value: 'all' | 'a2a' | 'magpie') {
+    const next = new URLSearchParams(params);
+    if (value === 'all') next.delete('ecosystem'); else next.set('ecosystem', value);
+    return { search: next.toString() };
+  }
   return (
     <div className="compat-page" data-testid="plugin-compatibility-page">
       <header className="compat-header">
@@ -234,11 +247,18 @@ export default function PluginCompatibilityMatrix(): JSX.Element {
         <nav className="compat-nav" aria-label={t('插件页面导航')}>
           <Link to={PLUGIN_PAGES.overview}>{t('返回插件总览')}</Link>
           <Link to={PLUGIN_PAGES.center}>{t('前往安装管理')}</Link>
+          {scope === 'magpie' && <Link to={PLUGIN_PAGES.magpie}>{t('喜鹊插件管理')}</Link>}
         </nav>
       </header>
 
+      <nav className="compat-nav" aria-label={t('插件生态筛选')}>
+        <Link className="btn btn-outline btn-sm" aria-current={scope === 'all' ? 'page' : undefined} to={linkFor('all')}>{t('全部生态')}</Link>
+        <Link className="btn btn-outline btn-sm" aria-current={scope === 'a2a' ? 'page' : undefined} to={linkFor('a2a')}>{t('A2A 原生插件')}</Link>
+        <Link className="btn btn-outline btn-sm" aria-current={scope === 'magpie' ? 'page' : undefined} to={linkFor('magpie')}>{t('喜鹊（Magpie）插件')}</Link>
+      </nav>
       <Card className="compat-summary-card">
         <h2>{t('结果汇总')}</h2>
+        <p className="compat-subtitle">{t('汇总只统计本页收录的原包证据，不代表整个生态的兼容率。')}</p>
         <dl className="compat-summary">
           <div data-testid="compat-summary-total"><dt>{t('原包行数')}</dt><dd>{summary.total}</dd></div>
           <div data-testid="compat-summary-通过"><dt>{t('通过')}</dt><dd>{summary.passed}</dd></div>
@@ -261,8 +281,9 @@ export default function PluginCompatibilityMatrix(): JSX.Element {
         </p>
       </Card>
 
+      {scope === 'magpie' && <MagpieCapabilityInventory />}
       <ul className="compat-rows">
-        {matrix.rows.map(row => {
+        {visible.map(row => {
           const analysis = analyzeRow(row, matrix.evidence);
           return (
             <li key={row.id}>

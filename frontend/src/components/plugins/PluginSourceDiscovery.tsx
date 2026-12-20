@@ -4,7 +4,7 @@ import { Badge, Button } from '../ui';
 import { officialTarget, type Release } from '../../api/officialTaskCustody';
 import type { PluginSource } from '../../api/pluginCenter';
 import OfficialTaskCustody from './OfficialTaskCustody';
-import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory } from './PluginCatalogControls';
+import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory, type CatalogFilter } from './PluginCatalogControls';
 
 const KIND = {
   official:'A2A 官方目录',
@@ -60,9 +60,9 @@ export function discoverySummary(data:unknown) {
   return Array.isArray(packages) && packages.length<=200 ? packages.length : undefined;
 }
 
-export default function PluginSourceDiscovery({value,snapshotRevision,source}:{value:unknown;snapshotRevision:number;source?:PluginSource}) {
+export default function PluginSourceDiscovery({value,snapshotRevision,source,initialGroup='all'}:{value:unknown;snapshotRevision:number;source?:PluginSource;initialGroup?:CatalogFilter['group']}) {
   const {t,i18n}=useTranslation();
-  const [filter,setFilter]=useState(DEFAULT_CATALOG_FILTER);
+  const [filter,setFilter]=useState<CatalogFilter>(() => ({...DEFAULT_CATALOG_FILTER,group:initialGroup}));
   const [openRelease,setOpenRelease]=useState('');
   const feed=useMemo(()=>parse(value),[value]);
   if(!feed) return <p role="status">{t('无法读取上游发现结果；不会把未知数据用于安装。')}</p>;

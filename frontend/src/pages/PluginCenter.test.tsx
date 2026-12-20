@@ -197,7 +197,7 @@ describe('plugin center lifecycle UI', () => {
     });
     vi.stubGlobal('fetch', fetch);
     render(<PluginCenter />);
-    expect(screen.getByText('查看插件兼容性与验证证据').getAttribute('href')).toBe('/plugin-compatibility');
+    expect(screen.getByText('查看喜鹊插件证据').getAttribute('href')).toBe('/plugin-compatibility?ecosystem=magpie');
     fireEvent.click(buttonOf('打开插件中心'));
     await screen.findByText('community-package');
     const buttons = screen.getAllByText('校验版本').map(node => node.closest('button'));

@@ -62,7 +62,7 @@ async function fetchLists(signal: AbortSignal): Promise<Lists> {
   return Promise.all([listPluginSources(signal), listPluginInstalls(signal), listPluginAudit(signal)]);
 }
 
-export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean }): JSX.Element {
+export default function PluginCenter({ autoOpen = false, initialGroup = 'all' }: { autoOpen?: boolean; initialGroup?: CatalogFilter['group'] }): JSX.Element {
   const { t } = useTranslation();
   const prefix = useId();
   const [state, setState] = useState<LoadState>('closed');
@@ -308,7 +308,7 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
   const activeSource = sources.find(source => source.id === selectedSourceId) ?? sources[0];
   const snapshot = activeSource?.snapshot ?? null;
   const catalogFilter = catalogSearch && catalogSearch.source === activeSource?.id
-    ? catalogSearch.filter : DEFAULT_CATALOG_FILTER;
+    ? catalogSearch.filter : { ...DEFAULT_CATALOG_FILTER, group: initialGroup };
   const catalogEntries = snapshot?.entries.filter(entry => matchesPluginCatalog(catalogFilter, entry.category, [
     entry.id, entry.name ?? '', entry.category, ...entry.releases.map(release => release.version),
   ])) ?? [];
@@ -340,7 +340,7 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
           <summary>{t('Magpie 社区插件能在哪里使用？')}</summary>
           <p>{t('这里管理 HTTPS 目录源。npm 包名（如 @scope/name）、目录条目标识和插件提供的供应商标识是不同字段，请勿互相替代。')}</p>
           <p>{t('此页不提供 Magpie 社区包安装。清单预览不代表已验签、已授权或运行器可用。')}</p>
-          <a href="/plugin-compatibility">{t('查看插件兼容性与验证证据')}</a>
+          <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>
         </details>
         {state === 'closed' && (
           <>
@@ -427,7 +427,7 @@ export default function PluginCenter({ autoOpen = false }: { autoOpen?: boolean 
               <section className="plugin-center-section" aria-labelledby={`${prefix}-catalog`}>
                 <h4 id={`${prefix}-catalog`}>{t('目录条目')} · {activeSource.id}</h4>
                 {!snapshot ? <p>{t('尚无目录快照，请先刷新目录。')}</p> : snapshot.upstream_discovery !== undefined
-                  ? <PluginSourceDiscovery key={JSON.stringify([activeSource.id,activeSource.revision,snapshot.revision,snapshot.catalog_sha256])} value={snapshot.upstream_discovery} snapshotRevision={snapshot.revision} source={pending?undefined:activeSource}/>
+                  ? <PluginSourceDiscovery key={JSON.stringify([activeSource.id,activeSource.revision,snapshot.revision,snapshot.catalog_sha256])} value={snapshot.upstream_discovery} snapshotRevision={snapshot.revision} source={pending?undefined:activeSource} initialGroup={initialGroup}/>
                   : (
                   <>
                     <p className="form-hint">

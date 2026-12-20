@@ -6,15 +6,25 @@ import PluginCompatibilityMatrix from './PluginCompatibilityMatrix';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
 afterEach(() => cleanup());
 
-function renderPage() {
+function renderPage(entry = '/plugin-compatibility') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[entry]}>
       <PluginCompatibilityMatrix />
     </MemoryRouter>,
   );
 }
 
 describe('PluginCompatibilityMatrix page', () => {
+  it('filters original package evidence and summaries without counting the other ecosystem', () => {
+    renderPage('/plugin-compatibility?ecosystem=magpie&from=maintenance');
+    expect(screen.getByRole('link', { name: '喜鹊（Magpie）插件' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('link', { name: 'A2A 原生插件' }).getAttribute('href')).toBe('/plugin-compatibility?ecosystem=a2a&from=maintenance');
+    expect(screen.getByTestId('compat-summary-total').textContent).toContain('7');
+    expect(screen.getByTestId('compat-summary-通过').textContent).toContain('0');
+    expect(screen.getByTestId('compat-row-magpie-community-tools')).toBeTruthy();
+    expect(screen.queryByTestId('compat-row-workbuddy')).toBeNull();
+  });
+
   it('shows all original packages with four-state verdicts, blockers and evidence', () => {
     renderPage();
     expect(screen.getByTestId('compat-summary-total').textContent).toContain('17');

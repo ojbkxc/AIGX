@@ -58,8 +58,9 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
       return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
     }
     if (request.method() === 'GET' && path === `${root}/${accountId}/login-methods`) {
-      // No method metadata: the page must fall back to the legacy login.start path.
-      return route.fulfill({ status: 404, json: { success: false } });
+      return route.fulfill({ json: { success: true, data: {
+        methods: [{ method_index: 0, kind: 'oauth', label: 'Fixture OAuth' }],
+      } } });
     }
     const body = request.postDataJSON();
     writes.push({ path, body });
@@ -96,6 +97,10 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
   await page.goto('/channels?tab=provider-accounts');
   await expect(page.getByText(accountId)).toBeVisible();
   await page.getByRole('button', { name: '授权登录' }).click();
+  const start = page.getByRole('button', { name: '开始登录', exact: true });
+  await expect(start).toBeVisible();
+  expect(writes).toHaveLength(0);
+  await start.click();
   await expect(page.getByText('已开始授权登录，请按页面提示手动操作。')).toBeVisible();
   await expect(page.getByText('Enter one-time code <b>manually</b><script>window.__pluginChallenge=1</script>')).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__pluginChallenge)).toBeUndefined();
@@ -111,7 +116,7 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
   await page.getByRole('button', { name: '续期', exact: true }).click();
   await expect(page.getByText('账号授权已续期，服务端凭据版本已更新。')).toBeVisible();
   expect(writes).toEqual([
-    { path: `${root}/${accountId}/login`, body: { expected_revision: 1 } },
+    { path: `${root}/${accountId}/login`, body: { expected_revision: 1, method_index: 0 } },
     {
       path: `${root}/${accountId}/sessions/${sessionId}/step`,
       body: { expected_revision: 1, action: 'submit', form_values: { otp: '123456' } },
@@ -142,8 +147,9 @@ test('cancels a login session and reports the unavailable runner blocker honestl
       return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
     }
     if (request.method() === 'GET' && path === `${root}/${accountId}/login-methods`) {
-      // No method metadata: the page must fall back to the legacy login.start path.
-      return route.fulfill({ status: 404, json: { success: false } });
+      return route.fulfill({ json: { success: true, data: {
+        methods: [{ method_index: 0, kind: 'oauth', label: 'Fixture OAuth' }],
+      } } });
     }
     const body = request.postDataJSON();
     writes.push({ path, body });
@@ -176,10 +182,14 @@ test('cancels a login session and reports the unavailable runner blocker honestl
   await expect(page.getByText('登录会话已取消。')).toBeVisible();
   await expect(page.getByRole('button', { name: '提交', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '授权登录', exact: true }).click();
+  const start = page.getByRole('button', { name: '开始登录', exact: true });
+  await expect(start).toBeVisible();
+  expect(writes).toHaveLength(1);
+  await start.click();
   await expect(page.getByText('运行器尚未就绪，无法开始授权登录。')).toBeVisible();
   await expect(page.getByTestId('plugin-provider-account-results').getByText('待登录')).toBeVisible();
   expect(writes).toEqual([
     { path: `${root}/${accountId}/sessions/${sessionId}/cancel`, body: { expected_revision: 1 } },
-    { path: `${root}/${accountId}/login`, body: { expected_revision: 1 } },
+    { path: `${root}/${accountId}/login`, body: { expected_revision: 1, method_index: 0 } },
   ]);
 });

@@ -12,3 +12,14 @@
 | [路由](https://github.com/aimod-cc/Agent2API/blob/f1f77a082ddfc76733e9c6980f1136a9388bad84/desktop-tauri/ui-islands/src/islands/routing-page.tsx)：分组、规则、成员排序、执行过程和请求回放 | 插件路由已有候选、主备、影响预览和回滚入口；不代表覆盖全部执行选项。 | 以别名串起候选、排除原因、修复入口和回跳；草稿、网关应用与调用证据分开。历史只读，不重发客户请求。 |
 
 **跨页验收**：来源 → 原包和版本 → 安装状态 → 账号授权 → 模型同步/审核 → 路由主备和排除原因。每一步验证可用、不支持、请求失败和配置未生效。只凭 UI 或模拟请求不能宣称插件已经运行。桌面宿主能力须区分本机与服务器，不在 AIGX 网页伪造本机安装。
+
+## 定时插件、任务实例和自动维护
+
+- [A2A v3.7.4 定时插件视图](https://github.com/aimod-cc/Agent2API/blob/ba2afa31f8b6f81df4b37682f774e7399563aa49/desktop-tauri/ui-islands/src/islands/plugins-scheduled-pane.tsx)分开读取任务插件、任务实例。在 AIGX 也分别验收：原包来源、版本、安装与卸载，和选插件、配置参数/时区/排程、立即运行、结果记录。目录、保管、禁用安装都不是实例已排程或运行证明。
+- AIGX 插件定时任务页当前只读取已有安装管理记录并可进入定时插件目录。不把不存在的任务实例接口接到系统维护的预设任务接口；前端未提供伪造的创建、运行、计划或历史。私有禁用记录仍由对应原包工作区显示，不冒充通用安装记录。
+- 系统自动维护保留本机已有的模型目录刷新与更新检查。插件源自动同步、插件版本检查、升级/失败回执和维护历史单独跟踪。手工刷新目录不是自动维护计划，定时插件实例也不是维护任务。
+- 喜鹊另作验收线：用 [Magpie 主仓库](https://github.com/yetone/magpie)和[社区插件目录](https://github.com/magpie-community/plugins)对照提供商、网关中间件、钩子、路由策略、工具、页面及 Agent 等插件面；A2A 能发现社区包不等于 AIGX 支持喜鹊的这些能力。
+
+### 自动维护的插件侧独立验收
+
+以 [A2A v3.7.4 自动维护的任务注册](https://github.com/aimod-cc/Agent2API/blob/ba2afa31f8b6f81df4b37682f774e7399563aa49/desktop-tauri/src-tauri/server/src/server/core/maintenance/mod.rs)和[插件维护结果](https://github.com/aimod-cc/Agent2API/blob/ba2afa31f8b6f81df4b37682f774e7399563aa49/desktop-tauri/src-tauri/server/src/server/core/maintenance/tasks.rs)为证：原生社区目录检查与 Magpie 检查是独立的维护项。Magpie 的清单刷新和已安装脚本更新检查也分别记录。AIGX 前端对照时应分别展示计划、最新结果、明细和失败重试（后端真实支持才开放），不能把检查更新显示成自动安装，也不能把手工刷新或任务插件执行记成这两项。维护页迁移不改现有模型目录与软件更新任务。
