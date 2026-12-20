@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | 单文件 `.js` 头部 `@agent2api-task-plugin` 解析/归一化/序列化 | 已实现 | `task_plugins/types.rs`：id/name/version、defaultCron/Timezone/Timeout、permissions（domains 归一去重、notify/captcha）、fields≤64（8 种控件/联动条件/select 选项）、actions≤16、statusFields≤16、256KB 上限 |
 | 任务 ZIP 安装与签名审批 | 复用插件中心（未改） | `center` 的 `scheduled_task` / `task-script-v1` 审批与 `ArtifactStore`；运行前 `resolve.rs` 重新校验 center 审批、模块摘要、header 身份与 id/version |
-| 单文件裸 `.js` 直接安装 | 不做（仅只读解析） | `POST /api/plugins/task-plugins/parse-script` 只解析头部并返回归一化脚本；安装仍走插件中心审批后的 ZIP 制品 |
+| 单文件裸 `.js` 直接安装 | 不做（仅只读解析） | `POST /api/task-plugins/parse` 只解析头部并返回归一化脚本；安装仍走插件中心审批后的 ZIP 制品 |
 | `ctx.form` / `ctx.task` | 已实现（driver 注入） | `driver.rs` 传 `form` 与 `task{id,name,pluginId,trigger,action,triggerTime}`；runtime 补默认值 |
 | `ctx.http`（domains 白名单/公网 DNS/2MB 响应/逐跳重定向） | 由 plugin-runtime 负责 | `host.rs` 任务 HTTP 白名单/公网 DNS/2MB 上限已存在；3xx 逐跳重验、响应头小写合并与 setCookies parity 在 plugin-runtime `fix/backend-runtime-gaps` 分支实现 |
 | `ctx.storage`（每任务 256 键/256KB/加密持久化） | 驱动与存储已实现；依赖 runtime capture_state | `store.rs` 用 `crypto::secret`（AES-256-GCM `enc1:`）保存 `storage_enc`；`driver.rs` 按冻结契约传 `initial_storage` 并消费 `aigx_task_state.storage/storage_dirty`；未返回信封时如实标记 `storageUpdated=false` 且不伪造持久化 |
@@ -22,10 +22,10 @@
 | `ctx.crypto` / `ctx.sleep` / `ctx.log` / `console` | 已有（runtime）+ driver 回收日志 | runtime 任务沙箱已实现；`driver.rs` 消费 `aigx_task_state.logs` 为 `[level] message` 行（≤100k 字符）写入运行记录 |
 | 脚本返回值归一化（message≤1000 / level / status≤16 项≤120 字 / qrText≤2048→SVG data URL / imageDataUrl 白名单≤2MB / patchForm≤32） | 已实现（driver） | `driver.rs::apply_script_return` + `render_qr_svg_data_url`；不安全图片 data URL 被丢弃 |
 | 5 秒调度 tick | 已实现 | `scheduler.rs::spawn_scheduler` / `worker_tick`，bootstrap 在 checkin worker 后启动 |
-| 5 段 Cron + IANA 时区（croner + chrono-tz） | 已实现 | `types.rs::validate_cron/validate_timezone/next_run_ms/preview_next_runs`；`POST /api/plugins/task-jobs/cron-preview` 预览最多 5 次 |
+| 5 段 Cron + IANA 时区（croner + chrono-tz） | 已实现 | `types.rs::validate_cron/validate_timezone/next_run_ms/preview_next_runs`；`POST /api/task-jobs/cron-preview` 预览最多 5 次 |
 | 到期前推进 `next_run_at`、单任务互斥 | 已实现 | `store.rs::claim_due_job` 在 `FileStore::mutate` 内原子校验并推进；`scheduler.rs::acquire_run` 单任务运行表；手动/排程/动作/停止共用 |
 | 插件停用/未安装/审批失效跳过 | 已实现 | `worker_tick` 解析失败直接跳过且不推进 `next_run_at`；排程执行前 `resolve_enabled_plugin` fail-closed |
-| 手动执行 / 停止 / 自定义按钮动作 | 已实现 | `POST /api/plugins/task-jobs/:id/run|stop|action`；动作必须在插件声明内，草稿覆盖值不落库、空 secret 草稿不清除已存 secret；动作运行记录不更新任务 last_run 字段 |
+| 手动执行 / 停止 / 自定义按钮动作 | 已实现 | `POST /api/task-jobs/:id/run|stop|action`；动作必须在插件声明内，草稿覆盖值不落库、空 secret 草稿不清除已存 secret；动作运行记录不更新任务 last_run 字段 |
 | 运行记录（每任务保留 50 条、输出 100k 字符、错误 16k） | 已实现 | `store.rs::mark_run_started/mark_run_finished/prune_runs/list_runs`；新到旧分页 limit 1..100 |
 | 失败语义 / 不确定状态 / 不自动重试 | 已实现 | `driver.rs` 将 `timeout`/`cancelled`/`worker_crashed`/`protocol` 记为 `uncertain`；其余明确失败记 `failed`；调度器不自动重试；启动恢复把残留 `running` 置为 `uncertain` 并写「服务重启，执行已中断（结果不确定，不自动重试）」 |
 | 补签 / 错过补跑（catch-up） | 不支持（明确） | 到期任务由 `claim_due_job` 从当前时刻计算下一次，不补跑错过的多个周期；`next_run_at` 落后的任务最多执行一次后前移。与 A2A 调度器行为一致，不做隐式补签 |
@@ -61,24 +61,31 @@ A2A camelCase 命名。
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/plugins/task-plugins` | 列出已启用且审批有效的 `scheduled_task` 插件元数据（从已批准脚本头部解析）；含 `archiveSha256/moduleSha256/runtimeReady/notifyChannel/captchaChannel` |
-| `POST /api/plugins/task-plugins/parse-script` | `{rawScript}` 只读解析/归一化单文件脚本，返回 `plugin` 与归一化 `rawScript`；不安装、不执行 |
-| `GET /api/plugins/task-jobs` | 列出任务实例（运行中的任务 `lastStatus` 呈现为 `running`） |
-| `POST /api/plugins/task-jobs` | 新建任务 `{pluginId,name,cronExpression,timezone?,timeoutSeconds?,enabled?,values?,clearSecrets?}` |
-| `PUT /api/plugins/task-jobs/:id` | 整体更新；只含 `enabled` 时按内联启停处理；不能更换所属插件 |
-| `PATCH /api/plugins/task-jobs/:id` | `{enabled}` 内联启停并重算 `nextRunAt` |
-| `DELETE /api/plugins/task-jobs/:id` | 先尝试停止，再删除任务与运行记录 |
-| `POST /api/plugins/task-jobs/:id/run` | 立即执行（与排程共用互斥/去重/记录） |
-| `POST /api/plugins/task-jobs/:id/stop` | 取消运行中任务（结果记 `uncertain`） |
-| `POST /api/plugins/task-jobs/:id/action` | `{actionId,values?}` 触发插件声明动作 |
-| `POST /api/plugins/task-jobs/:id/duplicate` | 复制为停用副本（无凭据/存储/历史） |
-| `GET /api/plugins/task-jobs/:id/runs?limit=` | 运行记录新到旧（默认 30，最大 100） |
-| `DELETE /api/plugins/task-jobs/:id/runs` | 清空运行记录 |
-| `POST /api/plugins/task-jobs/cron-preview` | `{cronExpression,timezone?,count?}` 校验并预览最多 5 次执行时间 |
+| `GET /api/task-plugins` | 列出已启用且审批有效的 `scheduled_task` 插件元数据（从已批准脚本头部解析）；含 `archiveSha256/moduleSha256/runtimeReady/notifyChannel/captchaChannel` |
+| `POST /api/task-plugins/parse` | `{rawScript}` 只读解析/归一化单文件脚本，返回 `plugin` 与归一化 `rawScript`；不安装、不执行 |
+| `GET /api/task-jobs` | 列出任务实例（运行中的任务 `lastStatus` 呈现为 `running`） |
+| `POST /api/task-jobs` | 新建任务 `{pluginId,name,cronExpression,timezone?,timeoutSeconds?,enabled?,values?,clearSecrets?}` |
+| `PUT /api/task-jobs/:id` | 整体更新；只含 `enabled` 时按内联启停处理；不能更换所属插件 |
+| `PATCH /api/task-jobs/:id` | `{enabled}` 内联启停并重算 `nextRunAt`（`POST` 同义别名，兼容 A2A 客户端） |
+| `DELETE /api/task-jobs/:id` | 先尝试停止，再删除任务与运行记录 |
+| `POST /api/task-jobs/:id/run` | 立即执行（与排程共用互斥/去重/记录） |
+| `POST /api/task-jobs/:id/stop` | 取消运行中任务（结果记 `uncertain`） |
+| `POST /api/task-jobs/:id/action` | `{actionId,values?}` 触发插件声明动作 |
+| `POST /api/task-jobs/:id/duplicate` | 复制为停用副本（无凭据/存储/历史） |
+| `GET /api/task-jobs/:id/runs?limit=` | 运行记录新到旧（默认 30，最大 100） |
+| `DELETE /api/task-jobs/:id/runs` | 清空运行记录 |
+| `POST /api/task-jobs/validate-cron` | `{cronExpression,timezone?}` 校验并返回后续 3 次执行时间（无效时 400） |
+| `POST /api/task-jobs/cron-preview` | `{cronExpression,timezone?,count?}` 校验并预览最多 5 次执行时间；无效时 200 `{valid:false,error}`（与 A2A 一致） |
+
+路径与 A2A v3.7.4 完全对齐：`/api/task-plugins*`、`/api/task-jobs*`。A2A 中
+单文件/商店安装（`POST /api/task-plugins`、`/import`、`/install-store`）、
+编辑器试跑（`/preview`）、验证码租约（`/captcha/*`）与导出/权限（`/{id}/export`、
+`/{id}/permissions`）在本实现中不提供：安装/审批仍由 AIGX 插件中心统一负责，
+未声明能力保持 fail-closed（见第 6 节）。
 
 OpenAPI 自描述与路由门禁：`src/api/admin/openapi.rs` 的
-`paths_settings_ops()` / `real_admin_routes()` 已同步登记 10 条路径；
-`tools/extract_routes.py` 报告 476 真实路由 / 446 文档 / 34 豁免，A–G 均为 0。
+`paths_settings_ops()` / `real_admin_routes()` 已同步登记 11 条路径；
+`tools/extract_routes.py` 报告 477 真实路由 / 447 文档 / 34 豁免，A–G 均为 0。
 
 ## 4. 运行器接口冻结契约（与 plugin-runtime）
 

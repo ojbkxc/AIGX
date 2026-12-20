@@ -117,7 +117,7 @@ export async function verifyTaskPlugins({ base, api, adminToken }) {
       assert.ok(result.ok && result.body?.success, `${method} ${path}: ${result.status} ${result.text}`);
       return result.body.data;
     };
-    const anonymous = await api(base, 'GET', '/api/plugins/task-jobs', undefined, undefined);
+    const anonymous = await api(base, 'GET', '/api/task-jobs', undefined, undefined);
     assert.ok([401, 403].includes(anonymous.status), 'task jobs must require admin');
 
     const src = `/api/plugins/sources/${sourceId}`;
@@ -141,7 +141,7 @@ export async function verifyTaskPlugins({ base, api, adminToken }) {
     });
     assert.equal(enabled.runtime_authorized, true);
 
-    const listed = await data('GET', '/api/plugins/task-plugins');
+    const listed = await data('GET', '/api/task-plugins');
     const plugin = listed.plugins.find((item) => item.id === id);
     assert.ok(plugin, 'enabled task plugin must be listed');
     assert.equal(plugin.version, version);
@@ -157,27 +157,36 @@ export async function verifyTaskPlugins({ base, api, adminToken }) {
     assert.equal(plugin.archiveSha256, hash(archive));
     assert.equal(plugin.moduleSha256, hash(raw));
 
-    const parsed = await data('POST', '/api/plugins/task-plugins/parse-script', {
+    const parsed = await data('POST', '/api/task-plugins/parse', {
       rawScript: raw.toString('utf8'),
     });
     assert.equal(parsed.plugin.id, id);
     assert.equal(parsed.plugin.fields[1].secret, true);
     assert.ok(parsed.rawScript.includes('@agent2api-task-plugin'));
 
-    const cron = await data('POST', '/api/plugins/task-jobs/cron-preview', {
+    const cron = await data('POST', '/api/task-jobs/cron-preview', {
       cronExpression: '0 8 * * *', timezone: 'UTC', count: 3,
     });
     assert.equal(cron.valid, true);
     assert.equal(cron.nextRuns.length, 3);
     assert.ok(cron.nextRuns[0] < cron.nextRuns[1] && cron.nextRuns[1] < cron.nextRuns[2]);
-    const badCron = await send('POST', '/api/plugins/task-jobs/cron-preview', {
+    const badCron = await data('POST', '/api/task-jobs/cron-preview', {
       cronExpression: '0 0 * * * *', timezone: 'UTC',
     });
-    assert.equal(badCron.status, 400);
+    assert.equal(badCron.valid, false);
+    assert.ok(typeof badCron.error === 'string' && badCron.error.length > 0);
+    const validated = await data('POST', '/api/task-jobs/validate-cron', {
+      cronExpression: '0 8 * * *', timezone: 'UTC',
+    });
+    assert.equal(validated.nextRuns.length, 3);
+    const badValidate = await send('POST', '/api/task-jobs/validate-cron', {
+      cronExpression: 'not a cron', timezone: 'UTC',
+    });
+    assert.equal(badValidate.status, 400);
 
     const secret = 's3cret-e2e-value';
     const jobCron = '0 12 31 12 *';
-    const created = await data('POST', '/api/plugins/task-jobs', {
+    const created = await data('POST', '/api/task-jobs', {
       pluginId: id, name: 'E2E Task', cronExpression: jobCron, timezone: 'UTC',
       timeoutSeconds: 10, enabled: false,
       values: { account: 'alice', pass: secret },
@@ -190,7 +199,7 @@ export async function verifyTaskPlugins({ base, api, adminToken }) {
     assert.equal(created.job.values.pass, undefined);
     assert.equal(created.job.savedSecrets.pass, true);
     assert.ok(!JSON.stringify(created).includes(secret), 'plaintext secret leaked');
-    const jobPath = `/api/plugins/task-jobs/${jobId}`;
+    const jobPath = `/api/task-jobs/${jobId}`;
 
     const patched = await data('PATCH', jobPath, { enabled: true });
     assert.equal(patched.job.enabled, true);
@@ -222,7 +231,7 @@ export async function verifyTaskPlugins({ base, api, adminToken }) {
     assert.ok(manualRuns.runs[0].output.includes('[log] tick 2'));
     assert.ok(!JSON.stringify(manualRuns).includes(secret), 'secret leaked through run history');
 
-    const beforeAction = (await data('GET', '/api/plugins/task-jobs')).jobs.find((item) => item.id === jobId);
+    const beforeAction = (await data('GET', '/api/task-jobs')).jobs.find((item) => item.id === jobId);
     const action = await data('POST', `${jobPath}/action`, {
       actionId: 'echo', values: { account: 'draft', pass: '' },
     });
@@ -247,7 +256,7 @@ export async function verifyTaskPlugins({ base, api, adminToken }) {
     const slowRunPromise = send('POST', `${jobPath}/run`);
     let running = false;
     for (let attempt = 0; attempt < 100; attempt += 1) {
-      const listing = await data('GET', '/api/plugins/task-jobs');
+      const listing = await data('GET', '/api/task-jobs');
       if (listing.jobs.find((item) => item.id === jobId)?.lastStatus === 'running') {
         running = true;
         break;
@@ -277,7 +286,7 @@ export async function verifyTaskPlugins({ base, api, adminToken }) {
     assert.deepEqual(duplicated.job.savedSecrets, {});
     assert.equal(duplicated.job.values.account, 'slow');
     assert.ok(!JSON.stringify(duplicated).includes(secret));
-    const removedDuplicate = await data('DELETE', `/api/plugins/task-jobs/${duplicated.job.id}`);
+    const removedDuplicate = await data('DELETE', `/api/task-jobs/${duplicated.job.id}`);
     assert.equal(removedDuplicate.deleted, duplicated.job.id);
 
     const cleared = await data('DELETE', `${jobPath}/runs`);

@@ -39,7 +39,9 @@ test('admin can traverse all plugin workspaces without submitting changes or inv
     await expect(page).toHaveURL(current => current.pathname + current.search === url);
     await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
     if (url === '/plugin-tasks') {
-      await expect(page.getByRole('region', { name: '任务实例' }).getByRole('status')).toContainText('任务实例接口尚未接入');
+      const instances = page.getByRole('region', { name: '任务实例' });
+      await expect(instances.getByText('没有已启用的定时任务插件。')).toBeVisible();
+      await expect(instances.getByText('暂无记录')).toBeVisible();
       await expect(page.getByRole('link', { name: '浏览定时插件目录' })).toHaveAttribute('href', '/plugin-installations?kind=scheduled_task');
     }
     if (url === '/channels/checkins') {
@@ -58,7 +60,7 @@ test('customer direct links to plugin management never load private plugin data'
   const privateRequests: string[] = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
-    if (path.startsWith('/api/plugins/')) privateRequests.push(path);
+    if (path.startsWith('/api/plugins/') || path.startsWith('/api/task-')) privateRequests.push(path);
   });
   for (const path of ['/plugin-center', '/plugin-installations', '/magpie-plugins', '/plugin-tasks', '/channels?tab=provider-accounts',
     '/channels?tab=plugin-accounts', '/routing?tab=plugins', '/channels/checkins?account=fixture-account']) {

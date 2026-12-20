@@ -10522,5 +10522,12 @@
   "pluginGallery.empty": "No provider plugins match",
   "未找到可唯一确认的插件详情。": "No uniquely identified plugin details were found.",
   "查看插件详情": "View plugin details",
-  "加载更多": "Load more"
+  "加载更多": "Load more",
+  "正在读取任务实例…": "Loading task instances…",
+  "当前部署未开放定时任务实例接口。": "Task instance endpoints are not available in this deployment.",
+  "无法读取任务实例。": "Could not read task instances.",
+  "可用任务插件": "Available task plugins",
+  "没有已启用的定时任务插件。": "No enabled task plugins.",
+  "运行器已就绪": "Runner ready",
+  "部分任务插件运行器未就绪，创建后可能无法执行。": "Some task plugins have no ready runner; created tasks may not run."
 }

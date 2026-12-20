@@ -1,12 +1,11 @@
 //! Admin-only scheduled task plugin instances, manual/scheduled/action runs,
 //! stop and run history.
 //!
-//! Mirrors Agent2API v3.7.4 `/api/task-plugins` + `/api/task-jobs` under the
-//! AIGX admin plugin namespace (`/api/plugins/task-plugins*`,
-//! `/api/plugins/task-jobs*`). Every handler verifies the administrator
-//! principal before reading input and requires local SQLite transactional
-//! storage with plugin artifacts. This surface is separate from customer
-//! wallet check-in (`/api/checkin`).
+//! Mirrors Agent2API v3.7.4 `/api/task-plugins` + `/api/task-jobs` paths and
+//! payload shapes. Every handler verifies the administrator principal before
+//! reading input and requires local SQLite transactional storage with plugin
+//! artifacts. This surface is separate from customer wallet check-in
+//! (`/api/checkin`).
 
 use axum::{
     extract::{Path, Query, Request, State},
@@ -293,6 +292,19 @@ pub(crate) async fn clear_runs(
     }
 }
 
+pub(crate) async fn validate_cron(State(state): State<AppState>, request: Request) -> Reply {
+    let _actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::validate_cron(request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, request);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn cron_preview(State(state): State<AppState>, request: Request) -> Reply {
     let _actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
@@ -414,6 +426,14 @@ mod enabled {
         timezone: String,
         #[serde(default)]
         count: Option<u8>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct ValidateCronBody {
+        cron_expression: String,
+        #[serde(default)]
+        timezone: String,
     }
 
     pub(super) fn list_plugins(state: &AppState) -> Reply {
@@ -634,21 +654,82 @@ mod enabled {
         Ok(no_store(json!({"cleared": true})))
     }
 
+    pub(super) fn cron_preview_payload(
+        cron_expression: &str,
+        timezone: &str,
+        after_ms: i64,
+        count: u8,
+    ) -> Value {
+        match preview_next_runs(cron_expression, timezone, after_ms, count) {
+            Ok(runs) => json!({
+                "valid": true,
+                "nextRunAt": runs.first().copied(),
+                "nextRuns": runs,
+            }),
+            Err(TaskRefusal::Input(message)) => json!({
+                "valid": false,
+                "error": message,
+            }),
+            Err(other) => json!({
+                "valid": false,
+                "error": other.to_string(),
+            }),
+        }
+    }
+
+    pub(super) fn validate_cron_payload(
+        cron_expression: &str,
+        timezone: &str,
+        after_ms: i64,
+    ) -> Result<Value, anyhow::Error> {
+        let runs = preview_next_runs(cron_expression, timezone, after_ms, 3)
+            .map_err(anyhow::Error::from)?;
+        Ok(json!({ "nextRuns": runs }))
+    }
+
+    pub(super) async fn validate_cron(request: Request) -> Reply {
+        let body: ValidateCronBody = read_json(request, MAX_INLINE_BODY).await?;
+        let after_ms = crate::clock::now_ms();
+        let payload = validate_cron_payload(&body.cron_expression, &body.timezone, after_ms)
+            .map_err(|error| map_error(&error))?;
+        Ok(no_store(payload))
+    }
+
     pub(super) async fn cron_preview(request: Request) -> Reply {
         let body: CronPreviewBody = read_json(request, MAX_INLINE_BODY).await?;
         let after_ms = crate::clock::now_ms();
-        let runs = preview_next_runs(
+        let payload = cron_preview_payload(
             &body.cron_expression,
             &body.timezone,
             after_ms,
             body.count.unwrap_or(3),
-        )
-        .map_err(|refusal| map_error(&anyhow::Error::from(refusal)))?;
-        let next_run_at = runs.first().copied();
-        Ok(no_store(json!({
-            "valid": true,
-            "nextRunAt": next_run_at,
-            "nextRuns": runs,
-        })))
+        );
+        Ok(no_store(payload))
+    }
+}
+
+#[cfg(all(test, feature = "sqlite-kv"))]
+mod tests {
+    use super::enabled::{cron_preview_payload, validate_cron_payload};
+    use serde_json::json;
+
+    #[test]
+    fn cron_preview_reports_valid_and_invalid_payloads() {
+        let ok = cron_preview_payload("0 8 * * *", "UTC", 1_700_000_000_000, 3);
+        assert_eq!(ok["valid"], json!(true));
+        assert_eq!(ok["nextRuns"].as_array().unwrap().len(), 3);
+        assert!(ok["nextRunAt"].as_i64().is_some());
+        let bad = cron_preview_payload("0 0 * * * *", "UTC", 1_700_000_000_000, 3);
+        assert_eq!(bad["valid"], json!(false));
+        assert!(bad["error"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()));
+    }
+
+    #[test]
+    fn validate_cron_payload_returns_three_runs_and_rejects_invalid() {
+        let ok = validate_cron_payload("0 8 * * *", "UTC", 1_700_000_000_000).unwrap();
+        assert_eq!(ok["nextRuns"].as_array().unwrap().len(), 3);
+        assert!(validate_cron_payload("not a cron", "UTC", 1_700_000_000_000).is_err());
     }
 }
