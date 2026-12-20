@@ -221,6 +221,23 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all' }:
     });
   };
 
+  const reloadSourceList = (): void => {
+    void perform('reload-source-list', async signal => {
+      const lists = await fetchLists(signal);
+      if (signal.aborted) return;
+      const [nextSources] = lists;
+      applyLists(lists);
+      setSelectedSourceId(value => nextSources.some(source => source.id === value) ? value : '');
+      setPreview(null);
+      setAckUnsigned(false);
+      setConfirmPermission(false);
+      setForm(value => value.expected_revision > 0
+        && !nextSources.some(source => source.id === value.id && source.revision === value.expected_revision)
+        ? { id: '', url: '', keys: '', expected_revision: 0 }
+        : value);
+    });
+  };
+
   const confirmSourceRemoval = (source: PluginSource): void => {
     const { id, revision } = source;
     setConfirm({
@@ -406,7 +423,11 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all' }:
             <section className="plugin-center-section" aria-labelledby={`${prefix}-sources`}>
               <div className="plugin-center-heading">
                 <h4 id={`${prefix}-sources`}>{t('插件源')}</h4>
-                <Button variant="outline" size="sm" disabled={pending} onClick={resetSourceForm}>{t('新建源')}</Button>
+                <div className="plugin-center-actions">
+                  <Button variant="outline" size="sm" disabled={pending} loading={busy === 'reload-source-list'}
+                    onClick={reloadSourceList}>{t('重新加载')}</Button>
+                  <Button variant="outline" size="sm" disabled={pending} onClick={resetSourceForm}>{t('新建源')}</Button>
+                </div>
               </div>
               <form className="plugin-center-form" onSubmit={saveSource}>
                 <div className="form-group">
