@@ -87,4 +87,15 @@ describe('PluginProviderGallery', () => {
     expect(within(status).queryByRole('option', { name: '可更新' })).toBeNull()
     expect(within(status).getAllByRole('option').map(option => option.textContent)).toEqual(['全部状态', '已安装', '未安装'])
   })
+
+  it('offers the updatable filter and badge only when rows carry real update evidence', () => {
+    render(<PluginProviderGallery rows={rows} />)
+    const status = screen.getByRole('combobox', { name: '安装状态' })
+    expect(within(status).getByRole('option', { name: '可更新' })).toBeTruthy()
+    const items = screen.getAllByRole('listitem')
+    expect(within(items[0]).getByText('可更新')).toBeTruthy()
+    expect(within(items[1]).queryByText('可更新')).toBeNull()
+    fireEvent.change(status, { target: { value: 'updatable' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  })
 })

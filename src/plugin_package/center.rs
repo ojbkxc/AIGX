@@ -42,6 +42,7 @@ pub(crate) const MAX_CATALOG_BYTES: usize = crate::plugin_catalog::MAX_CATALOG_B
 
 mod a2a_task_signature;
 pub(crate) mod official_task;
+pub(crate) mod updatable;
 mod upstream_catalog;
 
 use upstream_catalog::{FeedKind, UpstreamDiscovery};
@@ -1332,6 +1333,44 @@ impl<'a> Registry<'a> {
             return Ok(Vec::new());
         };
         Ok(book.installs.values().cloned().collect())
+    }
+
+    /// Evaluate real `updatable` state for every install record without
+    /// mutating the book. Shared by the installs API and maintenance checks.
+    pub(crate) fn plugin_update_assessments(
+        &self,
+    ) -> anyhow::Result<Vec<updatable::PluginUpdateAssessment>> {
+        let Some(book) = self.load_book()? else {
+            return Ok(Vec::new());
+        };
+        Ok(book
+            .installs
+            .values()
+            .map(|install| {
+                updatable::assess_install(install, &book.sources, &book.snapshots, &book.previews)
+            })
+            .collect())
+    }
+
+    /// Install records with computed update fields for `GET /api/plugins/installs`.
+    pub(crate) fn list_installs_with_updates(
+        &self,
+    ) -> anyhow::Result<Vec<updatable::InstallWithUpdate>> {
+        let installs = self.list_installs()?;
+        let assessments = self.plugin_update_assessments()?;
+        Ok(installs
+            .into_iter()
+            .zip(assessments)
+            .map(|(install, assessment)| {
+                debug_assert_eq!(install.plugin_id, assessment.plugin_id);
+                updatable::InstallWithUpdate {
+                    install,
+                    updatable: assessment.update.is_some(),
+                    update_status: assessment.status.as_str(),
+                    update: assessment.update,
+                }
+            })
+            .collect())
     }
 
     pub(crate) fn approve(

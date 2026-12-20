@@ -144,12 +144,30 @@ export type VersionRecord = {
   last_activated_at_utc_ms: number | null;
 };
 
+export type PluginUpdateCandidate = {
+  current_version: string;
+  candidate_version: string;
+  source_id: string;
+  archive_sha256: string;
+  archive_bytes: number;
+  already_approved: boolean;
+};
+
+const UPDATE_STATUSES = [
+  'updatable', 'not_enabled', 'current_unverified', 'untrusted_source',
+  'snapshot_missing', 'snapshot_stale', 'not_in_catalog', 'identity_mismatch',
+  'up_to_date', 'unverified_candidate', 'undetermined',
+] as const;
+
 export type PluginInstall = {
   plugin_id: string;
   revision: number;
   state: PluginState;
   active_version: string | null;
   versions: Record<string, VersionRecord>;
+  updatable?: boolean;
+  update_status?: typeof UPDATE_STATUSES[number];
+  update?: PluginUpdateCandidate;
 };
 
 export type PluginAuditEvent = {
@@ -308,10 +326,23 @@ function isVersionRecord(value: unknown): value is VersionRecord {
     && isTimestamp(row.last_activated_at_utc_ms);
 }
 
+function isUpdateCandidate(value: unknown): value is PluginUpdateCandidate {
+  const row = objectOf(value);
+  return !!row && typeof row.current_version === 'string' && VERSION.test(row.current_version)
+    && typeof row.candidate_version === 'string' && VERSION.test(row.candidate_version)
+    && typeof row.source_id === 'string' && SLUG.test(row.source_id)
+    && isDigest(row.archive_sha256) && positiveInt(row.archive_bytes)
+    && typeof row.already_approved === 'boolean';
+}
+
 function isInstall(value: unknown): value is PluginInstall {
   const row = objectOf(value);
   if (!row || typeof row.plugin_id !== 'string' || !SLUG.test(row.plugin_id)
       || !positiveInt(row.revision) || !oneOf(PLUGIN_STATES, row.state)) return false;
+  if (row.updatable !== undefined && typeof row.updatable !== 'boolean') return false;
+  if (row.update_status !== undefined && !oneOf(UPDATE_STATUSES, row.update_status)) return false;
+  if (row.update !== undefined && (row.updatable !== true || !isUpdateCandidate(row.update))) return false;
+  if (row.updatable === true && !isUpdateCandidate(row.update)) return false;
   const versions = objectOf(row.versions);
   if (!versions || Object.keys(versions).length > 16) return false;
   if (!Object.entries(versions).every(([version, record]) => VERSION.test(version) && isVersionRecord(record)
@@ -319,7 +350,13 @@ function isInstall(value: unknown): value is PluginInstall {
   if (row.state === 'uninstalled') return row.active_version === null && Object.keys(versions).length === 0;
   if (row.state === 'approved') return row.active_version === null;
   const active = typeof row.active_version === 'string' ? versions[row.active_version] as VersionRecord | undefined : undefined;
-  return !!active && active.installed;
+  if (!active || !active.installed) return false;
+  if (row.updatable === true) {
+    const update = row.update as PluginUpdateCandidate;
+    if (row.state !== 'enabled' || update.current_version !== active.version
+        || update.source_id !== active.source_id || update.candidate_version === active.version) return false;
+  }
+  return true;
 }
 
 function isAuditEvent(value: unknown): value is PluginAuditEvent {

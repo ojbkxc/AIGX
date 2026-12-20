@@ -1684,3 +1684,116 @@ fn a2a_task_mode_requires_keys_and_a_pinned_scheduled_task_before_fetch() {
             .is_err());
     }
 }
+
+#[test]
+fn updatable_requires_a_verified_same_source_candidate_and_is_independent_of_approval() {
+    use super::updatable::UpdateStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let v1_zip = perform_zip("fixture", "1.0.0", &["clock.v1"], &[]);
+    let v2_zip = perform_zip("fixture", "1.0.1", &["clock.v1"], &[]);
+    let pair = key_pair();
+    let catalog_bytes = catalog(json!([{
+        "id": "fixture",
+        "category": "agent",
+        "releases": [
+            release(
+                "1.0.0",
+                &v1_zip,
+                Some(&module_sha256()),
+                Some(signature_for(&v1_zip, "release-key", &pair)),
+            ),
+            release(
+                "1.0.1",
+                &v2_zip,
+                Some(&module_sha256()),
+                Some(signature_for(&v2_zip, "release-key", &pair)),
+            ),
+        ]
+    }]));
+    install_source(
+        &store,
+        "custom",
+        vec![public_key_input("release-key")],
+        &catalog_bytes,
+    );
+    let v1 = verify_release(&registry, "custom", "fixture", "1.0.0", &v1_zip).unwrap();
+    assert_eq!(v1.verification_state, VerificationState::Verified);
+    let approved = registry
+        .approve(
+            "fixture".to_owned(),
+            approve_input("1.0.0", &v1),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let enabled = registry
+        .enable(
+            "fixture".to_owned(),
+            VersionActionInput {
+                version: "1.0.0".to_owned(),
+                expected_revision: approved.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+
+    // The catalog already lists a newer release, but nothing verified it yet.
+    let before = registry.list_installs_with_updates().unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(!before[0].updatable);
+    assert_eq!(before[0].update_status, "unverified_candidate");
+    assert!(before[0].update.is_none());
+
+    // Verify the candidate only; it is still unapproved.
+    let v2 = verify_release(&registry, "custom", "fixture", "1.0.1", &v2_zip).unwrap();
+    assert_eq!(v2.verification_state, VerificationState::Verified);
+    let assessed = registry.plugin_update_assessments().unwrap();
+    assert_eq!(assessed.len(), 1);
+    assert_eq!(assessed[0].plugin_id, "fixture");
+    assert_eq!(assessed[0].status, UpdateStatus::Updatable);
+    let candidate = assessed[0].update.as_ref().unwrap();
+    assert_eq!(candidate.current_version, "1.0.0");
+    assert_eq!(candidate.candidate_version, "1.0.1");
+    assert_eq!(candidate.source_id, "custom");
+    assert!(!candidate.already_approved);
+    let json = serde_json::to_value(registry.list_installs_with_updates().unwrap()).unwrap();
+    assert_eq!(json[0]["plugin_id"], "fixture");
+    assert_eq!(json[0]["state"], "enabled");
+    assert_eq!(json[0]["updatable"], true);
+    assert_eq!(json[0]["update_status"], "updatable");
+    assert_eq!(json[0]["update"]["candidate_version"], "1.0.1");
+    assert_eq!(json[0]["update"]["already_approved"], false);
+
+    // Approving the candidate still leaves the enabled version on 1.0.0.
+    let mut v2_approve = approve_input("1.0.1", &v2);
+    v2_approve.expected_install_revision = enabled.revision;
+    let approved_v2 = registry
+        .approve("fixture".to_owned(), v2_approve, "admin-b".to_owned())
+        .unwrap();
+    let approved_only = registry.plugin_update_assessments().unwrap();
+    assert_eq!(approved_only[0].status, UpdateStatus::Updatable);
+    assert!(approved_only[0].update.as_ref().unwrap().already_approved);
+
+    // Upgrading to the verified candidate clears the update.
+    registry
+        .upgrade(
+            "fixture".to_owned(),
+            VersionActionInput {
+                version: "1.0.1".to_owned(),
+                expected_revision: approved_v2.revision,
+            },
+            "admin-b".to_owned(),
+        )
+        .unwrap();
+    let current = registry.plugin_update_assessments().unwrap();
+    assert_eq!(current[0].status, UpdateStatus::UpToDate);
+    assert!(current[0].update.is_none());
+    assert_eq!(
+        registry.list_installs().unwrap()[0]
+            .active_version
+            .as_deref(),
+        Some("1.0.1")
+    );
+}

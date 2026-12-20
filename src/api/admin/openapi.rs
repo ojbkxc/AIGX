@@ -1790,7 +1790,7 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "明确记录禁用的私有安装，不写正式注册表、不运行，功能默认关闭", "candidate, expected_receipt_sha256, expected_stage_sha256, expected_permissions_sha256, expected_approval_revision, expected_install_revision, confirm_install")
         },
         "/api/plugins/installs": {
-            "get": op("插件", "列出插件已批准版本、启用状态与修订号（不表示运行器已接入）")
+            "get": op("插件", "列出插件已批准版本、启用状态与修订号，以及基于同源已核验候选计算的 updatable/update 判定（不表示运行器已接入）")
         },
         "/api/plugins/installs/audit": {
             "get": op("插件", "列出插件中心最近的操作审计记录")

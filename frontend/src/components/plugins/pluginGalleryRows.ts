@@ -6,15 +6,111 @@ import type { PluginProviderGalleryRow } from './PluginProviderGallery';
 export type GalleryRow = PluginProviderGalleryRow & { sourceId: string; entryId: string };
 const OFFICIAL = 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json';
 
-function exactInstalled(installs: readonly PluginInstall[], id: string, sourceId: string,
-  releases: readonly {version: string; sha256: string; size: number}[]) {
+type ReleaseIdentity = { version: string; sha256: string; size: number };
+
+function installedEvidence(installs: readonly PluginInstall[], id: string, sourceId: string,
+  releases: readonly ReleaseIdentity[]) {
   const record = installs.find(item => item.plugin_id === id && item.state !== 'uninstalled');
   if (!record) return undefined;
-  return releases.some(release => {
+  for (const release of releases) {
     const version = record.versions[release.version];
-    return version?.installed && version.source_id === sourceId && version.archive_sha256 === release.sha256
-      && version.archive_bytes === release.size;
-  }) || undefined;
+    if (version?.installed && version.source_id === sourceId && version.archive_sha256 === release.sha256
+        && version.archive_bytes === release.size) {
+      return { record, version };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * `updatable` is only set when both sides agree: the backend computed
+ * `updatable` for this enabled active version/source, and the candidate
+ * release exists in this row with matching identity and digest. Missing or
+ * mismatched evidence stays unknown instead of claiming an update.
+ */
+function hasUpdateEvidence(installs: readonly PluginInstall[], id: string, sourceId: string,
+  releases: readonly ReleaseIdentity[]): boolean {
+  const record = installs.find(item => item.plugin_id === id && item.state !== 'uninstalled');
+  if (!record || record.state !== 'enabled' || record.updatable !== true || !record.update) return false;
+  const update = record.update;
+  if (record.active_version === null || update.current_version !== record.active_version) return false;
+  if (update.source_id !== sourceId || update.candidate_version === record.active_version) return false;
+  const active = record.versions[record.active_version];
+  if (!active?.installed || active.version !== record.active_version || active.source_id !== sourceId) return false;
+  const installedMatches = releases.some(release => release.version === active.version
+    && release.sha256 === active.archive_sha256 && release.size === active.archive_bytes);
+  if (!installedMatches) return false;
+  return releases.some(release => release.version === update.candidate_version
+    && release.sha256 === update.archive_sha256 && release.size === update.archive_bytes);
+}
+
+function splitPluginVersion(text: string): { parts: number[]; prerelease?: string } | null {
+  const trimmed = text.trim();
+  const body = trimmed.startsWith('v') || trimmed.startsWith('V') ? trimmed.slice(1) : trimmed;
+  const parts: number[] = [];
+  let rest = body;
+  for (let index = 0; index < 3; index += 1) {
+    const match = /^\d+/.exec(rest);
+    if (!match) return null;
+    const value = Number(match[0]);
+    if (!Number.isSafeInteger(value)) return null;
+    parts.push(value);
+    rest = rest.slice(match[0].length);
+    if (index < 2) {
+      if (!rest.startsWith('.')) return null;
+      rest = rest.slice(1);
+    }
+  }
+  const head = rest.split('+')[0];
+  const prerelease = head.startsWith('-') && head.length > 1 ? head.slice(1) : undefined;
+  return { parts, prerelease };
+}
+
+/** Mirrors the backend semver comparison; returns null when either side is not X.Y.Z. */
+export function comparePluginVersions(left: string, right: string): number | null {
+  const a = splitPluginVersion(left);
+  const b = splitPluginVersion(right);
+  if (!a || !b) return null;
+  for (let index = 0; index < 3; index += 1) {
+    if (a.parts[index] !== b.parts[index]) return a.parts[index] < b.parts[index] ? -1 : 1;
+  }
+  if (a.prerelease === undefined && b.prerelease === undefined) return 0;
+  if (a.prerelease === undefined) return 1;
+  if (b.prerelease === undefined) return -1;
+  const leftParts = a.prerelease.split('.');
+  const rightParts = b.prerelease.split('.');
+  for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index += 1) {
+    const l = leftParts[index];
+    const r = rightParts[index];
+    if (l === undefined) return -1;
+    if (r === undefined) return 1;
+    const lNumeric = /^\d+$/.test(l);
+    const rNumeric = /^\d+$/.test(r);
+    if (lNumeric && rNumeric) {
+      const difference = Number(l) - Number(r);
+      if (difference !== 0) return difference < 0 ? -1 : 1;
+    } else if (lNumeric) {
+      return -1;
+    } else if (rNumeric) {
+      return 1;
+    } else if (l !== r) {
+      return l < r ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+type MagpiePackage = MagpieInventoryContract['sources'][number]['packages'][number];
+
+function magpieUpdatable(pkg: MagpiePackage): boolean {
+  if (pkg.trust !== 'verified') return false;
+  const installation = pkg.installation;
+  if (!installation?.enabled) return false;
+  const current = installation.artifact;
+  if (!current.version || !current.integrity) return false;
+  return pkg.artifacts.some(artifact => artifact.integrity.length > 0
+    && !(artifact.version === current.version && artifact.integrity === current.integrity)
+    && comparePluginVersions(artifact.version, current.version) === 1);
 }
 
 export function pluginGalleryRows(sources: readonly PluginSource[], installs: readonly PluginInstall[],
@@ -36,7 +132,9 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
           name: entry.name, searchTerms: [entry.id], ecosystem: 'a2a', sourceName: source.id, tier,
           ...(tier === 'official' && source.url === OFFICIAL ? {trust: 'verified'} : {}),
           version: versions.length === 1 ? versions[0] : undefined,
-          installed: exactInstalled(installs, entry.id, source.id, releases),
+          installed: installedEvidence(installs, entry.id, source.id, releases) ? true : undefined,
+          // Discovery-only snapshots never carry verified native previews, so
+          // they stay non-updatable (fail-closed).
         });
       }
     } else {
@@ -46,7 +144,8 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
           id: JSON.stringify(['custom', source.id, entry.id]), sourceId: source.id, entryId: entry.id,
           name: entry.name ?? entry.id, searchTerms: [entry.id], ecosystem:'custom', sourceName: source.id,
           version: entry.releases.length === 1 ? entry.releases[0].version : undefined,
-          installed: exactInstalled(installs, entry.id, source.id, entry.releases),
+          installed: installedEvidence(installs, entry.id, source.id, entry.releases) ? true : undefined,
+          ...(hasUpdateEvidence(installs, entry.id, source.id, entry.releases) ? {updatable: true} : {}),
         });
       }
     }
@@ -58,6 +157,7 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
         name: pkg.packageName, searchTerms: [pkg.id, ...(pkg.installation?.providerIds ?? [])], ecosystem: 'magpie', sourceName: source.label, tier: pkg.tier, trust: pkg.trust,
         version: pkg.installation?.artifact.version ?? (pkg.artifacts.length === 1 ? pkg.artifacts[0].version : undefined),
         installed: pkg.installation ? true : undefined,
+        ...(magpieUpdatable(pkg) ? {updatable: true} : {}),
       });
     }
   }
