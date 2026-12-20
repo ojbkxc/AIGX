@@ -670,11 +670,10 @@ mod tests {
     #[test]
     fn unparseable_versions_fail_closed_as_undetermined() {
         let mut fixture = Fixture::new();
-        let record = fixture.install.versions.remove(CURRENT).unwrap();
+        let mut record = fixture.install.versions.remove(CURRENT).unwrap();
+        record.version = "1".to_owned();
         fixture.install.active_version = Some("1".to_owned());
-        let mut unparseable = record;
-        unparseable.version = "1".to_owned();
-        fixture.install.versions.insert("1".to_owned(), unparseable);
+        fixture.install.versions.insert("1".to_owned(), record);
         assert_eq!(fixture.assess().status, UpdateStatus::Undetermined);
     }
 
