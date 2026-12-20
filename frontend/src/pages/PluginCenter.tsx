@@ -22,6 +22,7 @@ import {
   type PluginPreview,
   type PluginSource,
   type TrustedKey,
+  type VersionRecord,
 } from '../api/pluginCenter';
 import { PluginProviderGallery, type PluginProviderGalleryEcosystem } from '../components/plugins/PluginProviderGallery';
 import { resolvePluginDetailTarget } from '../lib/pluginDetailNavigation';
@@ -29,6 +30,8 @@ import { pluginGalleryRows } from '../components/plugins/pluginGalleryRows';
 import MagpieInventory, { type MagpieInventoryContract } from '../components/plugins/MagpieInventory';
 import PluginSourceDiscovery, { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
 import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory, type CatalogFilter } from '../components/plugins/PluginCatalogControls';
+import RuntimeCapacityPanel from '../components/plugins/RuntimeCapacityPanel';
+import { formatDateTime } from '../lib/format';
 import './PluginCenter.css';
 
 type LoadState = 'closed' | 'loading' | 'ready' | 'disabled' | 'error';
@@ -38,6 +41,78 @@ type PreviewState = { preview: PluginPreview; key: string } | null;
 
 const SLUG = /^[a-z0-9-]{1,64}$/;
 const KEY_ID = /^[A-Za-z0-9._-]{1,64}$/;
+
+type BatchAction = 'enable' | 'disable' | 'uninstall' | 'rollback';
+type BatchPlanItem = { pluginId: string; action: BatchAction; version?: string; expectedRevision: number };
+type BatchResultItem = { pluginId: string; version?: string; ok: boolean; status?: number };
+type BatchReport = { action: BatchAction; results: BatchResultItem[] };
+
+function compareVersionStrings(left: string, right: string): number {
+  const parts = (value: string) => value.split(/[.+-]/).map(part => /^\d+$/.test(part) ? Number(part) : part);
+  const a = parts(left);
+  const b = parts(right);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const l = a[index];
+    const r = b[index];
+    if (l === undefined) return -1;
+    if (r === undefined) return 1;
+    if (typeof l === 'number' && typeof r === 'number') {
+      if (l !== r) return l - r;
+    } else if (typeof l === 'number') {
+      return -1;
+    } else if (typeof r === 'number') {
+      return 1;
+    } else if (l !== r) {
+      return l < r ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+function enableTargetVersion(install: PluginInstall): string | undefined {
+  if (install.state === 'disabled' && install.active_version) return install.active_version;
+  if (install.state !== 'approved' || install.active_version !== null) return undefined;
+  const records = Object.values(install.versions);
+  if (!records.length) return undefined;
+  const installed = records.filter(record => record.installed);
+  const pool = installed.length ? installed : records;
+  return [...pool].sort((a, b) => compareVersionStrings(b.version, a.version))[0]?.version;
+}
+
+function rollbackTargetVersion(install: PluginInstall): string | undefined {
+  if (install.state !== 'enabled' && install.state !== 'disabled') return undefined;
+  if (!install.active_version) return undefined;
+  const candidates = Object.values(install.versions)
+    .filter(record => record.installed && record.version !== install.active_version);
+  if (!candidates.length) return undefined;
+  candidates.sort((a, b) => {
+    const aTime = a.last_activated_at_utc_ms ?? -1;
+    const bTime = b.last_activated_at_utc_ms ?? -1;
+    if (aTime !== bTime) return bTime - aTime;
+    return compareVersionStrings(b.version, a.version);
+  });
+  return candidates[0]?.version;
+}
+
+function buildBatchPlan(installs: readonly PluginInstall[], selected: readonly string[], action: BatchAction): BatchPlanItem[] {
+  const picked = new Set(selected);
+  const plan: BatchPlanItem[] = [];
+  for (const install of installs) {
+    if (!picked.has(install.plugin_id) || install.state === 'uninstalled') continue;
+    if (action === 'enable') {
+      const version = enableTargetVersion(install);
+      if (version) plan.push({ pluginId: install.plugin_id, action, version, expectedRevision: install.revision });
+    } else if (action === 'disable') {
+      if (install.state === 'enabled') plan.push({ pluginId: install.plugin_id, action, expectedRevision: install.revision });
+    } else if (action === 'uninstall') {
+      plan.push({ pluginId: install.plugin_id, action, expectedRevision: install.revision });
+    } else {
+      const version = rollbackTargetVersion(install);
+      if (version) plan.push({ pluginId: install.plugin_id, action, version, expectedRevision: install.revision });
+    }
+  }
+  return plan;
+}
 
 function statusOf(error: unknown): number | undefined {
   if (typeof error !== 'object' || error === null || !('status' in error)) return undefined;
@@ -76,7 +151,7 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   magpieContract?: MagpieInventoryContract; detailSource?: string; detailEntry?: string; detailLock?: unknown;
   onResolvedDetail?: (target: NonNullable<ReturnType<typeof resolvePluginDetailTarget>>) => void;
 }): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const prefix = useId();
   const [ecosystem, setEcosystem] = useState<PluginEcosystem>(initialEcosystem);
   useEffect(() => setEcosystem(initialEcosystem), [initialEcosystem]);
@@ -95,6 +170,9 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  const [selectedInstalls, setSelectedInstalls] = useState<string[]>([]);
+  const [batchReport, setBatchReport] = useState<BatchReport | null>(null);
+  const [capacityOpen, setCapacityOpen] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
   const loader = useRef<AbortController | null>(null);
 
@@ -136,6 +214,9 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   function describeError(failure: unknown): string {
     switch (statusOf(failure)) {
       case 400: return t('插件源 URL 必须是 HTTPS 域名地址。');
+      case 401: return t('未登录或会话已过期，请重新登录。');
+      case 403: return t('权限不足，只有管理员可以管理插件。');
+      case 404: return t('未找到插件安装记录，可能已被其他操作修改。');
       case 409: return t('修订号或预览已变化，或需要重新确认权限变更。');
       case 413: return t('插件包超过大小限制。');
       case 422: return t('插件目录、精确版本或包校验未通过。');
@@ -155,7 +236,19 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
     try {
       await task(controller.signal);
     } catch (failure) {
-      if (!controller.signal.aborted) setError(describeError(failure));
+      if (!controller.signal.aborted) {
+        setError(describeError(failure));
+        // A revision conflict means the page holds stale state. Refresh the
+        // lists so the next attempt uses the current revision.
+        if (statusOf(failure) === 409) {
+          try {
+            const lists = await fetchLists(controller.signal);
+            if (!controller.signal.aborted) applyLists(lists);
+          } catch {
+            // Keep the conflict message; the explicit reload button still works.
+          }
+        }
+      }
     } finally {
       if (inFlight.current === controller) {
         inFlight.current = null;
@@ -374,6 +467,144 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
     });
   };
 
+  const confirmRollback = (install: PluginInstall, version: string): void => {
+    const pluginId = install.plugin_id;
+    const expectedRevision = install.revision;
+    setConfirm({
+      title: t('回滚到此版本'),
+      message: (
+        <>
+          <p>{t('将把 {{plugin}} 的活动版本回滚到 {{version}}。', { plugin: pluginId, version })}</p>
+        </>
+      ),
+      confirmText: t('确认回滚'),
+      onConfirm: () => runLifecycle(pluginId, 'rollback', expectedRevision, version),
+    });
+  };
+
+  const batchActionLabel = (action: BatchAction): string => {
+    switch (action) {
+      case 'enable': return t('启用');
+      case 'disable': return t('停用');
+      case 'uninstall': return t('卸载');
+      default: return t('回滚');
+    }
+  };
+
+  const batchTitle = (action: BatchAction): string => {
+    switch (action) {
+      case 'enable': return t('批量启用插件');
+      case 'disable': return t('批量停用插件');
+      case 'uninstall': return t('批量卸载插件');
+      default: return t('批量回滚插件');
+    }
+  };
+
+  const batchButtonLabel = (action: BatchAction): string => {
+    switch (action) {
+      case 'enable': return t('批量启用');
+      case 'disable': return t('批量停用');
+      case 'uninstall': return t('批量卸载');
+      default: return t('批量回滚');
+    }
+  };
+
+  const batchConfirmText = (action: BatchAction): string => {
+    switch (action) {
+      case 'enable': return t('确认批量启用');
+      case 'disable': return t('确认批量停用');
+      case 'uninstall': return t('确认批量卸载');
+      default: return t('确认批量回滚');
+    }
+  };
+
+  const batchFailureReason = (status?: number): string => {
+    switch (status) {
+      case 403: return t('权限不足');
+      case 409: return t('修订号冲突');
+      case 404: return t('未找到插件记录');
+      default: return t('操作失败');
+    }
+  };
+
+  const requestBatch = (action: BatchAction): void => {
+    const plan = buildBatchPlan(installs, selectedInstalls, action);
+    if (!plan.length) {
+      setError(t('没有可执行的插件操作。'));
+      return;
+    }
+    setConfirm({
+      title: batchTitle(action),
+      message: (
+        <>
+          <p>{t('将按以下顺序逐个执行 {{count}} 个插件操作：', { count: plan.length })}</p>
+          <ol>
+            {plan.map((item, index) => (
+              <li key={`${item.pluginId}:${item.version ?? ''}`}>
+                {`${index + 1}. `}
+                <strong>{item.pluginId}</strong> · {batchActionLabel(item.action)}{item.version ? ` · ${item.version}` : ''}
+              </li>
+            ))}
+          </ol>
+          {action === 'uninstall' && <p>{t('卸载将清除已批准版本；不影响原生请求和其他插件。')}</p>}
+          {action === 'rollback' && <p>{t('回滚会切换到最近激活的其他已安装版本。')}</p>}
+        </>
+      ),
+      confirmText: batchConfirmText(action),
+      danger: action === 'uninstall',
+      onConfirm: () => runBatch(action, plan),
+    });
+  };
+
+  const runBatch = (action: BatchAction, plan: BatchPlanItem[]): Promise<void> => {
+    if (inFlight.current) return Promise.resolve();
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setBusy(`batch:${action}`);
+    setError('');
+    setNotice('');
+    setBatchReport(null);
+    return (async () => {
+      const results: BatchResultItem[] = [];
+      try {
+        for (const item of plan) {
+          if (controller.signal.aborted) break;
+          try {
+            await pluginInstallAction(item.pluginId, action, {
+              expected_revision: item.expectedRevision,
+              ...(item.version ? { version: item.version } : {}),
+            }, controller.signal);
+            results.push({ pluginId: item.pluginId, version: item.version, ok: true });
+          } catch (failure) {
+            if (controller.signal.aborted) break;
+            results.push({ pluginId: item.pluginId, version: item.version, ok: false, status: statusOf(failure) });
+          }
+        }
+        if (controller.signal.aborted) return;
+        const failed = results.filter(item => !item.ok).length;
+        setBatchReport({ action, results });
+        setSelectedInstalls([]);
+        setNotice(t('已批量完成 {{count}} 个插件操作：成功 {{ok}} 个，失败 {{failed}} 个。', {
+          count: results.length, ok: results.length - failed, failed,
+        }));
+        if (failed > 0) setError(t('部分插件操作失败，请查看批量操作结果。'));
+        if (action === 'uninstall' && preview && results.some(item => item.ok && item.pluginId === preview.preview.plugin_id)) {
+          setPreview(null);
+        }
+        try {
+          await reloadAfter(controller.signal);
+        } catch {
+          if (!controller.signal.aborted) setError(t('插件操作已完成，但列表刷新失败，请重新加载。'));
+        }
+      } finally {
+        if (inFlight.current === controller) {
+          inFlight.current = null;
+          setBusy('');
+        }
+      }
+    })();
+  };
+
   const galleryRows = useMemo(() => pluginGalleryRows(sources, installs, magpieContract), [sources, installs, magpieContract]);
   const [galleryId, setGalleryId] = useState('');
   const [unresolvedDetail, setUnresolvedDetail] = useState(false);
@@ -419,11 +650,37 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   ])) ?? [];
   const installQuery = installSearch.trim().toLowerCase();
   const installByPlugin = useMemo(() => new Map(installs.map(item => [item.plugin_id, item])), [installs]);
+  const modalInstall = nativeTarget ? installByPlugin.get(nativeTarget.entryId) : undefined;
   const visibleInstalls = installQuery ? installs.filter(install =>
     [install.plugin_id, ...Object.values(install.versions).flatMap(record => [record.version, record.source_id])]
       .some(field => field.toLowerCase().includes(installQuery))) : installs;
+  const actionableVisible = visibleInstalls.filter(install => install.state !== 'uninstalled');
+  const selectedVisibleCount = actionableVisible.filter(install => selectedInstalls.includes(install.plugin_id)).length;
+  const allVisibleSelected = actionableVisible.length > 0 && selectedVisibleCount === actionableVisible.length;
+  const toggleInstallSelection = (pluginId: string): void => {
+    setSelectedInstalls(previous => previous.includes(pluginId)
+      ? previous.filter(id => id !== pluginId)
+      : [...previous, pluginId]);
+  };
+  const toggleSelectAllVisible = (): void => {
+    const visibleIds = actionableVisible.map(install => install.plugin_id);
+    setSelectedInstalls(previous => {
+      if (allVisibleSelected) {
+        const visible = new Set(visibleIds);
+        return previous.filter(id => !visible.has(id));
+      }
+      return [...new Set([...previous, ...visibleIds])];
+    });
+  };
 
   const pending = !!busy;
+
+  useEffect(() => {
+    setSelectedInstalls(previous => {
+      const next = previous.filter(id => installs.some(install => install.plugin_id === id && install.state !== 'uninstalled'));
+      return next.length === previous.length ? previous : next;
+    });
+  }, [installs]);
 
   const stateLabel = (stateValue: PluginInstall['state']): string => {
     switch (stateValue) {
@@ -432,6 +689,62 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
       case 'disabled': return t('已禁用');
       default: return t('已卸载');
     }
+  };
+
+  const versionRow = (install: PluginInstall, record: VersionRecord): JSX.Element => {
+    const canEnable = (install.state === 'approved' && install.active_version === null)
+      || (install.state === 'disabled' && install.active_version === record.version);
+    const canUpgrade = (install.state === 'enabled' || install.state === 'disabled')
+      && install.active_version !== record.version && !record.installed;
+    const canRollback = (install.state === 'enabled' || install.state === 'disabled')
+      && install.active_version !== record.version && record.installed;
+    return (
+      <div key={record.version} className="plugin-center-row">
+        <div className="plugin-center-row-main">
+          <code>{record.version}</code>{' '}<Badge tone="neutral">{record.installed ? t('已安装') : t('未安装')}</Badge>
+          <br /><span className="form-hint">
+            {t('插件源')}: <code>{record.source_id}</code> · {t('签名状态')}: <code>{record.signature_state}</code> · <code>{record.permissions_digest.slice(0, 16)}…</code>
+          </span>
+          <details className="plugin-version-origin">
+            <summary>{t('安装与批准详情')}</summary>
+            <dl>
+              <dt>{t('批准人')}</dt><dd>{record.approval.approved_by}</dd>
+              <dt>{t('批准时间')}</dt><dd>{formatDateTime(record.approval.approved_at_utc_ms, i18n?.language)}</dd>
+              <dt>{t('批准修订')}</dt><dd>{record.approval.revision}</dd>
+              <dt>{t('权限变更已确认')}</dt><dd>{record.approval.permission_change_confirmed ? t('是') : t('否')}</dd>
+              <dt>{t('签名详情')}</dt><dd><code>{record.signature_detail}</code></dd>
+              <dt>{t('安装时间')}</dt><dd>{formatDateTime(record.installed_at_utc_ms, i18n?.language)}</dd>
+              <dt>{t('最近激活')}</dt><dd>{formatDateTime(record.last_activated_at_utc_ms, i18n?.language)}</dd>
+              <dt>{t('目录快照修订')}</dt><dd>{record.snapshot_revision}</dd>
+              <dt>{t('目录摘要')}</dt><dd><code className="plugin-center-digest">{record.catalog_sha256}</code></dd>
+            </dl>
+          </details>
+        </div>
+        <div className="plugin-center-actions">
+          {canEnable && (
+            <Button size="sm" disabled={pending}
+              loading={busy === `enable:${install.plugin_id}:${record.version}`}
+              onClick={() => void runLifecycle(install.plugin_id, 'enable', install.revision, record.version)}>
+              {t('启用此版本')}
+            </Button>
+          )}
+          {canUpgrade && (
+            <Button size="sm" disabled={pending}
+              loading={busy === `upgrade:${install.plugin_id}:${record.version}`}
+              onClick={() => void runLifecycle(install.plugin_id, 'upgrade', install.revision, record.version)}>
+              {t('升级到此版本')}
+            </Button>
+          )}
+          {canRollback && (
+            <Button size="sm" variant="outline" disabled={pending}
+              loading={busy === `rollback:${install.plugin_id}:${record.version}`}
+              onClick={() => confirmRollback(install, record.version)}>
+              {t('回滚到此版本')}
+            </Button>
+          )}
+        </div>
+      </div>
+    );
   };
 
   const catalogPanel = <>
@@ -703,80 +1016,101 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
                 value={installSearch} onChange={event => setInstallSearch(event.currentTarget.value)} />}
               {installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : !visibleInstalls.length
                 ? <p role="status">{t('没有匹配的安装记录。')}</p> : (
-                <div className="plugin-center-installs">
-                  {visibleInstalls.map(install => (
-                    <article key={install.plugin_id} className="plugin-center-install">
-                      <header className="plugin-center-heading">
-                        <div>
-                          <strong>{install.plugin_id}</strong>{' '}
-                          <Badge tone={install.state === 'enabled' ? 'info' : install.state === 'disabled' ? 'warning' : 'neutral'}>
-                            {stateLabel(install.state)}
-                          </Badge>
-                          <span className="form-hint"> · {t('修订 {{revision}}', { revision: install.revision })}</span>
-                        </div>
-                        <div className="plugin-center-actions">
-                          {install.state === 'enabled' && (
-                            <Button variant="outline" size="sm" disabled={pending}
-                              loading={busy === `disable:${install.plugin_id}:`}
-                              onClick={() => void runLifecycle(install.plugin_id, 'disable', install.revision)}>
-                              {t('禁用插件')}
+                <>
+                  {actionableVisible.length > 0 && (
+                    <div className="plugin-center-batch" role="region" aria-label={t('批量管理')}>
+                      <label className="plugin-center-batch-select">
+                        <input type="checkbox" aria-label={t('全选当前结果')}
+                          checked={allVisibleSelected}
+                          ref={element => { if (element) element.indeterminate = selectedVisibleCount > 0 && !allVisibleSelected }}
+                          disabled={pending}
+                          onChange={toggleSelectAllVisible} />
+                        {t('全选当前结果')}
+                      </label>
+                      <span role="status">{t('已选 {{count}} 个插件', { count: selectedInstalls.length })}</span>
+                      <div className="plugin-center-actions">
+                        {(['enable', 'disable', 'uninstall', 'rollback'] as const).map(action => {
+                          const targets = buildBatchPlan(installs, selectedInstalls, action);
+                          return (
+                            <Button key={action} size="sm"
+                              variant={action === 'uninstall' ? 'danger' : 'outline'}
+                              disabled={pending || !targets.length}
+                              onClick={() => requestBatch(action)}>
+                              {batchButtonLabel(action)}
                             </Button>
-                          )}
-                          {install.state !== 'uninstalled' && (
-                            <Button variant="danger" size="sm" disabled={pending} onClick={() => confirmUninstall(install)}>
-                              {t('卸载插件')}
-                            </Button>
-                          )}
-                        </div>
-                      </header>
-                      <p>{install.active_version
-                        ? t('当前启用版本：{{version}}', { version: install.active_version })
-                        : t('未启用')}</p>
-                      {Object.values(install.versions).map(record => {
-                        const canEnable = (install.state === 'approved' && install.active_version === null)
-                          || (install.state === 'disabled' && install.active_version === record.version);
-                        const canUpgrade = (install.state === 'enabled' || install.state === 'disabled')
-                          && install.active_version !== record.version && !record.installed;
-                        const canRollback = (install.state === 'enabled' || install.state === 'disabled')
-                          && install.active_version !== record.version && record.installed;
-                        return (
-                          <div key={record.version} className="plugin-center-row">
-                            <div className="plugin-center-row-main">
-                              <code>{record.version}</code>{' '}<Badge tone="neutral">{record.installed ? t('已安装') : t('未安装')}</Badge>
-                              <br /><span className="form-hint">
-                                {t('插件源')}: <code>{record.source_id}</code> · {t('签名状态')}: <code>{record.signature_state}</code> · <code>{record.permissions_digest.slice(0, 16)}…</code>
-                              </span>
-                            </div>
-                            <div className="plugin-center-actions">
-                              {canEnable && (
-                                <Button size="sm" disabled={pending}
-                                  loading={busy === `enable:${install.plugin_id}:${record.version}`}
-                                  onClick={() => void runLifecycle(install.plugin_id, 'enable', install.revision, record.version)}>
-                                  {t('启用此版本')}
-                                </Button>
-                              )}
-                              {canUpgrade && (
-                                <Button size="sm" disabled={pending}
-                                  loading={busy === `upgrade:${install.plugin_id}:${record.version}`}
-                                  onClick={() => void runLifecycle(install.plugin_id, 'upgrade', install.revision, record.version)}>
-                                  {t('升级到此版本')}
-                                </Button>
-                              )}
-                              {canRollback && (
-                                <Button size="sm" variant="outline" disabled={pending}
-                                  loading={busy === `rollback:${install.plugin_id}:${record.version}`}
-                                  onClick={() => void runLifecycle(install.plugin_id, 'rollback', install.revision, record.version)}>
-                                  {t('回滚到此版本')}
-                                </Button>
-                              )}
-                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  {batchReport && (
+                    <div className="plugin-center-batch-report" role="status" aria-label={t('批量操作结果')}>
+                      <strong>{t('批量操作结果')}</strong>
+                      <ul className="plugin-center-list">
+                        {batchReport.results.map((item, index) => (
+                          <li key={`${item.pluginId}:${item.version ?? ''}:${index}`}>
+                            <strong>{item.pluginId}</strong>{item.version ? ` · ${item.version}` : ''}：
+                            {item.ok ? t('成功') : `${t('失败')}（${batchFailureReason(item.status)}）`}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  <div className="plugin-center-installs">
+                    {visibleInstalls.map(install => (
+                      <article key={install.plugin_id} className="plugin-center-install">
+                        <header className="plugin-center-heading">
+                          <div>
+                            {install.state !== 'uninstalled' && (
+                              <label className="plugin-center-batch-select">
+                                <input type="checkbox"
+                                  aria-label={t('选择插件 {{plugin}}', { plugin: install.plugin_id })}
+                                  checked={selectedInstalls.includes(install.plugin_id)}
+                                  disabled={pending}
+                                  onChange={() => toggleInstallSelection(install.plugin_id)} />
+                              </label>
+                            )}{' '}
+                            <strong>{install.plugin_id}</strong>{' '}
+                            <Badge tone={install.state === 'enabled' ? 'info' : install.state === 'disabled' ? 'warning' : 'neutral'}>
+                              {stateLabel(install.state)}
+                            </Badge>
+                            <span className="form-hint"> · {t('修订 {{revision}}', { revision: install.revision })}</span>
                           </div>
-                        );
-                      })}
-                    </article>
-                  ))}
-                </div>
+                          <div className="plugin-center-actions">
+                            {install.state === 'enabled' && (
+                              <Button variant="outline" size="sm" disabled={pending}
+                                loading={busy === `disable:${install.plugin_id}:`}
+                                onClick={() => void runLifecycle(install.plugin_id, 'disable', install.revision)}>
+                                {t('禁用插件')}
+                              </Button>
+                            )}
+                            {install.state !== 'uninstalled' && (
+                              <Button variant="danger" size="sm" disabled={pending} onClick={() => confirmUninstall(install)}>
+                                {t('卸载插件')}
+                              </Button>
+                            )}
+                          </div>
+                        </header>
+                        <p>{install.active_version
+                          ? t('当前启用版本：{{version}}', { version: install.active_version })
+                          : t('未启用')}</p>
+                        {Object.values(install.versions).map(record => versionRow(install, record))}
+                      </article>
+                    ))}
+                  </div>
+                </>
               )}
+            </section>
+
+            <section className="plugin-center-section" aria-labelledby={`${prefix}-capacity`}>
+              <div className="plugin-center-heading">
+                <h4 id={`${prefix}-capacity`}>{t('运行容量')}</h4>
+                <Button variant="outline" size="sm" aria-expanded={capacityOpen}
+                  onClick={() => setCapacityOpen(open => !open)}>
+                  {capacityOpen ? t('收起') : t('展开运行容量')}
+                </Button>
+              </div>
+              {capacityOpen && <RuntimeCapacityPanel />}
             </section>
 
             <details className="plugin-center-section">
@@ -802,7 +1136,64 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
         {nativeTarget && <>
           <div role="status">{notice}</div>
           {error && <p role="alert">{error}</p>}
+          {error && (
+            <div className="plugin-center-actions">
+              <Button variant="outline" size="sm" disabled={pending} loading={busy === 'reload-source-list'}
+                onClick={reloadSourceList}>{t('重新加载')}</Button>
+            </div>
+          )}
+          {activeSource && (
+            <section className="plugin-center-section" aria-label={t('来源信息')}>
+              <h4>{t('来源信息')}</h4>
+              <dl className="plugin-center-meta">
+                <dt>{t('插件源')}</dt><dd><code>{activeSource.id}</code></dd>
+                <dt>{t('目录地址')}</dt><dd><code className="plugin-center-digest">{activeSource.url}</code></dd>
+                <dt>{t('目录快照修订')}</dt><dd>{snapshot?.revision ?? '—'}</dd>
+                <dt>{t('拉取时间')}</dt><dd>{snapshot ? formatDateTime(snapshot.fetched_at_utc_ms, i18n?.language) : '—'}</dd>
+                <dt>{t('目录摘要')}</dt><dd><code className="plugin-center-digest">{snapshot?.catalog_sha256 ?? '—'}</code></dd>
+                <dt>{t('可信公钥')}</dt>
+                <dd>{activeSource.trusted_keys.length
+                  ? activeSource.trusted_keys.map(key => key.key_id).join(', ')
+                  : '—'}</dd>
+                {activeSource.signature_format && <><dt>{t('签名格式')}</dt><dd><code>{activeSource.signature_format}</code></dd></>}
+              </dl>
+            </section>
+          )}
           {catalogPanel}
+          <section className="plugin-center-section" aria-label={t('已安装状态')}>
+            <h4>{t('已安装状态')}</h4>
+            {!modalInstall ? <p role="status">{t('尚未批准安装此插件。')}</p>
+              : modalInstall.state === 'uninstalled' ? <p role="status">{t('此插件已卸载。')}</p>
+                : <>
+                  <div className="plugin-center-heading">
+                    <div>
+                      <Badge tone={modalInstall.state === 'enabled' ? 'info' : modalInstall.state === 'disabled' ? 'warning' : 'neutral'}>
+                        {stateLabel(modalInstall.state)}
+                      </Badge>
+                      <span className="form-hint"> · {t('修订 {{revision}}', { revision: modalInstall.revision })}</span>
+                    </div>
+                    <div className="plugin-center-actions">
+                      {modalInstall.state === 'enabled' && (
+                        <Button variant="outline" size="sm" disabled={pending}
+                          loading={busy === `disable:${modalInstall.plugin_id}:`}
+                          onClick={() => void runLifecycle(modalInstall.plugin_id, 'disable', modalInstall.revision)}>
+                          {t('禁用插件')}
+                        </Button>
+                      )}
+                      <Button variant="danger" size="sm" disabled={pending}
+                        onClick={() => confirmUninstall(modalInstall)}>
+                        {t('卸载插件')}
+                      </Button>
+                    </div>
+                  </div>
+                  <p>{modalInstall.active_version
+                    ? t('当前启用版本：{{version}}', { version: modalInstall.active_version })
+                    : t('未启用')}</p>
+                  {Object.values(modalInstall.versions).length === 0
+                    ? <p role="status">{t('没有已批准版本。')}</p>
+                    : Object.values(modalInstall.versions).map(record => versionRow(modalInstall, record))}
+                </>}
+          </section>
         </>}
         {magpieTarget && <MagpieInventory contract={magpieDetails} entryId={magpieTarget.entryId} />}
       </Modal>

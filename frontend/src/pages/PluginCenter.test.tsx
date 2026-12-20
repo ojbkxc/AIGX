@@ -404,4 +404,269 @@ describe('plugin center lifecycle UI', () => {
     });
     await screen.findByText('升级到此版本');
   });
+
+  it('runs installed lifecycle actions inside the gallery detail modal', async () => {
+    const releaseOf = (versionValue: string) => ({ ...release(versionValue) });
+    const sourceTwo = {
+      ...source,
+      snapshot: {
+        ...source.snapshot,
+        entries: [{ ...source.snapshot.entries[0], releases: [releaseOf('1.0.0'), releaseOf('1.0.1')] }],
+      },
+    };
+    const versionOf = (versionValue: string, installed: boolean, activated: number | null) => ({
+      ...version(digest('e')),
+      version: versionValue,
+      installed,
+      installed_at_utc_ms: installed ? 100 : null,
+      last_activated_at_utc_ms: activated,
+    });
+    let install: Record<string, unknown> = {
+      plugin_id: 'fixture', revision: 2, state: 'enabled', active_version: '1.0.0',
+      versions: {
+        '1.0.0': versionOf('1.0.0', true, 100),
+        '1.0.1': versionOf('1.0.1', false, null),
+      },
+    };
+    const lifecycle = (next: Record<string, unknown>) => {
+      install = next;
+      return envelope({ mode: 'plugin_install_lifecycle', runner_attached: false, runtime_authorized: false, install: next });
+    };
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/plugins/sources') return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [sourceTwo] });
+      if (url === '/api/plugins/installs') return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [install] });
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/installs/fixture/upgrade' && method === 'POST') {
+        expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 2, version: '1.0.1' });
+        return lifecycle({
+          plugin_id: 'fixture', revision: 3, state: 'enabled', active_version: '1.0.1',
+          versions: {
+            '1.0.0': versionOf('1.0.0', true, 100),
+            '1.0.1': versionOf('1.0.1', true, 200),
+          },
+        });
+      }
+      if (url === '/api/plugins/installs/fixture/rollback' && method === 'POST') {
+        expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 3, version: '1.0.0' });
+        return lifecycle({
+          plugin_id: 'fixture', revision: 4, state: 'enabled', active_version: '1.0.0',
+          versions: {
+            '1.0.0': versionOf('1.0.0', true, 300),
+            '1.0.1': versionOf('1.0.1', true, 200),
+          },
+        });
+      }
+      if (url === '/api/plugins/installs/fixture/disable' && method === 'POST') {
+        expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 4 });
+        return lifecycle({
+          plugin_id: 'fixture', revision: 5, state: 'disabled', active_version: '1.0.0',
+          versions: {
+            '1.0.0': versionOf('1.0.0', true, 300),
+            '1.0.1': versionOf('1.0.1', true, 200),
+          },
+        });
+      }
+      if (url === '/api/plugins/installs/fixture/uninstall' && method === 'POST') {
+        expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 5 });
+        return lifecycle({ plugin_id: 'fixture', revision: 6, state: 'uninstalled', active_version: null, versions: {} });
+      }
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixture' }));
+    const dialog = await screen.findByRole('dialog');
+    const installed = within(dialog).getByRole('region', { name: '已安装状态' });
+    expect(within(installed).getByText('配置已启用')).toBeTruthy();
+    expect(within(installed).getByText('当前启用版本：1.0.0')).toBeTruthy();
+    expect(within(installed).getByText('升级到此版本')).toBeTruthy();
+    expect(within(installed).getByText('禁用插件')).toBeTruthy();
+    expect(within(installed).getByText('卸载插件')).toBeTruthy();
+
+    fireEvent.click(within(installed).getByText('升级到此版本'));
+    await within(dialog).findByText('已更新插件状态。');
+    await waitFor(() => expect(within(installed).getByText('当前启用版本：1.0.1')).toBeTruthy());
+    expect(within(installed).getByText('回滚到此版本')).toBeTruthy();
+
+    fireEvent.click(within(installed).getByText('回滚到此版本'));
+    expect(screen.getByText('将把 fixture 的活动版本回滚到 1.0.0。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认回滚' }));
+    await waitFor(() => expect(within(installed).getByText('当前启用版本：1.0.0')).toBeTruthy());
+
+    fireEvent.click(within(installed).getByText('禁用插件'));
+    await waitFor(() => expect(within(installed).getByText('已禁用')).toBeTruthy());
+
+    fireEvent.click(within(installed).getByText('卸载插件'));
+    expect(screen.getByText('将卸载该插件并清除其已批准版本；不影响原生请求和其他插件。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认卸载' }));
+    await waitFor(() => expect(within(installed).getByText('此插件已卸载。')).toBeTruthy());
+  });
+
+  it('shows source metadata and an honest empty install state in the detail modal', async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      switch (String(input)) {
+        case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
+        case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [] });
+        case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixture' }));
+    const dialog = await screen.findByRole('dialog');
+    const meta = within(dialog).getByRole('region', { name: '来源信息' });
+    expect(within(meta).getByText('https://plugins.example.test/catalog.json')).toBeTruthy();
+    expect(within(meta).getByText('release-key')).toBeTruthy();
+    expect(within(meta).getByText(digest('b'))).toBeTruthy();
+    const installed = within(dialog).getByRole('region', { name: '已安装状态' });
+    expect(within(installed).getByRole('status').textContent).toContain('尚未批准安装此插件。');
+  });
+
+  it('reports permission and conflict failures inside the detail modal and refreshes after conflict', async () => {
+    const baseInstall = {
+      ...enabledInstall,
+      versions: {
+        ...enabledInstall.versions,
+        '1.0.1': { ...version(digest('e')), version: '1.0.1', installed: false, installed_at_utc_ms: null, last_activated_at_utc_ms: null },
+      },
+    };
+    let installsGetCount = 0;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/plugins/sources') return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
+      if (url === '/api/plugins/installs') {
+        installsGetCount += 1;
+        return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [baseInstall] });
+      }
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/installs/fixture/upgrade' && method === 'POST') {
+        return Response.json({ success: false }, { status: 403 });
+      }
+      if (url === '/api/plugins/installs/fixture/disable' && method === 'POST') {
+        return Response.json({ success: false }, { status: 409 });
+      }
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixture' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '升级到此版本' }));
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toBe('权限不足，只有管理员可以管理插件。'));
+    expect(installsGetCount).toBe(1);
+    fireEvent.click(within(dialog).getByRole('button', { name: '禁用插件' }));
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toBe('修订号或预览已变化，或需要重新确认权限变更。'));
+    expect(installsGetCount).toBe(2);
+  });
+
+  it('lists actual batch targets in order, confirms before writing and reports per-plugin results', async () => {
+    const versionOf = (versionValue: string, installed: boolean, activated: number | null) => ({
+      ...version(digest('e')),
+      version: versionValue,
+      installed,
+      installed_at_utc_ms: installed ? 100 : null,
+      last_activated_at_utc_ms: activated,
+    });
+    let installs = [
+      {
+        plugin_id: 'alpha', revision: 2, state: 'enabled', active_version: '2.0.0',
+        versions: {
+          '1.0.0': versionOf('1.0.0', true, 10),
+          '2.0.0': versionOf('2.0.0', true, 20),
+        },
+      },
+      {
+        plugin_id: 'beta', revision: 2, state: 'enabled', active_version: '1.0.0',
+        versions: { '1.0.0': versionOf('1.0.0', true, 5) },
+      },
+      {
+        plugin_id: 'gamma', revision: 1, state: 'approved', active_version: null,
+        versions: {
+          '1.0.0': versionOf('1.0.0', false, null),
+          '1.0.1': versionOf('1.0.1', false, null),
+        },
+      },
+      {
+        plugin_id: 'delta', revision: 2, state: 'disabled', active_version: '1.0.0',
+        versions: { '1.0.0': versionOf('1.0.0', true, 5) },
+      },
+    ];
+    const posts: { url: string; body: unknown }[] = [];
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/plugins/sources') return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
+      if (url === '/api/plugins/installs') return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs });
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (method === 'POST') {
+        const body = JSON.parse(String(init?.body));
+        posts.push({ url, body });
+        if (url === '/api/plugins/installs/alpha/disable') {
+          installs = installs.map(item => item.plugin_id === 'alpha' ? { ...item, state: 'disabled', revision: 3 } : item);
+          return envelope({ mode: 'plugin_install_lifecycle', runner_attached: false, runtime_authorized: false, install: installs[0] });
+        }
+        if (url === '/api/plugins/installs/beta/disable') {
+          return Response.json({ success: false }, { status: 409 });
+        }
+        throw new Error(`Unexpected POST ${url}`);
+      }
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    await screen.findByRole('region', { name: '已安装插件与版本' });
+    const batch = await screen.findByRole('region', { name: '批量管理' });
+    expect(within(batch).getByRole('button', { name: '批量启用' }).hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(screen.getByLabelText('选择插件 alpha'));
+    fireEvent.click(screen.getByLabelText('选择插件 beta'));
+    expect(within(batch).getByRole('status').textContent).toContain('已选 2 个插件');
+    fireEvent.click(within(batch).getByRole('button', { name: '批量停用' }));
+    expect(screen.getByText('将按以下顺序逐个执行 2 个插件操作：')).toBeTruthy();
+    const confirmDialog = screen.getByRole('dialog');
+    const confirmItems = within(within(confirmDialog).getByRole('list')).getAllByRole('listitem').map(item => item.textContent);
+    expect(confirmItems[0]).toContain('alpha');
+    expect(confirmItems[0]).toContain('停用');
+    expect(confirmItems[1]).toContain('beta');
+    expect(confirmItems[1]).toContain('停用');
+    expect(posts).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: '确认批量停用' }));
+    await screen.findByText('已批量完成 2 个插件操作：成功 1 个，失败 1 个。');
+    expect(posts.map(post => post.url)).toEqual([
+      '/api/plugins/installs/alpha/disable',
+      '/api/plugins/installs/beta/disable',
+    ]);
+    expect(posts[0].body).toEqual({ expected_revision: 2 });
+    const report = screen.getByRole('status', { name: '批量操作结果' });
+    expect(report.textContent).toContain('alpha');
+    expect(report.textContent).toContain('成功');
+    expect(report.textContent).toContain('失败（修订号冲突）');
+
+    fireEvent.click(screen.getByLabelText('选择插件 delta'));
+    fireEvent.click(screen.getByLabelText('选择插件 gamma'));
+    fireEvent.click(within(batch).getByRole('button', { name: '批量启用' }));
+    const enableItems = within(within(screen.getByRole('dialog')).getByRole('list')).getAllByRole('listitem').map(item => item.textContent);
+    expect(enableItems[0]).toContain('gamma');
+    expect(enableItems[0]).toContain('1.0.1');
+    expect(enableItems[1]).toContain('delta');
+    expect(enableItems[1]).toContain('1.0.0');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    fireEvent.click(screen.getByLabelText('选择插件 delta'));
+    fireEvent.click(screen.getByLabelText('选择插件 gamma'));
+    fireEvent.click(screen.getByLabelText('选择插件 alpha'));
+    fireEvent.click(within(batch).getByRole('button', { name: '批量回滚' }));
+    const rollbackItem = within(within(screen.getByRole('dialog')).getByRole('list')).getByRole('listitem').textContent;
+    expect(rollbackItem).toContain('alpha');
+    expect(rollbackItem).toContain('1.0.0');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    fireEvent.click(within(batch).getByRole('button', { name: '批量卸载' }));
+    expect(screen.getByText('卸载将清除已批准版本；不影响原生请求和其他插件。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '确认批量卸载' })).toBeTruthy();
+  });
 });

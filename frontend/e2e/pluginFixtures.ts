@@ -50,6 +50,19 @@ export type InstallVersionMock = {
   signature_state: string;
   archive_sha256: string;
   installed: boolean;
+  source_id?: string;
+  source_revision?: number;
+  snapshot_revision?: number;
+  catalog_sha256?: string;
+  archive_bytes?: number;
+  module_sha256?: string;
+  module_bytes?: number;
+  signature_detail?: string;
+  permissions?: Record<string, unknown>;
+  permissions_digest?: string;
+  approval?: Record<string, unknown>;
+  installed_at_utc_ms?: number | null;
+  last_activated_at_utc_ms?: number | null;
 };
 
 export type InstallMock = {
@@ -183,6 +196,66 @@ export type TaskRunMock = {
   failureCode?: string;
 };
 
+export type CapacityMock = {
+  settings: {
+    mode: 'auto' | 'manual';
+    maxConversations: number;
+    maxInteractive: number;
+    maxBackground: number;
+    backgroundPerProvider: number;
+    maxImages: number;
+    maxConnections: number;
+    memoryMib: number;
+    queueRequests: number;
+    queueMemoryMib: number;
+    queueWaitSeconds: number;
+    providerLimits: Record<string, number>;
+  };
+  revision: string;
+  error: string | null;
+  effective: {
+    conversations: number; interactive: number; background: number; backgroundPerProvider: number;
+    images: number; connections: number; memoryBytes: number; queueRequests: number;
+    queueBytes: number; queueWaitSeconds: number; cpuPressure: boolean; memoryPressure: boolean;
+  };
+  resources: {
+    totalBytes: number; availableBytes: number; processBytes: number; containerBytes: number | null;
+    cpuPercent: number; cores: number; connectionCeiling: number;
+  };
+  usage: {
+    conversations: number; interactive: number; background: number; images: number;
+    connections: number; memoryBytes: number; queued: number; queueBytes: number;
+    requests: number; imageRequests: number;
+  };
+  rejected: number;
+};
+
+export function defaultCapacity(): CapacityMock {
+  return {
+    settings: {
+      mode: 'auto', maxConversations: 1024, maxInteractive: 64, maxBackground: 32,
+      backgroundPerProvider: 8, maxImages: 16, maxConnections: 4096, memoryMib: 0,
+      queueRequests: 2048, queueMemoryMib: 256, queueWaitSeconds: 10, providerLimits: {},
+    },
+    revision: 'a'.repeat(64),
+    error: null,
+    effective: {
+      conversations: 512, interactive: 64, background: 32, backgroundPerProvider: 8,
+      images: 16, connections: 4096, memoryBytes: 512 * 1024 * 1024, queueRequests: 2048,
+      queueBytes: 256 * 1024 * 1024, queueWaitSeconds: 10, cpuPressure: false, memoryPressure: false,
+    },
+    resources: {
+      totalBytes: 1024 * 1024 * 1024, availableBytes: 512 * 1024 * 1024, processBytes: 0,
+      containerBytes: null, cpuPercent: 0, cores: 4, connectionCeiling: 32768,
+    },
+    usage: {
+      conversations: 0, interactive: 0, background: 0, images: 0, connections: 0,
+      memoryBytes: 0, queued: 0, queueBytes: 0, requests: 3, imageRequests: 0,
+    },
+    rejected: 0,
+  };
+}
+
 export type PluginMockState = {
   runnerAttached: boolean;
   runtimeAuthorized: boolean;
@@ -198,6 +271,7 @@ export type PluginMockState = {
   taskJobs: TaskJobMock[];
   taskRuns: Record<string, TaskRunMock[]>;
   taskNextId: number;
+  capacity: CapacityMock;
   nextSerial: number;
 };
 
@@ -219,6 +293,7 @@ export function emptyPluginState(): PluginMockState {
     taskJobs: [],
     taskRuns: {},
     taskNextId: 1,
+    capacity: defaultCapacity(),
     nextSerial: 1,
   };
 }
@@ -365,6 +440,25 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
       return ok(route, { mode: 'offline_source_evidence', locks: state.locks });
     }
 
+    /* ── 运行容量（GET/PATCH，修订号 CAS） ── */
+    if (path === '/api/plugins/capacity') {
+      if (method === 'GET') return ok(route, state.capacity);
+      if (method === 'PATCH') {
+        const body = await bodyJson(route);
+        if (body.revision !== state.capacity.revision) return fail(route, 409, 'revision conflict');
+        if (body.settings === null || typeof body.settings !== 'object' || Array.isArray(body.settings)) {
+          return fail(route, 400, 'invalid capacity settings');
+        }
+        const nextSettings = { ...state.capacity.settings, ...(body.settings as Record<string, unknown>) };
+        state.capacity = {
+          ...state.capacity,
+          settings: nextSettings as CapacityMock['settings'],
+          revision: 'b'.repeat(64),
+        };
+        return ok(route, state.capacity);
+      }
+    }
+
     /* ── 插件中心：源与目录 ── */
     if (path === '/api/plugins/sources' && method === 'GET') {
       return ok(route, {
@@ -488,6 +582,8 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
         if (!install.versions[versionName]) return fail(route, 409, 'version not installed');
         install.state = 'enabled';
         install.active_version = versionName;
+        install.versions[versionName].installed = true;
+        install.versions[versionName].installed_at_utc_ms = 1766000000000;
         install.revision += 1;
         return ok(route, installPayload(install));
       }
@@ -498,6 +594,8 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
           verification_state: 'unsigned', signature_state: 'unsigned',
           archive_sha256: 'e'.repeat(64), installed: true,
         };
+        install.versions[versionName].installed = true;
+        install.versions[versionName].installed_at_utc_ms = 1766000000000;
         install.state = 'enabled';
         install.active_version = versionName;
         install.revision += 1;
