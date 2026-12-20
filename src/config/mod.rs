@@ -204,6 +204,12 @@ pub struct AppConfig {
     /// [`usage_schedule::install_usage_schedule`] 刷新。
     #[serde(default)]
     pub usage_schedule: usage_schedule::UsageScheduleSettings,
+    /// 模型广场排序设置（`[model_square]` 段，对照 new-api `model_square_setting`）。
+    ///
+    /// `manual` / `usage` / `mixed` 三种排序 + `requests` / `tokens` 指标 +
+    /// 1/7/30 天周期 + 手工/置顶名单；校验与排序实现见 [`crate::pricing::square`]。
+    #[serde(default)]
+    pub model_square: crate::pricing::square::ModelSquareSetting,
 }
 
 /// [`ConfigManager::try_update`] 的错误。

@@ -31,7 +31,9 @@ pub(crate) mod conflicts;
 pub mod exchange_rate;
 pub(crate) mod listing_batch;
 pub mod peak;
+pub mod perf;
 pub mod price_sync;
+pub mod square;
 
 /// 默认兑换倍率：1 元 = 200 额度（可被 `[epay] price` 覆盖）。
 pub const DEFAULT_QUOTA_PER_YUAN: f64 = 200.0;
