@@ -26,6 +26,7 @@ import TaskInstanceWorkspace, {
 } from '../components/plugins/TaskInstanceWorkspace';
 import {
   draftValuesFromJob,
+  isSecretField,
   submittedClearSecrets,
   submittedValues,
   type TaskFormManifest,
@@ -71,6 +72,12 @@ function historySummary(run: TaskJobRun): string | undefined {
 }
 
 function toInstance(job: TaskJob, runs: TaskJobRun[] | null, manifest?: TaskFormManifest): Instance {
+  const stored = job.values ?? {};
+  const secretMigrationKeys = (manifest?.fields ?? []).filter(field =>
+    isSecretField(field) && !job.savedSecrets?.[field.key]
+    && Object.prototype.hasOwnProperty.call(stored, field.key)
+    && stored[field.key] != null && stored[field.key] !== '',
+  ).map(field => field.key);
   const instance: Instance = {
     id: job.id,
     revision: String(job.updatedAt),
@@ -79,10 +86,11 @@ function toInstance(job: TaskJob, runs: TaskJobRun[] | null, manifest?: TaskForm
     draft: {
       cron: job.cronExpression,
       timezone: job.timezone,
-      values: draftValuesFromJob(manifest?.fields ?? [], job.values ?? {}),
+      values: draftValuesFromJob(manifest?.fields ?? [], stored),
       clearSecrets: [],
     },
     savedSecrets: { ...(job.savedSecrets ?? {}) },
+    secretMigrationKeys,
     statusSummary: { ...(job.statusSummary ?? {}) },
   };
   if (manifest) instance.manifest = manifest;

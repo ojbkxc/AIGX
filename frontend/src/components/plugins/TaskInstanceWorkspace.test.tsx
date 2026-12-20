@@ -327,3 +327,49 @@ it('shows honest empty states when the manifest declares no fields or is unavail
   rerender(<TaskInstanceWorkspace instances={[instance]} />);
   expect(screen.getByText('插件元数据不可用，无法显示动态字段。')).toBeTruthy();
 });
+
+it('scrubs an edited value when a live manifest changes it into a secret but keeps unrelated edits', async () => {
+  const save = vi.fn().mockResolvedValue(undefined);
+  const existing = {
+    ...instance,
+    draft: { ...instance.draft, values: { converted: 'old-server-plain', hidden: 17 } },
+    manifest: { ...manifest, fields: [field({ key: 'converted', type: 'text' })] },
+  };
+  const { rerender } = render(<TaskInstanceWorkspace instances={[existing]} gateway={{ save }} />);
+  fireEvent.change(screen.getByLabelText('converted', { exact: true }), { target: { value: 'unsaved-plain' } });
+  fireEvent.change(screen.getByLabelText('Cron'), { target: { value: '0 9 * * *' } });
+  rerender(<TaskInstanceWorkspace instances={[{
+    ...existing,
+    draft: { ...existing.draft, values: { hidden: 17 } },
+    secretMigrationKeys: ['converted'],
+    manifest: { ...manifest, fields: [field({ key: 'converted', type: 'password' })] },
+  }]} gateway={{ save }} />);
+
+  expect((screen.getByLabelText('converted', { exact: true }) as HTMLInputElement).value).toBe('');
+  expect((screen.getByLabelText('Cron') as HTMLInputElement).value).toBe('0 9 * * *');
+  expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', { name: '将 converted 留空，不沿用旧值' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '保存' })); });
+  expect(save).toHaveBeenCalledWith({
+    kind: 'save', id: 'task-1', revision: '8',
+    draft: { ...instance.draft, cron: '0 9 * * *', values: { hidden: 17 } },
+  });
+});
+
+it('ignores a stale form patch when a pending run crosses a secret classification change', async () => {
+  let resolveRun!: (result: TaskExecutionOutcome) => void;
+  const run = vi.fn(() => new Promise<TaskExecutionOutcome>(resolve => { resolveRun = resolve; }));
+  const original = {
+    ...instance,
+    manifest: { ...manifest, fields: [field({ key: 'converted', type: 'text' })] },
+  };
+  const { rerender } = render(<TaskInstanceWorkspace instances={[original]} gateway={{ run }} />);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '运行' })); });
+  expect(run).toHaveBeenCalledTimes(1);
+  rerender(<TaskInstanceWorkspace instances={[{
+    ...original,
+    manifest: { ...manifest, fields: [field({ key: 'converted', type: 'password' })] },
+  }]} gateway={{ run }} />);
+  await act(async () => { resolveRun(outcome({ patchForm: { converted: 'late-fixture-value' } })); });
+  expect((screen.getByLabelText('converted', { exact: true }) as HTMLInputElement).value).toBe('');
+});

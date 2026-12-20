@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TaskExecutionOutcome, TaskPluginAction } from '../../api/taskPlugins';
 import { Button, Input } from '../ui';
@@ -6,6 +6,8 @@ import TaskDynamicForm, { OutcomePanel } from './TaskDynamicForm';
 import {
   applyFormPatch,
   fieldDefaultValues,
+  isFieldVisible,
+  isSecretField,
   missingRequiredFields,
   type TaskFormManifest,
 } from './taskFormValues';
@@ -25,6 +27,7 @@ export type Instance = {
   draft: Draft;
   manifest?: TaskFormManifest;
   savedSecrets?: Record<string, boolean>;
+  secretMigrationKeys?: readonly string[];
   statusSummary?: Record<string, string>;
   nextAt?: string;
   historyRevision?: string;
@@ -93,6 +96,30 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
   const manifest = instance.manifest;
   const fields = manifest?.fields ?? [];
   const [draft, setDraft] = useState<Draft>(() => cloneDraft(instance.draft));
+  const [leaveEmpty, setLeaveEmpty] = useState<readonly string[]>([]);
+  const [scrubbedLegacyKeys, setScrubbedLegacyKeys] = useState<readonly string[]>([]);
+  const secretKeys = fields.filter(isSecretField).map(field => field.key).sort();
+  const secretKeyStamp = JSON.stringify(secretKeys);
+  const [previousSecretKeyStamp, setPreviousSecretKeyStamp] = useState(secretKeyStamp);
+  const activeForm = useRef({ fields, secretKeyStamp });
+  useLayoutEffect(() => { activeForm.current = { fields, secretKeyStamp }; }, [fields, secretKeyStamp]);
+
+  if (previousSecretKeyStamp !== secretKeyStamp) {
+    const previous = new Set<string>(JSON.parse(previousSecretKeyStamp));
+    const current = new Set(secretKeys);
+    const changed = new Set([...previous, ...current].filter(key => previous.has(key) !== current.has(key)));
+    // Discard only draft values that crossed the plain/secret boundary before the form renders.
+    const newLegacy = secretKeys.filter(key => changed.has(key)
+      && Object.prototype.hasOwnProperty.call(draft.values, key) && draft.values[key] != null && draft.values[key] !== '');
+    setPreviousSecretKeyStamp(secretKeyStamp);
+    setDraft(next => ({
+      ...next,
+      values: Object.fromEntries(Object.entries(next.values).filter(([key]) => !changed.has(key))),
+      clearSecrets: next.clearSecrets.filter(key => !changed.has(key)),
+    }));
+    setLeaveEmpty(keys => keys.filter(key => !changed.has(key)));
+    setScrubbedLegacyKeys(keys => [...new Set([...keys.filter(key => current.has(key)), ...newLegacy])]);
+  }
   const [savedSecrets, setSavedSecrets] = useState<Record<string, boolean>>(() => ({ ...(instance.savedSecrets ?? {}) }));
   const [statusSummary, setStatusSummary] = useState<Record<string, string>>(() => ({ ...(instance.statusSummary ?? {}) }));
   const [outcome, setOutcome] = useState<TaskExecutionOutcome | null>(null);
@@ -106,6 +133,12 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
   const resetAfterSave = useRef(false);
   const eligible = !busy && !settled && !busyActionId;
   const missingRequired = manifest ? missingRequiredFields(fields, draft.values, savedSecrets) : [];
+  const pendingMigrations = fields.filter(field => {
+    const value = draft.values[field.key];
+    return (instance.secretMigrationKeys?.includes(field.key) || scrubbedLegacyKeys.includes(field.key))
+      && !savedSecrets[field.key] && !(typeof value === 'string' && value.length > 0);
+  });
+  const migrationBlocked = pendingMigrations.some(field => !leaveEmpty.includes(field.key));
 
   // Resync server metadata whenever the parent reloads this instance. Draft edits
   // survive run/action refreshes; a successful save resets the draft to the
@@ -118,6 +151,8 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
     if (resetAfterSave.current) {
       resetAfterSave.current = false;
       setDraft(cloneDraft(instance.draft));
+      setLeaveEmpty([]);
+      setScrubbedLegacyKeys([]);
       setOutcome(null);
       setFailure(null);
     }
@@ -129,13 +164,15 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
     if (result.statusPatch) setStatusSummary(prev => ({ ...prev, ...result.statusPatch }));
     if (manifest && result.patchForm) {
       setDraft(prev => {
-        const patched = applyFormPatch(fields, prev.values, result.patchForm);
+        if (activeForm.current.secretKeyStamp !== secretKeyStamp) return prev;
+        const patched = applyFormPatch(activeForm.current.fields, prev.values, result.patchForm);
         return patched ? { ...prev, values: patched } : prev;
       });
     }
   }
 
   function updateField(key: string, value: unknown) {
+    setLeaveEmpty(keys => keys.filter(item => item !== key));
     setDraft(prev => ({
       ...prev,
       values: { ...prev.values, [key]: value },
@@ -153,7 +190,7 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
   }
 
   async function submit(kind: 'save' | 'run' | 'enable' | 'disable' | 'delete') {
-    if (!eligible) return;
+    if (!eligible || (kind === 'save' && migrationBlocked)) return;
     const identity = { id: instance.id, revision: instance.revision };
     setBusy(true);
     setFailure(null);
@@ -241,9 +278,26 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
         {t('请填写必填项：{{fields}}', { fields: missingRequired.map(field => field.label).join('、') })}
       </p>
     )}
+    {pendingMigrations.length > 0 && (
+      <div className="space-y-2 rounded border border-current p-3 text-sm">
+        <p role="status">{t('这些字段已改为密钥。请重新输入，或确认留空后保存。')}</p>
+        {pendingMigrations.map(field => (
+          field.required && isFieldVisible(field, draft.values, fields)
+            ? <p key={field.key}>{t('请重新输入 {{field}}', { field: field.label })}</p>
+            : <label key={field.key} className="flex items-center gap-2">
+              <input type="checkbox" checked={leaveEmpty.includes(field.key)} disabled={!eligible}
+                onChange={event => {
+                  const checked = event.target.checked;
+                  setLeaveEmpty(keys => checked ? [...keys, field.key] : keys.filter(key => key !== field.key));
+                }} />
+              {t('将 {{field}} 留空，不沿用旧值', { field: field.label })}
+            </label>
+        ))}
+      </div>
+    )}
     <div className="flex flex-wrap gap-2">
       <Button disabled={!eligible || !gateway?.save || !draft.cron.trim() || !draft.timezone.trim()
-        || missingRequired.length > 0} onClick={() => void submit('save')}>{t('保存')}</Button>
+        || missingRequired.length > 0 || migrationBlocked} onClick={() => void submit('save')}>{t('保存')}</Button>
       <Button disabled={!eligible || !gateway?.run || !instance.enabled} onClick={() => void submit('run')}>{t('运行')}</Button>
       {!instance.enabled && gateway?.enable && <Button disabled={!eligible} onClick={() => void submit('enable')}>{t('启用')}</Button>}
       <Button disabled={!eligible || !gateway?.disable || !instance.enabled} onClick={() => void submit('disable')}>{t('停用')}</Button>
