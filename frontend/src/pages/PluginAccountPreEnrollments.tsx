@@ -95,7 +95,7 @@ export function validIds(ids: string[]): boolean {
 // Known, non-sensitive service codes only. Never render arbitrary runtime error text.
 const CATALOG_ERROR_CODES = new Set([
   'account_unavailable', 'runner_unavailable', 'forbidden', 'timeout', 'worker_failed',
-  'not_refreshed', 'protocol', 'invalid_models', 'upstream_unreachable',
+  'not_refreshed', 'incomplete', 'protocol', 'invalid_models', 'upstream_unreachable',
 ]);
 type Inspection = { ids: string[] } | { failure: 'unavailable' | 'unsupported' | 'unverified' };
 const INSPECT_FAILURE_TEXT = {

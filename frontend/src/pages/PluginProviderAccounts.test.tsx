@@ -234,6 +234,34 @@ describe('plugin provider accounts', () => {
     },
   );
 
+  it('reports runner_unavailable from login-methods discovery instead of a generic unknown-method notice', async () => {
+    const fetch = vi.fn(async (input: unknown) => String(input).endsWith('/login-methods')
+      ? { ok: false, status: 409, json: async () => ({ success: false, error: 'runner', blockers: ['runner_unavailable'] }) }
+      : ok({ accounts: [account(pendingId, 'tenant-a')] }));
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    fireEvent.click(await screen.findByRole('button', { name: '授权登录' }));
+    await screen.findByText('运行器尚未就绪，无法开始授权登录。');
+    expect(screen.queryByText('无法确认此账号的登录方式，未开始授权。')).toBeNull();
+    expect(screen.queryByRole('button', { name: '开始登录' })).toBeNull();
+  });
+
+  it('accepts login methods whose instructions are empty or at the backend character limit', async () => {
+    const methods = [
+      { method_index: 0, kind: 'oauth', label: 'Browser', instructions: '', manual_callback: false,
+        callback_input: 'url', browser_mode: 'choice', prompts: [] },
+      { method_index: 1, kind: 'api', label: 'Import', instructions: '😀'.repeat(1024), manual_callback: false,
+        callback_input: 'url', prompts: [] },
+    ];
+    const fetch = vi.fn(async (input: unknown) => String(input).endsWith('/login-methods')
+      ? ok({ methods })
+      : ok({ accounts: [account(pendingId, 'tenant-a')] }));
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    fireEvent.click(await screen.findByRole('button', { name: '授权登录' }));
+    expect(await screen.findByRole('button', { name: '开始登录' })).toBeTruthy();
+  });
+
   it('isolates an unsupported challenge and only links a verified mapped account ID', async () => {
     const session = { id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
       created_at_ms: 1100, expires_at_ms: 61100, failure_code: null,

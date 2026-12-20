@@ -11053,5 +11053,10 @@
   "< 32K": "< 32K",
   "最近 1 天": "Last 1 day",
   "最近 7 天": "Last 7 days",
-  "最近 30 天": "Last 30 days"
+  "最近 30 天": "Last 30 days",
+  "上游格式支持": "Upstream format supported",
+  "上游已拒绝": "Rejected upstream",
+  "上游不支持": "Unsupported upstream",
+  "仅检查到新版本，未自动升级；请前往安装管理核验与更新。": "New version detected only; it was not upgraded automatically. Verify and update in Installations.",
+  "单个插件运行器已接入但尚未就绪": "Per-plugin runner attached but not ready yet"
 }

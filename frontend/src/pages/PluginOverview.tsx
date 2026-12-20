@@ -144,6 +144,12 @@ type InstallRow = {
   revision: number;
   state: string;
   activeVersion: string | null;
+  // Additive per-install flags from GET /api/plugins/installs. `null` means the
+  // backend did not report them; callers must stay conservative in that case.
+  runnerAttached: boolean | null;
+  runtimeAuthorized: boolean | null;
+  updatable: boolean;
+  updateVersion: string | null;
   versions: VersionRow[];
 };
 
@@ -153,12 +159,28 @@ type InstallsData = {
   runtimeAuthorized: boolean;
 };
 
+function optionalBool(value: unknown): { ok: true; value: boolean | null } | { ok: false } {
+  if (value === undefined) return { ok: true, value: null };
+  return typeof value === 'boolean' ? { ok: true, value } : { ok: false };
+}
+
 function parseInstalls(data: Record<string, unknown>): InstallsData | null {
   if (!Array.isArray(data.installs) || data.installs.length > 64) return null;
   const installs: InstallRow[] = [];
   for (const item of data.installs) {
     const row = obj(item);
     if (!row || typeof row.plugin_id !== 'string' || typeof row.state !== 'string') return null;
+    const runnerAttached = optionalBool(row.runner_attached);
+    const runtimeAuthorized = optionalBool(row.runtime_authorized);
+    const updatable = optionalBool(row.updatable);
+    if (!runnerAttached.ok || !runtimeAuthorized.ok || !updatable.ok) return null;
+    let updateVersion: string | null = null;
+    if (row.update !== undefined && row.update !== null) {
+      const update = obj(row.update);
+      if (!update || typeof update.candidate_version !== 'string' || update.candidate_version.length === 0) return null;
+      updateVersion = update.candidate_version;
+    }
+    if (updatable.value === true && updateVersion === null) return null;
     const versionsObj = obj(row.versions) ?? {};
     const versions: VersionRow[] = [];
     for (const [version, value] of Object.entries(versionsObj).slice(0, 16)) {
@@ -179,6 +201,10 @@ function parseInstalls(data: Record<string, unknown>): InstallsData | null {
       revision: num(row.revision) ?? 1,
       state: row.state,
       activeVersion: str(row.active_version),
+      runnerAttached: runnerAttached.value,
+      runtimeAuthorized: runtimeAuthorized.value,
+      updatable: updatable.value === true,
+      updateVersion,
       versions,
     });
   }
@@ -330,13 +356,19 @@ type CatalogRow = {
   routeVersion: number | null;
 };
 
+// Backend catalog limits (src/plugin_package/account_registry.rs): up to 1024
+// staged models and up to 1024 approved aliases/published rows per account.
+const CATALOG_MODEL_LIMIT = 1024;
+
 function parseCatalog(data: Record<string, unknown>): CatalogRow | null {
   const row = obj(data.catalog);
-  if (!row || !Array.isArray(row.model_ids) || row.model_ids.length > 32) return null;
+  if (!row || !Array.isArray(row.model_ids) || row.model_ids.length > CATALOG_MODEL_LIMIT) return null;
   if (!row.model_ids.every(id => typeof id === 'string')) return null;
   const modelIds = row.model_ids as string[];
   const preflight: PreflightRow[] = [];
-  if (Array.isArray(row.route_preflight) && row.route_preflight.length <= 64) {
+  if (row.route_preflight !== undefined && !Array.isArray(row.route_preflight)) return null;
+  if (Array.isArray(row.route_preflight)) {
+    if (row.route_preflight.length > CATALOG_MODEL_LIMIT) return null;
     for (const item of row.route_preflight) {
       const entry = obj(item);
       if (!entry || typeof entry.model_id !== 'string' ||
@@ -351,7 +383,7 @@ function parseCatalog(data: Record<string, unknown>): CatalogRow | null {
     : [];
   const publishedModels: string[] = [];
   if (Array.isArray(row.published_models)) {
-    for (const item of row.published_models.slice(0, 64)) {
+    for (const item of row.published_models.slice(0, CATALOG_MODEL_LIMIT)) {
       if (typeof item === 'string') publishedModels.push(item);
       else {
         const model = obj(item);
@@ -506,12 +538,22 @@ function PluginCenterSection({ sources, installs }: {
           {installs.value.installs.length === 0 ? <p>{t('暂无插件安装记录。')}</p> : (
             <ul className="plugin-overview-list">
               {installs.value.installs.map(install => {
-                // The list envelope covers the entire runner registry, not this version.
-                const label = install.state === 'enabled' && installs.value.runtimeAuthorized
-                  ? t('配置已启用 · 此版本运行状态未核验')
+                // Top-level flags cover the entire runner registry. Prefer the
+                // additive per-install flags when the backend provides them;
+                // otherwise stay conservative and never claim per-version readiness.
+                const perInstallReady = install.runtimeAuthorized;
+                const label = install.state === 'enabled'
+                  ? perInstallReady !== null
+                    ? installStateLabel(install.state, perInstallReady, t)
+                    : installs.value.runtimeAuthorized
+                      ? t('配置已启用 · 此版本运行状态未核验')
+                      : installStateLabel(install.state, false, t)
                   : installStateLabel(install.state, false, t);
-                const tone = install.state === 'approved' ? 'warning'
-                  : install.state === 'disabled' || install.state === 'uninstalled' ? 'neutral' : 'info';
+                const verifiedEnabled = install.state === 'enabled' && perInstallReady === true;
+                const tone = verifiedEnabled ? 'success'
+                  : install.state === 'enabled' && perInstallReady === false ? 'warning'
+                    : install.state === 'approved' ? 'warning'
+                      : install.state === 'disabled' || install.state === 'uninstalled' ? 'neutral' : 'info';
                 const active = install.versions.find(version => version.version === install.activeVersion);
                 return (
                   <li key={install.pluginId} data-testid={`overview-install-${install.pluginId}`}>
@@ -525,7 +567,23 @@ function PluginCenterSection({ sources, installs }: {
                       <Badge tone={tone}>{label}</Badge>
                       {install.state === 'approved' && <Badge tone="warning">{t('待批准启用')}</Badge>}
                       {install.activeVersion && <Badge tone="neutral">{t('活动版本')} {install.activeVersion}</Badge>}
+                      {install.updatable && install.updateVersion && (
+                        <span data-testid={`overview-install-update-${install.pluginId}`}>
+                          <Badge tone="info">{t('可更新 {{version}}', { version: install.updateVersion })}</Badge>
+                        </span>
+                      )}
                     </div>
+                    {install.updatable && install.updateVersion && (
+                      <p className="plugin-overview-note">
+                        {t('仅检查到新版本，未自动升级；请前往安装管理核验与更新。')}
+                      </p>
+                    )}
+                    {install.runnerAttached === true && install.state === 'enabled'
+                      && perInstallReady !== null && perInstallReady !== true && (
+                      <p className="plugin-overview-note" data-testid={`overview-install-runner-${install.pluginId}`}>
+                        {t('单个插件运行器已接入但尚未就绪')}
+                      </p>
+                    )}
                     <div className="plugin-overview-actions">
                       <NextLink step={{ path: PLUGIN_PAGES.center, labelKey: '前往安装管理' }} />
                     </div>
