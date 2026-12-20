@@ -956,7 +956,41 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
     return fail(route, 404, 'mock endpoint not implemented');
   });
 
-  // 定时任务插件 / 任务实例（A2A v3.7.4 路径 `/api/task-plugins*`、`/api/task-jobs*`）。
+  /* 定时任务插件 / 任务实例（A2A v3.7.4 路径 `/api/task-plugins*`、`/api/task-jobs*`）。 */
+  const taskPluginFieldsOf = (pluginId: string): Json[] => {
+    const plugin = state.taskPlugins.find(item => item.id === pluginId);
+    return Array.isArray(plugin?.fields) ? plugin.fields : [];
+  };
+  const applyTaskValues = (
+    pluginId: string,
+    values: unknown,
+    savedSecrets: Record<string, boolean>,
+    clearSecrets: unknown,
+  ): { values: Record<string, unknown>; savedSecrets: Record<string, boolean> } => {
+    const secretKeys = new Set(taskPluginFieldsOf(pluginId)
+      .filter(item => item && typeof item === 'object' && ((item as Json).secret === true || (item as Json).type === 'password'))
+      .map(item => String((item as Json).key)));
+    const plain: Record<string, unknown> = {};
+    const saved = { ...savedSecrets };
+    if (Array.isArray(clearSecrets)) {
+      for (const key of clearSecrets) if (typeof key === 'string') delete saved[key];
+    }
+    if (values !== null && typeof values === 'object' && !Array.isArray(values)) {
+      for (const [key, value] of Object.entries(values as Record<string, unknown>)) {
+        if (secretKeys.has(key)) {
+          if (typeof value === 'string' && value.length > 0) saved[key] = true;
+          continue;
+        }
+        plain[key] = value;
+      }
+    }
+    return { values: plain, savedSecrets: saved };
+  };
+  const baseTaskOutcome = (overrides: Json = {}): Json => ({
+    success: true, uncertain: false, durationMs: 5, output: '', error: null, message: null, level: null,
+    qrText: null, qrImageDataUrl: null, imageDataUrl: null, statusPatch: null, patchForm: null,
+    storageUpdated: false, ...overrides,
+  });
   await page.route(/\/api\/task-/, async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -975,17 +1009,18 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
     if (path === '/api/task-jobs' && method === 'POST') {
       const body = await bodyJson(route);
       const now = Date.now();
+      const pluginId = typeof body.pluginId === 'string' ? body.pluginId : '';
+      const applied = applyTaskValues(pluginId, body.values, {}, body.clearSecrets);
       const job: TaskJobMock = {
         id: `job-${state.taskNextId++}`,
-        pluginId: typeof body.pluginId === 'string' ? body.pluginId : '',
+        pluginId,
         name: typeof body.name === 'string' ? body.name : '',
         cronExpression: typeof body.cronExpression === 'string' ? body.cronExpression : '',
         timezone: typeof body.timezone === 'string' ? body.timezone : 'Asia/Shanghai',
         timeoutSeconds: typeof body.timeoutSeconds === 'number' ? body.timeoutSeconds : 30,
         enabled: body.enabled !== false,
-        values: body.values !== null && typeof body.values === 'object' && !Array.isArray(body.values)
-          ? body.values as Record<string, unknown> : {},
-        savedSecrets: {},
+        values: applied.values,
+        savedSecrets: applied.savedSecrets,
         statusSummary: {},
         nextRunAt: null,
         lastRunAt: null,
@@ -1029,7 +1064,26 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
         job.lastStatus = 'success';
         job.lastRunAt = now;
         job.updatedAt += 1;
-        return ok(route, { outcome: { success: true, uncertain: false }, job });
+        return ok(route, { outcome: baseTaskOutcome(), job });
+      }
+      if (action === 'action') {
+        const body = await bodyJson(route);
+        const actionId = typeof body.actionId === 'string' ? body.actionId : '';
+        const plugin = state.taskPlugins.find(item => item.id === job.pluginId);
+        const declared = Array.isArray(plugin?.actions) ? plugin.actions : [];
+        const def = declared.find(item => item !== null && typeof item === 'object' && (item as Json).id === actionId);
+        if (!actionId || !def) return fail(route, 400, `插件未声明动作：${actionId}`);
+        const outcome = baseTaskOutcome({ message: '按钮操作完成' });
+        if (actionId === 'refresh-qr') {
+          outcome.message = '扫码完成';
+          outcome.qrText = 'otpauth://fixture';
+          outcome.qrImageDataUrl = 'data:image/svg+xml;base64,PHN2Zy8+';
+          outcome.statusPatch = { last_checkin: '已登录' };
+          job.statusSummary = { ...job.statusSummary, last_checkin: '已登录' };
+        }
+        if (actionId === 'patch-note') outcome.patchForm = { note: 'patched' };
+        job.updatedAt += 1;
+        return ok(route, { outcome, job });
       }
       if (action === 'duplicate') {
         const copy: TaskJobMock = {
@@ -1041,7 +1095,6 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
         return ok(route, { job: copy });
       }
       if (action === 'stop') return ok(route, { stopped: true });
-      return ok(route, { outcome: { success: true, uncertain: false }, job });
     }
     const jobMatch = path.match(/^\/api\/task-jobs\/([^/]+)$/);
     if (jobMatch) {
@@ -1068,9 +1121,9 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
         job.timezone = typeof body.timezone === 'string' ? body.timezone : job.timezone;
         job.timeoutSeconds = typeof body.timeoutSeconds === 'number' ? body.timeoutSeconds : job.timeoutSeconds;
         job.enabled = body.enabled !== false;
-        if (body.values !== null && typeof body.values === 'object' && !Array.isArray(body.values)) {
-          job.values = body.values as Record<string, unknown>;
-        }
+        const applied = applyTaskValues(job.pluginId, body.values, job.savedSecrets, body.clearSecrets);
+        job.values = applied.values;
+        job.savedSecrets = applied.savedSecrets;
         job.nextRunAt = job.enabled ? Date.now() + 3600_000 : null;
         job.updatedAt = Date.now();
         return ok(route, { job });

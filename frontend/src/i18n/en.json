@@ -10690,5 +10690,11 @@
   "尚未暂存模型草稿。": "No model draft has been staged yet.",
   "已发布公开名：": "Published public names:",
   "发布阻塞：": "Publication blockers:",
-  "刷新目录摘要": "Refresh catalog summary"
+  "刷新目录摘要": "Refresh catalog summary",
+  "结果不确定，不会自动重试": "Result uncertain; no automatic retry",
+  "请填写必填项：{{fields}}": "Required fields: {{fields}}",
+  "该任务插件未声明表单字段。": "This task plugin declares no form fields.",
+  "插件元数据不可用，无法显示动态字段。": "Plugin metadata is unavailable; dynamic fields cannot be shown.",
+  "操作冲突（409）：{{detail}}": "Conflict (409): {{detail}}",
+  "请刷新后重试": "Please refresh and try again"
 }

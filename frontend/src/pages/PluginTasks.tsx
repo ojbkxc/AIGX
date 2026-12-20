@@ -11,6 +11,7 @@ import {
   listTaskPlugins,
   runTaskJob,
   setTaskJobEnabled,
+  triggerTaskJobAction,
   updateTaskJob,
   type TaskJob,
   type TaskJobRun,
@@ -23,6 +24,12 @@ import TaskInstanceWorkspace, {
   type HistoryStatus,
   type Instance,
 } from '../components/plugins/TaskInstanceWorkspace';
+import {
+  draftValuesFromJob,
+  submittedClearSecrets,
+  submittedValues,
+  type TaskFormManifest,
+} from '../components/plugins/taskFormValues';
 import { MAINTENANCE_SETTINGS_PATH } from '../lib/settings-navigation';
 import { PLUGIN_PAGES } from '../lib/pluginStatus';
 
@@ -41,32 +48,9 @@ function isoFromMs(ms: number | null | undefined): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
-function parameterText(value: unknown): string | undefined {
-  if (value === null || value === undefined) return undefined;
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return JSON.stringify(value);
-}
-
-function parametersOf(job: TaskJob): Record<string, string> {
-  const parameters: Record<string, string> = {};
-  for (const [key, value] of Object.entries(job.values ?? {})) {
-    const text = parameterText(value);
-    if (text !== undefined) parameters[key] = text;
-  }
-  return parameters;
-}
-
-/** Keep the original JSON type for untouched values; only edited values become text. */
-function mergedValues(job: TaskJob, parameters: Record<string, string>): Record<string, unknown> {
-  const values: Record<string, unknown> = { ...(job.values ?? {}) };
-  for (const [key, text] of Object.entries(parameters)) {
-    const original = job.values?.[key];
-    values[key] = original !== undefined && typeof original !== 'string' && parameterText(original) === text
-      ? original
-      : text;
-  }
-  return values;
+function manifestOf(plugin: TaskPlugin | undefined): TaskFormManifest | undefined {
+  if (!plugin) return undefined;
+  return { fields: plugin.fields, actions: plugin.actions, statusFields: plugin.statusFields };
 }
 
 function historyStatus(status: string): HistoryStatus {
@@ -86,14 +70,22 @@ function historySummary(run: TaskJobRun): string | undefined {
   return text.length > 500 ? `${text.slice(0, 500)}…` : text;
 }
 
-function toInstance(job: TaskJob, runs: TaskJobRun[] | null): Instance {
+function toInstance(job: TaskJob, runs: TaskJobRun[] | null, manifest?: TaskFormManifest): Instance {
   const instance: Instance = {
     id: job.id,
     revision: String(job.updatedAt),
     name: job.name,
     enabled: job.enabled,
-    draft: { cron: job.cronExpression, timezone: job.timezone, parameters: parametersOf(job) },
+    draft: {
+      cron: job.cronExpression,
+      timezone: job.timezone,
+      values: draftValuesFromJob(manifest?.fields ?? [], job.values ?? {}),
+      clearSecrets: [],
+    },
+    savedSecrets: { ...(job.savedSecrets ?? {}) },
+    statusSummary: { ...(job.statusSummary ?? {}) },
   };
+  if (manifest) instance.manifest = manifest;
   const nextAt = job.enabled ? isoFromMs(job.nextRunAt) : undefined;
   if (nextAt) instance.nextAt = nextAt;
   if (runs !== null) {
@@ -168,18 +160,30 @@ export default function PluginTasks(): JSX.Element {
     return map;
   }, [taskState]);
 
+  const pluginsById = useMemo(() => {
+    const map = new Map<string, TaskPlugin>();
+    if (taskState.kind === 'ready') for (const plugin of taskState.plugins) map.set(plugin.id, plugin);
+    return map;
+  }, [taskState]);
+
   const instances = useMemo(() => {
     if (taskState.kind !== 'ready') return undefined;
-    return taskState.jobs.map(job => toInstance(job, taskState.runs[job.id] ?? null));
-  }, [taskState]);
+    return taskState.jobs.map(job => toInstance(
+      job,
+      taskState.runs[job.id] ?? null,
+      manifestOf(pluginsById.get(job.pluginId)),
+    ));
+  }, [taskState, pluginsById]);
 
   const gateway = useMemo<Gateway | undefined>(() => {
     if (taskState.kind !== 'ready') return undefined;
+    const fieldsOf = (pluginId: string) => pluginsById.get(pluginId)?.fields ?? [];
     return {
       save: async action => {
         if (action.kind !== 'save') return;
         const job = jobsById.get(action.id);
         if (!job) throw new Error('Task job is no longer available');
+        const fields = fieldsOf(job.pluginId);
         await updateTaskJob(action.id, {
           pluginId: job.pluginId,
           name: job.name,
@@ -187,24 +191,44 @@ export default function PluginTasks(): JSX.Element {
           timezone: action.draft.timezone,
           timeoutSeconds: job.timeoutSeconds,
           enabled: job.enabled,
-          values: mergedValues(job, action.draft.parameters),
-          clearSecrets: [],
+          values: submittedValues(fields, action.draft.values),
+          clearSecrets: submittedClearSecrets(fields, action.draft.clearSecrets),
         });
         await reloadTasks();
       },
-      run: async action => { await runTaskJob(action.id); await reloadTasks(); },
+      run: async action => {
+        const result = await runTaskJob(action.id);
+        await reloadTasks();
+        return result.outcome;
+      },
+      action: async trigger => {
+        const job = jobsById.get(trigger.id);
+        if (!job) throw new Error('Task job is no longer available');
+        const result = await triggerTaskJobAction(
+          trigger.id,
+          trigger.actionId,
+          submittedValues(fieldsOf(job.pluginId), trigger.values),
+        );
+        await reloadTasks();
+        return result.outcome;
+      },
       enable: async action => { await setTaskJobEnabled(action.id, true); await reloadTasks(); },
       disable: async action => { await setTaskJobEnabled(action.id, false); await reloadTasks(); },
       delete: async action => { await deleteTaskJob(action.id); await reloadTasks(); },
       clearHistory: async input => { await clearTaskJobRuns(input.id); await reloadTasks(); },
     };
-  }, [taskState.kind, jobsById, reloadTasks]);
+  }, [taskState, jobsById, pluginsById, reloadTasks]);
 
   const creation = useMemo<Creation | undefined>(() => {
     if (taskState.kind !== 'ready') return undefined;
     const plugins = taskState.plugins;
     return {
-      approved: plugins.map(plugin => ({ pluginId: plugin.id, version: plugin.version })),
+      approved: plugins.map(plugin => {
+        const manifest = manifestOf(plugin);
+        return manifest
+          ? { pluginId: plugin.id, version: plugin.version, manifest }
+          : { pluginId: plugin.id, version: plugin.version };
+      }),
       submit: async draft => {
         const plugin = plugins.find(item => item.id === draft.pluginId && item.version === draft.version);
         if (!plugin) throw new Error('Task plugin is no longer available');
@@ -216,7 +240,7 @@ export default function PluginTasks(): JSX.Element {
           timezone: draft.timezone,
           timeoutSeconds: plugin.defaultTimeout,
           enabled: false,
-          values: {},
+          values: submittedValues(plugin.fields, draft.values),
         });
         await reloadTasks();
       },
