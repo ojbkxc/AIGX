@@ -54,13 +54,21 @@ export default function MultiSelect({
   const selectedLower = useMemo(() => new Set(value.map((v) => v.toLowerCase())), [value]);
 
   /** Checkbox mode also shows saved IDs missing from the current model catalog. */
-  const visible = useMemo(() => {
-    const q = text.trim().toLowerCase();
-    const candidates = checkboxOptions
+  const candidates = useMemo(() => {
+    if (!open) return [];
+    return checkboxOptions
       ? [...new Map([...options, ...value].map(o => [o.toLowerCase(), o])).values()]
       : options.filter(o => !selectedLower.has(o.toLowerCase()));
-    return candidates.filter(o => !q || o.toLowerCase().includes(q)).slice(0, 200);
-  }, [checkboxOptions, options, selectedLower, text, value]);
+  }, [open, checkboxOptions, options, selectedLower, value]);
+  const visible = useMemo(() => {
+    const q = text.trim().toLowerCase();
+    const matches: string[] = [];
+    for (const option of candidates) {
+      if (!q || option.toLowerCase().includes(q)) matches.push(option);
+      if (matches.length === 200) break;
+    }
+    return matches;
+  }, [candidates, text]);
 
   useEffect(() => {
     if (!open) return;
@@ -98,6 +106,15 @@ export default function MultiSelect({
 
   const clamp = (i: number): number => Math.max(0, Math.min(visible.length - 1, i));
 
+  const activeId = open && visible.length ? optionId(clamp(idx)) : undefined;
+  const keyboardMove = useRef(false);
+  useEffect(() => {
+    if (keyboardMove.current && activeId) {
+      document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' });
+    }
+    keyboardMove.current = false;
+  }, [activeId]);
+
   const commitText = (): void => {
     const v = text.trim();
     if (!v) return;
@@ -121,16 +138,17 @@ export default function MultiSelect({
       >
         {value.map((v) => (
           <span className="ms-chip" key={v}>
-            <span className="ms-chip-label">{v}</span>
+            <span className="ms-chip-label" title={v}>{v}</span>
             {!disabled && (
               <button
                 type="button"
                 className="ms-chip-x"
                 aria-label={t('移除 {{name}}', { name: v })}
-                onMouseDown={(e) => {
-                  e.preventDefault();
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
                   e.stopPropagation();
                   remove(v);
+                  if (e.detail === 0) inputRef.current?.focus();
                 }}
               >
                 <X size={12} />
@@ -148,7 +166,7 @@ export default function MultiSelect({
           aria-autocomplete="list"
           aria-expanded={open}
           aria-controls={open && visible.length > 0 ? listId : undefined}
-          aria-activedescendant={open && visible.length > 0 ? optionId(clamp(idx)) : undefined}
+          aria-activedescendant={activeId}
           onFocus={() => setOpen(true)}
           onChange={(e) => {
             setText(e.target.value);
@@ -156,13 +174,15 @@ export default function MultiSelect({
             setIdx(0);
           }}
           onKeyDown={(e) => {
-            if (checkboxOptions && e.nativeEvent.isComposing) return;
+            if (e.nativeEvent.isComposing) return;
+            keyboardMove.current = e.key === 'ArrowDown' || e.key === 'ArrowUp';
             if (e.key === 'ArrowDown') {
               e.preventDefault();
               if (!open) setOpen(true);
               else setIdx((i) => clamp(i + 1));
             } else if (e.key === 'ArrowUp') {
               e.preventDefault();
+              setOpen(true);
               setIdx((i) => clamp(i - 1));
             } else if (e.key === 'Enter') {
               e.preventDefault();
@@ -172,7 +192,7 @@ export default function MultiSelect({
             } else if (e.key === 'Backspace' && !text && value.length > 0) {
               remove(value[value.length - 1]);
             } else if (e.key === 'Escape') {
-              if (checkboxOptions && !open) return;
+              if (!open) return;
               // 本地关闭下拉即可，必须阻止冒泡：弹窗（useDialogBehavior 在
               // document 上监听 Escape）若也收到，会把整张弹窗一起关掉——
               // 嵌套下拉的 Escape 与弹窗的 Escape 是两件事，不能联动。
@@ -185,8 +205,8 @@ export default function MultiSelect({
             }
           }}
           onBlur={() => {
+            setOpen(false);
             if (checkboxOptions) {
-              setOpen(false);
               setText('');
             } else if (text.trim()) commitText();
           }}
@@ -202,15 +222,12 @@ export default function MultiSelect({
               id={optionId(i)}
               aria-selected={checkboxOptions && selectedLower.has(option.toLowerCase())}
               className={`ms-item${checkboxOptions ? ' ms-item-checkable' : ''}${i === clamp(idx) ? ' hover' : ''}`}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                if (!checkboxOptions) pick(option);
-                // 选中后把焦点显式还原到输入框：多选要支持连续勾选，且保证后续
-                // Escape 落在输入框上被本地处理（否则冒泡到弹窗的 useDialogBehavior
-                // 会把整张弹窗一起关掉，与「关下拉」的语义冲突）。
-                inputRef.current?.focus();
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                pick(option);
+                if (!checkboxOptions) setOpen(false);
               }}
-              onClick={checkboxOptions ? () => pick(option) : undefined}
               onMouseEnter={() => setIdx(i)}
             >
               {checkboxOptions && <span className="ms-option-check" aria-hidden="true"><Check size={12} /></span>}
