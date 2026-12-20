@@ -79,4 +79,12 @@ describe('PluginProviderGallery', () => {
     expect(screen.getByRole('button', { name: 'Magpie' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '自定义源' })).toBeTruthy()
   })
+
+  it('does not offer the updatable filter when no row has real update evidence', () => {
+    const withoutUpdates = rows.map(({ updatable: _updatable, ...row }) => row)
+    render(<PluginProviderGallery rows={withoutUpdates} />)
+    const status = screen.getByRole('combobox', { name: '安装状态' })
+    expect(within(status).queryByRole('option', { name: '可更新' })).toBeNull()
+    expect(within(status).getAllByRole('option').map(option => option.textContent)).toEqual(['全部状态', '已安装', '未安装'])
+  })
 })
