@@ -44,6 +44,7 @@ import {
   candidateBarPct,
   candidateScoreText,
   displayFingerprintCandidates,
+  fingerprintRefreshFailure,
   fingerprintVerdictTone,
   formatFingerprintMs,
   formatFingerprintTime,
@@ -165,9 +166,9 @@ export default function ModelFingerprintDialog({ target, onClose }: Props): JSX.
               setBank(refreshed.status);
               applyFingerprintStatus(refreshed.status);
             }
-            if (refreshed?.message && !refreshed.status?.ready) {
-              setBankError(refreshed.message);
-            }
+            const failure = fingerprintRefreshFailure(refreshed);
+            if (failure) setBankError(failure);
+            else if (!refreshed?.status) setBankError(String(t('指纹服务返回为空')));
           } catch (err) {
             if (alive) setBankError(errorMessage(err));
           }
@@ -223,10 +224,12 @@ export default function ModelFingerprintDialog({ target, onClose }: Props): JSX.
         setBank(res.status);
         applyFingerprintStatus(res.status);
       }
-      if (res?.message && !res.status?.ready) {
-        setBankError(res.message);
+      if (!res?.status) {
+        setBankError(String(t('指纹服务返回为空')));
+      } else {
+        const failure = fingerprintRefreshFailure(res);
+        if (failure) setBankError(failure);
       }
-      if (!res?.status) setBankError(String(t('指纹服务返回为空')));
     } catch (err) {
       setBankError(errorMessage(err));
     } finally {
@@ -505,8 +508,13 @@ export default function ModelFingerprintDialog({ target, onClose }: Props): JSX.
     setSaving(true);
     setRecordError('');
     const res = await persistFingerprintRecord(payload);
-    if (res.ok) addToast(String(t('已固化指纹记录')));
-    else setRecordError(res.error || String(t('固化指纹记录失败，请稍后重试')));
+    if (res.ok) {
+      addToast(String(t('已固化指纹记录')));
+    } else {
+      const message = res.error || String(t('固化指纹记录失败，请稍后重试'));
+      setRecordError(message);
+      addToast(message, 'error');
+    }
     setSaving(false);
   }
 
@@ -515,8 +523,15 @@ export default function ModelFingerprintDialog({ target, onClose }: Props): JSX.
     setDeleting(true);
     setRecordError('');
     const res = await removeFingerprintRecord(target.provider, target.id);
-    if (res.ok) addToast(String(t('已删除固化指纹记录')));
-    else setRecordError(res.error || String(t('删除固化指纹记录失败，请稍后重试')));
+    if (res.ok) {
+      // deleted:false = 服务端本就没有这条记录（幂等删除），如实提示，不误报「已删除」
+      if (res.deleted === false) addToast(String(t('指纹记录不存在或已被删除（未找到）')));
+      else addToast(String(t('已删除固化指纹记录')));
+    } else {
+      const message = res.error || String(t('删除固化指纹记录失败，请稍后重试'));
+      setRecordError(message);
+      addToast(message, 'error');
+    }
     setDeleting(false);
   }
 
@@ -653,6 +668,13 @@ export default function ModelFingerprintDialog({ target, onClose }: Props): JSX.
         {storeState.error && (
           <div className="mm-fp-alert warn" role="alert" data-testid="fp-records-error">
             {t('读取已固化指纹记录失败：{{error}}', { error: storeState.error })}
+          </div>
+        )}
+
+        {/* 保存 / 删除记录错误：独立于本次分析会话，未运行检测时删除失败也能看见 */}
+        {recordError && (
+          <div className="mm-fp-alert err" role="alert" data-testid="fp-record-error">
+            {recordError}
           </div>
         )}
 
@@ -965,12 +987,6 @@ export default function ModelFingerprintDialog({ target, onClose }: Props): JSX.
                 <span className="mm-fp-muted">{t('当前结论不支持固化（检测失败或不可评分时不保存）')}</span>
               )}
             </div>
-
-            {recordError && (
-              <div className="mm-fp-alert err" role="alert" data-testid="fp-record-error">
-                {recordError}
-              </div>
-            )}
 
             <p className="mm-fp-muted mm-fp-disclaimer">
               {t('行为指纹基于本地参考库统计学相似度，结果仅供参考；同系列邻近版本、不同思考档位或库外新模型可能出现接近得分。')}

@@ -194,3 +194,33 @@ export function isFingerprintStaleRecord(
   if (!recorded || !latest) return false;
   return recorded !== latest;
 }
+
+/** 后端 `store::refresh` 在「无需更新」时的固定成功文案（updated:false 但并非失败）。 */
+export const FINGERPRINT_BANK_LATEST_MESSAGE = '本地指纹库已是最新版本';
+
+/**
+ * 从 `POST /api/models/fingerprint/refresh` 响应中提取真实失败原因（无失败返回空串）。
+ *
+ * 后端在旧库仍可用但拉取失败时返回 `updated:false` + `status.ready:true` +
+ * `status.error`（如「拉取指纹参考库失败：…」）；而「已是最新版本」是成功且会清空
+ * `status.error`。界面必须把前者原样展示，不能因徽标仍是「指纹库就绪」就吞掉失败原因。
+ */
+export function fingerprintRefreshFailure(
+  res: {
+    updated?: boolean;
+    message?: string;
+    status?: { ready?: boolean; error?: string | null } | null;
+  } | null | undefined,
+): string {
+  const statusError = typeof res?.status?.error === 'string' ? res.status.error.trim() : '';
+  const message = typeof res?.message === 'string' ? res.message.trim() : '';
+  // 参考库尚未就绪：优先用后端更完整的 message（如「拉取指纹参考库失败：…」），缺失再回退 status.error
+  if (res?.status && res.status.ready === false) {
+    return message || statusError;
+  }
+  if (statusError) return statusError;
+  if (res?.updated === false && message && message !== FINGERPRINT_BANK_LATEST_MESSAGE) {
+    return message;
+  }
+  return '';
+}
