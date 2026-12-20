@@ -262,7 +262,7 @@ export default function PluginTasks(): JSX.Element {
     Object.values(install.versions).filter(record => record.category === 'scheduled_task').map(record => ({ install, record }))) : [];
   const taskPlugins = taskState.kind === 'ready' ? taskState.plugins : [];
 
-  return <div className="space-y-4">
+  return <div className="plugin-jobs space-y-4">
     <header className="page-header">
       <div>
         <h1>{t('插件定时任务')}</h1>

@@ -1,3 +1,6 @@
+import PluginPreviewPanel from '../components/PluginPreviewPanel';
+import { MAINTENANCE_SETTINGS_PATH } from '../lib/settings-navigation';
+import PluginRail, { type PluginSection } from '../components/plugins/PluginRail';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
@@ -145,8 +148,8 @@ async function fetchLists(signal: AbortSignal): Promise<Lists> {
 
 export type PluginEcosystem = PluginProviderGalleryEcosystem;
 
-export default function PluginCenter({ autoOpen = false, initialGroup = 'all', initialEcosystem = 'all', onEcosystemChange, magpieContract, detailSource, detailEntry, detailLock, onResolvedDetail, onDismissLinkedDetail }: {
-  autoOpen?: boolean; initialGroup?: CatalogFilter['group']; initialEcosystem?: PluginEcosystem;
+export default function PluginCenter({ section, autoOpen = false, initialGroup = 'all', initialEcosystem = 'all', onEcosystemChange, magpieContract, detailSource, detailEntry, detailLock, onResolvedDetail, onDismissLinkedDetail }: {
+  section?: PluginSection; autoOpen?: boolean; initialGroup?: CatalogFilter['group']; initialEcosystem?: PluginEcosystem;
   onEcosystemChange?: (next: PluginEcosystem) => void;
   magpieContract?: MagpieInventoryContract; detailSource?: string; detailEntry?: string; detailLock?: unknown;
   onResolvedDetail?: (target: NonNullable<ReturnType<typeof resolvePluginDetailTarget>>) => void;
@@ -606,7 +609,28 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
     })();
   };
 
-  const galleryRows = useMemo(() => pluginGalleryRows(sources, installs, magpieContract), [sources, installs, magpieContract]);
+  const inventory = section === 'installed' || section === 'updatable';
+  const categoryLabel = initialGroup === 'scheduled_task' ? t('定时任务插件')
+    : initialGroup === 'local_collector' ? t('用量采集插件') : undefined;
+  const galleries = useMemo(() => ({
+    providers: pluginGalleryRows(sources, installs, magpieContract),
+    scheduled: pluginGalleryRows(sources, installs, undefined, 'scheduled_task'),
+    collectors: pluginGalleryRows(sources, installs, undefined, 'local_collector'),
+  }), [sources, installs, magpieContract]);
+  const installed = installs.filter(item => item.state !== 'uninstalled' &&
+    Object.values(item.versions).some(version => version.installed));
+  const updates = useMemo(() => [...galleries.providers, ...galleries.scheduled, ...galleries.collectors]
+    .filter(row => row.updatable && row.installed), [galleries]);
+  const scriptSources = magpieContract?.sources.map(source => ({
+    ...source, packages: source.packages.filter(pkg => pkg.installation && (
+      section === 'installed' || (section === 'error' && pkg.installation.runtime === 'failed') ||
+      (section === 'updatable' && updates.some(row => row.ecosystem === 'magpie' &&
+        row.sourceId === source.id && row.entryId === pkg.id))
+    )),
+  })).filter(source => source.packages.length) ?? [];
+  const scriptCount = scriptSources.reduce((sum, source) => sum + source.packages.length, 0);
+  const galleryRows = inventory ? updates : initialGroup === 'scheduled_task' ? galleries.scheduled
+    : initialGroup === 'local_collector' ? galleries.collectors : galleries.providers;
   const [galleryId, setGalleryId] = useState('');
   const [unresolvedDetail, setUnresolvedDetail] = useState(false);
   const attemptedDetail = useRef('');
@@ -674,10 +698,16 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   ])) ?? [];
   const installQuery = installSearch.trim().toLowerCase();
   const installByPlugin = useMemo(() => new Map(installs.map(item => [item.plugin_id, item])), [installs]);
-  const modalInstall = nativeTarget ? installByPlugin.get(nativeTarget.entryId) : undefined;
-  const visibleInstalls = installQuery ? installs.filter(install =>
+  const selectedInstall = nativeTarget ? installByPlugin.get(nativeTarget.entryId) : undefined;
+  const modalInstall = selectedInstall && Object.values(selectedInstall.versions).every(
+    version => version.source_id === nativeTarget?.sourceId) ? selectedInstall : undefined;
+  const candidateFor = (item: PluginInstall) => galleryRows.find(row => row.updatable &&
+    row.ecosystem !== 'magpie' && row.entryId === item.plugin_id && row.sourceId === item.update?.source_id);
+  const records = section === 'installed' ? installed : section === 'updatable'
+    ? installed.filter(candidateFor) : installs;
+  const visibleInstalls = installQuery ? records.filter(install =>
     [install.plugin_id, ...Object.values(install.versions).flatMap(record => [record.version, record.source_id])]
-      .some(field => field.toLowerCase().includes(installQuery))) : installs;
+      .some(field => field.toLowerCase().includes(installQuery))) : records;
   const actionableVisible = visibleInstalls.filter(install => install.state !== 'uninstalled');
   const selectedVisibleCount = actionableVisible.filter(install => selectedInstalls.includes(install.plugin_id)).length;
   const allVisibleSelected = actionableVisible.length > 0 && selectedVisibleCount === actionableVisible.length;
@@ -924,15 +954,24 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   return (
     <section className="card plugin-center" aria-labelledby={`${prefix}-title`}>
       <div className="card-header"><h3 id={`${prefix}-title`}>{t('插件安装与源')}</h3></div>
-      <div className="card-body">
+      <div className={section ? 'card-body plugin-rail-layout' : 'card-body'}>
+        {section && <PluginRail active={section} busy={pending} counts={state === 'ready' ? {
+          installed: installed.length + (section === 'installed' ? scriptCount : galleries.providers.filter(row => row.ecosystem === 'magpie' && row.installed).length), updatable: updates.length, providers: galleries.providers.length,
+          scheduled: galleries.scheduled.length, collectors: galleries.collectors.length, sources: sources.length,
+        } : undefined} />}
+        <div>
+        {magpieContract && scriptCount > 0 && <MagpieInventory contract={{ ...magpieContract, sources: scriptSources }} />}
+        {section === 'error' ? <p role="status">{t('当前后端没有返回逐插件启动诊断，无法确认启动异常。')}</p> : <>
+        {section === 'collectors' && <p className="form-hint">{t('未接入当前电脑或服务器的本地用量扫描，仅展示目录与安装信息。')}</p>}
+        {section === 'updatable' && <p className="form-hint">{t('仅显示当前目录中身份与摘要匹配的更新。请核对权限后再批准，不会自动安装。')}</p>}
         <p className="form-hint">
           {t('管理员配置 HTTPS 插件源、目录快照、包校验预览与安装生命周期。校验只是预览，批准安装与启用分开；不改变原生请求。')}
         </p>
         {state === 'closed' && <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>}
-        {state !== 'closed' && initialGroup !== 'scheduled_task' && (
+        {state !== 'closed' && !inventory && section !== 'sources' && (
           <>
-            <PluginProviderGallery rows={galleryRows} ecosystem={ecosystem} searchSeed={unresolvedDetail ? detailEntry : undefined}
-              hasMagpieCapability={!!magpieContract || ecosystem === 'magpie'}
+            <PluginProviderGallery categoryLabel={categoryLabel} rows={galleryRows} ecosystem={ecosystem} searchSeed={unresolvedDetail ? detailEntry : undefined}
+              hasMagpieCapability={!categoryLabel && (section === 'providers' || !!magpieContract || ecosystem === 'magpie')}
               hasCustomSources={sources.some(source => !source.snapshot?.upstream_discovery)}
               onEcosystemChange={next => { if (pending) return; setEcosystem(next); setUnresolvedDetail(false); dismissGalleryDetail(); onEcosystemChange?.(next); }}
               onManageCustomSources={() => { const heading = document.getElementById(`${prefix}-sources`); heading?.focus(); heading?.scrollIntoView({ block: 'start' }); }}
@@ -967,6 +1006,15 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
           <>
             <div role="status" aria-live="polite" className="form-hint">{notice}</div>
             {error && <p role="alert" className="plugin-center-alert">{error}</p>}
+            {section === 'sources' && <details className="plugin-center-section">
+              <summary>{t('本地文件检查（不会安装）')}</summary>
+              <PluginPreviewPanel />
+            </details>}
+            {section === 'updatable' && <div className="plugin-center-actions">
+              <a href={MAINTENANCE_SETTINGS_PATH}>{t('前往自动维护检查目录')}</a>
+              <Button variant="outline" size="sm" disabled={pending} onClick={reloadSourceList}>{t('重新加载')}</Button>
+            </div>}
+            {!inventory && <>
             <section className="plugin-center-section" aria-labelledby={`${prefix}-sources`}>
               <div className="plugin-center-heading">
                 <h4 id={`${prefix}-sources`} tabIndex={-1}>{t('插件源')}</h4>
@@ -1032,13 +1080,15 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
             </section>
 
             {!galleryTarget && catalogPanel}
+            </>}
+            {section === 'updatable' && !updates.length && <p role="status">{t('暂无已核验的更新。')}</p>}
 
             <section className="plugin-center-section" aria-labelledby={`${prefix}-installs`}>
               <h4 id={`${prefix}-installs`}>{t('已安装插件与版本')}</h4>
               <p className="form-hint">{t('此处显示安装配置，不代表此版本已通过运行验收或可参与路由。')}</p>
-              {installs.length > 0 && <Input type="search" label={t('搜索安装记录（插件、版本或来源）')}
+              {records.length > 0 && <Input type="search" label={t('搜索安装记录（插件、版本或来源）')}
                 value={installSearch} onChange={event => setInstallSearch(event.currentTarget.value)} />}
-              {installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : !visibleInstalls.length
+              {records.length === 0 && inventory ? (section === 'installed' && !scriptCount ? <p>{t('没有匹配的安装记录。')}</p> : null) : installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : !visibleInstalls.length
                 ? <p role="status">{t('没有匹配的安装记录。')}</p> : (
                 <>
                   {actionableVisible.length > 0 && (
@@ -1118,6 +1168,15 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
                         <p>{install.active_version
                           ? t('当前启用版本：{{version}}', { version: install.active_version })
                           : t('未启用')}</p>
+                        {install.update && candidateFor(install) && (
+                          <div className="plugin-center-heading">
+                            <span>{install.update.current_version} → {install.update.candidate_version} · {install.update.source_id}</span>
+                            <Button size="sm" variant="outline" disabled={pending} onClick={() => {
+                              const candidate = candidateFor(install);
+                              if (candidate) { dismissGalleryDetail(); setGalleryId(candidate.id); }
+                            }}>{t('查看候选版本')}</Button>
+                          </div>
+                        )}
                         {Object.values(install.versions).map(record => versionRow(install, record))}
                       </article>
                     ))}
@@ -1155,6 +1214,8 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
             </details>
           </>
         )}
+        </>}
+        </div>
       </div>
       <Modal open={!!galleryTarget} onClose={closeGalleryDetail} title={galleryTarget?.name} size="lg" disabledClose={pending}>
         {nativeTarget && <>

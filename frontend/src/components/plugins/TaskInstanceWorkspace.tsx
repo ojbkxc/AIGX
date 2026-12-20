@@ -136,6 +136,14 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
   const [busyActionId, setBusyActionId] = useState('');
   const [failure, setFailure] = useState<Failure | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const deletionActions = useRef<HTMLDivElement>(null);
+  const pendingDeleteFocus = useRef<'cancel' | 'trigger' | null>(null);
+  useLayoutEffect(() => {
+    const target = pendingDeleteFocus.current;
+    if (!target || (target === 'cancel') !== confirm) return;
+    pendingDeleteFocus.current = null;
+    deletionActions.current?.querySelector<HTMLButtonElement>(`button[data-delete-focus="${target}"]:not([disabled])`)?.focus();
+  }, [confirm]);
   const [settled, setSettled] = useState(false);
   const [clearRevision, confirmClear] = useState<string | null>(null);
   const [clearedRevision, setCleared] = useState<string | null>(null);
@@ -258,8 +266,8 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
     }
   }
 
-  return <article className="space-y-3 py-3">
-    <h3>{instance.name} · {instance.enabled ? t('已启用') : t('已禁用')}</h3>
+  return <article className="plugin-job space-y-3 py-3">
+    <h3>{instance.name} · <span className="plugin-state" data-active={instance.enabled}>{instance.enabled ? t('已启用') : t('已禁用')}</span></h3>
     {instance.enabled && instance.nextAt && <p>{t('下次执行')}：<time dateTime={instance.nextAt}>{instance.nextAt}</time></p>}
     <fieldset disabled={!eligible} className="grid gap-2 sm:grid-cols-2">
       <Input label={'Cron'} value={draft.cron}
@@ -306,16 +314,16 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
         ))}
       </div>
     )}
-    <div className="flex flex-wrap gap-2">
+    <div className="plugin-job-actions" ref={deletionActions}>
       <Button disabled={!eligible || !gateway?.save || !draft.cron.trim() || !draft.timezone.trim()
         || missingRequired.length > 0 || migrationBlocked} onClick={() => void submit('save')}>{t('保存')}</Button>
-      <Button disabled={!eligible || !gateway?.run || !instance.enabled} onClick={() => void submit('run')}>{t('运行')}</Button>
+      <Button variant="outline" disabled={!eligible || !gateway?.run || !instance.enabled} onClick={() => void submit('run')}>{t('运行')}</Button>
       {!instance.enabled && gateway?.enable && <Button disabled={!eligible} onClick={() => void submit('enable')}>{t('启用')}</Button>}
-      <Button disabled={!eligible || !gateway?.disable || !instance.enabled} onClick={() => void submit('disable')}>{t('停用')}</Button>
-      <Button disabled={!eligible || !gateway?.delete} onClick={() => setConfirm(true)}>{t('删除')}</Button>
+      <Button variant="outline" disabled={!eligible || !gateway?.disable || !instance.enabled} onClick={() => void submit('disable')}>{t('停用')}</Button>
+      {!confirm && <Button variant="outline" disabled={!eligible || !gateway?.delete} data-delete-focus="trigger" onClick={() => { pendingDeleteFocus.current = 'cancel'; setConfirm(true); }}>{t('删除')}</Button>}
       {confirm && <>
-        <Button disabled={!eligible} onClick={() => void submit('delete')}>{t('确认删除')}</Button>
-        <Button disabled={busy} onClick={() => setConfirm(false)}>{t('取消')}</Button>
+        <Button variant="outline" disabled={busy} data-delete-focus="cancel" onClick={() => { pendingDeleteFocus.current = 'trigger'; setConfirm(false); }}>{t('取消')}</Button>
+        <Button variant="danger" disabled={!eligible} onClick={() => void submit('delete')}>{t('确认删除')}</Button>
       </>}
     </div>
     {failure && <FailureMessage failure={failure} />}
