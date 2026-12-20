@@ -11,14 +11,16 @@ import type { FingerprintVerdict } from '../types/model-fingerprint';
 
 export type BatchTestMode = 'connectivity' | 'fingerprint';
 
-export type ConnStatus = 'idle' | 'queued' | 'running' | 'ok' | 'fail' | 'skipped';
-export type FpStatus = 'idle' | 'queued' | 'running' | 'done' | 'skipped' | 'fail';
+export type ConnStatus = 'idle' | 'queued' | 'running' | 'ok' | 'fail' | 'skipped' | 'aborted';
+export type FpStatus = 'idle' | 'queued' | 'running' | 'done' | 'skipped' | 'fail' | 'aborted';
 
 export interface ConnItemState {
   status: ConnStatus;
   ttftMs?: number | null;
   totalMs?: number | null;
   httpStatus?: number | null;
+  /** 后端 `data.error_code` 原值（未返回则留空，不推断）。 */
+  errorCode?: string | null;
   detail?: string;
 }
 
@@ -171,6 +173,7 @@ export interface ConnStats {
   ok: number;
   fail: number;
   skipped: number;
+  aborted: number;
   active: number;
   queued: number;
   finished: number;
@@ -184,6 +187,7 @@ export function computeConnStats(
   let ok = 0;
   let fail = 0;
   let skipped = 0;
+  let aborted = 0;
   let active = 0;
   let queued = 0;
   for (const model of models) {
@@ -191,12 +195,14 @@ export function computeConnStats(
     if (status === 'ok') ok += 1;
     else if (status === 'fail') fail += 1;
     else if (status === 'skipped') skipped += 1;
+    else if (status === 'aborted') aborted += 1;
     else if (status === 'running') active += 1;
     else if (status === 'queued') queued += 1;
   }
+  // 已中止不算完成：进度停在真实出结论的比例，不伪装成 100%。
   const finished = ok + fail + skipped;
   const pct = models.length ? Math.round((finished / models.length) * 100) : 0;
-  return { ok, fail, skipped, active, queued, finished, pct };
+  return { ok, fail, skipped, aborted, active, queued, finished, pct };
 }
 
 export interface FpStats {
@@ -208,6 +214,7 @@ export interface FpStats {
   unscorable: number;
   skipped: number;
   fail: number;
+  aborted: number;
   finished: number;
   pct: number;
 }
@@ -224,6 +231,7 @@ export function computeFpStats(
   let unscorable = 0;
   let skipped = 0;
   let fail = 0;
+  let aborted = 0;
   let finished = 0;
   for (const model of models) {
     const state = fpMap[modelRowKey(model)];
@@ -234,6 +242,8 @@ export function computeFpStats(
     } else if (state.status === 'fail') {
       fail += 1;
       finished += 1;
+    } else if (state.status === 'aborted') {
+      aborted += 1;
     } else if (state.status === 'done') {
       finished += 1;
       if (state.verdict === 'match') match += 1;
@@ -246,16 +256,21 @@ export function computeFpStats(
     }
   }
   const pct = models.length ? Math.round((finished / models.length) * 100) : 0;
-  return { match, mismatch, drift, blind, notModel, unscorable, skipped, fail, finished, pct };
+  return { match, mismatch, drift, blind, notModel, unscorable, skipped, fail, aborted, finished, pct };
 }
 
-/** 中止后：在途/排队重置为 idle，已完成结论原样保留。 */
+/**
+ * 中止后：在途/排队标记为 `aborted`（界面显示「已中止」），已完成结论原样保留。
+ *
+ * 与 A2A 的有意分叉：A2A 把在途/排队还原成 `idle`（看起来像从未测过），
+ * AIGX 保留「已中止」标记，避免用户把中止误读成「待测试」。
+ */
 export function resetAbortedConnMap(
   prev: Readonly<Record<string, ConnItemState>>,
 ): Record<string, ConnItemState> {
   const next: Record<string, ConnItemState> = {};
   for (const [key, item] of Object.entries(prev)) {
-    next[key] = item.status === 'running' || item.status === 'queued' ? { status: 'idle' } : item;
+    next[key] = item.status === 'running' || item.status === 'queued' ? { status: 'aborted' } : item;
   }
   return next;
 }
@@ -265,7 +280,7 @@ export function resetAbortedFpMap(
 ): Record<string, FpItemState> {
   const next: Record<string, FpItemState> = {};
   for (const [key, item] of Object.entries(prev)) {
-    next[key] = item.status === 'running' || item.status === 'queued' ? { status: 'idle' } : item;
+    next[key] = item.status === 'running' || item.status === 'queued' ? { status: 'aborted' } : item;
   }
   return next;
 }

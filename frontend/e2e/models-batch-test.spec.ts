@@ -107,7 +107,12 @@ test.describe('模型批量测试与指纹检测', () => {
       if (body.model === 'beta-model') {
         betaCalls += 1;
         if (betaCalls === 1) {
-          return route.fulfill({ json: { success: true, data: { ok: false, status: 500, error: 'boom' } } });
+          return route.fulfill({
+            json: {
+              success: true,
+              data: { ok: false, status: 429, error_code: 'routing_cooldown', error: 'upstream cooldown active' },
+            },
+          });
         }
         return route.fulfill({ json: { success: true, data: { ok: true, ttfb_ms: 40, duration_ms: 300 } } });
       }
@@ -133,6 +138,10 @@ test.describe('模型批量测试与指纹检测', () => {
 
     await expect(dialog.getByTestId(`batch-status-${KEY_ALPHA}`)).toContainText('通过');
     await expect(dialog.getByTestId(`batch-status-${KEY_BETA}`)).toContainText('失败');
+    await expect(dialog.getByTestId(`batch-http-${KEY_BETA}`)).toContainText('HTTP 429');
+    await expect(dialog.getByTestId(`batch-detail-${KEY_BETA}`)).toContainText('routing_cooldown');
+    await expect(dialog.getByTestId(`batch-detail-${KEY_BETA}`)).toContainText('upstream cooldown active');
+    await expect(dialog.getByTestId(`batch-http-${KEY_ALPHA}`)).toHaveCount(0);
     await expect(dialog.getByTestId('batch-stats')).toContainText('通过 1');
     await expect(dialog.getByTestId('batch-stats')).toContainText('失败 1');
     await expect(dialog.getByTestId('batch-progress')).toContainText('2/2 (100%)');
@@ -184,12 +193,54 @@ test.describe('模型批量测试与指纹检测', () => {
     await expect(dialog.getByTestId('batch-diagnostic-scope')).toContainText('诊断结果不会更改模型或客户别名');
     await dialog.getByTestId('batch-run').click();
     await expect(dialog.getByTestId(`batch-status-${KEY_BETA}`)).toContainText('失败');
+    await expect(dialog.getByTestId(`batch-http-${KEY_BETA}`)).toContainText('HTTP 504');
+    await expect(dialog.getByTestId(`batch-detail-${KEY_BETA}`)).toContainText('upstream timeout');
     await expect(dialog.getByTestId('batch-disable-failed')).toHaveCount(0);
     await dialog.getByTestId('batch-retry-failed').click();
     await expect.poll(() => tests).toBe(2);
     await expect(dialog.getByTestId(`batch-status-${KEY_BETA}`)).toContainText('失败');
     expect(stateWrites).toEqual([]);
     expect(aliasWrites).toEqual([]);
+    expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+  });
+
+  test('abort marks unfinished rows as aborted and keeps completed results', async ({ page, pageErrors, isMobile }) => {
+    test.skip(Boolean(isMobile), 'desktop project covers this flow');
+    await setup(page);
+    let releaseBeta!: () => void;
+    const betaGate = new Promise<void>((resolve) => { releaseBeta = resolve; });
+    await page.route('**/api/models/test', async (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      if (body.model === 'beta-model') {
+        await betaGate;
+        try {
+          await route.abort();
+        } catch {
+          // 客户端已中止请求
+        }
+        return;
+      }
+      return route.fulfill({ json: { success: true, data: { ok: true, ttfb_ms: 10, duration_ms: 20 } } });
+    });
+
+    await page.locator('input[aria-label="选择 alpha-model"]').check();
+    await page.locator('input[aria-label="选择 beta-model"]').check();
+    await page.locator('#btn-batch-test').click();
+    const dialog = page.getByRole('dialog', { name: '批量模型测试（连通性）' });
+    await dialog.getByTestId('batch-run').click();
+
+    await expect(dialog.getByTestId(`batch-status-${KEY_ALPHA}`)).toContainText('通过');
+    await expect(dialog.getByTestId(`batch-status-${KEY_BETA}`)).toContainText('测试中…');
+    await dialog.getByTestId('batch-abort').click();
+    releaseBeta();
+
+    await expect(dialog.getByTestId(`batch-status-${KEY_BETA}`)).toContainText('已中止');
+    await expect(dialog.getByTestId(`batch-status-${KEY_ALPHA}`)).toContainText('通过');
+    await expect(dialog.getByTestId('batch-stats')).toContainText('已中止 1');
+    await expect(dialog.getByTestId('batch-progress')).toContainText('1/2 (50%)');
+    await expect(dialog.getByTestId('batch-abort')).toHaveCount(0);
+    await expect(dialog.getByTestId('batch-run')).toContainText('重新全部测试');
+
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 

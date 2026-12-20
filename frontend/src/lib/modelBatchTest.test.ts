@@ -113,15 +113,18 @@ describe('modelBatchTest helpers', () => {
   });
 
   it('computes connectivity and fingerprint stats', () => {
-    const models = [model({ id: 'a' }), model({ id: 'b' }), model({ id: 'c' }), model({ id: 'd' })];
+    const models = [
+      model({ id: 'a' }), model({ id: 'b' }), model({ id: 'c' }), model({ id: 'd' }), model({ id: 'e' }),
+    ];
     const conn: Record<string, ConnItemState> = {
       'openai_compatible|a': { status: 'ok' },
       'openai_compatible|b': { status: 'fail' },
       'openai_compatible|c': { status: 'skipped' },
       'openai_compatible|d': { status: 'queued' },
+      'openai_compatible|e': { status: 'aborted' },
     };
     expect(computeConnStats(models, conn)).toEqual({
-      ok: 1, fail: 1, skipped: 1, active: 0, queued: 1, finished: 3, pct: 75,
+      ok: 1, fail: 1, skipped: 1, aborted: 1, active: 0, queued: 1, finished: 3, pct: 60,
     });
 
     const fp: Record<string, FpItemState> = {
@@ -129,25 +132,26 @@ describe('modelBatchTest helpers', () => {
       'openai_compatible|b': { status: 'done', verdict: 'mismatch' },
       'openai_compatible|c': { status: 'fail', verdict: 'error' },
       'openai_compatible|d': { status: 'done', verdict: 'unscorable' },
+      'openai_compatible|e': { status: 'aborted' },
     };
     expect(computeFpStats(models, fp)).toEqual({
       match: 1, mismatch: 1, drift: 0, blind: 0, notModel: 0, unscorable: 1,
-      skipped: 0, fail: 1, finished: 4, pct: 100,
+      skipped: 0, fail: 1, aborted: 1, finished: 4, pct: 80,
     });
   });
 
-  it('resets only in-flight states on abort while preserving completed results', () => {
+  it('marks aborted in-flight states as aborted on abort while preserving completed results', () => {
     const conn: Record<string, ConnItemState> = {
       a: { status: 'ok', detail: 'HTTP 200' },
       b: { status: 'running' },
       c: { status: 'queued' },
-      d: { status: 'fail', detail: 'boom' },
+      d: { status: 'fail', detail: 'boom', httpStatus: 500, errorCode: null },
     };
     expect(resetAbortedConnMap(conn)).toEqual({
       a: { status: 'ok', detail: 'HTTP 200' },
-      b: { status: 'idle' },
-      c: { status: 'idle' },
-      d: { status: 'fail', detail: 'boom' },
+      b: { status: 'aborted' },
+      c: { status: 'aborted' },
+      d: { status: 'fail', detail: 'boom', httpStatus: 500, errorCode: null },
     });
     const fp: Record<string, FpItemState> = {
       a: { status: 'done', verdict: 'match' },
@@ -157,8 +161,8 @@ describe('modelBatchTest helpers', () => {
     };
     expect(resetAbortedFpMap(fp)).toEqual({
       a: { status: 'done', verdict: 'match' },
-      b: { status: 'idle' },
-      c: { status: 'idle' },
+      b: { status: 'aborted' },
+      c: { status: 'aborted' },
       d: { status: 'skipped', skipReason: 'x' },
     });
   });

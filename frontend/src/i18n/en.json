@@ -3147,6 +3147,7 @@
   "已不可用": "No longer available",
   "已丢弃未保存的草稿": "Unsaved draft discarded",
   "已中止": "Aborted",
+  "已中止 {{n}}": "Aborted {{n}}",
   "已从 {{ok}}/{{total}} 个客户端卸载": "Uninstalled from {{ok}}/{{total}} clients",
   "已从该消息分叉为新会话": "Forked into a new session from this message",
   "已使用": "Used",

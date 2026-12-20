@@ -226,7 +226,9 @@ describe('ModelManage — 批量连通性测试', () => {
     // beta 先失败，alpha 仍在途
     await waitFor(() => expect(within(dialog).getByTestId(`batch-status-${KEY_BETA}`)).toHaveTextContent('失败'));
     expect(within(dialog).getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveTextContent('测试中…');
+    expect(within(dialog).getByTestId(`batch-http-${KEY_BETA}`)).toHaveTextContent('HTTP 500');
     expect(within(dialog).getByTestId(`batch-detail-${KEY_BETA}`)).toHaveTextContent('boom');
+    expect(within(dialog).getByTestId(`batch-detail-${KEY_BETA}`)).not.toHaveTextContent('routing_cooldown');
     expect(within(dialog).getByTestId('batch-stats')).toHaveTextContent('失败 1');
     expect(within(dialog).getByTestId('batch-stats')).toHaveTextContent('测试中 1');
 
@@ -267,7 +269,58 @@ describe('ModelManage — 批量连通性测试', () => {
     expect(within(dialog).getByTestId('batch-run')).toHaveTextContent('重新全部测试');
   });
 
-  it('aborts in-flight requests, resets running/queued to idle, and keeps completed results', async () => {
+  it('shows real backend error_code + HTTP status on failure rows without inventing missing fields', async () => {
+    vi.spyOn(api, 'testModel').mockImplementation(async (payload) => {
+      if (payload.model === 'alpha-model') {
+        return {
+          success: true,
+          data: { ok: false, status: 429, error_code: 'routing_cooldown', error: 'upstream cooldown active' },
+        } as never;
+      }
+      if (payload.model === 'beta-model') {
+        return { success: true, data: { ok: false, status: 503, error: 'upstream overloaded' } } as never;
+      }
+      if (payload.model === 'delta-off') {
+        return { success: true, data: { ok: false, error: 'plain error without status' } } as never;
+      }
+      throw new Error('transport reset');
+    });
+
+    renderPage();
+    await screen.findByLabelText('选择 alpha-model');
+    for (const id of ['alpha-model', 'beta-model', 'delta-off', 'gamma-embed']) await selectModel(id);
+    const dialog = await openDialog('connectivity');
+    fireEvent.change(within(dialog).getByLabelText('并发数'), { target: { value: '2' } });
+    fireEvent.click(within(dialog).getByTestId('batch-run'));
+
+    await waitFor(() => expect(within(dialog).getByTestId('batch-progress')).toHaveTextContent('4/4 (100%)'));
+
+    // 后端返回 status + error_code + error：状态码与错误码都展示，原错误文案原样保留
+    const alphaRow = within(dialog).getByTestId(`batch-row-${KEY_ALPHA}`);
+    expect(within(alphaRow).getByTestId(`batch-http-${KEY_ALPHA}`)).toHaveTextContent('HTTP 429');
+    expect(within(alphaRow).getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveTextContent('失败');
+    expect(within(alphaRow).getByTestId(`batch-detail-${KEY_ALPHA}`)).toHaveTextContent('routing_cooldown · upstream cooldown active');
+
+    // 只有 status 没有 error_code：只展示 HTTP 状态与原错误文案，不编错误码
+    const betaRow = within(dialog).getByTestId(`batch-row-${KEY_BETA}`);
+    expect(within(betaRow).getByTestId(`batch-http-${KEY_BETA}`)).toHaveTextContent('HTTP 503');
+    const betaDetail = within(betaRow).getByTestId(`batch-detail-${KEY_BETA}`);
+    expect(betaDetail).toHaveTextContent('upstream overloaded');
+    expect(betaDetail.textContent).toBe('upstream overloaded');
+
+    // 后端既没给 status 也没给 error_code：不显示 HTTP badge，也不猜错误码
+    const deltaRow = within(dialog).getByTestId('batch-row-openai_compatible|delta-off');
+    expect(within(deltaRow).queryByTestId('batch-http-openai_compatible|delta-off')).toBeNull();
+    expect(within(deltaRow).getByTestId('batch-detail-openai_compatible|delta-off').textContent)
+      .toBe('plain error without status');
+    expect(deltaRow.textContent).not.toContain('HTTP');
+
+    // 非对话模型前置跳过，仍然是跳过态而不是失败
+    expect(within(dialog).getByTestId(`batch-status-${KEY_GAMMA}`)).toHaveTextContent('已跳过');
+    expect(within(dialog).queryByTestId(`batch-http-${KEY_GAMMA}`)).toBeNull();
+  });
+
+  it('aborts in-flight requests, marks unfinished rows as aborted, and keeps completed results', async () => {
     vi.spyOn(api, 'testModel').mockImplementation((payload, signal) => {
       if (payload.model === 'alpha-model') {
         return Promise.resolve({ success: true, data: { ok: true, ttfb_ms: 10, duration_ms: 20 } }) as never;
@@ -291,10 +344,15 @@ describe('ModelManage — 批量连通性测试', () => {
 
     fireEvent.click(within(dialog).getByTestId('batch-abort'));
 
-    await waitFor(() => expect(within(dialog).getByTestId(`batch-status-${KEY_BETA}`)).toHaveTextContent('待测试'));
+    // AIGX 有意分叉：在途项显示「已中止」，而不是 A2A 的还原 idle（看起来像待测试）
+    await waitFor(() => expect(within(dialog).getByTestId(`batch-status-${KEY_BETA}`)).toHaveTextContent('已中止'));
+    expect(within(dialog).getByTestId(`batch-status-${KEY_BETA}`)).not.toHaveTextContent('待测试');
     expect(within(dialog).getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveTextContent('通过');
     expect(within(dialog).getByTestId('batch-stats')).toHaveTextContent('通过 1');
+    expect(within(dialog).getByTestId('batch-stats')).toHaveTextContent('已中止 1');
     expect(within(dialog).getByTestId('batch-stats')).toHaveTextContent('失败 0');
+    // 已中止不伪造完成：进度停在真实出结论的比例
+    expect(within(dialog).getByTestId('batch-progress')).toHaveTextContent('1/2 (50%)');
     // 中止后不再处于运行态：显示重新测试入口而非中止按钮
     expect(within(dialog).queryByTestId('batch-abort')).toBeNull();
     expect(within(dialog).getByTestId('batch-run')).toHaveTextContent('重新全部测试');
@@ -508,5 +566,61 @@ describe('ModelManage — 批量指纹检测', () => {
     expect(challenges).not.toHaveBeenCalled();
     expect(analyze).not.toHaveBeenCalled();
     expect(testModel).not.toHaveBeenCalled();
+  });
+
+  it('marks unfinished fingerprint rows as aborted on abort while keeping completed results', async () => {
+    vi.spyOn(api, 'getFingerprintStatus').mockResolvedValue({
+      status: { ready: true, model_count: 120, built_at: '2026-12-01' },
+    } as never);
+    let challengeCalls = 0;
+    vi.spyOn(api, 'generateFingerprintChallenges').mockImplementation((_payload, signal) => {
+      challengeCalls += 1;
+      if (challengeCalls === 1) {
+        return Promise.resolve({
+          challenges: [{ id: 'c1', expected_count: 10, lang: 'en', prompt: 'List 10 numbers' }],
+        }) as never;
+      }
+      return new Promise((_resolve, reject) => {
+        const abort = () => reject(new DOMException('Aborted', 'AbortError'));
+        if (signal?.aborted) abort();
+        else signal?.addEventListener('abort', abort);
+      }) as never;
+    });
+    vi.spyOn(api, 'testModel').mockResolvedValue({
+      success: true, data: { ok: true, reply: '1 2 3 4 5 6 7 8 9 10' },
+    } as never);
+    vi.spyOn(api, 'analyzeFingerprint').mockResolvedValue({
+      analysis: {
+        verdict: 'match',
+        prediction: 'gpt-4o',
+        prediction_name: 'GPT-4o',
+        probability: 0.9,
+        summary: '指纹一致',
+        results: [],
+      },
+      status: { ready: true, model_count: 120, built_at: '2026-12-01' },
+    } as never);
+
+    renderPage();
+    await screen.findByLabelText('选择 alpha-model');
+    await selectModel('alpha-model');
+    await selectModel('beta-model');
+    const dialog = await openDialog('fingerprint');
+    await waitFor(() => expect(within(dialog).getByTestId(`batch-fp-bank-state`)).toHaveTextContent('指纹库就绪'));
+    fireEvent.change(within(dialog).getByLabelText('并发数'), { target: { value: '1' } });
+    fireEvent.click(within(dialog).getByTestId('batch-run'));
+
+    await waitFor(() => expect(within(dialog).getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveTextContent('指纹一致'));
+    expect(within(dialog).getByTestId(`batch-status-${KEY_BETA}`)).toHaveTextContent('排队中');
+
+    fireEvent.click(within(dialog).getByTestId('batch-abort'));
+
+    await waitFor(() => expect(within(dialog).getByTestId(`batch-status-${KEY_BETA}`)).toHaveTextContent('已中止'));
+    expect(within(dialog).getByTestId(`batch-status-${KEY_BETA}`)).not.toHaveTextContent('待检测');
+    expect(within(dialog).getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveTextContent('指纹一致');
+    expect(within(dialog).getByTestId('batch-stats')).toHaveTextContent('一致 1');
+    expect(within(dialog).getByTestId('batch-stats')).toHaveTextContent('已中止 1');
+    expect(within(dialog).getByTestId('batch-progress')).toHaveTextContent('1/2 (50%)');
+    expect(within(dialog).queryByTestId('batch-abort')).toBeNull();
   });
 });
