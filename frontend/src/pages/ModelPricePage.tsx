@@ -1,7 +1,8 @@
 /**
- * ModelPricePage —— 「模型价格」页（登录可见；管理员可在此行内改价）。
+ * ModelPricePage —— 「模型广场」页（路由 /pricing；登录可见；管理员可在此行内改价）。
+ * 菜单与页面标题按 new-api「模型广场」对齐；Keys 页内嵌 tab 仍叫「模型价格」。
  *
- * ## 数据来源（2026-12：后端 CNY / 百万 token + 双计价）
+ * ## 数据来源（2026-12：后端 CNY / 百万 token + 双计价；模型广场附加字段可缺）
  *
  * `GET /api/pricing/public`（`api.getPublicPricing()`，登录可见；契约见
  * `api/endpoints/pricing.ts` 头注）。后端 raw 价现为 **CNY 基准**：
@@ -22,10 +23,25 @@
  * **换算不触发重新请求**：整份快照一次拉取，显示货币是纯展示维度，
  * queryKey 固定 `['pricing', 'public']`，切换货币零网络开销。
  *
- * ## 布局
+ * ## 布局（模型广场 new-api 对照）
  *
- * 搜索与币种始终可用；常用计价类型切换在结果上方，缓存和排序按需展开。
- * 桌面保留可横向比较的表格，手机按模型分卡呈现。
+ * - 工具栏：搜索（名称 + 厂商 + 能力 + 标签 + 端点）+ 币种 + 排序 + 表格/卡片视图
+ *   切换 + 「筛选」开合（默认收起，aria-expanded 同步）+ 「重置高级筛选」；
+ *   管理员另有「模型广场排序」设置入口（弹窗内请求 `GET/PUT /api/pricing/model-square`，
+ *   旧后端 404 时显式标「暂不可用」，不伪造设置）。
+ * - 左侧筛选栏（`hidden` 切换；窄屏堆叠）：缓存价 / 能力 / 上下文长度 / 厂商 / 标签 /
+ *   端点 —— 新字段旧后端缺失时整组不渲染（优雅降级）。
+ * - 计价类型分段（全部/按量/按次/免费）常驻结果上方。
+ * - **视图**：默认表格（保留可横向比较的全部能力）；卡片网格复用同一套徽标、
+ *   双计价单元格、能力/上下文/厂商/标签/端点、真实性能徽标（无数据明示
+ *   「性能统计：暂无数据」）与管理员操作。视图持久化在 `mpg:view`（独立于
+ *   `mpg:display`，不改其币种/单位 JSON 形状）。
+ * - **详情抽屉**（表格「详情」按钮 / 卡片「详情」按钮）：概览（价格明细 / 倍率与
+ *   官方价）、能力与上下文（vendor / context / max_output_tokens / capabilities /
+ *   tags / endpoints）、性能与可用性（`GET /api/pricing/perf-metrics?model=..&hours=24`
+ *   真实统计；样本不足 / 不可用 / 失败一律明示「暂无数据」；模型广场可见性来自
+ *   `square_state` / `listed` / `priced`）。
+ * - 表格内联展开行与行内编辑、移动端 td 卡片化保持原行为。
  *
  * ## 缓存价显示（用户核心诉求：别再藏起来）
  *
@@ -79,7 +95,8 @@
  *   含 `count_price` 与 `official_*` —— 官方价必须随请求回传，否则后端整条 upsert
  *   会把它清空、折扣徽标消失）成功后 `invalidateQueries(['pricing','public'])`。
  *   每行另有「上架/下架」按钮（调 `upsertModelPrice` 传 `listed` + 现有价格与
- *   `official_*`）；悬空定价行改为「删除定价」（`DELETE /api/pricing/:model`，二次确认）。
+ *   `official_*`；语义即在模型广场「显示/隐藏」）；悬空定价行改为「删除定价」
+ *   （`DELETE /api/pricing/:model`，二次确认）。
  *   下架行灰显 + 标「已下架」。数据源即公开定价本身：管理员视角下 `listed=false`
  *   的模型仍下发且带 `listed` 字段（普通用户视角已被后端过滤）。
  * - **非管理员**：极简三列 —— 模型 | 按量价 | 按次价（缓存价直接可见，不再藏进
@@ -92,15 +109,18 @@
  * `embedded` 为 true 时隐藏自身 PageHeader（宿主页已有标题），其余行为不变 ——
  * 全站只保留这一套客户价格实现，规则/展示不再分叉。
  *
- * 货币/单位选择持久化在 localStorage `mpg:display`（缺省 USD / 1M）。
- * 排序：默认按输入价升序；混合计价类型视图下价格排序禁用（量纲不可比），
- * 排序控件退化为模型名升序。移动端（≤767px）表格卡片化靠 td 的 `data-col` 列名。
+ * 排序：后端下发 `model_order.recommended` 时默认「推荐排序」，否则默认输入价升序；
+ * 服务端名次（recommended / requests / tokens）未列出的模型排最后并按名称；
+ * 混合计价类型视图下价格排序禁用（量纲不可比），退化为模型名升序；免费恒置顶。
+ * 移动端（≤767px）表格卡片化靠 td 的 `data-col` 列名。
  */
-import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp, Coins, RefreshCw, Search, X } from 'lucide-react';
+import {
+  ArrowUpDown, ChevronDown, ChevronUp, Coins, Copy, Info, LayoutGrid, List,
+  RefreshCw, RotateCcw, Search, SlidersHorizontal, X,
+} from 'lucide-react';
 import { api } from '../api';
 import type {
   PricingCatalogEntry,
@@ -110,6 +130,7 @@ import type {
   PricingConflictRollbackResult,
   PublicPricingModel,
   SalesPricingModel,
+  ModelPerfSummaryRow,
 } from '../api/endpoints/pricing';
 import { Badge, Button, EmptyState, Modal, SkeletonTable, Switch } from '../components/ui';
 import PageHeader from '../components/PageHeader';
@@ -118,187 +139,92 @@ import AccountQuoteDialog from '../components/AccountQuoteDialog';
 import PricingValueBatch, { indexRawModelRatios } from '../components/PricingValueBatch';
 import PricingListingBatch, { isCompleteListingRecord } from '../components/PricingListingBatch';
 import SalesPricingRelationships from '../components/SalesPricingRelationships';
+import ModelSquareCard from '../components/pricing/ModelSquareCard';
+import ModelSquareDrawer from '../components/pricing/ModelSquareDrawer';
+import ModelSquareOrderDialog from '../components/pricing/ModelSquareOrderDialog';
 import { useToast } from '../components/Toast';
-import { formatPriceNumber, PER_MILLION_SCALE, discountRatio, formatDiscount } from '../lib/pricingUnits';
+import { formatPriceNumber } from '../lib/pricingUnits';
 import { isAdmin } from '../lib/utils';
 import { formatNumber } from '../lib/format';
 import { copyText } from '../lib/clipboard';
+import {
+  applyRatios,
+  buildRankIndex,
+  capabilityLabel,
+  CONTEXT_BUCKETS,
+  contextBucketOf,
+  countPriceOf,
+  currencySymbol,
+  DEFAULT_FX_RATE_CNY,
+  formatMetricValue,
+  hasCachePrice,
+  isCustomerVisible,
+  isDelisted,
+  isFreeForBillingMode,
+  isFreeModel,
+  isOneZheDeal,
+  isRankSortKey,
+  isUnpriced,
+  matchesContextFilter,
+  modelOrderList,
+  normalizeBillingMode,
+  normalizeGroupRatio,
+  officialDealOf,
+  officialPayloadOf,
+  persistView,
+  priceFormulaTitle,
+  priceTypeOf,
+  rankOf,
+  ratioNoteText,
+  readPersistedView,
+  rowModelRatio,
+  toDisplayPrice,
+  type BillingMode,
+  type ContextBucket,
+  type ModelSquareView,
+  type PriceType,
+  type RankSortKey,
+  type TokenUnit,
+} from '../lib/model-square';
 import './ModelPricePage.css';
 
-/** 计价方式三态（后端 `price_type`，未知/缺省按 token，与后端默认一致）。 */
-export type PriceType = 'token' | 'count' | 'free';
+// 纯函数 / 口径从 lib/model-square 搬出后仍从本模块 re-export（既有测试与调用方路径不变）。
+export {
+  applyGroupRatio,
+  applyRatios,
+  CAPABILITY_LABELS,
+  capabilityLabel,
+  contextBucketOf,
+  countPriceOf,
+  currencySymbol,
+  formatDiscountLabel,
+  hasCachePrice,
+  isCustomerVisible,
+  isDelisted,
+  isFreeModel,
+  isOneZheDeal,
+  isUnpriced,
+  isZeroTokenPrice,
+  matchesContextFilter,
+  normalizeBillingMode,
+  normalizeGroupRatio,
+  normalizeModelRatio,
+  officialDealOf,
+  priceTypeOf,
+  rowModelRatio,
+  toDisplayPrice,
+  unitScaleFromMillion,
+} from '../lib/model-square';
 
-/** Token 展示单位：1m（后端原口径，每百万）/ 1k（每千 = 每百万 ÷ 1000）。 */
-export type TokenUnit = '1k' | '1m';
-
-/** 可排序的列。 */
-export type SortKey = 'model' | 'input' | 'output';
+/** 可排序的列：模型名 / 服务端排序（推荐 / 请求最多 / Token 最多）/ 输入价 / 输出价。 */
+export type SortKey = 'model' | 'input' | 'output' | RankSortKey;
 export type SortDir = 'asc' | 'desc';
-
-/** 用户当前订阅的计费方式（公开定价顶层 `user_billing_mode`；缺省按量）。 */
-export type BillingMode = 'token' | 'count';
 
 /**
  * 价格页行数据 = 公开定价模型 + 前端合成字段：
  * `catalog_only` 表示价格目录有记录、当前公开快照无对应行；不是渠道状态。
  */
 export type PriceRow = PublicPricingModel & { catalog_only?: boolean; price_conflict?: boolean };
-
-/** 归一计价类型：未知/缺省按 token。 */
-export function priceTypeOf(raw: string | undefined | null): PriceType {
-  if (raw === 'count') return 'count';
-  if (raw === 'free') return 'free';
-  return 'token';
-}
-
-/** 归一 `user_billing_mode`：只认 'count'，其余（缺失 / 未知 / 旧后端）按 token。 */
-export function normalizeBillingMode(raw: string | null | undefined): BillingMode {
-  return raw === 'count' ? 'count' : 'token';
-}
-
-/**
- * 「有缓存价」判据：`cache_price` 非空、有限且 > 0。
- * 0 / null / 缺失都视为「未配置缓存价」（筛选与 hover 提示口径一致）。
- */
-export function hasCachePrice(row: PublicPricingModel): boolean {
-  const v = row.cache_price;
-  return v != null && Number.isFinite(v) && v > 0;
-}
-
-/**
- * 按次价（CNY / 次）解析：
- * - 优先 `effective_count_price`（t1 新增：有 `count_price` 时即该值；null 表示
- *   「按全局固定额度计费」）；
- * - 回退 `count_price`（旧后端未下发 effective 字段时的兼容口径）；
- * - **绝不回退 `input_price`**：count 型无 count_price 时后端真实扣的是全局固定额度
- *   （`billing_flat_quota`），把 input_price 当价格展示会让客户看到 ¥0 却按固定额度扣费；
- * - 其余（token 型未配按次价 / free / 无值）→ null（界面显示占位）。
- */
-export function countPriceOf(row: PublicPricingModel): number | null {
-  const effective = (row as { effective_count_price?: number | null }).effective_count_price;
-  if (effective != null && Number.isFinite(effective)) return effective;
-  if (row.count_price != null && Number.isFinite(row.count_price)) return row.count_price;
-  return null;
-}
-
-/**
- * 当前用户组倍率（A 方案：顶层 `user_group_ratio`，取不到按 1.0）。
- * 非有限 / 负数一律按 1.0 降级（只显示基准价，不报错）。
- */
-export function normalizeGroupRatio(raw: number | null | undefined): number {
-  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : 1;
-}
-
-/**
- * 模型倍率（每行 `model_ratio`，后端 2026-12 新增）：非有限 / 负数 / 缺失按 1.0。
- * 未定价行的后端值为 null —— 与「倍率 1」同义（管理员视图没有价格可换算）。
- */
-export function normalizeModelRatio(raw: number | null | undefined): number {
-  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : 1;
-}
-
-/** 行模型倍率（缺省 1.0）。 */
-export function rowModelRatio(row: PublicPricingModel): number {
-  return normalizeModelRatio(row.model_ratio);
-}
-
-/**
- * 实付价 = 基准价 × 模型倍率 × 本组倍率（与数据面计费同构：
- * `src/pricing/mod.rs` 的 `base * model_ratio * group_ratio`）。
- * 基准价缺失返回 null（界面显示「—」）。
- */
-export function applyRatios(
-  base: number | null,
-  modelRatio: number,
-  groupRatio: number,
-): number | null {
-  if (base == null || !Number.isFinite(base)) return null;
-  return base * modelRatio * groupRatio;
-}
-
-/** 分组实付价 = 基准价 × 本组倍率（保留旧签名；等价于模型倍率 = 1）。 */
-export function applyGroupRatio(base: number | null, ratio: number): number | null {
-  return applyRatios(base, 1, ratio);
-}
-
-/** 「官方价 1 折」判定目标比率与容差：售价 / 官方价 ≈ 0.1（±0.005 → 1 折，保留醒目样式）。 */
-const OFFICIAL_DEAL_RATIO = 0.1;
-const OFFICIAL_DEAL_TOLERANCE = 0.005;
-
-/**
- * 折扣比率 → 当前语言表述（zh「1 折」/ en「10%」）。
- * 折扣徽标渲染走这里；`pricingUnits.formatDiscount` 仍是中文口径（管理端复用）。
- */
-export function formatDiscountLabel(ratio: number, language = 'zh'): string {
-  if (language.toLowerCase().startsWith('zh')) return formatDiscount(ratio);
-  const percent = Math.round(ratio * 1000) / 10;
-  return `${formatPriceNumber(percent)}%`;
-}
-
-/** 是否为「1 折」醒目档（0.095–0.105）；其余折扣用普通样式徽标。 */
-export function isOneZheDeal(ratio: number): boolean {
-  return Math.abs(ratio - OFFICIAL_DEAL_RATIO) <= OFFICIAL_DEAL_TOLERANCE;
-}
-
-/**
- * 官方价折扣徽标数据：**任意有效折扣**（0 < 实付价 / 官方价 < 1）都返回
- * `{ ratio, label }`，否则 null。
- *
- * - 实付价 = 基准价 × 模型倍率 × 本组倍率（与 PP-01 同口径；官方价是参考价，只比实付）；
- * - 只对 token 型生效：官方价单位是「元 / 百万 token」，count 型（元/次）与 free
- *   量纲不同 / 免费不是折扣，均不显示；
- * - 免费、无官方价、不低于官方价（ratio ≥ 1）、0 价（ratio = 0）都不显示；
- * - 依次比对输入 / 输出 / 缓存价，任一命中即返回；1 折（0.095–0.105）保留醒目样式。
- */
-export function officialDealOf(
-  row: PublicPricingModel,
-  groupRatio = 1,
-  language = 'zh',
-): { ratio: number; label: string } | null {
-  if (priceTypeOf(row.price_type) !== 'token') return null;
-  const factor = rowModelRatio(row) * normalizeGroupRatio(groupRatio);
-  const pairs: Array<[number | null | undefined, number | null | undefined]> = [
-    [row.input_price, row.official_input_price],
-    [row.output_price, row.official_output_price],
-    [row.cache_price, row.official_cache_price],
-  ];
-  for (const [our, official] of pairs) {
-    const ourEffective = our == null || !Number.isFinite(our) ? null : our * factor;
-    const ratio = discountRatio(ourEffective, official);
-    if (ratio == null) continue;
-    if (ratio > 0 && ratio < 1) {
-      return { ratio, label: formatDiscountLabel(ratio, language) };
-    }
-  }
-  return null;
-}
-
-/**
- * token 型「实际按 0 计费」判据（PP-13，与 ModelPriceTable / ModelManage 对齐）：
- * 输入/输出全 0、无缓存价、且未配正的按次价 → 显示「免费」而不是 ¥0。
- * **双计价例外**：配了正按次价的模型对按次套餐仍收费，不能标免费。
- */
-export function isZeroTokenPrice(row: PublicPricingModel): boolean {
-  if (priceTypeOf(row.price_type) !== 'token') return false;
-  const input = row.input_price;
-  const output = row.output_price;
-  const count = countPriceOf(row);
-  return (
-    input === 0 &&
-    output === 0 &&
-    !hasCachePrice(row) &&
-    !(count != null && count > 0)
-  );
-}
-
-/**
- * 免费判据（价格单元格与模型名徽标**同口径**）：free 型，或 token 零计费
- * （`isZeroTokenPrice`）。价格单元格与模型名旁的「免费」徽标都走这里，避免两处
- * 判定分裂。未定价行由调用方先用 `isUnpriced` 排除（无价 ≠ 免费）。
- */
-export function isFreeModel(row: PublicPricingModel): boolean {
-  return priceTypeOf(row.price_type) === 'free' || isZeroTokenPrice(row);
-}
 
 /** 管理员行内编辑表单的当前草稿（构造预览行用；全部为输入框原始字符串）。 */
 export interface PriceEditDraft {
@@ -464,59 +390,6 @@ export function buildEditPreviewRow(
   };
 }
 
-/** 行是否已下架（`listed===false`；旧后端不下发该字段按上架处理）。 */
-export function isDelisted(row: PublicPricingModel): boolean {
-  return row.listed === false;
-}
-
-/**
- * 行是否「未定价」：供应商新增模型自动生成的同名默认映射、尚未配价（仅管理员可见）。
- * 优先认后端 `priced===false`；旧后端无该字段时回退判据 —— 无计价类型且三项价全空。
- */
-export function isUnpriced(row: PublicPricingModel): boolean {
-  if (row.priced === false) return true;
-  if (row.priced === true) return false;
-  return (
-    row.price_type == null &&
-    row.input_price == null &&
-    row.output_price == null &&
-    row.count_price == null
-  );
-}
-
-/**
- * 客户可见判据（前端防御层）：**已定价且已上架**。
- *
- * 后端公开定价对普通用户已按同一判据过滤；这里再兜一层，防止旧后端 / 后端回归
- * 把 `priced=false`（未定价）或 `listed=false`（已下架）的行下发给客户。旧后端
- * 不下发这两字段时 `isUnpriced` / `isDelisted` 的兼容判据按「可见」处理，不会误伤。
- */
-export function isCustomerVisible(row: PublicPricingModel): boolean {
-  return !isUnpriced(row) && !isDelisted(row);
-}
-
-/**
- * 行上的官方价三字段（原值回传；缺失 = null）。
- * 后端 `upsertModelPrice` 是整条替换（未传 = 写 null），因此所有价格写入
- * （编辑保存 / 设为免费 / 上下架）都必须带上，否则官方价会被静默清空。
- */
-function officialPayloadOf(row: PublicPricingModel): {
-  official_input_price: number | null;
-  official_output_price: number | null;
-  official_cache_price: number | null;
-} {
-  return {
-    official_input_price: row.official_input_price ?? null,
-    official_output_price: row.official_output_price ?? null,
-    official_cache_price: row.official_cache_price ?? null,
-  };
-}
-
-function isFreeForBillingMode(row: PublicPricingModel, billingMode: BillingMode): boolean {
-  if (isUnpriced(row)) return false;
-  return billingMode === 'count' ? priceTypeOf(row.price_type) === 'free' : isFreeModel(row);
-}
-
 /**
  * 模型名单元格：展开箭头 + 名称（ellipsis，title 全名）+ 徽标。
  * - 免费徽标只针对当前套餐；按次套餐不会把按量免费当作免费调用；
@@ -528,16 +401,17 @@ function isFreeForBillingMode(row: PublicPricingModel, billingMode: BillingMode)
  * `displayRow` 为「用于计算徽标」的行数据：编辑中的行传入预览行（表单实时值），
  * 其余行与 `row` 相同；展示标记（未定价 / 已下架 / 无渠道）恒取原 `row`。
  */
-function renderModelCell(
+/**
+ * 模型徽标（表格 / 卡片 / 详情抽屉共用同一套判据）：
+ * 免费、官方价折扣（任意有效折扣；≈1 折醒目）、仅定价目录、未定价、已下架。
+ */
+function renderModelBadges(
   row: PublicPricingModel,
-  isOpen: boolean,
-  onToggle: () => void,
-  compare: ReactNode,
+  displayRow: PublicPricingModel,
   t: (key: string, opts?: Record<string, unknown>) => string,
   billingMode: BillingMode,
   groupRatio = 1,
   language = 'zh',
-  displayRow: PublicPricingModel = row,
 ): ReactNode {
   const unpriced = isUnpriced(row);
   const free = !unpriced && isFreeForBillingMode(displayRow, billingMode);
@@ -546,19 +420,7 @@ function renderModelCell(
   const delisted = isDelisted(row);
   const catalogOnly = (row as PriceRow).catalog_only === true;
   return (
-    <div className="mpg-model-cell">
-      {compare}
-      <button
-        type="button"
-        className="mpg-model-toggle"
-        onClick={onToggle}
-        aria-expanded={isOpen}
-      >
-        {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-        <span className="mpg-model" title={row.model_name}>
-          {row.model_name}
-        </span>
-      </button>
+    <>
       {free && <span className="mpg-free-badge">{t('免费')}</span>}
       {deal && (
         <span
@@ -573,67 +435,42 @@ function renderModelCell(
       {catalogOnly && <span className="mpg-nochannel-tag">{t('仅定价目录')}</span>}
       {unpriced && <span className="mpg-unpriced-tag">{t('未定价')}</span>}
       {!unpriced && delisted && <span className="mpg-delisted-tag">{t('已下架')}</span>}
+    </>
+  );
+}
+
+function renderModelCell(
+  row: PublicPricingModel,
+  isOpen: boolean,
+  onToggle: () => void,
+  compare: ReactNode,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+  billingMode: BillingMode,
+  groupRatio = 1,
+  language = 'zh',
+  displayRow: PublicPricingModel = row,
+): ReactNode {
+  return (
+    <div className="mpg-model-cell">
+      {compare}
+      <button
+        type="button"
+        className="mpg-model-toggle"
+        onClick={onToggle}
+        aria-expanded={isOpen}
+      >
+        {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        <span className="mpg-model" title={row.model_name}>
+          {row.model_name}
+        </span>
+      </button>
+      {renderModelBadges(row, displayRow, t, billingMode, groupRatio, language)}
     </div>
   );
 }
 
-/**
- * 每百万 → 目标单位缩放：1M = ×1，1K = ÷1000。
- *
- * **方向注意**：后端 raw 价已是「每 1M token」（2026-12 重标定），故 1M 原样、
- * 1K 缩小 1000 倍 —— 与旧的 `unitScale`（1k=1 / 1m=×1000）方向相反，别沿用。
- */
-export function unitScaleFromMillion(unit: TokenUnit): number {
-  return unit === '1m' ? 1 : 1 / PER_MILLION_SCALE;
-}
-
-/**
- * 后端 CNY 基准价 → 展示价。
- *
- * - `cny`：后端 raw 值 —— token 时 **CNY / 百万 token**，count 时 **CNY / 次**；
- * - `fxRate`：1 USD = ? CNY（用于 USD 视图换算；CNY 视图不参与计算）；
- * - `currency`：'CNY'（缺省）恒原值；'USD' = cny ÷ fxRate；
- * - `skipUnit`：按次价与 token 单位无关，置 true 时不按 1K/1M 缩放；
- * - token 视图再按 `unitScaleFromMillion`（1M=×1、1K=÷1000）缩放。
- *
- * 缺失 / 非有限值返回 null —— 界面显示「—」，**不把缺价显示成 0**。
- * USD 视图下 fxRate 非法（≤0 / 非有限）也返回 null，避免除零。
- */
-export function toDisplayPrice(
-  cny: number | null | undefined,
-  fxRate: number,
-  unit: TokenUnit,
-  skipUnit = false,
-  currency = 'CNY',
-): number | null {
-  if (cny == null || !Number.isFinite(cny)) return null;
-  let base = cny;
-  if (currency === 'USD') {
-    if (!Number.isFinite(fxRate) || fxRate <= 0) return null;
-    base = cny / fxRate;
-  }
-  return skipUnit ? base : base * unitScaleFromMillion(unit);
-}
-
-/** 常见币种符号；未收录的币种回落为「代码 + 空格」。JPY 用「JP¥」与人民币区分（P2-3）。 */
-const CURRENCY_SYMBOLS: Record<string, string> = {
-  USD: '$',
-  CNY: '¥',
-  EUR: '€',
-  JPY: 'JP¥',
-  GBP: '£',
-  HKD: 'HK$',
-};
-
-export function currencySymbol(code: string): string {
-  return CURRENCY_SYMBOLS[code] ?? `${code} `;
-}
-
 /** 展示偏好（货币/单位）持久化键；值为 JSON `{ currency, unit }`（P2-2）。 */
 const DISPLAY_STORE_KEY = 'mpg:display';
-
-/** 人民币缺省汇率（1 USD = 7.3 CNY）：后端未配置（0/缺失）时展示层兜底。 */
-const DEFAULT_FX_RATE_CNY = 7.3;
 
 /** 计价类型筛选档位（分段控件）。 */
 const PRICE_TYPE_OPTIONS: Array<['all' | PriceType, string]> = [
@@ -648,6 +485,13 @@ const PRICE_STATES = [
   ['delisted', '已下架'], ['catalog', '仅定价目录'], ['conflict', '待核对'],
 ] as const;
 type PriceState = typeof PRICE_STATES[number][0];
+
+/** 上下文长度档位标签（i18n key 即字面量）。 */
+const CONTEXT_BUCKET_LABELS: Record<Exclude<ContextBucket, 'all'>, string> = {
+  '128k': '≥ 128K',
+  '32k': '32K–128K',
+  small: '< 32K',
+};
 
 const SAVED_SOURCE_FILTERS = [
   ['all', '全部渠道状态'],
@@ -807,72 +651,6 @@ function readPersistedDisplay(): { currency: DisplayCurrency; unit: TokenUnit } 
   } catch {
     return fallback;
   }
-}
-
-/** 实付价 hover 公式：只对非 1 的因子出文案（模型倍率 / 本组倍率）。 */
-function priceFormulaTitle(
-  base: number,
-  symbol: string,
-  modelRatio: number,
-  groupRatio: number,
-  effective: number,
-  t: (key: string, opts?: Record<string, unknown>) => string,
-): string {
-  const baseText = `${symbol}${formatPriceNumber(base)}`;
-  const effectiveText = `${symbol}${formatPriceNumber(effective)}`;
-  if (modelRatio !== 1 && groupRatio !== 1) {
-    return t(
-      '基准价 {{base}} × 模型倍率 {{modelRatio}} × 本组倍率 {{groupRatio}} = 实付 {{effective}}',
-      {
-        base: baseText,
-        modelRatio: formatPriceNumber(modelRatio),
-        groupRatio: formatPriceNumber(groupRatio),
-        effective: effectiveText,
-      },
-    );
-  }
-  if (modelRatio !== 1) {
-    return t('基准价 {{base}} × 模型倍率 {{ratio}} = 实付 {{effective}}', {
-      base: baseText,
-      ratio: formatPriceNumber(modelRatio),
-      effective: effectiveText,
-    });
-  }
-  return t('基准价 {{base}} × 本组倍率 {{ratio}} = 实付 {{effective}}', {
-    base: baseText,
-    ratio: formatPriceNumber(groupRatio),
-    effective: effectiveText,
-  });
-}
-
-/** 实付价说明小字：模型倍率 / 本组倍率哪个 ≠1 就标哪个。 */
-function ratioNoteText(
-  modelRatio: number,
-  groupRatio: number,
-  groupName: string,
-  t: (key: string, opts?: Record<string, unknown>) => string,
-): string {
-  if (modelRatio !== 1 && groupRatio !== 1) {
-    return groupName
-      ? t('实付价 · 模型倍率 ×{{modelRatio}} · {{group}} ×{{groupRatio}}', {
-          modelRatio: formatPriceNumber(modelRatio),
-          group: groupName,
-          groupRatio: formatPriceNumber(groupRatio),
-        })
-      : t('实付价 · 模型倍率 ×{{modelRatio}} · 本组 ×{{groupRatio}}', {
-          modelRatio: formatPriceNumber(modelRatio),
-          groupRatio: formatPriceNumber(groupRatio),
-        });
-  }
-  if (modelRatio !== 1) {
-    return t('实付价 · 模型倍率 ×{{ratio}}', { ratio: formatPriceNumber(modelRatio) });
-  }
-  return groupName
-    ? t('实付价 · {{group}} ×{{ratio}}', {
-        group: groupName,
-        ratio: formatPriceNumber(groupRatio),
-      })
-    : t('实付价 · 本组 ×{{ratio}}', { ratio: formatPriceNumber(groupRatio) });
 }
 
 // Keep price formatting independent of search, expanded details and edit drafts.
@@ -1050,24 +828,6 @@ export interface ModelPricePageProps {
   modelPreset?: string;
 }
 
-/** 后端能力键 → 本地化标签（PP-36：中文界面不再直出 tools/vision 等英文键）。 */
-const CAPABILITY_LABELS: Record<string, string> = {
-  chat: '对话',
-  vision: '图片识别',
-  video: '视频识别',
-  tools: '工具调用',
-  reasoning: '支持思考',
-  embedding: '向量嵌入',
-  rerank: '重排序',
-  image: '图像生成',
-};
-
-/** 能力标签渲染文案：已知键走 i18n，未知键原样（不吞信息）。 */
-function capabilityLabel(cap: string, t: (key: string) => string): string {
-  const key = CAPABILITY_LABELS[cap];
-  return key ? t(key) : cap;
-}
-
 /**
  * 展开详情的「官方价」对照行（PP-06）：
  * - 官方价是 CNY / 百万 token 的参考价，按当前货币换算、**不乘任何倍率**；
@@ -1125,11 +885,27 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [quoteModel, setQuoteModel] = useState<string | null>(null);
   const [quoteComparison, setQuoteComparison] = useState<string | null>(null);
   const [capability, setCapability] = useState('');
+  // 模型广场（new-api 对照）新增筛选维度；对应字段旧后端缺失时选项为空、筛选控件不渲染。
+  const [contextFilter, setContextFilter] = useState<ContextBucket>('all');
+  const [vendorFilter, setVendorFilter] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
+  const [endpointFilter, setEndpointFilter] = useState('');
 
   // 展示偏好持久化（P2-2）：初始从 localStorage 读币种；**单位恒为每百万 Token**。
   const [persistedDisplay] = useState(readPersistedDisplay);
   const [currency, setCurrency] = useState(persistedDisplay.currency);
   const unit: TokenUnit = '1m';
+  // 视图模式（卡片/表格）：独立持久化键 mpg:view（不改 mpg:display 的 JSON 形状），默认表格。
+  const [viewMode, setViewMode] = useState<ModelSquareView>(readPersistedView);
+  // 左侧筛选栏开合：默认收起（与旧 FilterDisclosure 一致）；按钮在工具栏，aria-expanded 同步。
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterToggleRef = useRef<HTMLButtonElement>(null);
+  // 模型详情抽屉（右侧 Sheet）当前模型名；null = 关闭。
+  const [drawerModel, setDrawerModel] = useState<string | null>(null);
+  // 管理员「模型广场排序」设置弹窗（仅打开时请求接口，旧后端不支持则显式标不可用）。
+  const [squareModalOpen, setSquareModalOpen] = useState(false);
+  // 用户是否主动改过排序：未改过且后端下发 model_order.recommended 时默认「推荐排序」。
+  const sortUserSet = useRef(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [compareOnly, setCompareOnly] = useState(false);
   const [query, setQuery] = useState(modelPreset);
@@ -1140,7 +916,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [cacheFilter, setCacheFilter] = useState<'all' | 'has' | 'missing'>('all');
   const [priceState, setPriceState] = useState<PriceState>('all');
   const [savedSourceFilter, setSavedSourceFilter] = useState<SavedSourceFilter>('all');
-  // 默认按输入价升序：最便宜在前（P1-3）；混合计价视图下失效（见 priceSortDisabled）
+  // 默认按输入价升序：最便宜在前（P1-3）；混合计价视图下失效（见 priceSortDisabled）；
+  // 后端提供 model_order.recommended 时默认切到「推荐排序」。
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: 'input', dir: 'asc' });
   const [expanded, setExpanded] = useState<string | null>(null);
   useEffect(() => {
@@ -1154,6 +931,11 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     setCacheFilter('all');
     setPriceState('all');
     setSavedSourceFilter('all');
+    setContextFilter('all');
+    setVendorFilter('');
+    setTagFilter('');
+    setEndpointFilter('');
+    setDrawerModel(null);
     setExpanded(null);
   }, [modelPreset]);
 
@@ -1476,6 +1258,24 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     [data],
   );
 
+  // 服务端模型广场排序（model_order，本波新增；旧后端缺失 → 空数组 → 选项不渲染）。
+  const modelOrder = data?.data?.model_order;
+  const recommendedOrder = useMemo(() => modelOrderList(modelOrder, 'recommended'), [modelOrder]);
+  const requestsOrder = useMemo(() => modelOrderList(modelOrder, 'requests'), [modelOrder]);
+  const tokensOrder = useMemo(() => modelOrderList(modelOrder, 'tokens'), [modelOrder]);
+  const hasRecommended = recommendedOrder.length > 0;
+  const hasRequestsRank = requestsOrder.length > 0;
+  const hasTokensRank = tokensOrder.length > 0;
+  const rankIndexes = useMemo(() => ({
+    recommended: buildRankIndex(recommendedOrder),
+    requests: buildRankIndex(requestsOrder),
+    tokens: buildRankIndex(tokensOrder),
+  }), [recommendedOrder, requestsOrder, tokensOrder]);
+  // 未主动改过排序且后端下发推荐顺序 → 默认「推荐排序」（new-api 口径）；测试夹具无 model_order 时仍为输入价升序。
+  useEffect(() => {
+    if (hasRecommended && !sortUserSet.current) setSort({ key: 'recommended', dir: 'asc' });
+  }, [hasRecommended]);
+
   // 汇率（1 USD = ? CNY）：与显示币种无关，恒取 CNY 汇率；后端未配置（0/缺失）兜底 7.3。
   // USD 视图按 cny ÷ fx 换算（见 toDisplayPrice），CNY 视图不参与该汇率计算。
   const cnyRate = currencies.CNY;
@@ -1548,15 +1348,49 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   );
 
   const capabilityOptions = useMemo(() => Array.from(new Set(baseRows.flatMap(row => row.capabilities ?? []))).sort(), [baseRows]);
+  // 新增维度（vendor / tags / endpoints / context）：只基于当前可见行派生；空则界面不渲染对应筛选项。
+  const vendorOptions = useMemo(
+    () => Array.from(new Set(baseRows.map(row => (typeof row.vendor === 'string' ? row.vendor.trim() : '')).filter(Boolean))).sort(),
+    [baseRows],
+  );
+  const tagOptions = useMemo(
+    () => Array.from(new Set(baseRows.flatMap(row => (Array.isArray(row.tags) ? row.tags : []).filter(tag => typeof tag === 'string' && tag)))).sort(),
+    [baseRows],
+  );
+  const endpointOptions = useMemo(
+    () => Array.from(new Set(baseRows.flatMap(row => (Array.isArray(row.endpoints) ? row.endpoints : []).filter(path => typeof path === 'string' && path)))).sort(),
+    [baseRows],
+  );
+  const contextOptions = useMemo(() => {
+    const present = new Set(baseRows.map(row => contextBucketOf(row.context_length)).filter(Boolean));
+    return CONTEXT_BUCKETS.filter(bucket => present.has(bucket));
+  }, [baseRows]);
 
-  /** 搜索（模型名）+ 模型能力 + 计价类型 + 有缓存价 筛选后的可见行（排序前）。 */
+  /** 搜索（模型名 / 厂商 / 能力 / 标签 / 端点）+ 各筛选后的可见行（排序前）。 */
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     const terms = q.split(/\s+/);
     return baseRows.filter((m) => {
       if (capability && !m.capabilities?.includes(capability)) return false;
+      if (contextFilter !== 'all' && !matchesContextFilter(m.context_length, contextFilter)) return false;
+      if (vendorFilter && (typeof m.vendor !== 'string' || m.vendor.trim() !== vendorFilter)) return false;
+      if (tagFilter && !(Array.isArray(m.tags) && m.tags.includes(tagFilter))) return false;
+      if (endpointFilter && !(Array.isArray(m.endpoints) && m.endpoints.includes(endpointFilter))) return false;
       const name = m.model_name.toLowerCase();
-      if (q && (exactModel ? pricingNameKey(m.model_name) !== pricingNameKey(query) : !terms.every(term => name.includes(term)))) return false;
+      if (q) {
+        if (exactModel) {
+          if (pricingNameKey(m.model_name) !== pricingNameKey(query)) return false;
+        } else {
+          const haystack = [
+            name,
+            typeof m.vendor === 'string' ? m.vendor : '',
+            ...(m.capabilities ?? []),
+            ...(Array.isArray(m.tags) ? m.tags : []),
+            ...(Array.isArray(m.endpoints) ? m.endpoints : []),
+          ].join(' ').toLowerCase();
+          if (!terms.every(term => haystack.includes(term))) return false;
+        }
+      }
       if (admin && showAll && savedSourceFilter !== 'all') {
         const saved = savedSourceStatus(salesByName.get(pricingNameKey(m.model_name)));
         if (savedSourceFilter === 'no-candidate' ? !saved.noCandidate : !saved.unknownCost) return false;
@@ -1571,7 +1405,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       if (cacheFilter === 'missing' && (hasCachePrice(m) || priceTypeOf(m.price_type) !== 'token')) return false;
       return true;
     });
-  }, [baseRows, query, exactModel, priceType, cacheFilter, billingMode, admin, showAll, savedSourceFilter, salesByName, capability]);
+  }, [baseRows, query, exactModel, priceType, cacheFilter, billingMode, admin, showAll, savedSourceFilter, salesByName, capability, contextFilter, vendorFilter, tagFilter, endpointFilter]);
 
   const stateCounts = useMemo(() => {
     const counts = { all: matches.length, listed: 0, unpriced: 0, delisted: 0, catalog: 0, conflict: 0 };
@@ -1706,40 +1540,54 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const batchBlockedByEdit = savingModel !== null || listingModel !== null || editingModel !== null;
 
   /**
-   * 输入/输出价排序只适用于同口径的按量视图。
-   * 混合计价与纯按次视图均保留模型名排序，不用 input_price 的存储字段代替按次套餐费。
+   * 价格排序只适用于同口径的按量视图；服务端排序（推荐/请求最多/Token 最多）与模型名不受限。
+   * 混合计价与纯按次视图下价格排序退化为模型名升序，不用 input_price 的存储字段代替按次套餐费。
    */
   const visiblePriceTypes = useMemo(() => new Set(visibleRows.map(row => priceTypeOf(row.price_type))), [visibleRows]);
   const priceSortDisabled = visiblePriceTypes.size > 0 &&
     (visiblePriceTypes.size > 1 || !visiblePriceTypes.has('token'));
+  const isPriceSortKey = (key: SortKey): key is 'input' | 'output' => key === 'input' || key === 'output';
+  /** 实际生效的排序：不可用档位退化为模型名升序（稳定次序）。 */
+  const effectiveSort = useMemo<{ key: SortKey; dir: SortDir }>(() => {
+    const key = sort.key;
+    const available = key === 'recommended' ? hasRecommended
+      : key === 'requests' ? hasRequestsRank
+        : key === 'tokens' ? hasTokensRank
+          : key === 'input' || key === 'output' ? !priceSortDisabled
+            : true;
+    return available ? sort : { key: 'model', dir: 'asc' };
+  }, [priceSortDisabled, sort, hasRecommended, hasRequestsRank, hasTokensRank]);
 
-  /** 实际生效的排序：混合视图下价格排序退化为模型名升序（稳定次序）。 */
-  const effectiveSort = useMemo<{ key: SortKey; dir: SortDir }>(
-    () => (priceSortDisabled && sort.key !== 'model' ? { key: 'model', dir: 'asc' } : sort),
-    [priceSortDisabled, sort],
-  );
-
-  /** 排序（免费置顶 → 模型名 / 输入价 / 输出价；缺失价恒排最后）。 */
+  /** 排序（免费置顶 → 服务端名次 / 模型名 / 输入价 / 输出价；缺失值恒排最后）。 */
   const filtered = useMemo(() => {
     const dir = effectiveSort.dir === 'asc' ? 1 : -1;
+    const key = effectiveSort.key;
+    const rankSort = isRankSortKey(key);
+    const rankIndex = rankSort ? rankIndexes[key] : null;
     // 每行只算一次。全表共用同一币种和单位，换算不影响实付价的相对顺序。
     const ranked = visibleRows.map(row => {
       const unpriced = isUnpriced(row);
       const free = isFreeForBillingMode(row, billingMode);
-      const base = effectiveSort.key === 'input' ? row.input_price : row.output_price;
-      const price = effectiveSort.key === 'model' || unpriced
+      const base = key === 'input' ? row.input_price : row.output_price;
+      const price = key === 'model' || rankSort || unpriced
         ? null : applyRatios(base ?? null, rowModelRatio(row), groupRatio);
-      return { row, free, price };
+      const rank = rankIndex ? rankOf(rankIndex, row.model_name) : Number.POSITIVE_INFINITY;
+      return { row, free, price, rank };
     });
     ranked.sort((a, b) => {
       if (a.free !== b.free) return a.free ? -1 : 1;
-      if (effectiveSort.key === 'model') return a.row.model_name.localeCompare(b.row.model_name) * dir;
+      if (rankSort) {
+        // 名次恒升序；不在服务端名单里的模型排最后，同档按名称。
+        if (a.rank !== b.rank) return a.rank < b.rank ? -1 : 1;
+        return a.row.model_name.localeCompare(b.row.model_name);
+      }
+      if (key === 'model') return a.row.model_name.localeCompare(b.row.model_name) * dir;
       if (a.price == null) return b.price == null ? 0 : 1;
       if (b.price == null) return -1;
       return (a.price - b.price) * dir;
     });
     return ranked.map(item => item.row);
-  }, [visibleRows, effectiveSort, groupRatio, billingMode]);
+  }, [visibleRows, effectiveSort, groupRatio, billingMode, rankIndexes]);
 
   const isEmpty = !isLoading && !isError && data != null && filtered.length === 0;
 
@@ -1749,10 +1597,19 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     [filtered],
   );
 
+  /** 默认排序：有服务端推荐顺序用推荐，否则输入价升序（最便宜在前）。 */
+  const defaultSort = (): { key: SortKey; dir: SortDir } =>
+    hasRecommended ? { key: 'recommended', dir: 'asc' } : { key: 'input', dir: 'asc' };
+
   /** 搜索/筛选无命中时的空态引导——一键清除搜索与全部筛选。 */
   const resetFilters = (): void => {
-    setSort({ key: 'input', dir: 'asc' });
+    sortUserSet.current = true;
+    setSort(defaultSort());
     setCapability('');
+    setContextFilter('all');
+    setVendorFilter('');
+    setTagFilter('');
+    setEndpointFilter('');
     setQuery('');
     setExactModel('');
     setPriceType('all');
@@ -1760,6 +1617,17 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     setPriceState('all');
     setSavedSourceFilter('all');
     searchRef.current?.focus();
+  };
+  /** 重置高级筛选（缓存价/能力/上下文/厂商/标签/端点/排序），保留搜索、计价类型与币种。 */
+  const resetAdvancedFilters = (): void => {
+    sortUserSet.current = true;
+    setCacheFilter('all');
+    setCapability('');
+    setContextFilter('all');
+    setVendorFilter('');
+    setTagFilter('');
+    setEndpointFilter('');
+    setSort(defaultSort());
   };
 
   // 行计数（跟随搜索/筛选）：客户视图「共 N 个模型」；管理端开关打开后
@@ -1804,8 +1672,13 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
 
   /** 排序下拉 → sort 状态；混合视图下价格档位被禁用（option disabled）。 */
   const changeSort = (value: string): void => {
+    sortUserSet.current = true;
     if (value === 'model') {
       setSort({ key: 'model', dir: 'asc' });
+      return;
+    }
+    if (isRankSortKey(value)) {
+      setSort({ key: value, dir: 'asc' });
       return;
     }
     const dash = value.lastIndexOf('-');
@@ -1825,7 +1698,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       ? t('已保存候选为零') : t('采购成本未知或未核实')}</small>;
   };
 
-  const renderConflictRow = (row: PriceRow, colSpan: number) => {
+  const renderConflictContent = (row: PriceRow): ReactNode => {
     const conflictKey = pricingNameKey(row.model_name);
     const evidence = admin && showAll ? conflictingNames.get(conflictKey) : undefined;
     const apiConflict = admin && showAll ? conflictByKey.get(conflictKey) : undefined;
@@ -1845,162 +1718,173 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       ? apiConflict.candidates.find(candidate => candidate.storage_key === pickedStorageKey)
       : undefined;
     return (
-      <tr key={row.model_name}>
-        <td colSpan={colSpan} data-col={t('待核对')}>
-          <div className="mpg-conflict">
-            <strong className="mpg-model">{row.model_name}</strong>
-            {showAll && renderSavedSourceStatus(row)}
-            <span>{t('同名价格记录不一致。已暂停显示价格和编辑，请刷新后核对。')}</span>
-            {kind === 'same' && <p className="mpg-conflict-kind">{t('已保存候选的可见计价字段一致（仅名称大小写或空白可能不同）；未选择生效记录，未写入任何价格。')}</p>}
-            {kind === 'different' && <p className="mpg-conflict-kind">{t('已保存候选的可见计价字段存在差异；未选择生效记录，不展示未确认的生效价。')}</p>}
-            {apiConflict && (
-              <p className="mpg-conflict-kind">
-                {apiKind === 'same' ? t('字段一致') : apiKind === 'different' ? t('确有差异') : null}
-                {apiDiff.length > 0 && ` ${t('差异字段：{{fields}}', {
-                  fields: apiDiff.map(field => pricingFieldLabel(field, t)).join(', '),
-                })}`}
-              </p>
-            )}
-            {evidence && <div>
-              {[...evidence.reasons].map(reason => <div key={reason}>{t(reason)}</div>)}
-              {evidence.fields.length > 0 && t('公开快照与定价目录的不同字段：{{fields}}', {
-                fields: evidence.fields.map(field => t(PRICE_FIELD_LABELS[field])).join(', '),
-              })}
-            </div>}
-            {candidates && candidates.length > 1 && <details className="mpg-stored-candidates">
-              <summary>{t('查看已保存的候选记录（{{count}} 条）', { count: candidates.length })}</summary>
-              <p>{t('以下是管理目录返回的原始销售字段，不代表生效价格；不推断单位或历史。')}</p>
-              <p>{t('原始值按以下口径阅读，不做换算：token 型的输入/输出/缓存价为人民币/百万 Token；count 型的输入价和按次价为人民币/次。')}</p>
-              {differs && differs.length > 0 && <p>{t('候选记录的不同字段：{{fields}}', {
-                fields: differs.map(field => t(PRICE_FIELD_LABELS[field])).join(', '),
-              })}</p>}
-              <ol>{candidates.map((record, index) => <li key={index}>
-                <div>{t('原始模型名')}：<code>{JSON.stringify(record.model_name)}</code></div>
-                <dl>{CANDIDATE_FIELDS.map(field => {
-                  const value = candidateValue(record, field);
-                  return <div key={field}><dt>{t(PRICE_FIELD_LABELS[field])}</dt>
-                    <dd><code>{value === null ? t('格式异常') : value === '未返回' ? t('未返回') : value}</code></dd></div>;
-                })}</dl>
-              </li>)}</ol>
-              <p className="mpg-conflict-audit">{t('冲突记录已暂停写入，不会自动选择候选价或展示生效价。定价写入的保存前后值可在审计日志中核对，作为回退依据。')}{' '}
-                <a href="/logs?tab=audits">{t('查看审计日志')}</a>
-              </p>
-            </details>}
-            {canResolve && apiConflict && (
-              <div className="mpg-conflict-resolve">
-                <label>
-                  <span>{t('选择要保留的原始记录')}</span>
-                  <select
-                    className="form-input"
-                    aria-label={t('选择要保留的原始记录')}
-                    value={pickedStorageKey}
-                    disabled={resolvingConflict || rollingBackConflict}
-                    onChange={(event) => {
-                      const value = event.currentTarget.value;
-                      setConflictPicks(prev => ({ ...prev, [conflictKey]: value }));
-                    }}
-                  >
-                    <option value="">{t('请选择要保留的原始记录')}</option>
-                    {apiConflict.candidates.map(candidate => (
-                      <option key={candidate.storage_key} value={candidate.storage_key}>
-                        {JSON.stringify(candidate.model_name)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!pickedCandidate || resolvingConflict || rollingBackConflict}
-                  onClick={() => {
-                    if (pickedCandidate) setConfirmConflict({ conflict: apiConflict, candidate: pickedCandidate });
-                  }}
-                >
-                  {t('处理冲突')}
-                </Button>
-              </div>
-            )}
+      <div className="mpg-conflict">
+        <strong className="mpg-model">{row.model_name}</strong>
+        {showAll && renderSavedSourceStatus(row)}
+        <span>{t('同名价格记录不一致。已暂停显示价格和编辑，请刷新后核对。')}</span>
+        {kind === 'same' && <p className="mpg-conflict-kind">{t('已保存候选的可见计价字段一致（仅名称大小写或空白可能不同）；未选择生效记录，未写入任何价格。')}</p>}
+        {kind === 'different' && <p className="mpg-conflict-kind">{t('已保存候选的可见计价字段存在差异；未选择生效记录，不展示未确认的生效价。')}</p>}
+        {apiConflict && (
+          <p className="mpg-conflict-kind">
+            {apiKind === 'same' ? t('字段一致') : apiKind === 'different' ? t('确有差异') : null}
+            {apiDiff.length > 0 && ` ${t('差异字段：{{fields}}', {
+              fields: apiDiff.map(field => pricingFieldLabel(field, t)).join(', '),
+            })}`}
+          </p>
+        )}
+        {evidence && <div>
+          {[...evidence.reasons].map(reason => <div key={reason}>{t(reason)}</div>)}
+          {evidence.fields.length > 0 && t('公开快照与定价目录的不同字段：{{fields}}', {
+            fields: evidence.fields.map(field => t(PRICE_FIELD_LABELS[field])).join(', '),
+          })}
+        </div>}
+        {candidates && candidates.length > 1 && <details className="mpg-stored-candidates">
+          <summary>{t('查看已保存的候选记录（{{count}} 条）', { count: candidates.length })}</summary>
+          <p>{t('以下是管理目录返回的原始销售字段，不代表生效价格；不推断单位或历史。')}</p>
+          <p>{t('原始值按以下口径阅读，不做换算：token 型的输入/输出/缓存价为人民币/百万 Token；count 型的输入价和按次价为人民币/次。')}</p>
+          {differs && differs.length > 0 && <p>{t('候选记录的不同字段：{{fields}}', {
+            fields: differs.map(field => t(PRICE_FIELD_LABELS[field])).join(', '),
+          })}</p>}
+          <ol>{candidates.map((record, index) => <li key={index}>
+            <div>{t('原始模型名')}：<code>{JSON.stringify(record.model_name)}</code></div>
+            <dl>{CANDIDATE_FIELDS.map(field => {
+              const value = candidateValue(record, field);
+              return <div key={field}><dt>{t(PRICE_FIELD_LABELS[field])}</dt>
+                <dd><code>{value === null ? t('格式异常') : value === '未返回' ? t('未返回') : value}</code></dd></div>;
+            })}</dl>
+          </li>)}</ol>
+          <p className="mpg-conflict-audit">{t('冲突记录已暂停写入，不会自动选择候选价或展示生效价。定价写入的保存前后值可在审计日志中核对，作为回退依据。')}{' '}
+            <a href="/logs?tab=audits">{t('查看审计日志')}</a>
+          </p>
+        </details>}
+        {canResolve && apiConflict && (
+          <div className="mpg-conflict-resolve">
+            <label>
+              <span>{t('选择要保留的原始记录')}</span>
+              <select
+                className="form-input"
+                aria-label={t('选择要保留的原始记录')}
+                value={pickedStorageKey}
+                disabled={resolvingConflict || rollingBackConflict}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setConflictPicks(prev => ({ ...prev, [conflictKey]: value }));
+                }}
+              >
+                <option value="">{t('请选择要保留的原始记录')}</option>
+                {apiConflict.candidates.map(candidate => (
+                  <option key={candidate.storage_key} value={candidate.storage_key}>
+                    {JSON.stringify(candidate.model_name)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!pickedCandidate || resolvingConflict || rollingBackConflict}
+              onClick={() => {
+                if (pickedCandidate) setConfirmConflict({ conflict: apiConflict, candidate: pickedCandidate });
+              }}
+            >
+              {t('处理冲突')}
+            </Button>
           </div>
-        </td>
-      </tr>
+        )}
+      </div>
     );
   };
+  const renderConflictRow = (row: PriceRow, colSpan: number) => (
+    <tr key={row.model_name}>
+      <td colSpan={colSpan} data-col={t('待核对')}>
+        {renderConflictContent(row)}
+      </td>
+    </tr>
+  );
 
-  /** 展开详情行：上下文 / 能力（本地化）/ 计价类型 / 官方价对照 / 悬空定价说明。 */
+  /** 快捷操作（详情行与详情抽屉共用；仅客户可见且非管理全集视图）。 */
+  const renderAccessActions = (row: PublicPricingModel): ReactNode => (
+    <div className="mpg-model-access">
+      <Button variant="outline" size="sm" onClick={() => {
+        void copyText(row.model_name).then((ok) => {
+          addToast(ok ? t('已复制') : t('复制失败，请手动选择复制'), ok ? 'success' : 'error');
+        });
+      }}>{t('复制模型 ID')}</Button>
+      {!admin && <a className="btn btn-outline btn-sm" href={`/pricing?model=${encodeURIComponent(row.model_name)}`}>
+        {t('模型定价链接')}
+      </a>}
+      {!admin && <a className="btn btn-outline btn-sm" href={`/logs?model=${encodeURIComponent(row.model_name)}`}>
+        {t('查看我的用量')}
+      </a>}
+      {supportsChatTrial(row.model_name, row.capabilities) ? (
+        <>
+          <a className="btn btn-outline btn-sm" href={`/chat?try_model=${encodeURIComponent(row.model_name)}`}>
+            {t('试用此模型')}
+          </a>
+          <a className="btn btn-outline btn-sm" href={`/keys?model=${encodeURIComponent(row.model_name)}`}>
+            {t('查看调用示例')}
+          </a>
+        </>
+      ) : (
+        <a className="btn btn-outline btn-sm" href="/keys?tab=api">{t('查看适用的 API 接口')}</a>
+      )}
+    </div>
+  );
+
+  /** 展开详情内容（行内详情与卡片视图共用）：上下文 / 能力（本地化）/ 计价类型 / 官方价对照 / 悬空定价说明。 */
+  const renderDetailContent = (row: PublicPricingModel): ReactNode => (
+    <div className="mpg-detail">
+      {/* 长名兜底：模型列 ellipsis 截断后，展开详情仍能看到完整模型名（title 之外的第二出口） */}
+      <span className="mpg-detail-item mpg-detail-model">
+        <span className="mpg-detail-label">{t('模型')}</span>：{row.model_name}
+      </span>
+      <span className="mpg-detail-item">
+        <span className="mpg-detail-label">{t('上下文长度')}</span>：
+        {row.context_length != null && Number.isFinite(row.context_length) ? (
+          formatNumber(row.context_length, i18n.language)
+        ) : (
+          <span className="mpg-muted">—</span>
+        )}
+      </span>
+      <span className="mpg-detail-item">
+        <span className="mpg-detail-label">{t('模型能力')}</span>：
+        {row.capabilities && row.capabilities.length > 0 ? (
+          row.capabilities.map((cap) => (
+            <Badge key={cap} tone="neutral" className="mpg-cap-badge">
+              {capabilityLabel(cap, t)}
+            </Badge>
+          ))
+        ) : (
+          <span className="mpg-muted">—</span>
+        )}
+      </span>
+      {!isUnpriced(row) && <span className="mpg-detail-item">
+        <span className="mpg-detail-label">{t('计价类型')}</span>：
+        {priceTypeOf(row.price_type) === 'token'
+          ? t('按量')
+          : priceTypeOf(row.price_type) === 'count'
+            ? t('按次')
+            : t('免费')}
+      </span>}
+      {renderOfficialDetail(row, fx, currency, groupRatio, i18n.language, t)}
+      {!showAll && isCustomerVisible(row) && renderAccessActions(row)}
+      {(row as PriceRow).catalog_only && (
+        <span className="mpg-detail-item">
+          <span className="mpg-detail-label">{t('仅定价目录')}</span>：
+          {t('当前公开快照没有此名称，无法从这里确认渠道绑定或客户可用性。')}
+        </span>
+      )}
+      {admin && showAll && (
+        <SalesPricingRelationships model={salesByName.get(pricingNameKey(row.model_name))} />
+      )}
+    </div>
+  );
+
+  /** 展开详情行（表格内联）。 */
   const renderDetailRow = (row: PublicPricingModel, colSpan: number): ReactNode => (
     <tr className="mpg-detail-row">
       <td colSpan={colSpan}>
-        <div className="mpg-detail">
-          {/* 长名兜底：模型列 ellipsis 截断后，展开详情仍能看到完整模型名（title 之外的第二出口） */}
-          <span className="mpg-detail-item mpg-detail-model">
-            <span className="mpg-detail-label">{t('模型')}</span>：{row.model_name}
-          </span>
-          <span className="mpg-detail-item">
-            <span className="mpg-detail-label">{t('上下文长度')}</span>：
-            {row.context_length != null && Number.isFinite(row.context_length) ? (
-              formatNumber(row.context_length, i18n.language)
-            ) : (
-              <span className="mpg-muted">—</span>
-            )}
-          </span>
-          <span className="mpg-detail-item">
-            <span className="mpg-detail-label">{t('模型能力')}</span>：
-            {row.capabilities && row.capabilities.length > 0 ? (
-              row.capabilities.map((cap) => (
-                <Badge key={cap} tone="neutral" className="mpg-cap-badge">
-                  {capabilityLabel(cap, t)}
-                </Badge>
-              ))
-            ) : (
-              <span className="mpg-muted">—</span>
-            )}
-          </span>
-          {!isUnpriced(row) && <span className="mpg-detail-item">
-            <span className="mpg-detail-label">{t('计价类型')}</span>：
-            {priceTypeOf(row.price_type) === 'token'
-              ? t('按量')
-              : priceTypeOf(row.price_type) === 'count'
-                ? t('按次')
-                : t('免费')}
-          </span>}
-          {renderOfficialDetail(row, fx, currency, groupRatio, i18n.language, t)}
-          {!showAll && isCustomerVisible(row) && (
-            <div className="mpg-model-access">
-              <Button variant="outline" size="sm" onClick={() => {
-                void copyText(row.model_name).then((ok) => {
-                  addToast(ok ? t('已复制') : t('复制失败，请手动选择复制'), ok ? 'success' : 'error');
-                });
-              }}>{t('复制模型 ID')}</Button>
-              {!admin && <a className="btn btn-outline btn-sm" href={`/pricing?model=${encodeURIComponent(row.model_name)}`}>
-                {t('模型定价链接')}
-              </a>}
-              {!admin && <a className="btn btn-outline btn-sm" href={`/logs?model=${encodeURIComponent(row.model_name)}`}>
-                {t('查看我的用量')}
-              </a>}
-              {supportsChatTrial(row.model_name, row.capabilities) ? (
-                <>
-                  <a className="btn btn-outline btn-sm" href={`/chat?try_model=${encodeURIComponent(row.model_name)}`}>
-                    {t('试用此模型')}
-                  </a>
-                  <a className="btn btn-outline btn-sm" href={`/keys?model=${encodeURIComponent(row.model_name)}`}>
-                    {t('查看调用示例')}
-                  </a>
-                </>
-              ) : (
-                <a className="btn btn-outline btn-sm" href="/keys?tab=api">{t('查看适用的 API 接口')}</a>
-              )}
-            </div>
-          )}
-          {(row as PriceRow).catalog_only && (
-            <span className="mpg-detail-item">
-              <span className="mpg-detail-label">{t('仅定价目录')}</span>：
-              {t('当前公开快照没有此名称，无法从这里确认渠道绑定或客户可用性。')}
-            </span>
-          )}
-          {admin && showAll && (
-            <SalesPricingRelationships model={salesByName.get(pricingNameKey(row.model_name))} />
-          )}
-        </div>
+        {renderDetailContent(row)}
       </td>
     </tr>
   );
@@ -2061,10 +1945,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     );
   };
 
-  /** 行内编辑区（管理员）：计价方式 / 价格 / 按次价 / 倍率 / 官方价 + 操作按钮。 */
-  const renderEditRow = (row: PublicPricingModel, colSpan: number): ReactNode => (
-    <tr className="mpg-edit-row">
-      <td colSpan={colSpan}>
+  /** 行内编辑表单内容（表格行与卡片视图共用）：计价方式 / 价格 / 按次价 / 倍率 / 官方价 + 操作按钮。 */
+  const renderEditForm = (row: PublicPricingModel): ReactNode => (
         <div className="mpg-edit-form">
           <div className="mpg-edit-field">
             <label htmlFor={`mpg-type-${row.model_name}`}>{t('计价方式')}</label>
@@ -2238,6 +2120,13 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             </Button>
           </div>
         </div>
+  );
+
+  /** 行内编辑行（表格内联）。 */
+  const renderEditRow = (row: PublicPricingModel, colSpan: number): ReactNode => (
+    <tr className="mpg-edit-row">
+      <td colSpan={colSpan}>
+        {renderEditForm(row)}
       </td>
     </tr>
   );
@@ -2256,14 +2145,27 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     </th>
   );
   const sortValue =
-    effectiveSort.key === 'model' ? 'model' : `${effectiveSort.key}-${effectiveSort.dir}`;
+    effectiveSort.key === 'model'
+      ? 'model'
+      : isPriceSortKey(effectiveSort.key)
+        ? `${effectiveSort.key}-${effectiveSort.dir}`
+        : effectiveSort.key;
 
-  const hasCustomSort = sortValue !== (priceSortDisabled ? 'model' : 'input-asc');
-  const advancedCount = Number(cacheFilter !== 'all') + Number(hasCustomSort) + Number(Boolean(capability));
+  const defaultSortValue = priceSortDisabled ? 'model' : hasRecommended ? 'recommended' : 'input-asc';
+  const hasCustomSort = sortValue !== defaultSortValue;
+  const advancedCount =
+    Number(cacheFilter !== 'all') + Number(hasCustomSort) + Number(Boolean(capability))
+    + Number(contextFilter !== 'all') + Number(Boolean(vendorFilter))
+    + Number(Boolean(tagFilter)) + Number(Boolean(endpointFilter));
   const canReset = Boolean(query.trim() || priceType !== 'all' || priceState !== 'all' || savedSourceFilter !== 'all' || advancedCount > 0);
   const updateSearch = (value: string) => {
     setExactModel('');
     setQuery(value);
+  };
+  /** 视图切换：写独立持久化键 mpg:view（不改 mpg:display 的币种/单位 JSON 形状）。 */
+  const switchView = (next: ModelSquareView): void => {
+    setViewMode(next);
+    persistView(next);
   };
   const currencyPicker = (
     <select
@@ -2290,10 +2192,217 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     </Button>
   );
 
+  /** 卡片视图性能汇总（仅在卡片视图启用；旧后端 404/失败 → 无数据，不报错、不伪造）。 */
+  const perfSummaryQuery = useQuery({
+    queryKey: ['pricing', 'perf-summary', 24],
+    queryFn: async () => {
+      const response = await api.getModelPerfSummary(24);
+      if (!response.success || !response.data || !Array.isArray(response.data.models)) {
+        throw new Error('Invalid perf summary');
+      }
+      return response.data;
+    },
+    enabled: viewMode === 'card' && !comparing && models.length > 0,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const perfByName = useMemo(() => {
+    const map = new Map<string, ModelPerfSummaryRow>();
+    if (viewMode === 'card' && !perfSummaryQuery.isError) {
+      for (const item of perfSummaryQuery.data?.models ?? []) {
+        if (item && typeof item.model_name === 'string') map.set(item.model_name, item);
+      }
+    }
+    return map;
+  }, [viewMode, perfSummaryQuery.isError, perfSummaryQuery.data]);
+
+  /** 卡片性能徽标：只用真实统计；无数据时明示「暂无数据」。 */
+  const renderPerfBadge = (name: string): ReactNode => {
+    if (perfSummaryQuery.isLoading) {
+      return <span className="mpg-perf-pill">{t('加载中...')}</span>;
+    }
+    const perf = perfByName.get(name);
+    if (!perf) {
+      return <span className="mpg-perf-pill" title={t('性能统计')}>{t('性能统计：暂无数据')}</span>;
+    }
+    const success = perf.success_rate;
+    const tone = success == null ? '' : success >= 99 ? ' is-ok' : success >= 95 ? '' : ' is-warn';
+    return (
+      <>
+        <span className={`mpg-perf-pill${tone}`}>
+          {t('成功率 {{rate}}', { rate: success != null ? `${formatMetricValue(success, 1)}%` : '—' })}
+        </span>
+        <span className="mpg-perf-pill">
+          {t('延迟 {{latency}}', {
+            latency: perf.avg_latency_ms != null ? `${formatMetricValue(perf.avg_latency_ms, 0)} ms` : '—',
+          })}
+        </span>
+        {perf.avg_tps != null && (
+          <span className="mpg-perf-pill">{`${formatMetricValue(perf.avg_tps, 1)} tok/s`}</span>
+        )}
+        <span className="mpg-perf-pill">{t('请求 {{requests}}', { requests: formatMetricValue(perf.request_count, 0) })}</span>
+      </>
+    );
+  };
+
+  /** 详情抽屉当前行（优先当前结果；筛选变化后仍可从可见全集找到）。 */
+  const drawerRow: PriceRow | null = drawerModel
+    ? (filtered.find(row => row.model_name === drawerModel) as PriceRow | undefined)
+      ?? (baseRows.find(row => row.model_name === drawerModel) as PriceRow | undefined)
+      ?? null
+    : null;
+
+  /** 管理员排序设置可选的模型名集合（公开快照 + 悬空定价目录）。 */
+  const squareOrderModels = useMemo(
+    () => Array.from(new Set([...models.map(m => m.model_name), ...catalogOnlyRows.map(r => r.model_name)])).sort(),
+    [models, catalogOnlyRows],
+  );
+
+  /** 卡片视图：单张卡片（复用表格同一套徽标 / 价格单元格 / 管理员操作）。 */
+  const renderSquareCard = (row: PriceRow): ReactNode => {
+    if (row.price_conflict) {
+      return (
+        <article key={row.model_name} className="mpg-card mpg-card-conflict">
+          {renderConflictContent(row)}
+        </article>
+      );
+    }
+    const unpriced = isUnpriced(row);
+    const pt = priceTypeOf(row.price_type);
+    const typeTone = unpriced ? 'neutral' : pt === 'free' ? 'success' : pt === 'count' ? 'warning' : 'info';
+    const typeLabel = unpriced ? t('未定价') : pt === 'token' ? t('按量') : pt === 'count' ? t('按次') : t('免费');
+    const isOpen = expanded === row.model_name;
+    const canAccess = !showAll && isCustomerVisible(row);
+    const capabilities = row.capabilities ?? [];
+    const tags = Array.isArray(row.tags) ? row.tags.filter(tag => typeof tag === 'string' && tag) : [];
+    const endpoints = Array.isArray(row.endpoints) ? row.endpoints.filter(path => typeof path === 'string' && path) : [];
+    const metaChips: ReactNode[] = [];
+    capabilities.forEach((cap) => metaChips.push(
+      <span key={`cap-${cap}`} className="mpg-card-chip">{capabilityLabel(cap, t)}</span>,
+    ));
+    if (row.context_length != null && Number.isFinite(row.context_length) && row.context_length > 0) {
+      metaChips.push(
+        <span key="ctx" className="mpg-card-chip" title={t('上下文长度')}>
+          {t('上下文 {{size}}', { size: formatNumber(row.context_length, i18n.language) })}
+        </span>,
+      );
+    }
+    if (row.max_output_tokens != null && Number.isFinite(row.max_output_tokens) && row.max_output_tokens > 0) {
+      metaChips.push(
+        <span key="maxout" className="mpg-card-chip" title={t('最大输出')}>
+          {t('最大输出 {{size}}', { size: formatNumber(row.max_output_tokens, i18n.language) })}
+        </span>,
+      );
+    }
+    tags.filter(tag => !capabilities.includes(tag)).forEach((tag) => metaChips.push(
+      <span key={`tag-${tag}`} className="mpg-card-chip">{tag}</span>,
+    ));
+    endpoints.slice(0, 2).forEach((path) => metaChips.push(
+      <span key={`ep-${path}`} className="mpg-card-chip" title={path}><code>{path}</code></span>,
+    ));
+    if (endpoints.length > 2) {
+      metaChips.push(
+        <span key="ep-more" className="mpg-card-chip" title={endpoints.slice(2).join('\n')}>
+          +{endpoints.length - 2}
+        </span>,
+      );
+    }
+    return (
+      <ModelSquareCard
+        key={row.model_name}
+        modelName={row.model_name}
+        selected={selected.has(row.model_name)}
+        className={isDelisted(row) ? 'is-delisted' : ''}
+        compare={compareBox(row.model_name)}
+        headerExtra={(
+          <button
+            type="button"
+            className="mpg-card-copy"
+            aria-label={t('复制模型 ID')}
+            title={t('复制模型 ID')}
+            onClick={() => {
+              void copyText(row.model_name).then((ok) => {
+                addToast(ok ? t('已复制') : t('复制失败，请手动选择复制'), ok ? 'success' : 'error');
+              });
+            }}
+          >
+            <Copy size={14} aria-hidden="true" />
+          </button>
+        )}
+        badges={renderModelBadges(row, displayRowOf(row), t, billingMode, groupRatio, i18n.language)}
+        typeBadge={<Badge tone={typeTone}>{typeLabel}</Badge>}
+        vendor={typeof row.vendor === 'string' ? row.vendor : null}
+        volumePrice={(
+          <VolumePriceCell row={row} fx={fx} unit={unit} currency={currency}
+            groupRatio={groupRatio} groupName={groupName} billingMode={billingMode} t={t} />
+        )}
+        countPrice={(
+          <CountPriceCell row={row} fx={fx} currency={currency}
+            groupRatio={groupRatio} billingMode={billingMode} t={t} />
+        )}
+        meta={metaChips.length > 0 ? metaChips : undefined}
+        perf={renderPerfBadge(row.model_name)}
+        footer={(
+          <>
+            <Button size="sm" variant="outline" onClick={() => setDrawerModel(row.model_name)}>
+              <Info size={14} aria-hidden="true" />
+              {t('详情')}
+            </Button>
+            {canAccess && (
+              <Button className="mpg-quote-action" size="sm" variant="outline"
+                aria-label={t('试算 {{model}}', { model: row.model_name })}
+                onClick={() => setQuoteModel(row.model_name)}>{t('试算')}</Button>
+            )}
+            {admin && (
+              <div className="mpg-actions">
+                <Button
+                  size="sm"
+                  variant={unpriced ? 'primary' : 'outline'}
+                  onClick={() => startEdit(row)}
+                  disabled={savingModel !== null || listingModel !== null || priceWriteBlocked(row.model_name)}
+                >
+                  {unpriced ? t('去配价') : t('编辑价格')}
+                </Button>
+                {row.catalog_only ? (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => setConfirmDeleteRow(row)}
+                    disabled={savingModel !== null || listingModel !== null || priceWriteBlocked(row.model_name)}
+                    title={t('删除后模型变为未定价，客户调用会被拒绝（403）')}
+                  >
+                    {t('删除定价')}
+                  </Button>
+                ) : (!unpriced && (
+                  <Button
+                    size="sm"
+                    variant={isDelisted(row) ? 'primary' : 'outline'}
+                    onClick={() => void toggleListing(row)}
+                    disabled={savingModel !== null || listingModel !== null || priceWriteBlocked(row.model_name) || !hasListingPrices(row)}
+                    title={isDelisted(row)
+                      ? t('上架后模型重新出现在模型广场与客户清单、可被调用')
+                      : t('下架后模型从模型广场与客户清单移除，客户调用会被拒绝（403）')}
+                  >
+                    {listingModel === row.model_name ? t('处理中...') : isDelisted(row) ? t('上架') : t('下架')}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      >
+        {isOpen && <div className="mpg-card-detail">{renderDetailContent(row)}</div>}
+        {admin && editingModel === row.model_name && (
+          <div className="mpg-card-edit">{renderEditForm(row)}</div>
+        )}
+      </ModelSquareCard>
+    );
+  };
+
   return (
     <div className="mpg-page">
       <PageHeader
-        title={t('模型价格')}
+        title={t('模型广场')}
         hidden={embedded}
         subtitle={t('搜索和对比模型价格')}
         actions={refreshButton}
@@ -2408,66 +2517,31 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         )}
         {comparing && <div className="mpg-compare-display">{currencyPicker}</div>}
         <div hidden={comparing}>
-          <FilterDisclosure defaultOpen={false} panelClassName="mpg-filters"
-            activeCount={advancedCount}
-            onResetAdvanced={() => { setCacheFilter('all'); setCapability(''); setSort({ key: 'input', dir: 'asc' }); }}
-            primary={<>
-              <div className="mpg-search">
-                <Search size={17} className="models-search-icon" aria-hidden="true" />
-                <input
-                  className="form-input"
-                  ref={searchRef}
-                  placeholder={t('搜索模型')}
-                  value={query}
-                  onChange={(e) => updateSearch(e.target.value)}
-                  aria-label={t('搜索模型')}
-                />
-                {query && (
-                  <button
-                    type="button"
-                    className="mpg-clear-search"
-                    aria-label={t('清除搜索')}
-                    onClick={() => { updateSearch(''); searchRef.current?.focus(); }}
-                  >
-                    <X size={15} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-              {currencyPicker}
-              {embedded && refreshButton}
-            </>}
-          >
-            <div className="mpg-seg" role="group" aria-label={t('缓存价筛选')}>
-              <button
-                type="button"
-                className={`mpg-seg-btn${cacheFilter === 'all' ? ' active' : ''}`}
-                aria-pressed={cacheFilter === 'all'}
-                onClick={() => setCacheFilter('all')}
-              >
-                {t('全部')}
-              </button>
-              <button
-                type="button"
-                className={`mpg-seg-btn${cacheFilter === 'has' ? ' active' : ''}`}
-                aria-pressed={cacheFilter === 'has'}
-                title={t('只显示配置了缓存价（大于 0）的模型')}
-                onClick={() => setCacheFilter('has')}
-              >
-                {t('有缓存价')}
-              </button>
-              <button type="button" aria-pressed={cacheFilter === 'missing'}
-                className={`mpg-seg-btn${cacheFilter === 'missing' ? ' active' : ''}`}
-                onClick={() => setCacheFilter('missing')}>
-                {t('未配置缓存价')}
-              </button>
+          <div className="mpg-toolbar">
+            <div className="mpg-search">
+              <Search size={17} className="models-search-icon" aria-hidden="true" />
+              <input
+                className="form-input"
+                ref={searchRef}
+                placeholder={t('搜索模型')}
+                value={query}
+                onChange={(e) => updateSearch(e.target.value)}
+                aria-label={t('搜索模型')}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="mpg-clear-search"
+                  aria-label={t('清除搜索')}
+                  onClick={() => { updateSearch(''); searchRef.current?.focus(); }}
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              )}
             </div>
-            {(capabilityOptions.length > 0 || capability) && <select className="form-input mpg-mini-select"
-              aria-label={t('模型能力')} value={capability} onChange={(e) => setCapability(e.target.value)}>
-              <option value="">{t('全部能力')}</option>
-              {capabilityOptions.map((key) => <option key={key} value={key}>{capabilityLabel(key, t)}</option>)}
-            </select>}
+            {currencyPicker}
             <select
-              className="form-input mpg-mini-select"
+              className="form-input mpg-mini-select mpg-sort"
               value={sortValue}
               onChange={(e) => changeSort(e.target.value)}
               aria-label={t('排序')}
@@ -2477,6 +2551,9 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   : undefined
               }
             >
+              {hasRecommended && <option value="recommended">{t('推荐排序')}</option>}
+              {hasRequestsRank && <option value="requests">{t('请求最多')}</option>}
+              {hasTokensRank && <option value="tokens">{t('Token 最多')}</option>}
               <option value="model">{t('模型名')}</option>
               <option value="input-asc" disabled={priceSortDisabled}>
                 {t('输入价升序')}
@@ -2491,7 +2568,65 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 {t('输出价降序')}
               </option>
             </select>
-          </FilterDisclosure>
+            <div className="mpg-view-switch" role="group" aria-label={t('视图')}>
+              <button
+                type="button"
+                className={`mpg-seg-btn${viewMode === 'table' ? ' active' : ''}`}
+                aria-pressed={viewMode === 'table'}
+                onClick={() => switchView('table')}
+              >
+                <List size={15} aria-hidden="true" />
+                {t('表格')}
+              </button>
+              <button
+                type="button"
+                className={`mpg-seg-btn${viewMode === 'card' ? ' active' : ''}`}
+                aria-pressed={viewMode === 'card'}
+                onClick={() => switchView('card')}
+              >
+                <LayoutGrid size={15} aria-hidden="true" />
+                {t('卡片')}
+              </button>
+            </div>
+            <button
+              type="button"
+              ref={filterToggleRef}
+              className="filter-disclosure-toggle btn btn-outline btn-sm mpg-filter-toggle"
+              aria-label={t('筛选')}
+              aria-expanded={filtersOpen}
+              aria-describedby={advancedCount > 0 ? 'mpg-filter-count' : undefined}
+              aria-controls="mpg-filter-panel"
+              onClick={() => setFiltersOpen((open) => !open)}
+            >
+              <SlidersHorizontal size={15} aria-hidden="true" />
+              {t('筛选')}
+              {advancedCount > 0 && (
+                <span id="mpg-filter-count" className="filter-disclosure-count" aria-live="polite">{advancedCount}</span>
+              )}
+              <ChevronDown size={14} className="filter-disclosure-chevron" aria-hidden="true" />
+            </button>
+            {advancedCount > 0 && (
+              <button
+                type="button"
+                className="filter-disclosure-reset btn btn-sm"
+                onClick={() => { resetAdvancedFilters(); filterToggleRef.current?.focus(); }}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                {t('重置高级筛选')}
+              </button>
+            )}
+            {admin && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm mpg-square-order-btn"
+                onClick={() => setSquareModalOpen(true)}
+              >
+                <ArrowUpDown size={14} aria-hidden="true" />
+                {t('模型广场排序')}
+              </button>
+            )}
+            {embedded && refreshButton}
+          </div>
           <div className="mpg-quick" role="group" aria-label={t('计价类型')}>
             {PRICE_TYPE_OPTIONS.map(([value, label]) => (
               <button
@@ -2506,6 +2641,104 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             ))}
           </div>
         </div>
+        <div className="mpg-layout">
+          <aside
+            id="mpg-filter-panel"
+            className="mpg-sidebar"
+            aria-label={t('筛选条件')}
+            hidden={!filtersOpen}
+          >
+            <div className="mpg-sidebar-head">
+              <strong>{t('筛选条件')}</strong>
+              {advancedCount > 0 && (
+                <span className="mpg-sidebar-count">{t('已启用 {{n}} 项', { n: advancedCount })}</span>
+              )}
+            </div>
+            <div className="mpg-facet">
+              <span className="mpg-facet-title">{t('缓存价')}</span>
+              <div className="mpg-seg" role="group" aria-label={t('缓存价筛选')}>
+                <button
+                  type="button"
+                  className={`mpg-seg-btn${cacheFilter === 'all' ? ' active' : ''}`}
+                  aria-pressed={cacheFilter === 'all'}
+                  onClick={() => setCacheFilter('all')}
+                >
+                  {t('全部')}
+                </button>
+                <button
+                  type="button"
+                  className={`mpg-seg-btn${cacheFilter === 'has' ? ' active' : ''}`}
+                  aria-pressed={cacheFilter === 'has'}
+                  title={t('只显示配置了缓存价（大于 0）的模型')}
+                  onClick={() => setCacheFilter('has')}
+                >
+                  {t('有缓存价')}
+                </button>
+                <button type="button" aria-pressed={cacheFilter === 'missing'}
+                  className={`mpg-seg-btn${cacheFilter === 'missing' ? ' active' : ''}`}
+                  onClick={() => setCacheFilter('missing')}>
+                  {t('未配置缓存价')}
+                </button>
+              </div>
+            </div>
+            {(capabilityOptions.length > 0 || capability) && (
+              <label className="mpg-facet">
+                <span className="mpg-facet-title">{t('能力筛选')}</span>
+                <select className="form-input mpg-mini-select"
+                  aria-label={t('模型能力')} value={capability} onChange={(e) => setCapability(e.target.value)}>
+                  <option value="">{t('全部能力')}</option>
+                  {capabilityOptions.map((key) => <option key={key} value={key}>{capabilityLabel(key, t)}</option>)}
+                </select>
+              </label>
+            )}
+            {contextOptions.length > 0 && (
+              <label className="mpg-facet">
+                <span className="mpg-facet-title">{t('上下文')}</span>
+                <select className="form-input mpg-mini-select"
+                  aria-label={t('上下文长度筛选')} value={contextFilter}
+                  onChange={(e) => setContextFilter(e.target.value as ContextBucket)}>
+                  <option value="all">{t('全部')}</option>
+                  {contextOptions.map((bucket) => (
+                    <option key={bucket} value={bucket}>{t(CONTEXT_BUCKET_LABELS[bucket])}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {vendorOptions.length > 0 && (
+              <label className="mpg-facet">
+                <span className="mpg-facet-title">{t('模型厂商')}</span>
+                <select className="form-input mpg-mini-select"
+                  aria-label={t('厂商筛选')} value={vendorFilter}
+                  onChange={(e) => setVendorFilter(e.target.value)}>
+                  <option value="">{t('全部厂商')}</option>
+                  {vendorOptions.map((vendor) => <option key={vendor} value={vendor}>{vendor}</option>)}
+                </select>
+              </label>
+            )}
+            {tagOptions.length > 0 && (
+              <label className="mpg-facet">
+                <span className="mpg-facet-title">{t('标签')}</span>
+                <select className="form-input mpg-mini-select"
+                  aria-label={t('标签筛选')} value={tagFilter}
+                  onChange={(e) => setTagFilter(e.target.value)}>
+                  <option value="">{t('全部标签')}</option>
+                  {tagOptions.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+                </select>
+              </label>
+            )}
+            {endpointOptions.length > 0 && (
+              <label className="mpg-facet">
+                <span className="mpg-facet-title">{t('接入端点')}</span>
+                <select className="form-input mpg-mini-select"
+                  aria-label={t('端点筛选')} value={endpointFilter}
+                  onChange={(e) => setEndpointFilter(e.target.value)}>
+                  <option value="">{t('全部端点')}</option>
+                  {endpointOptions.map((path) => <option key={path} value={path}>{path}</option>)}
+                </select>
+              </label>
+            )}
+          </aside>
+          <div className="mpg-content">
         {data && (
           <div className="mpg-viewbar">
             <span className="mpg-count" aria-live="polite">{countText}</span>
@@ -2565,6 +2798,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 {SAVED_SOURCE_FILTERS.map(([value, label]) => <option value={value} key={value}>{t(label)}</option>)}
               </select>
             </label>
+            <p className="mpg-listing-hint">{t('「上架」即在模型广场展示；「下架」即从模型广场隐藏，客户调用会被拒绝（403）。')}</p>
           </div>
         )}
 
@@ -2634,6 +2868,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             icon={<Coins size={32} strokeWidth={1.6} aria-hidden="true" />}
             action={emptyAction}
           />
+        ) : viewMode === 'card' && !comparing ? (
+          <div className="mpg-card-grid">{filtered.map(renderSquareCard)}</div>
         ) : admin && showAll ? (
           <div className="mpg-table-wrap table-wrapper">
             <table className="mpg-table mpg-table-wide">
@@ -2697,6 +2933,16 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             i18n.language,
                             displayRowOf(row),
                           )}
+                          <button
+                            type="button"
+                            className="mpg-detail-trigger"
+                            aria-label={t('查看 {{model}} 详情', { model: row.model_name })}
+                            title={t('查看详情')}
+                            onClick={() => setDrawerModel(row.model_name)}
+                          >
+                            <Info size={14} aria-hidden="true" />
+                            {t('详情')}
+                          </button>
                           {renderSavedSourceStatus(row)}
                         </td>
                         <td data-col={t('计价类型')}>
@@ -2818,6 +3064,16 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             i18n.language,
                             displayRowOf(row),
                           )}
+                          <button
+                            type="button"
+                            className="mpg-detail-trigger"
+                            aria-label={t('查看 {{model}} 详情', { model: row.model_name })}
+                            title={t('查看详情')}
+                            onClick={() => setDrawerModel(row.model_name)}
+                          >
+                            <Info size={14} aria-hidden="true" />
+                            {t('详情')}
+                          </button>
                           <Button className="mpg-quote-action" size="sm" variant="outline"
                             aria-label={t('试算 {{model}}', { model: row.model_name })}
                             onClick={() => setQuoteModel(row.model_name)}>{t('试算')}</Button>
@@ -2854,6 +3110,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             </table>
           </div>
         )}
+          </div>
+        </div>
       </div>
 
       {canQuoteComparison && quoteComparison === comparisonKey && (
@@ -2974,6 +3232,44 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           </div>
         )}
       </Modal>
+
+      {/* 模型详情抽屉（真实数据；性能统计无数据时明示暂无数据） */}
+      <ModelSquareDrawer
+        open={Boolean(drawerModel && drawerRow)}
+        row={drawerRow}
+        onClose={() => setDrawerModel(null)}
+        currency={currency}
+        fx={fx}
+        unit={unit}
+        groupRatio={groupRatio}
+        groupName={groupName}
+        billingMode={billingMode}
+        admin={admin}
+        managementView={admin && showAll}
+        catalogOnly={Boolean(drawerRow?.catalog_only)}
+        conflict={Boolean(drawerRow?.price_conflict)}
+        badges={drawerRow && !drawerRow.price_conflict ? (
+          <span className="mpg-model-cell">
+            {renderModelBadges(drawerRow, displayRowOf(drawerRow), t, billingMode, groupRatio, i18n.language)}
+          </span>
+        ) : undefined}
+        accessActions={drawerRow && !drawerRow.price_conflict && !showAll && isCustomerVisible(drawerRow) ? (
+          renderAccessActions(drawerRow)
+        ) : undefined}
+        onQuote={!showAll ? (model) => { setDrawerModel(null); setQuoteModel(model); } : undefined}
+      />
+
+      {/* 管理员：模型广场排序设置（旧后端不支持时弹窗内显式标不可用） */}
+      {admin && (
+        <ModelSquareOrderDialog
+          open={squareModalOpen}
+          onClose={() => setSquareModalOpen(false)}
+          availableModels={squareOrderModels}
+          onSaved={async () => {
+            await queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] });
+          }}
+        />
+      )}
     </div>
   );
 }

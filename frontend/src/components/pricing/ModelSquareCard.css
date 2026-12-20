@@ -1,0 +1,171 @@
+/* ── 模型广场卡片视图（new-api ModelCard 对照） ─────────────────── */
+
+.mpg-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
+  gap: 14px;
+  padding: 4px 16px 18px;
+}
+
+.mpg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
+  background: var(--card-bg, #fff);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.mpg-card:hover { border-color: var(--text-faint, #999); box-shadow: 0 4px 18px rgb(0 0 0 / 6%); }
+.mpg-card.is-selected { border-color: var(--accent-color); box-shadow: 0 0 0 1px var(--accent-color) inset; }
+.mpg-card.is-delisted { opacity: 0.72; }
+
+.mpg-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.mpg-card-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.mpg-card-copy {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.mpg-card-copy:hover { background: var(--hover-bg); color: var(--text-main); }
+.mpg-card-copy:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+
+.mpg-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mpg-card-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mpg-card-vendor {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-pill, 999px);
+  border: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mpg-card-prices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-bg);
+}
+.mpg-card-price-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.mpg-card-price-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.mpg-card-prices .mpg-price-stack { align-items: flex-start; }
+.mpg-card-prices .mpg-token-prices { width: 100%; }
+.mpg-card-prices .mpg-token-prices .mpg-price-line { align-items: flex-start; }
+.mpg-card-prices .mpg-token-prices .mpg-price-label, .mpg-card-prices .mpg-token-prices .mpg-price-ratio { text-align: left; }
+.mpg-card-prices .mpg-price { font-size: 14px; font-variant-numeric: tabular-nums; }
+.mpg-card-prices .mpg-price-count { font-size: 16px; }
+
+.mpg-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mpg-card-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill, 999px);
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mpg-card-chip code { font-size: 11.5px; }
+
+.mpg-card-perf {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.mpg-card-perf .mpg-perf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill, 999px);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.mpg-card-perf .mpg-perf-pill.is-ok { color: var(--success-color, #10b981); border-color: currentColor; }
+.mpg-card-perf .mpg-perf-pill.is-warn { color: var(--warning-color, #f59e0b); border-color: currentColor; }
+
+.mpg-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+}
+.mpg-card-foot .mpg-actions { margin-inline-start: auto; flex-wrap: wrap; }
+
+.mpg-card .mpg-edit-row-content { padding-top: 4px; }
+
+@media (max-width: 767px) {
+  .mpg-card-grid { padding-inline: 0; grid-template-columns: 1fr; }
+  .mpg-card-prices { grid-template-columns: 1fr; }
+  .mpg-card-copy { width: 44px; height: 44px; }
+}

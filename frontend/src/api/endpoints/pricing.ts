@@ -71,6 +71,27 @@ export interface PublicPricingModel {
    * 缺省时前端按「无计价类型且价格全空」回退判断。
    */
   priced?: boolean;
+  /**
+   * 以下为模型广场（new-api 对照）本波新增的可选字段；旧后端不下发时前端优雅降级：
+   * - `vendor`：模型厂商 id（如 openai / anthropic）；**不是**渠道名；
+   * - `tags`：真实标签（能力 + 声明了思考档位时的 reasoning）；旧后端回退 capabilities；
+   * - `endpoints`：由能力派生的数据面端点路径列表；
+   * - `max_output_tokens`：最大输出 token 数（可缺）；
+   * - `square_state`：模型广场可见性（visible=展示 / unlisted=已隐藏 / unpriced=未定价；
+   *   管理端行会有，客户只会看到 visible）。
+   */
+  vendor?: string | null;
+  tags?: string[];
+  endpoints?: string[];
+  max_output_tokens?: number | null;
+  square_state?: 'visible' | 'unlisted' | 'unpriced' | string;
+}
+
+/** 服务端模型广场排序（`model_order`，名字列表，不含用量数值）。 */
+export interface PublicPricingModelOrder {
+  recommended?: string[];
+  requests?: string[];
+  tokens?: string[];
 }
 
 export interface PublicPricingData {
@@ -87,6 +108,8 @@ export interface PublicPricingData {
   user_group?: string;
   /** 当前用户所在分组倍率（取不到为 1.0）；实付价 = 基准价 × 该值 */
   user_group_ratio?: number;
+  /** 服务端模型广场排序（本波新增；旧后端缺失时前端只按价格/名称排序）。 */
+  model_order?: PublicPricingModelOrder;
 }
 
 /**
@@ -249,6 +272,82 @@ export interface AccountQuote {
 interface AccountQuoteScenario { model: string; input_tokens: number; output_tokens: number; group?: string }
 type AccountQuoteResponse = AccountQuoteScenario & { account_quote?: AccountQuote | null };
 
+/* ── 模型广场：性能指标与广场排序（本波新增，均为可缺的附加能力） ───────────── */
+
+/** 单模型性能汇总（真实请求日志统计；样本不足时后端返回 `summary: null`）。 */
+export interface ModelPerfSummary {
+  avg_latency_ms?: number | null;
+  avg_ttft_ms?: number | null;
+  success_rate?: number | null;
+  avg_tps?: number | null;
+  request_count?: number | null;
+}
+
+/** 性能时间序列点（仅非空小时桶）。 */
+export interface ModelPerfSeriesPoint {
+  ts: number;
+  avg_latency_ms?: number | null;
+  avg_ttft_ms?: number | null;
+  success_rate?: number | null;
+  avg_tps?: number | null;
+  request_count?: number | null;
+}
+
+/** `GET /api/pricing/perf-metrics?model=<name>&hours=24` 的 data。 */
+export interface ModelPerfMetricsData {
+  model_name: string;
+  hours: number;
+  window_start?: number | string | null;
+  window_end?: number | string | null;
+  min_samples: number;
+  sample_size: number;
+  sufficient: boolean;
+  sampled?: boolean;
+  summary: ModelPerfSummary | null;
+  series: ModelPerfSeriesPoint[];
+}
+
+/** `GET /api/pricing/perf-metrics/summary?hours=24` 的 data。 */
+export interface ModelPerfSummaryRow extends ModelPerfSummary {
+  model_name: string;
+  request_count: number;
+}
+export interface ModelPerfSummaryData {
+  hours: number;
+  window_start?: number | string | null;
+  window_end?: number | string | null;
+  min_samples: number;
+  sampled?: boolean;
+  models: ModelPerfSummaryRow[];
+}
+
+/** 模型广场排序设置（admin-only；`PUT` 支持部分字段）。 */
+export interface ModelSquareSetting {
+  sort_mode: 'manual' | 'usage' | 'mixed';
+  sort_metric: 'requests' | 'tokens';
+  sort_days: 1 | 7 | 30;
+  sort_models: string[];
+}
+export interface ModelSquareSettingPayload {
+  sort_mode?: ModelSquareSetting['sort_mode'];
+  sort_metric?: ModelSquareSetting['sort_metric'];
+  sort_days?: ModelSquareSetting['sort_days'];
+  sort_models?: string[];
+}
+export interface ModelSquareUsageRow {
+  model_name: string;
+  requests: number;
+  tokens: number;
+}
+/** `GET/PUT /api/pricing/model-square` 的 data。 */
+export interface ModelSquareAdminData {
+  setting: ModelSquareSetting;
+  order: PublicPricingModelOrder;
+  usage: ModelSquareUsageRow[];
+  days: number;
+  sampled?: boolean;
+}
+
 export const endpoints = {
   estimateAccountQuote: (scenario: AccountQuoteScenario, signal?: AbortSignal): Promise<ApiResponse<AccountQuoteResponse>> =>
     request<ApiResponse<AccountQuoteResponse>>('POST', `${API_BASE}/pricing/estimate`, scenario, { signal }),
@@ -280,4 +379,25 @@ export const endpoints = {
   /** 管理员：按解决审计与当前快照 CAS 回退刚完成的冲突处理 */
   rollbackPricingConflict: (payload: PricingConflictRollbackRequest): Promise<ApiResponse<PricingConflictRollbackResult>> =>
     request<ApiResponse<PricingConflictRollbackResult>>('POST', `${API_BASE}/pricing/conflicts/rollback`, payload),
+  /**
+   * 模型性能指标（登录可见）：仅真实请求日志统计；样本不足（< min_samples）时
+   * `summary` 为 null —— 前端必须显示「暂无数据」，绝不编造。
+   */
+  getModelPerfMetrics: (model: string, hours = 24): Promise<ApiResponse<ModelPerfMetricsData>> =>
+    request<ApiResponse<ModelPerfMetricsData>>(
+      'GET',
+      `${API_BASE}/pricing/perf-metrics?model=${encodeURIComponent(model)}&hours=${encodeURIComponent(String(hours))}`,
+    ),
+  /** 模型性能汇总（登录可见；卡片视图批量展示用）。 */
+  getModelPerfSummary: (hours = 24): Promise<ApiResponse<ModelPerfSummaryData>> =>
+    request<ApiResponse<ModelPerfSummaryData>>(
+      'GET',
+      `${API_BASE}/pricing/perf-metrics/summary?hours=${encodeURIComponent(String(hours))}`,
+    ),
+  /** 管理员：模型广场排序设置与用量（GET 失败/404 = 旧后端不支持 → 显式标不可用）。 */
+  getModelSquareSetting: (): Promise<ApiResponse<ModelSquareAdminData>> =>
+    request<ApiResponse<ModelSquareAdminData>>('GET', `${API_BASE}/pricing/model-square`),
+  /** 管理员：更新模型广场排序设置（部分字段）。 */
+  updateModelSquareSetting: (payload: ModelSquareSettingPayload): Promise<ApiResponse<ModelSquareAdminData>> =>
+    request<ApiResponse<ModelSquareAdminData>>('PUT', `${API_BASE}/pricing/model-square`, payload),
 };
