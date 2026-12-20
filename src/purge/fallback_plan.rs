@@ -661,6 +661,7 @@ mod tests {
                 channel_id: format!("ch-{provider}"),
                 name: provider.to_string(),
                 account_id: None,
+                supports_direct_model_test: None,
             }],
             owned_by: owned_by.to_string(),
             context_length: Some(128_000),
@@ -770,6 +771,7 @@ mod tests {
             channel_id: "ch-2".to_string(),
             name: "bk".to_string(),
             account_id: None,
+            supports_direct_model_test: None,
         });
         let kimi_b = row("openai_compatible", "kimi-k2", "moonshot");
         let kimi_c = row("openai_compatible", "kimi-k1", "moonshot");
