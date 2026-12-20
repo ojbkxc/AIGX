@@ -168,6 +168,9 @@
   `LoginAction::Poll` 若取到已捕获回调（`take_callback` 一次性消费），自动改调
   `login.callback {flow, code, url}`；手动 `LoginAction::Callback`、取消、超时、终态与
   交互式登录分支都会释放 flow 状态。
+- 测试说明：单元测试用 `LoginTestRunner` 的 `echo_start_flow` 让桩回显宿主注入的 `flow`；
+  若真实 Raccoon 原包使用不同的 flow/state 约定，listener 的 state 匹配需以真实原包再验一次
+  （当前版本按新版 raccoon `login.start` 回显 `flow` 且 `login.callback` 要求 `state == flow` 实现）。
 
 ## 5. 定时任务 QuickJS 宿主 parity（`task.rs` / `host.rs` / `ipc.rs` / `supervisor.rs`）
 
@@ -187,8 +190,9 @@
   （`action` / `schedule`）、`action`（onAction 的 action id）、`triggerTime`（RFC3339 UTC）；
   调用方已给字段原样保留。
 - `task.http` 对齐 v3.7.4：最多跟随 5 跳 301/302/303/307/308 重定向（`303` 转 `GET` 去 body），
-  每一跳重新做域名白名单与会话公网 DNS 校验（`task_redirect_target` 单测覆盖）；
-  响应头键小写、同名合并为 `", "`、独立保留 `setCookies` 数组；`GET/HEAD` 不携带 body；
+  每一跳重新做域名白名单与会话公网 DNS 校验（`task_redirect_target` 单测覆盖）；跨源
+  （scheme/host/port 任一变化）重定向时剥离 `Authorization` 与 `Cookie` 头；响应头键小写、
+  同名合并为 `", "`、独立保留 `setCookies` 数组；`GET/HEAD` 不携带 body；
   非字符串 header/body 值按上游 `to_string` 处理。
 - `task.log` 现在保留结构化 `(level, message)` 条目（`CtxLog::entries`），同时 `snapshot()`
   继续输出 `[level] message` 文本。
@@ -231,6 +235,12 @@
   未发现半死分支；本次仅补充 `provider_http` 4xx 映射为 `forbidden`。
 - `codearts_host.rs` 与上游 `codearts_login.rs/codearts_session.rs` 契约一致（start/poll/
   callback/cancel 与 session open/close），未发现仅声明未消费的能力。
+- 基线常量口径：`mod.rs::A2A_COMPAT_BASELINE` 仍为 `Agent2API v3.7.2 d11b649…`（对外
+  `compat::compatibility_ledger` 与旧矩阵/夹具引用）；策略与清单校验基线为 v3.7.4
+  `ba2afa31…`，两者差异已在常量注释与本文件头说明。
+- 预览/安装口径差：`plugin_package::inspect` 只做包结构与摘要预览，未复用 install 的
+  wasm 未知顶层字段拒绝（现有 receipts/gateway 测试 fixture 仍带 `extra`/`ignored` 字段）；
+  以 install/about 阶段的策略校验为准。
 
 ### 7.2 v3.7.4 已校验声明、但宿主执行面尚未实现的模块（阻塞）
 

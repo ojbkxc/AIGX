@@ -2377,6 +2377,17 @@ impl TaskHost {
                 location.as_deref(),
                 hop,
             )? {
+                // Cross-origin redirects never forward credentials (matches
+                // fetch/reqwest: Authorization and Cookie are dropped when the
+                // scheme/host/port changes).
+                if !task_redirect_same_origin(&url, &next) {
+                    request_headers.retain(|(name, _)| {
+                        !matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "authorization" | "cookie"
+                        )
+                    });
+                }
                 url = next;
                 if switch_to_get {
                     method_text = "GET".to_string();
@@ -2435,6 +2446,14 @@ impl TaskHost {
 /// Maximum number of redirect hops followed by task HTTP requests (upstream
 /// `MAX_REDIRECTS`). Every hop is re-authorized against `domains`.
 const MAX_TASK_REDIRECTS: usize = 5;
+
+/// Whether two URLs share scheme, host and effective port (used to decide if
+/// redirect hops may keep credential headers).
+fn task_redirect_same_origin(current: &url::Url, next: &url::Url) -> bool {
+    current.scheme() == next.scheme()
+        && current.host_str() == next.host_str()
+        && current.port_or_known_default() == next.port_or_known_default()
+}
 
 /// Resolve one redirect hop. Returns `Ok(None)` when the response is not a
 /// redirect (or has no usable `Location`), and an error when the hop limit is
@@ -3805,6 +3824,31 @@ mod tests {
         assert!(task_redirect_target(&policy, &current, 302, None, 0)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn task_redirect_same_origin_distinguishes_host_scheme_and_port() {
+        let base = url::Url::parse("https://api.example.com/v1/start").unwrap();
+        assert!(task_redirect_same_origin(
+            &base,
+            &url::Url::parse("https://api.example.com/next").unwrap()
+        ));
+        assert!(task_redirect_same_origin(
+            &base,
+            &url::Url::parse("https://api.example.com:443/next").unwrap()
+        ));
+        assert!(!task_redirect_same_origin(
+            &base,
+            &url::Url::parse("https://cdn.example.org/next").unwrap()
+        ));
+        assert!(!task_redirect_same_origin(
+            &base,
+            &url::Url::parse("http://api.example.com/next").unwrap()
+        ));
+        assert!(!task_redirect_same_origin(
+            &base,
+            &url::Url::parse("https://api.example.com:8443/next").unwrap()
+        ));
     }
 
     #[test]

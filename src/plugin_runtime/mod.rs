@@ -97,6 +97,10 @@ pub(crate) use supervisor::{run_worker, worker_mode};
 pub use wasm::{parse_provider_http_metadata, ProviderHttpErrorMetadata, PROVIDER_HTTP_PREFIX};
 
 /// Pinned compatibility baseline used by manifests and docs.
+///
+/// This remains the Agent2API v3.7.2 ledger baseline exposed by
+/// `compat::compatibility_ledger`; the policy/manifest validator is aligned
+/// with v3.7.4 (see `docs/PLUGIN-COMPAT-RUNTIME.md`).
 pub const A2A_COMPAT_BASELINE: &str = "Agent2API v3.7.2 d11b649bac0042cc5afbe8e0b36de5fedfd6f8db";
 
 /// Plugin families that Agent2API v3.7.2 actually loads.

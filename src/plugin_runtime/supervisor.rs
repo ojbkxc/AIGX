@@ -92,9 +92,10 @@ fn job_frame_limits(job: &RunJob) -> FrameLimits {
 }
 
 fn truncate_failure(mut failure: RuntimeFailure) -> RuntimeFailure {
-    // Large enough to carry `provider_http:<json>` metadata (up to a 4096-byte
-    // plugin error code) inside the 64 KiB control frame.
-    const MAX_FAILURE_CODE_BYTES: usize = 4608;
+    // Large enough to carry a full `provider_http:<json>` metadata code
+    // (decode_reply_envelope caps the JSON payload at 16 KiB) inside the
+    // 64 KiB control frame without truncating it into an unparseable shape.
+    const MAX_FAILURE_CODE_BYTES: usize = 16 * 1024 + 64;
     const MAX_FAILURE_BYTES: usize = 2048;
     if failure.code.len() > MAX_FAILURE_CODE_BYTES {
         let mut end = MAX_FAILURE_CODE_BYTES;

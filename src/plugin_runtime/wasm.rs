@@ -891,6 +891,9 @@ fn decode_reply_envelope(bytes: &[u8]) -> Result<Value, RuntimeFailure> {
                 credential_scope: parsed.credential_scope,
             };
             let payload = serde_json::to_string(&metadata).map_err(|_| invalid())?;
+            if payload.len() > MAX_PROVIDER_HTTP_METADATA_BYTES {
+                return Err(invalid());
+            }
             let retryable = status == 408 || status == 429 || status >= 500;
             return Err(RuntimeFailure::new(
                 format!("{PROVIDER_HTTP_PREFIX}{payload}"),
@@ -1486,5 +1489,16 @@ mod tests {
         }
         let ok = decode_reply_envelope(br#"{"result":{"ok":true}}"#).unwrap();
         assert_eq!(ok, json!({"ok": true}));
+        // Escaped code strings that would exceed the 16 KiB metadata payload
+        // cap are rejected instead of being truncated later in the supervisor.
+        let oversized = json!({
+            "error": {
+                "message": "x",
+                "status": 400,
+                "code": "\u{1}".repeat(MAX_PLUGIN_ERROR_CODE_BYTES),
+            }
+        });
+        let err = decode_reply_envelope(&serde_json::to_vec(&oversized).unwrap()).unwrap_err();
+        assert_eq!(err.code, failure_code::PROTOCOL);
     }
 }
