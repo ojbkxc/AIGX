@@ -1541,6 +1541,19 @@ impl<'a> Registry<'a> {
                     artifacts
                         .verify_module(&module_sha256, module_bytes, kind)
                         .map_err(|_| Refusal::NotInstallable)?;
+                    // Re-run the runner's manifest policy gate so a preview
+                    // recorded before the gate existed can never be approved
+                    // for a package the runner would refuse to assemble.
+                    let archive = artifacts
+                        .read_archive(&archive_sha256, kind)
+                        .map_err(|_| Refusal::NotInstallable)?;
+                    let module = artifacts
+                        .read_module(&module_sha256, kind)
+                        .map_err(|_| Refusal::NotInstallable)?;
+                    anyhow::ensure!(
+                        runtime_policy_rejection(&archive, kind, &module).is_none(),
+                        Refusal::NotInstallable
+                    );
                 }
 
                 let existing = book.installs.get(&plugin_id).cloned();
@@ -2536,6 +2549,13 @@ fn verify_package_bytes(
         preview.signature_detail = "not_checked_module_digest_mismatch".to_owned();
         return Ok(PackageInspection::not_verified(preview));
     }
+    if let Some(finding) = runtime_policy_rejection(bytes, target.kind, &module_bytes) {
+        preview.layout_findings = vec![finding.to_owned()];
+        preview.verification_state = VerificationState::LayoutRejected;
+        preview.signature_state = SignatureState::NotChecked;
+        preview.signature_detail = "not_checked_runtime_policy_rejected".to_owned();
+        return Ok(PackageInspection::not_verified(preview));
+    }
     let permissions = permission_set(target.kind, &inspection)?;
     let permissions_digest = permission_digest(&permissions)?;
     preview.permissions_digest = Some(permissions_digest);
@@ -2581,6 +2601,50 @@ fn verify_package_bytes(
         module_bytes: Some(module_bytes),
         publisher,
     })
+}
+
+/// Match the runner assembly gate during verification: a package whose
+/// manifests would make the runner's `PermissionPolicy` / `TaskSpec` parsing
+/// fail can never be enabled, so it must not obtain an installable preview.
+fn runtime_policy_rejection(
+    bytes: &[u8],
+    kind: PackageKind,
+    module_bytes: &[u8],
+) -> Option<&'static str> {
+    match kind {
+        PackageKind::ProviderWasm | PackageKind::LocalCollector => {
+            let (Some(pack), Some(wasm)) = (
+                super::read_json_entry(bytes, kind, "pack.json"),
+                super::read_json_entry(bytes, kind, "wasm.json"),
+            ) else {
+                return Some("runtime_policy_manifests_unreadable");
+            };
+            let policy = match kind {
+                PackageKind::ProviderWasm => {
+                    crate::plugin_runtime::policy::PermissionPolicy::provider_from_manifests(
+                        &pack, &wasm,
+                    )
+                }
+                PackageKind::LocalCollector => {
+                    crate::plugin_runtime::policy::PermissionPolicy::collector_from_manifests(
+                        &pack, &wasm,
+                    )
+                }
+                PackageKind::ScheduledTask => return Some("runtime_task_policy_rejected"),
+            };
+            policy.err().map(|_| match kind {
+                PackageKind::ProviderWasm => "runtime_provider_policy_rejected",
+                PackageKind::LocalCollector => "runtime_collector_policy_rejected",
+                PackageKind::ScheduledTask => "runtime_task_policy_rejected",
+            })
+        }
+        PackageKind::ScheduledTask => match std::str::from_utf8(module_bytes) {
+            Ok(script) => crate::plugin_runtime::task::TaskSpec::parse(script)
+                .err()
+                .map(|_| "runtime_task_policy_rejected"),
+            Err(_) => Some("runtime_task_policy_rejected"),
+        },
+    }
 }
 
 fn identity_matches(inspection: &Inspection, target: &PackageTarget) -> bool {

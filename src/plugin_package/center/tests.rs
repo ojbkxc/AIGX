@@ -2280,8 +2280,9 @@ fn feed_discovery_target_refuses_custody_duplicates_stale_meta_and_disabled_rows
         trusted_keys: Vec::new(),
         signature_format: SourceSignatureFormat::DetachedZipSha256,
     };
-    let lookup = |snapshot: &Snapshot, version: &str| {
+    let lookup = |snapshot: &Snapshot, version: &str| -> Result<(), anyhow::Error> {
         lookup_discovery_target("feed", &source, snapshot, "fixture-feed", version, 1, 1)
+            .map(|_| ())
     };
 
     let old_snapshot = snapshot(
@@ -2474,4 +2475,244 @@ fn feed_install_updatable_tracks_newer_discovery_preview_and_approval() {
     assert!(!after[0].updatable);
     assert_eq!(after[0].update_status, "up_to_date");
     assert_eq!(after[0].install.active_version.as_deref(), Some("1.0.1"));
+}
+
+fn perform_zip_with_wasm(id: &str, version: &str, wasm: Value) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("pack.json", options).unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({
+            "id": id,
+            "version": version,
+            "protocol": 1,
+            "providers": [{"id": "fixture"}],
+            "entry": {"wasm32-unknown-unknown": "fixture.wasm"}
+        }),
+    )
+    .unwrap();
+    zip.start_file("wasm.json", options).unwrap();
+    serde_json::to_writer(&mut zip, &wasm).unwrap();
+    zip.start_file("fixture.wasm", options).unwrap();
+    zip.write_all(MODULE).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+fn task_script_with_header(header: Value) -> Vec<u8> {
+    format!("/* @agent2api-task-plugin\n{header}\n*/\n// inert fixture\n").into_bytes()
+}
+
+fn collector_zip(id: &str, version: &str, requires: &[&str], roots: usize) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("pack.json", options).unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({
+            "id": id,
+            "version": version,
+            "category": "local_collector",
+            "protocol": 1,
+            "collector": {"id": "fixture-collector", "name": "Fixture Collector"},
+            "entry": {"wasm32-unknown-unknown": "fixture.wasm"}
+        }),
+    )
+    .unwrap();
+    zip.start_file("wasm.json", options).unwrap();
+    let allowed_roots = (0..roots)
+        .map(|index| {
+            json!({
+                "base": "home",
+                "rel": format!(".fixture{index}"),
+                "kind": "desktop",
+                "label": "Fixture"
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({"abi": 1, "requires": requires, "allowed_roots": allowed_roots}),
+    )
+    .unwrap();
+    zip.start_file("fixture.wasm", options).unwrap();
+    zip.write_all(MODULE).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn verify_rejects_provider_manifests_the_runner_policy_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let unknown_capability = perform_zip("fixture", "1.0.0", &["unknown.capability.v1"], &[]);
+    let unknown_field = perform_zip_with_wasm(
+        "fixture",
+        "1.0.1",
+        json!({"abi": 1, "requires": ["clock.v1"], "origins": [], "unknown_field": true}),
+    );
+    let zero_memory = perform_zip_with_wasm(
+        "fixture",
+        "1.0.2",
+        json!({"abi": 1, "requires": ["clock.v1"], "origins": [], "memory_mib": 0}),
+    );
+    install_source(
+        &store,
+        "custom",
+        vec![],
+        &catalog(json!([{
+            "id": "fixture",
+            "category": "agent",
+            "releases": [
+                release("1.0.0", &unknown_capability, Some(&module_sha256()), None),
+                release("1.0.1", &unknown_field, Some(&module_sha256()), None),
+                release("1.0.2", &zero_memory, Some(&module_sha256()), None),
+            ]
+        }])),
+    );
+    for (version, zip) in [
+        ("1.0.0", &unknown_capability),
+        ("1.0.1", &unknown_field),
+        ("1.0.2", &zero_memory),
+    ] {
+        let preview = verify_release(&registry, "custom", "fixture", version, zip).unwrap();
+        assert_eq!(
+            preview.verification_state,
+            VerificationState::LayoutRejected,
+            "{version}"
+        );
+        assert_eq!(preview.signature_state, SignatureState::NotChecked);
+        assert_eq!(
+            preview.layout_findings,
+            vec!["runtime_provider_policy_rejected"]
+        );
+        assert!(!preview.installable());
+        let err = registry
+            .approve(
+                "fixture".to_owned(),
+                approve_input(version, &preview),
+                "admin-a".to_owned(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<Refusal>(),
+            Some(Refusal::NotInstallable)
+        ));
+    }
+}
+
+#[test]
+fn verify_rejects_scheduled_task_headers_the_runner_task_parser_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let long_version = format!("1.0.0-{}", "a".repeat(59));
+    let cases: Vec<(&str, String, Vec<u8>)> = vec![
+        (
+            "task-bad-timeout",
+            "1.0.0".to_owned(),
+            task_script_with_header(json!({
+                "id": "task-bad-timeout",
+                "name": "Bad timeout",
+                "version": "1.0.0",
+                "defaultTimeout": 301,
+                "permissions": {"domains": [], "notify": false, "captcha": false}
+            })),
+        ),
+        (
+            "task-long-version",
+            long_version.clone(),
+            task_script_with_header(json!({
+                "id": "task-long-version",
+                "name": "Long version",
+                "version": long_version,
+                "permissions": {"domains": [], "notify": false, "captcha": false}
+            })),
+        ),
+        (
+            "task-unknown-permission",
+            "1.0.0".to_owned(),
+            task_script_with_header(json!({
+                "id": "task-unknown-permission",
+                "name": "Unknown permission",
+                "version": "1.0.0",
+                "permissions": {"domains": [], "notify": false, "captcha": false, "extra": true}
+            })),
+        ),
+    ];
+    for (id, version, script) in &cases {
+        let archive = embedded_task_archive(id, version, script, None);
+        let module_sha = hex::encode(Sha256::digest(script));
+        let source_id = format!("custom-{id}");
+        install_source(
+            &store,
+            &source_id,
+            vec![],
+            &catalog(json!([{
+                "id": id,
+                "category": "scheduled_task",
+                "releases": [signed_task_catalog_release(version, &archive, &module_sha)]
+            }])),
+        );
+        let preview = verify_release(&registry, &source_id, id, version, &archive).unwrap();
+        assert_eq!(
+            preview.verification_state,
+            VerificationState::LayoutRejected,
+            "{id}"
+        );
+        assert_eq!(
+            preview.layout_findings,
+            vec!["runtime_task_policy_rejected"],
+            "{id}"
+        );
+        assert!(!preview.installable());
+    }
+}
+
+#[test]
+fn verify_checks_local_collector_roots_and_capabilities_against_runner_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let too_many_roots = collector_zip("collector", "1.0.0", &["collector.fs.v1"], 33);
+    let no_data_capability = collector_zip("collector", "1.0.1", &["clock.v1"], 1);
+    let valid = collector_zip("collector", "1.0.2", &["collector.fs.v1"], 1);
+    install_source(
+        &store,
+        "custom",
+        vec![],
+        &catalog(json!([{
+            "id": "collector",
+            "category": "local_collector",
+            "releases": [
+                release("1.0.0", &too_many_roots, None, None),
+                release("1.0.1", &no_data_capability, None, None),
+                release("1.0.2", &valid, None, None),
+            ]
+        }])),
+    );
+    for (version, zip) in [("1.0.0", &too_many_roots), ("1.0.1", &no_data_capability)] {
+        let preview = verify_release(&registry, "custom", "collector", version, zip).unwrap();
+        assert_eq!(
+            preview.verification_state,
+            VerificationState::LayoutRejected,
+            "{version}"
+        );
+        assert_eq!(
+            preview.layout_findings,
+            vec!["runtime_collector_policy_rejected"]
+        );
+    }
+    let preview = verify_release(&registry, "custom", "collector", "1.0.2", &valid).unwrap();
+    assert_eq!(preview.verification_state, VerificationState::Unsigned);
+    assert_eq!(preview.package_kind, "local_collector");
+    assert!(preview.installable());
+    let approved = registry
+        .approve(
+            "collector".to_owned(),
+            approve_input("1.0.2", &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(approved.state, PluginState::Approved);
 }
