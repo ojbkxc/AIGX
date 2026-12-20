@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ImagePlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -36,6 +36,18 @@ export default function ImageStudio() {
   const sizeConfirmed = !size || (verifiedSize?.keyId === keyId && verifiedSize.model === model && verifiedSize.size === size);
   const [prompt, setPrompt] = useState('');
   const [quote, setQuote] = useState<{ state: 'loading' | 'unavailable' } | { state: 'known'; quota: string } | null>(null);
+  // Prompt edits leave the selectable catalog and current quote unchanged.
+  const keyOptions = useMemo(() => keys.map((key) => (
+    <option key={key.id} value={key.id}>
+      {key.name || t('未命名密钥')}{key.mask ? ' · ' + key.mask : ''}
+    </option>
+  )), [keys, t]);
+  const modelOptions = useMemo(() => models?.map((id) => (
+    <option key={id} value={id}>{id}</option>
+  )), [models]);
+  const quoteAmount = useMemo(() => quote?.state === 'known'
+    ? new Intl.NumberFormat(i18n.language).format(BigInt(quote.quota))
+    : '', [quote, i18n.language]);
   const quoteRequest = useRef<AbortController | null>(null);
   function clearQuote() {
     quoteRequest.current?.abort();
@@ -277,7 +289,7 @@ export default function ImageStudio() {
                 setUsageLink(null);
               }}>
                 <option value="">{t('选择 API Key')}</option>
-                {keys.map((key) => <option key={key.id} value={key.id}>{key.name || t('未命名密钥')}{key.mask ? ' · ' + key.mask : ''}</option>)}
+                {keyOptions}
               </Select>
               {models === null && <Button variant="outline" disabled={!keyId || pending !== null}
                 loading={pending === 'models'} onClick={() => void run('models')}>{t('读取生图模型')}</Button>}
@@ -297,7 +309,7 @@ export default function ImageStudio() {
               setError('');
             }}>
               <option value="">{t('选择模型')}</option>
-              {models.map((id) => <option key={id} value={id}>{id}</option>)}
+              {modelOptions}
             </Select>
           )}
           {sizeOptions.length > 0 && (
@@ -313,6 +325,7 @@ export default function ImageStudio() {
             </Select>
           )}
           <Textarea label={t('提示词')} rows={6} maxLength={IMAGE_PROMPT_LIMIT} value={prompt}
+            hint={`${prompt.length} / ${IMAGE_PROMPT_LIMIT}`}
             placeholder={t('例如：一间雨夜亮着灯的书店，电影感构图。')} onChange={(e) => setPrompt(e.target.value)} />
           {ownerId && getToken() === owner?.token && (
             <ImagePromptHistory prompts={savedPrompts}
@@ -346,7 +359,7 @@ export default function ImageStudio() {
               )}
               {quote?.state === 'known'  && (
                 <p role="status">{t('单张预估 {{amount}} 额度，仅供参考，不代表最终扣费。', {
-                  amount: new Intl.NumberFormat(i18n.language).format(BigInt(quote.quota)),
+                  amount: quoteAmount,
                 })}</p>
               )}
               {quote?.state === 'unavailable' && <p role="status">{t('暂时无法估价，不代表免费。')}</p>}
@@ -361,7 +374,7 @@ export default function ImageStudio() {
         <section className="card image-studio-result" aria-label={t('生图结果')} aria-busy={pending === 'generate'}>
           {result?.type === 'local' ? (
             <>
-              <img key={result.entry.id} src={result.url} alt={t('生成图片')} onLoad={() => setDecodedEntryId(result.entry.id)} />
+              <img decoding="async" key={result.entry.id} src={result.url} alt={t('生成图片')} onLoad={() => setDecodedEntryId(result.entry.id)} />
               <a className="btn btn-outline" href={result.url} download={result.filename}>{t('下载')}</a>
             </>
           ) : result?.type === 'external' ? (
