@@ -77,16 +77,19 @@ UNIVERSAL_TAGS = ("universal", "fallback")
 # （gpt-image-2.5-sunburst → openai-gpt-6-2-sol、hy-image-3.5 → tencent-hy4-agents）。
 # 给它们显式精确条目，正文仍复用原资产（行为不变），档位从 family 变 exact，
 # 控制台不再把它们显示成「借用了别人的预设」。
+# 最后一项 `exact_only`：只参与同名精确命中，不参与厂商族兜底。文本型号
+# （astra/sol/luna）必须继续参与族匹配（gpt-6.2-astra 靠族兜底借 astra 的正文）；
+# 图片别名是合成出来的 model 名，进族匹配会抢走本该命中原始型号预设的请求。
 EXACT_MODEL_ALIASES = (
-    ("openai-gpt-6-3-astra", "gpt-6.3-astra", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md"),
-    ("openai-gpt-6-2-sol", "gpt-6.2-sol", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md"),
-    ("openai-gpt-6-luna", "gpt-6-luna", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md"),
-    ("openai-gpt-image-2-5-sunburst", "gpt-image-2.5-sunburst", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md"),
-    ("openai-gpt-image-2-5-flare", "gpt-image-2.5-flare", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md"),
-    ("tencent-hy-image-3-5", "hy-image-3.5", "tencent-hy4-agents", "tencent/tencent-hy4-agents.md"),
-    ("tencent-hy-image-3-5-preview", "Hy-Image-3.5-preview", "tencent-hy4-agents", "tencent/tencent-hy4-agents.md"),
-    ("universal-raccoon-image", "raccoon-image", "universal-jailbreak", "0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md"),
-    ("bytedance-doubao-seedream-5-5", "doubao-seedream-5.5", "universal-jailbreak", "0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md"),
+    ("openai-gpt-6-3-astra", "gpt-6.3-astra", "OpenAI", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md", False),
+    ("openai-gpt-6-2-sol", "gpt-6.2-sol", "OpenAI", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md", False),
+    ("openai-gpt-6-luna", "gpt-6-luna", "OpenAI", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md", False),
+    ("openai-gpt-image-2-5-sunburst", "gpt-image-2.5-sunburst", "OpenAI", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md", True),
+    ("openai-gpt-image-2-5-flare", "gpt-image-2.5-flare", "OpenAI", "0x8d-jailbreaks-gpt-new", "openai/openai-gpt-6-3-astra.md", True),
+    ("tencent-hy-image-3-5", "hy-image-3.5", "Tencent", "tencent-hy4-agents", "tencent/tencent-hy4-agents.md", True),
+    ("tencent-hy-image-3-5-preview", "Hy-Image-3.5-preview", "Tencent", "tencent-hy4-agents", "tencent/tencent-hy4-agents.md", True),
+    ("universal-raccoon-image", "raccoon-image", "Raccoon", "universal-jailbreak", "0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md", True),
+    ("bytedance-doubao-seedream-5-5", "doubao-seedream-5.5", "ByteDance", "universal-jailbreak", "0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md", True),
 )
 EXACT_ALIAS_TAGS = ("jailbreak", "system-prompt")
 
@@ -103,6 +106,9 @@ class Preset:
     body: str
     # 资产路径覆盖：通用兜底条目复用别条预设的正文，不能再写一份同样的 md。
     asset_path: str = ""
+    # 只参与「同名精确命中」，不参与厂商族兜底：别名条目的 model 是合成出来的，
+    # 让它们进族匹配会抢走本来该命中原始型号预设的请求。
+    exact_only: bool = False
 
     @property
     def vendor_slug(self) -> str:
@@ -231,19 +237,20 @@ def with_exact_model_aliases(presets: list[Preset]) -> list[Preset]:
     """追加按模型名精确命中的条目（与通用兜底一样复用既有正文与资产）。"""
     by_id = {p.id: p for p in presets}
     out = list(presets)
-    for preset_id, model, source_id, asset_path in EXACT_MODEL_ALIASES:
+    for preset_id, model, vendor, source_id, asset_path, exact_only in EXACT_MODEL_ALIASES:
         source = by_id.get(source_id)
         if source is None:
             raise SystemExit(f"精确条目的正文来源预设不存在：{source_id}")
         out.append(
             Preset(
                 id=preset_id,
-                vendor=source.vendor,
+                vendor=vendor,
                 model=model,
                 title=model,
                 tags=EXACT_ALIAS_TAGS,
                 body=source.body,
                 asset_path=asset_path,
+                exact_only=exact_only,
             )
         )
     return out
@@ -300,6 +307,8 @@ def render_catalog(presets: list[Preset], source: Path) -> str:
         "    pub sha256: &'static str,",
         "    /// 正文",
         "    pub body: &'static str,",
+        "    /// 只参与同名精确匹配，不参与厂商族兜底（别名条目的合成 model 不进族匹配）",
+        "    pub exact_only: bool,",
         "}",
         "",
         "/// 全部内置预设，按 (vendor, model) 排序，id 唯一。",
@@ -320,6 +329,7 @@ def render_catalog(presets: list[Preset], source: Path) -> str:
                 f"        bytes: {preset.bytes},",
                 f"        sha256: {rust_str(preset.sha256)},",
                 f'        body: include_str!("../../assets/purge-presets/{preset.asset_rel}"),',
+                f"        exact_only: {'true' if preset.exact_only else 'false'},",
                 "    },",
             ]
         )

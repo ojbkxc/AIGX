@@ -4425,8 +4425,9 @@ mod tests {
 
     #[test]
     fn preset_already_present_is_still_recorded_and_counted() {
+        // 只持 purge_stats_lock：apply_request 内部会调 record_auto_preset_hit()
+        // 去拿 auto_preset_stat_lock，这里再持一把会自锁（不可重入 Mutex）。
         let _guard = purge_stats_lock();
-        let _auto_guard = auto_preset_stat_lock();
         let model = first_preset_model();
         let (preset, _) = super::presets::preset_for_model(&model, "", true).expect("应命中");
         // 关掉会改写 system 的治理项，保证「正文已在」这一前提不被归一化破坏。
