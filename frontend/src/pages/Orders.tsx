@@ -132,6 +132,7 @@ function OrderAccount({ order }: { order: AccountDisplay | null }): JSX.Element 
 }
 
 function useOrderSearch() {
+  const [mobile] = useState(() => !!window.matchMedia?.('(max-width: 767px)').matches);
   const [query, setQuery] = useState('');
   const [account, setAccount] = useState('');
   const [applied, setApplied] = useState({ keyword: '', accountFilter: '' });
@@ -139,7 +140,7 @@ function useOrderSearch() {
     const timer = window.setTimeout(() => setApplied({ keyword: query.trim(), accountFilter: account.trim() }), 300);
     return () => window.clearTimeout(timer);
   }, [query, account]);
-  return { query, setQuery, account, setAccount, ...applied };
+  return { mobile, query, setQuery, account, setAccount, ...applied };
 }
 
 function OrderAccountFilter({ value, onChange }: { value: string; onChange: (value: string) => void }): JSX.Element {
@@ -162,7 +163,7 @@ function TopUpOrdersPanel(): JSX.Element {
   const [rows, setRows] = useState<OrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const { query, setQuery, account, setAccount, keyword, accountFilter } = useOrderSearch();
+  const { mobile, query, setQuery, account, setAccount, keyword, accountFilter } = useOrderSearch();
   // 充值单状态筛选（后端 GET /api/orders 可选 status：pending|paid|expired，缺省全部）
   const [statusFilter, setStatusFilter] = useState('');
   const [detail, setDetail] = useState<OrderItem | null>(null);
@@ -299,8 +300,12 @@ function TopUpOrdersPanel(): JSX.Element {
         bodyClassName="ord-body"
       >
         <FilterDisclosure
-          onResetAdvanced={() => setStatusFilter('')}
-          panelClassName="ord-filters" activeCount={Number(Boolean(statusFilter))}
+          defaultOpen={!mobile}
+          onResetAdvanced={() => {
+            if (mobile) setAccount('');
+            setStatusFilter('');
+          }}
+          panelClassName="ord-filters" activeCount={[statusFilter, mobile && account.trim()].filter(Boolean).length}
           primary={<>
               <div className="ord-search">
                 <Search size={13} className="ord-search-icon" />
@@ -312,9 +317,10 @@ function TopUpOrdersPanel(): JSX.Element {
                   aria-label={t('搜索充值订单')}
                 />
               </div>
-              <OrderAccountFilter value={account} onChange={setAccount} />
+              {!mobile && <OrderAccountFilter value={account} onChange={setAccount} />}
           </>}
         >
+          {mobile && <OrderAccountFilter value={account} onChange={setAccount} />}
           <select
             className="form-input ord-mini-select"
             value={statusFilter}
@@ -559,7 +565,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
   const [rows, setRows] = useState<SubscriptionOrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const { query, setQuery, account, setAccount, keyword, accountFilter } = useOrderSearch();
+  const { mobile, query, setQuery, account, setAccount, keyword, accountFilter } = useOrderSearch();
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [detail, setDetail] = useState<SubscriptionOrderItem | null>(null);
@@ -656,11 +662,13 @@ function SubscriptionOrdersPanel(): JSX.Element {
         bodyClassName="ord-body"
       >
         <FilterDisclosure
+          defaultOpen={!mobile}
           onResetAdvanced={() => {
+            if (mobile) setAccount('');
             setStatusFilter('');
             setTypeFilter('');
           }}
-          panelClassName="ord-filters" activeCount={[statusFilter, typeFilter].filter(Boolean).length}
+          panelClassName="ord-filters" activeCount={[statusFilter, typeFilter, mobile && account.trim()].filter(Boolean).length}
           primary={<>
               <div className="ord-search">
                 <Search size={13} className="ord-search-icon" />
@@ -672,9 +680,10 @@ function SubscriptionOrdersPanel(): JSX.Element {
                   aria-label={t('搜索订阅订单')}
                 />
               </div>
-              <OrderAccountFilter value={account} onChange={setAccount} />
+              {!mobile && <OrderAccountFilter value={account} onChange={setAccount} />}
           </>}
         >
+          {mobile && <OrderAccountFilter value={account} onChange={setAccount} />}
           <div className="ord-seg" role="tablist" aria-label={t('订单类型筛选')}>
             {TYPE_FILTERS.map(([value, label]) => (
               <button
