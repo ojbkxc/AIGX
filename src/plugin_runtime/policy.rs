@@ -1785,10 +1785,10 @@ mod tests {
                 "{capability} must reject other providers"
             );
         }
-        // antigravity.acp.v1 requires its dependency set.
+        // antigravity.acp.v1 requires its full dependency set.
         assert!(PermissionPolicy::provider_from_manifests(
             &original_pack("antigravity"),
-            &original_wasm(&["accounts.cas.v1"], &[])
+            &original_wasm(&["accounts.cas.v1", "antigravity.acp.v1"], &[])
         )
         .is_err());
         // claim.doubao-tasks.v1 is doubaowork-only.

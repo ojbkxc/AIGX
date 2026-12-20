@@ -24,7 +24,7 @@ use super::driver::{
     RuntimeTaskExecutor, TaskExecutionOutcome, TaskExecutionRequest, TaskExecutor,
 };
 use super::resolve::resolve_enabled_plugin;
-use super::store::TaskStore;
+use super::store::{JobRecord, TaskStore};
 use super::types::{ResolvedTaskPlugin, TaskPluginView, TaskRefusal};
 use crate::plugin_runtime::CancelHandle;
 
@@ -146,6 +146,27 @@ async fn run_job(
         .get_job_record(job_id)?
         .ok_or_else(|| TaskRefusal::NotFound("定时任务不存在".to_string()))?;
     let resolved: ResolvedTaskPlugin = resolve_enabled_plugin(tasks, &record.view.plugin_id)?;
+    run_job_with_plugin(
+        tasks,
+        executor,
+        job_id,
+        record,
+        resolved,
+        trigger_type,
+        action,
+    )
+    .await
+}
+
+async fn run_job_with_plugin(
+    tasks: &TaskStore,
+    executor: Arc<dyn TaskExecutor>,
+    job_id: &str,
+    record: JobRecord,
+    resolved: ResolvedTaskPlugin,
+    trigger_type: &str,
+    action: Option<ActionCall>,
+) -> anyhow::Result<TaskExecutionOutcome> {
     let (action_id, overrides, trigger_label) = match action {
         Some(call) => {
             let Some(definition) = resolved.view.actions.iter().find(|item| item.id == call.id)
@@ -411,6 +432,49 @@ export async function onSchedule(ctx) { return null; }
             .unwrap()
     }
 
+    async fn run_manual(
+        tasks: &TaskStore,
+        executor: Arc<dyn TaskExecutor>,
+        job: &TaskJobView,
+        plugin: &ResolvedTaskPlugin,
+    ) -> anyhow::Result<TaskExecutionOutcome> {
+        let record = tasks.get_job_record(&job.id)?.unwrap();
+        run_job_with_plugin(
+            tasks,
+            executor,
+            &job.id,
+            record,
+            plugin.clone(),
+            "manual",
+            None,
+        )
+        .await
+    }
+
+    async fn run_action(
+        tasks: &TaskStore,
+        executor: Arc<dyn TaskExecutor>,
+        job: &TaskJobView,
+        plugin: &ResolvedTaskPlugin,
+        action_id: &str,
+        draft_values: Option<BTreeMap<String, Value>>,
+    ) -> anyhow::Result<TaskExecutionOutcome> {
+        let record = tasks.get_job_record(&job.id)?.unwrap();
+        run_job_with_plugin(
+            tasks,
+            executor,
+            &job.id,
+            record,
+            plugin.clone(),
+            "action",
+            Some(ActionCall {
+                id: action_id.to_string(),
+                overrides: draft_values,
+            }),
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn manual_run_persists_status_storage_and_logs() {
         let (_dir, tasks, plugin) = fixture();
@@ -426,7 +490,7 @@ export async function onSchedule(ctx) { return null; }
             new_storage: BTreeMap::from([("session".to_string(), "state-value".to_string())]),
             ..Default::default()
         }));
-        let outcome = execute_job(&tasks, as_executor(&fake), &job.id, "manual")
+        let outcome = run_manual(&tasks, as_executor(&fake), &job, &plugin)
             .await
             .unwrap();
         assert!(outcome.success);
@@ -478,7 +542,7 @@ export async function onSchedule(ctx) { return null; }
             failure_code: Some("timeout".to_string()),
             ..Default::default()
         }));
-        let outcome = execute_job(&tasks, as_executor(&fake), &job.id, "manual")
+        let outcome = run_manual(&tasks, as_executor(&fake), &job, &plugin)
             .await
             .unwrap();
         assert!(!outcome.success && outcome.uncertain);
@@ -500,7 +564,7 @@ export async function onSchedule(ctx) { return null; }
             duration_ms: 5,
             ..Default::default()
         }));
-        execute_job(&tasks, as_executor(&fake), &job.id, "manual")
+        run_manual(&tasks, as_executor(&fake), &job, &plugin)
             .await
             .unwrap();
         let before = tasks.get_job_record(&job.id).unwrap().unwrap().view;
@@ -510,10 +574,11 @@ export async function onSchedule(ctx) { return null; }
             message: Some("action:echo".to_string()),
             ..Default::default()
         });
-        let outcome = execute_action(
+        let outcome = run_action(
             &tasks,
             as_executor(&fake),
-            &job.id,
+            &job,
+            &plugin,
             "echo",
             Some(BTreeMap::from([
                 ("account".to_string(), Value::String("draft".to_string())),
@@ -550,7 +615,7 @@ export async function onSchedule(ctx) { return null; }
         let (_dir, tasks, plugin) = fixture();
         let job = create_job(&tasks, &plugin);
         let fake = Arc::new(FakeExecutor::new(TaskExecutionOutcome::default()));
-        let error = execute_action(&tasks, as_executor(&fake), &job.id, "missing", None)
+        let error = run_action(&tasks, as_executor(&fake), &job, &plugin, "missing", None)
             .await
             .unwrap_err();
         assert!(matches!(

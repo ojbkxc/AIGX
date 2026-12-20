@@ -58,6 +58,13 @@ pub struct ErrorWire {
     pub message: String,
 }
 
+fn deserialize_present_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
 impl ErrorWire {
     pub fn from_failure(failure: &RuntimeFailure) -> Self {
         Self {
@@ -216,7 +223,15 @@ pub enum IpcFrame {
         protocol: u16,
         nonce: u64,
         call_id: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        // `serde_json` decodes JSON `null` into `Option::None`, which would
+        // make a legitimate `Value::Null` host result indistinguishable from
+        // an omitted field and fail `validate()`. Deserialize any present
+        // value (including `null`) as `Some(Value)`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_present_value"
+        )]
         result: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<ErrorWire>,

@@ -584,6 +584,7 @@ pub(super) fn validate_managed_login(provider: &str, value: &Value) -> Result<()
         return Err("managed_login declaration is invalid".into());
     }
     let mut approved_origins: HashSet<String> = HashSet::new();
+    let mut required_origins: HashSet<String> = HashSet::new();
     let mut profiles: HashSet<String> = HashSet::new();
     for id in &declaration.loopback_profiles {
         if !profiles.insert(id.clone()) {
@@ -594,6 +595,7 @@ pub(super) fn validate_managed_login(provider: &str, value: &Value) -> Result<()
             .iter()
             .find_map(|index| approved_loopback_profile(provider, *index, id))
             .ok_or_else(|| "managed_login loopback profile is not approved".to_string())?;
+        required_origins.extend(origins.iter().map(|origin| (*origin).to_string()));
         approved_origins.extend(origins.iter().map(|origin| (*origin).to_string()));
     }
     for custom in &declaration.custom_loopback_profiles {
@@ -703,6 +705,24 @@ pub(super) fn validate_managed_login(provider: &str, value: &Value) -> Result<()
         {
             return Err(
                 "managed_login authorization origins must be approved exact HTTPS origins".into(),
+            );
+        }
+    }
+    if !required_origins.is_subset(&origins) {
+        return Err(
+            "managed_login authorization origins must include every loopback profile origin".into(),
+        );
+    }
+    for custom in &declaration.custom_loopback_profiles {
+        if !origins.is_empty()
+            && !custom
+                .authorization_origins
+                .iter()
+                .all(|origin| origins.contains(origin))
+        {
+            return Err(
+                "managed_login authorization origins must include every custom loopback origin"
+                    .into(),
             );
         }
     }

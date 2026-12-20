@@ -1477,14 +1477,16 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(result["result"], json!({"ok": true}));
+        assert_eq!(result, json!({"ok": true}));
+        let envelope = task_state_envelope(result, &state);
+        assert_eq!(envelope["result"], json!({"ok": true}));
         assert_eq!(
-            result["aigx_task_state"]["storage"],
+            envelope["aigx_task_state"]["storage"],
             json!({"seed": "s", "leaf": "s!"})
         );
-        assert_eq!(result["aigx_task_state"]["storage_dirty"], json!(true));
+        assert_eq!(envelope["aigx_task_state"]["storage_dirty"], json!(true));
         assert_eq!(
-            result["aigx_task_state"]["logs"],
+            envelope["aigx_task_state"]["logs"],
             json!([{"level": "log", "message": "worker-log ok"}])
         );
         let snapshot = state.storage_snapshot().unwrap();
