@@ -5,6 +5,39 @@ type Fence = { account_id: string; account_revision: number; account_generation:
   plan_revision: number; package_digest: string; occurrence_day: string };
 export type Review = { account_id: string; outcome: string; fence?: Fence };
 export type Receipt = { account_id: string; outcome: string; checked: boolean };
+
+// Async batch receipt contract: POST /api/plugins/checkins/batch/start,
+// GET /api/plugins/checkins/batch/status[/:id], POST /api/plugins/checkins/batch/stop.
+export type BatchPhase = 'running' | 'stopping' | 'completed' | 'cancelled' | 'deadline' | 'unknown';
+export type BatchReceipt = {
+  id: string; revision: number; phase: BatchPhase;
+  total: number; done: number; failed: number; remainingSeconds: number | null;
+  manualAccountIds: readonly string[];
+};
+// Read-only subscription; unsubscribe detaches the viewer, never the upstream job.
+export type BatchMonitor = {
+  subscribe: (notify: (receipt: BatchReceipt | null) => void) => () => void;
+  stop?: (id: string, expectedRevision: number) => Promise<void>;
+  // Optional explicit async start for reviewed selections; never auto-invoked.
+  start?: (accounts: readonly Selection[]) => Promise<void>;
+};
+const BATCH_PHASES: readonly BatchPhase[] = ['running', 'stopping', 'completed', 'cancelled', 'deadline', 'unknown'];
+const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+export function readBatchReceipt(value: unknown): BatchReceipt | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  if (typeof r.id !== 'string' || !r.id || !count(r.revision) ||
+      !BATCH_PHASES.some(phase => phase === r.phase) ||
+      !count(r.total) || !count(r.done) || !count(r.failed) || r.done > r.total || r.failed > r.done ||
+      !(r.remainingSeconds === null || count(r.remainingSeconds)) ||
+      !Array.isArray(r.manualAccountIds) ||
+      !r.manualAccountIds.every(id => typeof id === 'string' && id.length > 0)) return null;
+  return {
+    id: r.id, revision: r.revision, phase: r.phase as BatchPhase,
+    total: r.total, done: r.done, failed: r.failed,
+    remainingSeconds: r.remainingSeconds, manualAccountIds: [...r.manualAccountIds] as string[],
+  };
+}
 const invalid = () => new Error('Invalid check-in batch response');
 function obj(v: unknown): Record<string,unknown> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw invalid();

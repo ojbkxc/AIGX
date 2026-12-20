@@ -260,6 +260,36 @@ describe('plugin upstream check-in panel', () => {
     expect(screen.getByRole('switch', { name: '自动签到' }).hasAttribute('disabled')).toBe(true);
   });
 
+  it('shows unified derived status and never presents unsupported history as success or failure', async () => {
+    const capability = {
+      state: 'unsupported',
+      reason: 'provider_declares_no_checkin',
+      method: null,
+      declared: null,
+    };
+    const latest = {
+      occurrence_day: '2026-12-19',
+      due_utc_ms: 1,
+      trigger: 'manual',
+      status: 'confirmed',
+      claimed_utc_ms: 1,
+      started_utc_ms: null,
+      finished_utc_ms: null,
+      verification: null,
+    };
+    const fetch = vi.fn(async () => reply({ account: view({ capability, latest }), history: [] }));
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginAccountCheckin accountId={ACCOUNT_ID} />);
+    fireEvent.click(screen.getByRole('button', { name: '上游签到' }));
+    await screen.findByText('不支持签到：插件声明不提供签到。');
+    const status = document.querySelector('[data-checkin-status="unsupported"]');
+    expect(status?.textContent).toContain('不适用');
+    expect(status?.textContent).toContain('不适用签到（能力未确认或不支持）');
+    expect(screen.queryByText('已确认签到成功')).toBeNull();
+    expect(screen.queryByText('上游拒绝')).toBeNull();
+    expect(screen.queryByRole('button', { name: '手动签到' })).toBeNull();
+  });
+
   it('shows manifest-declared check-in support and unmapped provider account refusal', async () => {
     const capability = {
       state: 'supported',
