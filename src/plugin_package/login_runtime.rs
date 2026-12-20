@@ -4049,7 +4049,8 @@ mod tests {
                 start: LoginStartOptions::default(),
             })
             .await
-            .unwrap_err();
+            .err()
+            .expect("invalid phone number must fail login start");
         assert_eq!(error.code, "invalid_request");
     }
 }

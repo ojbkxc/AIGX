@@ -65,7 +65,7 @@ fn accept_loop(listener: TcpListener, port: u16) {
             continue;
         };
         if ACTIVE
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |active| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |active| {
                 (active < MAX_ACTIVE_CONNECTIONS).then_some(active + 1)
             })
             .is_err()

@@ -562,7 +562,7 @@ impl TaskStore {
         if let Err(error) = updated {
             if matches!(
                 error.downcast_ref::<TaskRefusal>(),
-                Some(TaskRefusal::NotFound)
+                Some(TaskRefusal::NotFound(_))
             ) {
                 let _ = self.store.delete(&key);
             }
@@ -652,7 +652,7 @@ impl TaskStore {
             Err(error)
                 if matches!(
                     error.downcast_ref::<TaskRefusal>(),
-                    Some(TaskRefusal::NotFound | TaskRefusal::Conflict)
+                    Some(TaskRefusal::NotFound(_) | TaskRefusal::Conflict(_))
                 ) =>
             {
                 Ok(None)
@@ -727,7 +727,7 @@ impl TaskStore {
                 Err(error)
                     if matches!(
                         error.downcast_ref::<TaskRefusal>(),
-                        Some(TaskRefusal::NotFound)
+                        Some(TaskRefusal::NotFound(_))
                     ) => {}
                 Err(error) => return Err(error),
             }
@@ -869,7 +869,7 @@ export async function onSchedule(ctx) { return null; }
         assert!(tasks.claim_due_job(&job.id, now).unwrap().is_none());
         tasks
             .store
-            .mutate::<JobRecord, _>(&job_key(&job.id), |existing| {
+            .mutate::<JobRecord, _>(&job_key(&job.id), move |existing| {
                 let mut record = existing.unwrap();
                 record.view.next_run_at = Some(now - 1);
                 Ok(record)
@@ -882,7 +882,7 @@ export async function onSchedule(ctx) { return null; }
         let disabled = create_job(&tasks, &plugin, false, BTreeMap::new());
         tasks
             .store
-            .mutate::<JobRecord, _>(&job_key(&disabled.id), |existing| {
+            .mutate::<JobRecord, _>(&job_key(&disabled.id), move |existing| {
                 let mut record = existing.unwrap();
                 record.view.next_run_at = Some(now - 1);
                 Ok(record)

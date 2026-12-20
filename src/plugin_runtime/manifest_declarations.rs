@@ -720,7 +720,7 @@ struct AccountOriginDeclaration {
     routes: Vec<AccountOriginRoute>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AccountOriginRoute {
     method: String,
