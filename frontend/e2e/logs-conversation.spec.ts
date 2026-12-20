@@ -282,7 +282,8 @@ test.describe('清空预览', () => {
       if (r.url().includes('/clear-preview')) previewCalls.push(r.url());
     });
 
-    await page.getByRole('button', { name: '清空全部' }).click();
+    await page.getByRole('button', { name: '更多操作' }).click();
+    await page.getByRole('menuitem', { name: '清空全部' }).click();
 
     await expect.poll(() => previewCalls.length, { timeout: 5000 }).toBeGreaterThan(0);
 

@@ -656,3 +656,147 @@
   .gateway-setup .btn { min-height: 44px; }
   .gateway-setup-copy form .form-input { font-size: 16px; }
 }
+
+/* ── 仪表盘信息架构（UI 第一批 A）：核心指标置顶 + 主题分组 + 低频折叠 ── */
+.dash-core {
+  margin-bottom: 16px;
+}
+
+.dash-core > .stats-grid:last-child,
+.dash-core .report-totals {
+  margin-bottom: 0;
+}
+
+.dash-section {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
+}
+
+.dash-section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  margin-bottom: 10px;
+}
+
+.dash-section-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.dash-section-sub {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dash-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.dash-section-toggle:hover,
+.dash-section-toggle:focus-visible {
+  color: var(--text-main);
+  background: var(--hover-bg);
+}
+
+.dash-section-chevron {
+  transition: transform 0.15s ease;
+}
+
+.dash-section.is-collapsed .dash-section-chevron {
+  transform: rotate(-90deg);
+}
+
+.dash-section-body[hidden] {
+  display: none;
+}
+
+.dash-section-body > .section-card {
+  margin-bottom: 16px;
+}
+
+.dash-section-body > .section-card:last-child {
+  margin-bottom: 0;
+}
+
+.dash-panel-gap {
+  margin-top: 16px !important;
+}
+
+.dash-section-body > .dash-panel-gap:first-child {
+  margin-top: 0 !important;
+}
+
+.dash-panel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));
+  gap: 16px;
+}
+
+.dash-panel-grid > .section-card {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+.dash-rank-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));
+  gap: 16px;
+}
+
+.dash-rank-grid > .section-card {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+@media (max-width: 767px) {
+  .dash-section {
+    margin-top: 14px;
+    padding-top: 12px;
+  }
+
+  .dash-section-head {
+    min-height: 44px;
+    margin-bottom: 6px;
+  }
+
+  .dash-section-toggle {
+    min-height: 40px;
+    padding-inline: 12px;
+  }
+
+  .dashboard-page .section-card-header {
+    padding: 12px 14px;
+  }
+
+  .dashboard-page .section-card-body {
+    padding: 14px;
+  }
+
+  .dashboard-page .top-rank-table th,
+  .dashboard-page .top-rank-table td {
+    padding: 7px 8px;
+  }
+}
+

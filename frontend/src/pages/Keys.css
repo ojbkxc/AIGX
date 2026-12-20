@@ -186,43 +186,140 @@
   white-space: nowrap;
 }
 
-/* ≤767px（UI-AUDIT-2 P1-4）：不套用 .table-wrapper 的通用卡片化 ——
-   14 列每行一张「竖排 465px 卡片」的 50 行页面超过两万像素高，且 colgroup
-   固定列宽在卡片化后仍作用于单元格、右缘被 overflow:hidden 裁掉。
-   这里恢复紧凑表格 + 横向滚动（列宽交给 colgroup，滚动可达全部列）。 */
+/* ≤767px（UI 第一批 A）：密钥表改为「每把密钥一张卡片」。
+   仍是同一张表（列设置/勾选/批量/键盘导航全部照旧），只靠 CSS 重排 ——
+   1220px 宽的表格在手机上原本只能横向拖动。卡片从上到下：
+   勾选 + 名称 + 状态 → 归属 → 密钥（复制前置）→ 额度 → 用量限额 → 分组 → 操作。
+   模型/供应商/过期/创建时间在卡片里收起（可在「编辑令牌」查看）。 */
 @media (max-width: 767px) {
   .table-wrapper.keys-table-wrap {
-    overflow-x: auto !important;
-  }
-  .table-wrapper table.keys-table {
-    display: table;
-    table-layout: fixed;
-    width: 1220px;
-    min-width: 1220px !important;
-  }
-  .table-wrapper table.keys-table thead {
-    display: table-header-group;
-  }
-  .table-wrapper table.keys-table tbody {
-    display: table-row-group;
-  }
-  .table-wrapper table.keys-table tr {
-    display: table-row;
-    border: 0;
-    border-radius: 0;
+    overflow-x: visible !important;
     padding: 0;
-    margin: 0;
+    border: 0;
     background: transparent;
   }
+  .table-wrapper table.keys-table {
+    display: block;
+    table-layout: auto;
+    width: 100%;
+    min-width: 0 !important;
+  }
+  .table-wrapper table.keys-table colgroup { display: none; }
+  .table-wrapper table.keys-table thead { display: none; }
+  .table-wrapper table.keys-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .table-wrapper table.keys-table tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "select name status"
+      "user user user"
+      "key key key"
+      "quota quota quota"
+      "usage usage usage"
+      "group group group"
+      "actions actions actions";
+    gap: 8px 10px;
+    padding: 12px;
+    margin: 0;
+    border: 1px solid var(--border-color);
+    border-radius: var(--r-lg);
+    background: var(--card-bg);
+    box-shadow: var(--card-shadow);
+  }
+  .table-wrapper table.keys-table tr.selected {
+    border-color: var(--accent-color);
+    background: var(--accent-soft);
+  }
   .table-wrapper table.keys-table td {
-    display: table-cell;
+    display: block;
     width: auto;
     min-width: 0;
-    white-space: nowrap;
+    max-width: none;
+    padding: 0;
+    border: 0;
+    gap: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    grid-column: auto;
   }
-  .table-wrapper table.keys-table td::before {
-    content: none;
+  .table-wrapper table.keys-table td::before { content: none; }
+  .table-wrapper table.keys-table td.col-select { grid-area: select; align-self: center; }
+  .table-wrapper table.keys-table td.col-select input { width: 20px; height: 20px; }
+  .table-wrapper table.keys-table td.col-name { grid-area: name; align-self: center; }
+  .keys-table td.col-name .tk-name { font-size: 15px; font-weight: 600; }
+  .table-wrapper table.keys-table td.col-status { grid-area: status; align-self: center; justify-self: end; }
+  .table-wrapper table.keys-table td.col-user { grid-area: user; }
+  .keys-table td.col-user .tk-user-email,
+  .keys-table td.col-user .tk-user-none { max-width: 100%; font-size: 12px; }
+  .table-wrapper table.keys-table td.col-key { grid-area: key; }
+  .keys-table td.col-key .tk-key-cell { display: flex; align-items: center; gap: 6px; }
+  .keys-table td.col-key .tk-key-code {
+    order: 0;
+    flex: 1;
+    max-width: none;
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 1.4;
   }
+  /* 复制前置：先看到复制按钮，查看明文排在其后 */
+  .keys-table td.col-key .tk-copy-btn { order: 1; }
+  .keys-table td.col-key .tk-eye-btn { order: 2; }
+  .keys-table td.col-key .tk-icon-btn,
+  .keys-table td.col-actions .tk-icon-btn {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: var(--surface-2);
+  }
+  .keys-table td.col-key .tk-copy-btn { color: var(--accent-color); }
+  .table-wrapper table.keys-table td.col-quota { grid-area: quota; }
+  .table-wrapper table.keys-table td.col-quota::before,
+  .table-wrapper table.keys-table td.col-usage::before {
+    content: attr(data-col);
+    display: block;
+    margin-bottom: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+  .keys-table td.col-quota .tk-quota { min-width: 0; }
+  .keys-table td.col-quota .tk-quota-free { font-size: 12.5px; }
+  .table-wrapper table.keys-table td.col-usage { grid-area: usage; }
+  .keys-table td.col-usage .tk-usage { font-size: 12.5px; }
+  .table-wrapper table.keys-table td.col-group { grid-area: group; }
+  .keys-table td.col-group .tk-group-badge { font-size: 12px; }
+  /* 低频列不占手机卡片高度：可在「编辑令牌」里查看 */
+  .table-wrapper table.keys-table td.col-providers,
+  .table-wrapper table.keys-table td.col-models,
+  .table-wrapper table.keys-table td.col-expires,
+  .table-wrapper table.keys-table td.col-created {
+    display: none;
+  }
+  .table-wrapper table.keys-table td.col-actions {
+    grid-area: actions;
+    position: static;
+    width: auto;
+    box-shadow: none;
+    background: transparent !important;
+    border-top: 1px solid var(--border-color);
+    padding-top: 8px;
+  }
+  .keys-table td.col-actions .tk-actions { justify-content: flex-end; gap: 8px; }
+  .keys-table td.col-actions .tk-icon-btn:hover:not(:disabled) { background: var(--hover-bg); }
+  .keys-table tr.kbd-active { box-shadow: 0 0 0 2px var(--accent-color); }
+  .keys-table tr.kbd-active > td:first-child { box-shadow: none; }
+  .keys-table tr.kbd-active .col-actions { background: transparent !important; }
+  /* 卡片视图不依赖列宽；列设置在桌面端保留 */
+  .keys-colset { display: none !important; }
+  .keys-toolbar .btn-primary { flex: 1 1 100%; min-height: 44px; }
+  .keys-toolbar > .btn { min-height: 40px; }
 }
 
 .keys-table .col-select { width: 32px; padding-left: 8px; padding-right: 4px; }

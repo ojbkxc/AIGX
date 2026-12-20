@@ -1,4 +1,12 @@
 import { test, expect, loginAsAdmin } from './fixtures';
+import type { Page } from '@playwright/test';
+
+/** 窄屏（mobile project）默认折叠低频分组：交互/可见断言前先全部展开。 */
+async function expandDashboardSections(page: Page): Promise<void> {
+  const collapsed = page.locator('.dash-section .dash-section-toggle[aria-expanded="false"]');
+  await collapsed.evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).click()));
+  await expect(collapsed).toHaveCount(0);
+}
 
 test('缓存命中按请求数：0% 是有效读数，无请求小时断线', async ({ page }) => {
   await loginAsAdmin(page);
@@ -19,6 +27,7 @@ test('缓存命中按请求数：0% 是有效读数，无请求小时断线', as
     ] },
   }));
   await page.goto('/');
+  await expandDashboardSections(page);
   const rates = page.locator('.section-card').filter({ has: page.getByRole('heading', { name: '缓存命中率（请求数口径）' }) });
   const windowCard = (name: string) => rates.locator('.stat-card').filter({ has: page.getByText(name, { exact: true }) });
   await expect(rates).toContainText('命中请求数 ÷ 总请求数；不表示缓存命中的 Token 比例。');
@@ -43,6 +52,7 @@ test('补零的 24 小时不是持续 0% 命中', async ({ page }) => {
     json: { success: true, data: [{ hour: '2026-12-14T01', requests: 0, rate: 0, total_tokens: 0 }] },
   }));
   await page.goto('/');
+  await expandDashboardSections(page);
   const trend = page.locator('.section-card').filter({ has: page.getByRole('heading', { name: '近 24 小时缓存命中' }) });
   await expect(trend).toContainText('近 24 小时无请求样本');
   await expect(trend.locator('svg')).toHaveCount(0);

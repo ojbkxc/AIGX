@@ -7,7 +7,7 @@ import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { memo, useState, useEffect, useRef, useCallback, useMemo, type MouseEvent, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw, KeyRound } from 'lucide-react';
+import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw, KeyRound, MoreHorizontal } from 'lucide-react';
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
 import { asArray, isAdmin } from '../lib/utils';
@@ -400,7 +400,7 @@ export function ModelCell({ model, originModel, admin }: {
   admin: boolean;
 }): JSX.Element {
   return (
-    <td className="lg-cell-model" title={model || ''}>
+    <td className="lg-cell-model" data-log-col="model" title={model || ''}>
       {model || '—'}
       {admin && originModel && originModel !== model && (
         <div className="lg-subtext" title={originModel}>← {originModel}</div>
@@ -475,7 +475,7 @@ const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, 
   return isRequest(l) ? (
     <>
       {admin && visibleKeySet.has('user') && (
-        <td className="lg-cell-user">
+        <td className="lg-cell-user" data-log-col="user">
           <span className="log-user-cell">
             <span className="log-user-avatar">{(userDisplay(l.user_email, l.user_id) || '?').charAt(0).toUpperCase()}</span>
             <span className="lg-ellipsis">{userDisplay(l.user_email, l.user_id)}</span>
@@ -483,7 +483,7 @@ const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, 
         </td>
       )}
       {visibleKeySet.has('time') && (
-        <td className="lg-nowrap">
+        <td className="lg-nowrap" data-log-col="time">
           {formatDateTime(l.created_at, lang)}
           <div>
             {renderStatusBadge(l, true)}
@@ -499,7 +499,7 @@ const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, 
         <ModelCell model={l.model} originModel={l.origin_model} admin={admin} />
       )}
       {visibleKeySet.has('client') && (
-        <td className="lg-cell-client"
+        <td className="lg-cell-client" data-log-col="client"
           title={[l.client_name, l.client_version].filter(Boolean).join(' ')}>
           {l.client_name ? (
             <>
@@ -525,7 +525,7 @@ const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, 
           ? [label, channel.provider, channel.name, channel.id ? `#${channel.id}` : ''].filter(Boolean).join(' · ')
           : label ?? undefined;
         return (
-          <td className="lg-cell-channel" title={title}>
+          <td className="lg-cell-channel" data-log-col="channel" title={title}>
             {label && <div className="lg-subtext">{label}</div>}
             {primary ? (masked ? mask(primary) : primary) : !label && '—'}
             {!masked && hint && <div className="lg-subtext">{hint}</div>}
@@ -533,21 +533,21 @@ const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, 
         );
       })()}
       {visibleKeySet.has('tokens') && (
-        <td className="lg-cell-tokens">
+        <td className="lg-cell-tokens" data-log-col="tokens">
           <span>{fmtTokens(l.input_tokens, lang)}</span>
           <span className="lg-muted"> / </span>
           <span>{fmtTokens(l.output_tokens, lang)}</span>
         </td>
       )}
       {visibleKeySet.has('cost') && (
-        <td className="lg-nowrap">{admin && l.station_charge_unconfirmed !== true
+        <td className="lg-nowrap" data-log-col="cost">{admin && l.station_charge_unconfirmed !== true
           ? fmtCost(l.cost, lang) : recordedLogQuota(l.cost, l.station_charge_unconfirmed, lang, t)}</td>
       )}
       {visibleKeySet.has('latency') && (
-        <td className="lg-nowrap">{l.latency_ms != null ? `${l.latency_ms}ms` : '—'}</td>
+        <td className="lg-nowrap" data-log-col="latency">{l.latency_ms != null ? `${l.latency_ms}ms` : '—'}</td>
       )}
       {visibleKeySet.has('speed') && (
-        <td className="lg-nowrap"
+        <td className="lg-nowrap" data-log-col="speed"
           title={t('生成速度：输出 token ÷ 流式段用时（总用时 − 首响）；流式段不足总用时一半时按总用时计')}>
           {(() => {
             const v = genSpeed(l.latency_ms, l.first_response_ms, l.output_tokens);
@@ -559,7 +559,7 @@ const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, 
         </td>
       )}
       {visibleKeySet.has('retry') && (
-        <td className="lg-nowrap">
+        <td className="lg-nowrap" data-log-col="retry">
           {l.attempts != null && l.attempts > 1 ? (
             <span className="badge badge-warning" title={t('共尝试 {{n}} 次（含重试）', { n: l.attempts })}>
               {l.attempts}
@@ -570,7 +570,7 @@ const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, 
         </td>
       )}
       {visibleKeySet.has('status') && (
-      <td>
+      <td data-log-col="status">
         {l.status_code ? (
           <span className="badge badge-neutral">
             {l.status_code}
@@ -581,7 +581,7 @@ const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, 
       </td>
       )}
       {visibleKeySet.has('purge') && (
-      <td>
+      <td data-log-col="purge">
         {hasPurgeObservation(l) ? (
           <>
             <span
@@ -606,7 +606,7 @@ const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, 
   ) : (
     <>
       {visibleKeySet.has('admin') && (
-      <td className="lg-cell-admin">
+      <td className="lg-cell-admin" data-log-col="admin">
         <span className="log-user-cell">
           <span className="log-user-avatar">{(userDisplay(l.admin_email, l.admin_id) || '?').charAt(0).toUpperCase()}</span>
           <span className="lg-ellipsis">{userDisplay(l.admin_email, l.admin_id)}</span>
@@ -614,16 +614,16 @@ const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, 
       </td>
       )}
       {visibleKeySet.has('time') && (
-      <td className="lg-nowrap">{formatDateTime(l.created_at, lang)}</td>
+      <td className="lg-nowrap" data-log-col="time">{formatDateTime(l.created_at, lang)}</td>
       )}
       {visibleKeySet.has('action') && (
-      <td><code className="lg-code-chip">{l.action}</code></td>
+      <td data-log-col="action"><code className="lg-code-chip">{l.action}</code></td>
       )}
       {visibleKeySet.has('target') && (
-      <td className="lg-cell-target" title={l.target || ''}>{l.target}</td>
+      <td className="lg-cell-target" data-log-col="target" title={l.target || ''}>{l.target}</td>
       )}
       {visibleKeySet.has('change') && (
-      <td className="lg-cell-change" title={l.after || '—'}>
+      <td className="lg-cell-change" data-log-col="change" title={l.after || '—'}>
         {l.after || '—'}
       </td>
       )}
@@ -665,6 +665,24 @@ export default function Logs(): JSX.Element {
   const [batchDeleting, setBatchDeleting] = useState(false);
   /** 行点击打开的详情条目（null 关闭） */
   const [detail, setDetail] = useState<LogItem | null>(null);
+  /** 「更多操作」菜单（危险操作收纳在其中，避免常驻工具栏误触） */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointer = (event: globalThis.MouseEvent): void => {
+      if (moreRef.current && !moreRef.current.contains(event.target as Node)) setMoreOpen(false);
+    };
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setMoreOpen(false);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreOpen]);
   /** 在途请求面板（管理员：正在跑、尚未落日志的请求） */
   const [showInflight, setShowInflight] = useState(false);
   const [inflight, setInflight] = useState<import('../types').InflightRequestItem[]>([]);
@@ -1230,90 +1248,96 @@ export default function Logs(): JSX.Element {
 
       <Card bodyClassName="">
         <div className="lg-toolbar">
-          <Button variant={tab === 'requests' ? 'primary' : 'outline'} onClick={() => { setTab('requests'); setPage(1); setView('table'); }}>
-            {t('请求日志')}
-          </Button>
-          {admin && (
-            <Button variant={tab === 'audits' ? 'primary' : 'outline'} onClick={() => { setTab('audits'); setPage(1); setView('table'); }}>
-              {t('审计日志')}
+          <div className="lg-toolbar-primary">
+            <Button variant={tab === 'requests' ? 'primary' : 'outline'} onClick={() => { setTab('requests'); setPage(1); setView('table'); }}>
+              {t('请求日志')}
             </Button>
-          )}
-          {admin && (
-            <Button
-              variant={showInflight ? 'primary' : 'outline'}
-              onClick={() => {
-                const next = !showInflight;
-                setShowInflight(next);
-                if (next) void loadInflight();
-              }}
-            >
-              {t('在途请求')}
-            </Button>
-          )}
-          {tab === 'requests' && (
-            <>
-              <Button variant="outline" size="sm" onClick={() => void handleExport('json')}
-                disabled={exporting !== null || exportNeedsSearch} aria-describedby={exportNeedsSearch ? 'log-export-hint' : undefined}>
-                {exporting === 'json' ? t('导出中…') : t('导出 JSON')}
+            {admin && (
+              <Button variant={tab === 'audits' ? 'primary' : 'outline'} onClick={() => { setTab('audits'); setPage(1); setView('table'); }}>
+                {t('审计日志')}
               </Button>
-              <Button variant="outline" size="sm" onClick={() => void handleExport('csv')}
-                disabled={exporting !== null || exportNeedsSearch} aria-describedby={exportNeedsSearch ? 'log-export-hint' : undefined}>
-                {exporting === 'csv' ? t('导出中…') : t('导出 CSV')}
-              </Button>
-              {exportNeedsSearch && (
-                <small className="lg-hint" id="log-export-hint">{t('先点击「查询」应用筛选，再导出日志。')}</small>
-              )}
-            </>
-          )}
-          {tab === 'requests' && (
-            <div className="ui-tabs" role="tablist" aria-label={t('视图切换')}>
-              <button type="button" role="tab" aria-selected={view === 'table'} className={`ui-tab ${view === 'table' ? 'active' : ''}`} onClick={() => setView('table')}>
-                {t('表格')}
-              </button>
-              <button type="button" role="tab" aria-selected={view === 'timeline'} className={`ui-tab ${view === 'timeline' ? 'active' : ''}`} onClick={() => setView('timeline')}>
-                {t('时间线')}
-              </button>
-            </div>
-          )}
-          {admin && (
-            <button
-              type="button"
-              className="btn btn-outline btn-sm lg-mask-btn"
-              onClick={() => setMasked((v) => !v)}
-              title={masked ? t('显示敏感信息') : t('隐藏敏感信息（用户邮箱/供应商名等打码）')}
-            >
-              {masked ? <EyeOff size={14} /> : <Eye size={14} />}
-              {masked ? t('已脱敏') : t('脱敏开关')}
-            </button>
-          )}
-          {/* 页面自动刷新（beta.7）：日志页管 logsAutoRefresh，请求日志 Tab 管 requestsAutoRefresh */}
-          {admin && <PageAutoRefreshControl key={autoRefreshTaskId} {...refreshControl} />}
-          {view === 'table' && (
-            /* 列设置（公共面板；仅表格视图，时间线视图无列概念） */
-            <div className="as-colset lg-colset" ref={colPanelRef}>
-              <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
-                <button
-                  type="button"
-                  className={`btn btn-outline btn-sm${colPanelOpen ? ' as-colset-open' : ''}`}
-                  onClick={() => setColPanelOpen((v) => !v)}
-                  aria-label={t('列设置')}
-                >
-                  <Columns3 size={14} />
+            )}
+            {tab === 'requests' && (
+              <div className="ui-tabs" role="tablist" aria-label={t('视图切换')}>
+                <button type="button" role="tab" aria-selected={view === 'table'} className={`ui-tab ${view === 'table' ? 'active' : ''}`} onClick={() => setView('table')}>
+                  {t('表格')}
                 </button>
-              </Tooltip>
-              {colPanelOpen && (
-                <TableColumnSettings
-                  open
-                  onClose={() => setColPanelOpen(false)}
-                  defs={activeDefs}
-                  items={activeColState.items.filter((item) => activeDefs.some((def) => def.key === item.key))}
-                  onChange={commitCols}
-                  onReset={resetCols}
-                  anchorRef={colPanelRef}
-                />
-              )}
-            </div>
-          )}
+                <button type="button" role="tab" aria-selected={view === 'timeline'} className={`ui-tab ${view === 'timeline' ? 'active' : ''}`} onClick={() => setView('timeline')}>
+                  {t('时间线')}
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="lg-toolbar-secondary">
+            {admin && (
+              <Button
+                variant={showInflight ? 'primary' : 'outline'}
+                size="sm"
+                onClick={() => {
+                  const next = !showInflight;
+                  setShowInflight(next);
+                  if (next) void loadInflight();
+                }}
+              >
+                {t('在途请求')}
+              </Button>
+            )}
+            {tab === 'requests' && (
+              <>
+                <Button variant="outline" size="sm" onClick={() => void handleExport('json')}
+                  disabled={exporting !== null || exportNeedsSearch} aria-describedby={exportNeedsSearch ? 'log-export-hint' : undefined}>
+                  {exporting === 'json' ? t('导出中…') : t('导出 JSON')}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => void handleExport('csv')}
+                  disabled={exporting !== null || exportNeedsSearch} aria-describedby={exportNeedsSearch ? 'log-export-hint' : undefined}>
+                  {exporting === 'csv' ? t('导出中…') : t('导出 CSV')}
+                </Button>
+                {exportNeedsSearch && (
+                  <small className="lg-hint" id="log-export-hint">{t('先点击「查询」应用筛选，再导出日志。')}</small>
+                )}
+              </>
+            )}
+            {admin && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm lg-mask-btn"
+                onClick={() => setMasked((v) => !v)}
+                aria-label={masked ? t('显示敏感信息') : t('脱敏开关')}
+                title={masked ? t('显示敏感信息') : t('隐藏敏感信息（用户邮箱/供应商名等打码）')}
+              >
+                {masked ? <EyeOff size={14} /> : <Eye size={14} />}
+                <span className="lg-mask-label">{masked ? t('已脱敏') : t('脱敏开关')}</span>
+              </button>
+            )}
+            {/* 页面自动刷新（beta.7）：日志页管 logsAutoRefresh，请求日志 Tab 管 requestsAutoRefresh */}
+            {admin && <PageAutoRefreshControl key={autoRefreshTaskId} {...refreshControl} />}
+            {view === 'table' && (
+              /* 列设置（公共面板；仅表格视图，时间线视图无列概念） */
+              <div className="as-colset lg-colset" ref={colPanelRef}>
+                <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
+                  <button
+                    type="button"
+                    className={`btn btn-outline btn-sm${colPanelOpen ? ' as-colset-open' : ''}`}
+                    onClick={() => setColPanelOpen((v) => !v)}
+                    aria-label={t('列设置')}
+                  >
+                    <Columns3 size={14} />
+                  </button>
+                </Tooltip>
+                {colPanelOpen && (
+                  <TableColumnSettings
+                    open
+                    onClose={() => setColPanelOpen(false)}
+                    defs={activeDefs}
+                    items={activeColState.items.filter((item) => activeDefs.some((def) => def.key === item.key))}
+                    onChange={commitCols}
+                    onReset={resetCols}
+                    anchorRef={colPanelRef}
+                  />
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </Card>
 
@@ -1417,7 +1441,7 @@ export default function Logs(): JSX.Element {
                 />
               </div>
               <Button size="sm" onClick={handleSearch}>{t('查询')}</Button>
-              <Button size="sm" variant="outline" disabled={!hasActiveFilter && !hasDraftFilter}
+              <Button size="sm" variant="ghost" className="lg-clear-btn" disabled={!hasActiveFilter && !hasDraftFilter}
                 onClick={() => applyFilters({ ...DEFAULT_LOGS_FILTERS })}>{t('清除筛选')}</Button>
             </>}
           >
@@ -1560,29 +1584,50 @@ export default function Logs(): JSX.Element {
           </div>
         )}
         <div className="lg-filter-actions">
+          <span className="lg-filters-count">{t('共 {{count}} 条', { count: total })}</span>
           {admin && (
-            <>
+            <div className="lg-danger-actions">
               <Button
-                variant="danger"
+                variant="outline"
                 size="sm"
+                className="lg-delete-selected"
                 onClick={handleBatchDelete}
                 disabled={selected.size === 0 || batchDeleting}
               >
                 <Trash2 size={14} className="lg-icon-gap" />
                 {t('删除选中')} {selected.size > 0 ? `(${selected.size})` : ''}
               </Button>
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={() => void handleClearAll()}
-                disabled={batchDeleting}
-              >
-                <Eraser size={14} className="lg-icon-gap" />
-                {t('清空全部')}
-              </Button>
-            </>
+              {/* 危险操作收进「更多操作」菜单，避免常驻工具栏误触 */}
+              <div className="lg-more" ref={moreRef}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="lg-more-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={moreOpen}
+                  aria-controls="log-more-menu"
+                  onClick={() => setMoreOpen((v) => !v)}
+                >
+                  <MoreHorizontal size={14} aria-hidden="true" />
+                  {t('更多操作')}
+                </Button>
+                {moreOpen && (
+                  <div id="log-more-menu" className="lg-more-menu" role="menu" aria-label={t('更多操作')}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="lg-more-danger"
+                      disabled={batchDeleting}
+                      onClick={() => { setMoreOpen(false); void handleClearAll(); }}
+                    >
+                      <Eraser size={14} aria-hidden="true" />
+                      {t('清空全部')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
           )}
-          <span className="lg-filters-count">{t('共 {{count}} 条', { count: total })}</span>
         </div>
       </div>
 
@@ -1606,7 +1651,7 @@ export default function Logs(): JSX.Element {
           <EmptyState message={emptyText} />
         ) : (
           <div className="table-wrapper table-wrapper-scroll">
-            <table className="dense-table">
+            <table className="dense-table lg-logs-table">
               <colgroup>
                 {appliedCols.map((c) => (
                   <col key={c.key} data-col-key={c.key} style={c.width != null ? { width: `${c.width}px` } : undefined} />
@@ -1706,7 +1751,7 @@ export default function Logs(): JSX.Element {
                     title={t('点击查看详情')}
                   >
                     {admin && visibleKeySet.has('check') && (
-                      <td onClick={(e) => e.stopPropagation()}>
+                      <td className="lg-col-check" data-log-col="check" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
                           checked={selected.has(l.id)}

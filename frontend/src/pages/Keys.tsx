@@ -1141,7 +1141,7 @@ export function KeysPanel({
             {focusedKeyId && (
               <Button variant="outline" size="sm" onClick={clearKeyFocus}>{t('清除筛选')}</Button>
             )}
-            <div className="as-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
+            <div className="as-colset keys-colset" ref={colPanelRef} style={{ position: 'relative', display: 'inline-block' }}>
               <Tooltip label={t('列设置（显隐 / 顺序 / 对齐 / 列宽拖动）')}>
                 <button
                   type="button"
@@ -1329,7 +1329,7 @@ export function KeysPanel({
                             </code>
                             <button
                               type="button"
-                              className="tk-icon-btn"
+                              className="tk-icon-btn tk-eye-btn"
                               title={revealedKeys[tk.id] ? t('隐藏密钥') : t('查看密钥')}
                               disabled={fetchingKeyId === tk.id}
                               onClick={() => {
@@ -1346,7 +1346,7 @@ export function KeysPanel({
                             </button>
                             <button
                               type="button"
-                              className="tk-icon-btn"
+                              className="tk-icon-btn tk-copy-btn"
                               title={copiedKeyId === tk.id ? t('已复制到剪贴板') : t('复制密钥')}
                               onClick={() => handleCopyKey(tk)}
                             >
@@ -1358,7 +1358,7 @@ export function KeysPanel({
                         </td>
                         )}
 {visibleKeySet.has('quota') && (
-                        <td className="col-quota">
+                        <td className="col-quota" data-col={t('额度')}>
                           {limit ? (
                             <div className="tk-quota">
                               <div className="tk-quota-nums">
@@ -1380,7 +1380,7 @@ export function KeysPanel({
                         </td>
                         )}
 {visibleKeySet.has('usage') && (
-                        <td className="col-usage">
+                        <td className="col-usage" data-col={t('用量限额')}>
                           {(() => {
                             const ul = tk.usageLimit;
                             const snap = tk.usage;

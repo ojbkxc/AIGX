@@ -1,4 +1,12 @@
 import { test, expect, loginAsAdmin } from './fixtures';
+import type { Page } from '@playwright/test';
+
+/** 窄屏（mobile project）默认折叠低频分组：交互/可见断言前先全部展开。 */
+async function expandDashboardSections(page: Page): Promise<void> {
+  const collapsed = page.locator('.dash-section .dash-section-toggle[aria-expanded="false"]');
+  await collapsed.evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).click()));
+  await expect(collapsed).toHaveCount(0);
+}
 
 /**
  * 仪表盘报表区 + 渠道页模型摘要 —— 功能级回归。
@@ -14,6 +22,7 @@ test.describe('仪表盘报表', () => {
     await page.goto('/');
 
     // 等首屏报表加载完（Top 供应商表出现）
+    await expandDashboardSections(page);
     await expect(page.locator('.range-switcher')).toBeVisible();
     await expect(page.locator('.main-content')).toContainText('Top 供应商');
 
@@ -35,6 +44,7 @@ test.describe('仪表盘报表', () => {
   test('Top 供应商与 Top 模型表渲染数据（默认档位，行数即「前 N 名」档）', async ({ page, pageErrors }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/');
+    await expandDashboardSections(page);
     await expect(page.locator('.main-content')).toContainText('Top 供应商');
 
     // Top 供应商表：桩给 10 行，**默认档位是「前 5 名」**（TopSources 初值 count=5）。
@@ -57,6 +67,7 @@ test.describe('仪表盘报表', () => {
   test('热力图渲染格子', async ({ page, pageErrors }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/');
+    await expandDashboardSections(page);
     await expect(page.locator('.main-content')).toContainText('Top 供应商');
     // 热力图（GitHub 贡献图布局）：一天一个 svg rect，stub 给满 365 天
     const heatCard = page.locator('.section-card', { hasText: '消费热力图' });

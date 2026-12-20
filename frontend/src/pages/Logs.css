@@ -150,6 +150,38 @@
   gap: 8px;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
+}
+
+.lg-toolbar-primary,
+.lg-toolbar-secondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.lg-toolbar-primary { flex: 1 1 auto; }
+
+.lg-toolbar-secondary {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.lg-toolbar-secondary .lg-hint {
+  flex-basis: 100%;
+  text-align: right;
+}
+
+.lg-clear-btn {
+  color: var(--text-muted);
+}
+
+.lg-clear-btn:hover:not(:disabled) {
+  color: var(--text-main);
+  background: var(--hover-bg);
 }
 
 /* 双类压过 .btn 的 gap:8px（原内联为 4px），加载顺序无关 */
@@ -340,6 +372,82 @@
   margin-bottom: 12px;
 }
 
+.lg-filter-actions .lg-filters-count {
+  margin-left: 0;
+}
+
+.lg-danger-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.lg-delete-selected {
+  color: var(--danger-text, var(--danger-color));
+}
+
+.lg-delete-selected:disabled {
+  color: var(--text-muted);
+}
+
+.lg-more {
+  position: relative;
+  display: inline-flex;
+}
+
+.lg-more-btn {
+  gap: 4px;
+}
+
+.lg-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 1200;
+  min-width: 160px;
+  padding: 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--card-bg);
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.2), 0 4px 12px -4px rgba(0, 0, 0, 0.1);
+  animation: fadeIn 0.12s ease;
+}
+
+.lg-more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lg-more-menu button:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+
+.lg-more-menu button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.lg-more-menu .lg-more-danger {
+  color: var(--danger-color);
+}
+
+.lg-more-menu .lg-more-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
 .lg-filter-tools .filter-disclosure-bar .form-input {
   height: 38px;
   font-size: 14px;
@@ -403,4 +511,95 @@
 
 .log-customer-copy-feedback {
   font-size: 0.8rem;
+}
+
+/* ── UI 第一批 A：日志页工具栏 / 更多菜单 / 移动端紧凑卡片 ── */
+@media (max-width: 767px) {
+  .lg-toolbar {
+    gap: 8px;
+  }
+
+  .lg-toolbar-primary,
+  .lg-toolbar-secondary {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    margin-left: 0;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: thin;
+  }
+
+  .lg-toolbar-secondary .lg-hint {
+    flex: none;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .lg-toolbar-primary > .btn,
+  .lg-toolbar-primary > .ui-tabs,
+  .lg-toolbar-secondary > .btn,
+  .lg-toolbar-secondary > button,
+  .lg-toolbar-secondary > .as-colset {
+    flex: none;
+    min-height: 40px;
+  }
+
+  .lg-mask-label {
+    display: none;
+  }
+
+  .lg-filter-actions {
+    padding-inline: 12px;
+  }
+
+  .lg-danger-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+  }
+
+  .lg-delete-selected,
+  .lg-more-btn {
+    min-height: 40px;
+  }
+
+  .lg-more-menu {
+    top: auto;
+    bottom: calc(100% + 6px);
+  }
+
+  /* 日志密集表在手机上的卡片化：保留 时间/用户/模型/供应商/费用/延迟，
+     其余列（客户端、Tokens、速度、尝试次数、状态码、破甲、审计目标/变更）
+     收进详情抽屉，避免每行一张超长卡片。 */
+  .table-wrapper table.lg-logs-table colgroup {
+    display: none;
+  }
+
+  .table-wrapper table.lg-logs-table tr {
+    gap: 6px 8px;
+    padding: 10px;
+  }
+
+  .table-wrapper table.lg-logs-table td {
+    padding: 2px 4px;
+  }
+
+  .table-wrapper table.lg-logs-table td.lg-col-check {
+    grid-column: auto;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+  }
+
+  .table-wrapper table.lg-logs-table td[data-log-col='client'],
+  .table-wrapper table.lg-logs-table td[data-log-col='tokens'],
+  .table-wrapper table.lg-logs-table td[data-log-col='speed'],
+  .table-wrapper table.lg-logs-table td[data-log-col='retry'],
+  .table-wrapper table.lg-logs-table td[data-log-col='status'],
+  .table-wrapper table.lg-logs-table td[data-log-col='purge'],
+  .table-wrapper table.lg-logs-table td[data-log-col='target'],
+  .table-wrapper table.lg-logs-table td[data-log-col='change'] {
+    display: none !important;
+  }
 }
