@@ -787,6 +787,76 @@ mod tests {
     }
 
     #[test]
+    fn analysis_json_exposes_fields_expected_by_fingerprint_ui() {
+        let data = test_reference_data();
+        let outputs = vec![
+            valid_probe_output(300),
+            valid_probe_output(305),
+            valid_probe_output(310),
+        ];
+        let analysis = super::score_with_data(&outputs, None, &data).expect("analysis");
+        assert_eq!(analysis.decision, "scored");
+        let json = serde_json::to_value(&analysis).expect("serialize");
+        for key in [
+            "decision",
+            "verdict",
+            "prediction",
+            "prediction_name",
+            "family_prediction",
+            "family_prediction_name",
+            "reference_model",
+            "ranking_score",
+            "probability",
+            "probability_status",
+            "can_supplement",
+            "used_outputs",
+            "total_outputs",
+            "diagnostics",
+            "results",
+            "evidence",
+            "summary",
+            "bank_built_at",
+            "bank_model_count",
+        ] {
+            assert!(json.get(key).is_some(), "analysis JSON missing {key}");
+        }
+        for key in [
+            "index",
+            "parsed_numbers",
+            "minimum_numbers",
+            "accepted",
+            "raw_out_of_range_count",
+            "round_top_model",
+            "round_top_name",
+        ] {
+            assert!(
+                json["diagnostics"][0].get(key).is_some(),
+                "diagnostic JSON missing {key}"
+            );
+        }
+        for key in ["label", "reason", "method"] {
+            assert!(
+                json["evidence"].get(key).is_some(),
+                "evidence JSON missing {key}"
+            );
+        }
+        for key in [
+            "model",
+            "display_name",
+            "family",
+            "family_name",
+            "score",
+            "probability",
+            "relative_share",
+        ] {
+            assert!(
+                json["results"][0].get(key).is_some(),
+                "candidate JSON missing {key}"
+            );
+        }
+    }
+
+    #[test]
     fn unscorable_and_attempt_limit_respect_max_attempts() {
         let data = test_reference_data();
         let all_invalid = vec![

@@ -244,6 +244,42 @@ mod tests {
     }
 
     #[test]
+    fn save_record_request_accepts_frontend_payload_shapes() {
+        let full: SavedFingerprintRecord = parse_request(&Bytes::from_static(
+            br#"{"provider":"anthropic","model":"claude-opus-4-6","verdict":"match","top_model":"Claude Opus 4.6","probability":0.95,"summary":"fingerprint match","reference_model":null,"bank_built_at":"2026-12-18","updated_at_ms":1766000000000}"#,
+        ))
+        .expect("full frontend payload");
+        assert_eq!(full.provider, "anthropic");
+        assert_eq!(full.verdict, "match");
+
+        // 可选字段可省略；verdict 的业务校验在 records::upsert 中完成（400）。
+        let minimal: SavedFingerprintRecord = parse_request(&Bytes::from_static(
+            br#"{"provider":"p","model":"m","verdict":"error"}"#,
+        ))
+        .expect("structure parses; verdict is validated by records::upsert");
+        assert_eq!(minimal.verdict, "error");
+        assert_eq!(minimal.top_model, "");
+    }
+
+    #[test]
+    fn delete_record_request_requires_provider_and_model() {
+        let req: DeleteRecordRequest = parse_request(&Bytes::from_static(
+            br#"{"provider":"anthropic","model":"claude-opus-4-6"}"#,
+        ))
+        .expect("valid delete request");
+        assert_eq!(req.provider, "anthropic");
+        assert_eq!(req.model, "claude-opus-4-6");
+
+        let (status, Json(body)) = parse_request::<DeleteRecordRequest>(&Bytes::from_static(
+            br#"{"provider":"anthropic"}"#,
+        ))
+        .err()
+        .expect("missing model must be rejected");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["success"], json!(false));
+    }
+
+    #[test]
     fn every_fingerprint_handler_requires_admin() {
         let source = include_str!("model_fingerprint.rs");
         for name in [
