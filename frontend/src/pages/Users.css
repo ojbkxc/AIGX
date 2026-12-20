@@ -141,3 +141,46 @@
   color: var(--text-muted);
   font-size: 10.5px;
 }
+
+.us-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.us-search { position: relative; flex: 1 1 244px; min-width: 0; }
+.us-search .form-input { width: 100%; padding-inline: 34px 40px; border-radius: var(--r-pill); }
+.us-search > svg {
+  position: absolute;
+  inset-inline-start: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.us-search button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 2px;
+  width: 36px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: var(--r-pill);
+  color: var(--text-muted);
+  background: transparent;
+  cursor: pointer;
+}
+.us-search button:hover { background: var(--hover-bg); }
+.us-search button:focus-visible { outline: 2px solid var(--accent-color); }
+
+@media (max-width: 767px) {
+  .us-toolbar { width: 100%; }
+  .us-search { flex-basis: 100%; }
+  .us-search .form-input { min-height: 44px; font-size: 16px; padding-inline-end: 46px; }
+  .us-search button { width: 44px; }
+  .us-actions { flex-wrap: wrap; }
+  .us-actions .us-icon-btn { min-width: 42px; min-height: 42px; }
+}

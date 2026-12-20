@@ -1387,6 +1387,25 @@
 
   /* 在窄屏给发送键留固定空间，长模型名在按钮内省略。权限可用时仍显示。 */
   .asst-composer-wrap { padding-inline: 0; }
+  /* 多张缩略图保持单行，避免逐行挤占手机上的会话和输入空间。 */
+  .asst-atts {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+    gap: 12px;
+    padding: 8px 8px 6px 2px;
+  }
+  .asst-att { flex: none; }
+  .asst-att-x {
+    top: -6px;
+    right: -6px;
+    width: 32px;
+    height: 32px;
+    font-size: 14px;
+    color: var(--text-main);
+  }
+  .asst-composer textarea { max-height: clamp(68px, 22dvh, 168px); }
   .asst-bar { gap: 4px; }
   .asst-bar-spacer,
   .asst-pill-wrap:has(> .asst-mode-pill:disabled),

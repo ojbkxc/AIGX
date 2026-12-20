@@ -16,6 +16,11 @@ test.describe('列表页搜索不卸载工具栏', () => {
     const search = page.locator('.main-content input[placeholder*="搜索"]').first();
     await expect(search).toBeVisible();
     await search.click();
+    await search.dispatchEvent('compositionstart');
+    await search.fill('adm');
+    await page.waitForTimeout(400);
+    expect(new URL(page.url()).searchParams.has('q')).toBe(false);
+    await search.dispatchEvent('compositionend');
     await search.fill('admin');
 
     // 防抖 300ms + 请求往返：等待后搜索框必须还在且保留输入值。
@@ -24,6 +29,11 @@ test.describe('列表页搜索不卸载工具栏', () => {
     await page.waitForTimeout(900);
     await expect(search).toBeVisible();
     await expect(search).toHaveValue('admin');
+    await expect(page).toHaveURL(/q=admin/);
+    await page.getByRole('button', { name: '清除搜索', exact: true }).click();
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue('');
+    await expect(page).not.toHaveURL(/q=admin/);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

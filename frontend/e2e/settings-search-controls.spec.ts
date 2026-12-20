@@ -31,3 +31,20 @@ test('settings search finds field aliases in hidden sections and opens the route
   await expect(disclosure.getByRole('checkbox', { name: /启用断路器/ })).toBeVisible();
   expect(routingWrites).toEqual([]);
 });
+
+test('设置搜索支持方向键、Esc 和点击外部收起', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/settings');
+  const search = page.getByRole('searchbox', { name: '搜索设置项' });
+  const results = page.getByRole('group', { name: '设置项', exact: true });
+  await search.fill('Google');
+  await search.press('ArrowDown');
+  await expect(results.getByRole('button').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(search).toBeFocused();
+  await expect(results).toBeHidden();
+  await search.fill('Google');
+  await expect(results).toBeVisible();
+  await page.locator('h1').first().click();
+  await expect(results).toBeHidden();
+});

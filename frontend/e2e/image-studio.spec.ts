@@ -43,7 +43,15 @@ test('uncertain image response opens a scoped request lookup without retrying', 
   await page.getByLabel('API Key').selectOption('fixture-key');
   await page.getByRole('button', { name: '读取生图模型' }).click();
   await page.getByRole('textbox', { name: '提示词' }).fill('一幅虚构图');
-  await page.getByRole('button', { name: '生成图片', exact: true }).click();
+  const generate = page.getByRole('button', { name: '生成图片', exact: true });
+  if (page.viewportSize()!.width === 390) {
+    await expect(generate).toBeInViewport({ ratio: 1 });
+    expect(await generate.evaluate(button => {
+      const box = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height - 2));
+    })).toBe(true);
+  }
+  await generate.click();
   await page.getByRole('link', { name: '查看此请求日志' }).click();
   await expect(page).toHaveURL(/\/logs\?request=req-image-fixture/);
   await expect(page.getByText(/未找到可查看的请求记录/)).toBeVisible();

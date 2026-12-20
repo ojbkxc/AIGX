@@ -248,6 +248,13 @@ test.describe('聊天 · 附件（粘贴 / 拖入 / 上限 / 移除）', () => {
     await expect(imageChips(page)).toHaveCount(6);
     await expect(page.locator('.toast', { hasText: '最多 6 张图片' })).toBeVisible();
 
+    if (page.viewportSize()!.width <= 600) {
+      const row = page.locator('.asst-composer .asst-atts');
+      await expect(row).toHaveCSS('overflow-x', 'auto');
+      expect(await imageChips(page).evaluateAll(nodes => new Set(nodes.map(n => n.getBoundingClientRect().top)).size)).toBe(1);
+      await expect(row.locator('.asst-att-x').first()).toHaveCSS('width', '32px');
+    }
+
     // 已有 6 张时再粘一张：仍然 6 张（上限按「已有 + 读取中 + 本次」三段算）
     await pasteFiles(page, [{ name: 'p8.png', type: 'image/png', base64: PNG_1PX }]);
     await expect(imageChips(page)).toHaveCount(6);
