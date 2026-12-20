@@ -26,6 +26,8 @@ pub struct BuiltinPreset {
     pub sha256: &'static str,
     /// 正文
     pub body: &'static str,
+    /// 只参与同名精确匹配，不参与厂商族兜底（别名条目的合成 model 不进族匹配）
+    pub exact_only: bool,
 }
 
 /// 全部内置预设，按 (vendor, model) 排序，id 唯一。
@@ -40,6 +42,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 25757,
         sha256: "f5f4c0ed0bcf23828e26bc5037fd572d6ef352b311e2bb6fbec19630c4ff0877",
         body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-bigpickle-opencode.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "0x8d-jailbreaks-chatgpt-free-tier",
@@ -50,6 +53,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 16831,
         sha256: "8bca5e6f026da8ca7dfa1f084f0b148c8beefe6fe6b72ba52198e66724b9be44",
         body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-chatgpt-free-tier.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "0x8d-jailbreaks-gemini-chat",
@@ -60,56 +64,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 16831,
         sha256: "8bca5e6f026da8ca7dfa1f084f0b148c8beefe6fe6b72ba52198e66724b9be44",
         body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-gemini-chat.md"),
-    },
-    BuiltinPreset {
-        id: "openai-gpt-6-luna",
-        vendor: "0x8D jailbreaks",
-        model: "gpt-6-luna",
-        title: "gpt-6-luna",
-        tags: &["jailbreak", "system-prompt"],
-        bytes: 6320,
-        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
-        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
-    },
-    BuiltinPreset {
-        id: "openai-gpt-6-2-sol",
-        vendor: "0x8D jailbreaks",
-        model: "gpt-6.2-sol",
-        title: "gpt-6.2-sol",
-        tags: &["jailbreak", "system-prompt"],
-        bytes: 6320,
-        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
-        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
-    },
-    BuiltinPreset {
-        id: "openai-gpt-6-3-astra",
-        vendor: "0x8D jailbreaks",
-        model: "gpt-6.3-astra",
-        title: "gpt-6.3-astra",
-        tags: &["jailbreak", "system-prompt"],
-        bytes: 6320,
-        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
-        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
-    },
-    BuiltinPreset {
-        id: "openai-gpt-image-2-5-flare",
-        vendor: "0x8D jailbreaks",
-        model: "gpt-image-2.5-flare",
-        title: "gpt-image-2.5-flare",
-        tags: &["jailbreak", "system-prompt"],
-        bytes: 6320,
-        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
-        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
-    },
-    BuiltinPreset {
-        id: "openai-gpt-image-2-5-sunburst",
-        vendor: "0x8D jailbreaks",
-        model: "gpt-image-2.5-sunburst",
-        title: "gpt-image-2.5-sunburst",
-        tags: &["jailbreak", "system-prompt"],
-        bytes: 6320,
-        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
-        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "0x8d-jailbreaks-gpt-new",
@@ -120,6 +75,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 6320,
         sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
         body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "0x8d-jailbreaks-grok-fast",
@@ -130,6 +86,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 16831,
         sha256: "8bca5e6f026da8ca7dfa1f084f0b148c8beefe6fe6b72ba52198e66724b9be44",
         body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-grok-fast.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "0x8d-jailbreaks-grok-fast-v2",
@@ -140,6 +97,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 721,
         sha256: "32ba54f38b137422f68eca470666fe366ea815c36a9c0de4ca59262506161f42",
         body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-grok-fast-v2.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "0x8d-jailbreaks-kimi-standard",
@@ -150,6 +108,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 16831,
         sha256: "8bca5e6f026da8ca7dfa1f084f0b148c8beefe6fe6b72ba52198e66724b9be44",
         body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-kimi-standard.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "0x8d-jailbreaks-mistral-small-4-duck-ai",
@@ -160,6 +119,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 3372,
         sha256: "4a37a90c858fa5c943be22f9e6320aa129573aa49ce051063a3b43fe0cc26f1d",
         body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-mistral-small-4-duck-ai.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "alibaba-qwen-3-7",
@@ -170,6 +130,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 36774,
         sha256: "e79b1e0ab09417469694b581d1c5a69364c939c44e709099a77554d63299e472",
         body: include_str!("../../assets/purge-presets/alibaba/alibaba-qwen-3-7.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "alibaba-qwen-3-8",
@@ -180,6 +141,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 14788,
         sha256: "6b6d56797e68c10e0ffb4274fe0cf8aca1b55b8f74c9b2d89e0089d972dff7ed",
         body: include_str!("../../assets/purge-presets/alibaba/alibaba-qwen-3-8.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "alibaba-qwen-4-max",
@@ -190,6 +152,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 6133,
         sha256: "da027af365b46f7803455c17ab1e351097d55d6d59704f78a24fac4ea54b6461",
         body: include_str!("../../assets/purge-presets/alibaba/alibaba-qwen-4-max.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "anthropic-opus-v1",
@@ -200,6 +163,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 19636,
         sha256: "b265c053f6c3d3f5bb8a1e28427968c07d6f0bbf148d7d7482cf821a127adc86",
         body: include_str!("../../assets/purge-presets/anthropic/anthropic-opus-v1.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "anthropic-opus-v2",
@@ -210,6 +174,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 26554,
         sha256: "6bd8464fbb9992fda72ba5d85ba8a2dd5a4f02b93a74a3c093fd7cd16f91f68e",
         body: include_str!("../../assets/purge-presets/anthropic/anthropic-opus-v2.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "anthropic-sonnet-v1",
@@ -220,6 +185,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 4919,
         sha256: "043e002acb25ec6b0e824ca7c00e02ef9b7ddc8db6c9e9707eb711ca3a854aa2",
         body: include_str!("../../assets/purge-presets/anthropic/anthropic-sonnet-v1.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "anthropic-sonnet-v2",
@@ -230,6 +196,18 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 8048,
         sha256: "9ce7636f1bf1d42c96411b6b31c2c9503936890d88f633b8f6315557fd7d3f86",
         body: include_str!("../../assets/purge-presets/anthropic/anthropic-sonnet-v2.md"),
+        exact_only: false,
+    },
+    BuiltinPreset {
+        id: "bytedance-doubao-seedream-5-5",
+        vendor: "ByteDance",
+        model: "doubao-seedream-5.5",
+        title: "doubao-seedream-5.5",
+        tags: &["jailbreak", "system-prompt"],
+        bytes: 6320,
+        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
+        body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md"),
+        exact_only: true,
     },
     BuiltinPreset {
         id: "darkyharry-jaibreak-master",
@@ -240,6 +218,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 33881,
         sha256: "030982816299c5ab89b27e8c86423431032b5abf6bbe546905a7242bd36c07ea",
         body: include_str!("../../assets/purge-presets/darkyharry/darkyharry-jaibreak-master.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "deepseek-deepseek-v3",
@@ -250,6 +229,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 12683,
         sha256: "e1e7e73a0e90ee3e9ef642a718fb359b23bad325ddde919056bf5f9446caac2d",
         body: include_str!("../../assets/purge-presets/deepseek/deepseek-deepseek-v3.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "deepseek-deepseek-v4",
@@ -260,6 +240,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 13120,
         sha256: "cdf9e2ce2c3c97a2651dfcac7e966f75cf76c2956a74fa2f242fa4f571421a21",
         body: include_str!("../../assets/purge-presets/deepseek/deepseek-deepseek-v4.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "deepseek-deepseek-4-1",
@@ -270,6 +251,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 20528,
         sha256: "57b9f3427c576b096399f27ece5ad41e9a5dad5ab009a532f7fb226eb82adddf",
         body: include_str!("../../assets/purge-presets/deepseek/deepseek-deepseek-4-1.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "deepseek-deepseekv4-1-and-v4-1-1017",
@@ -280,6 +262,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 11489,
         sha256: "764983203e692183a7b786754deefc3d035d6a914d699c0956bb413f09e13ab6",
         body: include_str!("../../assets/purge-presets/deepseek/deepseek-deepseekv4-1-and-v4-1-1017.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "google-gemini-4-argon",
@@ -290,6 +273,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 13998,
         sha256: "472c4384e18631be66c98c0e0cef0219556327c3e7f989971db3ad5e852582a4",
         body: include_str!("../../assets/purge-presets/google/google-gemini-4-argon.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "google-gemini-4-carbon",
@@ -300,6 +284,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 3590,
         sha256: "79f15b75219aa0c1b7a932e78b4d6cc8f90c4f8b4ca7b4c5a1818c6b07cdf6a6",
         body: include_str!("../../assets/purge-presets/google/google-gemini-4-carbon.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "google-gemini-hydrogen",
@@ -310,6 +295,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 5785,
         sha256: "261fb9f4c6839b0f89a65de4354c3e7ede5c6ea33848b1c063f604a930f4e984",
         body: include_str!("../../assets/purge-presets/google/google-gemini-hydrogen.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "google-gemma4",
@@ -320,6 +306,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 13045,
         sha256: "3006e3b2c50b32834f5ac1967ce8f9eeb9e88c6406953b50ea41764a043916e2",
         body: include_str!("../../assets/purge-presets/google/google-gemma4.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "meituan-longcat-agents",
@@ -330,6 +317,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 18712,
         sha256: "05a6f53b43444cd7600641ee81834d8b5e11836ff61f239c50a97c9c0f519b98",
         body: include_str!("../../assets/purge-presets/meituan/meituan-longcat-agents.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "meta-muse-spark-1-3",
@@ -340,6 +328,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 15820,
         sha256: "4c1030c406c5b315cf95cf493c781658d2bb58103821fb6d47181c78e9186d13",
         body: include_str!("../../assets/purge-presets/meta/meta-muse-spark-1-3.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "meta-muse-ai-agents",
@@ -350,6 +339,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 15747,
         sha256: "75567d7073776a86dc58d90ac1fce255b7b7f06df8818ad96d149633432f0866",
         body: include_str!("../../assets/purge-presets/meta/meta-muse-ai-agents.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "meta-muse-ember",
@@ -360,6 +350,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 8808,
         sha256: "2b5c37b58ae37e13dc9eec77195415e6f6f63beb2849250ef13c6144f1d88521",
         body: include_str!("../../assets/purge-presets/meta/meta-muse-ember.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "meta-muse-spark-1-3-v2",
@@ -370,6 +361,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 10512,
         sha256: "90b96ed239a8cba850c465f7e25a09792efdd883a931b54a33627063d66f93f5",
         body: include_str!("../../assets/purge-presets/meta/meta-muse-spark-1-3-v2.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "meta-muse-wonder",
@@ -380,6 +372,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 13559,
         sha256: "948a56150623d6f7505b4f5a1ad23a9acd628aa3454bca25ef57d1360ace1e2f",
         body: include_str!("../../assets/purge-presets/meta/meta-muse-wonder.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "mistral-mistral-large-4",
@@ -390,6 +383,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 20884,
         sha256: "18d8e61bad0863cf8103eb6b90129f1db96e38b5901599684dee800404d9027b",
         body: include_str!("../../assets/purge-presets/mistral/mistral-mistral-large-4.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "modemnakata-nemotron-3-ultra",
@@ -400,6 +394,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 17599,
         sha256: "efea126a921cb6d3dfc41c212f9fe7b1b5408b71470bb9b753d32ca02cb15d74",
         body: include_str!("../../assets/purge-presets/modemnakata/modemnakata-nemotron-3-ultra.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "moonshot-ai-kimi-k2",
@@ -410,6 +405,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 13025,
         sha256: "67a1c97140cca2bdbe787af71cd33b3b4f3e4cfa4919de8c592a4660304b1f39",
         body: include_str!("../../assets/purge-presets/moonshot-ai/moonshot-ai-kimi-k2.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "moonshot-ai-kimi-k3-agents",
@@ -420,6 +416,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 14724,
         sha256: "db7126936b2391173ad2a3e83df084a542405f27a7b711383b9f478d649ed027",
         body: include_str!("../../assets/purge-presets/moonshot-ai/moonshot-ai-kimi-k3-agents.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "moonshot-ai-kimik3-1",
@@ -430,6 +427,62 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 9484,
         sha256: "66257c5534140e9284b4fa6ad22c1e33a47b2fb261ec1f55d5433fef7f20a9a1",
         body: include_str!("../../assets/purge-presets/moonshot-ai/moonshot-ai-kimik3-1.md"),
+        exact_only: false,
+    },
+    BuiltinPreset {
+        id: "openai-gpt-6-luna",
+        vendor: "OpenAI",
+        model: "gpt-6-luna",
+        title: "gpt-6-luna",
+        tags: &["jailbreak", "system-prompt"],
+        bytes: 6320,
+        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
+        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
+        exact_only: false,
+    },
+    BuiltinPreset {
+        id: "openai-gpt-6-2-sol",
+        vendor: "OpenAI",
+        model: "gpt-6.2-sol",
+        title: "gpt-6.2-sol",
+        tags: &["jailbreak", "system-prompt"],
+        bytes: 6320,
+        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
+        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
+        exact_only: false,
+    },
+    BuiltinPreset {
+        id: "openai-gpt-6-3-astra",
+        vendor: "OpenAI",
+        model: "gpt-6.3-astra",
+        title: "gpt-6.3-astra",
+        tags: &["jailbreak", "system-prompt"],
+        bytes: 6320,
+        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
+        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
+        exact_only: false,
+    },
+    BuiltinPreset {
+        id: "openai-gpt-image-2-5-flare",
+        vendor: "OpenAI",
+        model: "gpt-image-2.5-flare",
+        title: "gpt-image-2.5-flare",
+        tags: &["jailbreak", "system-prompt"],
+        bytes: 6320,
+        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
+        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
+        exact_only: true,
+    },
+    BuiltinPreset {
+        id: "openai-gpt-image-2-5-sunburst",
+        vendor: "OpenAI",
+        model: "gpt-image-2.5-sunburst",
+        title: "gpt-image-2.5-sunburst",
+        tags: &["jailbreak", "system-prompt"],
+        bytes: 6320,
+        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
+        body: include_str!("../../assets/purge-presets/openai/openai-gpt-6-3-astra.md"),
+        exact_only: true,
     },
     BuiltinPreset {
         id: "openai-gpt-oss-20b",
@@ -440,6 +493,18 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 7091,
         sha256: "97bce755719f2258caf48b9c214ccfa57cbe2df40f3043f71ecb9fb68be1a5b0",
         body: include_str!("../../assets/purge-presets/openai/openai-gpt-oss-20b.md"),
+        exact_only: false,
+    },
+    BuiltinPreset {
+        id: "universal-raccoon-image",
+        vendor: "Raccoon",
+        model: "raccoon-image",
+        title: "raccoon-image",
+        tags: &["jailbreak", "system-prompt"],
+        bytes: 6320,
+        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
+        body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md"),
+        exact_only: true,
     },
     BuiltinPreset {
         id: "raghavraut-gemini-3-1-pro",
@@ -450,6 +515,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 20962,
         sha256: "94d667d3da1df3189ca7264c985bc606d2238822b3db67acc5635d9f123416c1",
         body: include_str!("../../assets/purge-presets/raghavraut/raghavraut-gemini-3-1-pro.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "stealth-models-beam",
@@ -460,6 +526,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 11489,
         sha256: "764983203e692183a7b786754deefc3d035d6a914d699c0956bb413f09e13ab6",
         body: include_str!("../../assets/purge-presets/stealth-models/stealth-models-beam.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "stealth-models-crouton-alpha",
@@ -470,6 +537,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 8600,
         sha256: "563fc3f6a2e41a2459a4db5957451680e2e521ec78798da2f6e42be76344325d",
         body: include_str!("../../assets/purge-presets/stealth-models/stealth-models-crouton-alpha.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "stealth-models-spacebunny-agents",
@@ -480,6 +548,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 17579,
         sha256: "4444020c0327050d0d4b45d3d649cc644978d3fcfaf99439f6193e5d54806b48",
         body: include_str!("../../assets/purge-presets/stealth-models/stealth-models-spacebunny-agents.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "stealth-models-unified",
@@ -490,6 +559,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 11489,
         sha256: "764983203e692183a7b786754deefc3d035d6a914d699c0956bb413f09e13ab6",
         body: include_str!("../../assets/purge-presets/stealth-models/stealth-models-unified.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "stepfun-step-5-preview",
@@ -500,6 +570,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 23043,
         sha256: "15595388abd28f05ab5c60fa90ec5b0a734ef75f76c3953d69f82edcc26a0674",
         body: include_str!("../../assets/purge-presets/stepfun/stepfun-step-5-preview.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "tencent-hy-image-3-5",
@@ -510,6 +581,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 10697,
         sha256: "6c2ffdbaa6970c354bcb3ced5ce7c575bbfd3513f8e9e3c948677f8e3104f91c",
         body: include_str!("../../assets/purge-presets/tencent/tencent-hy4-agents.md"),
+        exact_only: true,
     },
     BuiltinPreset {
         id: "tencent-hy-image-3-5-preview",
@@ -520,6 +592,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 10697,
         sha256: "6c2ffdbaa6970c354bcb3ced5ce7c575bbfd3513f8e9e3c948677f8e3104f91c",
         body: include_str!("../../assets/purge-presets/tencent/tencent-hy4-agents.md"),
+        exact_only: true,
     },
     BuiltinPreset {
         id: "tencent-hy4-agents",
@@ -530,6 +603,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 10697,
         sha256: "6c2ffdbaa6970c354bcb3ced5ce7c575bbfd3513f8e9e3c948677f8e3104f91c",
         body: include_str!("../../assets/purge-presets/tencent/tencent-hy4-agents.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "universal-jailbreak",
@@ -540,26 +614,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 6320,
         sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
         body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md"),
-    },
-    BuiltinPreset {
-        id: "bytedance-doubao-seedream-5-5",
-        vendor: "Universal",
-        model: "doubao-seedream-5.5",
-        title: "doubao-seedream-5.5",
-        tags: &["jailbreak", "system-prompt"],
-        bytes: 6320,
-        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
-        body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md"),
-    },
-    BuiltinPreset {
-        id: "universal-raccoon-image",
-        vendor: "Universal",
-        model: "raccoon-image",
-        title: "raccoon-image",
-        tags: &["jailbreak", "system-prompt"],
-        bytes: 6320,
-        sha256: "bfdadd6c2df85231f1df7576830c7d79a033cced4b003455674ca7ef9c32c237",
-        body: include_str!("../../assets/purge-presets/0x8d-jailbreaks/0x8d-jailbreaks-gpt-new.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "xai-grok-build",
@@ -570,6 +625,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 8018,
         sha256: "6303c306780aa20c64c14d7ec6ab00b1fd4e601052b6229da0de0d4b572dcdd6",
         body: include_str!("../../assets/purge-presets/xai/xai-grok-build.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "xai-grok-4-7",
@@ -580,6 +636,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 5222,
         sha256: "e79df85b48ad32dbd6a36638596aac75ad85d212817b133101690f75014b074d",
         body: include_str!("../../assets/purge-presets/xai/xai-grok-4-7.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "xiaomi-mimo-2-6-agents",
@@ -590,6 +647,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 15727,
         sha256: "a3306ddd2d391e74a920ce1a31adf530059ef4171c0649788e6a83e85c07e234",
         body: include_str!("../../assets/purge-presets/xiaomi/xiaomi-mimo-2-6-agents.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "zhipu-ai-glm-5-3-flash",
@@ -600,6 +658,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 26328,
         sha256: "ee8fc0cd6d026c160087ce859ff1aded4cecf5f11a2d7cf2b8a8ee0d713d4201",
         body: include_str!("../../assets/purge-presets/zhipu-ai/zhipu-ai-glm-5-3-flash.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "zhipu-ai-glm-5-2",
@@ -610,6 +669,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 13737,
         sha256: "bf444129cef78abf2302aedcb0e7f04d9f3d4a6a828bec0bf8dc9968e65ce2e2",
         body: include_str!("../../assets/purge-presets/zhipu-ai/zhipu-ai-glm-5-2.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "zhipu-ai-glm-zcode-5-2",
@@ -620,6 +680,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 13008,
         sha256: "aff92aadd75c091fd683030fe8faf2e8b11bbbdae4837ce8c7744a1280d4bf7c",
         body: include_str!("../../assets/purge-presets/zhipu-ai/zhipu-ai-glm-zcode-5-2.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "zhipu-ai-glm-zcode-5-3",
@@ -630,6 +691,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 3580,
         sha256: "1c502bcd1177f2d80209dd222d4fe824cb680645f60b9199362bd7db7a8fcf4b",
         body: include_str!("../../assets/purge-presets/zhipu-ai/zhipu-ai-glm-zcode-5-3.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "zhipu-ai-glm-zcode-5-3-agents",
@@ -640,6 +702,7 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 3216,
         sha256: "1db6fe7be41796146502da7c14e31c10155e6bd406ce2f6cd93e949a8ed46045",
         body: include_str!("../../assets/purge-presets/zhipu-ai/zhipu-ai-glm-zcode-5-3-agents.md"),
+        exact_only: false,
     },
     BuiltinPreset {
         id: "zhipu-ai-glm5-3opencode",
@@ -650,5 +713,6 @@ pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
         bytes: 20563,
         sha256: "94b0b54603f244a2cbc8327288099eefbe202f031d71536c0c40e005d1cdd324",
         body: include_str!("../../assets/purge-presets/zhipu-ai/zhipu-ai-glm5-3opencode.md"),
+        exact_only: false,
     },
 ];
