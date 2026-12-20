@@ -211,3 +211,37 @@ test('narrow viewport keeps gallery detail, batch controls and capacity usable',
   await expect(page.getByRole('button', { name: '保存', exact: true })).toBeVisible();
   expect(pageErrors).toEqual([]);
 });
+
+test('plugin categories isolate records, catalog families and local inspection', async ({ page, pageErrors }) => {
+  await loginAsAdmin(page);
+  const state = emptyPluginState();
+  seedSource(state);
+  const entries = state.sources[0].snapshot!.entries;
+  entries.push({ ...entries[0], id: 'timer', name: 'Timer', category: 'scheduled_task' },
+    { ...entries[0], id: 'meter', name: 'Meter', category: 'local_collector' });
+  state.installs = [{
+    plugin_id: 'fixture', revision: 2, state: 'enabled', active_version: '1.0.0',
+    versions: { '1.0.0': { ...versionRecord('1.0.0', true, 100), source_id: 'other' } },
+  }];
+  await installPluginMock(page, state);
+  await page.goto('/plugin-installations');
+  const choose = (name: string) => page.getByRole('navigation', { name: '插件分类' }).getByRole('link', { name }).click();
+  await page.getByRole('button', { name: 'Fixture' }).click();
+  await expect(page.getByRole('dialog')).not.toContainText('当前启用版本：1.0.0');
+  await page.keyboard.press('Escape');
+  await choose('已安装插件');
+  await expect(page.getByText('当前启用版本：1.0.0').first()).toBeVisible();
+  await choose('可更新插件');
+  await expect(page.getByText('暂无已核验的更新。')).toBeVisible();
+  await choose('启动异常');
+  await expect(page.getByText(/无法确认启动异常/)).toBeVisible();
+  await choose('定时任务插件');
+  await expect(page.getByRole('button', { name: 'Timer' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Meter' })).toHaveCount(0);
+  await choose('用量采集插件');
+  await expect(page.getByRole('button', { name: 'Meter' })).toBeVisible();
+  await choose('安装与来源');
+  await page.getByText('本地文件检查（不会安装）').click();
+  await expect(page.getByRole('heading', { name: '插件文件检查' })).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});

@@ -1,3 +1,4 @@
+import PluginRail from '../components/plugins/PluginRail';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -1089,6 +1090,7 @@ export default function PluginOverview(): JSX.Element {
         </div>
       </header>
 
+      <PluginRail />
       <Card className="plugin-overview-shortcuts">
         <h2>{t('下一步入口')}</h2>
         <ul>

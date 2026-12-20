@@ -12,6 +12,7 @@ export interface PluginProviderGalleryRow {
   id: string
   name: string
   description?: string
+  versions?: readonly string[]
   version?: string
   ecosystem: Exclude<PluginProviderGalleryEcosystem, 'all'>
   sourceName?: string
@@ -25,6 +26,7 @@ export interface PluginProviderGalleryRow {
 }
 
 interface Props {
+  categoryLabel?: string
   rows: readonly PluginProviderGalleryRow[]
   ecosystem?: PluginProviderGalleryEcosystem
   initialEcosystem?: PluginProviderGalleryEcosystem
@@ -39,7 +41,7 @@ interface Props {
 const segmentClass = 'rounded-md px-2.5 py-1.5 text-xs hover:bg-control aria-pressed:bg-control aria-pressed:font-semibold'
 
 export function PluginProviderGallery({
-  rows, ecosystem, initialEcosystem = 'all', onEcosystemChange,
+  categoryLabel, rows, ecosystem, initialEcosystem = 'all', onEcosystemChange,
   hasMagpieCapability, hasCustomSources, onManageCustomSources, onSelect, searchSeed,
 }: Props) {
   const { t } = useTranslation()
@@ -54,7 +56,15 @@ export function PluginProviderGallery({
   // Removing the link via history removes its suggestion, not manual input.
   const [manualSearch, setSearch] = useState<string | null>(null)
   const search = manualSearch ?? searchSeed ?? ''
-  const [view, setView] = useState<'cards' | 'rows'>('cards')
+  const [view, setView] = useState<'cards' | 'rows'>(() => {
+    try { return localStorage.getItem('plugin-gallery:view') === 'rows' ? 'rows' : 'cards' } catch { return 'cards' }
+  })
+  function changeView(next: 'cards' | 'rows') {
+    setView(next)
+    try { localStorage.setItem('plugin-gallery:view', next) } catch { /* Keep the session preference. */ }
+  }
+  const [order, setOrder] = useState('catalog')
+  const searchLabel = categoryLabel ? t('搜索插件或版本') : t('pluginGallery.search', '搜索提供商插件')
   const [pageSize, setPageSize] = useState(48)
   useEffect(() => setPageSize(48), [active, tier, trusted, install, search])
   const query = useDeferredValue(search.trim().normalize('NFKC').toLowerCase())
@@ -109,6 +119,9 @@ export function PluginProviderGallery({
     )
   })
 
+  if (order === 'name') visible.sort((a, b) => a.name.localeCompare(b.name))
+  if (order === 'installed') visible.sort((a, b) => Number(b.installed === true) - Number(a.installed === true))
+
   function changeScope(next: PluginProviderGalleryEcosystem) {
     setEcosystem(next)
     setTier('all')
@@ -155,18 +168,28 @@ export function PluginProviderGallery({
   )
 
   return (
-    <section className="space-y-3" aria-label={t('pluginGallery.title', '提供商插件')}>
+    <section className="space-y-3" aria-label={categoryLabel ?? t('pluginGallery.title', '提供商插件')}>
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-hairline px-3 py-1.5">
           <Search size={16} aria-hidden="true" className="shrink-0 text-glass-muted" />
           <input type="search" value={search} onChange={event => setSearch(event.target.value)}
             className="w-full min-w-0 bg-transparent text-sm"
-            aria-label={t('pluginGallery.search', '搜索提供商插件')}
-            placeholder={t('pluginGallery.search', '搜索提供商插件')} />
+            aria-label={searchLabel}
+            placeholder={searchLabel} />
         </label>
+        {(search || trusted || tier !== 'all' || effectiveInstall !== 'all' || active !== 'all') &&
+          <button type="button" className={segmentClass} onClick={() => {
+            setSearch(''); setTrusted(false); setInstall('all'); changeScope('all')
+          }}>{t('重置画廊筛选')}</button>}
+        <select className="form-input plugin-sort" aria-label={t('插件排序')} value={order}
+          onChange={e => setOrder(e.target.value)}>
+          <option value="catalog">{t('目录顺序')}</option>
+          <option value="name">{t('名称升序')}</option>
+          <option value="installed">{t('已安装优先')}</option>
+        </select>
         <div role="group" aria-label={t('pluginGallery.view', '显示方式')} className="flex rounded-lg border border-hairline p-0.5">
-          <button type="button" className={segmentClass} aria-label={t('pluginGallery.cards', '卡片视图')} aria-pressed={view === 'cards'} onClick={() => setView('cards')}><LayoutGrid size={16} aria-hidden="true" /></button>
-          <button type="button" className={segmentClass} aria-label={t('pluginGallery.rows', '列表视图')} aria-pressed={view === 'rows'} onClick={() => setView('rows')}><List size={16} aria-hidden="true" /></button>
+          <button type="button" className={segmentClass} aria-label={t('pluginGallery.cards', '卡片视图')} aria-pressed={view === 'cards'} onClick={() => changeView('cards')}><LayoutGrid size={16} aria-hidden="true" /></button>
+          <button type="button" className={segmentClass} aria-label={t('pluginGallery.rows', '列表视图')} aria-pressed={view === 'rows'} onClick={() => changeView('rows')}><List size={16} aria-hidden="true" /></button>
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 border-b border-hairline pb-3">
@@ -189,10 +212,10 @@ export function PluginProviderGallery({
       </div>
       {visible.length === 0 ? (
         <p role="status" className="rounded-lg border border-dashed border-hairline p-5 text-center text-sm text-glass-muted">
-          {active === 'magpie' && !magpieVisible ? t('pluginGallery.magpieUnavailable', 'Magpie 目录当前不可用') : t('pluginGallery.empty', '没有符合条件的提供商插件')}
+          {active === 'magpie' && !magpieVisible ? t('pluginGallery.magpieUnavailable', 'Magpie 目录当前不可用') : categoryLabel ? t('没有符合条件的插件。') : t('pluginGallery.empty', '没有符合条件的提供商插件')}
         </p>
       ) : (
-        <ul className={view === 'cards' ? 'grid list-none grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3' : 'grid list-none gap-2'}>
+        <ul className={view === 'cards' ? 'plugin-card-grid' : 'plugin-row-grid'}>
           {visible.slice(0, pageSize).map(row => {
             const title = <span className="break-words text-sm font-medium">{row.name}</span>
             return (
@@ -204,6 +227,7 @@ export function PluginProviderGallery({
                   <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-glass-muted">
                     <span className="break-all">{sourceLabel(row)}</span>
                     {row.version && <span>{row.version}</span>}
+                    {!row.version && !!row.versions?.length && <span>{t('可用版本')} · {row.versions.length}</span>}
                     <span>{row.installed === true ? t('pluginGallery.installed', '已安装')
                       : row.installed === false ? t('pluginGallery.missing', '未安装')
                         : t('pluginGallery.unknownInstall', '安装状态未确认')}</span>
