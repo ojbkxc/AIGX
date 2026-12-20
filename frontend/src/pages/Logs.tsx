@@ -4,7 +4,7 @@ import { parseRequestId } from '../lib/request-id';
 import { loggedChannelAttribution, type LoggedChannelEvidence } from '../lib/request-log-channel';
 import { useQuotaRate } from '../lib/quotaRate';
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent, type KeyboardEvent } from 'react';
+import { memo, useState, useEffect, useRef, useCallback, useMemo, type MouseEvent, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw, KeyRound } from 'lucide-react';
@@ -441,11 +441,200 @@ export function LinkedRequestLog({ id, admin, onClose }: { id: string; admin: bo
   );
 }
 
+// The row shell handles focus and selection. Keep expensive formatting and
+// attribution independent from hover, draft filters and live request updates.
+const LogCells = memo(function LogCells({ l, tab, admin, masked, visibleKeySet, t, lang }: {
+  t: import('i18next').TFunction;
+  lang: string;
+  // fmtCost reads the shared snapshot. Invalidate memoized cells on rate changes.
+  quotaRate: ReturnType<typeof useQuotaRate>;
+  l: LogItem;
+  tab: LogTab;
+  admin: boolean;
+  masked: boolean;
+  visibleKeySet: ReadonlySet<string>;
+}): JSX.Element {
+  const isRequest = (_item: LogItem): _item is RequestLogItem => tab === 'requests';
+  /** 脱敏显示：邮箱/渠道/IP 等敏感值打码 */
+  const mask = (v: string | undefined): string => (v ? '••••' : '—');
+  const userDisplay = (email: string | undefined, id: string | undefined): string => {
+    if (masked) return mask(email ?? id);
+    return email || id || '—';
+  };
+  /** 状态徽标：成功 / 失败 / 未记录（status_code=0 或缺失 → 中性） */
+  const renderStatusBadge = (log: RequestLogItem, small = false): JSX.Element => {
+    const k = statusKind(log);
+    const cls = k === 'ok' ? 'badge badge-success' : k === 'error' ? 'badge badge-danger' : 'badge badge-neutral';
+    return (
+      <span className={small ? `${cls} lg-badge-sm` : cls}>
+        {k === 'ok' ? t('成功') : k === 'error' ? t('失败') : '—'}
+      </span>
+    );
+  };
+
+  return isRequest(l) ? (
+    <>
+      {admin && visibleKeySet.has('user') && (
+        <td className="lg-cell-user">
+          <span className="log-user-cell">
+            <span className="log-user-avatar">{(userDisplay(l.user_email, l.user_id) || '?').charAt(0).toUpperCase()}</span>
+            <span className="lg-ellipsis">{userDisplay(l.user_email, l.user_id)}</span>
+          </span>
+        </td>
+      )}
+      {visibleKeySet.has('time') && (
+        <td className="lg-nowrap">
+          {formatDateTime(l.created_at, lang)}
+          <div>
+            {renderStatusBadge(l, true)}
+            {requestSourceLabel(l, admin, t) && (
+              <span className="badge badge-info lg-badge-inline" title={l.key_id}>
+                {requestSourceLabel(l, admin, t)}
+              </span>
+            )}
+          </div>
+        </td>
+      )}
+      {visibleKeySet.has('model') && (
+        <ModelCell model={l.model} originModel={l.origin_model} admin={admin} />
+      )}
+      {visibleKeySet.has('client') && (
+        <td className="lg-cell-client"
+          title={[l.client_name, l.client_version].filter(Boolean).join(' ')}>
+          {l.client_name ? (
+            <>
+              {l.client_name}
+              {l.client_version && (
+                <span className="lg-subtext"> {l.client_version}</span>
+              )}
+            </>
+          ) : (
+            <span className="lg-muted">{t('未记录')}</span>
+          )}
+        </td>
+      )}
+      {admin && visibleKeySet.has('channel') && (() => {
+        const { kind, channel } = loggedChannelAttribution(l);
+        const label = kind === 'cache' ? t('缓存响应，未记录本次最终渠道')
+          : kind === 'failed_attempt' ? t('最后记录的失败尝试')
+            : kind === 'attempted' ? t('已记录尝试，最终渠道未确认')
+              : kind === 'unconfirmed' ? t('最终渠道未确认') : null;
+        const primary = channel && (channel.provider || channel.name || (channel.id ? `#${channel.id}` : ''));
+        const hint = channel?.provider && channel.name ? channel.name : null;
+        const title = !masked && channel
+          ? [label, channel.provider, channel.name, channel.id ? `#${channel.id}` : ''].filter(Boolean).join(' · ')
+          : label ?? undefined;
+        return (
+          <td className="lg-cell-channel" title={title}>
+            {label && <div className="lg-subtext">{label}</div>}
+            {primary ? (masked ? mask(primary) : primary) : !label && '—'}
+            {!masked && hint && <div className="lg-subtext">{hint}</div>}
+          </td>
+        );
+      })()}
+      {visibleKeySet.has('tokens') && (
+        <td className="lg-cell-tokens">
+          <span>{fmtTokens(l.input_tokens, lang)}</span>
+          <span className="lg-muted"> / </span>
+          <span>{fmtTokens(l.output_tokens, lang)}</span>
+        </td>
+      )}
+      {visibleKeySet.has('cost') && (
+        <td className="lg-nowrap">{admin && l.station_charge_unconfirmed !== true
+          ? fmtCost(l.cost, lang) : recordedLogQuota(l.cost, l.station_charge_unconfirmed, lang, t)}</td>
+      )}
+      {visibleKeySet.has('latency') && (
+        <td className="lg-nowrap">{l.latency_ms != null ? `${l.latency_ms}ms` : '—'}</td>
+      )}
+      {visibleKeySet.has('speed') && (
+        <td className="lg-nowrap"
+          title={t('生成速度：输出 token ÷ 流式段用时（总用时 − 首响）；流式段不足总用时一半时按总用时计')}>
+          {(() => {
+            const v = genSpeed(l.latency_ms, l.first_response_ms, l.output_tokens);
+            const txt = fmtSpeed(v);
+            if (!txt) return <span className="lg-muted">—</span>;
+            const tone = speedTone(v);
+            return <span className={tone ? `lg-speed-${tone}` : undefined}>{txt} tok/s</span>;
+          })()}
+        </td>
+      )}
+      {visibleKeySet.has('retry') && (
+        <td className="lg-nowrap">
+          {l.attempts != null && l.attempts > 1 ? (
+            <span className="badge badge-warning" title={t('共尝试 {{n}} 次（含重试）', { n: l.attempts })}>
+              {l.attempts}
+            </span>
+          ) : (
+            <span className="lg-muted">{l.attempts ?? 1}</span>
+          )}
+        </td>
+      )}
+      {visibleKeySet.has('status') && (
+      <td>
+        {l.status_code ? (
+          <span className="badge badge-neutral">
+            {l.status_code}
+          </span>
+        ) : (
+          <span className="badge badge-neutral">—</span>
+        )}
+      </td>
+      )}
+      {visibleKeySet.has('purge') && (
+      <td>
+        {hasPurgeObservation(l) ? (
+          <>
+            <span
+              className={l.purge_applied === true ? 'badge badge-warning' : 'badge badge-neutral'}
+              title={[
+                t(REQUEST_FLAG_NOTE),
+                l.purge_preset_id ? `${t('预设')}: ${l.purge_preset_id}${l.purge_match_kind ? ` (${l.purge_match_kind})` : ''}` : '',
+              ].filter(Boolean).join(' · ')}
+            >
+              {t(purgeObservationLabel(l.purge_applied, l.purge_evaluated))}
+            </span>
+            {l.purge_preset_id ? (
+              <span className="lg-muted" data-testid="log-purge-preset" style={{ marginLeft: 4 }}>
+                {l.purge_preset_id}
+              </span>
+            ) : null}
+          </>
+        ) : '—'}
+      </td>
+      )}
+    </>
+  ) : (
+    <>
+      {visibleKeySet.has('admin') && (
+      <td className="lg-cell-admin">
+        <span className="log-user-cell">
+          <span className="log-user-avatar">{(userDisplay(l.admin_email, l.admin_id) || '?').charAt(0).toUpperCase()}</span>
+          <span className="lg-ellipsis">{userDisplay(l.admin_email, l.admin_id)}</span>
+        </span>
+      </td>
+      )}
+      {visibleKeySet.has('time') && (
+      <td className="lg-nowrap">{formatDateTime(l.created_at, lang)}</td>
+      )}
+      {visibleKeySet.has('action') && (
+      <td><code className="lg-code-chip">{l.action}</code></td>
+      )}
+      {visibleKeySet.has('target') && (
+      <td className="lg-cell-target" title={l.target || ''}>{l.target}</td>
+      )}
+      {visibleKeySet.has('change') && (
+      <td className="lg-cell-change" title={l.after || '—'}>
+        {l.after || '—'}
+      </td>
+      )}
+    </>
+  );
+});
+
 export default function Logs(): JSX.Element {
-  useQuotaRate();
+  const quotaRate = useQuotaRate();
   const admin = isAdmin();
   const { t, i18n } = useTranslation();
-  const lang = i18n.language;
   // A-21：tab/view/range/status/page 同步进 URL，刷新/分享后保持视图与筛选。
   const [params, setParams] = useSearchParams();
   const linkedRequest = parseRequestId(params.get('request'));
@@ -571,8 +760,14 @@ export default function Logs(): JSX.Element {
   const activeLSKey = tab === 'requests' ? LS_TCOLS_REQ : LS_TCOLS_AUDIT;
   // A local role can be stale after server-side demotion. Even a column
   // preference must not expose the internal field if the server removed it.
-  const showPurge = admin && tab === 'requests' && logs.some((log) => hasPurgeObservation(log as RequestLogItem));
-  const activeDefs = tab === 'requests' ? logsReqColDefs(admin, showPurge) : logsAuditColDefs(admin);
+  const showPurge = useMemo(
+    () => admin && tab === 'requests' && logs.some((log) => hasPurgeObservation(log as RequestLogItem)),
+    [admin, tab, logs],
+  );
+  const activeDefs = useMemo(
+    () => tab === 'requests' ? logsReqColDefs(admin, showPurge) : logsAuditColDefs(admin),
+    [tab, admin, showPurge],
+  );
   /** 列设置变更（面板回调；persist=true 才落盘） */
   const commitCols = useCallback((next: TableColumnItem[], persist: boolean) => {
     activeSetColState((prev) => {
@@ -951,26 +1146,9 @@ export default function Logs(): JSX.Element {
 
   const isRequest = (_l: LogItem): _l is RequestLogItem => tab === 'requests';
 
-  /** 脱敏显示：邮箱/渠道/IP 等敏感值打码 */
-  const mask = (v: string | undefined): string => (v ? '••••' : '—');
-  const userDisplay = (email: string | undefined, id: string | undefined): string => {
-    if (masked) return mask(email ?? id);
-    return email || id || '—';
-  };
-  /** 状态徽标：成功 / 失败 / 未记录（status_code=0 或缺失 → 中性） */
-  const renderStatusBadge = (log: RequestLogItem, small = false): JSX.Element => {
-    const k = statusKind(log);
-    const cls = k === 'ok' ? 'badge badge-success' : k === 'error' ? 'badge badge-danger' : 'badge badge-neutral';
-    return (
-      <span className={small ? `${cls} lg-badge-sm` : cls}>
-        {k === 'ok' ? t('成功') : k === 'error' ? t('失败') : '—'}
-      </span>
-    );
-  };
-
   // ── 时间线聚合：当前页日志按小时分桶（成功/失败计数） ──
   const timelineBuckets = useMemo<[number, { ok: number; fail: number; models: Set<string> }][]>(() => {
-    if (tab !== 'requests') return [];
+    if (tab !== 'requests' || view !== 'timeline') return [];
     const map = new Map<number, { ok: number; fail: number; models: Set<string> }>();
     for (const l of logs) {
       const requestLog = l as RequestLogItem;
@@ -985,7 +1163,7 @@ export default function Logs(): JSX.Element {
       map.set(hour, b);
     }
     return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
-  }, [logs, tab]);
+  }, [logs, tab, view]);
 
   const renderTimeline = (): JSX.Element => {
     const buckets = timelineBuckets;
@@ -1244,11 +1422,12 @@ export default function Logs(): JSX.Element {
           >
             {/* 时间档位：分段控件（对齐 Agent2API requests-page 的 RANGE_OPTIONS；
                 默认 all「全部」= 起止都空，与加这个档位之前的行为一致） */}
-            <div className="lg-seg" role="tablist" aria-label={t('时间范围')}>
+            <div className="lg-seg" role="group" aria-label={t('时间范围')}>
               {RANGE_OPTIONS.map(([v, label]) => (
                 <button
                   key={v}
                   type="button"
+                  aria-pressed={filters.range === v}
                   className={`lg-seg-btn${filters.range === v ? ' active' : ''}`}
                   title={
                     v === 'all'
@@ -1264,7 +1443,7 @@ export default function Logs(): JSX.Element {
               ))}
             </div>
             {/* 状态：分段控件（对齐模型管理 / 供应商页） */}
-            <div className="lg-seg" role="tablist" aria-label={t('状态筛选')}>
+            <div className="lg-seg" role="group" aria-label={t('状态筛选')}>
               {(
                 [
                   ['', t('全部状态')],
@@ -1275,6 +1454,7 @@ export default function Logs(): JSX.Element {
                 <button
                   key={v || 'all'}
                   type="button"
+                  aria-pressed={filters.status === v}
                   className={`lg-seg-btn${filters.status === v ? ' active' : ''}`}
                   onClick={() => applyStatus(v)}
                 >
@@ -1483,7 +1663,7 @@ export default function Logs(): JSX.Element {
                         locked: false,
                         defaultWidth: c.width,
                       });
-                      const label = logsAuditColDefs(admin).find((d) => d.key === c.key)?.label ?? c.key;
+                      const label = activeDefs.find((d) => d.key === c.key)?.label ?? c.key;
                       return (
                         <th
                           key={c.key}
@@ -1516,197 +1696,29 @@ export default function Logs(): JSX.Element {
               </thead>
               <tbody>
                 {logs.map((l, i) =>
-                  isRequest(l) ? (
-                    <tr
-                      key={l.id}
-                      ref={(el) => { rowRefs.current[i] = el; }}
-                      className={`log-row-clickable ${activeIndex === i ? 'kbd-active' : ''}`}
-                      onClick={() => setDetail(l)}
-                      onMouseEnter={() => setActiveIndex(i)}
-                      title={t('点击查看详情')}
-                    >
-                      {admin && visibleKeySet.has('check') && (
-                        <td onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            checked={selected.has(l.id)}
-                            onChange={() => toggleSelect(l.id)}
-                            aria-label={t('选择该行')}
-                          />
-                        </td>
-                      )}
-                      {admin && visibleKeySet.has('user') && (
-                        <td className="lg-cell-user">
-                          <span className="log-user-cell">
-                            <span className="log-user-avatar">{(userDisplay(l.user_email, l.user_id) || '?').charAt(0).toUpperCase()}</span>
-                            <span className="lg-ellipsis">{userDisplay(l.user_email, l.user_id)}</span>
-                          </span>
-                        </td>
-                      )}
-                      {visibleKeySet.has('time') && (
-                        <td className="lg-nowrap">
-                          {fmtTime(l.created_at)}
-                          <div>
-                            {renderStatusBadge(l, true)}
-                            {requestSourceLabel(l, admin, t) && (
-                              <span className="badge badge-info lg-badge-inline" title={l.key_id}>
-                                {requestSourceLabel(l, admin, t)}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                      )}
-                      {visibleKeySet.has('model') && (
-                        <ModelCell model={l.model} originModel={l.origin_model} admin={admin} />
-                      )}
-                      {visibleKeySet.has('client') && (
-                        <td className="lg-cell-client"
-                          title={[l.client_name, l.client_version].filter(Boolean).join(' ')}>
-                          {l.client_name ? (
-                            <>
-                              {l.client_name}
-                              {l.client_version && (
-                                <span className="lg-subtext"> {l.client_version}</span>
-                              )}
-                            </>
-                          ) : (
-                            <span className="lg-muted">{t('未记录')}</span>
-                          )}
-                        </td>
-                      )}
-                      {admin && visibleKeySet.has('channel') && (() => {
-                        const { kind, channel } = loggedChannelAttribution(l);
-                        const label = kind === 'cache' ? t('缓存响应，未记录本次最终渠道')
-                          : kind === 'failed_attempt' ? t('最后记录的失败尝试')
-                            : kind === 'attempted' ? t('已记录尝试，最终渠道未确认')
-                              : kind === 'unconfirmed' ? t('最终渠道未确认') : null;
-                        const primary = channel && (channel.provider || channel.name || (channel.id ? `#${channel.id}` : ''));
-                        const hint = channel?.provider && channel.name ? channel.name : null;
-                        const title = !masked && channel
-                          ? [label, channel.provider, channel.name, channel.id ? `#${channel.id}` : ''].filter(Boolean).join(' · ')
-                          : label ?? undefined;
-                        return (
-                          <td className="lg-cell-channel" title={title}>
-                            {label && <div className="lg-subtext">{label}</div>}
-                            {primary ? (masked ? mask(primary) : primary) : !label && '—'}
-                            {!masked && hint && <div className="lg-subtext">{hint}</div>}
-                          </td>
-                        );
-                      })()}
-                      {visibleKeySet.has('tokens') && (
-                        <td className="lg-cell-tokens">
-                          <span>{fmtTokens(l.input_tokens, lang)}</span>
-                          <span className="lg-muted"> / </span>
-                          <span>{fmtTokens(l.output_tokens, lang)}</span>
-                        </td>
-                      )}
-                      {visibleKeySet.has('cost') && (
-                        <td className="lg-nowrap">{admin && l.station_charge_unconfirmed !== true
-                          ? fmtCost(l.cost, lang) : recordedLogQuota(l.cost, l.station_charge_unconfirmed, lang, t)}</td>
-                      )}
-                      {visibleKeySet.has('latency') && (
-                        <td className="lg-nowrap">{l.latency_ms != null ? `${l.latency_ms}ms` : '—'}</td>
-                      )}
-                      {visibleKeySet.has('speed') && (
-                        <td className="lg-nowrap"
-                          title={t('生成速度：输出 token ÷ 流式段用时（总用时 − 首响）；流式段不足总用时一半时按总用时计')}>
-                          {(() => {
-                            const v = genSpeed(l.latency_ms, l.first_response_ms, l.output_tokens);
-                            const txt = fmtSpeed(v);
-                            if (!txt) return <span className="lg-muted">—</span>;
-                            const tone = speedTone(v);
-                            return <span className={tone ? `lg-speed-${tone}` : undefined}>{txt} tok/s</span>;
-                          })()}
-                        </td>
-                      )}
-                      {visibleKeySet.has('retry') && (
-                        <td className="lg-nowrap">
-                          {l.attempts != null && l.attempts > 1 ? (
-                            <span className="badge badge-warning" title={t('共尝试 {{n}} 次（含重试）', { n: l.attempts })}>
-                              {l.attempts}
-                            </span>
-                          ) : (
-                            <span className="lg-muted">{l.attempts ?? 1}</span>
-                          )}
-                        </td>
-                      )}
-                      {visibleKeySet.has('status') && (
-                      <td>
-                        {l.status_code ? (
-                          <span className="badge badge-neutral">
-                            {l.status_code}
-                          </span>
-                        ) : (
-                          <span className="badge badge-neutral">—</span>
-                        )}
+                  <tr
+                    key={l.id}
+                    ref={(el) => { rowRefs.current[i] = el; }}
+                    className={`log-row-clickable ${activeIndex === i ? 'kbd-active' : ''}`}
+                    onClick={() => setDetail(l)}
+                    onMouseEnter={() => setActiveIndex(i)}
+                    title={t('点击查看详情')}
+                  >
+                    {admin && visibleKeySet.has('check') && (
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={selected.has(l.id)}
+                          onChange={() => toggleSelect(l.id)}
+                          aria-label={t('选择该行')}
+                        />
                       </td>
-                      )}
-                      {visibleKeySet.has('purge') && (
-                      <td>
-                        {hasPurgeObservation(l) ? (
-                          <>
-                            <span
-                              className={l.purge_applied === true ? 'badge badge-warning' : 'badge badge-neutral'}
-                              title={[
-                                t(REQUEST_FLAG_NOTE),
-                                l.purge_preset_id ? `${t('预设')}: ${l.purge_preset_id}${l.purge_match_kind ? ` (${l.purge_match_kind})` : ''}` : '',
-                              ].filter(Boolean).join(' · ')}
-                            >
-                              {t(purgeObservationLabel(l.purge_applied, l.purge_evaluated))}
-                            </span>
-                            {l.purge_preset_id ? (
-                              <span className="lg-muted" data-testid="log-purge-preset" style={{ marginLeft: 4 }}>
-                                {l.purge_preset_id}
-                              </span>
-                            ) : null}
-                          </>
-                        ) : '—'}
-                      </td>
-                      )}
-                    </tr>
-                  ) : (
-                    <tr
-                      key={l.id}
-                      ref={(el) => { rowRefs.current[i] = el; }}
-                      className={`log-row-clickable ${activeIndex === i ? 'kbd-active' : ''}`}
-                      onClick={() => setDetail(l)}
-                      onMouseEnter={() => setActiveIndex(i)}
-                      title={t('点击查看详情')}
-                    >
-                      {admin && visibleKeySet.has('check') && (
-                        <td onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            checked={selected.has(l.id)}
-                            onChange={() => toggleSelect(l.id)}
-                            aria-label={t('选择该行')}
-                          />
-                        </td>
-                      )}
-                      {visibleKeySet.has('admin') && (
-                      <td className="lg-cell-admin">
-                        <span className="log-user-cell">
-                          <span className="log-user-avatar">{(userDisplay(l.admin_email, l.admin_id) || '?').charAt(0).toUpperCase()}</span>
-                          <span className="lg-ellipsis">{userDisplay(l.admin_email, l.admin_id)}</span>
-                        </span>
-                      </td>
-                      )}
-                      {visibleKeySet.has('time') && (
-                      <td className="lg-nowrap">{fmtTime(l.created_at)}</td>
-                      )}
-                      {visibleKeySet.has('action') && (
-                      <td><code className="lg-code-chip">{l.action}</code></td>
-                      )}
-                      {visibleKeySet.has('target') && (
-                      <td className="lg-cell-target" title={l.target || ''}>{l.target}</td>
-                      )}
-                      {visibleKeySet.has('change') && (
-                      <td className="lg-cell-change" title={l.after || '—'}>
-                        {l.after || '—'}
-                      </td>
-                      )}
-                    </tr>
-                  )
+                    )}
+                    <LogCells
+                      l={l} tab={tab} admin={admin} masked={masked} visibleKeySet={visibleKeySet}
+                      t={t} lang={i18n.language} quotaRate={quotaRate}
+                    />
+                  </tr>
                 )}
               </tbody>
             </table>

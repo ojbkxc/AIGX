@@ -667,6 +667,7 @@ table tr:last-child td {
   border-bottom: none;
 }
 
+table tbody tr:focus-within td,
 table tbody tr:hover td {
   background: var(--hover-bg);
 }
@@ -931,7 +932,6 @@ table tbody tr:hover td {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  backdrop-filter: blur(3px);
   background: var(--modal-overlay-bg);
   display: flex;
   align-items: center;
@@ -979,7 +979,7 @@ table tbody tr:hover td {
   padding: 4px;
   line-height: 1;
   border-radius: 6px;
-  transition: all 0.2s;
+  transition: color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .modal-close:hover {
@@ -1133,7 +1133,7 @@ code {
   gap: 10px;
   transform: translateY(-20px);
   opacity: 0;
-  transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 220ms ease-out, opacity 160ms ease-out;
   pointer-events: auto;
 }
 
@@ -2033,7 +2033,7 @@ code {
   border-radius: 10px;
   background: var(--card-bg);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .wallet-amount-preset:hover {
@@ -2042,7 +2042,8 @@ code {
 
 .wallet-amount-preset.active {
   border-color: var(--accent-color);
-  box-shadow: 0 0 0 1px var(--accent-color), 0 2px 8px rgba(47, 111, 237, 0.15);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-color);
 }
 
 .wallet-amount-num {
@@ -2071,7 +2072,7 @@ code {
   font-weight: 500;
   color: var(--text-main);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .wallet-method:hover {
@@ -2080,7 +2081,8 @@ code {
 
 .wallet-method.active {
   border-color: var(--accent-color);
-  box-shadow: 0 0 0 1px var(--accent-color), 0 2px 8px rgba(47, 111, 237, 0.15);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-color);
 }
 
 .wallet-method-icon {
@@ -2912,6 +2914,8 @@ tr.kbd-active {
    现收敛到全局样式表，避免单页依赖另一个页面的样式文件。 */
 .sub-tabs {
   display: flex;
+  max-width: 100%;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   background: var(--btn-secondary-bg);
@@ -2921,6 +2925,7 @@ tr.kbd-active {
 }
 
 .sub-tab {
+  min-height: 34px;
   padding: 6px 14px;
   border-radius: 7px;
   font-size: 12px;
@@ -2929,7 +2934,7 @@ tr.kbd-active {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: color var(--transition-fast), background-color var(--transition-fast);
   font-family: inherit;
 }
 
@@ -2945,6 +2950,7 @@ tr.kbd-active {
 }
 
 @media (max-width: 767px) {
+  .sub-tab { flex: 1 0 auto; min-height: 42px; }
   .sub-tabs {
     width: 100%;
   }

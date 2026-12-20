@@ -610,6 +610,8 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   const [galleryId, setGalleryId] = useState('');
   const [unresolvedDetail, setUnresolvedDetail] = useState(false);
   const attemptedDetail = useRef('');
+  const urlDetailKey = JSON.stringify([initialEcosystem, detailSource, detailEntry]);
+  const previousUrlDetail = useRef({ key: urlDetailKey, linked: Boolean(detailSource || detailEntry) });
   useEffect(() => {
     if (detailLock === undefined || state !== 'ready' || initialGroup === 'scheduled_task') return;
     const target = resolvePluginDetailTarget(detailLock, sources);
@@ -619,20 +621,32 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
   }, [detailLock, state, initialGroup, sources, onResolvedDetail]);
 
   useEffect(() => {
-    if (!detailSource || !detailEntry) {
-      if (attemptedDetail.current) { attemptedDetail.current = ''; setGalleryId(''); setUnresolvedDetail(false); }
-      return;
+    if (previousUrlDetail.current.key !== urlDetailKey) {
+      const previousLinked = previousUrlDetail.current.linked;
+      const linked = Boolean(detailSource || detailEntry);
+      previousUrlDetail.current = { key: urlDetailKey, linked };
+      attemptedDetail.current = '';
+      // History changes bypass the gallery's click handler. An old card may
+      // stay open only if its source is still in scope and neither URL pinned a detail.
+      setGalleryId(oldId => {
+        if (linked || previousLinked) return '';
+        if (initialEcosystem === 'all') return oldId;
+        return galleryRows.some(row => row.id === oldId && row.ecosystem === initialEcosystem) ? oldId : '';
+      });
+      setUnresolvedDetail(false);
+      setPreview(null);
+      setAckUnsigned(false);
+      setConfirmPermission(false);
     }
-    if (state !== 'ready' || initialGroup === 'scheduled_task') return;
-    const targetKey = JSON.stringify([initialEcosystem, detailSource, detailEntry]);
-    if (attemptedDetail.current === targetKey) return;
+    if (!detailSource || !detailEntry || state !== 'ready' || initialGroup === 'scheduled_task') return;
+    if (attemptedDetail.current === urlDetailKey) return;
     const matches = galleryRows.filter(row => row.ecosystem === initialEcosystem && row.sourceId === detailSource && row.entryId === detailEntry);
     // A real Magpie adapter can attach after the native directory finishes.
     if (initialEcosystem === 'magpie' && !magpieContract) { setUnresolvedDetail(true); return; }
-    attemptedDetail.current = targetKey;
+    attemptedDetail.current = urlDetailKey;
     setUnresolvedDetail(matches.length !== 1);
     setGalleryId(matches.length === 1 ? matches[0].id : '');
-  }, [state, detailSource, detailEntry, initialEcosystem, initialGroup, galleryRows, magpieContract]);
+  }, [state, detailSource, detailEntry, initialEcosystem, initialGroup, galleryRows, magpieContract, urlDetailKey]);
   const galleryTarget = galleryRows.find(row => row.id === galleryId);
   const nativeTarget = galleryTarget && galleryTarget.ecosystem !== 'magpie' ? galleryTarget : null;
   const magpieTarget = galleryTarget?.ecosystem === 'magpie' ? galleryTarget : null;
