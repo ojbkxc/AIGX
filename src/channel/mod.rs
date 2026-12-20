@@ -99,6 +99,15 @@ impl ChannelType {
         }
     }
 
+    /// Structural support in the administrator's direct model-test endpoint.
+    /// This does not cover routing, account health, or current credentials.
+    pub(crate) const fn supports_direct_model_test(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenaiCompatible | Self::Anthropic | Self::Gemini | Self::Zai | Self::Vertex
+        )
+    }
+
     /// 从字符串解析渠道类型
     pub fn from_str_lossy(s: &str) -> Self {
         match s.to_lowercase().as_str() {

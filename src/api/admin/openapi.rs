@@ -694,7 +694,26 @@ fn paths_model_manage() -> Value {
             "post": op_body("模型管理", "按 (provider, model) 启停模型", "provider: string, id: string, enabled: bool")
         },
         "/api/models/test": {
-            "post": op_body("模型管理", "模型测试：钉 provider+model（可选 account_id/channel_id）走真实链路发最小对话，返回用时/首字/用量/回复/错误；protocol 选 chat_completions/responses/anthropic，proxy/node 临时指定出口", "provider/model: string, account_id?/channel_id?/prompt?/system_prompt?/reasoning_effort?/stream?/protocol?/proxy?/node?")
+            "post": op_body("模型管理", "模型测试：钉 provider+model（可选 account_id/channel_id）走真实链路发最小对话，返回用时/首字/用量/回复/错误；protocol 选 chat_completions/responses/anthropic，proxy/node 临时指定出口，timeout_secs 10..=600 缺省 180；非对话协议返回可识别 400", "provider/model: string, account_id?/channel_id?/prompt?/system_prompt?/reasoning_effort?/stream?/protocol?/proxy?/node?/timeout_secs?")
+        },
+        "/api/models/fingerprint/status": {
+            "get": op("模型管理", "模型行为指纹：查询本地参考库状态、基准模型列表与示例探针")
+        },
+        "/api/models/fingerprint/refresh": {
+            "post": op("模型管理", "模型行为指纹：检查并下载/更新本地参考库（官方源 + 国内镜像，SHA-256 校验）")
+        },
+        "/api/models/fingerprint/challenges": {
+            "post": op_body("模型管理", "模型行为指纹：生成 1..=3 条跨语言随机整数探针", "count?: 1..=3（默认 3）, used_lengths?: number[]")
+        },
+        "/api/models/fingerprint/analyze": {
+            "post": op_body("模型管理", "模型行为指纹：本地比对 1..=6 条探针回答并输出候选排序/闭集概率/verdict；参考库不可用时明确报错", "outputs: [{text, expected_count}], reference_model?: string|null")
+        },
+        "/api/models/fingerprint/records": {
+            "get": op("模型管理", "模型行为指纹：读取全部已固化的指纹标记（按更新时间倒序）"),
+            "post": op_body("模型管理", "模型行为指纹：固化或覆盖单条指纹标记（拒绝 error 等失败态 verdict）", "provider/model/verdict/top_model?/probability?/summary?/reference_model?/bank_built_at?/updated_at_ms?")
+        },
+        "/api/models/fingerprint/records/delete": {
+            "post": op_body("模型管理", "模型行为指纹：删除单条已固化的指纹标记", "provider: string, model: string")
         },
         "/api/models/price": {
             "post": op_body("模型管理", "写入模型定价与倍率", "model: string, input_price/output_price/cache_price/price_type/model_ratio")
@@ -2605,6 +2624,12 @@ mod tests {
         add("/api/models/price/remove", &["post"]);
         add("/api/models/state", &["post"]);
         add("/api/models/test", &["post"]);
+        add("/api/models/fingerprint/status", &["get"]);
+        add("/api/models/fingerprint/refresh", &["post"]);
+        add("/api/models/fingerprint/challenges", &["post"]);
+        add("/api/models/fingerprint/analyze", &["post"]);
+        add("/api/models/fingerprint/records", &["get", "post"]);
+        add("/api/models/fingerprint/records/delete", &["post"]);
         add("/api/monitor/security", &["get"]);
         add("/api/monitor/security/events", &["get"]);
         add("/api/monitor/system", &["get"]);

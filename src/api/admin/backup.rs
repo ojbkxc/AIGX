@@ -43,6 +43,7 @@ const STORAGE_GROUPS: &[(&str, &str)] = &[
     ("model_meta:", "模型元信息"),
     ("model_rules", "模型管理规则"),
     ("model_custom_map", "全局模型映射"),
+    ("model_fingerprint", "模型行为指纹"),
     ("acctses:", "账号池"),
     ("proxy_pool_items", "网络代理池"),
     ("checkin:", "签到"),
