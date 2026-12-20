@@ -253,3 +253,46 @@ it('detects permission changes against the active or previously approved version
   };
   expect(permissionChangeRequired(multi as unknown as PluginInstall, digest('e'))).toBe('1.0.1');
 });
+
+it('validates optional updatable evidence and rejects incomplete or contradictory updates', async () => {
+  localStorage.setItem('token', 'fixture-token');
+  const enabled = {
+    plugin_id: 'fixture', revision: 2, state: 'enabled', active_version: '1.0.0',
+    versions: { '1.0.0': { ...version, installed: true, installed_at_utc_ms: 2 } },
+    updatable: true, update_status: 'updatable',
+    update: {
+      current_version: '1.0.0', candidate_version: '1.1.0', source_id: 'custom',
+      archive_sha256: digest('d'), archive_bytes: 11, already_approved: false,
+    },
+  };
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [enabled],
+    }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false,
+      installs: [{ ...enabled, update: undefined }],
+    }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false,
+      installs: [{ ...enabled, update_status: 'unknown-status' }],
+    }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false,
+      installs: [{ ...enabled, update: { ...enabled.update, archive_bytes: 0 } }],
+    }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false,
+      installs: [{ ...enabled, update: { ...enabled.update, current_version: '0.9.0' } }],
+    }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false,
+      installs: [{ ...enabled, updatable: false, update: enabled.update }],
+    }));
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+  await expect(listPluginInstalls(signal)).resolves.toEqual([enabled]);
+  for (let index = 0; index < 5; index += 1) {
+    await expect(listPluginInstalls(signal)).rejects.toThrow('Invalid plugin install list');
+  }
+});

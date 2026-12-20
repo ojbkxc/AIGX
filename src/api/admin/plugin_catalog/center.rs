@@ -1023,7 +1023,10 @@ pub(crate) async fn list_installs(State(state): State<AppState>, headers: Header
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let installs = call_registry(&state, None, |registry| registry.list_installs()).await?;
+        let installs = call_registry(&state, None, |registry| {
+            registry.list_installs_with_updates()
+        })
+        .await?;
         let (runner_attached, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
             "mode": "plugin_install_state",
