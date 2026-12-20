@@ -1,18 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import type { BatchMonitor, BatchReceipt } from '../api/checkinBatch';
 
-export type BatchReceipt = {
-  id: string; revision: number;
-  phase: 'running' | 'stopping' | 'completed' | 'cancelled' | 'deadline' | 'unknown';
-  total: number; done: number; failed: number; remainingSeconds: number | null;
-  manualAccountIds: readonly string[];
-};
-// Read-only subscription; unsubscribe detaches the viewer, never the upstream job.
-export type BatchMonitor = {
-  subscribe: (notify: (receipt: BatchReceipt | null) => void) => () => void;
-  stop?: (id: string, expectedRevision: number) => Promise<void>;
-};
+export type { BatchMonitor, BatchReceipt } from '../api/checkinBatch';
+
 const phases = { running: '运行中', stopping: '正在停止', completed: '已结束', cancelled: '已停止', deadline: '时间预算已用完', unknown: '状态未知' } as const;
 const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
 function valid(r: BatchReceipt) {
@@ -21,14 +13,14 @@ function valid(r: BatchReceipt) {
     && (r.remainingSeconds === null || count(r.remainingSeconds)) && Array.isArray(r.manualAccountIds)
     && r.manualAccountIds.every(a => typeof a === 'string' && a.length > 0);
 }
-export default function AsyncCheckinProgress({ monitor }: { monitor?: BatchMonitor }) {
+export default function AsyncCheckinProgress({ monitor, batchId }: { monitor?: BatchMonitor; batchId?: string }) {
   const { t } = useTranslation();
   // Replacing an adapter must discard the old job and any pending confirmation.
-  return <section aria-label={t('异步批量签到')} className="space-y-2"><h2>{t('异步批量签到')}</h2>
-    {monitor ? <Job monitor={monitor}/> : <p>{t('当前未接入异步进度，不影响下方手动批量签到。')}</p>}
+  return <section id="batch-progress" aria-label={t('异步批量签到')} className="space-y-2"><h2>{t('异步批量签到')}</h2>
+    {monitor ? <Job key={batchId ?? ''} monitor={monitor} batchId={batchId}/> : <p>{t('当前未接入异步进度，不影响下方手动批量签到。')}</p>}
   </section>;
 }
-function Job({ monitor }: { monitor: BatchMonitor }) {
+function Job({ monitor, batchId }: { monitor: BatchMonitor; batchId?: string }) {
   const { t } = useTranslation();
   const [state,setState] = useState<{ owner: BatchMonitor; receipt: BatchReceipt | null }>();
   const [confirmed,setConfirmed] = useState<string | null>(null);
@@ -41,11 +33,11 @@ function Job({ monitor }: { monitor: BatchMonitor }) {
     const off = monitor.subscribe(receipt => {
       if (live) setState(prior => {
         if (receipt && valid(receipt) && prior?.receipt?.id === receipt.id && prior.receipt.revision > receipt.revision) return prior;
-        return { owner: monitor, receipt: receipt && valid(receipt) ? receipt : null };
+        return { owner: monitor, receipt: receipt && valid(receipt) && (batchId === undefined || receipt.id === batchId) ? receipt : null };
       });
-    });
+    }, batchId);
     return () => {live = false; off();};
-  },[monitor]);
+  },[monitor,batchId]);
   const r = state?.owner === monitor ? state.receipt : null;
   if (!r) return <p role="status">{t('暂无可确认的批次进度。')}</p>;
   const key = JSON.stringify([r.id,r.revision]);
@@ -66,7 +58,7 @@ function Job({ monitor }: { monitor: BatchMonitor }) {
         <button type="button" onClick={() => setConfirmed(null)}>{t('取消')}</button>
         <button type="button" onClick={() => void stop()}>{t('确认停止')}</button></div>
         : <button type="button" onClick={() => setConfirmed(key)}>{t('停止此批次')}</button>)}
-    {r.manualAccountIds.length > 0 && <><h3>{t('等待人工处理')}</h3><ul>{[...new Set(r.manualAccountIds)].map(id =>
-      <li key={id}><Link to={'/channels/checkins?account='+encodeURIComponent(id)}>{id}</Link></li>)}</ul></>}
+    {r.manualAccountIds.length > 0 && <><h3>{t('等待人工处理')}</h3><p>{t('结果待核对，需人工核对，不自动补签')}</p><ul>{[...new Set(r.manualAccountIds)].map(id =>
+      <li key={id}><Link to={'/channels/checkins?account='+encodeURIComponent(id)+'&batch='+encodeURIComponent(r.id)}>{id}</Link></li>)}</ul></>}
   </div>;
 }
