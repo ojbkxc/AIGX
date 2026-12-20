@@ -438,3 +438,25 @@ async fn valid_config_is_still_writable() {
         "正常配置应可写盘: {content}"
     );
 }
+
+/// 模型广场排序设置（`[model_square]` 段）：缺省值逐字同 new-api，且可往返。
+#[test]
+fn model_square_section_defaults_and_round_trips() {
+    let cfg = super::AppConfig::default();
+    assert_eq!(cfg.model_square.sort_mode, "manual");
+    assert_eq!(cfg.model_square.sort_metric, "tokens");
+    assert_eq!(cfg.model_square.sort_days, 7);
+    assert!(cfg.model_square.sort_models.is_empty());
+
+    let missing: super::AppConfig = toml::from_str("").unwrap();
+    assert_eq!(missing.model_square, cfg.model_square, "缺段 → 默认值");
+
+    let parsed: super::AppConfig = toml::from_str(
+        "[model_square]\nsort_mode = \"usage\"\nsort_metric = \"requests\"\nsort_days = 30\nsort_models = [\"a\", \"b\"]\n",
+    )
+    .unwrap();
+    assert_eq!(parsed.model_square.sort_mode, "usage");
+    assert_eq!(parsed.model_square.sort_metric, "requests");
+    assert_eq!(parsed.model_square.sort_days, 30);
+    assert_eq!(parsed.model_square.sort_models, vec!["a", "b"]);
+}

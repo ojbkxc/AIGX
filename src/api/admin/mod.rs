@@ -35,6 +35,7 @@ pub mod playground;
 pub(crate) mod plugin_catalog;
 pub mod pricing;
 mod pricing_catalog;
+pub mod pricing_square; // 模型广场排序设置 + 真实性能指标（对照 new-api model_square_setting / perf_metrics）
 pub mod prompts;
 pub mod proxy_pool_api;
 pub mod purge;
@@ -105,6 +106,10 @@ pub use pricing::{
     handle_list_pricing_conflicts, handle_missing_pricing_models, handle_model_meta_delete,
     handle_model_meta_list, handle_model_meta_set, handle_pricing_command, handle_public_pricing,
     handle_resolve_pricing_conflict, handle_rollback_pricing_conflict,
+};
+pub use pricing_square::{
+    handle_get_model_square, handle_pricing_perf_metrics, handle_pricing_perf_summary,
+    handle_put_model_square,
 };
 
 // 统一模型管理（渠道模型聚合视图，参照 Agent2API 模型管理）

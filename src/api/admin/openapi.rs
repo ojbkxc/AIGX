@@ -647,8 +647,18 @@ fn paths_pricing() -> Value {
         "/api/pricing/missing-models": {
             "get": op("定价", "启用渠道模型 vs 定价目录差集（缺失定价检测）")
         },
+        "/api/pricing/model-square": {
+            "get": op("定价", "模型广场排序设置与真实用量预览（管理员：setting + order + usage）"),
+            "put": op_body("定价", "更新模型广场排序设置（manual/usage/mixed、requests/tokens、1/7/30 天、置顶名单；非法值 400 不落盘）", "sort_mode?: string, sort_metric?: string, sort_days?: number, sort_models?: string[]")
+        },
+        "/api/pricing/perf-metrics": {
+            "get": op("定价", "模型真实性能详情（登录可见：从真实请求日志聚合 avg_latency_ms/avg_ttft_ms/success_rate/avg_tps 与小时桶；样本不足 summary 为 null）")
+        },
+        "/api/pricing/perf-metrics/summary": {
+            "get": op("定价", "客户可见模型的真实性能汇总（登录可见：仅含样本数 ≥ 5 的模型，按请求数降序）")
+        },
         "/api/pricing/public": {
-            "get": op("定价", "客户视角公开定价目录（登录可见：可见模型价格 + 元信息 + 汇率 + currencies_configured + 每行 model_ratio + 分组/计费模式）")
+            "get": op("定价", "客户视角公开定价目录（登录可见：可见模型价格 + 元信息 + 汇率 + currencies_configured + 每行 model_ratio + 分组/计费模式 + 模型广场 vendor/tags/endpoints/square_state 与 model_order）")
         },
         "/api/pricing/sync": {
             "post": op("定价", "触发多源定价同步")
@@ -2714,6 +2724,9 @@ mod tests {
         add("/api/pricing/estimate", &["post"]);
         add("/api/pricing/exchange-rates", &["get", "put"]);
         add("/api/pricing/missing-models", &["get"]);
+        add("/api/pricing/model-square", &["get", "put"]);
+        add("/api/pricing/perf-metrics", &["get"]);
+        add("/api/pricing/perf-metrics/summary", &["get"]);
         add("/api/pricing/public", &["get"]);
         add("/api/pricing/sync", &["post"]);
         add("/api/pricing/sync-config", &["get", "put"]);

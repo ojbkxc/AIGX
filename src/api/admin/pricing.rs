@@ -19,7 +19,7 @@ use super::common::{
 
 // 定价目录 / 倍率 / 汇率 / 元信息（公开定价聚合用）
 use crate::api::openai::customer_visible_from_flags;
-use crate::model::metadata::ModelMetadataRegistry;
+use crate::model::metadata::{ModelMetadata, ModelMetadataRegistry};
 use crate::pricing::conflicts::{
     parse_resolve_audit, valid_snapshot_sha256, write_conflict_audit, PriceConflictError,
     ResolvePriceConflictRequest, RollbackPriceConflictRequest,
@@ -30,6 +30,7 @@ use crate::pricing::listing_batch::{
     BasePriceChange, ListingChange, ListingRowResult, ListingStatus, ModelRatioChange,
     MAX_LISTING_CHANGES, SALES_BULK_CAPABILITY_VERSION,
 };
+use crate::pricing::square::{build_model_square_order, ModelSquareSetting, ModelUsageTotal};
 use crate::pricing::{ModelPrice, PriceIdentityConflict, PricingStore};
 use crate::token_estimate;
 use crate::user_group::allow_list_allows;
@@ -312,6 +313,10 @@ pub async fn handle_list_pricing(
 ///   数据面 `allows_model` 同判据。
 ///
 /// 走登录态鉴权（非 admin），客户无需再单独调管理员专属的汇率接口。
+///
+/// 模型广场增量（本波新增，向后兼容）：每行追加 `vendor` / `tags` / `endpoints` /
+/// `max_output_tokens` / `square_state`；顶层追加 `model_order`（来自 AppConfig
+/// `[model_square]` 设置 + 真实用量，只含调用者可见模型名，不含用量数值）。
 pub async fn handle_public_pricing(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -328,7 +333,14 @@ pub async fn handle_public_pricing(
         .user_group_store
         .get(&user.group)
         .and_then(|g| g.allowed_models);
-    Ok(Json(build_public_pricing(
+    // 模型广场排序设置（AppConfig `[model_square]`）与真实用量（日聚合优先，
+    // 不可用时回退日志窗口）。用量只用于算 `model_order` 的名字顺序，不随响应
+    // 下发数值；排序列表在构建器里按当前调用者可见模型收窄。
+    let config = state.config_manager.get().await;
+    let square_setting = config.model_square.clone();
+    let square_usage =
+        super::pricing_square::load_model_square_usage(&state, square_setting.sort_days);
+    Ok(Json(build_public_pricing_with_square(
         &state.pricing_store,
         &state.model_metadata,
         &state.exchange_rate,
@@ -338,6 +350,8 @@ pub async fn handle_public_pricing(
         group_allow.as_deref(),
         // 管理员：含未定价 / 下架行（带 priced/listed 标记）；普通用户：仅上架有价。
         user.is_admin(),
+        &square_setting,
+        &square_usage.totals,
     )))
 }
 
@@ -357,6 +371,68 @@ pub(crate) fn user_billing_mode_of(state: &AppState, user_id: &str) -> &'static 
     } else {
         "token"
     }
+}
+
+/// 模型广场展示状态（new-api `ModelSquareState` 在 AIGX 的语义映射）：
+/// - `visible`：已定价且上架、未隐藏（客户可见）；
+/// - `unlisted`：已定价但 `listed=false`（下架，仅管理员可见）；
+/// - `unpriced`：无定价条目（仅管理员可见）；
+/// - `hidden`：元信息 `visibility=hidden`（可见性判据直接排除，仅作判据保留）。
+fn square_state_of(price: Option<&ModelPrice>, hidden: bool) -> &'static str {
+    if hidden {
+        return "hidden";
+    }
+    match price {
+        None => "unpriced",
+        Some(p) if !p.listed => "unlisted",
+        Some(_) => "visible",
+    }
+}
+
+/// 模型厂商（`ModelMetadata.owned_by`：模型归属厂商，不是渠道名/上游供应商名）。
+fn public_vendor(meta: &ModelMetadata) -> String {
+    meta.owned_by.clone()
+}
+
+/// 公开标签：真实能力标签 + 已声明思考档位时的 `reasoning`（去重，不改写原值）。
+fn public_tags(meta: &ModelMetadata) -> Vec<String> {
+    let mut tags = meta.capabilities.clone();
+    if !meta.reasoning_levels.is_empty()
+        && !tags.iter().any(|tag| tag.eq_ignore_ascii_case("reasoning"))
+    {
+        tags.push("reasoning".to_string());
+    }
+    tags
+}
+
+/// 在售端点（按能力标签推导；只列 AIGX 数据面真实注册的路径，不猜未声明能力）。
+fn public_endpoints(meta: &ModelMetadata) -> Vec<&'static str> {
+    let has = |tag: &str| {
+        meta.capabilities
+            .iter()
+            .any(|cap| cap.eq_ignore_ascii_case(tag))
+    };
+    let mut endpoints: Vec<&'static str> = Vec::new();
+    if has("chat") {
+        endpoints.extend_from_slice(&["/v1/chat/completions", "/v1/messages", "/v1/responses"]);
+    }
+    if has("embedding") {
+        endpoints.push("/v1/embeddings");
+    }
+    if has("rerank") {
+        endpoints.push("/v1/rerank");
+    }
+    if has("image") {
+        endpoints.extend_from_slice(&["/v1/images/generations", "/v1/images/edits"]);
+    }
+    if has("audio") {
+        endpoints.extend_from_slice(&[
+            "/v1/audio/speech",
+            "/v1/audio/transcriptions",
+            "/v1/audio/translations",
+        ]);
+    }
+    endpoints
 }
 
 /// 聚合公开定价目录（纯逻辑，供 handler 与单测复用）。
@@ -389,7 +465,11 @@ pub(crate) fn user_billing_mode_of(state: &AppState, user_id: &str) -> &'static 
 ///   按次价（有 `count_price` → 该值；无 → `null`，前端显示「按固定额度」）；
 ///   `model_ratio` = 模型倍率（实付价 = 表价 × `model_ratio` × `user_group_ratio`，
 ///   未配置缺省 1.0；未定价行为 `null`）；`official_*` = 官方基准价（仅展示）；
-///   `priced=false` 的行价格字段全为 `null`；
+///   `priced=false` 的行价格字段全为 `null`；每行另带模型广场增量字段
+///   `vendor`（模型厂商）/ `tags` / `endpoints`（按能力推导的在售端点）/
+///   `max_output_tokens` / `square_state`（visible / unlisted / unpriced / hidden）；
+///   顶层另带 `model_order`（`{recommended, requests, tokens}`，new-api 同形，
+///   只含调用者可见的模型名、不含用量数值；旧入口输出空数组）；
 /// - `currencies`：受支持币种相对 **USD** 的汇率（USD=1.0，其余为 1 USD = 多少该货币；
 ///   直接汇率优先、反向汇率取倒数兜底；CNY 未配置时兜底为进程级展示汇率 7.3）。
 ///   价格本身是 CNY：前端换算 USD 视图 = `price / currencies.CNY`，CNY 视图 = `price`；
@@ -404,11 +484,65 @@ pub(crate) fn build_public_pricing(
     pricing: &PricingStore,
     metadata: &ModelMetadataRegistry,
     exchange: &ExchangeRateService,
+    models: Vec<(String, Option<&'static str>)>,
+    user_billing_mode: &str,
+    user_group: &str,
+    group_allow: Option<&[String]>,
+    include_unlisted: bool,
+) -> Value {
+    build_public_pricing_inner(
+        pricing,
+        metadata,
+        exchange,
+        models,
+        user_billing_mode,
+        user_group,
+        group_allow,
+        include_unlisted,
+        None,
+    )
+}
+
+/// 带模型广场排序的公开定价构建器（`/api/pricing/public` handler 用）：
+/// 在 [`build_public_pricing`] 基础上追加顶层 `model_order`（new-api 同形
+/// `{recommended, requests, tokens}`，只含调用者可见模型名，不含用量数值）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_public_pricing_with_square(
+    pricing: &PricingStore,
+    metadata: &ModelMetadataRegistry,
+    exchange: &ExchangeRateService,
+    models: Vec<(String, Option<&'static str>)>,
+    user_billing_mode: &str,
+    user_group: &str,
+    group_allow: Option<&[String]>,
+    include_unlisted: bool,
+    setting: &ModelSquareSetting,
+    usage: &[ModelUsageTotal],
+) -> Value {
+    build_public_pricing_inner(
+        pricing,
+        metadata,
+        exchange,
+        models,
+        user_billing_mode,
+        user_group,
+        group_allow,
+        include_unlisted,
+        Some((setting, usage)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_public_pricing_inner(
+    pricing: &PricingStore,
+    metadata: &ModelMetadataRegistry,
+    exchange: &ExchangeRateService,
     mut models: Vec<(String, Option<&'static str>)>,
     user_billing_mode: &str,
     user_group: &str,
     group_allow: Option<&[String]>,
     include_unlisted: bool,
+    square: Option<(&ModelSquareSetting, &[ModelUsageTotal])>,
 ) -> Value {
     // 稳定排序：collect 的产出顺序依渠道遍历而定，不稳定；公开清单按名升序。
     models.sort_by(|a, b| a.0.cmp(&b.0));
@@ -433,15 +567,14 @@ pub(crate) fn build_public_pricing(
             // 同判据）；管理员（include_unlisted=true）保留未定价 / 下架行，
             // 带 `priced` / `listed` 标记以便配价 / 重新上架。
             let price = pricing.get_price(name);
+            let hidden = metadata.is_hidden(name);
             let available = include_unlisted || pricing.is_available(name);
-            if !customer_visible_from_flags(
-                available,
-                metadata.is_hidden(name),
-                allow_list_allows(group_allow, name),
-            ) {
+            if !customer_visible_from_flags(available, hidden, allow_list_allows(group_allow, name))
+            {
                 return None;
             }
             let meta = metadata.get(name, *channel_owned_by);
+            let square_state = square_state_of(price.as_ref(), hidden);
             // 无定价行（管理员视角）价格字段输出 null，其余字段（capabilities /
             // context_length）照常带出，便于前端渲染「未定价」行。
             Some(match price {
@@ -468,6 +601,12 @@ pub(crate) fn build_public_pricing(
                         json!(meta.capabilities)
                     },
                     "context_length": meta.context_length,
+                    // ── 模型广场增量字段（只增不改，旧前端忽略未知键）──
+                    "vendor": public_vendor(&meta),
+                    "tags": public_tags(&meta),
+                    "endpoints": public_endpoints(&meta),
+                    "max_output_tokens": meta.max_output_tokens,
+                    "square_state": square_state,
                 }),
                 None => json!({
                     "model_name": name,
@@ -490,10 +629,37 @@ pub(crate) fn build_public_pricing(
                         json!(meta.capabilities)
                     },
                     "context_length": meta.context_length,
+                    // ── 模型广场增量字段（未定价行同样带出元信息）──
+                    "vendor": public_vendor(&meta),
+                    "tags": public_tags(&meta),
+                    "endpoints": public_endpoints(&meta),
+                    "max_output_tokens": meta.max_output_tokens,
+                    "square_state": square_state,
                 }),
             })
         })
         .collect();
+
+    // 模型广场排序：只列本次响应里真实可见的模型名（用量数值不下发）。
+    let visible_names: std::collections::HashSet<String> = model_items
+        .iter()
+        .filter_map(|item| {
+            item.get("model_name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    let model_order = match square {
+        Some((setting, usage)) => {
+            let order = build_model_square_order(setting, usage, &visible_names);
+            json!({
+                "recommended": order.recommended,
+                "requests": order.requests,
+                "tokens": order.tokens,
+            })
+        }
+        None => json!({ "recommended": [], "requests": [], "tokens": [] }),
+    };
 
     let mut currencies = serde_json::Map::new();
     let mut currencies_configured = serde_json::Map::new();
@@ -538,6 +704,8 @@ pub(crate) fn build_public_pricing(
             "user_group": user_group,
             "user_group_ratio": user_group_ratio,
             "user_billing_mode": user_billing_mode,
+            // 模型广场排序（new-api 同形；只有模型名，无用量数值）。
+            "model_order": model_order,
         }
     })
 }
@@ -2898,6 +3066,229 @@ mod tests {
             estimate_gate_rejection(false, true, Some(false), false),
             Some(NotListed),
             "定价/上架先于承载"
+        );
+    }
+
+    /// 模型广场增量字段：vendor / tags / endpoints / max_output_tokens /
+    /// square_state 都来自真实元信息与定价状态，且旧字段语义不变。
+    #[test]
+    fn public_pricing_exposes_vendor_tags_endpoints_and_square_state() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+
+        pricing
+            .upsert_price(ModelPrice::new("gpt-chat", 0.1, 0.2))
+            .unwrap();
+        pricing
+            .upsert_price(ModelPrice::new("embed-model", 0.01, 0.0))
+            .unwrap();
+        let mut unlisted = ModelPrice::new("unlisted-model", 1.0, 2.0);
+        unlisted.listed = false;
+        pricing.upsert_price(unlisted).unwrap();
+
+        let mut chat_meta = public_meta("openai", Some(128_000), &["chat", "vision"], None);
+        chat_meta.max_output_tokens = Some(16_384);
+        chat_meta.reasoning_levels = vec!["low".to_string(), "high".to_string()];
+        metadata
+            .set_override("gpt-chat".to_string(), chat_meta)
+            .unwrap();
+        metadata
+            .set_override(
+                "embed-model".to_string(),
+                public_meta("openai", Some(8_192), &["embedding"], None),
+            )
+            .unwrap();
+        metadata
+            .set_override(
+                "unpriced-model".to_string(),
+                public_meta("acme", None, &["image"], None),
+            )
+            .unwrap();
+
+        let models = aggregated(&[
+            ("gpt-chat", None),
+            ("embed-model", None),
+            ("unlisted-model", None),
+            ("unpriced-model", None),
+        ]);
+
+        // 管理员视图：可见 / 下架 / 未定价三态都在，增量字段齐全。
+        let admin = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            models.clone(),
+            "token",
+            "default",
+            None,
+            true,
+        );
+        let rows = admin["data"]["models"].as_array().unwrap();
+        let find = |name: &str| {
+            rows.iter()
+                .find(|row| row["model_name"] == json!(name))
+                .unwrap_or_else(|| panic!("缺少 {name}"))
+        };
+
+        let chat = find("gpt-chat");
+        assert_eq!(chat["vendor"], json!("openai"));
+        assert_eq!(chat["tags"], json!(["chat", "vision", "reasoning"]));
+        assert_eq!(
+            chat["endpoints"],
+            json!(["/v1/chat/completions", "/v1/messages", "/v1/responses"])
+        );
+        assert_eq!(chat["max_output_tokens"], json!(16_384));
+        assert_eq!(chat["square_state"], json!("visible"));
+        assert!(
+            chat.get("owned_by").is_none(),
+            "仍不得输出 owned_by（只输出 vendor）"
+        );
+
+        let embed = find("embed-model");
+        assert_eq!(embed["tags"], json!(["embedding"]));
+        assert_eq!(embed["endpoints"], json!(["/v1/embeddings"]));
+
+        assert_eq!(find("unlisted-model")["square_state"], json!("unlisted"));
+        let unpriced = find("unpriced-model");
+        assert_eq!(unpriced["square_state"], json!("unpriced"));
+        assert_eq!(unpriced["vendor"], json!("acme"));
+        assert_eq!(
+            unpriced["endpoints"],
+            json!(["/v1/images/generations", "/v1/images/edits"])
+        );
+
+        // 客户视图：只有上架有价的模型，square_state 恒为 visible。
+        let customer = build_public_pricing(
+            &pricing, &metadata, &exchange, models, "token", "default", None, false,
+        );
+        let names: Vec<&str> = customer["data"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["model_name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["embed-model", "gpt-chat"]);
+        assert!(customer["data"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["square_state"] == json!("visible")));
+    }
+
+    /// 公开定价的 `model_order` 由设置 + 真实用量计算，只含当前可见模型名，
+    /// 且不随响应下发任何用量数值。
+    #[test]
+    fn public_pricing_model_order_follows_square_setting_and_visibility() {
+        let pricing = public_pricing_store();
+        let metadata = public_metadata_registry();
+        let exchange = ExchangeRateService::new();
+        for name in ["alpha", "beta", "gamma"] {
+            pricing
+                .upsert_price(ModelPrice::new(name, 0.1, 0.2))
+                .unwrap();
+        }
+        let models = aggregated(&[("alpha", None), ("beta", None), ("gamma", None)]);
+        let usage = vec![
+            ModelUsageTotal {
+                model_name: "alpha".to_string(),
+                requests: 10,
+                tokens: 100,
+            },
+            ModelUsageTotal {
+                model_name: "beta".to_string(),
+                requests: 20,
+                tokens: 500,
+            },
+            ModelUsageTotal {
+                model_name: "gamma".to_string(),
+                requests: 5,
+                tokens: 50,
+            },
+            // 不在可见集合里的模型（例如已下架）不得进任何排序列表。
+            ModelUsageTotal {
+                model_name: "ghost".to_string(),
+                requests: 9_999,
+                tokens: 9_999_999,
+            },
+        ];
+
+        let manual = ModelSquareSetting {
+            sort_mode: "manual".to_string(),
+            sort_metric: "tokens".to_string(),
+            sort_days: 7,
+            sort_models: vec!["gamma".to_string()],
+        };
+        let payload = build_public_pricing_with_square(
+            &pricing,
+            &metadata,
+            &exchange,
+            models.clone(),
+            "token",
+            "default",
+            None,
+            false,
+            &manual,
+            &usage,
+        );
+        assert_eq!(
+            payload["data"]["model_order"]["recommended"],
+            json!(["gamma"])
+        );
+        assert_eq!(
+            payload["data"]["model_order"]["tokens"],
+            json!(["beta", "alpha", "gamma"])
+        );
+        assert_eq!(
+            payload["data"]["model_order"]["requests"],
+            json!(["beta", "alpha", "gamma"])
+        );
+        assert!(
+            !payload["data"]["model_order"]["tokens"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name.as_str() == Some("ghost")),
+            "不可见模型不得进排序"
+        );
+
+        let usage_mode = ModelSquareSetting {
+            sort_mode: "usage".to_string(),
+            sort_metric: "tokens".to_string(),
+            sort_days: 1,
+            sort_models: Vec::new(),
+        };
+        let payload = build_public_pricing_with_square(
+            &pricing,
+            &metadata,
+            &exchange,
+            models,
+            "token",
+            "default",
+            None,
+            false,
+            &usage_mode,
+            &usage,
+        );
+        assert_eq!(
+            payload["data"]["model_order"]["recommended"],
+            json!(["beta", "alpha", "gamma"])
+        );
+
+        // 旧入口（不带排序参数）仍输出空 `model_order`，字段存在、向后兼容。
+        let legacy = build_public_pricing(
+            &pricing,
+            &metadata,
+            &exchange,
+            aggregated(&[("alpha", None)]),
+            "token",
+            "default",
+            None,
+            false,
+        );
+        assert_eq!(
+            legacy["data"]["model_order"],
+            json!({ "recommended": [], "requests": [], "tokens": [] })
         );
     }
 }

@@ -372,6 +372,20 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/pricing/public",
             get(api::admin::handle_public_pricing),
         )
+        // 模型广场真实性能指标（登录可见：延迟/成功率/吞吐，来自真实请求日志）
+        .route(
+            "/api/pricing/perf-metrics",
+            get(api::admin::handle_pricing_perf_metrics),
+        )
+        .route(
+            "/api/pricing/perf-metrics/summary",
+            get(api::admin::handle_pricing_perf_summary),
+        )
+        // 模型广场排序设置（管理员：manual/usage/mixed + 真实用量预览）
+        .route(
+            "/api/pricing/model-square",
+            get(api::admin::handle_get_model_square).put(api::admin::handle_put_model_square),
+        )
         // 统一模型管理（渠道模型 + 账号池模型聚合视图）
         .route("/api/models/manage", get(api::admin::handle_manage_view))
         .route("/api/models/state", post(api::admin::handle_set_state))
