@@ -120,6 +120,7 @@
 
 /* 登录和注册共用居中的单栏表单。 */
 .login-page--minimal {
+  color-scheme: light;
   --access-bg: #fff;
   --access-ink: #171717;
   --access-muted: #595959;
@@ -141,6 +142,7 @@
 }
 
 [data-theme="dark"] .login-page--minimal {
+  color-scheme: dark;
   --access-bg: #161616;
   --access-ink: #f4f4f4;
   --access-muted: #b8b8b8;
@@ -247,4 +249,14 @@
   .login-page.login-page--minimal {
     display: grid;
   }
+}
+
+
+@media (max-width: 767px) and (max-height: 740px) {
+  .login-page.login-page--minimal {
+    row-gap: 8px;
+    padding-block: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-bottom));
+  }
+  .login-page--minimal .login-card { margin-block: 4px; }
+  .login-page--minimal .login-brand { margin-bottom: 14px; }
 }
