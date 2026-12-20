@@ -11092,5 +11092,11 @@
   "目录中未找到": "Not found in catalog",
   "候选身份不匹配": "Candidate identity mismatch",
   "候选版本未通过校验": "Candidate version failed verification",
-  "无法确定": "Undetermined"
+  "无法确定": "Undetermined",
+  "核心指标": "Core metrics",
+  "用量与趋势": "Usage & trends",
+  "供应商健康": "Provider health",
+  "缓存效率": "Cache efficiency",
+  "模型与供应商分布": "Model & provider distribution",
+  "排行与热力图": "Rankings & heatmap"
 }

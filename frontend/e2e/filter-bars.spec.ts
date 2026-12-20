@@ -133,7 +133,9 @@ test('管理员共享链接只包含已应用的安全筛选，清除筛选不�
     if (r.method() === 'DELETE') deletes.push(r.url());
   });
   const reset = page.getByRole('button', { name: '清除筛选', exact: true });
-  await expect(page.getByRole('button', { name: '清空全部', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '更多操作', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: '清空全部', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
   await reset.click();
   await expect(page).toHaveURL(/\/logs$/);
   await expect(user).toHaveValue('');

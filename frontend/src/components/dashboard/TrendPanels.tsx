@@ -135,7 +135,7 @@ export function TokenTrendPanel({ query, lang, rLabel }: {
   const { t } = useTranslation();
   return (
     <PanelWrap title={t('Token 趋势（输入 / 输出，{{range}}）', { range: t(rLabel) })} query={query}
-      style={{ marginTop: 16 }} emptyText={t('暂无趋势数据')}>
+      className="section-card dash-panel-gap" emptyText={t('暂无趋势数据')}>
       {(data) => <TokenTrendChart data={data} lang={lang} />}
     </PanelWrap>
   );
@@ -176,7 +176,7 @@ export function ModelPanels({
   const minPercent = donutMinPercent(settings);
   const showProviders = Boolean(providers && providersQuery);
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(400px, 100%), 1fr))', gap: 16, marginTop: 16 }}>
+    <div className="dash-panel-grid">
       <PanelWrap
         title={t('模型分布（{{range}}）', { range: t(rLabel) })}
         query={query}
@@ -215,7 +215,7 @@ export function CachePanels({ ratesQuery, trendQuery, savings, lang }: {
   const { t } = useTranslation();
   return (
     <>
-      <PanelWrap title={t('缓存命中率（请求数口径）')} query={ratesQuery} style={{ marginTop: 16 }}
+      <PanelWrap title={t('缓存命中率（请求数口径）')} query={ratesQuery} className="section-card dash-panel-gap"
         extra={savings?.saved_estimate != null ? (
           <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
             {t('估算节省')} {fmtCost(savings.saved_estimate, lang)}{savings.approx ? ` (${t('近似')})` : ''}
@@ -245,7 +245,7 @@ export function CachePanels({ ratesQuery, trendQuery, savings, lang }: {
         )}
       </PanelWrap>
 
-      <PanelWrap title={t('近 24 小时缓存命中')} query={trendQuery} style={{ marginTop: 16 }}
+      <PanelWrap title={t('近 24 小时缓存命中')} query={trendQuery} className="section-card dash-panel-gap"
         emptyText={t('近 24 小时无请求样本')}>
         {(data: CacheTrendHour[]) => <CacheTrend24h data={data} lang={lang} />}
       </PanelWrap>
@@ -256,7 +256,7 @@ export function CachePanels({ ratesQuery, trendQuery, savings, lang }: {
 export function HeatmapPanel({ query, lang }: { query: PanelQuery<HeatmapCell[]>; lang?: string }): JSX.Element {
   const { t } = useTranslation();
   return (
-    <PanelWrap title={t('消费热力图（近 365 天）')} query={query} style={{ marginTop: 16 }}
+    <PanelWrap title={t('消费热力图（近 365 天）')} query={query} className="section-card dash-panel-gap"
       emptyText={t('近一年还没有使用记录')}>
       {(data: HeatmapCell[]) => <Heatmap data={data} lang={lang} />}
     </PanelWrap>

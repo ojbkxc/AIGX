@@ -24,6 +24,7 @@ import UserRanking from '../components/dashboard/UserRanking';
 import ChannelHealth from '../components/dashboard/ChannelHealth';
 import LiveCards from '../components/dashboard/LiveCards';
 import GatewaySetup from '../components/dashboard/GatewaySetup';
+import DashboardSection from '../components/dashboard/DashboardSection';
 import {
   CachePanels, ConsumptionPanel, HeatmapPanel, ModelPanels, TokenTrendPanel,
 } from '../components/dashboard/TrendPanels';
@@ -61,6 +62,9 @@ function AdminDashboard(): JSX.Element {
 
   const [range, setRange] = useState<RangeKey>(() => initialRange());
   const [custom, setCustom] = useState(() => readCustomRange());
+  // 窄屏默认折叠低频分组（健康/缓存/分布/排行），桌面保持全部展开。
+  // 只是初始值，用户点「展开」后不受影响；不持久化（旋转/刷新不丢手动操作）。
+  const [compactViewport] = useState(() => !!window.matchMedia?.('(max-width: 767px)').matches);
   // 「报表面板 / 报表设置」两视图（报表设置迁自「系统设置 → 报表」，仅管理员）。
   const [view, setView] = useState<'report' | 'settings'>('report');
   const win = useMemo(() => windowOf(range, custom), [range, custom]);
@@ -249,7 +253,7 @@ function AdminDashboard(): JSX.Element {
   }
 
   const statCardsBlock = (
-    <div style={{ marginBottom: 16 }}>
+    <div className="dash-core-overview">
       <h2 className="report-heading">
         <CalendarDays size={16} aria-hidden="true" />
         {t('所选时间范围')}
@@ -298,6 +302,8 @@ function AdminDashboard(): JSX.Element {
   );
 
   // ── 管理员全局视图（顺序见规格 §12.2）──
+  // 信息架构：核心指标置顶（实时脉搏 + 今日/累计 + 所选范围概览），
+  // 其次是首条请求引导，再按主题分组呈现图表与低频面板；窄屏低频组默认折叠。
   return (
     <div className="dashboard-page">
       {header}
@@ -306,56 +312,68 @@ function AdminDashboard(): JSX.Element {
         {quickActions}
       </div>
 
+      <section className="dash-core" aria-label={t('核心指标')}>
+        {/* 实时指标集中展示，避免重复刷新两组相同的数据。 */}
+        <LiveCards
+          realtime={rt} realtimePending={realtimeQ.isPending}
+          realtimeError={realtimeQ.isError} realtimeRefetch={realtimeQ.refetch}
+          activeUsersFallback={userRankQ.data?.length}
+          activeChannelsFallback={health.length}
+          today={ts} todayError={todayQ.isError} todayRefetch={todayQ.refetch}
+          usage={us} usageError={usageQ.isError} usageRefetch={usageQ.refetch}
+          monthlyUsed={monthlyUsed} monthlyLimit={monthlyLimit}
+          limitsError={limitsQ.isError} limitsRefetch={limitsQ.refetch}
+          lang={lang}
+        />
+
+        {/* 5) 区间概览六卡 */}
+        {statCardsBlock}
+      </section>
+
       <GatewaySetup />
 
-      {/* 实时指标集中展示，避免重复刷新两组相同的数据。 */}
-      <LiveCards
-        realtime={rt} realtimePending={realtimeQ.isPending}
-        realtimeError={realtimeQ.isError} realtimeRefetch={realtimeQ.refetch}
-        activeUsersFallback={userRankQ.data?.length}
-        activeChannelsFallback={health.length}
-        today={ts} todayError={todayQ.isError} todayRefetch={todayQ.refetch}
-        usage={us} usageError={usageQ.isError} usageRefetch={usageQ.refetch}
-        monthlyUsed={monthlyUsed} monthlyLimit={monthlyLimit}
-        limitsError={limitsQ.isError} limitsRefetch={limitsQ.refetch}
-        lang={lang}
-      />
-
-      {/* 5) 区间概览六卡 */}
-      {statCardsBlock}
+      {/* 7) 用量趋势（指标 × 形态切换）+ Token 趋势 */}
+      <DashboardSection title={t('用量与趋势')}>
+        <ConsumptionPanel query={dailyQ} daily={daily} lang={lang} rLabel={rLabel} />
+        <TokenTrendPanel query={tokenTrendQ} lang={lang} rLabel={rLabel} />
+      </DashboardSection>
 
       {/* 6) 供应商健康（只显示启用中的供应商，见 §13） */}
-      <PanelWrap title={t('供应商健康状态')} query={healthQ} style={{ marginBottom: 16 }}
-        emptyText={t('暂无供应商健康数据')}>
-        {(data) => <ChannelHealth data={data} lang={lang} updatedAt={healthQ.dataUpdatedAt} />}
-      </PanelWrap>
+      <DashboardSection title={t('供应商健康')} defaultOpen={!compactViewport}>
+        <PanelWrap title={t('供应商健康状态')} query={healthQ}
+          emptyText={t('暂无供应商健康数据')}>
+          {(data) => <ChannelHealth data={data} lang={lang} updatedAt={healthQ.dataUpdatedAt} />}
+        </PanelWrap>
+      </DashboardSection>
 
-      {/* 7) 用量趋势（指标 × 形态切换）+ Token 趋势 */}
-      <ConsumptionPanel query={dailyQ} daily={daily} lang={lang} rLabel={rLabel} />
-      <TokenTrendPanel query={tokenTrendQ} lang={lang} rLabel={rLabel} />
       {/* 8) 缓存效率：四窗口卡 + 近 24h 双轴折线 */}
-      <CachePanels ratesQuery={ratesQ} trendQuery={trend24Q} savings={savings} lang={lang} />
+      <DashboardSection title={t('缓存效率')} defaultOpen={!compactViewport}>
+        <CachePanels ratesQuery={ratesQ} trendQuery={trend24Q} savings={savings} lang={lang} />
+      </DashboardSection>
+
       {/* 9) 模型分布 + 供应商分布双环形图 + Top 模型榜 */}
-      <ModelPanels query={modelsQ} donutData={donutData} colors={donutColors}
-        totalTokens={modelTotalTokens} lang={lang} rLabel={rLabel} personal={false}
-        providers={providerDonut} providersTotal={providerTotalTokens}
-        providersColors={providerColors} providersQuery={sourcesQ} />
+      <DashboardSection title={t('模型与供应商分布')} defaultOpen={!compactViewport}>
+        <ModelPanels query={modelsQ} donutData={donutData} colors={donutColors}
+          totalTokens={modelTotalTokens} lang={lang} rLabel={rLabel} personal={false}
+          providers={providerDonut} providersTotal={providerTotalTokens}
+          providersColors={providerColors} providersQuery={sourcesQ} />
+      </DashboardSection>
 
-      {/* 10) Top 供应商榜 + Top 客户端榜 + 用户消费榜 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(400px, 100%), 1fr))', gap: 16, marginTop: 16 }}>
-        <PanelWrap title={t('Top 供应商（{{range}}）', { range: t(rLabel) })} query={sourcesQ} emptyText={t('暂无供应商数据')}>
-          {(data) => <TopSources data={data} lang={lang} totalRequests={ov?.total_requests} />}
-        </PanelWrap>
-        <PanelWrap title={t('Top 客户端（{{range}}）', { range: t(rLabel) })} query={clientsQ} emptyText={t('暂无客户端数据')}>
-          {(data) => <TopClients data={data} lang={lang} drill={drillRange} totalRequests={ov?.total_requests} />}
-        </PanelWrap>
-        <PanelWrap title={t('用户消费排行（Top 20）')} query={userRankQ} emptyText={t('暂无用户排行数据')}>
-          {(data) => <UserRanking data={data} lang={lang} />}
-        </PanelWrap>
-      </div>
-
-      {/* 11) 活跃热力图 */}
-      <HeatmapPanel query={heatmapQ} lang={lang} />
+      {/* 10) Top 供应商榜 + Top 客户端榜 + 用户消费榜 + 11) 活跃热力图 */}
+      <DashboardSection title={t('排行与热力图')} defaultOpen={!compactViewport}>
+        <div className="dash-rank-grid">
+          <PanelWrap title={t('Top 供应商（{{range}}）', { range: t(rLabel) })} query={sourcesQ} emptyText={t('暂无供应商数据')}>
+            {(data) => <TopSources data={data} lang={lang} totalRequests={ov?.total_requests} />}
+          </PanelWrap>
+          <PanelWrap title={t('Top 客户端（{{range}}）', { range: t(rLabel) })} query={clientsQ} emptyText={t('暂无客户端数据')}>
+            {(data) => <TopClients data={data} lang={lang} drill={drillRange} totalRequests={ov?.total_requests} />}
+          </PanelWrap>
+          <PanelWrap title={t('用户消费排行（Top 20）')} query={userRankQ} emptyText={t('暂无用户排行数据')}>
+            {(data) => <UserRanking data={data} lang={lang} />}
+          </PanelWrap>
+        </div>
+        <HeatmapPanel query={heatmapQ} lang={lang} />
+      </DashboardSection>
     </div>
   );
 }

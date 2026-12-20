@@ -28,9 +28,17 @@ function panel(page: Page, title: string) {
   return page.locator('.section-card', { hasText: title });
 }
 
+/** 窄屏（mobile project）默认折叠低频分组：交互/可见断言前先全部展开。 */
+async function expandDashboardSections(page: Page): Promise<void> {
+  const collapsed = page.locator('.dash-section .dash-section-toggle[aria-expanded="false"]');
+  await collapsed.evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).click()));
+  await expect(collapsed).toHaveCount(0);
+}
+
 async function gotoDashboard(page: Page): Promise<void> {
   await loginAsAdmin(page, { sessions: [] });
   await page.goto('/');
+  await expandDashboardSections(page);
   await expect(page.locator('.main-content')).toContainText('Top 供应商');
 }
 
@@ -177,6 +185,7 @@ test.describe('报表增强 · 双饼图合并小项阈值', () => {
     expect(stored, '合并小项设置没落盘').not.toBeNull();
     expect(JSON.parse(stored as string)).toMatchObject({ enabled: false, threshold: 5 });
     await page.reload();
+    await expandDashboardSections(page);
     await expect(panel(page, '模型分布（').locator('svg path')).toHaveCount(9);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
