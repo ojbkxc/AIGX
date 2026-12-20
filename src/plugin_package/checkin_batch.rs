@@ -294,7 +294,7 @@ impl BatchJobManager {
                 timer_job.mark_deadline();
             });
             let step = Arc::new(step);
-            let _ = stream::iter(rows.into_iter())
+            let _ = stream::iter(rows)
                 .map(|row| {
                     let job = job.clone();
                     let step = step.clone();
