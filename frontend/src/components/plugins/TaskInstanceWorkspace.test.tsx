@@ -373,3 +373,24 @@ it('ignores a stale form patch when a pending run crosses a secret classificatio
   await act(async () => { resolveRun(outcome({ patchForm: { converted: 'late-fixture-value' } })); });
   expect((screen.getByLabelText('converted', { exact: true }) as HTMLInputElement).value).toBe('');
 });
+
+for (const intermediate of ['number', 'password', 'same-fields-new-version']) {
+  it(`ignores a stale response across a text → ${intermediate} form change`, async () => {
+    let resolveRun!: (result: TaskExecutionOutcome) => void;
+    const run = vi.fn(() => new Promise<TaskExecutionOutcome>(resolve => { resolveRun = resolve; }));
+    const original = {
+      ...instance,
+      manifest: { ...manifest, sourceKey: 'plugin-v1', fields: [field({ key: 'converted', type: 'text' })] },
+    };
+    const { rerender } = render(<TaskInstanceWorkspace instances={[original]} gateway={{ run }} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '运行' })); });
+    const changed = { ...original, manifest: intermediate === 'same-fields-new-version'
+      ? { ...original.manifest, sourceKey: 'plugin-v2' }
+      : { ...original.manifest, fields: [field({ key: 'converted', type: intermediate })] } };
+    rerender(<TaskInstanceWorkspace instances={[changed]} gateway={{ run }} />);
+    // Return to the original contract before the response in the password case (ABA).
+    if (intermediate === 'password') rerender(<TaskInstanceWorkspace instances={[original]} gateway={{ run }} />);
+    await act(async () => { resolveRun(outcome({ patchForm: { converted: 42 } })); });
+    expect((screen.getByLabelText('converted', { exact: true }) as HTMLInputElement).value).toBe('');
+  });
+}

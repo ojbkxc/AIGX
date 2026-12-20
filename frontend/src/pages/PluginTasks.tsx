@@ -51,7 +51,10 @@ function isoFromMs(ms: number | null | undefined): string | undefined {
 
 function manifestOf(plugin: TaskPlugin | undefined): TaskFormManifest | undefined {
   if (!plugin) return undefined;
-  return { fields: plugin.fields, actions: plugin.actions, statusFields: plugin.statusFields };
+  return {
+    sourceKey: JSON.stringify([plugin.id, plugin.version, plugin.archiveSha256, plugin.moduleSha256]),
+    fields: plugin.fields, actions: plugin.actions, statusFields: plugin.statusFields,
+  };
 }
 
 function historyStatus(status: string): HistoryStatus {

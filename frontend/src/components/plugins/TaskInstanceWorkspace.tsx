@@ -101,8 +101,16 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
   const secretKeys = fields.filter(isSecretField).map(field => field.key).sort();
   const secretKeyStamp = JSON.stringify(secretKeys);
   const [previousSecretKeyStamp, setPreviousSecretKeyStamp] = useState(secretKeyStamp);
-  const activeForm = useRef({ fields, secretKeyStamp });
-  useLayoutEffect(() => { activeForm.current = { fields, secretKeyStamp }; }, [fields, secretKeyStamp]);
+  const contract = JSON.stringify(manifest ?? null);
+  const activeForm = useRef({ fields, contract, generation: 0 });
+  useLayoutEffect(() => {
+    const previous = activeForm.current;
+    activeForm.current = {
+      fields,
+      contract,
+      generation: previous.generation + (previous.contract === contract ? 0 : 1),
+    };
+  }, [fields, contract]);
 
   if (previousSecretKeyStamp !== secretKeyStamp) {
     const previous = new Set<string>(JSON.parse(previousSecretKeyStamp));
@@ -158,13 +166,13 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
     }
   }, [instance]);
 
-  function applyOutcome(result: TaskExecutionOutcome | undefined) {
+  function applyOutcome(result: TaskExecutionOutcome | undefined, requestGeneration: number) {
     if (!result) return;
     setOutcome(result);
     if (result.statusPatch) setStatusSummary(prev => ({ ...prev, ...result.statusPatch }));
     if (manifest && result.patchForm) {
       setDraft(prev => {
-        if (activeForm.current.secretKeyStamp !== secretKeyStamp) return prev;
+        if (activeForm.current.generation !== requestGeneration) return prev;
         const patched = applyFormPatch(activeForm.current.fields, prev.values, result.patchForm);
         return patched ? { ...prev, values: patched } : prev;
       });
@@ -203,7 +211,8 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
       } else if (kind === 'run') {
         const run = gateway?.run;
         if (!run) return;
-        applyOutcome(await run({ kind, ...identity }));
+        const generation = activeForm.current.generation;
+        applyOutcome(await run({ kind, ...identity }), generation);
       } else if (kind === 'enable') {
         const enable = gateway?.enable;
         if (!enable) return;
@@ -233,13 +242,14 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
     setBusyActionId(definition.id);
     setFailure(null);
     try {
+      const generation = activeForm.current.generation;
       applyOutcome(await trigger({
         kind: 'action',
         id: instance.id,
         revision: instance.revision,
         actionId: definition.id,
         values: draft.values,
-      }));
+      }), generation);
     } catch (cause) {
       setFailure(failureOf(cause));
     } finally {
