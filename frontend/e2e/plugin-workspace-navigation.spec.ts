@@ -9,7 +9,7 @@ const workspaces = [
   ['插件账号', '/channels?tab=provider-accounts'],
   ['插件账号预登记与模型审核', '/channels?tab=plugin-accounts'],
   ['模型管理', '/model-manage'],
-  ['路由网络', '/routing'],
+  ['路由网络', '/routing?tab=plugins'],
   ['上游签到', '/channels/checkins'],
 ] as const;
 
@@ -21,7 +21,7 @@ test('admin can traverse all plugin workspaces without submitting changes or inv
     package_digest: 'b'.repeat(64), account_revision: 1, account_active: true,
     capability: { state: 'unsupported', reason: 'provider_declares_no_checkin', method: null, declared: null },
     plan: { cron: '0 8 * * *', timezone: 'Asia/Shanghai', auto_enabled: false, revision: 0, exists: false, updated_utc_ms: null },
-    latest: null, history_count: 0,
+    latest: null, history_count: 0, calendar_window: null,
   }];
   await installPluginMock(page, state);
   const unexpected: string[] = [];
@@ -38,6 +38,9 @@ test('admin can traverse all plugin workspaces without submitting changes or inv
     await link.click();
     await expect(page).toHaveURL(current => current.pathname + current.search === url);
     await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
+    if (url === '/routing?tab=plugins') {
+      await expect(page.getByRole('tab', { name: '插件路由', exact: true })).toHaveAttribute('aria-selected', 'true');
+    }
     if (url === '/plugin-tasks') {
       const instances = page.getByRole('region', { name: '任务实例' });
       await expect(instances.getByText('没有已启用的定时任务插件。')).toBeVisible();
@@ -47,7 +50,7 @@ test('admin can traverse all plugin workspaces without submitting changes or inv
     if (url === '/channels/checkins') {
       const row = page.getByRole('link', { name: 'fixture-provider · fixture-account' });
       await expect(row.locator('..')).toContainText('不支持签到');
-      await expect(row.locator('..')).toContainText('自动签到关闭');
+      await expect(row.locator('..')).toContainText('未配置');
     }
     await page.goBack();
     await expect(page.getByTestId('plugin-overview-page')).toBeVisible();

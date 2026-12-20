@@ -4,7 +4,7 @@ import { LayoutGrid, List, Package, Search } from 'lucide-react'
 
 export type PluginProviderGalleryEcosystem = 'all' | 'a2a' | 'magpie' | 'custom'
 type Tier = 'all' | 'official' | 'recommended' | 'community'
-type InstallFilter = 'all' | 'installed' | 'missing' | 'updatable'
+type InstallFilter = 'all' | 'installed' | 'missing' | 'unknown' | 'updatable'
 
 export interface PluginProviderGalleryRow {
   /** Stable, source-scoped catalog identity; never substitute a display name. */
@@ -68,20 +68,26 @@ export function PluginProviderGallery({
     row.sourceName || (row.ecosystem === 'a2a' ? 'Agent2API' : row.ecosystem === 'magpie' ? 'Magpie' : t('pluginGallery.custom', '自定义源'))
 
   const scoped = rows.filter(row => active === 'all' || row.ecosystem === active)
+  const anyMissing = scoped.some(row => row.installed === false)
+  const anyUnknown = scoped.some(row => row.installed === undefined)
   // Update state needs backend update-check data. Only offer the filter when at
   // least one row in the current scope carries real `updatable` evidence;
   // otherwise the option would always be empty and mislead.
   const anyUpdatable = scoped.some(row => row.installed === true && row.updatable === true)
-  useEffect(() => { if (!anyUpdatable && install === 'updatable') setInstall('all') }, [anyUpdatable, install])
+  const effectiveInstall = (install === 'missing' && !anyMissing)
+    || (install === 'unknown' && !anyUnknown)
+    || (install === 'updatable' && !anyUpdatable) ? 'all' : install
+  useEffect(() => { if (effectiveInstall !== install) setInstall(effectiveInstall) }, [effectiveInstall, install])
   const eligibleForTrust = (row: PluginProviderGalleryRow) =>
     row.ecosystem !== 'custom' && row.trust === 'verified' &&
     (row.tier === 'official' || (row.ecosystem === 'magpie' && row.tier === 'recommended'))
   const visible = scoped.filter(row => {
     if ((active === 'a2a' || active === 'magpie') && tier !== 'all' && row.tier !== tier) return false
     if (active === 'all' && trusted && !eligibleForTrust(row)) return false
-    if (install === 'installed' && row.installed !== true) return false
-    if (install === 'missing' && row.installed !== false) return false
-    if (install === 'updatable' && (row.installed !== true || row.updatable !== true)) return false
+    if (effectiveInstall === 'installed' && row.installed !== true) return false
+    if (effectiveInstall === 'missing' && row.installed !== false) return false
+    if (effectiveInstall === 'unknown' && row.installed !== undefined) return false
+    if (effectiveInstall === 'updatable' && (row.installed !== true || row.updatable !== true)) return false
     return !query || [row.name, row.description, row.version, sourceLabel(row), ...(row.searchTerms ?? [])].some(
       value => value?.normalize('NFKC').toLowerCase().includes(query),
     )
@@ -142,11 +148,12 @@ export function PluginProviderGallery({
             {t('pluginGallery.manageCustom', '管理自定义源')}
           </button>
         )}
-        <select aria-label={t('pluginGallery.installStatus', '安装状态')} value={install} onChange={event => setInstall(event.target.value as InstallFilter)}
+        <select aria-label={t('pluginGallery.installStatus', '安装状态')} value={effectiveInstall} onChange={event => setInstall(event.target.value as InstallFilter)}
           className="ml-auto rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-xs">
           <option value="all">{t('pluginGallery.allStatuses', '全部状态')}</option>
           <option value="installed">{t('pluginGallery.installed', '已安装')}</option>
-          <option value="missing">{t('pluginGallery.missing', '未安装')}</option>
+          {anyMissing && <option value="missing">{t('pluginGallery.missing', '未安装')}</option>}
+          {anyUnknown && <option value="unknown">{t('pluginGallery.unknownInstall', '安装状态未确认')}</option>}
           {anyUpdatable && <option value="updatable">{t('pluginGallery.updatable', '可更新')}</option>}
         </select>
       </div>
@@ -167,7 +174,9 @@ export function PluginProviderGallery({
                   <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-glass-muted">
                     <span className="break-all">{sourceLabel(row)}</span>
                     {row.version && <span>{row.version}</span>}
-                    {row.installed === true && <span>{t('pluginGallery.installed', '已安装')}</span>}
+                    <span>{row.installed === true ? t('pluginGallery.installed', '已安装')
+                      : row.installed === false ? t('pluginGallery.missing', '未安装')
+                        : t('pluginGallery.unknownInstall', '安装状态未确认')}</span>
                     {row.installed === true && row.updatable === true && <span>{t('pluginGallery.updatable', '可更新')}</span>}
                   </p>
                 </div>

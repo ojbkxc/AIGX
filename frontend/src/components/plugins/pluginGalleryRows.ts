@@ -7,14 +7,22 @@ export type GalleryRow = PluginProviderGalleryRow & { sourceId: string; entryId:
 const OFFICIAL = 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json';
 
 function exactInstalled(installs: readonly PluginInstall[], id: string, sourceId: string,
-  releases: readonly {version: string; sha256: string; size: number}[]) {
-  const record = installs.find(item => item.plugin_id === id && item.state !== 'uninstalled');
-  if (!record) return undefined;
-  return releases.some(release => {
+  releases: readonly ({version: string; sha256: string; size: number} | undefined)[]) {
+  const record = installs.find(item => item.plugin_id === id);
+  // An uninstall tombstone has no source/archive identity. Do not inherit
+  // its negative status on a newer or competing source's catalog entry.
+  if (!record || record.state === 'uninstalled' || releases.length === 0) return undefined;
+  const exact = releases.map(release => {
+    if (!release) return undefined;
     const version = record.versions[release.version];
-    return version?.installed && version.source_id === sourceId && version.archive_sha256 === release.sha256
-      && version.archive_bytes === release.size;
-  }) || undefined;
+    return version?.version === release.version && version.source_id === sourceId
+      && version.archive_sha256 === release.sha256 && version.archive_bytes === release.size
+      ? version.installed : undefined;
+  });
+  // A row represents the package, not a single release. A known installed
+  // release wins; missing is certain only when every displayed release is known not installed.
+  if (exact.includes(true)) return true;
+  return exact.every(value => value === false) ? false : undefined;
 }
 
 export function pluginGalleryRows(sources: readonly PluginSource[], installs: readonly PluginInstall[],
@@ -29,8 +37,8 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
       const tier = feed.feed_kind === 'official' ? 'official' : 'community';
       for (const entry of feed.packages) {
         if (entry.family !== 'agent' && entry.family !== 'web') continue;
-        const releases = entry.releases.flatMap(release => release.artifact ? [release.artifact] : []);
-        const versions = [...new Set(releases.map(release => release.version))];
+        const releases = entry.releases.map(release => release.artifact);
+        const versions = [...new Set(releases.flatMap(release => release ? [release.version] : []))];
         rows.push({
           id: JSON.stringify(['a2a', source.id, entry.id]), sourceId: source.id, entryId: entry.id,
           name: entry.name, searchTerms: [entry.id], ecosystem: 'a2a', sourceName: source.id, tier,

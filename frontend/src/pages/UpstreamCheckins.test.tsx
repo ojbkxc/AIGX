@@ -10,7 +10,7 @@ const row = {
   account_id: id, account_revision: 1, account_active: true, plugin_id: 'fixture', plugin_version: '1',
   package_digest: 'a'.repeat(64), capability: { state: 'supported', reason: 'provider_declares_checkin', method: 'checkin.claim' },
   plan: { cron: '0 8 * * *', timezone: 'Asia/Shanghai', auto_enabled: false, revision: 0, exists: false, updated_utc_ms: null },
-  latest: null, history_count: 0,
+  latest: null, history_count: 0, calendar_window: null,
 };
 const mount = (entry: string) => render(<MemoryRouter initialEntries={[entry]}><Routes>
   <Route path="/channels/checkins" element={<UpstreamCheckins />} />
@@ -70,6 +70,36 @@ describe('upstream check-in workspace', () => {
     expect((await screen.findByText('高级设置')).closest('details')?.open).toBe(true);
     expect(screen.getByRole('link', { name: '签到计划' }).getAttribute('href')).toBe('/channels/checkins?tab=plans');
   });
+  it('uses the existing calendar projection and does not mistake unknown schedules for disabled', async () => {
+    const calendar = { schema: 1, enabled: true, timezone: 'Asia/Shanghai',
+      window: { start_minute: 480, end_minute: 540 },
+      next: { local_date: '2026-12-20', at_utc_ms: 1797724800000 } };
+    const accounts = [
+      { ...row, plugin_id: 'window-on', calendar_window: calendar },
+      { ...row, account_id: id.slice(0, -1) + '2', plugin_id: 'window-off',
+        calendar_window: { ...calendar, enabled: false, next: null } },
+      { ...row, account_id: id.slice(0, -1) + '3', plugin_id: 'unknown-plan', calendar_window: undefined },
+      { ...row, account_id: id.slice(0, -1) + '4', plugin_id: 'invalid-plan',
+        calendar_window: { ...calendar, window: { start_minute: 5000, end_minute: 5001 } } },
+    ];
+    const fetch = vi.fn(async (_path: string, init: RequestInit) => {
+      expect(init.method).toBe('GET');
+      return { ok: true, status: 200, json: async () => ({ success: true, data: {
+        mode: 'admin_upstream_checkin', accounts, host_available: false, customer_checkin_separate: true,
+      } }) };
+    });
+    vi.stubGlobal('fetch', fetch);
+    mount('/channels/checkins');
+    expect(await screen.findByText('每日签到时段已开启')).toBeTruthy();
+    expect(screen.getByText('每日签到时段未启用。')).toBeTruthy();
+    expect(screen.getAllByText('签到计划状态未知')).toHaveLength(2);
+    expect(screen.getByText('运行器未就绪：不会执行签到')).toBeTruthy();
+    fireEvent.click(screen.getByRole('link', { name: '签到计划' }));
+    expect(screen.getByText('每日签到时段已开启')).toBeTruthy();
+    expect(screen.queryByText('自动签到关闭')).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('opens a separate history view and queries records only on explicit submit', async () => {
     const fetch = vi.fn(async (path: string, init: RequestInit) => {
       expect(init.method).toBe('GET');

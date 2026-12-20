@@ -10517,6 +10517,7 @@
   "pluginGallery.allStatuses": "All statuses",
   "pluginGallery.installed": "Installed",
   "pluginGallery.missing": "Not installed",
+  "pluginGallery.unknownInstall": "Install status unconfirmed",
   "pluginGallery.updatable": "Updatable",
   "pluginGallery.magpieUnavailable": "Magpie catalog is currently unavailable",
   "pluginGallery.empty": "No provider plugins match",
@@ -10690,5 +10691,10 @@
   "尚未暂存模型草稿。": "No model draft has been staged yet.",
   "已发布公开名：": "Published public names:",
   "发布阻塞：": "Publication blockers:",
-  "刷新目录摘要": "Refresh catalog summary"
+  "刷新目录摘要": "Refresh catalog summary",
+  "签到计划状态未知": "Check-in schedule status unknown",
+  "每日签到时段已开启": "Daily check-in window enabled",
+  "此账号没有唯一匹配的已发布模型别名。": "No unique published model alias matches this account.",
+  "已定位已发布模型别名：": "Located published model alias:",
+  "无法定位链接指定的账号或模型。": "Could not locate the account or model from this link."
 }
