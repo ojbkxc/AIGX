@@ -41,7 +41,7 @@ import {
   type AsstSessionItem,
 } from '../components/chat/AsstShell';
 import AsstMessages from '../components/chat/AsstMessages';
-import { applyRegexPresets, REGEX_PRESETS_CHANGED_EVENT, getRegexPresets } from '../lib/regex-presets';
+import { applyRegexPresets, REGEX_PRESETS_CHANGED_EVENT, REGEX_PRESETS_KEY, getRegexPresets, invalidateRegexPresetsCache } from '../lib/regex-presets';
 import AsstComposer, { type AsstTextFile } from '../components/chat/AsstComposer';
 import AsstSettingsDrawer from '../components/chat/AsstSettingsDrawer';
 import StreamPhaseIndicator from '../components/chat/StreamPhase';
@@ -1768,11 +1768,17 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
     const onChanged = (): void => {
       setRegexTick((n) => n + 1);
     };
+    const onStorage = (event: StorageEvent): void => {
+      // 其他标签页写入无关设置时保留历史消息缓存；clear() 的 key 为 null。
+      if (event.key !== null && event.key !== REGEX_PRESETS_KEY) return;
+      invalidateRegexPresetsCache();
+      onChanged();
+    };
     window.addEventListener(REGEX_PRESETS_CHANGED_EVENT, onChanged);
-    window.addEventListener('storage', onChanged);
+    window.addEventListener('storage', onStorage);
     return () => {
       window.removeEventListener(REGEX_PRESETS_CHANGED_EVENT, onChanged);
-      window.removeEventListener('storage', onChanged);
+      window.removeEventListener('storage', onStorage);
     };
   }, []);
   // 流式期间 messages 每帧变化，但历史消息对象引用不变；按对象缓存 display 改写结果，
