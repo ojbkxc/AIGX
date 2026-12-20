@@ -30,8 +30,14 @@ use crate::bridge::{
 };
 use crate::channel::{Channel, ChannelType};
 
-/// 单次测试的总时间预算（构造 + 上游响应）。
-const TEST_TIMEOUT: Duration = Duration::from_secs(150);
+/// 单次测试的总时间预算（构造 + 上游响应），对齐 Agent2API v3.7.4 默认 180 秒。
+const DEFAULT_TEST_TIMEOUT_SECS: u64 = 180;
+/// `timeout_secs` 允许范围（对齐 Agent2API v3.7.4 10..=600 整数秒）。
+const MIN_TEST_TIMEOUT_SECS: u64 = 10;
+const MAX_TEST_TIMEOUT_SECS: u64 = 600;
+/// 给传输层留出的缓冲：后端先以结构化超时结论返回，避免底层 client 抢先报错。
+const TEST_TIMEOUT_BUFFER_SECS: u64 = 15;
+const DEFAULT_TEST_TIMEOUT: Duration = Duration::from_secs(DEFAULT_TEST_TIMEOUT_SECS);
 /// 默认测试提示词（与 Agent2API `DEFAULT_TEST_PROMPT` 同句）。
 const DEFAULT_PROMPT: &str = "你好";
 
@@ -48,8 +54,8 @@ pub struct ModelTestRequest {
     pub prompt: Option<String>,
     #[serde(default)]
     pub system_prompt: Option<String>,
-    /// low / medium / high / off 等，原样透传给 bridge
-    #[serde(default)]
+    /// low / medium / high / off 等，原样透传给 bridge；兼容 A2A 的 `reasoning` 键名。
+    #[serde(default, alias = "reasoning")]
     pub reasoning_effort: Option<String>,
     /// 默认 true：同时验证 SSE 链路与首字延迟
     #[serde(default = "default_stream")]
@@ -65,6 +71,68 @@ pub struct ModelTestRequest {
     /// `proxy` 的别名（A2A 桌面端叫「测试节点」）；与 `proxy` 同时给出时 `proxy` 优先。
     #[serde(default)]
     pub node: Option<String>,
+    /// 单次测试总超时（秒）：10..=600 整数；缺省或 null = 180。
+    /// 用 `Value` 接收以兼容 A2A 的数字字符串写法，并由 [`parse_timeout_secs`] 统一校验。
+    #[serde(default)]
+    pub timeout_secs: Option<Value>,
+}
+
+/// 解析测试超时（秒）：缺省或 null 使用默认 180 秒，允许范围 10..=600 秒。
+///
+/// 与 Agent2API v3.7.4 `api/model_test.rs::parse_timeout_secs` 同口径：接受
+/// 无符号整数、非负整数与纯数字字符串；负数/小数/布尔/空串一律 400。
+fn parse_timeout_secs(raw: Option<&Value>) -> Result<Duration, String> {
+    let Some(raw) = raw else {
+        return Ok(DEFAULT_TEST_TIMEOUT);
+    };
+    if raw.is_null() {
+        return Ok(DEFAULT_TEST_TIMEOUT);
+    }
+    let parsed = raw
+        .as_u64()
+        .or_else(|| raw.as_i64().and_then(|v| u64::try_from(v).ok()))
+        .or_else(|| {
+            raw.as_str()
+                .and_then(|text| text.trim().parse::<u64>().ok())
+        });
+    let Some(secs) = parsed else {
+        return Err(format!(
+            "超时时间需为 {MIN_TEST_TIMEOUT_SECS} 到 {MAX_TEST_TIMEOUT_SECS} 之间的整数（秒）"
+        ));
+    };
+    if !(MIN_TEST_TIMEOUT_SECS..=MAX_TEST_TIMEOUT_SECS).contains(&secs) {
+        return Err(format!(
+            "超时时间需在 {MIN_TEST_TIMEOUT_SECS} 到 {MAX_TEST_TIMEOUT_SECS} 秒之间"
+        ));
+    }
+    Ok(Duration::from_secs(secs))
+}
+
+/// 构造模型测试专用 HTTP client：总超时按本次 `timeout` + 缓冲设置，
+/// 让外层 `tokio::time::timeout` 先触发并返回结构化 504；代理串沿用 egress 的
+/// socks5 → socks5h 归一规则。
+fn build_test_http_client(
+    proxy: Option<&str>,
+    timeout: Duration,
+) -> Result<Arc<reqwest::Client>, String> {
+    let total = timeout.saturating_add(Duration::from_secs(TEST_TIMEOUT_BUFFER_SECS));
+    let mut builder = reqwest::Client::builder()
+        // 强制 HTTP/1.1：与共享 client 同口径（防 h2 PING 帧掩蔽读超时）
+        .http1_only()
+        .timeout(total);
+    if let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
+        let normalized = match proxy.strip_prefix("socks5://") {
+            Some(rest) => format!("socks5h://{rest}"),
+            None => proxy.to_string(),
+        };
+        let parsed = reqwest::Proxy::all(normalized.as_str())
+            .map_err(|e| format!("测试出口代理无效：{e}"))?;
+        builder = builder.proxy(parsed);
+    }
+    builder
+        .build()
+        .map(Arc::new)
+        .map_err(|e| format!("HTTP client error: {e}"))
 }
 
 /// 测试对话协议（A2A `model-test-dialog` 的三选一）。
@@ -77,12 +145,18 @@ enum TestProtocol {
 
 impl TestProtocol {
     fn parse(raw: Option<&str>) -> Result<Self, String> {
-        match raw.map(str::trim).filter(|s| !s.is_empty()) {
-            None | Some("chat_completions") => Ok(Self::ChatCompletions),
+        let normalized = raw
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        match normalized.as_deref() {
+            None | Some("chat") | Some("chat_completions") => Ok(Self::ChatCompletions),
             Some("responses") => Ok(Self::Responses),
-            Some("anthropic") => Ok(Self::Anthropic),
+            Some("anthropic") | Some("messages") => Ok(Self::Anthropic),
             Some(other) => Err(format!(
-                "不支持的 protocol「{other}」：仅支持 chat_completions / responses / anthropic"
+                "不支持的测试协议「{other}」：仅支持 chat_completions / responses / anthropic；\
+                 gemini 及非对话协议（images/embeddings/rerank/decisions/systemone）暂不支持，\
+                 请在批量测试中跳过或改用单行对话测试"
             )),
         }
     }
@@ -156,9 +230,15 @@ pub async fn handle_model_test(
         Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
     };
 
+    // 单次测试总超时：缺省/null = 180s，范围 10..=600 整数秒；非法 400。
+    let timeout = match parse_timeout_secs(body.timeout_secs.as_ref()) {
+        Ok(timeout) => timeout,
+        Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
+    };
+
     // 测试出口：`proxy` 优先于 `node`；空 = 渠道默认直连。
     let proxy_raw = body.proxy.as_deref().or(body.node.as_deref());
-    let client_override = match test_client_override(&state, proxy_raw) {
+    let client_override = match test_client_override(proxy_raw, timeout) {
         Ok(c) => c,
         Err(message) => {
             // 出口配置有问题是「结论」而非 500：200 + ok:false，前端原样展示
@@ -169,7 +249,7 @@ pub async fn handle_model_test(
         }
     };
 
-    let picked = match pick_source(&state, &provider, &model, &body, client_override) {
+    let picked = match pick_source(&state, &provider, &model, &body, client_override, timeout) {
         Ok(p) => p,
         Err(message) => {
             // 没有可用来源也是「结论」：200 + ok:false，前端原样展示
@@ -243,7 +323,7 @@ pub async fn handle_model_test(
     let outcome = match protocol {
         TestProtocol::ChatCompletions => {
             tokio::time::timeout(
-                TEST_TIMEOUT,
+                timeout,
                 execute(picked.bridge.clone(), req, ctx, body.stream),
             )
             .await
@@ -255,14 +335,14 @@ pub async fn handle_model_test(
                 &picked.secret,
                 picked.client.as_ref(),
             );
-            tokio::time::timeout(TEST_TIMEOUT, execute(bridge, req, ctx, body.stream)).await
+            tokio::time::timeout(timeout, execute(bridge, req, ctx, body.stream)).await
         }
         TestProtocol::Responses => {
             // Responses 透传：构造 Responses 形状请求体，非流式解析回包。
             let payload =
                 responses_request(&picked.upstream_model, &prompt, system_text.as_deref());
             tokio::time::timeout(
-                TEST_TIMEOUT,
+                timeout,
                 execute_responses(picked.bridge.clone(), payload, ctx),
             )
             .await
@@ -343,7 +423,7 @@ pub async fn handle_model_test(
             result
         }
         Err(_) => {
-            let message = format!("测试超时（{}s 未返回）", TEST_TIMEOUT.as_secs());
+            let message = format!("测试超时（{}s 未返回）", timeout.as_secs());
             write_test_log(
                 &state,
                 &picked,
@@ -451,18 +531,14 @@ async fn execute(
 /// - `pool`（旧轮询档）→ 报错并提示改用 `pool:<id>`；
 /// - `pool:<id>` / `node:<id>` / 代理 URL → 经 `proxy_pool` 解析后建 client。
 fn test_client_override(
-    state: &AppState,
     raw: Option<&str>,
+    timeout: Duration,
 ) -> Result<Option<Arc<reqwest::Client>>, String> {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
     if raw.eq_ignore_ascii_case("direct") {
-        return state
-            .egress
-            .client(None)
-            .map(Some)
-            .map_err(|e| format!("测试出口（直连）构造失败：{e}"));
+        return build_test_http_client(None, timeout).map(Some);
     }
     if raw.eq_ignore_ascii_case("pool") {
         return Err(
@@ -474,11 +550,7 @@ fn test_client_override(
         normalize_proxy_spec(Some(raw)).expect("非空 raw 归一后必为 Some（direct 已在上方返回）");
     let resolved = crate::proxy_pool::resolve_proxy(Some(&spec))
         .map_err(|e| format!("测试出口解析失败：{e}"))?;
-    state
-        .egress
-        .client(resolved.as_deref())
-        .map(Some)
-        .map_err(|e| format!("测试出口构造失败：{e}"))
+    build_test_http_client(resolved.as_deref(), timeout).map(Some)
 }
 
 /// 构造 OpenAI Responses 形状的最小请求体（system → `instructions`）。
@@ -560,6 +632,7 @@ fn pick_source(
     model: &str,
     body: &ModelTestRequest,
     client_override: Option<Arc<reqwest::Client>>,
+    timeout: Duration,
 ) -> Result<Picked, String> {
     // ① 钉渠道
     if let Some(id) = body
@@ -579,7 +652,7 @@ fn pick_source(
                 channel.name
             ));
         }
-        return pick_channel(&channel, provider, model, client_override);
+        return pick_channel(&channel, provider, model, client_override, timeout);
     }
 
     // ② 自动：第一条匹配的启用渠道
@@ -589,7 +662,7 @@ fn pick_source(
         .into_iter()
         .find(|ch| channel_matches(ch, provider, model));
     if let Some(channel) = channel {
-        return pick_channel(&channel, provider, model, client_override);
+        return pick_channel(&channel, provider, model, client_override, timeout);
     }
     Err("该模型在此提供商下没有可用渠道（启用且模型在白名单内）".to_string())
 }
@@ -612,6 +685,7 @@ fn pick_channel(
     provider: &str,
     model: &str,
     client_override: Option<Arc<reqwest::Client>>,
+    timeout: Duration,
 ) -> Result<Picked, String> {
     if !channel_matches(channel, provider, model) {
         return Err(format!(
@@ -622,14 +696,7 @@ fn pick_channel(
     let key = crate::api::openai::first_usable_key(channel);
     let http: Arc<reqwest::Client> = match client_override {
         Some(client) => client,
-        None => Arc::new(
-            reqwest::Client::builder()
-                // 强制 HTTP/1.1：与共享 client 同口径（防 h2 PING 帧掩蔽读超时）
-                .http1_only()
-                .timeout(TEST_TIMEOUT)
-                .build()
-                .map_err(|e| format!("HTTP client error: {e}"))?,
-        ),
+        None => build_test_http_client(None, timeout)?,
     };
     let bridge: Arc<dyn Bridge> = match channel.channel_type {
         ChannelType::OpenaiCompatible => crate::bridge::openai::make_bridge_with_quirks(
@@ -807,6 +874,14 @@ mod tests {
             TestProtocol::parse(Some("anthropic")).unwrap(),
             TestProtocol::Anthropic
         );
+        assert_eq!(
+            TestProtocol::parse(Some(" chat ")).unwrap(),
+            TestProtocol::ChatCompletions
+        );
+        assert_eq!(
+            TestProtocol::parse(Some("Messages")).unwrap(),
+            TestProtocol::Anthropic
+        );
         assert!(TestProtocol::parse(Some("bogus")).is_err());
     }
 
@@ -859,5 +934,79 @@ mod tests {
         assert_eq!(out.usage.prompt_tokens, 3);
         assert_eq!(out.usage.completion_tokens, 5);
         assert_eq!(out.usage.total_tokens, 8);
+    }
+
+    #[test]
+    fn timeout_secs_defaults_and_bounds_follow_a2a() {
+        assert_eq!(parse_timeout_secs(None).unwrap(), Duration::from_secs(180));
+        assert_eq!(
+            parse_timeout_secs(Some(&serde_json::Value::Null)).unwrap(),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            parse_timeout_secs(Some(&serde_json::json!(10))).unwrap(),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            parse_timeout_secs(Some(&serde_json::json!(600))).unwrap(),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            parse_timeout_secs(Some(&serde_json::json!(" 45 "))).unwrap(),
+            Duration::from_secs(45)
+        );
+        for invalid in [
+            serde_json::json!(9),
+            serde_json::json!(601),
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!(10.5),
+            serde_json::json!(true),
+            serde_json::json!(""),
+            serde_json::json!("abc"),
+            serde_json::json!([10]),
+        ] {
+            assert!(
+                parse_timeout_secs(Some(&invalid)).is_err(),
+                "should reject timeout_secs={invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn request_accepts_timeout_secs_and_a2a_reasoning_alias() {
+        let parsed: ModelTestRequest = serde_json::from_value(serde_json::json!({
+            "provider": "openai_compatible",
+            "model": "gpt-test",
+            "reasoning": "high",
+            "timeout_secs": 90,
+        }))
+        .unwrap();
+        assert_eq!(parsed.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(parsed.timeout_secs, Some(serde_json::json!(90)));
+        assert_eq!(
+            parse_timeout_secs(parsed.timeout_secs.as_ref()).unwrap(),
+            Duration::from_secs(90)
+        );
+    }
+
+    #[test]
+    fn unsupported_protocols_are_identifiable_errors() {
+        for raw in [
+            "gemini",
+            "images",
+            "images_generations",
+            "images_edits",
+            "embeddings",
+            "rerank",
+            "decisions",
+            "systemone",
+        ] {
+            let err = TestProtocol::parse(Some(raw)).unwrap_err();
+            assert!(
+                err.contains(raw) && err.contains("暂不支持"),
+                "unsupported protocol error should be explicit: {err}"
+            );
+        }
     }
 }

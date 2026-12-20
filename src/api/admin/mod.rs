@@ -21,6 +21,7 @@ pub mod legal;
 pub mod logs;
 pub mod maintenance; // 维护任务管理面（对齐 A2A api/maintenance.rs；T7 填充）
 pub mod mcp;
+pub mod model_fingerprint;
 pub mod model_manage;
 pub mod model_metadata;
 pub mod model_test;
@@ -114,6 +115,12 @@ pub use model_manage::{
 };
 // 模型测试（钉 provider/渠道的真实链路最小对话，对照 Agent2API model_test）
 pub use model_test::handle_model_test;
+// 模型行为指纹（参考库状态/刷新、探针生成、本地分析、结果持久化；对照 Agent2API model_fingerprint）
+pub use model_fingerprint::{
+    handle_fingerprint_analyze, handle_fingerprint_challenges, handle_fingerprint_delete_record,
+    handle_fingerprint_records, handle_fingerprint_refresh, handle_fingerprint_save_record,
+    handle_fingerprint_status,
+};
 
 pub use orders::{
     handle_complete_order, handle_create_manual_order, handle_delete_order, handle_get_order,
