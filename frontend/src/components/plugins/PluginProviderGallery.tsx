@@ -68,6 +68,11 @@ export function PluginProviderGallery({
     row.sourceName || (row.ecosystem === 'a2a' ? 'Agent2API' : row.ecosystem === 'magpie' ? 'Magpie' : t('pluginGallery.custom', '自定义源'))
 
   const scoped = rows.filter(row => active === 'all' || row.ecosystem === active)
+  // Update state needs backend update-check data. Only offer the filter when at
+  // least one row in the current scope carries real `updatable` evidence;
+  // otherwise the option would always be empty and mislead.
+  const anyUpdatable = scoped.some(row => row.installed === true && row.updatable === true)
+  useEffect(() => { if (!anyUpdatable && install === 'updatable') setInstall('all') }, [anyUpdatable, install])
   const eligibleForTrust = (row: PluginProviderGalleryRow) =>
     row.ecosystem !== 'custom' && row.trust === 'verified' &&
     (row.tier === 'official' || (row.ecosystem === 'magpie' && row.tier === 'recommended'))
@@ -142,7 +147,7 @@ export function PluginProviderGallery({
           <option value="all">{t('pluginGallery.allStatuses', '全部状态')}</option>
           <option value="installed">{t('pluginGallery.installed', '已安装')}</option>
           <option value="missing">{t('pluginGallery.missing', '未安装')}</option>
-          <option value="updatable">{t('pluginGallery.updatable', '可更新')}</option>
+          {anyUpdatable && <option value="updatable">{t('pluginGallery.updatable', '可更新')}</option>}
         </select>
       </div>
       {visible.length === 0 ? (
