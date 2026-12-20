@@ -21,6 +21,9 @@ export type DigestState = typeof DIGEST_STATES[number];
 export type ModuleDigestState = typeof MODULE_DIGEST_STATES[number];
 export type PluginState = typeof PLUGIN_STATES[number];
 
+export const SOURCE_SIGNATURE_FORMATS = ['detached_zip_sha256', 'a2a_task_v1'] as const;
+export type SourceSignatureFormat = typeof SOURCE_SIGNATURE_FORMATS[number];
+
 export type TrustedKey = { key_id: string; public_key: string };
 export type DeclaredSignature = {
   state: 'absent' | 'malformed' | 'present';
@@ -63,7 +66,7 @@ export type PluginSource = {
   url: string;
   revision: number;
   trusted_keys: TrustedKey[];
-  signature_format?: string;
+  signature_format?: SourceSignatureFormat;
   snapshot: PluginSnapshot | null;
 };
 
@@ -107,6 +110,8 @@ export type PluginPreview = {
   permissions_digest: string | null;
   layout_findings: string[];
   verified_at_utc_ms: number;
+  /** Set for previews derived from an A2A directory feed declaration. */
+  feed_candidate?: boolean;
 };
 
 export type Approval = {
@@ -165,6 +170,9 @@ export type PluginInstall = {
   state: PluginState;
   active_version: string | null;
   versions: Record<string, VersionRecord>;
+  /** Per-install runner evidence (optional; older responses omit it). */
+  runner_attached?: boolean;
+  runtime_authorized?: boolean;
   updatable?: boolean;
   update_status?: typeof UPDATE_STATUSES[number];
   update?: PluginUpdateCandidate;
@@ -265,6 +273,7 @@ function isSource(value: unknown): value is PluginSource {
     && typeof row.url === 'string' && row.url.startsWith('https://') && row.url.length <= 2048
     && positiveInt(row.revision)
     && Array.isArray(row.trusted_keys) && row.trusted_keys.length <= 8 && row.trusted_keys.every(isTrustedKey)
+    && (row.signature_format === undefined || oneOf(SOURCE_SIGNATURE_FORMATS, row.signature_format))
     && (row.snapshot === undefined || row.snapshot === null || isSnapshot(row.snapshot));
 }
 
@@ -299,7 +308,8 @@ function isPreview(value: unknown): value is PluginPreview {
     && (row.permissions === null || isPermissionSet(row.permissions))
     && (row.permissions_digest === null || isDigest(row.permissions_digest))
     && Array.isArray(row.layout_findings) && row.layout_findings.every(item => typeof item === 'string')
-    && typeof row.verified_at_utc_ms === 'number';
+    && typeof row.verified_at_utc_ms === 'number'
+    && (row.feed_candidate === undefined || typeof row.feed_candidate === 'boolean');
 }
 
 function isApproval(value: unknown): value is Approval {
@@ -340,6 +350,8 @@ function isInstall(value: unknown): value is PluginInstall {
   if (!row || typeof row.plugin_id !== 'string' || !SLUG.test(row.plugin_id)
       || !positiveInt(row.revision) || !oneOf(PLUGIN_STATES, row.state)) return false;
   if (row.updatable !== undefined && typeof row.updatable !== 'boolean') return false;
+  if (row.runner_attached !== undefined && typeof row.runner_attached !== 'boolean') return false;
+  if (row.runtime_authorized !== undefined && typeof row.runtime_authorized !== 'boolean') return false;
   if (row.update_status !== undefined && !oneOf(UPDATE_STATUSES, row.update_status)) return false;
   if (row.update !== undefined && (row.updatable !== true || !isUpdateCandidate(row.update))) return false;
   if (row.updatable === true && !isUpdateCandidate(row.update)) return false;
@@ -377,11 +389,29 @@ async function request(path: string, init: RequestInit): Promise<Record<string, 
     ...init, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
   });
   if (response.status === 401) handleUnauthorized();
-  if (!response.ok) throw Object.assign(new Error('Plugin center request failed'), { status: response.status });
+  if (!response.ok) {
+    // The server returns a stable machine-readable `code` for actionable
+    // refusals (unsigned ack, permission change, feed refresh/custody).
+    let code: string | undefined;
+    try {
+      const body = objectOf(await response.json());
+      if (typeof body?.code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(body.code)) code = body.code;
+    } catch {
+      // Non-JSON error bodies keep the status-only message.
+    }
+    throw Object.assign(new Error('Plugin center request failed'), { status: response.status, code });
+  }
   const payload = objectOf(await response.json());
   const data = objectOf(payload?.data);
   if (payload?.success !== true || !data) throw new Error('Invalid plugin center response');
   return data;
+}
+
+/** Machine-readable refusal code attached to a failed plugin center request, if any. */
+export function pluginRequestCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
 }
 
 function jsonInit(method: 'POST' | 'PUT' | 'DELETE', body: unknown): RequestInit {
@@ -413,12 +443,24 @@ export async function listPluginSources(signal: AbortSignal): Promise<PluginSour
 
 export async function savePluginSource(
   id: string,
-  input: { url: string; trusted_keys: TrustedKey[]; expected_revision: number },
+  input: {
+    url: string;
+    trusted_keys: TrustedKey[];
+    expected_revision: number;
+    signature_format?: SourceSignatureFormat;
+  },
   signal: AbortSignal,
 ): Promise<PluginSource> {
-  if (!SLUG.test(id) || !nonNegativeInt(input.expected_revision)) throw new Error('Invalid plugin source input');
+  if (!SLUG.test(id) || !nonNegativeInt(input.expected_revision)
+      || (input.signature_format !== undefined && !oneOf(SOURCE_SIGNATURE_FORMATS, input.signature_format))) {
+    throw new Error('Invalid plugin source input');
+  }
+  const body = input.signature_format === undefined
+    ? input
+    : { url: input.url, trusted_keys: input.trusted_keys, expected_revision: input.expected_revision,
+      signature_format: input.signature_format };
   const data = await request(`${SOURCES_PATH}/${encodeURIComponent(id)}`, {
-    ...jsonInit('PUT', input), signal,
+    ...jsonInit('PUT', body), signal,
   });
   if (data.mode !== 'plugin_source_configuration' || data.install_approved !== false
       || typeof data.runtime_authorized !== 'boolean' || !isSource(data.source) || data.source.id !== id) {

@@ -134,7 +134,7 @@ describe('pluginGalleryRows updatable evidence', () => {
     expect(rows[0].updatable).toBeUndefined();
   });
 
-  it('never marks discovery-only A2A rows updatable', () => {
+  it('keeps discovery-only A2A rows non-updatable when backend evidence contradicts the active version', () => {
     const discoverySource: PluginSource = {
       id: 'a2a-official', url: 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json',
       revision: 1, trusted_keys: [],
@@ -219,5 +219,48 @@ describe('comparePluginVersions', () => {
     expect(comparePluginVersions('1.2.3-alpha', '1.2.3-beta')).toBe(-1);
     expect(comparePluginVersions('1.2', '1.2.3')).toBeNull();
     expect(comparePluginVersions('not-a-version', '1.2.3')).toBeNull();
+  });
+});
+
+describe('pluginGalleryRows discovery feed updates', () => {
+  const feedSource = (releases: Array<{ version: string; sha: string; size: number }>): PluginSource => ({
+    id: 'a2a-official', url: 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json',
+    revision: 1, trusted_keys: [],
+    snapshot: {
+      revision: 1, source_revision: 1, catalog_sha256: digest('b'), fetched_at_utc_ms: 1,
+      schema_version: 1, entries: [], omitted_entries: 0,
+      upstream_discovery: {
+        feed_kind: 'official', reported_revision: 1,
+        packages: [{
+          id: 'fixture', name: 'Fixture', family: 'agent', enabled: true, status: 'listed_only',
+          releases: releases.map((release, index) => ({
+            release_ref: `v-${index}`, prerelease: false,
+            artifact: { version: release.version, target: 'wasm32-unknown-unknown', sha256: digest(release.sha), size: release.size },
+          })),
+        }],
+      },
+    },
+  });
+
+  it('marks feed rows updatable only when the declared artifact matches backend update evidence', () => {
+    const source = feedSource([{ version: '1.0.0', sha: 'c', size: 10 }, { version: '1.1.0', sha: 'd', size: 11 }]);
+    const active = { ...versionRecord('1.0.0', 'c', 10), source_id: 'a2a-official' };
+    const install = installFixture({
+      active_version: '1.0.0', versions: { '1.0.0': active },
+      update: {
+        current_version: '1.0.0', candidate_version: '1.1.0', source_id: 'a2a-official',
+        archive_sha256: digest('d'), archive_bytes: 11, already_approved: false,
+      },
+    });
+    const rows = pluginGalleryRows([source], [install]);
+    expect(rows[0].installed).toBe(true);
+    expect(rows[0].updatable).toBe(true);
+
+    const mismatched = pluginGalleryRows([source], [{ ...install,
+      update: { ...install.update!, archive_sha256: digest('9') } }]);
+    expect(mismatched[0].updatable).toBeUndefined();
+    const noBackendEvidence = pluginGalleryRows([source], [{ ...install,
+      updatable: false, update_status: 'unverified_candidate', update: undefined }]);
+    expect(noBackendEvidence[0].updatable).toBeUndefined();
   });
 });

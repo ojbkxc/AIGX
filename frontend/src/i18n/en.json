@@ -10735,5 +10735,17 @@
   "立即执行插件目录检查": "Run plugin catalog check now",
   "Magpie 插件目录与已安装版本检查不在自动维护范围内；相关证据可在插件兼容性页查看。": "Magpie catalog and installed-version checks are outside automatic maintenance; see the plugin compatibility page for related evidence.",
   "当前部署不提供该项自动维护": "This deployment does not offer automatic maintenance for this scope",
-  "查看模型目录、软件更新和插件目录的维护设置及执行记录。": "Review maintenance settings and execution records for model catalogs, software updates and plugin catalogs."
+  "查看模型目录、软件更新和插件目录的维护设置及执行记录。": "Review maintenance settings and execution records for model catalogs, software updates and plugin catalogs.",
+  "未签名插件包需要显式勾选确认后才能批准安装。": "Unsigned plugin packages require explicit acknowledgement before approval.",
+  "插件权限已变化，需要勾选确认权限变更。": "Plugin permissions changed; confirm the permission change before approval.",
+  "定时任务插件需要走官方任务原包保管流程，不能直接校验安装。": "Scheduled-task plugins use the official task package custody flow and cannot be verified/installed directly.",
+  "此社区目录快照缺少包地址，请先刷新目录后重试。": "This community catalog snapshot lacks package URLs. Refresh the source once and retry.",
+  "插件中心容量已满，无法保存更多记录。": "Plugin center capacity is full; no more records can be stored.",
+  "a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。": "a2a_task_v1 requires at least one trusted key and cannot be changed after creation.",
+  "分离式 ZIP 摘要签名（默认）": "Detached ZIP digest signature (default)",
+  "A2A 任务发布者签名（a2a_task_v1）": "A2A task publisher signature (a2a_task_v1)",
+  "签名格式创建后不可更改。": "The signature format cannot be changed after creation.",
+  "此预览基于 A2A 目录声明的包摘要；未验证发布者签名，批准前请核对权限与来源。": "This preview is based on the package digests declared by the A2A directory. The publisher signature is not verified; review permissions and source before approval.",
+  "目录快照 {{revision}} · {{count}} 项。列出的原包可校验版本，未签名包需显式确认后批准安装；定时任务插件走原包保管。": "Snapshot {{revision}} · {{count}} entries. Listed packages can be verified; unsigned packages require explicit acknowledgement before approval. Scheduled-task plugins use package custody.",
+  "定时任务插件需通过官方任务原包保管流程处理；请配置官方源（a2a_task_v1 签名格式与可信公钥）并刷新目录后复核。": "Scheduled-task plugins require the official task package custody flow. Configure the official source with the a2a_task_v1 signature format and trusted keys, refresh the catalog, then review."
 }

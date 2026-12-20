@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import PluginCenter from './PluginCenter';
 import PluginInstallations from './PluginInstallations';
 
@@ -197,7 +197,7 @@ describe('plugin center lifecycle UI', () => {
     expect(fetch.mock.calls.filter(([, init]) => init?.method !== 'GET')).toHaveLength(1);
   });
 
-  it('lists newly discovered upstream releases after explicit server refresh, without offering download or install', async () => {
+  it('lists newly discovered upstream releases after explicit server refresh, and offers verification only for listed feed packages', async () => {
     const future = {id:'previously-unknown-provider',name:'Future Provider',family:'agent',enabled:true,require_signed:true,status:'listed_only',
       releases:[{release_ref:'vendor-tag-without-guessed-version',prerelease:false,artifact:{version:'2.3.4',target:'wasm32-unknown-unknown',size:203,sha256:digest('f')}}]};
     const old={...future,id:'known-upstream',name:'Known Provider',status:'unsupported_protocol',releases:[{release_ref:'unsupported',prerelease:false}]};
@@ -228,8 +228,9 @@ describe('plugin center lifecycle UI', () => {
     fireEvent.click(screen.getAllByRole('button',{name:'刷新目录'})[0]);
     expect(await sourceCatalog.findByText('Future Provider')).toBeTruthy();
     expect(screen.getByText('A2A 官方目录')).toBeTruthy();
-    expect(screen.getByText(/上游声明的包（未下载）/)).toBeTruthy();
+    expect(screen.getByText(/目录声明的原包/)).toBeTruthy();
     expect(screen.queryByText('批准安装此版本')).toBeNull();
+    expect(sourceCatalog.getByRole('button',{name:'校验版本'})).toBeTruthy();
     fireEvent.change(screen.getByRole('searchbox',{name:'筛选上游插件'}),{target:{value:'known-upstream'}});
     expect(sourceCatalog.queryByText('Future Provider')).toBeNull();
     expect(sourceCatalog.getByText('Known Provider')).toBeTruthy();
@@ -729,5 +730,241 @@ describe('plugin center lifecycle UI', () => {
     fireEvent.click(within(batch).getByRole('button', { name: '批量卸载' }));
     expect(screen.getByText('卸载将清除已批准版本；不影响原生请求和其他插件。')).toBeTruthy();
     expect(screen.getByRole('button', { name: '确认批量卸载' })).toBeTruthy();
+  });
+});
+
+describe('A2A feed installation and source format', () => {
+  const feedArtifact = { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: digest('c'), size: 10 };
+  const feedSource = (overrides: Record<string, unknown> = {}) => ({
+    id: 'official', url: 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json', revision: 1,
+    trusted_keys: [], signature_format: 'detached_zip_sha256',
+    snapshot: {
+      revision: 1, source_revision: 1, catalog_sha256: digest('b'), fetched_at_utc_ms: 1,
+      schema_version: 1, entries: [], omitted_entries: 0,
+      upstream_discovery: {
+        feed_kind: 'official', reported_revision: 7,
+        packages: [{
+          id: 'fixture', name: 'Fixture', family: 'agent', enabled: true, status: 'listed_only',
+          releases: [{ release_ref: 'v1.0.0', prerelease: false, artifact: feedArtifact }],
+        }],
+      },
+    },
+    ...overrides,
+  });
+  const feedPreview = {
+    ...preview, source_id: 'official', feed_candidate: true,
+    signature_state: 'unsigned', signature_detail: 'feed_digest_only',
+    module_digest_state: 'computed_binding', verification_state: 'unsigned',
+  };
+  const feedVersion = (installed: boolean) => ({
+    ...version(digest('e')), source_id: 'official', installed,
+    installed_at_utc_ms: installed ? 2 : null, last_activated_at_utc_ms: installed ? 2 : null,
+  });
+  const feedApproved = {
+    plugin_id: 'fixture', revision: 1, state: 'approved', active_version: null,
+    runner_attached: false, runtime_authorized: false,
+    versions: { '1.0.0': feedVersion(false) },
+  };
+  const feedEnabled = {
+    plugin_id: 'fixture', revision: 2, state: 'enabled', active_version: '1.0.0',
+    runner_attached: false, runtime_authorized: false,
+    versions: { '1.0.0': feedVersion(true) },
+  };
+
+  it('verifies, approves with unsigned acknowledgement and enables a feed package from the gallery detail', async () => {
+    let installs: unknown[] = [];
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (url === '/api/plugins/sources') return envelope({
+        mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [feedSource()],
+      });
+      if (url === '/api/plugins/installs') return envelope({
+        mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs,
+      });
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/sources/official/verify') return envelope({
+        mode: 'package_verification_preview', install_approved: false, runtime_authorized: false, preview: feedPreview,
+      });
+      if (url === '/api/plugins/installs/fixture/approve') {
+        installs = [feedApproved];
+        return envelope({
+          mode: 'plugin_install_approval', install_approved: true, enabled: false,
+          runner_attached: false, runtime_authorized: false, install: feedApproved,
+        });
+      }
+      if (url === '/api/plugins/installs/fixture/enable') {
+        installs = [feedEnabled];
+        return envelope({
+          mode: 'plugin_install_lifecycle', runner_attached: false, runtime_authorized: false, install: feedEnabled,
+        });
+      }
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixture' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Fixture' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '校验版本' }));
+    const result = await within(dialog).findByRole('region', { name: '校验结果' });
+    expect(within(result).getByText('未签名（需显式确认）')).toBeTruthy();
+    expect(within(result).getByText('此预览基于 A2A 目录声明的包摘要；未验证发布者签名，批准前请核对权限与来源。')).toBeTruthy();
+    expect(calls.find(call => call.url === '/api/plugins/sources/official/verify')?.body).toEqual({
+      plugin_id: 'fixture', version: '1.0.0', expected_source_revision: 1, expected_snapshot_revision: 1,
+    });
+    expect(buttonOf('批准安装此版本').disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('我确认安装未签名的插件包'));
+    fireEvent.click(buttonOf('批准安装此版本'));
+    await within(dialog).findByText('已批准安装（尚未启用）。');
+    expect(calls.find(call => call.url === '/api/plugins/installs/fixture/approve')?.body).toEqual({
+      source_id: 'official', version: '1.0.0', expected_install_revision: 0,
+      expected_preview_revision: 1, acknowledge_unsigned: true, confirm_permission_change: false,
+    });
+    fireEvent.click(await within(dialog).findByRole('button', { name: '启用此版本' }));
+    await within(dialog).findByText('配置已启用');
+    expect(calls.find(call => call.url === '/api/plugins/installs/fixture/enable')?.body).toEqual({
+      expected_revision: 1, version: '1.0.0',
+    });
+    expect(within(dialog).getByText('运行器未就绪（不参与路由）')).toBeTruthy();
+  });
+
+  it('explains feed refresh and unsigned acknowledgement refusals from server codes', async () => {
+    let verifyMode: 'refresh' | 'preview' = 'refresh';
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/plugins/sources') return envelope({
+        mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [feedSource()],
+      });
+      if (url === '/api/plugins/installs') return envelope({
+        mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [],
+      });
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/sources/official/verify') {
+        if (verifyMode === 'refresh') {
+          return Response.json({ success: false, error: 'refresh required', code: 'feed_refresh_required' }, { status: 409 });
+        }
+        return envelope({
+          mode: 'package_verification_preview', install_approved: false, runtime_authorized: false, preview: feedPreview,
+        });
+      }
+      if (url === '/api/plugins/installs/fixture/approve' && method === 'POST') {
+        return Response.json({ success: false, error: 'ack required', code: 'unsigned_acknowledgement_required' }, { status: 409 });
+      }
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixture' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Fixture' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '校验版本' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('此社区目录快照缺少包地址，请先刷新目录后重试。');
+    expect(within(dialog).queryByRole('region', { name: '校验结果' })).toBeNull();
+
+    verifyMode = 'preview';
+    fireEvent.click(within(dialog).getByRole('button', { name: '校验版本' }));
+    await within(dialog).findByRole('region', { name: '校验结果' });
+    fireEvent.click(screen.getByLabelText('我确认安装未签名的插件包'));
+    fireEvent.click(buttonOf('批准安装此版本'));
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent)
+      .toBe('未签名插件包需要显式勾选确认后才能批准安装。'));
+  });
+
+  it('creates a source with a2a_task_v1 and keeps the format immutable on edit', async () => {
+    let saved: Record<string, unknown> | null = null;
+    const puts: Array<Record<string, unknown>> = [];
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/plugins/sources' && method === 'GET') return envelope({
+        mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false,
+        sources: saved ? [saved] : [],
+      });
+      if (url === '/api/plugins/sources/official-task' && method === 'PUT') {
+        const body = JSON.parse(String(init?.body));
+        puts.push(body);
+        saved = {
+          id: 'official-task', url: body.url, revision: puts.length, trusted_keys: body.trusted_keys,
+          signature_format: 'a2a_task_v1', snapshot: null,
+        };
+        return envelope({
+          mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, source: saved,
+        });
+      }
+      if (url === '/api/plugins/installs') return envelope({
+        mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [],
+      });
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    await screen.findByRole('region', { name: '插件源' });
+    fireEvent.change(screen.getByLabelText('插件源标识'), { target: { value: 'official-task' } });
+    fireEvent.change(screen.getByLabelText('HTTPS 目录地址'), {
+      target: { value: 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json' },
+    });
+    fireEvent.change(screen.getByLabelText('签名格式'), { target: { value: 'a2a_task_v1' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存插件源' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。');
+    expect(puts).toHaveLength(0);
+
+    const key = 'a'.repeat(64);
+    fireEvent.change(screen.getByLabelText('可信公钥（每行 key_id=公钥，十六进制或 Base64）'), {
+      target: { value: `publisher=${key}` },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存插件源' }));
+    await screen.findByText('已保存插件源配置。');
+    expect(puts[0]).toEqual({
+      url: 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json',
+      trusted_keys: [{ key_id: 'publisher', public_key: key }],
+      expected_revision: 0, signature_format: 'a2a_task_v1',
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    const formatSelect = screen.getByLabelText('签名格式') as HTMLSelectElement;
+    expect(formatSelect.disabled).toBe(true);
+    expect(formatSelect.value).toBe('a2a_task_v1');
+    fireEvent.change(screen.getByLabelText('HTTPS 目录地址'), {
+      target: { value: 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json?v=2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存插件源' }));
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1]).toEqual({
+      url: 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json?v=2',
+      trusted_keys: [{ key_id: 'publisher', public_key: key }],
+      expected_revision: 1,
+    });
+    expect('signature_format' in puts[1]).toBe(false);
+  });
+
+  it('opens a unique source/entry link without an ecosystem parameter and removes it on close', async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/plugins/sources') return envelope({
+        mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source],
+      });
+      if (url === '/api/plugins/installs') return envelope({
+        mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [],
+      });
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (init?.method && init.method !== 'GET') throw new Error('Unexpected write');
+      throw new Error(`Unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    function Probe() {
+      const location = useLocation();
+      return <div data-testid="probe">{location.pathname + location.search}</div>;
+    }
+    render(<MemoryRouter initialEntries={['/plugin-installations?source=custom&entry=fixture']}>
+      <PluginInstallations /><Probe />
+    </MemoryRouter>);
+    const dialog = await screen.findByRole('dialog', { name: 'Fixture' });
+    expect(screen.getByTestId('probe').textContent).toBe('/plugin-installations?source=custom&entry=fixture');
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByTestId('probe').textContent).toBe('/plugin-installations');
   });
 });

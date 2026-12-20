@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PLUGIN_PAGES } from '../lib/pluginStatus';
@@ -11,6 +12,17 @@ export default function PluginInstallations(): JSX.Element {
   const scheduled = params.get('kind') === 'scheduled_task';
   const ecosystem = params.get('ecosystem');
   const initialEcosystem = scheduled ? 'a2a' : ecosystem === 'magpie' || ecosystem === 'a2a' || ecosystem === 'custom' ? ecosystem : 'all';
+  // Keep this callback stable so PluginCenter's lock-resolution effect does
+  // not re-run on every parent render.
+  const onResolvedDetail = useCallback((target: { ecosystem: string; source: string; entry: string }) => {
+    setParams(current => {
+      const query = new URLSearchParams(current);
+      query.set('ecosystem', target.ecosystem);
+      query.set('source', target.source);
+      query.set('entry', target.entry);
+      return query;
+    }, { replace: true, state: null });
+  }, [setParams]);
   return (
     <>
       <header className="page-header">
@@ -32,15 +44,7 @@ export default function PluginInstallations(): JSX.Element {
           return query;
         });
       }} detailSource={params.get('source') ?? undefined} detailEntry={params.get('entry') ?? undefined}
-        detailLock={detailLock} onResolvedDetail={target => {
-          setParams(current => {
-            const query = new URLSearchParams(current);
-            query.set('ecosystem', target.ecosystem);
-            query.set('source', target.source);
-            query.set('entry', target.entry);
-            return query;
-          }, { replace: true, state: null });
-        }} onDismissLinkedDetail={(source, entry) => {
+        detailLock={detailLock} onResolvedDetail={onResolvedDetail} onDismissLinkedDetail={(source, entry) => {
           if (params.get('source') !== source || params.get('entry') !== entry) return;
           setParams(current => {
             const query = new URLSearchParams(current);
