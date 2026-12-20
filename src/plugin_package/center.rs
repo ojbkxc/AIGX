@@ -169,13 +169,17 @@ impl Category {
     fn read(value: Option<&Value>) -> Option<Self> {
         match value {
             None => Some(Self::Agent),
-            Some(value) => match value.as_str()?.trim() {
-                "" | "agent" | "provider" => Some(Self::Agent),
-                "web" => Some(Self::Web),
-                "scheduled_task" => Some(Self::ScheduledTask),
-                "local_collector" => Some(Self::LocalCollector),
-                _ => None,
-            },
+            Some(value) => Self::read_family(value.as_str()?),
+        }
+    }
+
+    fn read_family(family: &str) -> Option<Self> {
+        match family.trim() {
+            "" | "agent" | "provider" => Some(Self::Agent),
+            "web" => Some(Self::Web),
+            "scheduled_task" => Some(Self::ScheduledTask),
+            "local_collector" => Some(Self::LocalCollector),
+            _ => None,
         }
     }
 
@@ -400,6 +404,10 @@ pub(crate) struct PreviewRecord {
     pub(crate) permissions_digest: Option<String>,
     pub(crate) layout_findings: Vec<String>,
     pub(crate) verified_at_utc_ms: i64,
+    /// True when the preview was built from a feed discovery candidate
+    /// (digest-pinned, never signature-verified) rather than a catalog entry.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) feed_candidate: bool,
 }
 
 impl PreviewRecord {
@@ -693,6 +701,10 @@ pub(crate) enum Refusal {
     PackageTooLarge,
     #[error("plugin package artifact could not be stored")]
     Artifact,
+    #[error("feed plugin download metadata requires a source refresh")]
+    FeedRefreshRequired,
+    #[error("official task packages require the custody verification path")]
+    FeedCustodyRequired,
     #[error("plugin center metadata integrity error")]
     Corrupt,
 }
@@ -757,6 +769,10 @@ pub(crate) struct PackageTarget {
     declared_module_sha256: Option<String>,
     declared_signature: DeclaredSignature,
     signature_format: SourceSignatureFormat,
+    /// Feed discovery candidate: pinned by snapshot size/SHA-256 only. Never
+    /// signature-verified, so its preview stays `unsigned` and needs explicit
+    /// administrator acknowledgement before approval.
+    feed_candidate: bool,
 }
 
 impl PackageTarget {
@@ -766,6 +782,11 @@ impl PackageTarget {
 
     pub(crate) fn max_download_bytes(&self) -> usize {
         self.kind.max_bytes()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_feed_candidate(&self) -> bool {
+        self.feed_candidate
     }
 }
 
@@ -1268,17 +1289,31 @@ impl<'a> Registry<'a> {
                     Refusal::Conflict
                 );
                 // The exact release must still identify the same declared evidence.
-                let current = lookup_release_from_snapshot(
-                    &target.source_id,
-                    &source,
-                    snapshot,
-                    &target.plugin_id,
-                    &target.version,
-                    target.source_revision,
-                    target.snapshot_revision,
-                )?;
+                let current = if target.feed_candidate {
+                    lookup_discovery_target(
+                        &target.source_id,
+                        &source,
+                        snapshot,
+                        &target.plugin_id,
+                        &target.version,
+                        target.source_revision,
+                        target.snapshot_revision,
+                    )?
+                } else {
+                    lookup_release_from_snapshot(
+                        &target.source_id,
+                        &source,
+                        snapshot,
+                        &target.plugin_id,
+                        &target.version,
+                        target.source_revision,
+                        target.snapshot_revision,
+                    )?
+                };
                 anyhow::ensure!(
-                    current.declared_sha256 == target.declared_sha256
+                    current.feed_candidate == target.feed_candidate
+                        && current.category == target.category
+                        && current.declared_sha256 == target.declared_sha256
                         && current.declared_bytes == target.declared_bytes
                         && current.declared_module_sha256 == target.declared_module_sha256
                         && current.signature_format == target.signature_format
@@ -1423,9 +1458,32 @@ impl<'a> Registry<'a> {
                     preview.source_revision == source.revision
                         && preview.snapshot_revision == snapshot.revision
                         && preview.catalog_sha256 == snapshot.catalog_sha256
-                        && preview.signature_format == source.signature_format,
+                        && (preview.feed_candidate
+                            || preview.signature_format == source.signature_format),
                     Refusal::Conflict
                 );
+                if preview.feed_candidate {
+                    // Feed candidates are digest-pinned, never signature-verified.
+                    // Re-resolve the exact discovery release against the current
+                    // snapshot before approving so stale or altered feed metadata
+                    // can never be approved.
+                    let current = lookup_discovery_target(
+                        &input.source_id,
+                        &source,
+                        &snapshot,
+                        &plugin_id,
+                        &input.version,
+                        source.revision,
+                        snapshot.revision,
+                    )?;
+                    anyhow::ensure!(
+                        current.category == preview.category
+                            && current.declared_sha256 == preview.declared_sha256
+                            && current.declared_bytes == preview.declared_bytes
+                            && current.signature_format == preview.signature_format,
+                        Refusal::Conflict
+                    );
+                }
                 anyhow::ensure!(
                     preview.preview_revision == input.expected_preview_revision,
                     Refusal::Conflict
@@ -2006,6 +2064,17 @@ fn lookup_package_target(
             && snapshot.revision == input.expected_snapshot_revision,
         Refusal::Conflict
     );
+    if snapshot.upstream_discovery.is_some() {
+        return lookup_discovery_target(
+            source_id,
+            source,
+            snapshot,
+            &input.plugin_id,
+            &input.version,
+            input.expected_source_revision,
+            input.expected_snapshot_revision,
+        );
+    }
     lookup_release_from_snapshot(
         source_id,
         source,
@@ -2015,6 +2084,82 @@ fn lookup_package_target(
         input.expected_source_revision,
         input.expected_snapshot_revision,
     )
+}
+
+/// Resolve an exact discovery release to a download/verification target. The
+/// snapshot pins the package size and SHA-256; feed assets are never treated
+/// as signature-verified. Scheduled-task releases stay on the separate custody
+/// path and are refused here.
+#[allow(clippy::too_many_arguments)]
+fn lookup_discovery_target(
+    source_id: &str,
+    source: &SourceConfig,
+    snapshot: &Snapshot,
+    plugin_id: &str,
+    version: &str,
+    expected_source_revision: u64,
+    expected_snapshot_revision: u64,
+) -> anyhow::Result<PackageTarget> {
+    anyhow::ensure!(
+        source.revision == expected_source_revision
+            && snapshot.revision == expected_snapshot_revision,
+        Refusal::Conflict
+    );
+    let discovery = snapshot
+        .upstream_discovery
+        .as_ref()
+        .ok_or(Refusal::SnapshotMissing)?;
+    let package = discovery
+        .packages
+        .iter()
+        .find(|package| package.id == plugin_id)
+        .ok_or(Refusal::ReleaseNotFound)?;
+    anyhow::ensure!(
+        package.enabled && package.status == upstream_catalog::DiscoveryStatus::ListedOnly,
+        Refusal::ReleaseNotFound
+    );
+    let category = Category::read_family(&package.family).ok_or(Refusal::ReleaseNotFound)?;
+    anyhow::ensure!(
+        category != Category::ScheduledTask,
+        Refusal::FeedCustodyRequired
+    );
+    let mut matches = package.releases.iter().filter(|release| {
+        release
+            .artifact
+            .as_ref()
+            .is_some_and(|artifact| artifact.version == version)
+    });
+    let release = matches.next().ok_or(Refusal::ReleaseNotFound)?;
+    anyhow::ensure!(matches.next().is_none(), Refusal::VersionEvidenceConflict);
+    let artifact = release.artifact.as_ref().ok_or(Refusal::ReleaseNotFound)?;
+    anyhow::ensure!(
+        artifact.target == category.target()
+            && artifact.size > 0
+            && artifact.size <= category.max_bytes(),
+        Refusal::ReleaseNotFound
+    );
+    let asset_url = release
+        .asset_url(discovery.feed_kind, &package.id)
+        .ok_or(Refusal::FeedRefreshRequired)?;
+    validate_https_url_with(&asset_url, false).map_err(|_| Refusal::InvalidCatalog)?;
+    Ok(PackageTarget {
+        source_id: source_id.to_owned(),
+        source_revision: source.revision,
+        snapshot_revision: snapshot.revision,
+        catalog_sha256: snapshot.catalog_sha256.clone(),
+        trusted_keys: source.trusted_keys.clone(),
+        plugin_id: plugin_id.to_owned(),
+        version: version.to_owned(),
+        category,
+        kind: category.package_kind(),
+        asset_url,
+        declared_bytes: artifact.size,
+        declared_sha256: artifact.sha256.clone(),
+        declared_module_sha256: None,
+        declared_signature: DeclaredSignature::absent(),
+        signature_format: SourceSignatureFormat::DetachedZipSha256,
+        feed_candidate: true,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2066,6 +2211,7 @@ fn lookup_release_from_snapshot(
         declared_module_sha256: release.module_sha256.clone(),
         declared_signature: release.signature.clone(),
         signature_format: source.signature_format,
+        feed_candidate: false,
     })
 }
 
@@ -2350,6 +2496,7 @@ fn verify_package_bytes(
         permissions_digest: None,
         layout_findings: Vec::new(),
         verified_at_utc_ms: 0,
+        feed_candidate: target.feed_candidate,
     };
     if digest_state != DigestState::Matched {
         preview.signature_detail = "not_checked_digest_mismatch".to_owned();
@@ -2394,27 +2541,31 @@ fn verify_package_bytes(
     preview.permissions_digest = Some(permissions_digest);
     preview.permissions = Some(permissions);
     let mut publisher = None;
-    let (signature_state, signature_detail) = match target.signature_format {
-        SourceSignatureFormat::DetachedZipSha256 => classify_signature(
-            &target.declared_signature,
-            package_signature_present(bytes, target.kind),
-            &target.trusted_keys,
-            &digest,
-        ),
-        SourceSignatureFormat::A2aTaskV1 => match a2a_task_signature::verify(
-            bytes,
-            &module_bytes,
-            &target.plugin_id,
-            &target.version,
-            &target.trusted_keys,
-            &target.declared_signature,
-        ) {
-            Ok(verified) => {
-                publisher = Some(verified);
-                (SignatureState::Verified, "verified_a2a_task_v1".to_owned())
-            }
-            Err(reason) => (SignatureState::SignatureInvalid, reason.to_owned()),
-        },
+    let (signature_state, signature_detail) = if target.feed_candidate {
+        feed_signature_state(package_signature_present(bytes, target.kind))
+    } else {
+        match target.signature_format {
+            SourceSignatureFormat::DetachedZipSha256 => classify_signature(
+                &target.declared_signature,
+                package_signature_present(bytes, target.kind),
+                &target.trusted_keys,
+                &digest,
+            ),
+            SourceSignatureFormat::A2aTaskV1 => match a2a_task_signature::verify(
+                bytes,
+                &module_bytes,
+                &target.plugin_id,
+                &target.version,
+                &target.trusted_keys,
+                &target.declared_signature,
+            ) {
+                Ok(verified) => {
+                    publisher = Some(verified);
+                    (SignatureState::Verified, "verified_a2a_task_v1".to_owned())
+                }
+                Err(reason) => (SignatureState::SignatureInvalid, reason.to_owned()),
+            },
+        }
     };
     preview.signature_state = signature_state;
     preview.signature_detail = signature_detail;
@@ -2653,6 +2804,22 @@ fn package_signature_present(bytes: &[u8], kind: PackageKind) -> bool {
         Ok(pack) => matches!(pack.signature, Some(value) if !value.is_null()),
         Err(_) => false,
     }
+}
+
+/// Feed assets are pinned only by the directory snapshot's exact size and
+/// SHA-256. An embedded package signature can be seen but AIGX has no approved
+/// detached publisher signature over the archive digest, so the package stays
+/// `unsigned` and requires explicit administrator acknowledgement.
+fn feed_signature_state(package_signed: bool) -> (SignatureState, String) {
+    (
+        SignatureState::Unsigned,
+        if package_signed {
+            "feed_embedded_signature_unverified"
+        } else {
+            "feed_digest_only"
+        }
+        .to_owned(),
+    )
 }
 
 fn classify_signature(

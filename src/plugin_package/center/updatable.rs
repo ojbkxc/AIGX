@@ -10,9 +10,12 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::{
-    check_approval, preview_key, trusted_keys_valid, CatalogEntry, CatalogRelease, DigestState,
-    InstallRecord, ModuleDigestState, PluginState, PreviewRecord, SignatureState, Snapshot,
-    SourceConfig, VerificationState,
+    check_approval, preview_key, trusted_keys_valid, upstream_catalog::DiscoveredRelease,
+    upstream_catalog::DiscoveryArtifact, upstream_catalog::DiscoveryStatus,
+    upstream_catalog::FeedKind, upstream_catalog::UpstreamDiscovery, CatalogEntry, CatalogRelease,
+    Category, DigestState, InstallRecord, ModuleDigestState, PluginState, PreviewRecord,
+    SignatureState, Snapshot, SourceConfig, SourceSignatureFormat, VerificationState,
+    VersionRecord,
 };
 
 /// Evidence for a newer verified candidate. Informational only: it never
@@ -116,9 +119,12 @@ pub(super) fn assess_install(
     let Some(source) = sources.get(&current.source_id) else {
         return PluginUpdateAssessment::without_update(plugin_id, UpdateStatus::UntrustedSource);
     };
+    // Feed sources are anchored by their fixed HTTPS directory URL, not by an
+    // administrator-supplied trusted key. Custom sources still require keys.
+    let feed_kind = FeedKind::from_url(&source.url);
     if source.id != current.source_id
-        || source.trusted_keys.is_empty()
-        || !trusted_keys_valid(&source.trusted_keys)
+        || (feed_kind.is_none()
+            && (source.trusted_keys.is_empty() || !trusted_keys_valid(&source.trusted_keys)))
     {
         return PluginUpdateAssessment::without_update(plugin_id, UpdateStatus::UntrustedSource);
     }
@@ -127,6 +133,9 @@ pub(super) fn assess_install(
     };
     if snapshot.source_revision != source.revision {
         return PluginUpdateAssessment::without_update(plugin_id, UpdateStatus::SnapshotStale);
+    }
+    if let Some(discovery) = &snapshot.upstream_discovery {
+        return assess_feed_install(install, current, source, snapshot, discovery);
     }
     let Some(entry) = snapshot
         .entries
@@ -192,6 +201,164 @@ pub(super) fn assess_install(
         UpdateStatus::UpToDate
     };
     PluginUpdateAssessment::without_update(plugin_id, status)
+}
+
+/// Assess an install whose source snapshot came from an official/community
+/// feed. Discovery candidates are digest-pinned unsigned packages, so a newer
+/// release only counts once its exact preview exists with matching evidence.
+/// Scheduled tasks stay on the custody path and are not assessed here.
+fn assess_feed_install(
+    install: &InstallRecord,
+    current: &VersionRecord,
+    source: &SourceConfig,
+    snapshot: &Snapshot,
+    discovery: &UpstreamDiscovery,
+) -> PluginUpdateAssessment {
+    let plugin_id = install.plugin_id.as_str();
+    let Some(package) = discovery
+        .packages
+        .iter()
+        .find(|package| package.id == plugin_id)
+    else {
+        return PluginUpdateAssessment::without_update(plugin_id, UpdateStatus::NotInCatalog);
+    };
+    if !package.enabled || package.status != DiscoveryStatus::ListedOnly {
+        return PluginUpdateAssessment::without_update(plugin_id, UpdateStatus::NotInCatalog);
+    }
+    let Some(category) = Category::read_family(&package.family) else {
+        return PluginUpdateAssessment::without_update(plugin_id, UpdateStatus::NotInCatalog);
+    };
+    if category == Category::ScheduledTask {
+        return PluginUpdateAssessment::without_update(plugin_id, UpdateStatus::NotInCatalog);
+    }
+    if category != current.category {
+        return PluginUpdateAssessment::without_update(plugin_id, UpdateStatus::IdentityMismatch);
+    }
+    let mut has_newer_release = false;
+    let mut undetermined = false;
+    let mut best: Option<(&DiscoveryArtifact, &PreviewRecord)> = None;
+    for release in &package.releases {
+        let Some(artifact) = release.artifact.as_ref() else {
+            continue;
+        };
+        match crate::update::compare_versions(&artifact.version, &current.version) {
+            Some(1) => {
+                has_newer_release = true;
+                let key = preview_key(&source.id, plugin_id, &artifact.version);
+                let Some(preview) = previews.get(&key) else {
+                    continue;
+                };
+                if release
+                    .asset_url(discovery.feed_kind, &package.id)
+                    .is_none()
+                {
+                    continue;
+                }
+                if !verified_feed_candidate(
+                    plugin_id,
+                    source,
+                    snapshot,
+                    category,
+                    discovery.feed_kind,
+                    release,
+                    artifact,
+                    preview,
+                ) {
+                    continue;
+                }
+                let replace = match best {
+                    None => true,
+                    Some((existing, _)) => {
+                        crate::update::compare_versions(&artifact.version, &existing.version)
+                            == Some(1)
+                    }
+                };
+                if replace {
+                    best = Some((artifact, preview));
+                }
+            }
+            Some(_) => {}
+            None => undetermined = true,
+        }
+    }
+    if let Some((artifact, preview)) = best {
+        return PluginUpdateAssessment {
+            plugin_id: plugin_id.to_owned(),
+            status: UpdateStatus::Updatable,
+            update: Some(PluginUpdateCandidate {
+                current_version: current.version.clone(),
+                candidate_version: artifact.version.clone(),
+                source_id: source.id.clone(),
+                archive_sha256: artifact.sha256.clone(),
+                archive_bytes: artifact.size,
+                already_approved: already_approved_feed(install, &source.id, artifact, preview),
+            }),
+        };
+    }
+    let status = if has_newer_release {
+        UpdateStatus::UnverifiedCandidate
+    } else if undetermined {
+        UpdateStatus::Undetermined
+    } else {
+        UpdateStatus::UpToDate
+    };
+    PluginUpdateAssessment::without_update(plugin_id, status)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verified_feed_candidate(
+    plugin_id: &str,
+    source: &SourceConfig,
+    snapshot: &Snapshot,
+    category: Category,
+    feed_kind: FeedKind,
+    release: &DiscoveredRelease,
+    artifact: &DiscoveryArtifact,
+    preview: &PreviewRecord,
+) -> bool {
+    release.asset_url(feed_kind, plugin_id).is_some()
+        && preview.source_id.as_str() == source.id.as_str()
+        && preview.plugin_id.as_str() == plugin_id
+        && preview.version.as_str() == artifact.version.as_str()
+        && preview.source_revision == source.revision
+        && preview.snapshot_revision == snapshot.revision
+        && preview.catalog_sha256.as_str() == snapshot.catalog_sha256.as_str()
+        && preview.signature_format == SourceSignatureFormat::DetachedZipSha256
+        && preview.feed_candidate
+        && preview.verification_state == VerificationState::Unsigned
+        && preview.signature_state == SignatureState::Unsigned
+        && preview.digest_state == DigestState::Matched
+        && matches!(
+            preview.module_digest_state,
+            ModuleDigestState::MatchedCatalog | ModuleDigestState::ComputedBinding
+        )
+        && preview.layout_findings.is_empty()
+        && preview.permissions.is_some()
+        && preview.permissions_digest.is_some()
+        && preview.archive_sha256.as_deref() == Some(artifact.sha256.as_str())
+        && preview.archive_bytes == Some(artifact.size)
+        && preview.module_sha256.is_some()
+        && preview.module_bytes.is_some()
+        && preview.category == category
+        && preview.package_kind.as_str() == category.package_kind_name()
+        && preview.target.as_str() == artifact.target.as_str()
+}
+
+fn already_approved_feed(
+    install: &InstallRecord,
+    source_id: &str,
+    artifact: &DiscoveryArtifact,
+    preview: &PreviewRecord,
+) -> bool {
+    let Some(existing) = install.versions.get(&artifact.version) else {
+        return false;
+    };
+    existing.version.as_str() == artifact.version.as_str()
+        && existing.source_id.as_str() == source_id
+        && existing.archive_sha256.as_str() == artifact.sha256.as_str()
+        && existing.archive_bytes == artifact.size
+        && preview.module_sha256.as_deref() == Some(existing.module_sha256.as_str())
+        && check_approval(existing).is_ok()
 }
 
 fn verified_candidate(
@@ -333,6 +500,7 @@ mod tests {
             permissions_digest: Some(permissions_digest()),
             layout_findings: Vec::new(),
             verified_at_utc_ms: 1,
+            feed_candidate: false,
         }
     }
 

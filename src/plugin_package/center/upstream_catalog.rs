@@ -63,6 +63,112 @@ pub(crate) struct DiscoveryArtifact {
     pub(crate) target: String,
     pub(crate) sha256: String,
     pub(crate) size: u64,
+    /// Exact feed download URL captured (and validated) at refresh time.
+    /// Absent in snapshots recorded before feed downloads were resolvable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) asset_url: Option<String>,
+}
+
+impl DiscoveredRelease {
+    /// Exact download URL for an installable feed asset. Official assets use
+    /// the fixed CDN delivery path (also derived for older snapshots);
+    /// community assets must carry the URL validated when the snapshot was
+    /// refreshed.
+    pub(super) fn asset_url(&self, feed_kind: FeedKind, package_id: &str) -> Option<String> {
+        let artifact = self.artifact.as_ref()?;
+        match feed_kind {
+            FeedKind::Official => official_delivery_url(
+                package_id,
+                &self.release_ref,
+                &artifact.version,
+                &artifact.target,
+            ),
+            FeedKind::CommunityNativeV1 | FeedKind::CommunityNativeV2 => {
+                let url = artifact.asset_url.as_deref()?;
+                validate_community_asset_url(feed_kind, url).then(|| url.to_owned())
+            }
+        }
+    }
+}
+
+const FEED_ARTIFACT_HOST: &str = "agent2api.dev";
+
+fn official_delivery_url(
+    id: &str,
+    release_ref: &str,
+    version: &str,
+    target: &str,
+) -> Option<String> {
+    if !super::valid_id_like(id)
+        || !super::official_task::segment(release_ref)
+        || !super::super::valid_version(version)
+        || !matches!(target, "wasm32-unknown-unknown" | "task-script")
+    {
+        return None;
+    }
+    Some(format!(
+        "https://{FEED_ARTIFACT_HOST}/downloads/plugins/{id}/{release_ref}/{id}-{version}-{target}.zip"
+    ))
+}
+
+fn validate_community_asset_url(feed_kind: FeedKind, raw: &str) -> bool {
+    let expected_path = match feed_kind {
+        FeedKind::CommunityNativeV1 => "/api/plugins/community-wasm/download",
+        FeedKind::CommunityNativeV2 => "/api/plugins/community-plugins/download",
+        FeedKind::Official => return false,
+    };
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.as_str() != raw
+        || parsed.scheme() != "https"
+        || parsed.host_str() != Some(FEED_ARTIFACT_HOST)
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != expected_path
+    {
+        return false;
+    }
+    let mut repo = false;
+    let mut tag = false;
+    let mut asset = false;
+    for (key, value) in parsed.query_pairs() {
+        if value.is_empty() {
+            continue;
+        }
+        match key.as_ref() {
+            "repo" => repo = true,
+            "tag" => tag = true,
+            "asset" => asset = true,
+            _ => {}
+        }
+    }
+    repo && tag && asset
+}
+
+fn validated_community_url(
+    feed_kind: FeedKind,
+    raw: &str,
+    tag: &str,
+    name: &str,
+) -> Option<String> {
+    let parsed = url::Url::parse(raw).ok()?;
+    let normalized = parsed.to_string();
+    if !validate_community_asset_url(feed_kind, &normalized) {
+        return None;
+    }
+    let mut tag_match = false;
+    let mut asset_match = false;
+    for (key, value) in parsed.query_pairs() {
+        match key.as_ref() {
+            "tag" => tag_match = value == tag,
+            "asset" => asset_match = value == name,
+            _ => {}
+        }
+    }
+    (tag_match && asset_match).then_some(normalized)
 }
 
 impl FeedKind {
@@ -196,7 +302,7 @@ impl FeedKind {
         let release_ref = bounded_text(value.get(tag_field))?;
         let artifact = category.and_then(|category| {
             if self != Self::Official {
-                return native_artifact(category, value);
+                return native_artifact(self, id, category, value);
             }
             let raw = value
                 .get("assets")?
@@ -204,7 +310,7 @@ impl FeedKind {
                 .filter(|list| list.len() <= 32)?;
             let mut matched = raw
                 .iter()
-                .filter_map(|asset| official_artifact(id, category, asset));
+                .filter_map(|asset| official_artifact(id, release_ref, category, asset));
             let first = matched.next()?;
             matched.next().is_none().then_some(first)
         });
@@ -249,26 +355,55 @@ fn bounded_text(value: Option<&Value>) -> Option<&str> {
         .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
 }
 
-fn official_artifact(id: &str, category: Category, value: &Value) -> Option<DiscoveryArtifact> {
+fn official_artifact(
+    id: &str,
+    release_ref: &str,
+    category: Category,
+    value: &Value,
+) -> Option<DiscoveryArtifact> {
     let name = bounded_text(value.get("name"))?;
     let prefix = format!("{id}-");
     let suffix = format!("-{}.zip", category.target());
     let version = name.strip_prefix(&prefix)?.strip_suffix(&suffix)?;
     let digest = value.get("digest")?.as_str()?.strip_prefix("sha256:")?;
-    artifact(category, version, value.get("size")?, digest)
+    let expected = official_delivery_url(id, release_ref, version, category.target())?;
+    // A declared download URL, when present, must be the exact canonical
+    // delivery path; anything else is not admitted as a feed candidate.
+    if let Some(url) = value.get("browser_download_url").and_then(Value::as_str) {
+        if url != expected {
+            return None;
+        }
+    }
+    let mut artifact = artifact(category, version, value.get("size")?, digest)?;
+    artifact.asset_url = Some(expected);
+    Some(artifact)
 }
 
-fn native_artifact(category: Category, release: &Value) -> Option<DiscoveryArtifact> {
+fn native_artifact(
+    feed_kind: FeedKind,
+    id: &str,
+    category: Category,
+    release: &Value,
+) -> Option<DiscoveryArtifact> {
     let declared = release.get("asset")?.as_object()?;
     if declared.get("target")?.as_str()? != category.target() {
         return None;
     }
-    artifact(
+    let version = release.get("version")?.as_str()?;
+    let tag = bounded_text(release.get("tag"))?;
+    let name = bounded_text(declared.get("name"))?;
+    if name != format!("{id}-{version}-{}.zip", category.target()) {
+        return None;
+    }
+    let url = declared.get("url")?.as_str()?;
+    let mut artifact = artifact(
         category,
-        release.get("version")?.as_str()?,
+        version,
         declared.get("size")?,
         declared.get("sha256")?.as_str()?,
-    )
+    )?;
+    artifact.asset_url = Some(validated_community_url(feed_kind, url, tag, name)?);
+    Some(artifact)
 }
 
 fn artifact(
@@ -319,7 +454,9 @@ mod tests {
                             "name": format!("previously-unknown-provider-{version}-wasm32-unknown-unknown.zip"),
                             "size": 203,
                             "digest": format!("sha256:{HASH}"),
-                            "browser_download_url": "https://not-a-download-target.example/unused.zip"
+                            "browser_download_url": format!(
+                                "https://agent2api.dev/downloads/plugins/previously-unknown-provider/any-release-tag-{version}/previously-unknown-provider-{version}-wasm32-unknown-unknown.zip"
+                            )
                         },
                         {
                             "name": format!("previously-unknown-provider-{version}-wasm32-unknown-unknown.zip.sha256"),
@@ -334,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn official_snapshot_discovery_refresh_is_not_installable_and_preserves_last_good() {
+    fn official_snapshot_discovery_refresh_resolves_exact_download_and_preserves_last_good() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileStore::open(dir.path().to_owned()).unwrap();
         let registry = Registry::new(&store).unwrap();
@@ -377,7 +514,13 @@ mod tests {
         let artifact = package.releases[0].artifact.as_ref().unwrap();
         assert_eq!(artifact.version, "7.1.3");
         assert_eq!(artifact.sha256, HASH);
-        assert!(registry
+        assert_eq!(
+            artifact.asset_url.as_deref(),
+            Some(
+                "https://agent2api.dev/downloads/plugins/previously-unknown-provider/any-release-tag-7.1.3/previously-unknown-provider-7.1.3-wasm32-unknown-unknown.zip"
+            )
+        );
+        let target = registry
             .prepare_verify(
                 "upstream".to_owned(),
                 VerifyInput {
@@ -387,7 +530,10 @@ mod tests {
                     expected_snapshot_revision: first.revision,
                 },
             )
-            .is_err());
+            .unwrap();
+        assert_eq!(target.asset_url(), artifact.asset_url.as_deref().unwrap());
+        assert_eq!(target.declared_sha256, HASH);
+        assert!(target.feed_candidate);
         let repeat = registry
             .record_refresh(prepare(), &current, "admin-a".to_owned())
             .unwrap()
@@ -443,15 +589,27 @@ mod tests {
             "version": "8.2.0",
             "tag": "v8.2.0",
             "asset": {
+                "name": "future-community-8.2.0-wasm32-unknown-unknown.zip",
+                "url": "https://agent2api.dev/api/plugins/community-wasm/download?repo=owner%2Ffuture-community&tag=v8.2.0&asset=future-community-8.2.0-wasm32-unknown-unknown.zip",
                 "size": 345,
                 "target": "wasm32-unknown-unknown",
                 "sha256": HASH
             },
         });
-        for (kind, schema) in [
-            (FeedKind::CommunityNativeV1, 1),
-            (FeedKind::CommunityNativeV2, 2),
+        for (kind, schema, url) in [
+            (
+                FeedKind::CommunityNativeV1,
+                1,
+                "https://agent2api.dev/api/plugins/community-wasm/download?repo=owner%2Ffuture-community&tag=v8.2.0&asset=future-community-8.2.0-wasm32-unknown-unknown.zip",
+            ),
+            (
+                FeedKind::CommunityNativeV2,
+                2,
+                "https://agent2api.dev/api/plugins/community-plugins/download?repo=owner%2Ffuture-community&tag=v8.2.0&asset=future-community-8.2.0-wasm32-unknown-unknown.zip",
+            ),
         ] {
+            let mut release = release.clone();
+            release["asset"]["url"] = json!(url);
             let catalog = json!({
                 "plugins": [{
                     "id": "future-community",
@@ -466,7 +624,13 @@ mod tests {
             assert_eq!(discovery.packages.len(), 1);
             let only = &discovery.packages[0].releases;
             assert_eq!(only.len(), 1);
-            assert_eq!(only[0].artifact.as_ref().unwrap().version, "8.2.0");
+            let artifact = only[0].artifact.as_ref().unwrap();
+            assert_eq!(artifact.version, "8.2.0");
+            assert_eq!(artifact.asset_url.as_deref(), Some(url));
+            assert_eq!(
+                only[0].asset_url(kind, "future-community").as_deref(),
+                Some(url)
+            );
         }
         assert_eq!(FeedKind::from_url(URL), Some(FeedKind::Official));
         assert_eq!(
@@ -476,6 +640,90 @@ mod tests {
         assert_eq!(
             FeedKind::from_url("https://cdn.agent2api.dev/agent2api/feeds/community/catalog.json"),
             None
+        );
+    }
+
+    #[test]
+    fn feed_artifact_urls_reject_off_canonical_or_foreign_downloads() {
+        // Official: an off-canonical browser_download_url drops the artifact.
+        let official = json!({
+            "schema": 1,
+            "plugins": [{
+                "id": "future-provider",
+                "category": "agent",
+                "protocol": 1,
+                "releases": [{
+                    "tag_name": "v1.2.3",
+                    "assets": [{
+                        "name": "future-provider-1.2.3-wasm32-unknown-unknown.zip",
+                        "size": 203,
+                        "digest": format!("sha256:{HASH}"),
+                        "browser_download_url": "https://elsewhere.example/future-provider-1.2.3-wasm32-unknown-unknown.zip"
+                    }]
+                }]
+            }]
+        });
+        let parsed = FeedKind::Official
+            .parse(official.as_object().unwrap(), 1)
+            .unwrap();
+        assert!(parsed.packages[0].releases[0].artifact.is_none());
+
+        // Community: foreign hosts, wrong feed paths, and mismatched asset/tag
+        // query parameters are not admitted as installable artifacts.
+        for bad_url in [
+            "https://elsewhere.example/api/plugins/community-wasm/download?repo=a&tag=v1.2.3&asset=future-community-1.2.3-wasm32-unknown-unknown.zip",
+            "https://agent2api.dev/api/plugins/community-plugins/download?repo=a&tag=v1.2.3&asset=future-community-1.2.3-wasm32-unknown-unknown.zip",
+            "https://agent2api.dev/api/plugins/community-wasm/download?repo=a&tag=v9.9.9&asset=future-community-1.2.3-wasm32-unknown-unknown.zip",
+            "https://agent2api.dev/api/plugins/community-wasm/download?repo=a&tag=v1.2.3&asset=other-1.2.3-wasm32-unknown-unknown.zip",
+            "https://agent2api.dev/api/plugins/community-wasm/download?tag=v1.2.3&asset=future-community-1.2.3-wasm32-unknown-unknown.zip",
+        ] {
+            let catalog = json!({
+                "plugins": [{
+                    "id": "future-community",
+                    "category": "agent",
+                    "version": "1.2.3",
+                    "tag": "v1.2.3",
+                    "asset": {
+                        "name": "future-community-1.2.3-wasm32-unknown-unknown.zip",
+                        "url": bad_url,
+                        "size": 345,
+                        "target": "wasm32-unknown-unknown",
+                        "sha256": HASH
+                    }
+                }]
+            });
+            let discovery = FeedKind::CommunityNativeV1
+                .parse(catalog.as_object().unwrap(), 1)
+                .unwrap();
+            assert!(
+                discovery.packages[0].releases[0].artifact.is_none(),
+                "{bad_url}"
+            );
+        }
+
+        // Older snapshots without asset_url stay discoverable but cannot be
+        // resolved for community feeds; official feeds derive the fixed path.
+        let release = DiscoveredRelease {
+            release_ref: "v1.2.3".to_owned(),
+            prerelease: false,
+            official_task_delivery: false,
+            artifact: Some(DiscoveryArtifact {
+                version: "1.2.3".to_owned(),
+                target: "wasm32-unknown-unknown".to_owned(),
+                sha256: HASH.to_owned(),
+                size: 345,
+                asset_url: None,
+            }),
+        };
+        assert_eq!(
+            release.asset_url(FeedKind::CommunityNativeV1, "future-community"),
+            None
+        );
+        assert_eq!(
+            release.asset_url(FeedKind::Official, "future-community").as_deref(),
+            Some(
+                "https://agent2api.dev/downloads/plugins/future-community/v1.2.3/future-community-1.2.3-wasm32-unknown-unknown.zip"
+            )
         );
     }
 }
