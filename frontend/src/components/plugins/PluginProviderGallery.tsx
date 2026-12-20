@@ -36,7 +36,7 @@ interface Props {
   searchSeed?: string
 }
 
-const segmentClass = 'rounded-md px-2.5 py-1.5 text-xs hover:bg-control aria-pressed:bg-control aria-pressed:font-semibold'
+const segmentClass = 'plugin-segment rounded-md px-2.5 py-1.5 text-xs hover:bg-control aria-pressed:bg-control aria-pressed:font-semibold'
 
 export function PluginProviderGallery({
   rows, ecosystem, initialEcosystem = 'all', onEcosystemChange,
