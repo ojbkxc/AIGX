@@ -1,6 +1,6 @@
 import { accountErrorKey } from '../lib/accountErrors';
 import QuotaAmount from '../components/QuotaAmount';
-import { useCallback, useState, useEffect } from 'react';
+import { memo, useCallback, useState, useEffect } from 'react';
 import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Copy, ScrollText, UserRound, Wallet } from 'lucide-react';
@@ -25,6 +25,8 @@ import type { OauthAvailabilityMap } from '../types/oauth';
 import './Profile.css';
 
 const { AUTH } = STORAGE_KEYS;
+// Editing the confirmation code should not regenerate the QR matrix.
+const SetupQRCode = memo(QRCode);
 
 interface Me {
   id?: string;
@@ -414,9 +416,9 @@ export default function Profile(): JSX.Element {
           {totpSetup && (
             <>
               <div className="form-group">
-                <label>{t('密钥（Base32）')}</label>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Input value={totpSetup.secret} disabled />
+                <label htmlFor="profile-totp-secret">{t('密钥（Base32）')}</label>
+                <div className="profile-secret">
+                  <Input id="profile-totp-secret" value={totpSetup.secret} disabled />
                   <button
                     type="button"
                     className="btn btn-outline"
@@ -432,12 +434,8 @@ export default function Profile(): JSX.Element {
               {totpSetup.otpauth_uri && (
                 <div className="form-group">
                   <label>{t('扫码录入')}</label>
-                  <div style={{
-                    display: 'inline-flex', padding: 12, background: '#ffffff',
-                    border: '1px solid var(--border-color)', borderRadius: 10,
-                    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.06)', margin: '6px 0 2px',
-                  }}>
-                    <QRCode
+                  <div className="profile-qr">
+                    <SetupQRCode
                       value={totpSetup.otpauth_uri}
                       size={176}
                       bgColor="#ffffff"
