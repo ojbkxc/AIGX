@@ -268,10 +268,21 @@ export default function ModelsBatchTestDialog({
           } else {
             failCount += 1;
             const status = Number(data?.status) || 0;
-            const detail = String(data?.error || (status ? `HTTP ${status}` : tr('本机网关未返回有效响应')));
+            // 只透传后端真实返回的 error_code / status；没返回就留空，不猜不造。
+            const errorCode = typeof data?.error_code === 'string' ? data.error_code.trim() : '';
+            const rawError = data?.error == null ? '' : String(data.error);
+            const detailParts = [errorCode, rawError].filter((part) => part.trim() !== '');
+            // 原错误文案原样保留；HTTP 状态由行内 badge 渲染（httpStatus）。
+            const detail = detailParts.join(' · ')
+              || (status ? '' : tr('本机网关未返回有效响应'));
             setConnMap((prev) => ({
               ...prev,
-              [key]: { status: 'fail', httpStatus: status || null, detail },
+              [key]: {
+                status: 'fail',
+                httpStatus: status || null,
+                errorCode: errorCode || null,
+                detail,
+              },
             }));
           }
         } catch (err) {
@@ -656,6 +667,9 @@ export default function ModelsBatchTestDialog({
                   {connStats.skipped > 0 && (
                     <span className="mm-bt-badge muted">{t('已跳过 {{n}}', { n: connStats.skipped })}</span>
                   )}
+                  {connStats.aborted > 0 && (
+                    <span className="mm-bt-badge muted">{t('已中止 {{n}}', { n: connStats.aborted })}</span>
+                  )}
                   {connStats.active > 0 && (
                     <span className="mm-bt-badge info">{t('测试中 {{n}}', { n: connStats.active })}</span>
                   )}
@@ -686,10 +700,13 @@ export default function ModelsBatchTestDialog({
                   {fpStats.skipped > 0 && (
                     <span className="mm-bt-badge muted">{t('已跳过 {{n}}', { n: fpStats.skipped })}</span>
                   )}
+                  {fpStats.aborted > 0 && (
+                    <span className="mm-bt-badge muted">{t('已中止 {{n}}', { n: fpStats.aborted })}</span>
+                  )}
                   {fpStats.fail > 0 && (
                     <span className="mm-bt-badge err">{t('失败 {{n}}', { n: fpStats.fail })}</span>
                   )}
-                  {finishedCount === 0 && (
+                  {finishedCount === 0 && fpStats.aborted === 0 && (
                     <span className="mm-bt-badge muted">{t('待检测 {{n}}', { n: models.length })}</span>
                   )}
                 </>

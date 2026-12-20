@@ -127,6 +127,11 @@ export function ConnectivityBatchRow({
           {hidden && <span className="mm-bt-hidden-tag">{t('当前筛选隐藏')}</span>}
         </div>
         <div className="mm-bt-badges">
+          {status === 'fail' && typeof state?.httpStatus === 'number' && state.httpStatus > 0 && (
+            <span className="mm-bt-badge muted" data-testid={`batch-http-${key}`}>
+              HTTP {state.httpStatus}
+            </span>
+          )}
           {status === 'ok' ? (
             <span className="mm-badge-ok" data-testid={`batch-status-${key}`}>{t('通过')}</span>
           ) : status === 'fail' ? (
@@ -137,6 +142,8 @@ export function ConnectivityBatchRow({
             <span className="mm-bt-badge info" data-testid={`batch-status-${key}`}>{t('测试中…')}</span>
           ) : status === 'queued' ? (
             <span className="mm-bt-badge muted" data-testid={`batch-status-${key}`}>{t('排队中')}</span>
+          ) : status === 'aborted' ? (
+            <span className="mm-bt-badge muted" data-testid={`batch-status-${key}`}>{t('已中止')}</span>
           ) : preflightHint ? (
             <span className="mm-bt-badge warn" data-testid={`batch-status-${key}`}>{t('不可测')}</span>
           ) : (
@@ -215,6 +222,8 @@ export function FingerprintBatchRow({
             </>
           ) : status === 'queued' ? (
             <span className="mm-bt-badge muted" data-testid={`batch-status-${key}`}>{t('排队中')}</span>
+          ) : status === 'aborted' ? (
+            <span className="mm-bt-badge muted" data-testid={`batch-status-${key}`}>{t('已中止')}</span>
           ) : preflightHint ? (
             <span className="mm-bt-badge warn" data-testid={`batch-status-${key}`}>{t('不可测')}</span>
           ) : (
