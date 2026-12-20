@@ -1,5 +1,5 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, memo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import AliasPricingImpact, { aliasPricingCatalogKey, type AliasImpactBinding } from '../components/AliasPricingImpact';
 import { useTranslation } from 'react-i18next';
@@ -412,6 +412,10 @@ export default function ModelManage(): JSX.Element {
   const matchesModelSearch = useMemo(createModelSearchMatcher, []);
   /** 左栏 provider 搜索（对齐 Agent2API prov-rail 的搜索框；只过滤左栏，不动表格筛选） */
   const [railQuery, setRailQuery] = useState('');
+  const [railOpen, setRailOpen] = useState(false);
+  const [compactLayout] = useState(() => window.matchMedia?.('(max-width: 900px)'));
+  const railToggle = useRef<HTMLButtonElement>(null);
+  const railId = useId();
 
   // 筛选变更即落盘（navKey 分组 / query 搜索同记，对齐 models-filters 的 provider / search）
   useEffect(() => {
@@ -1394,6 +1398,15 @@ export default function ModelManage(): JSX.Element {
     else if (channelFilter !== 'all') setChannelFilter('all');
   };
 
+  const chooseProvider = (key: string): void => {
+    selectNav(key);
+    if (compactLayout?.matches) {
+      setRailQuery('');
+      setRailOpen(false);
+      railToggle.current?.focus();
+    }
+  };
+
   const channelOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const m of view?.models ?? []) {
@@ -2138,10 +2151,41 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
         <div className="mm-layout">
           {/* 左栏：分组导航（对齐 Agent2API prov-rail） */}
           <nav className="mm-rail" aria-label={t('提供商分组')}>
+            <div className="mm-rail-summary">
+              <button
+                ref={railToggle}
+                className="mm-rail-toggle"
+                type="button"
+                aria-controls={railId}
+                aria-expanded={railOpen}
+                onClick={() => setRailOpen((open) => !open)}
+              >
+                <Boxes size={16} aria-hidden="true" />
+                <span>{t('供应商')}</span>
+                <strong className="mm-rail-name">{linkedModelId ? t('全部') : viewTitle}</strong>
+                <ChevronDown size={16} aria-hidden="true" />
+              </button>
+              {(!linkedModelId && navKey !== 'all') && (
+                <button type="button" className="btn btn-sm" onClick={() => chooseProvider('all')}>
+                  {t('清除筛选')}
+                </button>
+              )}
+            </div>
+            <div
+              id={railId}
+              className={railOpen ? 'mm-rail-options open' : 'mm-rail-options'}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && railOpen && compactLayout?.matches) {
+                  event.stopPropagation();
+                  setRailOpen(false);
+                  railToggle.current?.focus();
+                }
+              }}
+            >
             <button
               type="button"
               className={`mm-rail-item${navKey === 'all' ? ' active' : ''}`}
-              onClick={() => selectNav('all')}
+              onClick={() => chooseProvider('all')}
             >
               <span className="mm-mono mute">
                 <Boxes size={13} />
@@ -2172,7 +2216,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   key={c.id}
                   type="button"
                   className={`mm-rail-item${navKey === `ch:${c.id}` ? ' active' : ''}`}
-                  onClick={() => selectNav(`ch:${c.id}`)}
+                  onClick={() => chooseProvider(`ch:${c.id}`)}
                   title={`${c.name} · ${c.count} ${t('个模型')}`}
                 >
                   <span
@@ -2201,7 +2245,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   key={p.id}
                   type="button"
                   className={`mm-rail-item${navKey === `pv:${p.id}` ? ' active' : ''}`}
-                  onClick={() => selectNav(`pv:${p.id}`)}
+                  onClick={() => chooseProvider(`pv:${p.id}`)}
                   title={`${p.label} · ${p.total} ${t('个模型')}`}
                 >
                   <span
@@ -2222,6 +2266,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
             <button type="button" className="mm-rail-add" onClick={openAddModel}>
               <Plus size={12} /> {t('新建自定义模型')}
             </button>
+            </div>
           </nav>
 
           {/* 右侧面板 */}
@@ -2336,6 +2381,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
 
             {/* 第二行：筛选 */}
             <FilterDisclosure
+              defaultOpen={!compactLayout?.matches}
               onResetAdvanced={() => {
                 setStateFilter('all');
                 setVisibilityFilter('visible');

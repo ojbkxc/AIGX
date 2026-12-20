@@ -17,6 +17,12 @@ import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
 const dataRows = (page: import('@playwright/test').Page) =>
   page.locator('.mm-table tbody tr:not(.mm-tr-group):not(.mm-tr-more)');
 
+async function openProviders(page: import('@playwright/test').Page) {
+  const toggle = page.locator('.mm-rail-toggle');
+  await expect(toggle).toBeAttached();
+  if (await toggle.isVisible() && await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+}
+
 test.describe('模型管理', () => {
   test.beforeEach(async ({ page }) => {
     await loginAsAdmin(page, { sessions: [] });
@@ -27,6 +33,13 @@ test.describe('模型管理', () => {
   test('左栏分两段：供应商 / 自定义提供商（账号池分段已随账号池下线删除）', async ({ page, pageErrors }) => {
     const rail = page.locator('.mm-rail');
     await expect(rail).toBeVisible();
+    if (page.viewportSize()!.width <= 900) {
+      await expect(rail.locator('.mm-rail-options')).toBeHidden();
+      await expect(page.locator('.mm-search input').first()).toBeVisible();
+      await expect(page.locator('.mm-filters')).toBeHidden();
+    }
+    await openProviders(page);
+    await expect(rail.locator('.mm-rail-item').first()).toBeVisible();
 
     // 两个分段标题都在；账号池提供商分段已随账号池功能下线删除
     await expect(rail).toContainText('供应商');
@@ -49,6 +62,7 @@ test.describe('模型管理', () => {
 
   test('点渠道供应商只显示该渠道的模型', async ({ page, pageErrors }) => {
     // lxchat-glm 只承载 glm-4.7-flash
+    await openProviders(page);
     await page.locator('.mm-rail-item', { hasText: 'lxchat-glm' }).click();
     await expect(dataRows(page)).toHaveCount(1);
     await expect(page.locator('.mm-table')).toContainText('glm-4.7-flash');
@@ -93,10 +107,12 @@ test.describe('模型管理', () => {
 
   test('点击左栏分组只显示该组模型', async ({ page, pageErrors }) => {
     // backup-channel 是 unpriced-model 的唯一归属渠道（account 型 provider 已不进左栏）
+    await openProviders(page);
     await page.locator('.mm-rail-item', { hasText: 'backup-channel' }).click();
     await expect(dataRows(page)).toHaveCount(1);
     await expect(page.locator('.mm-table')).toContainText('unpriced-model');
 
+    await openProviders(page);
     await page.locator('.mm-rail-item', { hasText: '全部' }).click();
     await expect(dataRows(page)).toHaveCount(3);
 
@@ -119,6 +135,7 @@ test.describe('模型管理', () => {
   });
 
   test('状态筛选「有映射」只显示带别名的行', async ({ page, pageErrors }) => {
+    if (page.viewportSize()!.width <= 900) await page.locator('.filter-disclosure-toggle').first().click();
     await page.locator('.mm-seg-btn', { hasText: '有映射' }).click();
     await expect(dataRows(page)).toHaveCount(1);
     await expect(page.locator('.mm-table')).toContainText('unpriced-model');
@@ -285,6 +302,7 @@ test.describe('模型管理', () => {
   });
 
   test('模型精确链接优先于历史供应商筛选，不匹配部分 ID', async ({ page }) => {
+    await openProviders(page);
     await page.locator('.mm-rail-item', { hasText: 'backup-channel' }).click();
     await expect(dataRows(page)).toContainText('unpriced-model');
     await page.goto('/model-manage?model=glm-4.7-flash');
@@ -300,6 +318,7 @@ test.describe('模型管理', () => {
 
   test('从渠道跳转后，获取模型跟随当前供应商，不会重新聚焦原渠道', async ({ page }) => {
     // Remember a different sidebar selection before following the provider link.
+    await openProviders(page);
     await page.locator('.mm-rail-item', { hasText: 'backup-channel' }).click();
     await expect(dataRows(page)).toContainText('unpriced-model');
 
@@ -314,6 +333,7 @@ test.describe('模型管理', () => {
     await expect(reviewButton()).toHaveAttribute('aria-expanded', 'true');
     await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
 
+    await openProviders(page);
     await page.locator('.mm-rail-item', { hasText: 'backup-channel' }).click();
     await expect(dataRows(page)).toContainText('unpriced-model');
     await page.getByRole('button', { name: '获取模型', exact: true }).click();
