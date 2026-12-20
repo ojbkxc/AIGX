@@ -959,6 +959,26 @@ impl FileStore {
         }
     }
 
+    /// Local-only registry transaction, used to create and link a private
+    /// model catalog without an orphan record or an intermediate live binding.
+    pub(crate) fn mutate_local_with_linked_snapshot<T, D, F>(
+        &self,
+        key: &str,
+        linked_key: &str,
+        f: F,
+    ) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        D: DeserializeOwned + Serialize,
+        F: FnOnce(Option<T>, Option<D>) -> anyhow::Result<(T, D, AtomicKvWrites)>,
+    {
+        match &self.inner {
+            FileStoreInner::Sqlite(s) => s.mutate_with_linked_snapshot(key, linked_key, f),
+            #[cfg(feature = "postgres")]
+            FileStoreInner::Postgres(_) => anyhow::bail!("local plugin metadata unavailable"),
+        }
+    }
+
     /// Local plugin registry only: strict insert-only audit/snapshot writes,
     /// plus eviction of one prior configuration (never of audit entries).
     pub(crate) fn mutate_with_pruned_history<T, F>(
