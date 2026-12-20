@@ -357,7 +357,7 @@ struct Session {
     failure_code: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Book {
     schema: u8,
@@ -702,6 +702,10 @@ pub(crate) struct AccountView {
 }
 
 impl AccountView {
+    pub(crate) fn channel_id(&self) -> &str {
+        &self.channel_id
+    }
+
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
@@ -795,6 +799,8 @@ pub(crate) struct CreateRequest {
     pub(crate) source_lock: Lock,
     #[serde(default)]
     pub(crate) pre_enroll_account_id: Option<String>,
+    #[serde(default)]
+    pub(crate) expected_pre_enroll_revision: Option<u64>,
 }
 
 pub(crate) struct CreateInput {
@@ -958,9 +964,36 @@ impl<'a> ProviderAccounts<'a> {
         Ok(book.find_account(account_id)?.tenant_id.clone())
     }
 
+    #[cfg(test)]
     pub(crate) fn create(
         &self,
         input: CreateInput,
+        actor: String,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        self.create_inner(input, None, actor, now_ms)
+    }
+
+    pub(crate) fn create_with_mapping_revision(
+        &self,
+        input: CreateInput,
+        expected: Option<u64>,
+        actor: String,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        match (input.pre_enroll_account_id.as_ref(), expected) {
+            (None, None) => self.create_inner(input, None, actor, now_ms),
+            (Some(_), Some(revision)) if revision > 0 => {
+                self.create_inner(input, Some(revision), actor, now_ms)
+            }
+            _ => Err(Refusal::Input.into()),
+        }
+    }
+
+    fn create_inner(
+        &self,
+        input: CreateInput,
+        expected_mapping_revision: Option<u64>,
         actor: String,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
@@ -997,29 +1030,129 @@ impl<'a> ProviderAccounts<'a> {
         };
         let event = audit_event(&account, &actor, "created", json!({}));
         let created_id = account.id.clone();
-        let book =
-            self.store
-                .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
-                    let mut book = prior.unwrap_or_else(Book::new);
-                    book.validate()?;
+        let mapping = account.pre_enroll_account_id.clone();
+        let lock = account.source_lock.clone();
+        let insert = move |prior: Option<Book>| {
+            let mut book = prior.unwrap_or_else(Book::new);
+            book.validate()?;
+            anyhow::ensure!(
+                book.accounts.len() < MAX_ACCOUNTS
+                    && book.accounts.iter().all(|row| row.id != account.id),
+                Refusal::Capacity
+            );
+            let duplicate_pre_enroll =
+                account
+                    .pre_enroll_account_id
+                    .as_deref()
+                    .is_some_and(|pre_enroll_id| {
+                        book.accounts
+                            .iter()
+                            .any(|row| row.pre_enroll_account_id.as_deref() == Some(pre_enroll_id))
+                    });
+            anyhow::ensure!(!duplicate_pre_enroll, Refusal::Conflict);
+            book.accounts.push(account);
+            Ok((book, vec![event]))
+        };
+        let book = if let Some(revision) = expected_mapping_revision {
+            let id = mapping.ok_or(Refusal::Input)?;
+            self.store.mutate_local_with_read_dependency(
+                KEY,
+                super::account_registry::KEY,
+                move |prior, dependency: Option<super::account_registry::Book>| {
+                    let registry = dependency.ok_or(Refusal::Conflict)?;
                     anyhow::ensure!(
-                        book.accounts.len() < MAX_ACCOUNTS
-                            && book.accounts.iter().all(|row| row.id != account.id),
-                        Refusal::Capacity
+                        registry.accepts_provider_binding(&id, revision, &lock)?,
+                        Refusal::Conflict
                     );
-                    let duplicate_pre_enroll = account
-                        .pre_enroll_account_id
-                        .as_deref()
-                        .is_some_and(|pre_enroll_id| {
-                            book.accounts.iter().any(|row| {
-                                row.pre_enroll_account_id.as_deref() == Some(pre_enroll_id)
-                            })
-                        });
-                    anyhow::ensure!(!duplicate_pre_enroll, Refusal::Conflict);
-                    book.accounts.push(account);
-                    Ok((book, vec![event]))
-                })?;
+                    insert(prior)
+                },
+            )?
+        } else {
+            self.store.mutate_with_replace_writes(KEY, insert)?
+        };
         let account = book.find_account(&created_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    /// Repair an unmapped provider account by creating a fresh, unpublished
+    /// model catalog for its exact source. Never adopt an existing catalog,
+    /// transfer a credential, change generation, or write routing state.
+    pub(crate) fn link_private_catalog(
+        &self,
+        account_id: &str,
+        current_channel_provider: &str,
+        input: ActionInput,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            canonical_uuid(account_id)
+                && valid_provider(current_channel_provider)
+                && input.expected_revision > 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        );
+        let provider = current_channel_provider;
+        let book = self.store.mutate_local_with_linked_snapshot(
+            KEY,
+            super::account_registry::KEY,
+            |prior: Option<Book>, registry: Option<super::account_registry::Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                anyhow::ensure!(
+                    !book.sessions.values().any(|session| {
+                        session.account_id == account_id
+                            && effective_session_phase(session, now_ms) == SessionPhase::Pending
+                    }),
+                    Refusal::Conflict
+                );
+                // The live-session check proves any remaining raw pending
+                // sessions for this account are expired. Persist the canonical
+                // terminal state before updating the account's revision.
+                book.cancel_pending_sessions(account_id, SessionPhase::Expired);
+                let account = book
+                    .accounts
+                    .iter_mut()
+                    .find(|account| account.id == account_id)
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    account.revision == input.expected_revision
+                        && account.pre_enroll_account_id.is_none()
+                        && account.status != Status::Revoked
+                        && account.provider == provider,
+                    Refusal::Conflict
+                );
+                let (registry, catalog_id, catalog_event) =
+                    super::account_registry::Book::prepare_private_binding(
+                        registry,
+                        account.source_lock.clone(),
+                        &input.actor,
+                    )
+                    .map_err(|error| {
+                        use super::account_registry::Refusal as CatalogRefusal;
+                        if matches!(
+                            error.downcast_ref::<CatalogRefusal>(),
+                            Some(CatalogRefusal::Capacity)
+                        ) {
+                            anyhow::Error::from(Refusal::Capacity)
+                        } else {
+                            error
+                        }
+                    })?;
+                account.pre_enroll_account_id = Some(catalog_id.clone());
+                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.updated_at_ms = now_ms;
+                let event = audit_event(
+                    account,
+                    &input.actor,
+                    "private_catalog_linked",
+                    json!({ "pre_enroll_account_id": catalog_id }),
+                );
+                book.validate()?;
+                Ok((book, registry, vec![catalog_event, event]))
+            },
+        )?;
+        super::account_registry::invalidate_cached_book(self.store);
+        let account = book.find_account(account_id)?;
         Ok(AccountView::from_book(&book, account, now_ms))
     }
 

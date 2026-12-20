@@ -595,9 +595,12 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     assert.ok(renewed.revision > account.revision, `${label}: revision must advance`);
     return renewed;
   };
-  const createProviderAccount = async (channelId, tenantId, preEnrollAccountId = undefined) => {
+  const createProviderAccount = async (channelId, tenantId, preEnrollment = undefined) => {
     const body = { channel_id: channelId, source_lock: fixture.lock, tenant_id: tenantId };
-    if (preEnrollAccountId) body.pre_enroll_account_id = preEnrollAccountId;
+    if (preEnrollment) {
+      body.pre_enroll_account_id = preEnrollment.id;
+      body.expected_pre_enroll_revision = preEnrollment.revision;
+    }
     const created = await data('POST', '/api/plugins/provider-accounts', body);
     return created.account;
   };
@@ -775,6 +778,22 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(loggedIn.id, lifecycleAccount.id);
   const renewed = await renewAccount(loggedIn, 'provider renew');
   assert.equal(renewed.id, lifecycleAccount.id);
+  const linkPath = `/api/plugins/provider-accounts/${renewed.id}/catalog/link`;
+  const staleLink = await request('POST', linkPath, { expected_revision: loggedIn.revision });
+  assert.equal(staleLink.status, 409);
+  const linked = (await data('POST', linkPath, { expected_revision: renewed.revision })).account;
+  assert.equal(linked.id, renewed.id);
+  assert.equal(linked.status, renewed.status);
+  assert.equal(linked.generation, renewed.generation);
+  assert.deepEqual(linked.credential, renewed.credential);
+  assert.ok(linked.pre_enroll_account_id);
+  assert.ok(linked.revision > renewed.revision);
+  const privateCatalog = (await data('GET', `${preEnrollPath}/${linked.pre_enroll_account_id}/catalog`)).catalog;
+  assert.equal(privateCatalog.published, false);
+  assert.deepEqual(privateCatalog.model_ids, []);
+  const duplicateLink = await request('POST', linkPath, { expected_revision: linked.revision });
+  assert.equal(duplicateLink.status, 409);
+
   log('PASS — 插件源/校验/批准/启用真实装配 runner，供应账号真实 login 轮询/续期且响应不泄密');
 
   // ── 3. Pre-enrollment mapping, real models.refresh sync, failure codes ───
@@ -783,7 +802,21 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(mappedPre.revision, 1);
   assert.equal(mappedPre.status, 'pre_enrolled');
   assert.equal(mappedPre.runtime_authorized, false);
-  const mappedProvider = await createProviderAccount(channel.id, 'tenant-mapped', mappedPre.id);
+  for (const missingPair of [
+    { pre_enroll_account_id: mappedPre.id },
+    { expected_pre_enroll_revision: mappedPre.revision },
+  ]) {
+    const invalidMapping = await request('POST', '/api/plugins/provider-accounts', {
+      channel_id: channel.id, source_lock: fixture.lock, tenant_id: 'tenant-mapped', ...missingPair,
+    });
+    assert.equal(invalidMapping.status, 400);
+  }
+  const staleMapping = await request('POST', '/api/plugins/provider-accounts', {
+    channel_id: channel.id, source_lock: fixture.lock, tenant_id: 'tenant-mapped',
+    pre_enroll_account_id: mappedPre.id, expected_pre_enroll_revision: mappedPre.revision + 1,
+  });
+  assert.equal(staleMapping.status, 409);
+  const mappedProvider = await createProviderAccount(channel.id, 'tenant-mapped', mappedPre);
   assert.equal(mappedProvider.pre_enroll_account_id, mappedPre.id);
   const mappedLoggedIn = await loginActive(mappedProvider.id, mappedProvider.revision, 'mapped provider login');
   assert.equal(mappedLoggedIn.status, 'active');
@@ -861,7 +894,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   // A server-driven model list change resets an approved review to a draft and
   // keeps per-model preflight accurate.
   const resetPre = (await data('POST', preEnrollPath, lock)).account;
-  const resetProvider = await createProviderAccount(channel.id, 'tenant-reset', resetPre.id);
+  const resetProvider = await createProviderAccount(channel.id, 'tenant-reset', resetPre);
   await loginActive(resetProvider.id, resetProvider.revision, 'reset provider login');
   const resetModels = ['deepseek-chat', 'retired-model'];
   const resetAliases = resetModels.map((model_id) => ({ alias: model_id, model_id }));
