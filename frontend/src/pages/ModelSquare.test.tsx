@@ -528,3 +528,98 @@ describe('模型广场 — 上下架 = 广场显示/隐藏文案', () => {
     ).toBeTruthy());
   });
 });
+
+describe('模型广场 — 第三批 A 移动端密度与价格对比', () => {
+  it('视图按钮命名为「模型广场 / 模型列表」；旧持久化值 cards 兼容读作卡片', async () => {
+    localStorage.setItem('mpg:view', 'cards');
+    renderPage();
+    await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
+    const viewGroup = screen.getByRole('group', { name: '视图' });
+    expect(within(viewGroup).getByRole('button', { name: '模型广场' })).toBeTruthy();
+    expect(within(viewGroup).getByRole('button', { name: '模型列表' })).toBeTruthy();
+    fireEvent.click(within(viewGroup).getByRole('button', { name: '模型列表' }));
+    await waitFor(() => expect(document.querySelector('.mpg-table')).toBeTruthy());
+    expect(localStorage.getItem('mpg:view')).toBe('table');
+    // 视图切换 / 能力筛选共享同一份公开定价快照：不重新请求 /api/pricing/public（e2e reads=1 契约）
+    const publicReads = fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/pricing/public')).length;
+    expect(publicReads).toBe(1);
+  });
+
+  it('卡片能力标签：点击筛选 + aria-pressed，再点取消', async () => {
+    localStorage.setItem('mpg:view', 'card');
+    renderPage();
+    await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
+    expect(document.querySelectorAll('.mpg-market-card')).toHaveLength(4);
+    // 能力标签位于 .mpg-market-tags 内的按钮（供 e2e 契约）
+    const card = document.querySelector('[data-model="gpt-4o-mini"]') as HTMLElement;
+    const tag = card.querySelector('.mpg-market-tags button[aria-pressed]') as HTMLButtonElement;
+    expect(tag).toBeTruthy();
+    fireEvent.click(tag);
+    await waitFor(() => expect(document.querySelectorAll('.mpg-market-card')).toHaveLength(1));
+    const pressed = document.querySelector('.mpg-market-tags button[aria-pressed]') as HTMLButtonElement;
+    expect(pressed.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(pressed);
+    await waitFor(() => expect(document.querySelectorAll('.mpg-market-card')).toHaveLength(4));
+  });
+
+  it('卡片「显示模型详情」内联展开调用示例，且「详情」抽屉仍可打开', async () => {
+    localStorage.setItem('mpg:view', 'card');
+    renderPage();
+    await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
+    const card = document.querySelector('[data-model="gpt-4o-mini"]') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: '显示模型详情' }));
+    // tools 能力模型不是 chat 试用模型 → 提供「查看适用的 API 接口」
+    await waitFor(() => expect(within(card).getByRole('link', { name: '查看适用的 API 接口' })).toBeTruthy());
+    expect(within(card).getByRole('link', { name: '查看适用的 API 接口' }).getAttribute('href')).toBe('/keys?tab=api');
+    fireEvent.click(within(card).getByRole('button', { name: '收起模型详情' }));
+    await waitFor(() => expect(within(card).queryByRole('link', { name: '查看适用的 API 接口' })).toBeNull());
+    // chat 能力模型内联展开后可直达调用示例（与 e2e 契约一致）
+    const chatCard = document.querySelector('[data-model="free-demo"]') as HTMLElement;
+    fireEvent.click(within(chatCard).getByRole('button', { name: '显示模型详情' }));
+    await waitFor(() => expect(within(chatCard).getByRole('link', { name: '查看调用示例' })).toBeTruthy());
+    expect(within(chatCard).getByRole('link', { name: '查看调用示例' }).getAttribute('href')).toBe('/keys?model=free-demo');
+    fireEvent.click(within(chatCard).getByRole('button', { name: '收起模型详情' }));
+    // 「详情」抽屉按钮仍独立可用
+    fireEvent.click(within(card).getByRole('button', { name: '详情' }));
+    expect(await screen.findByRole('dialog', { name: 'gpt-4o-mini' })).toBeTruthy();
+  });
+
+  it('卡片对比勾选：data-picked 标记 + 「加入对比」引导文案', async () => {
+    localStorage.setItem('mpg:view', 'card');
+    renderPage();
+    await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
+    const card = document.querySelector('[data-model="gpt-4o-mini"]') as HTMLElement;
+    expect(card.getAttribute('data-picked')).toBeNull();
+    expect(within(card).getByText('加入对比')).toBeTruthy();
+    fireEvent.click(within(card).getByRole('checkbox', { name: '对比 gpt-4o-mini' }));
+    await waitFor(() => expect(card.getAttribute('data-picked')).toBe('true'));
+    fireEvent.click(within(card).getByRole('checkbox', { name: '对比 gpt-4o-mini' }));
+    await waitFor(() => expect(card.getAttribute('data-picked')).toBeNull());
+  });
+
+  it('表格行内的移动端能力标签可筛选（aria-pressed），并带「加入对比」引导', async () => {
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    const row = screen.getByText('gpt-4o-mini').closest('tr') as HTMLElement;
+    expect(within(row).getByText('加入对比')).toBeTruthy();
+    const caps = row.querySelector('.mpg-mobile-caps') as HTMLElement;
+    expect(caps).toBeTruthy();
+    fireEvent.click(within(caps).getByRole('button', { name: '工具调用' }));
+    await waitFor(() => expect(modelOrder()).toEqual(['gpt-4o-mini']));
+    const filteredCaps = screen.getByText('gpt-4o-mini').closest('tr')!.querySelector('.mpg-mobile-caps') as HTMLElement;
+    expect(within(filteredCaps).getByRole('button', { name: '工具调用' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(within(filteredCaps).getByRole('button', { name: '工具调用' }));
+    await waitFor(() => expect(modelOrder().length).toBe(4));
+  });
+
+  it('最小上下文长度筛选生效并可随重置高级筛选清除', async () => {
+    renderPage();
+    await screen.findByText('gpt-4o-mini');
+    const toggle = screen.getByRole('button', { name: '筛选' });
+    if (toggle.getAttribute('aria-expanded') === 'false') fireEvent.click(toggle);
+    fireEvent.change(screen.getByRole('combobox', { name: '最小上下文长度' }), { target: { value: '131072' } });
+    await waitFor(() => expect(modelOrder()).toEqual(['claude-sonnet']));
+    fireEvent.click(screen.getByRole('button', { name: '重置高级筛选' }));
+    await waitFor(() => expect(modelOrder().length).toBe(4));
+  });
+});

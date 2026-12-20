@@ -383,11 +383,11 @@ export function isModelSquareView(value: unknown): value is ModelSquareView {
   return value === 'table' || value === 'card';
 }
 
-/** 读持久化视图：只认 'card'，其余（缺失/非法/存储不可用）回落表格。 */
+/** 读持久化视图：'card'（以及上游旧键值 'cards'）→ 卡片；其余（缺失/非法/存储不可用）回落表格。 */
 export function readPersistedView(): ModelSquareView {
   try {
     const raw = localStorage.getItem(VIEW_STORE_KEY);
-    return raw === 'card' ? 'card' : 'table';
+    return raw === 'card' || raw === 'cards' ? 'card' : 'table';
   } catch {
     return 'table';
   }
