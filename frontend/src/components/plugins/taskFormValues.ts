@@ -10,6 +10,7 @@
 import type { TaskPluginAction, TaskPluginField } from '../../api/taskPlugins';
 
 export type TaskFormManifest = {
+  sourceKey?: string;
   fields: readonly TaskPluginField[];
   actions: readonly TaskPluginAction[];
   statusFields: readonly { key: string; label: string }[];
