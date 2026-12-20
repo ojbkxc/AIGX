@@ -1575,13 +1575,16 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/provider-accounts": {
             "get": op("插件", "列出管理员绑定的上游供应账号、派发资格与登录会话（不含凭据）"),
-            "post": op_body("插件", "把管理员管理的上游账号绑定到插件供应渠道，仅保存来源证据和加密凭据引用", "channel_id, source_lock, optional tenant_id")
+            "post": op_body("插件", "把管理员管理的上游账号绑定到插件供应渠道，仅保存来源证据和加密凭据引用", "channel_id, source_lock, optional tenant_id; optional pre_enroll_account_id with expected_pre_enroll_revision")
         },
         "/api/plugins/provider-accounts/{id}": {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")])
         },
         "/api/plugins/provider-accounts/{id}/login": {
             "post": plugin_provider_account_action_op("开始授权登录（可选 method_index/inputs/mode/locale）；运行器未就绪时返回 runner_unavailable 阻塞")
+        },
+        "/api/plugins/provider-accounts/{id}/catalog/link": {
+            "post": plugin_provider_account_action_op("为尚未关联的供应账号创建新的私有模型目录，不改变凭据、启用状态或路由")
         },
         "/api/plugins/provider-accounts/{id}/login-methods": {
             "get": plugin_provider_account_login_methods_op()
@@ -2216,6 +2219,10 @@ mod tests {
         add("/api/plugins/provider-accounts", &["get", "post"]);
         add("/api/plugins/provider-accounts/{id}", &["get"]);
         add("/api/plugins/provider-accounts/{id}/login", &["post"]);
+        add(
+            "/api/plugins/provider-accounts/{id}/catalog/link",
+            &["post"],
+        );
         add(
             "/api/plugins/provider-accounts/{id}/login-methods",
             &["get"],

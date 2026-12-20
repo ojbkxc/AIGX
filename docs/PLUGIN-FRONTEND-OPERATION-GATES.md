@@ -39,3 +39,9 @@
 Magpie 行为依据：[官方运行时文档](https://github.com/yetone/magpie/blob/main/docs/subsystems/plugin-runtime.md)、[网关中间件文档](https://github.com/yetone/magpie/blob/main/docs/subsystems/gateway-middleware.md)、[社区注册规范](https://github.com/magpie-community/plugins#readme)。A2A 转发的 Magpie 脚本快照全部声明 provider；不能拿它证明 Magpie 的其他扩展类型已支持。架构优先级：先锁定目录/状态与安全只读降级，再交付账号、模型、路由、签到的独立操作收据，最后逐家族接入宿主专属能力。
 
 **回归入口（本次仅源码核对，不代表重新运行）**：在 `frontend` 构建后执行 `npx playwright test e2e/plugin-workspace-navigation.spec.ts e2e/plugin-official-task-custody.spec.ts e2e/upstream-checkin-batch.spec.ts e2e/plugin-account-catalog-methods.spec.ts e2e/plugin-route-impact.spec.ts`。它们运行本地静态站和 API 桩；未测试客户流量、真实账号、第三方执行、计费或生产。
+
+### 供应账号与私有模型目录关联
+
+- 新建供应账号仍允许无映射的旧版调用；若明确选择预登记，`pre_enroll_account_id` 和 `expected_pre_enroll_revision` 必须成对传入。原包锁、状态、修订、唯一性和未配置路由等条件由本地注册表在一次写事务中复核。渠道仍按服务端记录解析，不以浏览器提交的名称为准。
+- 已存在但未关联的供应账号可以显式确认创建全新的私有目录。服务端使用账号当前来源锁，不接受指定其他目录；两份账册与两条审计同时成功或一起回滚。凭据、代际、账号启用状态和路由配置不变。
+- 隔离 HTTP 验证仅使用测试账号和运行器夹具，不代表真实上游已经联通。不要自动对生产旧账号执行补绑。

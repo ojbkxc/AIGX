@@ -529,6 +529,33 @@ impl SqliteStore {
         })
     }
 
+    /// Commit two related local registry books with insert-only audit records.
+    pub(super) fn mutate_with_linked_snapshot<T, D, F>(
+        &self,
+        key: &str,
+        linked_key: &str,
+        f: F,
+    ) -> anyhow::Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        D: DeserializeOwned + Serialize,
+        F: FnOnce(Option<T>, Option<D>) -> anyhow::Result<(T, D, super::AtomicKvWrites)>,
+    {
+        anyhow::ensure!(key != linked_key, "linked snapshot must have its own key");
+        self.mutate_with_conn_writes(key, false, None, |conn, current| {
+            let linked = Self::read_snapshot(conn, linked_key)?;
+            let (next, next_linked, writes) = f(current, linked)?;
+            anyhow::ensure!(
+                writes
+                    .iter()
+                    .all(|(audit_key, _)| audit_key != key && audit_key != linked_key),
+                "audit must not overwrite a registry snapshot"
+            );
+            Self::put_conn(conn, linked_key, &serde_json::to_value(next_linked)?)?;
+            Ok((next, writes))
+        })
+    }
+
     fn read_snapshot<T: DeserializeOwned>(
         conn: &Connection,
         key: &str,
@@ -710,6 +737,48 @@ mod tests {
         store.put("test_key", &"hello").unwrap();
         let val: Option<String> = store.get("test_key").unwrap();
         assert_eq!(val, Some("hello".to_string()));
+    }
+
+    #[test]
+    fn linked_registry_snapshots_and_audit_roll_back_together() {
+        let (_dir, store) = new_test_store();
+        store.put("provider", &1_u64).unwrap();
+        store.put("catalog", &2_u64).unwrap();
+        store.put("occupied-audit", &3_u64).unwrap();
+        let rejected = store.mutate_with_linked_snapshot(
+            "provider",
+            "catalog",
+            |primary: Option<u64>, linked: Option<u64>| {
+                assert_eq!(primary, Some(1));
+                assert_eq!(linked, Some(2));
+                Ok((
+                    4_u64,
+                    5_u64,
+                    vec![
+                        ("first-audit".to_owned(), serde_json::json!(6)),
+                        ("occupied-audit".to_owned(), serde_json::json!(7)),
+                    ],
+                ))
+            },
+        );
+        assert!(rejected.is_err());
+        assert_eq!(store.get::<u64>("provider").unwrap(), Some(1));
+        assert_eq!(store.get::<u64>("catalog").unwrap(), Some(2));
+        assert_eq!(store.get::<u64>("occupied-audit").unwrap(), Some(3));
+        assert_eq!(store.get::<u64>("first-audit").unwrap(), None);
+
+        store
+            .mutate_with_linked_snapshot("provider", "catalog", |_: Option<u64>, _: Option<u64>| {
+                Ok((
+                    4_u64,
+                    5_u64,
+                    vec![("new-audit".to_owned(), serde_json::json!(6))],
+                ))
+            })
+            .unwrap();
+        assert_eq!(store.get::<u64>("provider").unwrap(), Some(4));
+        assert_eq!(store.get::<u64>("catalog").unwrap(), Some(5));
+        assert_eq!(store.get::<u64>("new-audit").unwrap(), Some(6));
     }
 
     #[test]
