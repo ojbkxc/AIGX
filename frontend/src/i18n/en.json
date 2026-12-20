@@ -10517,6 +10517,7 @@
   "pluginGallery.allStatuses": "All statuses",
   "pluginGallery.installed": "Installed",
   "pluginGallery.missing": "Not installed",
+  "pluginGallery.unknownInstall": "Install status unconfirmed",
   "pluginGallery.updatable": "Updatable",
   "pluginGallery.magpieUnavailable": "Magpie catalog is currently unavailable",
   "pluginGallery.empty": "No provider plugins match",
@@ -10696,5 +10697,10 @@
   "该任务插件未声明表单字段。": "This task plugin declares no form fields.",
   "插件元数据不可用，无法显示动态字段。": "Plugin metadata is unavailable; dynamic fields cannot be shown.",
   "操作冲突（409）：{{detail}}": "Conflict (409): {{detail}}",
-  "请刷新后重试": "Please refresh and try again"
+  "请刷新后重试": "Please refresh and try again",
+  "签到计划状态未知": "Check-in schedule status unknown",
+  "每日签到时段已开启": "Daily check-in window enabled",
+  "此账号没有唯一匹配的已发布模型别名。": "No unique published model alias matches this account.",
+  "已定位已发布模型别名：": "Located published model alias:",
+  "无法定位链接指定的账号或模型。": "Could not locate the account or model from this link."
 }
