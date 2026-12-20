@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  Eye, EyeOff, ArrowLeftRight, MoreHorizontal, Search,
+  Eye, EyeOff, ArrowLeftRight, MoreHorizontal, Search, X,
   Pencil, Gauge, Power, PowerOff, Loader2, MessageSquare, RotateCcw, Trash2,
   DollarSign, Cloud, Sparkles, Gem, BrainCircuit, Settings2, Plus,
   Timer, AlertTriangle, Users, KeyRound, Puzzle, Server,
@@ -607,10 +607,18 @@ export const ChannelRow = memo(function ChannelRow({
   registerRow,
 }: ChannelRowProps): JSX.Element {
   const colCls = (key: ChColKey): string => (colVisible[key] ? '' : ' ch-hidden');
-  const mappingEntries = Object.entries(ch.model_mapping || {});
+  // Hover and selection change frequently, but the channel snapshot stays stable.
+  const { mappingCount, mappingTitle, extraModels, keyHealth } = useMemo(() => {
+    const entries = Object.entries(ch.model_mapping || {});
+    return {
+      mappingCount: entries.length,
+      mappingTitle: entries.map(([k, v]) => `${k} → ${v}`).join('\n'),
+      extraModels: ch.models && ch.models.length > 3 ? ch.models.slice(3).join(', ') : '',
+      keyHealth: ch.channel_type === 'account' ? null : summarizeKeyHealth(ch),
+    };
+  }, [ch]);
   const TypeIcon = TYPE_ICONS[ch.channel_type] || Sparkles;
   const models = ch.models || [];
-  const keyHealth = ch.channel_type === 'account' ? null : summarizeKeyHealth(ch);
   const keyCount = keyHealth?.total ?? 0;
   const showHealth = keyHealth !== null && (keyCount > 0 || keyHealth.received > 0);
   const healthCoverage = keyHealth?.total === null
@@ -755,20 +763,20 @@ export const ChannelRow = memo(function ChannelRow({
               {models.length > 3 && (
                 <span
                   className="ch-model-badge ch-models-more"
-                  title={models.slice(3).join(', ')}
+                  title={extraModels}
                 >
                   +{models.length - 3}
                 </span>
               )}
             </div>
           )}
-        {mappingEntries.length > 0 && (
+        {mappingCount > 0 && (
           <div
             className="ch-mapping"
-            title={mappingEntries.map(([k, v]) => `${k} → ${v}`).join('\n')}
+            title={mappingTitle}
           >
             <ArrowLeftRight size={11} />
-            {t('映射')} {mappingEntries.length}
+            {t('映射')} {mappingCount}
           </div>
         )}
       </td>
@@ -1313,7 +1321,9 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
 
   // ── 筛选 / 排序 / 列显隐（对齐 ModelManage 的交互面，全部落 localStorage）──
   // Stale localStorage values must never reach the backend filter parser (HTTP 400).
-  const chFilters = normalizeChannelFilters(getFilter<Record<string, string>>(LS_FILTERS, { state: 'all', kind: 'all', type: 'all', sort: 'default', search: '' }));
+  const [chFilters] = useState(() => normalizeChannelFilters(getFilter<Record<string, string>>(
+    LS_FILTERS, { state: 'all', kind: 'all', type: 'all', sort: 'default', search: '' },
+  )));
   const [search, setSearch] = useState<string>(chFilters.search || '');
   const [stateFilter, setStateFilter] = useState<ChStateFilter>(chFilters.state);
   const [kindFilter, setKindFilter] = useState<ChKindFilter>(chFilters.kind);
@@ -1765,6 +1775,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   };
 
   const selectedRows = useMemo(() => {
+    if (!selected.size) return [];
     if (!serverPaging) return channels.filter((ch) => selected.has(ch.id));
     const lookup = new Map(channels.map((ch) => [ch.id, ch]));
     return [...selected].map((id) => lookup.get(id) ?? { id, name: String(id), base_url: '' });
@@ -1947,6 +1958,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       const fresherIds = new Set([...drawerApplied.current].filter(([, seq]) => seq > request).map(([id]) => id));
       for (const [id, seq] of drawerApplied.current) if (seq <= request) drawerApplied.current.delete(id);
       setChannels((previous) => {
+        if (!fresherIds.size) return items;
         const fresher = new Map(previous.filter((row) => fresherIds.has(row.id)).map((row) => [row.id, row]));
         return items.map((row) => {
           const latest = fresher.get(row.id);
@@ -2452,7 +2464,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
             )}
             {/* 搜索框：服务端模式会合并连续输入 */}
             <div className="channels-search">
-              <Search size={14} />
+              <Search size={16} aria-hidden="true" />
               <input
                 ref={searchRef}
                 placeholder={t('搜索供应商')}
@@ -2469,6 +2481,14 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                   if (e.key === 'Enter') setPage(1);
                 }}
               />
+              {search && !linkedChannelId && (
+                <button type="button" aria-label={t('清除搜索')} onClick={() => {
+                  setSearch('');
+                  searchRef.current?.focus();
+                }}>
+                  <X size={15} aria-hidden="true" />
+                </button>
+              )}
             </div>
 
             {linkedChannelId && (
@@ -2607,11 +2627,12 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
               setPage(1);
             }}
             panelClassName="ch-filters" activeCount={linkedChannelId ? 0 : [stateFilter !== 'all', kindFilter !== 'all', typeFilter !== 'all', sortMode !== 'default'].filter(Boolean).length}>
-            <div className="ch-seg" role="tablist" aria-label={t('状态筛选')}>
+            <div className="ch-seg" role="group" aria-label={t('状态筛选')}>
               {CH_STATE_OPTIONS.map(([v, label]) => (
                 <button
                   key={v}
                   type="button"
+                  aria-pressed={stateFilter === v}
                   className={`ch-seg-btn${stateFilter === v ? ' active' : ''}`}
                   onClick={() => { leaveLinkedChannel(); setStateFilter(v); }}
                 >
@@ -2620,11 +2641,12 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
               ))}
             </div>
             {/* 形态筛选（全部 / API Key / 账号池）：本地过滤，切供应商与账号池两态 */}
-            <div className="ch-seg" role="tablist" aria-label={t('形态筛选')}>
+            <div className="ch-seg" role="group" aria-label={t('形态筛选')}>
               {CH_KIND_OPTIONS.map(([v, label]) => (
                 <button
                   key={v}
                   type="button"
+                  aria-pressed={kindFilter === v}
                   className={`ch-seg-btn${kindFilter === v ? ' active' : ''}`}
                   onClick={() => { leaveLinkedChannel(); setKindFilter(v); }}
                 >
@@ -2632,11 +2654,12 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                 </button>
               ))}
             </div>
-            <div className="ch-seg" role="tablist" aria-label={t('类型筛选')}>
+            <div className="ch-seg" role="group" aria-label={t('类型筛选')}>
               {CH_TYPE_OPTIONS.map(([v, label]) => (
                 <button
                   key={v}
                   type="button"
+                  aria-pressed={typeFilter === v}
                   className={`ch-seg-btn${typeFilter === v ? ' active' : ''}`}
                   onClick={() => { leaveLinkedChannel(); setTypeFilter(v); }}
                 >
@@ -2644,11 +2667,12 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                 </button>
               ))}
             </div>
-            <div className="ch-seg" role="tablist" aria-label={t('排序')}>
+            <div className="ch-seg" role="group" aria-label={t('排序')}>
               {CH_SORT_OPTIONS.map(([v, label]) => (
                 <button
                   key={v}
                   type="button"
+                  aria-pressed={sortMode === v}
                   className={`ch-seg-btn${sortMode === v ? ' active' : ''}`}
                   onClick={() => { leaveLinkedChannel(); setSortMode(v); }}
                 >

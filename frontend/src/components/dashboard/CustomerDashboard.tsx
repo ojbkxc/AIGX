@@ -3,12 +3,13 @@ import { useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, MessageSquare } from 'lucide-react';
+import { Activity, ArrowUpRight, Cable, MessageSquare, Wallet } from 'lucide-react';
 import { api } from '../../api';
 import { getToken } from '../../api/auth-session';
 import { fmtInt, fmtTokenExact, fmtTokens, formatCurrency, formatDateTime } from '../../lib/format';
 import { useQuotaRate } from '../../lib/quotaRate';
 import { readWalletQuota } from '../../lib/wallet-quota';
+import './CustomerDashboard.css';
 import type { DailyTrendRow, OverviewData } from '../../hooks/useDashboard';
 import PageHeader from '../PageHeader';
 import { Button } from '../ui';
@@ -164,10 +165,14 @@ export default function CustomerDashboard(): JSX.Element {
     <div className="dashboard-page customer-home">
       <PageHeader title={t('仪表盘')} subtitle={t('查看我的额度和用量，或接入 API。')} />
       <div className="customer-home-start">
-        <section className="customer-home-card" aria-labelledby="customer-balance-heading">
-          <h2 id="customer-balance-heading">{t('钱包可用额度')}</h2>
+        <section className="customer-home-card customer-wallet" aria-labelledby="customer-balance-heading">
+          <h2 id="customer-balance-heading"><Wallet size={18} aria-hidden="true" />{t('钱包可用额度')}</h2>
           <p className="customer-home-balance">{balanceDisplay}</p>
           {balance !== undefined && <p>{t('不含套餐额度，已扣除在途预留。')}</p>}
+          <div className="customer-home-actions">
+            <Link className="btn btn-primary btn-sm" to="/wallet?tab=topup">{t('钱包充值')}</Link>
+            <Link to="/my-orders">{t('我的订单')}</Link>
+          </div>
           {wallet?.reserved && wallet.reserved !== '0' && (
             <p>{t('在途预留额度')} <QuotaAmount value={wallet.reserved} unit /></p>
           )}
@@ -184,13 +189,9 @@ export default function CustomerDashboard(): JSX.Element {
           {account.isSuccess && finite(account.data.used) && (
             <p>{t('累计已用')} <QuotaAmount value={account.data.used} unit /></p>
           )}
-          <div className="customer-home-actions">
-            <Link className="btn btn-primary btn-sm" to="/wallet?tab=topup">{t('钱包充值')}</Link>
-            <Link to="/my-orders">{t('我的订单')}</Link>
-          </div>
         </section>
         <section className="customer-home-card" aria-labelledby="customer-connect-heading">
-          <h2 id="customer-connect-heading">{t('接入 API')}</h2>
+          <h2 id="customer-connect-heading"><Cable size={18} aria-hidden="true" />{t('接入 API')}</h2>
           <nav className="customer-home-actions customer-connect-path" aria-label={t('接入与用量')}>
             <Link className="btn btn-primary btn-sm" to="/keys">{t('快速接入')}</Link>
             <Link to="/pricing">{t('模型价格')}</Link>
@@ -216,7 +217,7 @@ export default function CustomerDashboard(): JSX.Element {
 
       <section className="customer-home-card" aria-labelledby="customer-usage-heading">
         <div className="customer-usage-header">
-          <h2 id="customer-usage-heading">{t('我的用量')}{range === '1' ? <span className="customer-today-badge" aria-hidden="true">{t('今日')}</span> : null}</h2>
+          <h2 id="customer-usage-heading"><Activity size={18} aria-hidden="true" />{t('我的用量')}{range === '1' ? <span className="customer-today-badge" aria-hidden="true">{t('今日')}</span> : null}</h2>
           <RangeSwitcher range={range} custom={custom} onChange={setRange} onCustomChange={setCustom} />
         </div>
         {usage.isPending && <p role="status">{t('正在读取用量…')}</p>}

@@ -10519,6 +10519,7 @@
   "pluginGallery.allStatuses": "全部状态",
   "pluginGallery.installed": "已安装",
   "pluginGallery.missing": "未安装",
+  "pluginGallery.unknownInstall": "安装状态未确认",
   "pluginGallery.updatable": "可更新",
   "pluginGallery.magpieUnavailable": "Magpie 目录当前不可用",
   "pluginGallery.empty": "没有符合条件的提供商插件",
@@ -10692,5 +10693,10 @@
   "尚未暂存模型草稿。": "尚未暂存模型草稿。",
   "已发布公开名：": "已发布公开名：",
   "发布阻塞：": "发布阻塞：",
-  "刷新目录摘要": "刷新目录摘要"
+  "刷新目录摘要": "刷新目录摘要",
+  "签到计划状态未知": "签到计划状态未知",
+  "每日签到时段已开启": "每日签到时段已开启",
+  "此账号没有唯一匹配的已发布模型别名。": "此账号没有唯一匹配的已发布模型别名。",
+  "已定位已发布模型别名：": "已定位已发布模型别名：",
+  "无法定位链接指定的账号或模型。": "无法定位链接指定的账号或模型。"
 }

@@ -1,5 +1,5 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, memo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import AliasPricingImpact, { aliasPricingCatalogKey, type AliasImpactBinding } from '../components/AliasPricingImpact';
 import { useTranslation } from 'react-i18next';
@@ -382,7 +382,7 @@ export default function ModelManage(): JSX.Element {
   }, [view]);
 
   // ── 筛选（落盘记忆，对齐 Agent2API models-filters） ──
-  const mmFilters = getFilter<Record<string, string>>(LS_FILTERS, { state: 'all', visibility: 'visible', price: 'all', source: 'all', sort: 'default', navKey: 'all', query: '' });
+  const [mmFilters] = useState(() => getFilter<Record<string, string>>(LS_FILTERS, { state: 'all', visibility: 'visible', price: 'all', source: 'all', sort: 'default', navKey: 'all', query: '' }));
   const [navKey, setNavKey] = useState<string>(mmFilters.navKey || 'all');
   const [stateFilter, setStateFilter] = useState<StateFilter>(
     STATE_FILTER_VALUES.includes(mmFilters.state as StateFilter) ? (mmFilters.state as StateFilter) : 'all',
@@ -412,6 +412,10 @@ export default function ModelManage(): JSX.Element {
   const matchesModelSearch = useMemo(createModelSearchMatcher, []);
   /** 左栏 provider 搜索（对齐 Agent2API prov-rail 的搜索框；只过滤左栏，不动表格筛选） */
   const [railQuery, setRailQuery] = useState('');
+  const [railOpen, setRailOpen] = useState(false);
+  const [compactLayout] = useState(() => window.matchMedia?.('(max-width: 900px)'));
+  const railToggle = useRef<HTMLButtonElement>(null);
+  const railId = useId();
 
   // 筛选变更即落盘（navKey 分组 / query 搜索同记，对齐 models-filters 的 provider / search）
   useEffect(() => {
@@ -921,7 +925,7 @@ export default function ModelManage(): JSX.Element {
   };
 
   const selectedRows = useMemo(
-    () => (view?.models ?? []).filter((m) => selected.has(rowKey(m))),
+    () => selected.size ? (view?.models ?? []).filter((m) => selected.has(rowKey(m))) : [],
     [view, selected],
   );
 
@@ -1363,12 +1367,13 @@ export default function ModelManage(): JSX.Element {
 
   /** 面板头统计：总数 / 已启用 / 有映射（对齐 Agent2API mm-meta） */
   const headStats = useMemo(() => {
-    const list = filtered;
-    return {
-      total: list.length,
-      enabled: list.filter((m) => m.enabled).length,
-      mapped: list.filter((m) => (m.alias_entries?.length ?? m.aliases.length) > 0).length,
-    };
+    let enabled = 0;
+    let mapped = 0;
+    for (const model of filtered) {
+      if (model.enabled) enabled++;
+      if ((model.alias_entries?.length ?? model.aliases.length) > 0) mapped++;
+    }
+    return { total: filtered.length, enabled, mapped };
   }, [filtered]);
 
   /** 面板头标题：当前视图名 */
@@ -1393,6 +1398,15 @@ export default function ModelManage(): JSX.Element {
     else if (channelFilter !== 'all') setChannelFilter('all');
   };
 
+  const chooseProvider = (key: string): void => {
+    selectNav(key);
+    if (compactLayout?.matches) {
+      setRailQuery('');
+      setRailOpen(false);
+      railToggle.current?.focus();
+    }
+  };
+
   const channelOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const m of view?.models ?? []) {
@@ -1412,8 +1426,9 @@ export default function ModelManage(): JSX.Element {
   // 视图刷新后清理已不存在的模型 key（模型被删除/下线时不让幽灵选择残留）
   useEffect(() => {
     if (!view) return;
-    const live = new Set(view.models.map(rowKey));
     setSelected((prev) => {
+      if (!prev.size) return prev;
+      const live = new Set(view.models.map(rowKey));
       let changed = false;
       const next = new Set<string>();
       for (const key of prev) {
@@ -1424,12 +1439,19 @@ export default function ModelManage(): JSX.Element {
     });
   }, [view]);
 
-  /** 当前筛选结果对应的 key 集合 + 被筛选隐藏但仍在已选集合里的模型 */
-  const filteredKeySet = useMemo(() => new Set(filtered.map(rowKey)), [filtered]);
+  // 表头各列共用选择统计。无勾选时搜索无需为所有匹配行构建 key 集合。
+  const hasSelection = selected.size > 0;
+  const filteredKeySet = useMemo(
+    () => hasSelection ? new Set(filtered.map(rowKey)) : null,
+    [filtered, hasSelection],
+  );
   const hiddenSelected = useMemo(
-    () => selectedRows.filter((m) => !filteredKeySet.has(rowKey(m))),
+    () => filteredKeySet ? selectedRows.filter((m) => !filteredKeySet.has(rowKey(m))) : [],
     [selectedRows, filteredKeySet],
   );
+  const visibleSelectedCount = selectedRows.length - hiddenSelected.length;
+  const allFilteredChecked = filtered.length > 0 && visibleSelectedCount === filtered.length;
+  const someFilteredChecked = visibleSelectedCount > 0;
 
   const renderHiddenSelectedNotice = (extraClass = ''): JSX.Element | null => {
     if (hiddenSelected.length === 0) return null;
@@ -2018,8 +2040,6 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
       : rateDir === 'desc'
         ? t('倍率降序，点击切换为升序')
         : t('按倍率升序排列');
-    const allFilteredChecked = filtered.length > 0 && filtered.every((r) => selected.has(rowKey(r)));
-    const someFilteredChecked = filtered.some((r) => selected.has(rowKey(r)));
     return (
       <th
         key={col}
@@ -2131,10 +2151,41 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
         <div className="mm-layout">
           {/* 左栏：分组导航（对齐 Agent2API prov-rail） */}
           <nav className="mm-rail" aria-label={t('提供商分组')}>
+            <div className="mm-rail-summary">
+              <button
+                ref={railToggle}
+                className="mm-rail-toggle"
+                type="button"
+                aria-controls={railId}
+                aria-expanded={railOpen}
+                onClick={() => setRailOpen((open) => !open)}
+              >
+                <Boxes size={16} aria-hidden="true" />
+                <span>{t('供应商')}</span>
+                <strong className="mm-rail-name">{linkedModelId ? t('全部') : viewTitle}</strong>
+                <ChevronDown size={16} aria-hidden="true" />
+              </button>
+              {(!linkedModelId && navKey !== 'all') && (
+                <button type="button" className="btn btn-sm" onClick={() => chooseProvider('all')}>
+                  {t('清除筛选')}
+                </button>
+              )}
+            </div>
+            <div
+              id={railId}
+              className={railOpen ? 'mm-rail-options open' : 'mm-rail-options'}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && railOpen && compactLayout?.matches) {
+                  event.stopPropagation();
+                  setRailOpen(false);
+                  railToggle.current?.focus();
+                }
+              }}
+            >
             <button
               type="button"
               className={`mm-rail-item${navKey === 'all' ? ' active' : ''}`}
-              onClick={() => selectNav('all')}
+              onClick={() => chooseProvider('all')}
             >
               <span className="mm-mono mute">
                 <Boxes size={13} />
@@ -2165,7 +2216,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   key={c.id}
                   type="button"
                   className={`mm-rail-item${navKey === `ch:${c.id}` ? ' active' : ''}`}
-                  onClick={() => selectNav(`ch:${c.id}`)}
+                  onClick={() => chooseProvider(`ch:${c.id}`)}
                   title={`${c.name} · ${c.count} ${t('个模型')}`}
                 >
                   <span
@@ -2194,7 +2245,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   key={p.id}
                   type="button"
                   className={`mm-rail-item${navKey === `pv:${p.id}` ? ' active' : ''}`}
-                  onClick={() => selectNav(`pv:${p.id}`)}
+                  onClick={() => chooseProvider(`pv:${p.id}`)}
                   title={`${p.label} · ${p.total} ${t('个模型')}`}
                 >
                   <span
@@ -2215,6 +2266,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
             <button type="button" className="mm-rail-add" onClick={openAddModel}>
               <Plus size={12} /> {t('新建自定义模型')}
             </button>
+            </div>
           </nav>
 
           {/* 右侧面板 */}
@@ -2329,6 +2381,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
 
             {/* 第二行：筛选 */}
             <FilterDisclosure
+              defaultOpen={!compactLayout?.matches}
               onResetAdvanced={() => {
                 setStateFilter('all');
                 setVisibilityFilter('visible');
@@ -2341,7 +2394,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
               panelClassName="mm-filters" activeCount={linkedModelId ? 0 : [stateFilter !== 'all', visibilityFilter !== 'visible', sortMode !== 'default', sourceFilter !== 'all', channelFilter !== 'all', priceFilter !== 'all'].filter(Boolean).length}
               primary={<>
                   <div className="models-search mm-search">
-                    <Search size={13} className="models-search-icon" />
+                    <Search size={16} className="models-search-icon" />
                     <input
                       className="form-input"
                       placeholder={t('搜索模型 ID / 名称 / 映射名 / 来源…')}

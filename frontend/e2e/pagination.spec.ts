@@ -96,6 +96,7 @@ test.describe('分页统一控件（模型管理页）', () => {
     await expect(page.getByLabel('每页条数')).toHaveCount(0);
 
     // 点左栏单个渠道 → 非分组视图：统一页脚出现（共 N 条 / 每页条数 / 跳页）
+    if (page.viewportSize()!.width <= 900) await page.locator('.mm-rail-toggle').click();
     await page.locator('.mm-rail-item', { hasText: 'lxchat-glm' }).click();
     await expect(page.getByText('共 1 条')).toBeVisible();
     await expect(page.getByLabel('每页条数')).toBeVisible();

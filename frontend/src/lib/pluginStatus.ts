@@ -26,7 +26,7 @@ export const PLUGIN_PAGES = {
   accounts: '/channels?tab=provider-accounts',
   preEnrollments: '/channels?tab=plugin-accounts',
   models: '/model-manage',
-  routing: '/routing',
+  routing: '/routing?tab=plugins',
 } as const;
 
 export type NextStep = { path: string; labelKey: string };

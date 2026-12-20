@@ -50,6 +50,7 @@ type AccountView = {
   account_active: boolean;
   capability: Capability;
   plan: Plan;
+  calendar_window?: unknown;
   latest: Occurrence | null;
   history_count: number;
 };
@@ -123,6 +124,40 @@ function isOccurrence(value: unknown): value is Occurrence {
   const verification = object(row.verification);
   return !!verification && VERIFICATIONS.some(outcome => outcome === verification.outcome) &&
     typeof verification.at_utc_ms === 'number';
+}
+
+export function readCheckinSchedule(row: AccountView): {
+  state: 'legacy_active' | 'legacy_disabled' | 'window_active' | 'window_disabled' | 'unconfigured' | 'unknown';
+  timezone?: string;
+  cron?: string;
+} {
+  const legacy = row.plan;
+  const configuredLegacy = legacy.exists && !!legacy.cron.trim() && !!legacy.timezone.trim();
+  const legacyActive = configuredLegacy && legacy.auto_enabled;
+  const legacyDetails = { cron: legacy.cron, timezone: legacy.timezone };
+  if (row.calendar_window === null) {
+    if (!configuredLegacy) return { state: legacy.exists || legacy.auto_enabled ? 'unknown' : 'unconfigured' };
+    return { state: legacyActive ? 'legacy_active' : 'legacy_disabled', ...legacyDetails };
+  }
+  if (row.calendar_window === undefined) {
+    return legacyActive ? { state: 'legacy_active', ...legacyDetails } : { state: 'unknown' };
+  }
+  const calendar = object(row.calendar_window);
+  const window = object(calendar?.window);
+  const next = object(calendar?.next);
+  const start = window?.start_minute;
+  const end = window?.end_minute;
+  if (!calendar || calendar.schema !== 1 || typeof calendar.enabled !== 'boolean' ||
+      typeof calendar.timezone !== 'string' || !calendar.timezone.trim() ||
+      typeof start !== 'number' || !Number.isInteger(start) || start < 0 ||
+      typeof end !== 'number' || !Number.isInteger(end) || end < start || end >= 1440 ||
+      (calendar.enabled
+        ? !next || typeof next.local_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(next.local_date) ||
+          typeof next.at_utc_ms !== 'number' || !Number.isSafeInteger(next.at_utc_ms) ||
+          !Number.isFinite(new Date(next.at_utc_ms).getTime()) || legacy.auto_enabled
+        : calendar.next !== null)) return { state: 'unknown' };
+  if (legacyActive) return { state: 'legacy_active', ...legacyDetails };
+  return { state: calendar.enabled ? 'window_active' : 'window_disabled', timezone: calendar.timezone };
 }
 
 function isAccountView(value: unknown): value is AccountView {
