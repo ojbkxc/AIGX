@@ -7,25 +7,30 @@
     z-index: 149;
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    padding: 3px max(6px, env(safe-area-inset-right)) calc(3px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+    padding: 2px max(6px, env(safe-area-inset-right)) calc(2px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
     border-top: 1px solid var(--border-color);
     background: var(--rail-bg);
   }
 
   .mobile-primary-nav > a {
     min-width: 0;
-    min-height: 48px;
+    min-height: 46px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
+    gap: 1px;
     padding: 0 2px;
     border-radius: 8px;
     color: var(--text-2);
     text-decoration: none;
-    font-size: 11px;
+    font-size: 10.5px;
     line-height: 1.2;
+  }
+
+  .mobile-primary-nav > a > svg {
+    width: 19px;
+    height: 19px;
   }
 
   .mobile-primary-nav > a > span {
@@ -41,8 +46,14 @@
     font-weight: 700;
   }
 
+  .mobile-primary-nav > a:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: -2px;
+  }
+
+  /* 瘦身后的底部导航总高：46px 触控区 + 上下 2px 内边距 + 安全区 = 50px。 */
   .mobile-primary-nav ~ .main-content {
-    --mobile-primary-inset: calc(55px + env(safe-area-inset-bottom));
+    --mobile-primary-inset: calc(50px + env(safe-area-inset-bottom));
     --page-bottom: calc(16px + var(--mobile-primary-inset));
   }
 

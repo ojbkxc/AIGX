@@ -83,6 +83,28 @@ describe('ConfirmDialog onConfirm 失败路径', () => {
   });
 });
 
+describe('ConfirmDialog 移动端/危险操作样式钩子', () => {
+  it('普通确认：底部抽屉覆写类存在，不带危险修饰', () => {
+    renderDialog({ message: '要保存吗' });
+    const overlay = document.querySelector('.modal-overlay');
+    const modal = document.querySelector('.modal');
+    expect(overlay?.className).toContain('confirm-dialog-overlay');
+    expect(modal?.className).toContain('confirm-dialog-modal');
+    expect(modal?.className).not.toContain('confirm-dialog-modal--danger');
+    expect(document.querySelector('.confirm-dialog-icon')).toBeNull();
+  });
+
+  it('危险确认：带危险修饰与警示图标，标题可访问名不变', () => {
+    renderDialog({ message: '要删除吗', title: '删除确认', danger: true });
+    const modal = document.querySelector('.modal');
+    expect(modal?.className).toContain('confirm-dialog-modal--danger');
+    const icon = document.querySelector('.confirm-dialog-icon');
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
+    const heading = screen.getByRole('heading', { name: '删除确认' });
+    expect(heading.id).toBeTruthy();
+  });
+});
+
 describe('ConfirmDialog 与 ui Modal 的层级（UI-AUDIT-2 P1-5）', () => {
   it('Modal 内打开的确认框压在弹窗遮罩之上（「删除点了没反应」回归）', async () => {
     render(

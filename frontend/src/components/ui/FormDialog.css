@@ -3,16 +3,25 @@
    视觉口径对齐 App.css（危险色用 --danger-text 令牌，spin 用全局 keyframes）。 */
 
 .ui-form-dialog-error {
-  background: rgba(239, 68, 68, 0.1);
-  border: 1px solid rgba(239, 68, 68, 0.2);
+  background: var(--danger-soft, rgba(239, 68, 68, 0.1));
+  border: 1px solid color-mix(in srgb, var(--danger-color) 32%, transparent);
   color: var(--danger-text, #f87171);
   padding: 10px 14px;
-  border-radius: 8px;
+  border-radius: var(--r-md, 8px);
   font-size: 12px;
+  line-height: 1.55;
   margin-bottom: 14px;
+  overflow-wrap: anywhere;
 }
 
 .ui-form-dialog-spin {
   animation: spin 0.9s linear infinite;
   vertical-align: -2px;
+}
+
+/* 手机端输入框 16px 防 iOS 自动缩放（字段较多时表单整屏滚动）。 */
+@media (max-width: 767px) {
+  .ui-modal-body .form-input {
+    font-size: 16px;
+  }
 }

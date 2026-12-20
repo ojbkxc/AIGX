@@ -165,76 +165,80 @@ export default function TableColumnSettings({
   };
 
   return (
-    <div className="tbl-colset" ref={panelRef} role="group" aria-label={t('列设置')}>
-      <div className="tbl-colset-grid tbl-colset-head">
-        <span />
-        <span>{t('列名')}</span>
-        <span>{t('显示')}</span>
-        <span>{t('对齐')}</span>
-      </div>
-      <div className="tbl-colset-rows" ref={rowsRef}>
-        {items.map((item) => {
-          const def = defByKey.get(item.key);
-          const locked = def?.locked === true;
-          return (
-            <div
-              key={item.key}
-              data-col-key={item.key}
-              className={`tbl-colset-grid tbl-colset-row${draggingKey === item.key ? ' dragging' : ''}`}
-            >
-              <span
-                className="tbl-colset-grip"
-                role="button"
-                tabIndex={0}
-                onPointerDown={(e) => startDrag(item.key, e)}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowUp') { e.preventDefault(); moveByKeyboard(item.key, -1); }
-                  else if (e.key === 'ArrowDown') { e.preventDefault(); moveByKeyboard(item.key, 1); }
-                  else if (e.key === 'Home') { e.preventDefault(); moveByKeyboard(item.key, 'home'); }
-                  else if (e.key === 'End') { e.preventDefault(); moveByKeyboard(item.key, 'end'); }
-                }}
-                title={t('拖动调整顺序（或聚焦后按上下方向键）')}
-                aria-label={`${t('拖动调整顺序')}：${labelOf(item.key)}`}
+    <>
+      {/* 手机端底部抽屉的遮罩（桌面端 CSS 隐藏）：点遮罩收起面板。 */}
+      <div className="tbl-colset-backdrop" aria-hidden="true" onClick={onClose} />
+      <div className="tbl-colset" ref={panelRef} role="group" aria-label={t('列设置')}>
+        <div className="tbl-colset-grid tbl-colset-head">
+          <span />
+          <span>{t('列名')}</span>
+          <span>{t('显示')}</span>
+          <span>{t('对齐')}</span>
+        </div>
+        <div className="tbl-colset-rows" ref={rowsRef}>
+          {items.map((item) => {
+            const def = defByKey.get(item.key);
+            const locked = def?.locked === true;
+            return (
+              <div
+                key={item.key}
+                data-col-key={item.key}
+                className={`tbl-colset-grid tbl-colset-row${draggingKey === item.key ? ' dragging' : ''}`}
               >
-                <GripVertical size={14} />
-              </span>
-              <span className="tbl-colset-name" title={labelOf(item.key)}>
-                {labelOf(item.key)}
-                {locked && <em className="tbl-colset-locked">{t('锁定')}</em>}
-              </span>
-              <span className="tbl-colset-switch">
-                <input
-                  type="checkbox"
-                  checked={item.visible || locked}
-                  disabled={locked}
-                  onChange={() => toggleVisible(item.key)}
-                  aria-label={`${t('显示')}：${labelOf(item.key)}`}
-                />
-              </span>
-              <span className="tbl-colset-align" role="group" aria-label={`${t('对齐')}：${labelOf(item.key)}`}>
-                {ALIGN_OPTIONS.map((a) => (
-                  <button
-                    key={a.value}
-                    type="button"
-                    className={item.align === a.value ? 'active' : ''}
-                    onClick={() => setAlign(item.key, a.value)}
-                    aria-pressed={item.align === a.value}
-                    title={`${t('对齐')}：${t(a.label)}`}
-                  >
-                    {t(a.label)}
-                  </button>
-                ))}
-              </span>
-            </div>
-          );
-        })}
+                <span
+                  className="tbl-colset-grip"
+                  role="button"
+                  tabIndex={0}
+                  onPointerDown={(e) => startDrag(item.key, e)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowUp') { e.preventDefault(); moveByKeyboard(item.key, -1); }
+                    else if (e.key === 'ArrowDown') { e.preventDefault(); moveByKeyboard(item.key, 1); }
+                    else if (e.key === 'Home') { e.preventDefault(); moveByKeyboard(item.key, 'home'); }
+                    else if (e.key === 'End') { e.preventDefault(); moveByKeyboard(item.key, 'end'); }
+                  }}
+                  title={t('拖动调整顺序（或聚焦后按上下方向键）')}
+                  aria-label={`${t('拖动调整顺序')}：${labelOf(item.key)}`}
+                >
+                  <GripVertical size={14} />
+                </span>
+                <span className="tbl-colset-name" title={labelOf(item.key)}>
+                  {labelOf(item.key)}
+                  {locked && <em className="tbl-colset-locked">{t('锁定')}</em>}
+                </span>
+                <span className="tbl-colset-switch">
+                  <input
+                    type="checkbox"
+                    checked={item.visible || locked}
+                    disabled={locked}
+                    onChange={() => toggleVisible(item.key)}
+                    aria-label={`${t('显示')}：${labelOf(item.key)}`}
+                  />
+                </span>
+                <span className="tbl-colset-align" role="group" aria-label={`${t('对齐')}：${labelOf(item.key)}`}>
+                  {ALIGN_OPTIONS.map((a) => (
+                    <button
+                      key={a.value}
+                      type="button"
+                      className={item.align === a.value ? 'active' : ''}
+                      onClick={() => setAlign(item.key, a.value)}
+                      aria-pressed={item.align === a.value}
+                      title={`${t('对齐')}：${t(a.label)}`}
+                    >
+                      {t(a.label)}
+                    </button>
+                  ))}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+        <div className="tbl-colset-foot">
+          <span className="tbl-colset-tip">{t('拖动手柄调整顺序；双击表头把手还原列宽')}</span>
+          <button type="button" className="tbl-colset-reset" onClick={onReset}>
+            {t('恢复默认')}
+          </button>
+        </div>
       </div>
-      <div className="tbl-colset-foot">
-        <span className="tbl-colset-tip">{t('拖动手柄调整顺序；双击表头把手还原列宽')}</span>
-        <button type="button" className="tbl-colset-reset" onClick={onReset}>
-          {t('恢复默认')}
-        </button>
-      </div>
-    </div>
+    </>
   );
 }

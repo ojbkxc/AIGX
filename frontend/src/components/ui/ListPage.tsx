@@ -134,8 +134,9 @@ export default function ListPage({
   const skeletonNode = skeleton ?? <SkeletonTable columns={6} rows={6} />;
 
   // 错误条：可重试。错误与空态互斥（有错误时不再叠「暂无数据」）。
+  // role="alert"：异步加载失败时读屏即时播报，不等焦点移入。
   const errorNode = error ? (
-    <div className="list-error">
+    <div className="list-error" role="alert">
       <div className="error-message">{error}</div>
       {onRetry && (
         <button type="button" className="btn btn-outline btn-sm" onClick={onRetry}>

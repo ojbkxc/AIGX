@@ -1,0 +1,96 @@
+/* BulkActionBar 原语：选中后吸底展开的统一批量操作条。
+   与 App.css / workspace.css 的 token 对齐；移动端自动避让 MobilePrimaryNav。 */
+
+.ui-bulk-bar {
+  position: sticky;
+  bottom: calc(12px + var(--mobile-primary-inset, 0px));
+  z-index: 40;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--workspace-focus, var(--accent-color)) 35%, var(--border-color));
+  border-radius: var(--r-lg);
+  background: var(--card-bg);
+  color: var(--text-main);
+  box-shadow: var(--shadow-md, var(--shadow));
+  animation: ui-bulk-bar-in 0.18s ease-out;
+}
+
+.ui-bulk-bar-count {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-main);
+}
+
+.ui-bulk-bar-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.ui-bulk-bar-clear:hover {
+  background: var(--hover-bg);
+  color: var(--text-main);
+}
+
+.ui-bulk-bar-clear:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
+.ui-bulk-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+@keyframes ui-bulk-bar-in {
+  from { transform: translateY(8px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@media (max-width: 767px) {
+  .ui-bulk-bar {
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    /* 避让底部主导航 + 刘海屏安全区 */
+    bottom: calc(10px + var(--mobile-primary-inset, 0px) + env(safe-area-inset-bottom));
+  }
+
+  .ui-bulk-bar-count {
+    flex: 1 1 auto;
+  }
+
+  .ui-bulk-bar-clear {
+    min-height: 44px;
+  }
+
+  .ui-bulk-bar-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .ui-bulk-bar-actions > :is(.btn, button) {
+    flex: 1 1 auto;
+    min-height: 44px;
+    justify-content: center;
+  }
+}

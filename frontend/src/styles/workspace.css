@@ -253,3 +253,96 @@
     outline-offset: -2px;
   }
 }
+
+/* ── 第四批共享层：统一工具栏 / 操作栏 / 标题层级 ─────────────────────
+   后台页工具栏的工具类（新页面按需套用；既有页面类名保持不变）：
+   - .ui-toolbar       搜索/筛选/排序/列设置/新增按钮的同一条工具栏
+   - .ui-toolbar-search 占满剩余宽度的搜索框槽
+   - .ui-toolbar-actions 右对齐主操作组（新建/刷新/列设置等）
+   - .ui-action-bar    行内/卡片内的操作按钮组（右对齐、可换行） */
+.ui-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ui-toolbar-search {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ui-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.ui-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+@media (max-width: 767px) {
+  .ui-toolbar {
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .ui-toolbar-search {
+    flex-basis: 100%;
+  }
+
+  .ui-toolbar-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .ui-toolbar-actions > :is(.btn, button),
+  .ui-action-bar > :is(.btn, button) {
+    flex: 1 1 auto;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  /* 移动端标题层级：收紧页头与卡片标题的纵向留白，避免与列表标题重复抢视觉。 */
+  .main-content .page-header {
+    margin-bottom: 14px;
+  }
+
+  .main-content .page-header h1 {
+    font-size: 20px;
+  }
+
+  .main-content .page-header p {
+    margin-top: 2px;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .main-content .card-header,
+  .main-content .section-card-header {
+    padding: 12px 14px;
+  }
+
+  .main-content .card-header h2,
+  .main-content .section-card-header h2 {
+    font-size: 15px;
+  }
+
+  /* 没有 data-col 的单元格不生成空列名标签（避免卡片内多出空行间距）。 */
+  .table-wrapper td:not([data-col])::before {
+    content: none;
+    display: none;
+  }
+}
