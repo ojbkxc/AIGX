@@ -78,6 +78,41 @@ function buttonOf(text: string): HTMLButtonElement {
 }
 
 describe('plugin center lifecycle UI', () => {
+  it.each([false, true])('confirms revision-bound source removal (conflict: %s)', async conflict => {
+    let removed = false;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      switch (String(input)) {
+        case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: removed ? [] : [source] });
+        case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [] });
+        case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        case '/api/plugins/sources/custom':
+          expect(init?.method).toBe('DELETE');
+          expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 1 });
+          if (conflict) return Response.json({ success: false }, { status: 409 });
+          removed = true;
+          return envelope({ mode: 'plugin_source_configuration', removed: true, install_approved: false, runtime_authorized: false, source: { ...source, snapshot: null } });
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    const trigger = await screen.findByRole('button', { name: '移除插件源' });
+    fireEvent.click(trigger);
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    fireEvent.click(trigger);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认移除插件源' }));
+    if (conflict) {
+      expect(await screen.findByText(/无法移除此源/)).toBeTruthy();
+      expect(screen.getByRole('button', { name: '移除插件源' })).toBeTruthy();
+    } else {
+      expect(await screen.findByText('已移除插件源。')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: '移除插件源' })).toBeNull();
+    }
+    expect(fetch.mock.calls.filter(([, init]) => init?.method !== 'GET')).toHaveLength(1);
+  });
+
   it('lists newly discovered upstream releases after explicit server refresh, without offering download or install', async () => {
     const future = {id:'previously-unknown-provider',name:'Future Provider',family:'agent',enabled:true,require_signed:true,status:'listed_only',
       releases:[{release_ref:'vendor-tag-without-guessed-version',prerelease:false,artifact:{version:'2.3.4',target:'wasm32-unknown-unknown',size:203,sha256:digest('f')}}]};

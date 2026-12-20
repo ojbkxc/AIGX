@@ -347,7 +347,7 @@ async function request(path: string, init: RequestInit): Promise<Record<string, 
   return data;
 }
 
-function jsonInit(method: 'POST' | 'PUT', body: unknown): RequestInit {
+function jsonInit(method: 'POST' | 'PUT' | 'DELETE', body: unknown): RequestInit {
   return {
     method, body: JSON.stringify(body),
     headers: { ...authHeaders(), 'Content-Type': 'application/json' },
@@ -388,6 +388,20 @@ export async function savePluginSource(
     throw new Error('Invalid plugin source response');
   }
   return { ...data.source, snapshot: data.source.snapshot ?? null };
+}
+
+export async function removePluginSource(
+  id: string, expectedRevision: number, signal: AbortSignal,
+): Promise<void> {
+  if (!SLUG.test(id) || !positiveInt(expectedRevision)) throw new Error('Invalid plugin source removal input');
+  const data = await request(`${SOURCES_PATH}/${encodeURIComponent(id)}`, {
+    ...jsonInit('DELETE', { expected_revision: expectedRevision }), signal,
+  });
+  if (data.mode !== 'plugin_source_configuration' || data.removed !== true
+      || data.install_approved !== false || typeof data.runtime_authorized !== 'boolean'
+      || !isSource(data.source) || data.source.id !== id || data.source.revision !== expectedRevision) {
+    throw new Error('Invalid plugin source removal response');
+  }
 }
 
 export async function refreshPluginSource(
