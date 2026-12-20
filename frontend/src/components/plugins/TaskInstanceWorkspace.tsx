@@ -5,6 +5,7 @@ import { Button, Input } from '../ui';
 import TaskDynamicForm, { OutcomePanel } from './TaskDynamicForm';
 import {
   applyFormPatch,
+  EMPTY_MANIFEST,
   fieldDefaultValues,
   isFieldVisible,
   isSecretField,
@@ -94,7 +95,7 @@ function cloneDraft(draft: Draft): Draft {
 function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: Gateway }) {
   const { t } = useTranslation();
   const manifest = instance.manifest;
-  const fields = manifest?.fields ?? [];
+  const fields = (manifest ?? EMPTY_MANIFEST).fields;
   const [draft, setDraft] = useState<Draft>(() => cloneDraft(instance.draft));
   const [leaveEmpty, setLeaveEmpty] = useState<readonly string[]>([]);
   const [scrubbedLegacyKeys, setScrubbedLegacyKeys] = useState<readonly string[]>([]);
