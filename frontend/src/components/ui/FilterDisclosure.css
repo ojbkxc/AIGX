@@ -74,6 +74,19 @@
   outline-offset: 2px;
 }
 @media (max-width: 640px) {
-  .filter-disclosure .filter-disclosure-reset { min-height: 44px; }
   .filter-disclosure-bar > * { min-width: 0; }
+}
+
+@media (max-width: 767px) {
+  .filter-disclosure .filter-disclosure-reset { min-height: 44px; }
+  .filter-disclosure-bar > :is(input, select) {
+    min-width: 0;
+    flex: 1 1 150px;
+    font-size: 16px;
+    min-height: 44px;
+  }
+  .filter-disclosure-panel > :is(input, select) {
+    max-width: 100%;
+    min-width: 0;
+  }
 }

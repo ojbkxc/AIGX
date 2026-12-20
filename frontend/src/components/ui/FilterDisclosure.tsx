@@ -16,12 +16,13 @@ interface FilterDisclosureProps {
 }
 
 export default function FilterDisclosure({
-  children, primary, panelClassName, defaultOpen = true, onOpenChange, activeCount = 0, onResetAdvanced,
+  children, primary, panelClassName, defaultOpen, onOpenChange, activeCount = 0, onResetAdvanced,
 }: FilterDisclosureProps) {
   const { t } = useTranslation();
   const id = useId();
   const toggle = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(defaultOpen);
+  // Read the viewport once so rotating the device never discards a manual toggle.
+  const [open, setOpen] = useState(() => defaultOpen ?? !window.matchMedia?.('(max-width: 767px)').matches);
 
   return (
     <div className="filter-disclosure">

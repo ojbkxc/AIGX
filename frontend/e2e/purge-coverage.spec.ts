@@ -109,6 +109,12 @@ async function mockCoverage(page: Page, payload: unknown = COVERAGE): Promise<vo
   );
 }
 
+async function openCoverageFilters(page: Page): Promise<void> {
+  const toggle = page.locator('.filter-disclosure').filter({ has: page.locator('.purge-coverage-toolbar') })
+    .getByRole('button', { name: '筛选', exact: true });
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+}
+
 test.describe('破甲 · 模型套甲总览', () => {
   test('统计一行 + 逐行徽标：已套甲显示怎么套上的，未套甲标出来', async ({ page }) => {
     await loginAsAdmin(page);
@@ -136,6 +142,7 @@ test.describe('破甲 · 模型套甲总览', () => {
     await mockCoverage(page);
     await page.goto('/purge');
 
+    await openCoverageFilters(page);
     await page.getByTestId('purge-coverage-tab-uncovered').click();
     await expect(page.getByTestId('purge-coverage-row')).toHaveCount(1);
     await expect(page.locator('[data-match="none"]')).toBeVisible();
@@ -199,6 +206,7 @@ test.describe('破甲 · 模型套甲总览', () => {
     await expect(page.getByTestId('purge-coverage-weak-count')).toContainText('2');
     await expect(page.getByTestId('purge-coverage-weak-hint')).toBeVisible();
 
+    await openCoverageFilters(page);
     await page.getByTestId('purge-coverage-tab-weak').click();
     await expect(page.getByTestId('purge-coverage-row')).toHaveCount(2);
     await expect(page.locator('[data-match="family"] .purge-coverage-badge')).toHaveClass(/tone-warn/);

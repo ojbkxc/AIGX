@@ -182,12 +182,15 @@ test.describe('破甲预设库 1.0.72', () => {
     await mockPresets(page);
     await gotoPurge(page);
 
-    await page.getByRole('button', { name: /^xAI/ }).click();
+    const vendorFilters = page.locator('.filter-disclosure').filter({ has: page.locator('.purge-preset-chips') });
+    const toggle = vendorFilters.getByRole('button', { name: '筛选', exact: true });
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    await vendorFilters.getByRole('button', { name: /^xAI/ }).click();
     await expect(page.getByTestId('purge-preset-item')).toHaveCount(1);
     await expect(page.getByTestId('purge-preset-item').first()).toContainText('Grok build');
     await expect(page.getByText('共 1 条')).toBeVisible();
 
-    await page.getByRole('button', { name: '全部' }).click();
+    await vendorFilters.getByRole('button', { name: '全部', exact: true }).click();
     await expect(page.getByTestId('purge-preset-item')).toHaveCount(2);
   });
 
