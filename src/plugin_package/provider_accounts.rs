@@ -357,7 +357,7 @@ struct Session {
     failure_code: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Book {
     schema: u8,
