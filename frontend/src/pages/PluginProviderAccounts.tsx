@@ -240,20 +240,28 @@ function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): value 
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 }
 
+function textChars(value: string): string[] {
+  return Array.from(value);
+}
+
+function hasForbiddenControl(chars: string[]): boolean {
+  return chars.some(ch => {
+    const n = ch.charCodeAt(0);
+    return (n < 32 && ch !== '\n' && ch !== '\t') || (n >= 127 && n <= 159);
+  });
+}
+
+// Backend length limits are Unicode scalar counts, not UTF-16 code units.
 function boundedText(value: unknown, max: number): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= max &&
-    !Array.from(value).some(ch => {
-      const n = ch.charCodeAt(0);
-      return (n < 32 && ch !== '\n' && ch !== '\t') || (n >= 127 && n <= 159);
-    });
+  if (typeof value !== 'string' || value.length === 0) return false;
+  const chars = textChars(value);
+  return chars.length <= max && !hasForbiddenControl(chars);
 }
 
 function plainText(value: unknown, max: number): value is string {
-  return typeof value === 'string' && value.length <= max && !value.includes('\0') &&
-    !Array.from(value).some(ch => {
-      const n = ch.charCodeAt(0);
-      return (n < 32 && ch !== '\n' && ch !== '\t') || (n >= 127 && n <= 159);
-    });
+  if (typeof value !== 'string' || value.includes('\0')) return false;
+  const chars = textChars(value);
+  return chars.length <= max && !hasForbiddenControl(chars);
 }
 
 function isLoginOptions(value: unknown): value is LoginFieldOption[] {
@@ -325,7 +333,7 @@ function isLoginMethod(value: unknown): value is LoginMethodInfo {
   if (!row || !integer(row.method_index, 0) ||
       !['oauth', 'api', 'sms', 'desktop'].includes(String(row.kind)) ||
       !boundedText(row.label, 256)) return false;
-  if (row.instructions !== undefined && !boundedText(row.instructions, 1024)) return false;
+  if (row.instructions !== undefined && !plainText(row.instructions, 1024)) return false;
   if (row.unavailable_reason !== undefined && !boundedText(row.unavailable_reason, 1024)) return false;
   if (row.manual_callback !== undefined && typeof row.manual_callback !== 'boolean') return false;
   if (row.callback_input !== undefined && !['url', 'code'].includes(String(row.callback_input))) return false;
@@ -1025,6 +1033,7 @@ export default function PluginProviderAccounts(): JSX.Element {
       setNotice('');
       setMethodsFor(null);
       let methods: LoginMethodInfo[] | null = null;
+      let discoveryError: unknown = null;
       try {
         const data = await request(signal, `${PATH}/${encodeURIComponent(account.id)}/login-methods`);
         if (Array.isArray(data.methods) && data.methods.length > 0 && data.methods.length <= 16 &&
@@ -1032,11 +1041,14 @@ export default function PluginProviderAccounts(): JSX.Element {
             new Set(data.methods.map(method => method.method_index)).size === data.methods.length) {
           methods = data.methods;
         }
-      } catch { /* keep the picker read-only when discovery fails */ }
+      } catch (error) { discoveryError = error; /* keep the picker read-only when discovery fails */ }
       if (signal.aborted) return;
       if (!methods) {
         setMethodsFor(null);
-        setNotice(t('无法确认此账号的登录方式，未开始授权。'));
+        const blockers = object(discoveryError)?.blockers;
+        setNotice(Array.isArray(blockers) && blockers.includes('runner_unavailable')
+          ? t('运行器尚未就绪，无法开始授权登录。')
+          : t('无法确认此账号的登录方式，未开始授权。'));
         return;
       }
       setMethodsFor({ accountId: account.id, revision: account.revision, generation: account.generation, methods });

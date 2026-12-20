@@ -111,7 +111,7 @@ export const ROUTE_REASON_TEXT: Record<string, string> = {
   account_binding_mismatch: '账号绑定不一致',
   catalog_stale: '模型同步已过期，请重新同步或手工暂存',
   validation_missing: '缺少原包运行验收',
-  shared_authority_unavailable: '共享授权存储尚未接入',
+  shared_authority_unavailable: '尚未配置可用路由渠道',
   channel_account_disabled: '路由渠道中的账号已停用',
   not_published: '尚未发布',
   publication_stale: '发布快照已失效',
@@ -135,8 +135,8 @@ const ROUTE_NEXT: Record<string, NextStep> = {
   alias_binding_missing: TO_MODELS,
   account_binding_mismatch: TO_MODELS,
   catalog_stale: TO_MODELS,
-  validation_missing: TO_CENTER,
-  shared_authority_unavailable: TO_CENTER,
+  validation_missing: TO_MODELS,
+  shared_authority_unavailable: TO_ROUTING,
   channel_account_disabled: TO_ROUTING,
   not_published: TO_MODELS,
   publication_stale: TO_MODELS,
@@ -158,7 +158,7 @@ export const PUBLICATION_BLOCKER_TEXT: Record<string, string> = {
   catalog_stale: '模型同步已过期，请重新同步或手工暂存',
   runner_unavailable: '隔离执行器尚未就绪',
   validation_missing: '缺少原包运行验收',
-  shared_authority_unavailable: '共享授权存储尚未接入',
+  shared_authority_unavailable: '尚未配置可用路由渠道',
 };
 
 const BLOCKER_NEXT: Record<string, NextStep> = {
@@ -169,8 +169,8 @@ const BLOCKER_NEXT: Record<string, NextStep> = {
   account_binding_missing: TO_MODELS,
   catalog_stale: TO_MODELS,
   runner_unavailable: TO_CENTER,
-  validation_missing: TO_CENTER,
-  shared_authority_unavailable: TO_CENTER,
+  validation_missing: TO_MODELS,
+  shared_authority_unavailable: TO_ROUTING,
 };
 
 export function blockerLabel(reason: string, t: TFunction): string {

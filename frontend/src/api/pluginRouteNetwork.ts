@@ -30,7 +30,7 @@ export const PUBLICATION_BLOCKER_TEXT = {
   catalog_stale: '模型同步已过期，请重新同步或手工暂存',
   runner_unavailable: '隔离执行器尚未就绪',
   validation_missing: '缺少原包运行验收',
-  shared_authority_unavailable: '共享授权存储尚未接入',
+  shared_authority_unavailable: '尚未配置可用路由渠道',
 } as const;
 export type PublicationBlocker = keyof typeof PUBLICATION_BLOCKER_TEXT;
 

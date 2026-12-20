@@ -259,6 +259,37 @@ describe('plugin account lifecycle', () => {
     expect(approveBody.model_ids).toEqual(['m1']);
     expect(approveBody.aliases).toEqual([{ alias: 'm1', model_id: 'm1' }]);
   });
+
+  it('shows the fixed incomplete sync error instead of a bare stale state', async () => {
+    const source = {
+      id: 'agent2api-wasm-atomcode', version: '0.1.0-beta.2', target: 'wasm32-unknown-unknown',
+      catalog_sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), archive_bytes: 1234,
+    };
+    const account = {
+      id: '00000000-0000-4000-8000-000000000001', instance_id: '00000000-0000-4000-8000-000000000003',
+      revision: 1, status: 'pre_enrolled', runtime_authorized: false, source_lock: source,
+    };
+    const catalog = {
+      instance_id: account.instance_id, account_id: account.id, account_revision: 1,
+      source_lock: source, catalog_revision: 1, model_ids: ['m1'], origin: 'plugin_sync',
+      state: 'draft', approved_model_ids: [], approved_aliases: [], sync_state: 'stale', sync_error: 'incomplete',
+      route_preflight: [{ model_id: 'm1', route_eligible: false, reason: 'model_not_approved' }],
+      publication_blockers: ['model_not_approved', 'catalog_stale'], published: false, customer_visible: false,
+      route_eligible: false, route_version: 0, published_models: [],
+    };
+    const data = (value: unknown) => ({ success: true, data: value });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+      ok: true, status: 200,
+      json: async () => data(url.endsWith('pre-enrollments') ? { accounts: [account] } : { catalog }),
+    })));
+    render(<PluginAccountPreEnrollments />);
+    const row = (await screen.findByText(account.id)).closest('li')!;
+    fireEvent.click(within(row).getByText('模型草稿'));
+    await within(row).findByText('草稿审核状态');
+    const status = within(row).getByText('模型同步状态').nextElementSibling?.textContent;
+    expect(status).toContain('同步已过期');
+    expect(status).toContain('上游模型目录读取未完成，已保留旧草稿并标记过期');
+  });
 });
 
 describe('account model aliases and publication overview', () => {

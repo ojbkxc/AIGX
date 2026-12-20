@@ -10735,5 +10735,10 @@
   "立即执行插件目录检查": "Run plugin catalog check now",
   "Magpie 插件目录与已安装版本检查不在自动维护范围内；相关证据可在插件兼容性页查看。": "Magpie catalog and installed-version checks are outside automatic maintenance; see the plugin compatibility page for related evidence.",
   "当前部署不提供该项自动维护": "This deployment does not offer automatic maintenance for this scope",
-  "查看模型目录、软件更新和插件目录的维护设置及执行记录。": "Review maintenance settings and execution records for model catalogs, software updates and plugin catalogs."
+  "查看模型目录、软件更新和插件目录的维护设置及执行记录。": "Review maintenance settings and execution records for model catalogs, software updates and plugin catalogs.",
+  "上游格式支持": "Upstream format supported",
+  "上游已拒绝": "Rejected upstream",
+  "上游不支持": "Unsupported upstream",
+  "仅检查到新版本，未自动升级；请前往安装管理核验与更新。": "New version detected only; it was not upgraded automatically. Verify and update in Installations.",
+  "单个插件运行器已接入但尚未就绪": "Per-plugin runner attached but not ready yet"
 }

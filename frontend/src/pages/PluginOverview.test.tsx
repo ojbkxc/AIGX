@@ -307,4 +307,116 @@ describe('PluginOverview unified states', () => {
     await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before + 5));
     expect(await screen.findByTestId(`overview-model-${accountId}`)).toBeTruthy();
   });
+
+  it('uses per-install runner flags for exact install state and keeps global flags as a separate scope', async () => {
+    stubFetch(healthyBackend({
+      '/api/plugins/installs': ok({
+        mode: 'plugin_install_state', runner_attached: true, runtime_authorized: false,
+        installs: [
+          { plugin_id: 'ready-plugin', state: 'enabled', revision: 2, active_version: '1.0.0',
+            runner_attached: true, runtime_authorized: true, updatable: false, update_status: 'up_to_date',
+            versions: { '1.0.0': { version: '1.0.0', category: 'agent', installed: true } } },
+          { plugin_id: 'attached-only', state: 'enabled', revision: 2, active_version: '1.0.0',
+            runner_attached: true, runtime_authorized: false, updatable: false, update_status: 'up_to_date',
+            versions: { '1.0.0': { version: '1.0.0', category: 'agent', installed: true } } },
+          { plugin_id: 'not-attached', state: 'enabled', revision: 2, active_version: '1.0.0',
+            runner_attached: false, runtime_authorized: false, updatable: false, update_status: 'up_to_date',
+            versions: { '1.0.0': { version: '1.0.0', category: 'agent', installed: true } } },
+        ],
+      }),
+    }));
+    renderPage();
+    await screen.findByTestId('overview-install-ready-plugin');
+    expect(screen.getByTestId('overview-install-state-ready-plugin').textContent).toBe('已启用');
+    expect(screen.getByTestId('overview-install-state-attached-only').textContent)
+      .toBe('已批准启用 · 运行器未就绪（不参与路由）');
+    expect(screen.getByTestId('overview-install-runner-attached-only').textContent)
+      .toBe('单个插件运行器已接入但尚未就绪');
+    expect(screen.getByTestId('overview-install-state-not-attached').textContent)
+      .toBe('已批准启用 · 运行器未就绪（不参与路由）');
+    expect(screen.queryByTestId('overview-install-runner-not-attached')).toBeNull();
+    expect(screen.queryByTestId('overview-install-runner-ready-plugin')).toBeNull();
+  });
+
+  it('surfaces verified update candidates without claiming an automatic upgrade', async () => {
+    stubFetch(healthyBackend({
+      '/api/plugins/installs': ok({
+        mode: 'plugin_install_state', runner_attached: true, runtime_authorized: true,
+        installs: [{
+          plugin_id: 'updatable-plugin', state: 'enabled', revision: 3, active_version: '1.0.0',
+          runner_attached: true, runtime_authorized: true,
+          updatable: true, update_status: 'updatable',
+          update: { current_version: '1.0.0', candidate_version: '1.2.0', source_id: 'community',
+            archive_sha256: hash, archive_bytes: 100, already_approved: false },
+          versions: { '1.0.0': { version: '1.0.0', category: 'agent', installed: true } },
+        }],
+      }),
+    }));
+    renderPage();
+    const row = await screen.findByTestId('overview-install-updatable-plugin');
+    const badge = within(row).getByTestId('overview-install-update-updatable-plugin');
+    expect(badge.textContent).toBe('可更新 {{version}}');
+    expect(within(row).getByText('仅检查到新版本，未自动升级；请前往安装管理核验与更新。')).toBeTruthy();
+    expect(within(row).queryByText(/已升级/)).toBeNull();
+  });
+
+  it('accepts catalogs at the backend limit instead of failing on the old 32-model cap', async () => {
+    const models = Array.from({ length: 40 }, (_, index) => `model-${index}`);
+    const published = models.slice(0, 35).map(model => ({ public_model: `public-${model}`, model_id: model, account_id: accountId }));
+    stubFetch(healthyBackend({
+      [`/api/plugins/accounts/pre-enrollments/${accountId}/catalog`]: ok({
+        catalog: {
+          account_id: accountId, account_revision: 3, instance_id: '00000000-0000-4000-8000-000000000002',
+          source_lock: sourceLock, catalog_revision: 2, model_ids: models, origin: 'manual_staging',
+          state: 'approved', approved_model_ids: models, approved_aliases: published.map(row => ({ alias: row.public_model, model_id: row.model_id })),
+          sync_state: 'fresh', sync_error: null,
+          route_preflight: models.map(model => ({ model_id: model, route_eligible: true, reason: 'eligible' })),
+          publication_blockers: [],
+          published: true, customer_visible: true, route_eligible: true, route_version: 4, published_models: published,
+        },
+      }),
+    }));
+    renderPage();
+    const model = await screen.findByTestId(`overview-model-${accountId}`);
+    expect(within(model).queryByText(/读取失败/)).toBeNull();
+    expect(within(model).getByText(/逐模型路由预演/).textContent).toContain('（40）');
+    expect(within(model).getByText(/已发布模型：/).textContent).toContain('public-model-34');
+    expect(screen.getByText('可路由模型：40')).toBeTruthy();
+  });
+
+  it('links excluded reasons to the page where they can actually be fixed', async () => {
+    stubFetch(healthyBackend({
+      [`/api/plugins/accounts/pre-enrollments/${accountId}/catalog`]: ok({
+        catalog: {
+          account_id: accountId, account_revision: 3, instance_id: '00000000-0000-4000-8000-000000000002',
+          source_lock: sourceLock, catalog_revision: 2, model_ids: ['needs-validation', 'needs-channel'], origin: 'manual_staging',
+          state: 'approved', approved_model_ids: ['needs-validation', 'needs-channel'], approved_aliases: [],
+          sync_state: 'fresh', sync_error: null,
+          route_preflight: [
+            { model_id: 'needs-validation', route_eligible: false, reason: 'validation_missing' },
+            { model_id: 'needs-channel', route_eligible: false, reason: 'shared_authority_unavailable' },
+          ],
+          publication_blockers: ['validation_missing', 'shared_authority_unavailable'],
+          published: false, customer_visible: false, route_eligible: false, route_version: 0, published_models: [],
+        },
+      }),
+    }));
+    renderPage();
+    const route = await screen.findByTestId(`overview-route-${accountId}-needs-validation`);
+    expect(within(route).getByText('缺少原包运行验收')).toBeTruthy();
+    expect(within(route).getByRole('link').getAttribute('href')).toBe('/channels?tab=plugin-accounts');
+    const channel = screen.getByTestId(`overview-route-${accountId}-needs-channel`);
+    expect(within(channel).getByText('尚未配置可用路由渠道')).toBeTruthy();
+    expect(within(channel).getByRole('link').getAttribute('href')).toBe('/routing?tab=plugins');
+    const model = screen.getByTestId(`overview-model-${accountId}`);
+    const blockers = within(model).getByRole('list', { name: '发布阻塞原因' });
+    const blockerItems = within(blockers).getAllByRole('listitem');
+    expect(blockerItems.map(item => item.textContent)).toEqual([
+      '缺少原包运行验收 前往模型审核 →',
+      '尚未配置可用路由渠道 查看路由网络 →',
+    ]);
+    expect(within(blockerItems[0]).getByRole('link').getAttribute('href')).toBe('/channels?tab=plugin-accounts');
+    expect(within(blockerItems[1]).getByRole('link').getAttribute('href')).toBe('/routing?tab=plugins');
+    expect(within(model).queryByText('共享授权存储尚未接入')).toBeNull();
+  });
 });

@@ -62,6 +62,14 @@ describe('plugin unified status dictionary', () => {
     expect(nextStepForReason('publication_blocked')).toEqual({
       path: '/channels?tab=plugin-accounts', labelKey: '前往模型审核',
     });
+    // Runtime validation and route-channel configuration are not performed on
+    // the install management page; link to where the administrator can fix them.
+    expect(nextStepForReason('validation_missing')).toEqual({
+      path: '/channels?tab=plugin-accounts', labelKey: '前往模型审核',
+    });
+    expect(nextStepForReason('shared_authority_unavailable')).toEqual({
+      path: '/routing?tab=plugins', labelKey: '查看路由网络',
+    });
     expect(nextStepForReason('runner_unavailable')).toEqual({
       path: '/plugin-installations', labelKey: '前往安装管理',
     });
@@ -73,6 +81,8 @@ describe('plugin unified status dictionary', () => {
     expect(CHECKIN_CAPABILITY_REASON_TEXT.provider_declares_no_checkin).toBe('插件声明不提供签到。');
     expect(CHECKIN_CAPABILITY_REASON_TEXT.not_provider_checkin_contract).toBe('此插件类型不提供上游签到。');
     expect(routeReasonLabel('review_revoked', t)).toBe('审核已撤回');
+    expect(routeReasonLabel('shared_authority_unavailable', t)).toBe('尚未配置可用路由渠道');
+    expect(PUBLICATION_BLOCKER_TEXT.shared_authority_unavailable).toBe('尚未配置可用路由渠道');
     expect(routeReasonLabel('weird', t)).toContain('weird');
     expect(dispatchReasonLabel('credential_missing', t)).toBe('缺少服务端凭据，需要重新登录');
   });
