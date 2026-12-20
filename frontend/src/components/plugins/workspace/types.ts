@@ -72,7 +72,7 @@ export function isUpdatable(install: PluginInstall): boolean {
 }
 
 /** 更新评估状态的中文原文（作为 i18n key）；语义与后端 updatable.rs 一致。 */
-const UPDATE_STATUS_TEXT: Record<string, string> = {
+export const UPDATE_STATUS_TEXT: Record<string, string> = {
   updatable: '有可用更新',
   not_enabled: '未启用，不评估更新',
   current_unverified: '当前版本校验不完整',

@@ -11058,5 +11058,14 @@
   "上游已拒绝": "Rejected upstream",
   "上游不支持": "Unsupported upstream",
   "仅检查到新版本，未自动升级；请前往安装管理核验与更新。": "New version detected only; it was not upgraded automatically. Verify and update in Installations.",
-  "单个插件运行器已接入但尚未就绪": "Per-plugin runner attached but not ready yet"
+  "单个插件运行器已接入但尚未就绪": "Per-plugin runner attached but not ready yet",
+  "有可用更新": "Update available",
+  "未启用，不评估更新": "Not enabled; update not assessed",
+  "当前版本校验不完整": "Current version verification incomplete",
+  "缺少目录快照": "Catalog snapshot missing",
+  "目录快照已过期": "Catalog snapshot stale",
+  "目录中未找到": "Not found in catalog",
+  "候选身份不匹配": "Candidate identity mismatch",
+  "候选版本未通过校验": "Candidate version failed verification",
+  "无法确定": "Undetermined"
 }
