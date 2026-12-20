@@ -756,7 +756,7 @@ export default function Routing(): JSX.Element {
    * 「会话内」，本仓的 6h 窗口是同一档位的不同时长参数，故用同一个词，
    * 时长差异靠 tooltip / 说明表达，不靠换名字（换名字等于同一概念两种叫法）。
    */
-  const strategyText = (s: string | undefined): string => {
+  const strategyText = (s: string | null | undefined): string => {
     switch (s) {
       case 'weighted': return t('加权随机');
       case 'round_robin': return t('组内轮询');
@@ -766,7 +766,7 @@ export default function Routing(): JSX.Element {
       default: return s ? s : t('未记录');
     }
   };
-  const stickyText = (s: string | undefined): string => {
+  const stickyText = (s: string | null | undefined): string => {
     switch (s) {
       case 'auto': return t('自动');
       case 'session': return t('会话内');
@@ -817,6 +817,48 @@ export default function Routing(): JSX.Element {
   const activeGroup = activeGroupId
     ? groupList.find((g) => g.id === activeGroupId) ?? null
     : null;
+
+  /* ── 当前生效配置 / 主备候选（只读已保存快照；草稿不冒充生效） ── */
+  const priorityText = (p: string | null | undefined): string =>
+    p === 'consumption' ? t('消耗顺序 > 会话粘滞') : t('会话粘滞 > 消耗顺序');
+  const savedGlobal = savedProfiles?.global;
+  const savedModel = modelKey != null ? savedProfiles?.models?.[modelKey] : undefined;
+  const savedActiveGroup = activeGroupId
+    ? savedProfiles?.groups?.find((g) => g.id === activeGroupId)
+    : undefined;
+  const scopeTitle = layerSel === 'groups'
+    ? (savedActiveGroup?.name || savedActiveGroup?.id || activeGroup?.name || activeGroup?.id || t('路由组'))
+    : layerSel === 'global' ? t('全局默认') : (modelKey ?? t('全局默认'));
+  const effectiveStrategy = layerSel === 'groups'
+    ? (savedActiveGroup?.strategy ?? savedGlobal?.strategy ?? policy?.strategy)
+    : layerSel === 'global'
+      ? (savedGlobal?.strategy ?? policy?.strategy)
+      : (savedModel?.strategy ?? savedGlobal?.strategy ?? policy?.strategy);
+  const effectiveSticky = layerSel === 'groups'
+    ? (savedActiveGroup?.sticky ?? savedGlobal?.sticky ?? policy?.sticky)
+    : layerSel === 'global'
+      ? (savedGlobal?.sticky ?? policy?.sticky)
+      : (savedModel?.sticky ?? savedGlobal?.sticky ?? policy?.sticky);
+  const effectivePriority = layerSel === 'groups'
+    ? (savedActiveGroup?.priority ?? savedGlobal?.priority ?? policy?.priority)
+    : layerSel === 'global'
+      ? (savedGlobal?.priority ?? policy?.priority)
+      : (savedModel?.priority ?? savedGlobal?.priority ?? policy?.priority);
+  const referencedGroupId = layerSel === 'groups'
+    ? (savedActiveGroup?.id ?? '')
+    : layerSel === 'global'
+      ? (savedGlobal?.default_group ?? '')
+      : (savedModel?.default_group ?? savedGlobal?.default_group ?? '');
+  const referencedGroup = referencedGroupId
+    ? savedProfiles?.groups?.find((g) => g.id === referencedGroupId)
+    : undefined;
+  const referencedFromInherit = layerSel !== 'groups' && layerSel !== 'global'
+    && !savedModel?.default_group && Boolean(savedGlobal?.default_group);
+  const currentLayerDirty = layerSel === 'groups'
+    ? Boolean(activeGroupId && !sameLayer(activeGroup, savedActiveGroup))
+    : layerSel === 'global'
+      ? globalDirty
+      : modelKey != null ? modelLayerDirty(modelKey) : false;
 
   /** 本层真正引用到的组（连线的 `data-route-connected` 判据） */
   const connectedGroupIds = useMemo(() => {
@@ -1037,13 +1079,113 @@ export default function Routing(): JSX.Element {
   const enabled = policy?.enabled === true;
 
   const renderCandidate = (c: RoutingQueueEntryItem, i: number): JSX.Element => (
-    <li key={c.id}>
-      {`${i + 1}. ${c.name}`}
-      <span className="rt-muted form-hint">
-        {` · ${c.provider} · ${t(STATUS_HINT[c.state] ?? c.state)}`}
+    <li key={c.id} className={`rt-candidate${i === 0 ? ' is-primary' : ''}`}>
+      <span className="rt-candidate-rank" aria-hidden="true">{i + 1}</span>
+      <span className="rt-candidate-main">
+        <span className="rt-candidate-role">{i === 0 ? t('首选') : t('备选 {{n}}', { n: i + 1 })}</span>
+        <strong>{c.name}</strong>
+        <span className="rt-muted form-hint">
+          {` · ${c.provider} · ${t(STATUS_HINT[c.state] ?? c.state)}`}
+        </span>
       </span>
     </li>
   );
+
+  /** 主备候选链：只读已保存路由组的参与成员顺序（草稿不冒充生效）。 */
+  const renderCandidateChain = (group: RoutingGroup | undefined): JSX.Element | null => {
+    if (!group) return null;
+    const included = group.members.filter((member) => member.included);
+    if (!included.length) return <p className="form-hint">{t('该路由组没有参与中的成员。')}</p>;
+    return (
+      <ol className="rt-candidate-chain" aria-label={t('主备候选顺序')}>
+        {included.map((member, index) => (
+          <li key={`${member.provider}:${member.model}`} className={`rt-candidate-node${index === 0 ? ' is-primary' : ''}`}>
+            <span className="rt-candidate-role">{index === 0 ? t('首选') : t('备选 {{n}}', { n: index + 1 })}</span>
+            <span className="rt-candidate-node-body">
+              <strong>{member.provider}</strong>
+              <code>{member.model}</code>
+            </span>
+          </li>
+        ))}
+      </ol>
+    );
+  };
+
+  const activeSummary = canvasActive ? (
+    <section className="rt-active-summary" aria-label={t('当前生效配置')}>
+      <div className="rt-active-summary-head">
+        <div>
+          <div className="rt-workspace-eyebrow">{enabled ? t('已保存并生效') : t('已保存（未启用）')}</div>
+          <h2>{t('当前生效配置')}</h2>
+        </div>
+        <div className="rt-active-badges">
+          <Badge tone={enabled ? 'success' : 'warning'}>{enabled ? t('多规则已启用') : t('多规则未启用')}</Badge>
+          {policyRevision ? <Badge tone="neutral">{t('版本 {{revision}}', { revision: policyRevision })}</Badge> : null}
+          {currentLayerDirty ? <Badge tone="warning">{t('草稿未保存')}</Badge> : null}
+        </div>
+      </div>
+      <dl className="rt-active-grid">
+        <div><dt>{t('当前作用域')}</dt><dd>{scopeTitle}</dd></div>
+        <div><dt>{t('已保存策略')}</dt><dd>{strategyText(effectiveStrategy)}</dd></div>
+        <div><dt>{t('会话粘滞')}</dt><dd>{stickyText(effectiveSticky)}</dd></div>
+        <div><dt>{t('生效优先级')}</dt><dd>{priorityText(effectivePriority)}</dd></div>
+        {layerSel === 'groups' && savedActiveGroup ? (
+          <div>
+            <dt>{t('组内覆盖')}</dt>
+            <dd>
+              {savedActiveGroup.strategy ? strategyText(savedActiveGroup.strategy) : t('继承上层')}
+              {' · '}
+              {savedActiveGroup.sticky ? stickyText(savedActiveGroup.sticky) : t('继承上层')}
+            </dd>
+          </div>
+        ) : null}
+        {layerSel !== 'groups' && savedModel ? (
+          <div><dt>{t('模型覆盖字段')}</dt><dd>{t('{{n}} 项', { n: profileOverrideCount(savedModel) })}</dd></div>
+        ) : null}
+        {layerSel !== 'global' && layerSel !== 'groups' && !savedModel ? (
+          <div><dt>{t('模型覆盖字段')}</dt><dd>{t('未单独配置（继承全局默认）')}</dd></div>
+        ) : null}
+      </dl>
+      {currentLayerDirty ? (
+        <p className="form-hint" role="status">
+          {t('此作用域有未保存草稿；当前生效的仍是已保存配置，保存后下一请求生效。')}
+        </p>
+      ) : null}
+      <div className="rt-active-chain">
+        <div className="rt-active-chain-head">
+          <strong>{t('主备候选')}</strong>
+          {referencedGroup ? (
+            <span className="form-hint">
+              {t('路由组 {{name}}', { name: referencedGroup.name || referencedGroup.id })}
+              {referencedFromInherit ? ` · ${t('继承全局默认组')}` : ''}
+            </span>
+          ) : null}
+        </div>
+        {referencedGroup
+          ? renderCandidateChain(referencedGroup)
+          : <p className="form-hint">{t('当前作用域没有引用路由组；请求按候选渠道顺序选路。')}</p>}
+        {referencedGroup ? (
+          <p className="form-hint">
+            {t('候选顺序来自已保存配置；实际选路还受策略（{{strategy}}）影响。', {
+              strategy: strategyText(effectiveStrategy),
+            })}
+          </p>
+        ) : null}
+      </div>
+    </section>
+  ) : null;
+
+  const quickScopeValue = panel === 'errors' ? 'errors'
+    : panel === 'compact' || panel === 'title' || panel === 'vision' ? panel
+      : panel === 'group' || layerSel === 'groups' ? `g:${groupSel || groupList[0]?.id || ''}`
+        : modelKey ? `m:${modelKey}` : 'global';
+  const chooseQuickScope = (value: string): void => {
+    if (value === 'global') { choosePanel('global'); setLayerSel('global'); return; }
+    if (value.startsWith('m:')) { choosePanel('global'); setLayerSel(value as LayerSel); return; }
+    if (value.startsWith('g:')) { choosePanel('group'); setLayerSel('groups'); setGroupSel(value.slice(2)); return; }
+    if (value === 'errors') { choosePanel('errors'); return; }
+    if (value === 'compact' || value === 'title' || value === 'vision') choosePanel(value);
+  };
 
   const configView = (
     <div className="rt-config-overview">
@@ -1295,7 +1437,7 @@ export default function Routing(): JSX.Element {
               </div>
 
               {queue.ordered?.length ? (
-                <ul className="rt-list">
+                <ul className="rt-list rt-list--candidates">
                   {queue.ordered.map(renderCandidate)}
                 </ul>
               ) : (
@@ -1400,7 +1542,7 @@ export default function Routing(): JSX.Element {
               ) : null}
 
               {pv.ordered?.length ? (
-                <ul className="rt-list rt-list--spaced">
+                <ul className="rt-list rt-list--spaced rt-list--candidates">
                   {pv.ordered.map(renderCandidate)}
                 </ul>
               ) : <PreviewEmpty state={pv.previewState} />}
@@ -1775,6 +1917,7 @@ export default function Routing(): JSX.Element {
           </div>
           <div id={railContentId} className="rt-rail-body" hidden={!railOpen}>
             <div className="rt-rail-section" role="group" aria-label={t('默认规则')}>
+            <div className="rt-rail-group-title" aria-hidden="true">{t('默认规则')}</div>
             <button
               type="button"
               // data-route-scope / data-active：画布连线层的「作用域 → 源卡」起点判据
@@ -1811,6 +1954,9 @@ export default function Routing(): JSX.Element {
             ) : null}
             {visibleModels.length ? (
             <div className="rt-rail-section" role="group" aria-label={t('模型路由')}>
+            <div className="rt-rail-group-title" aria-hidden="true">
+              {t('模型路由')}<span className="rt-count">{visibleModels.length}</span>
+            </div>
             {visibleModels.map((name) => (
               <button
                 key={`m:${name}`}
@@ -1836,6 +1982,9 @@ export default function Routing(): JSX.Element {
             ) : null}
             {visibleGroups.length ? (
             <div className="rt-rail-section" role="group" aria-label={t('自定义路由组')}>
+            <div className="rt-rail-group-title" aria-hidden="true">
+              {t('自定义路由组')}<span className="rt-count">{visibleGroups.length}</span>
+            </div>
             {visibleGroups.map((g) => (
               <button
                 key={`g:${g.id}`}
@@ -1909,6 +2058,38 @@ export default function Routing(): JSX.Element {
         </nav>
 
         <div className="rt-shell-main">
+          {/* 移动端：一层下拉即可切换任意作用域（不依赖先展开左栏 rail）。桌面隐藏。 */}
+          <nav className="rt-quicknav" aria-label={t('快速切换路由作用域')}>
+            <label className="rt-quicknav-field">
+              <span>{t('路由作用域')}</span>
+              <select
+                className="form-input"
+                aria-label={t('快速切换路由作用域')}
+                value={quickScopeValue}
+                onChange={(event) => chooseQuickScope(event.target.value)}
+              >
+                <optgroup label={t('默认规则')}>
+                  <option value="global">{t('全局默认')}</option>
+                </optgroup>
+                {modelNames.length ? (
+                  <optgroup label={t('模型路由')}>
+                    {modelNames.map((name) => <option key={`m:${name}`} value={`m:${name}`}>{name}</option>)}
+                  </optgroup>
+                ) : null}
+                {groupList.length ? (
+                  <optgroup label={t('自定义路由组')}>
+                    {groupList.map((group) => (
+                      <option key={`g:${group.id}`} value={`g:${group.id}`}>{group.name || group.id}</option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                <optgroup label={t('高级规则')}>
+                  <option value="errors">{t('错误处理')}</option>
+                  {SPECIAL_RAIL.map(({ key, label }) => <option key={key} value={key}>{t(label)}</option>)}
+                </optgroup>
+              </select>
+            </label>
+          </nav>
           {/* Scope drafts live above the canvas. Panel editors are mounted lazily
               and then hidden, since unmounting them would discard their drafts. */}
           {canvasActive ? (
@@ -1922,6 +2103,7 @@ export default function Routing(): JSX.Element {
               />
             </div>
           ) : null}
+          {activeSummary}
           {canvasActive ? configView : null}
           <details
             className="rt-workspace-more rt-workspace-base"

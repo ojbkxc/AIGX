@@ -80,7 +80,9 @@
   min-width: 0;
 }
 
-/* 窄屏：导航折成横向滚动条，内容占满 */
+/* 窄屏：分类导航折成完整可见的网格（7 个分类全部可点，不再横向裁切）；
+   页内搜索跳转时给目标区块留出粘性页头空间；存在未保存改动时页面底部留白，
+   给固定保存栏让位，避免遮挡最后一张卡片。 */
 @media (max-width: 900px) {
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -90,22 +92,89 @@
   .settings-nav {
     position: static;
     max-height: none;
-    flex-direction: row;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    overflow: visible;
     padding: 4px;
-    scrollbar-width: none;
-  }
-
-  .settings-nav::-webkit-scrollbar {
-    display: none;
   }
 
   .settings-nav .settings-nav-item {
-    width: auto;
-    min-height: 44px;
-    white-space: nowrap;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    width: 100%;
+    min-height: 52px;
+    padding: 6px 4px;
+    font-size: 12px;
+    line-height: 1.25;
+    text-align: center;
+    white-space: normal;
   }
+
+  .settings-page--dirty {
+    padding-bottom: calc(136px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+.settings-mobile-savebar {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .settings-mobile-savebar {
+    display: flex;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 45;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    flex-wrap: wrap;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: var(--card-bg);
+    border-top: 1px solid var(--border-color);
+    box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.12);
+  }
+
+  .settings-mobile-savebar-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .settings-mobile-savebar-info strong {
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  .settings-mobile-savebar-info .form-hint {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .settings-mobile-savebar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-inline-start: auto;
+  }
+
+  .settings-mobile-savebar-actions .btn {
+    min-height: 44px;
+  }
+}
+
+.settings-pane [id^="settings-sec-"] {
+  scroll-margin-top: 88px;
+}
+
+.settings-pane .settings-disclosure {
+  scroll-margin-top: 88px;
 }
 
 /* 分区副标题（card-header 内） */
