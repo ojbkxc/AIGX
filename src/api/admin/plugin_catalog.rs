@@ -21,6 +21,7 @@ pub(crate) mod center;
 pub(crate) mod checkin;
 pub(crate) mod provider_accounts;
 mod script_manifest;
+pub(crate) mod task_jobs;
 
 pub(crate) async fn handle_preview_script_manifest(
     State(state): State<AppState>,

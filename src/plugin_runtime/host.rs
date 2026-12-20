@@ -150,8 +150,20 @@ pub struct CtxLog {
 }
 
 #[derive(Debug, Default)]
+struct LogEntry {
+    level: String,
+    message: String,
+}
+
+impl LogEntry {
+    fn line(&self) -> String {
+        format!("[{}] {}", self.level, self.message)
+    }
+}
+
+#[derive(Debug, Default)]
 struct LogInner {
-    lines: Vec<String>,
+    lines: Vec<LogEntry>,
     bytes: usize,
 }
 
@@ -191,8 +203,16 @@ impl CtxLog {
         if clipped.is_empty() {
             return;
         }
+        let prefix = format!("[{level}] ");
+        let clipped_message = clipped
+            .strip_prefix(&prefix)
+            .unwrap_or(clipped.as_str())
+            .to_string();
         inner.bytes += clipped.len() + separator;
-        inner.lines.push(clipped);
+        inner.lines.push(LogEntry {
+            level: level.to_string(),
+            message: clipped_message,
+        });
     }
 
     pub fn take(&self) -> String {
@@ -201,7 +221,11 @@ impl CtxLog {
             .map(|mut inner| {
                 inner.bytes = 0;
                 let lines = std::mem::take(&mut inner.lines);
-                lines.join("\n")
+                lines
+                    .iter()
+                    .map(LogEntry::line)
+                    .collect::<Vec<_>>()
+                    .join("\n")
             })
             .unwrap_or_default()
     }
@@ -209,7 +233,28 @@ impl CtxLog {
     pub fn snapshot(&self) -> String {
         self.inner
             .lock()
-            .map(|inner| inner.lines.join("\n"))
+            .map(|inner| {
+                inner
+                    .lines
+                    .iter()
+                    .map(LogEntry::line)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    }
+
+    /// Structured log entries `(level, message)` in capture order.
+    pub fn entries(&self) -> Vec<(String, String)> {
+        self.inner
+            .lock()
+            .map(|inner| {
+                inner
+                    .lines
+                    .iter()
+                    .map(|entry| (entry.level.clone(), entry.message.clone()))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -2242,9 +2287,8 @@ impl TaskHost {
             .get("url")
             .and_then(Value::as_str)
             .ok_or_else(|| HostFailure::bad_params("task http request missing url"))?;
-        let url = self.policy.authorize_task_url(raw_url)?;
-        check_public_dns(&url).await?;
-        let method_text = params
+        let mut url = self.policy.authorize_task_url(raw_url)?;
+        let mut method_text = params
             .get("method")
             .and_then(Value::as_str)
             .unwrap_or("GET")
@@ -2256,15 +2300,7 @@ impl TaskHost {
         ) {
             return Err(HostFailure::bad_params("unsupported HTTP method"));
         }
-        let method = reqwest::Method::from_bytes(method_text.as_bytes())
-            .map_err(|_| HostFailure::bad_params("HTTP method is invalid"))?;
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|_| HostFailure::failed("failed to build task HTTP client"))?;
-        let mut request = client.request(method, url.clone());
+        let mut request_headers: Vec<(String, String)> = Vec::new();
         if let Some(headers) = params.get("headers").and_then(Value::as_object) {
             if headers.len() > 64 {
                 return Err(HostFailure::bad_params("too many request headers"));
@@ -2280,72 +2316,169 @@ impl TaskHost {
                 ) {
                     continue;
                 }
-                let Some(text) = value.as_str() else {
-                    continue;
-                };
-                request = request.header(name.as_str(), text);
+                if let Some(text) = value.as_str() {
+                    request_headers.push((name.clone(), text.to_string()));
+                } else if !value.is_null() {
+                    request_headers.push((name.clone(), value.to_string()));
+                }
             }
         }
-        match params.get("body") {
-            None | Some(Value::Null) => {}
+        let mut body_bytes: Option<Vec<u8>> = match params.get("body") {
+            None | Some(Value::Null) => None,
             Some(Value::String(text)) => {
                 if text.len() > MAX_RESPONSE_BYTES {
                     return Err(HostFailure::too_large("task request body exceeds 2 MiB"));
                 }
-                request = request.body(text.clone());
+                Some(text.as_bytes().to_vec())
             }
             Some(other) => {
                 let text = other.to_string();
                 if text.len() > MAX_RESPONSE_BYTES {
                     return Err(HostFailure::too_large("task request body exceeds 2 MiB"));
                 }
-                request = request.body(text);
+                Some(text.into_bytes())
             }
-        }
-        let send = tokio::select! {
-            _ = wait_cancel(cancel.as_ref()) => return Err(HostFailure::new("cancelled", "host call cancelled")),
-            result = request.send() => result,
         };
-        let mut response = send.map_err(|error| HostFailure::failed(http_error_message(&error)))?;
-        let status = response.status();
-        let status_text = status.canonical_reason().unwrap_or("").to_string();
-        let final_url = response.url().as_str().to_string();
-        let mut headers_map = serde_json::Map::new();
-        let mut set_cookies = Vec::new();
-        for (name, value) in response.headers().iter() {
-            let Ok(text) = value.to_str() else { continue };
-            if name.as_str().eq_ignore_ascii_case("set-cookie") {
-                set_cookies.push(text.to_string());
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|_| HostFailure::failed("failed to build task HTTP client"))?;
+        for hop in 0..=MAX_TASK_REDIRECTS {
+            check_public_dns(&url).await?;
+            let method = reqwest::Method::from_bytes(method_text.as_bytes())
+                .map_err(|_| HostFailure::bad_params("HTTP method is invalid"))?;
+            let mut request = client.request(method, url.clone());
+            for (name, text) in &request_headers {
+                request = request.header(name.as_str(), text.as_str());
             }
-            headers_map.insert(name.as_str().to_string(), Value::String(text.to_string()));
-        }
-        let mut body = Vec::new();
-        loop {
-            let next = tokio::select! {
+            if !matches!(method_text.as_str(), "GET" | "HEAD") {
+                if let Some(body) = &body_bytes {
+                    request = request.body(body.clone());
+                }
+            }
+            let send = tokio::select! {
                 _ = wait_cancel(cancel.as_ref()) => return Err(HostFailure::new("cancelled", "host call cancelled")),
-                chunk = response.chunk() => chunk,
+                result = request.send() => result,
             };
-            let chunk = match next {
-                Ok(Some(chunk)) => chunk,
-                Ok(None) => break,
-                Err(_) => return Err(HostFailure::failed("task HTTP response read failed")),
-            };
-            if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                return Err(HostFailure::too_large("task HTTP response exceeds 2 MiB"));
+            let mut response =
+                send.map_err(|error| HostFailure::failed(http_error_message(&error)))?;
+            let status = response.status();
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            if let Some((next, switch_to_get)) = task_redirect_target(
+                &self.policy,
+                &url,
+                status.as_u16(),
+                location.as_deref(),
+                hop,
+            )? {
+                // Cross-origin redirects never forward credentials (matches
+                // fetch/reqwest: Authorization and Cookie are dropped when the
+                // scheme/host/port changes).
+                if !task_redirect_same_origin(&url, &next) {
+                    request_headers.retain(|(name, _)| {
+                        !matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "authorization" | "cookie"
+                        )
+                    });
+                }
+                url = next;
+                if switch_to_get {
+                    method_text = "GET".to_string();
+                    body_bytes = None;
+                }
+                continue;
             }
-            body.extend_from_slice(&chunk);
+            let status_text = status.canonical_reason().unwrap_or("").to_string();
+            let final_url = response.url().as_str().to_string();
+            let mut headers_map = serde_json::Map::new();
+            let mut set_cookies = Vec::new();
+            for (name, value) in response.headers().iter() {
+                let Ok(text) = value.to_str() else { continue };
+                let key = name.as_str().to_ascii_lowercase();
+                if key == "set-cookie" {
+                    set_cookies.push(text.to_string());
+                }
+                if let Some(existing) = headers_map.get(&key).and_then(Value::as_str) {
+                    let combined = format!("{existing}, {text}");
+                    headers_map.insert(key, Value::String(combined));
+                } else {
+                    headers_map.insert(key, Value::String(text.to_string()));
+                }
+            }
+            let mut body = Vec::new();
+            loop {
+                let next = tokio::select! {
+                    _ = wait_cancel(cancel.as_ref()) => return Err(HostFailure::new("cancelled", "host call cancelled")),
+                    chunk = response.chunk() => chunk,
+                };
+                let chunk = match next {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => break,
+                    Err(_) => return Err(HostFailure::failed("task HTTP response read failed")),
+                };
+                if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                    return Err(HostFailure::too_large("task HTTP response exceeds 2 MiB"));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            let body_text = String::from_utf8_lossy(&body).into_owned();
+            return Ok(json!({
+                "ok": status.is_success(),
+                "status": status.as_u16(),
+                "statusText": status_text,
+                "url": final_url,
+                "headers": headers_map,
+                "setCookies": set_cookies,
+                "body": body_text,
+            }));
         }
-        let body_text = String::from_utf8_lossy(&body).into_owned();
-        Ok(json!({
-            "ok": status.is_success(),
-            "status": status.as_u16(),
-            "statusText": status_text,
-            "url": final_url,
-            "headers": headers_map,
-            "setCookies": set_cookies,
-            "body": body_text,
-        }))
+        Err(HostFailure::failed("task HTTP redirect limit exceeded"))
     }
+}
+
+/// Maximum number of redirect hops followed by task HTTP requests (upstream
+/// `MAX_REDIRECTS`). Every hop is re-authorized against `domains`.
+const MAX_TASK_REDIRECTS: usize = 5;
+
+/// Whether two URLs share scheme, host and effective port (used to decide if
+/// redirect hops may keep credential headers).
+fn task_redirect_same_origin(current: &url::Url, next: &url::Url) -> bool {
+    current.scheme() == next.scheme()
+        && current.host_str() == next.host_str()
+        && current.port_or_known_default() == next.port_or_known_default()
+}
+
+/// Resolve one redirect hop. Returns `Ok(None)` when the response is not a
+/// redirect (or has no usable `Location`), and an error when the hop limit is
+/// exceeded or the target leaves the declared domain whitelist.
+fn task_redirect_target(
+    policy: &PermissionPolicy,
+    current: &url::Url,
+    status: u16,
+    location: Option<&str>,
+    hop: usize,
+) -> Result<Option<(url::Url, bool)>, HostFailure> {
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+    let Some(location) = location else {
+        return Ok(None);
+    };
+    if hop >= MAX_TASK_REDIRECTS {
+        return Err(HostFailure::failed("task HTTP redirect limit exceeded"));
+    }
+    let next = current
+        .join(location)
+        .map_err(|_| HostFailure::failed("task HTTP redirect location is invalid"))?;
+    let next = policy.authorize_task_url(next.as_str())?;
+    Ok(Some((next, status == 303)))
 }
 
 #[async_trait]
@@ -3650,5 +3783,88 @@ mod tests {
         ))
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn task_redirect_target_reauthorizes_every_hop_and_limits_depth() {
+        let policy = PermissionPolicy::task_from_permissions(&json!({
+            "domains": ["api.example.com", "cdn.example.org"]
+        }))
+        .unwrap();
+        let current = url::Url::parse("https://api.example.com/v1/start").unwrap();
+        let (next, switch_get) = task_redirect_target(&policy, &current, 302, Some("/next"), 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.as_str(), "https://api.example.com/next");
+        assert!(!switch_get);
+        let (next, switch_get) = task_redirect_target(
+            &policy,
+            &current,
+            303,
+            Some("https://cdn.example.org/landing"),
+            0,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(next.as_str(), "https://cdn.example.org/landing");
+        assert!(switch_get);
+        // Outside declared domains is rejected at the redirect hop.
+        let err = task_redirect_target(&policy, &current, 302, Some("https://evil.test/"), 0)
+            .unwrap_err();
+        assert_eq!(err.code, "forbidden");
+        // Hop limit (5 redirects) is enforced.
+        let err = task_redirect_target(&policy, &current, 307, Some("/again"), MAX_TASK_REDIRECTS)
+            .unwrap_err();
+        assert_eq!(err.code, "failed");
+        assert!(
+            task_redirect_target(&policy, &current, 200, Some("/next"), 0)
+                .unwrap()
+                .is_none()
+        );
+        assert!(task_redirect_target(&policy, &current, 302, None, 0)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn task_redirect_same_origin_distinguishes_host_scheme_and_port() {
+        let base = url::Url::parse("https://api.example.com/v1/start").unwrap();
+        assert!(task_redirect_same_origin(
+            &base,
+            &url::Url::parse("https://api.example.com/next").unwrap()
+        ));
+        assert!(task_redirect_same_origin(
+            &base,
+            &url::Url::parse("https://api.example.com:443/next").unwrap()
+        ));
+        assert!(!task_redirect_same_origin(
+            &base,
+            &url::Url::parse("https://cdn.example.org/next").unwrap()
+        ));
+        assert!(!task_redirect_same_origin(
+            &base,
+            &url::Url::parse("http://api.example.com/next").unwrap()
+        ));
+        assert!(!task_redirect_same_origin(
+            &base,
+            &url::Url::parse("https://api.example.com:8443/next").unwrap()
+        ));
+    }
+
+    #[test]
+    fn ctx_log_entries_keep_normalized_levels() {
+        let log = CtxLog::new(1024);
+        log.append("log", "first");
+        log.append("info", "second");
+        log.append("weird", "third");
+        assert_eq!(
+            log.entries(),
+            vec![
+                ("log".to_string(), "first".to_string()),
+                ("info".to_string(), "second".to_string()),
+                ("log".to_string(), "third".to_string()),
+            ]
+        );
+        assert!(log.snapshot().contains("[info] second"));
     }
 }

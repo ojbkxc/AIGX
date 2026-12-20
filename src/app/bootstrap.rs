@@ -1317,6 +1317,14 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     crate::plugin_package::checkin::spawn_worker(state.clone());
     tracing::info!("plugin check-in scheduler loop started (auto check-in default off)");
 
+    // QuickJS 定时任务插件循环：5 秒扫描到期任务，单任务互斥、执行前推进
+    // next_run、超时/取消/崩溃记为不确定且不自动重试；未启用或审批失效的
+    // 插件跳过。独立于客户钱包签到与管理员上游签到。
+    #[cfg(feature = "sqlite-kv")]
+    crate::plugin_package::task_plugins::spawn_scheduler(state.clone());
+    #[cfg(feature = "sqlite-kv")]
+    tracing::info!("plugin QuickJS task scheduler loop started (5s tick)");
+
     // 云同步调度循环（WebDAV / S3）：开关与间隔在 SyncConfig（KV）里，排期状态
     // 复用 scheduled_tasks::task_state（键 cloudSync），失败退避跨重启保留。
     crate::sync::spawn(state.clone());

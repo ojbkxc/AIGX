@@ -454,13 +454,23 @@ fn dispatch_sqlite(guard: &PathGuard, params: &Value) -> Result<Value, HostFailu
     if bound.len() > 64 {
         return Err(HostFailure::bad_params("too many SQL parameters"));
     }
+    if !path.is_file() {
+        return Err(HostFailure::not_found(
+            "sqlite database file does not exist",
+        ));
+    }
+    let max_rows = params
+        .get("maxRows")
+        .and_then(Value::as_u64)
+        .map(|value| value.clamp(1, MAX_SQLITE_ROWS as u64) as usize)
+        .unwrap_or(MAX_SQLITE_ROWS);
     #[cfg(feature = "sqlite-kv")]
     {
-        sqlite_query_impl(&path, &sql, &bound)
+        sqlite_query_impl(&path, &sql, &bound, max_rows)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (&path, &sql, &bound);
+        let _ = (&path, &sql, &bound, max_rows);
         Err(HostFailure::unimplemented(
             "sqlite collector capability requires sqlite-kv feature",
         ))
@@ -468,7 +478,12 @@ fn dispatch_sqlite(guard: &PathGuard, params: &Value) -> Result<Value, HostFailu
 }
 
 #[cfg(feature = "sqlite-kv")]
-fn sqlite_query_impl(path: &Path, sql: &str, bound: &[Value]) -> Result<Value, HostFailure> {
+fn sqlite_query_impl(
+    path: &Path,
+    sql: &str,
+    bound: &[Value],
+    max_rows: usize,
+) -> Result<Value, HostFailure> {
     use rusqlite::types::Value as SqlValue;
     use rusqlite::{params_from_iter, Connection, OpenFlags};
 
@@ -503,7 +518,12 @@ fn sqlite_query_impl(path: &Path, sql: &str, bound: &[Value]) -> Result<Value, H
         }
     }
 
-    fn run_on(conn: &Connection, sql: &str, bound: &[SqlValue]) -> Result<Value, rusqlite::Error> {
+    fn run_on(
+        conn: &Connection,
+        sql: &str,
+        bound: &[SqlValue],
+        max_rows: usize,
+    ) -> Result<Value, rusqlite::Error> {
         let mut statement = conn.prepare(sql)?;
         let columns: Vec<String> = (0..statement.column_count())
             .map(|index| statement.column_name(index).unwrap_or("").to_string())
@@ -511,7 +531,7 @@ fn sqlite_query_impl(path: &Path, sql: &str, bound: &[Value]) -> Result<Value, H
         let mut rows_out = Vec::new();
         let mut rows = statement.query(params_from_iter(bound.iter().cloned()))?;
         while let Some(row) = rows.next()? {
-            if rows_out.len() >= MAX_SQLITE_ROWS {
+            if rows_out.len() >= max_rows {
                 break;
             }
             let mut cells = Vec::with_capacity(columns.len());
@@ -532,7 +552,7 @@ fn sqlite_query_impl(path: &Path, sql: &str, bound: &[Value]) -> Result<Value, H
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if let Ok(conn) = Connection::open_with_flags(path, flags) {
         configure(&conn);
-        if let Ok(result) = run_on(&conn, sql, &sql_bound) {
+        if let Ok(result) = run_on(&conn, sql, &sql_bound, max_rows) {
             return Ok(result);
         }
     }
@@ -564,8 +584,8 @@ fn sqlite_query_impl(path: &Path, sql: &str, bound: &[Value]) -> Result<Value, H
         let conn = Connection::open_with_flags(&copy_path, flags)
             .map_err(|_| HostFailure::failed("failed to open sqlite snapshot read-only"))?;
         configure(&conn);
-        run_on(&conn, sql, &sql_bound)
-            .map_err(|error| HostFailure::failed(format!("sqlite query failed: {error}")))
+        run_on(&conn, sql, &sql_bound, max_rows)
+            .map_err(|error| HostFailure::new("sqlite", error.to_string()))
     })();
     let _ = std::fs::remove_dir_all(&snapshot_dir);
     result
@@ -603,7 +623,7 @@ mod tests {
                 &json!({
                     "abi": 1,
                     "requires": ["collector.fs.v1", "clock.v1", "runtime.platform.v1"],
-                    "allowed_roots": [{"base": "home", "rel": ".demo"}]
+                    "allowed_roots": [{"base": "home", "rel": ".demo", "kind": "cli", "label": "Demo CLI"}]
                 }),
             )
             .unwrap(),
@@ -846,7 +866,7 @@ mod tests {
                 &json!({
                     "abi": 1,
                     "requires": ["collector.sqlite.v1"],
-                    "allowed_roots": [{"base": "home", "rel": ".demo"}]
+                    "allowed_roots": [{"base": "home", "rel": ".demo", "kind": "cli", "label": "Demo CLI"}]
                 }),
             )
             .unwrap(),
@@ -870,6 +890,83 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(write.code, "forbidden");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    #[tokio::test]
+    async fn collector_sqlite_respects_max_rows_and_missing_files() {
+        let base = temp_dir("sqlite-max-rows");
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let db_path = root.join("rows.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY);
+                 INSERT INTO items (id) VALUES (1),(2),(3),(4),(5);",
+            )
+            .unwrap();
+        }
+        let guard = PathGuard::new(vec![root.clone()]).unwrap();
+        let policy = Arc::new(
+            PermissionPolicy::collector_from_manifests(
+                &json!({
+                    "id": "demo-collector",
+                    "version": "0.1.0",
+                    "category": "local_collector",
+                    "protocol": 1,
+                    "collector": {"id": "demo"}
+                }),
+                &json!({
+                    "abi": 1,
+                    "requires": ["collector.sqlite.v1"],
+                    "allowed_roots": [{"base": "home", "rel": ".demo", "kind": "cli", "label": "Demo CLI"}]
+                }),
+            )
+            .unwrap(),
+        );
+        let host = CollectorHost::new_with_guard(policy, guard);
+        let limited = host
+            .call(HostCallRequest::new(
+                "sqlite.query",
+                json!({
+                    "path": db_path,
+                    "sql": "SELECT id FROM items ORDER BY id",
+                    "params": [],
+                    "maxRows": 2
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(limited["rows"].as_array().unwrap().len(), 2);
+        // maxRows 0 clamps to 1 (upstream clamp(1, 50000)).
+        let clamped = host
+            .call(HostCallRequest::new(
+                "sqlite.query",
+                json!({
+                    "path": db_path,
+                    "sql": "SELECT id FROM items ORDER BY id",
+                    "params": [],
+                    "maxRows": 0
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(clamped["rows"].as_array().unwrap().len(), 1);
+        // Missing database file is reported as not_found before querying.
+        let missing = host
+            .call(HostCallRequest::new(
+                "sqlite.query",
+                json!({
+                    "path": root.join("missing.db").to_string_lossy(),
+                    "sql": "SELECT 1",
+                    "params": []
+                }),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "not_found");
         let _ = std::fs::remove_dir_all(&base);
     }
 

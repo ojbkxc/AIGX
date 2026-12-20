@@ -1664,6 +1664,44 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins/accounts/{id}/history": {
             "get": op_params("插件", "读取上游账号签到历史（最新在前，最多 200 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限")])
         },
+        "/api/task-plugins": {
+            "get": op("插件", "列出已启用且审批有效的定时任务插件元数据（从已批准脚本头部解析，只读）")
+        },
+        "/api/task-plugins/parse": {
+            "post": op_body("插件", "解析单文件 QuickJS 任务脚本头部声明并归一化；只读，不安装、不执行", "{rawScript}")
+        },
+        "/api/task-jobs": {
+            "get": op("插件", "列出定时任务实例与运行状态（不含加密凭据）"),
+            "post": op_body("插件", "新建定时任务实例；secret/password 字段加密保存，自动排程按 5 段 Cron 与时区计算", "{pluginId, name, cronExpression, timezone?, timeoutSeconds?, enabled?, values?, clearSecrets?}")
+        },
+        "/api/task-jobs/validate-cron": {
+            "post": op_body("插件", "校验 5 段 Cron 与 IANA 时区并返回后续 3 次执行时间（不注册任务）", "{cronExpression, timezone?}")
+        },
+        "/api/task-jobs/cron-preview": {
+            "post": op_body("插件", "校验 5 段 Cron 与 IANA 时区并预览后续最多 5 次执行时间（无效时返回 valid=false，不注册任务）", "{cronExpression, timezone?, count?}")
+        },
+        "/api/task-jobs/{id}": {
+            "put": op_body("插件", "整体更新任务实例（仅 enabled 时作为内联启停）；不能更换所属插件", "{pluginId, name, cronExpression, timezone?, timeoutSeconds?, enabled?, values?, clearSecrets?}"),
+            "patch": op_body("插件", "内联启用/停用任务实例并重算下次执行时间", "{enabled}"),
+            "post": op_body("插件", "内联启用/停用任务实例（与 PATCH 等价，兼容 A2A 客户端）", "{enabled}"),
+            "delete": op_params("插件", "停止并删除任务实例及其运行记录", &[path_param("id")])
+        },
+        "/api/task-jobs/{id}/run": {
+            "post": op_params("插件", "立即执行一次定时任务；与排程共用单任务互斥，超时/取消/崩溃记为 uncertain 且不自动重试", &[path_param("id")])
+        },
+        "/api/task-jobs/{id}/stop": {
+            "post": op_params("插件", "取消正在执行的任务（结果记 uncertain）", &[path_param("id")])
+        },
+        "/api/task-jobs/{id}/action": {
+            "post": op_body("插件", "触发插件声明的交互动作 {actionId, values?}；草稿覆盖值不落库，不更新任务最近执行状态", "{actionId, values?}")
+        },
+        "/api/task-jobs/{id}/duplicate": {
+            "post": op_params("插件", "复制任务实例为停用副本；不复制加密凭据、存储快照与历史", &[path_param("id")])
+        },
+        "/api/task-jobs/{id}/runs": {
+            "get": op_params("插件", "按新到旧读取任务运行记录（每个任务最多保留 50 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限，默认 30，最多 100")]),
+            "delete": op_params("插件", "清空任务运行记录", &[path_param("id")])
+        },
         "/api/plugins/route-network": {
             "get": op("插件", "读取插件路由渠道配置、账号主备/优先级/权重/可用状态与逐模型排除原因")
         },
@@ -2274,6 +2312,17 @@ mod tests {
         add("/api/plugins/checkins/accounts/{id}/verify", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/history", &["get"]);
         add("/api/plugins/checkins/history", &["get"]);
+        add("/api/task-plugins", &["get"]);
+        add("/api/task-plugins/parse", &["post"]);
+        add("/api/task-jobs", &["get", "post"]);
+        add("/api/task-jobs/validate-cron", &["post"]);
+        add("/api/task-jobs/cron-preview", &["post"]);
+        add("/api/task-jobs/{id}", &["put", "patch", "post", "delete"]);
+        add("/api/task-jobs/{id}/run", &["post"]);
+        add("/api/task-jobs/{id}/stop", &["post"]);
+        add("/api/task-jobs/{id}/action", &["post"]);
+        add("/api/task-jobs/{id}/duplicate", &["post"]);
+        add("/api/task-jobs/{id}/runs", &["get", "delete"]);
         add("/api/plugins/route-network", &["get"]);
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);

@@ -73,3 +73,10 @@ it('shows supplied schedule and run evidence; clearing history requires its curr
   await act(async () => { fireEvent.click(screen.getByText('确认清空记录')); });
   expect(clearHistory).toHaveBeenCalledWith({id:row.id, revision:'8', historyRevision:'h2'});
 });
+it('labels an uncertain run distinctly from success and failure', () => {
+  const row = { ...instance, history: [{ id: 'r1', status: 'uncertain' as const, summary: 'interrupted' }] };
+  render(<TaskInstanceWorkspace instances={[row]} />);
+  fireEvent.click(screen.getByText('执行记录'));
+  expect(screen.getByText(/结果不确定/)).toBeTruthy();
+  expect(screen.getByText('interrupted')).toBeTruthy();
+});

@@ -48,8 +48,8 @@ use crate::plugin_runtime::auth::{
 };
 use crate::plugin_runtime::{
     build_runtime_account_record, failure_code, global_registry, invoke_provider_auth,
-    parse_login_poll, parse_login_start, CancelHandle, PinnedLease, ProviderAuthBinding,
-    ProviderAuthCall, ProviderAuthOutcome, ProviderLoginPoll, RunnerRegistry,
+    parse_login_poll, parse_login_start, parse_provider_http_metadata, CancelHandle, PinnedLease,
+    ProviderAuthBinding, ProviderAuthCall, ProviderAuthOutcome, ProviderLoginPoll, RunnerRegistry,
 };
 
 /// Per-call runtime invocation timeout. Kept slightly below the outer flow
@@ -157,6 +157,7 @@ impl RuntimeLoginDriver {
                 runtime_cancel.cancel();
                 let _ = tokio::time::timeout(CANCEL_ACK_TIMEOUT, invoke.as_mut()).await;
                 if let Some(flow) = cancel_flow {
+                    super::login_loopback::forget_flow(flow);
                     self.best_effort_login_cancel(lease, &binding, flow).await;
                 }
                 return Ok(None);
@@ -171,7 +172,7 @@ impl RuntimeLoginDriver {
         match result {
             Ok(outcome) => Ok(Some(outcome)),
             Err(failure) if failure.code == failure_code::CANCELLED => Ok(None),
-            Err(failure) => Err(DriverError::new(driver_code(&failure.code))),
+            Err(failure) => Err(classify_provider_failure(&failure)),
         }
     }
 
@@ -226,6 +227,29 @@ pub(crate) fn binding_source_lock(lock: &Lock) -> Option<String> {
 
 fn valid_flow(flow: &str) -> bool {
     !flow.is_empty() && flow.len() <= MAX_FLOW_LEN && !flow.chars().any(char::is_control)
+}
+
+/// Map a runtime failure to a driver error. Structured `provider_http:<json>`
+/// errors (v3.7.4 error envelope) are classified by provider code/status so a
+/// plugin 400 becomes `invalid_request` instead of `host_call`.
+fn classify_provider_failure(failure: &crate::plugin_runtime::RuntimeFailure) -> DriverError {
+    if let Some(metadata) = parse_provider_http_metadata(&failure.code) {
+        if let Some(code) = metadata.code.as_deref() {
+            let mapped = driver_code(code);
+            if mapped != "login_failed" {
+                return DriverError::new(mapped);
+            }
+        }
+        let mapped = match metadata.status {
+            400 | 404 | 422 => "invalid_request",
+            401 => "invalid_credentials",
+            403 => "upstream_denied",
+            408 | 429 | 500..=599 => "upstream_unavailable",
+            _ => "login_failed",
+        };
+        return DriverError::new(mapped);
+    }
+    DriverError::new(driver_code(&failure.code))
 }
 
 fn driver_code(code: &str) -> &'static str {
@@ -610,6 +634,8 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
             return Ok(DriverStep::Cancelled);
         }
         let lease = self.acquire_lease(&account)?;
+        let external_loopback =
+            account.provider == "raccoon" && start.mode.as_deref() == Some("external");
         let locale_for_methods = start.locale.clone();
         if let Some(index) = start.method_index {
             match self
@@ -654,6 +680,15 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
         if let Some(locale) = start.locale {
             payload.insert("locale".to_owned(), json!(locale));
         }
+        if external_loopback {
+            // Raccoon external web login requires a loopback callbackOrigin
+            // (http://127.0.0.1:<port>); the listener captures the redirect so
+            // the next poll is fulfilled through login.callback.
+            let Some(origin) = super::login_loopback::register_flow(&generated_flow) else {
+                return Err(DriverError::new("login_failed"));
+            };
+            payload.insert("callbackOrigin".to_owned(), json!(origin));
+        }
         let payload = if payload.is_empty() {
             json!({})
         } else {
@@ -669,7 +704,7 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
             "proxy": null,
             "proxy_override": null,
         });
-        let Some(outcome) = self
+        let outcome = match self
             .run_auth_call(
                 &account,
                 &lease,
@@ -678,20 +713,38 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 &cancel,
                 Some(generated_flow.as_str()),
             )
-            .await?
-        else {
-            return Ok(DriverStep::Cancelled);
+            .await
+        {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => {
+                super::login_loopback::forget_flow(&generated_flow);
+                return Ok(DriverStep::Cancelled);
+            }
+            Err(error) => {
+                super::login_loopback::forget_flow(&generated_flow);
+                return Err(error);
+            }
         };
-        let started = parse_login_start(&outcome.result)
-            .map_err(|failure| DriverError::new(driver_code(&failure.code)))?;
+        let started = match parse_login_start(&outcome.result) {
+            Ok(started) => started,
+            Err(failure) => {
+                super::login_loopback::forget_flow(&generated_flow);
+                return Err(DriverError::new(driver_code(&failure.code)));
+            }
+        };
         if !valid_flow(&started.flow) {
+            super::login_loopback::forget_flow(&generated_flow);
             return Err(DriverError::new("protocol"));
+        }
+        if external_loopback && started.flow != generated_flow {
+            super::login_loopback::forget_flow(&generated_flow);
         }
         if let Some(value) = outcome
             .result
             .get("interaction")
             .filter(|value| !value.is_null())
         {
+            super::login_loopback::forget_flow(&started.flow);
             let interaction = parse_login_interaction(value)
                 .map_err(|failure| DriverError::new(driver_code(&failure.code)))?;
             let (challenge, context) =
@@ -733,6 +786,10 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
         let flow = decoded.flow;
         let interaction = decoded.interaction;
         let sms_state = decoded.sms;
+        if cancel.is_cancelled() {
+            super::login_loopback::forget_flow(&flow);
+            return Ok(DriverStep::Cancelled);
+        }
         let lease = self.acquire_lease(&account)?;
         if matches!(action, LoginAction::SmsSend | LoginAction::SmsVerify) {
             let state = sms_state.ok_or_else(|| DriverError::new("invalid_request"))?;
@@ -758,13 +815,33 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                     "captcha": null,
                 }),
             ),
-            LoginAction::Poll => (METHOD_LOGIN_POLL, json!({"flow": flow.as_str()})),
+            LoginAction::Poll => {
+                // A captured external-login callback (Raccoon mode=external
+                // loopback listener) is fulfilled through login.callback
+                // instead of a plain poll.
+                if let Some(captured) = super::login_loopback::take_callback(&flow) {
+                    match parse_callback_input(&captured, &flow) {
+                        Ok(callback) => (
+                            METHOD_LOGIN_CALLBACK,
+                            json!({
+                                "flow": flow.as_str(),
+                                "code": callback.code,
+                                "url": callback.url,
+                            }),
+                        ),
+                        Err(_) => (METHOD_LOGIN_POLL, json!({"flow": flow.as_str()})),
+                    }
+                } else {
+                    (METHOD_LOGIN_POLL, json!({"flow": flow.as_str()}))
+                }
+            }
             LoginAction::Callback => {
                 let raw = callback_url
                     .as_deref()
                     .ok_or_else(|| DriverError::new("invalid_request"))?;
                 let callback = parse_callback_input(raw, &flow)
                     .map_err(|_| DriverError::new("invalid_request"))?;
+                super::login_loopback::forget_flow(&flow);
                 (
                     METHOD_LOGIN_CALLBACK,
                     json!({
@@ -778,7 +855,7 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 return Err(DriverError::new("invalid_request"));
             }
         };
-        let Some(outcome) = self
+        let outcome = match self
             .run_auth_call(
                 &account,
                 &lease,
@@ -787,11 +864,26 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 &cancel,
                 Some(flow.as_str()),
             )
-            .await?
-        else {
-            return Ok(DriverStep::Cancelled);
+            .await
+        {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => {
+                super::login_loopback::forget_flow(&flow);
+                return Ok(DriverStep::Cancelled);
+            }
+            Err(error) => {
+                super::login_loopback::forget_flow(&flow);
+                return Err(error);
+            }
         };
-        map_poll_outcome(&outcome, &account, &flow, interaction.as_deref())
+        let mapped = map_poll_outcome(&outcome, &account, &flow, interaction.as_deref());
+        if matches!(
+            &mapped,
+            Ok(DriverStep::Authorized { .. }) | Ok(DriverStep::Failed { .. })
+        ) {
+            super::login_loopback::forget_flow(&flow);
+        }
+        mapped
     }
 
     async fn renew(&self, request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
@@ -1527,6 +1619,7 @@ mod tests {
         family: PluginFamily,
         digest: Option<String>,
         start: Mutex<Result<Value, RuntimeFailure>>,
+        echo_start_flow: AtomicBool,
         polls: Mutex<VecDeque<Result<Value, RuntimeFailure>>>,
         submits: Mutex<VecDeque<Result<Value, RuntimeFailure>>>,
         callbacks: Mutex<VecDeque<Result<Value, RuntimeFailure>>>,
@@ -1558,9 +1651,14 @@ mod tests {
                 normalize: Mutex::new(Ok(json!({}))),
                 refresh: Mutex::new(Ok(json!("refreshed-token-default"))),
                 seen: Mutex::new(Vec::new()),
+                echo_start_flow: AtomicBool::new(false),
                 wait_for_cancel: AtomicBool::new(false),
                 cancel_seen: AtomicBool::new(false),
             }
+        }
+
+        fn echo_start_flow(&self) {
+            self.echo_start_flow.store(true, Ordering::SeqCst);
         }
 
         fn with_digest(mut self, digest: Option<String>) -> Self {
@@ -1646,7 +1744,19 @@ mod tests {
                 }
             }
             match request.method.as_str() {
-                METHOD_LOGIN_START => self.start.lock().unwrap().clone(),
+                METHOD_LOGIN_START => {
+                    let mut result = self.start.lock().unwrap().clone();
+                    if self.echo_start_flow.load(Ordering::SeqCst) {
+                        if let Some(flow) = request.params.get("flow").and_then(Value::as_str) {
+                            if let Ok(value) = &mut result {
+                                if let Some(map) = value.as_object_mut() {
+                                    map.insert("flow".to_owned(), json!(flow));
+                                }
+                            }
+                        }
+                    }
+                    result
+                }
                 METHOD_LOGIN_POLL => self
                     .polls
                     .lock()
@@ -3805,5 +3915,142 @@ mod tests {
                 json!("{\"token\":\"x\"}")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn runtime_driver_raccoon_external_injects_loopback_and_auto_callback() {
+        use std::io::{Read as _, Write as _};
+        let runner = Arc::new(LoginTestRunner::new());
+        runner.echo_start_flow();
+        runner.set_start(Ok(json!({
+            "flow": "ignored",
+            "url": "https://xiaohuanxiong.com/authorize?redirect=x",
+            "instructions": "",
+            "poll_interval_ms": 0,
+            "external_browser": true,
+            "allowed_hosts": ["xiaohuanxiong.com"]
+        })));
+        runner.push_callback(Ok(json!({
+            "state": "done",
+            "account": {
+                "id": "account-1",
+                "provider": "raccoon",
+                "identity": "raccoon-identity",
+                "secret": {"accessToken": "raccoon-secret"},
+                "public": {"name": "raccoon"},
+                "expires_at_ms": 99_000
+            }
+        })));
+        let driver =
+            RuntimeLoginDriver::for_test(registry_with(runner.clone()), Duration::from_secs(2));
+        let mut account = flow_account();
+        account.provider = "raccoon".to_owned();
+        let started = driver
+            .start_login(LoginDriverStart {
+                account: account.clone(),
+                cancel: CancelSignal::new(),
+                start: LoginStartOptions {
+                    mode: Some("external".to_owned()),
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        let context = match started {
+            DriverStep::Challenge { context, .. } => context,
+            _ => panic!("expected awaiting authorization challenge"),
+        };
+        let (flow, callback_origin) = {
+            let seen = runner.seen();
+            assert_eq!(seen.len(), 1);
+            let start = &seen[0];
+            assert_eq!(start.method, METHOD_LOGIN_START);
+            assert_eq!(start.params["provider"], json!("raccoon"));
+            assert_eq!(start.params["payload"]["mode"], json!("external"));
+            let origin = start.params["payload"]["callbackOrigin"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
+            let flow = start.params["flow"].as_str().unwrap().to_owned();
+            (flow, origin)
+        };
+        assert_eq!(context, flow);
+        // Simulate the browser redirect hitting the loopback callback listener.
+        let port = callback_origin
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let target = format!("/api/session/login/remote-callback?state={flow}&code=raccoon-code");
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let _ = stream.write_all(
+            format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        );
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        // Poll consumes the captured callback and invokes login.callback.
+        let step = driver
+            .step_login(LoginDriverStep {
+                account,
+                context,
+                action: LoginAction::Poll,
+                form_values: BTreeMap::new(),
+                callback_url: None,
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .unwrap();
+        match step {
+            DriverStep::Authorized { credential, .. } => {
+                assert!(credential.as_str().contains("raccoon-secret"));
+            }
+            _ => panic!("expected authorized step"),
+        }
+        let seen = runner.seen();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].method, METHOD_LOGIN_CALLBACK);
+        assert_eq!(seen[1].params["flow"], json!(flow));
+        assert_eq!(seen[1].params["code"], json!("raccoon-code"));
+        assert_eq!(
+            seen[1].params["url"],
+            json!(format!("http://127.0.0.1:{port}{target}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_driver_maps_provider_http_400_to_invalid_request() {
+        let runner = Arc::new(LoginTestRunner::new());
+        runner.set_start(Err(RuntimeFailure::new(
+            format!(
+                "provider_http:{}",
+                json!({
+                    "status": 400,
+                    "code": null,
+                    "upstreamCode": null,
+                    "resetAt": null,
+                    "credentialScope": null
+                })
+            ),
+            "invalid phone number",
+            false,
+        )));
+        let driver = RuntimeLoginDriver::for_test(registry_with(runner), Duration::from_secs(2));
+        let error = driver
+            .start_login(LoginDriverStart {
+                account: flow_account(),
+                cancel: CancelSignal::new(),
+                start: LoginStartOptions::default(),
+            })
+            .await
+            .err()
+            .expect("invalid phone number must fail login start");
+        assert_eq!(error.code, "invalid_request");
     }
 }

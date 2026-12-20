@@ -140,6 +140,62 @@ export type CatalogMock = {
   published_models: Array<{ public_model: string; model_id: string; account_id: string }>;
 };
 
+export type TaskPluginMock = {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  icon: string;
+  defaultCron: string;
+  defaultTimezone: string;
+  defaultTimeout: number;
+  domains: string[];
+  declaresNotify: boolean;
+  declaresCaptcha: boolean;
+  fields: Json[];
+  actions: Json[];
+  statusFields: Json[];
+  archiveSha256: string;
+  moduleSha256: string;
+  runtimeReady: boolean;
+  notifyChannel: string;
+  captchaChannel: string;
+};
+
+export type TaskJobMock = {
+  id: string;
+  pluginId: string;
+  name: string;
+  cronExpression: string;
+  timezone: string;
+  timeoutSeconds: number;
+  enabled: boolean;
+  values: Record<string, unknown>;
+  savedSecrets: Record<string, boolean>;
+  statusSummary: Record<string, string>;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastStatus: string | null;
+  lastDurationMs: number | null;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type TaskRunMock = {
+  id: number;
+  jobId: string;
+  triggerType: string;
+  triggerLabel: string;
+  status: string;
+  startedAt: number;
+  finishedAt: number | null;
+  durationMs: number | null;
+  output: string;
+  error: string | null;
+  failureCode?: string;
+};
+
 export type CapacityMock = {
   settings: {
     mode: 'auto' | 'manual';
@@ -211,6 +267,10 @@ export type PluginMockState = {
   preAccounts: PreAccountMock[];
   catalogs: Record<string, CatalogMock>;
   locks: LockRecord[];
+  taskPlugins: TaskPluginMock[];
+  taskJobs: TaskJobMock[];
+  taskRuns: Record<string, TaskRunMock[]>;
+  taskNextId: number;
   capacity: CapacityMock;
   nextSerial: number;
 };
@@ -229,6 +289,10 @@ export function emptyPluginState(): PluginMockState {
     preAccounts: [],
     catalogs: {},
     locks: [],
+    taskPlugins: [],
+    taskJobs: [],
+    taskRuns: {},
+    taskNextId: 1,
     capacity: defaultCapacity(),
     nextSerial: 1,
   };
@@ -889,6 +953,129 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
       }
     }
 
+    return fail(route, 404, 'mock endpoint not implemented');
+  });
+
+  // 定时任务插件 / 任务实例（A2A v3.7.4 路径 `/api/task-plugins*`、`/api/task-jobs*`）。
+  await page.route(/\/api\/task-/, async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const method = request.method();
+    if (path === '/api/task-plugins' && method === 'GET') {
+      return ok(route, {
+        mode: 'scheduled_task_plugins',
+        customer_checkin_separate: true,
+        proxy_supported: false,
+        plugins: state.taskPlugins,
+      });
+    }
+    if (path === '/api/task-jobs' && method === 'GET') {
+      return ok(route, { jobs: state.taskJobs, proxy_supported: false });
+    }
+    if (path === '/api/task-jobs' && method === 'POST') {
+      const body = await bodyJson(route);
+      const now = Date.now();
+      const job: TaskJobMock = {
+        id: `job-${state.taskNextId++}`,
+        pluginId: typeof body.pluginId === 'string' ? body.pluginId : '',
+        name: typeof body.name === 'string' ? body.name : '',
+        cronExpression: typeof body.cronExpression === 'string' ? body.cronExpression : '',
+        timezone: typeof body.timezone === 'string' ? body.timezone : 'Asia/Shanghai',
+        timeoutSeconds: typeof body.timeoutSeconds === 'number' ? body.timeoutSeconds : 30,
+        enabled: body.enabled !== false,
+        values: body.values !== null && typeof body.values === 'object' && !Array.isArray(body.values)
+          ? body.values as Record<string, unknown> : {},
+        savedSecrets: {},
+        statusSummary: {},
+        nextRunAt: null,
+        lastRunAt: null,
+        lastStatus: null,
+        lastDurationMs: null,
+        lastError: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.taskJobs.push(job);
+      return ok(route, { job });
+    }
+    if (path === '/api/task-jobs/cron-preview' && method === 'POST') {
+      return ok(route, { valid: true, nextRunAt: Date.now() + 3600_000, nextRuns: [Date.now() + 3600_000] });
+    }
+    if (path === '/api/task-jobs/validate-cron' && method === 'POST') {
+      return ok(route, { nextRuns: [Date.now() + 3600_000] });
+    }
+    const runsMatch = path.match(/^\/api\/task-jobs\/([^/]+)\/runs$/);
+    if (runsMatch) {
+      const jobId = decodeURIComponent(runsMatch[1]);
+      if (method === 'GET') return ok(route, { runs: state.taskRuns[jobId] ?? [] });
+      if (method === 'DELETE') {
+        state.taskRuns[jobId] = [];
+        return ok(route, { cleared: true });
+      }
+    }
+    const actionMatch = path.match(/^\/api\/task-jobs\/([^/]+)\/(run|stop|action|duplicate)$/);
+    if (actionMatch && method === 'POST') {
+      const jobId = decodeURIComponent(actionMatch[1]);
+      const action = actionMatch[2];
+      const job = state.taskJobs.find(item => item.id === jobId);
+      if (!job) return fail(route, 404, 'task job not found');
+      if (action === 'run') {
+        const now = Date.now();
+        const run: TaskRunMock = {
+          id: (state.taskNextId++), jobId, triggerType: 'manual', triggerLabel: '手动',
+          status: 'success', startedAt: now, finishedAt: now + 5, durationMs: 5, output: 'ok', error: null,
+        };
+        state.taskRuns[jobId] = [run, ...(state.taskRuns[jobId] ?? [])];
+        job.lastStatus = 'success';
+        job.lastRunAt = now;
+        job.updatedAt += 1;
+        return ok(route, { outcome: { success: true, uncertain: false }, job });
+      }
+      if (action === 'duplicate') {
+        const copy: TaskJobMock = {
+          ...job, id: `job-${state.taskNextId++}`, enabled: false, nextRunAt: null,
+          savedSecrets: {}, statusSummary: {}, lastRunAt: null, lastStatus: null,
+          lastDurationMs: null, lastError: null, createdAt: Date.now(), updatedAt: Date.now(),
+        };
+        state.taskJobs.push(copy);
+        return ok(route, { job: copy });
+      }
+      if (action === 'stop') return ok(route, { stopped: true });
+      return ok(route, { outcome: { success: true, uncertain: false }, job });
+    }
+    const jobMatch = path.match(/^\/api\/task-jobs\/([^/]+)$/);
+    if (jobMatch) {
+      const jobId = decodeURIComponent(jobMatch[1]);
+      const index = state.taskJobs.findIndex(item => item.id === jobId);
+      if (index < 0) return fail(route, 404, 'task job not found');
+      const job = state.taskJobs[index];
+      if (method === 'DELETE') {
+        state.taskJobs.splice(index, 1);
+        delete state.taskRuns[jobId];
+        return ok(route, { deleted: jobId });
+      }
+      if (method === 'PATCH' || method === 'POST') {
+        const body = await bodyJson(route);
+        if (typeof body.enabled === 'boolean') job.enabled = body.enabled;
+        job.nextRunAt = job.enabled ? Date.now() + 3600_000 : null;
+        job.updatedAt += 1;
+        return ok(route, { job });
+      }
+      if (method === 'PUT') {
+        const body = await bodyJson(route);
+        job.name = typeof body.name === 'string' ? body.name : job.name;
+        job.cronExpression = typeof body.cronExpression === 'string' ? body.cronExpression : job.cronExpression;
+        job.timezone = typeof body.timezone === 'string' ? body.timezone : job.timezone;
+        job.timeoutSeconds = typeof body.timeoutSeconds === 'number' ? body.timeoutSeconds : job.timeoutSeconds;
+        job.enabled = body.enabled !== false;
+        if (body.values !== null && typeof body.values === 'object' && !Array.isArray(body.values)) {
+          job.values = body.values as Record<string, unknown>;
+        }
+        job.nextRunAt = job.enabled ? Date.now() + 3600_000 : null;
+        job.updatedAt = Date.now();
+        return ok(route, { job });
+      }
+    }
     return fail(route, 404, 'mock endpoint not implemented');
   });
 }

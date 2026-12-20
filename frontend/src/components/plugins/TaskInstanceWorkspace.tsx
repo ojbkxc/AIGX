@@ -2,17 +2,18 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Input } from '../ui';
 
-type Draft = { cron: string; timezone: string; parameters: Record<string, string> };
-type Instance = { id: string; revision: string; name: string; enabled: boolean; draft: Draft;
+export type Draft = { cron: string; timezone: string; parameters: Record<string, string> };
+export type HistoryStatus = 'running' | 'succeeded' | 'failed' | 'uncertain';
+export type Instance = { id: string; revision: string; name: string; enabled: boolean; draft: Draft;
   nextAt?: string; historyRevision?: string;
-  history?: readonly { id: string; status: 'running' | 'succeeded' | 'failed'; startedAt?: string; finishedAt?: string; durationMs?: number; trigger?: 'manual' | 'schedule' | 'action'; summary?: string }[] };
-type Action = { id: string; revision: string } & (
+  history?: readonly { id: string; status: HistoryStatus; startedAt?: string; finishedAt?: string; durationMs?: number; trigger?: 'manual' | 'schedule' | 'action'; summary?: string }[] };
+export type Action = { id: string; revision: string } & (
   { kind: 'save'; draft: Draft } | { kind: 'run' | 'enable' | 'disable' | 'delete' });
-type ApprovedVersion = { pluginId: string; version: string };
-type CreateDraft = ApprovedVersion & { cron: string; timezone: string; enabled: false };
-type Creation = { approved: readonly ApprovedVersion[]; submit: (draft: CreateDraft) => Promise<void> };
+export type ApprovedVersion = { pluginId: string; version: string };
+export type CreateDraft = ApprovedVersion & { cron: string; timezone: string; enabled: false };
+export type Creation = { approved: readonly ApprovedVersion[]; submit: (draft: CreateDraft) => Promise<void> };
 
-type Gateway = Partial<Record<Action['kind'], (action: Action) => Promise<void>>> & {
+export type Gateway = Partial<Record<Action['kind'], (action: Action) => Promise<void>>> & {
   clearHistory?: (input: { id: string; revision: string; historyRevision: string }) => Promise<void>;
 };
 
@@ -69,7 +70,7 @@ function InstanceEditor({ instance, gateway }: { instance: Instance; gateway?: G
     {instance.history !== undefined && <details>
       <summary>{t('执行记录')}</summary>
       {instance.history.length === 0 ? <p>{t('暂无记录')}</p> : <ul>{instance.history.map(event => <li key={event.id}>
-        {t(event.status === 'running' ? '运行中' : event.status === 'succeeded' ? '成功' : '失败')}
+        {t(event.status === 'running' ? '运行中' : event.status === 'succeeded' ? '成功' : event.status === 'uncertain' ? '结果不确定' : '失败')}
         {event.trigger && <> · {t(event.trigger === 'schedule' ? '定时触发' : event.trigger === 'manual' ? '手动运行' : '按钮操作')}</>}
         {event.startedAt && <> · {t('开始时间')} <time dateTime={event.startedAt}>{event.startedAt}</time></>}
         {Number.isFinite(event.durationMs) && event.durationMs! >= 0 && <> · {event.durationMs} ms</>}

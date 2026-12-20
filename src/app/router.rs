@@ -835,6 +835,55 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::checkin::history),
         )
         .route(
+            "/api/task-plugins",
+            get(api::admin::plugin_catalog::task_jobs::list_plugins),
+        )
+        .route(
+            "/api/task-plugins/parse",
+            post(api::admin::plugin_catalog::task_jobs::parse_script),
+        )
+        .route(
+            "/api/task-jobs",
+            get(api::admin::plugin_catalog::task_jobs::list_jobs)
+                .post(api::admin::plugin_catalog::task_jobs::create_job),
+        )
+        .route(
+            "/api/task-jobs/validate-cron",
+            post(api::admin::plugin_catalog::task_jobs::validate_cron),
+        )
+        .route(
+            "/api/task-jobs/cron-preview",
+            post(api::admin::plugin_catalog::task_jobs::cron_preview),
+        )
+        .route(
+            "/api/task-jobs/:id",
+            put(api::admin::plugin_catalog::task_jobs::update_job)
+                .patch(api::admin::plugin_catalog::task_jobs::patch_job)
+                .post(api::admin::plugin_catalog::task_jobs::patch_job)
+                .delete(api::admin::plugin_catalog::task_jobs::delete_job),
+        )
+        .route(
+            "/api/task-jobs/:id/run",
+            post(api::admin::plugin_catalog::task_jobs::run_job),
+        )
+        .route(
+            "/api/task-jobs/:id/stop",
+            post(api::admin::plugin_catalog::task_jobs::stop_job),
+        )
+        .route(
+            "/api/task-jobs/:id/action",
+            post(api::admin::plugin_catalog::task_jobs::trigger_action),
+        )
+        .route(
+            "/api/task-jobs/:id/duplicate",
+            post(api::admin::plugin_catalog::task_jobs::duplicate_job),
+        )
+        .route(
+            "/api/task-jobs/:id/runs",
+            get(api::admin::plugin_catalog::task_jobs::list_runs)
+                .delete(api::admin::plugin_catalog::task_jobs::clear_runs),
+        )
+        .route(
             "/api/plugins/route-network",
             get(api::admin::plugin_catalog::account_registry::route_network),
         )

@@ -1163,7 +1163,7 @@ mod tests {
         let wasm = json!({
             "abi": 1,
             "requires": ["collector.fs.v1"],
-            "allowed_roots": [{"base": "home", "rel": ""}]
+            "allowed_roots": [{"base": "home", "rel": "", "kind": "cli", "label": "Demo CLI"}]
         });
         let pack_bytes = serde_json::to_vec(&pack).unwrap();
         let wasm_bytes = serde_json::to_vec(&wasm).unwrap();

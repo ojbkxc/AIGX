@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{oneshot, Mutex as AsyncMutex, Notify};
 
-use super::host::{failure_from_host, HostBridge, HostCallRequest, HostFailure};
+use super::host::{failure_from_host, HostBridge, HostCallRequest, HostFailure, TaskHost};
 use super::ipc::{
     read_frame, write_frame, ErrorWire, ExecutionTracker, FrameLimits, Handshake, IpcFrame, RunJob,
     RunPayload, StreamEventWire, TrackerEvent, IPC_PROTOCOL,
@@ -27,7 +27,9 @@ use super::ipc::{
 use super::limits::{ResourceLimits, MAX_MODULE_BYTES, PROVIDER_MAX_MESSAGE_BYTES};
 use super::policy::PermissionPolicy;
 use super::registry::PluginRunner;
-use super::task::{QuickJsTaskRunner, TaskRunInput, TaskSpec};
+use super::task::{
+    parse_task_invocation_options, task_state_envelope, QuickJsTaskRunner, TaskRunInput, TaskSpec,
+};
 use super::wasm::WasmModule;
 use super::{
     failure_code, validate_request, CancelHandle, EventSender, InvocationContext, InvocationEvent,
@@ -90,9 +92,13 @@ fn job_frame_limits(job: &RunJob) -> FrameLimits {
 }
 
 fn truncate_failure(mut failure: RuntimeFailure) -> RuntimeFailure {
+    // Large enough to carry a full `provider_http:<json>` metadata code
+    // (decode_reply_envelope caps the JSON payload at 16 KiB) inside the
+    // 64 KiB control frame without truncating it into an unparseable shape.
+    const MAX_FAILURE_CODE_BYTES: usize = 16 * 1024 + 64;
     const MAX_FAILURE_BYTES: usize = 2048;
-    if failure.code.len() > 64 {
-        let mut end = 64;
+    if failure.code.len() > MAX_FAILURE_CODE_BYTES {
+        let mut end = MAX_FAILURE_CODE_BYTES;
         while !failure.code.is_char_boundary(end) {
             end -= 1;
         }
@@ -189,6 +195,29 @@ impl<W: AsyncWrite + Unpin + Send + 'static> HostBridge for WorkerHostBridge<W> 
                     "parent closed host callback channel",
                 )),
             }
+        }
+    }
+}
+
+/// Parent-side bridge used for task invocations that request state capture or
+/// carry `initial_storage`. Storage/log calls are served by a per-invocation
+/// [`TaskHost`]; every other host method is forwarded to the caller's bridge.
+struct TaskStateOverlayBridge {
+    inner: Arc<dyn HostBridge>,
+    state: Arc<TaskHost>,
+}
+
+#[async_trait]
+impl HostBridge for TaskStateOverlayBridge {
+    async fn call(&self, request: HostCallRequest) -> Result<Value, HostFailure> {
+        let method = request.method.clone();
+        match method.as_str() {
+            "task.storage_get"
+            | "task.storage_set"
+            | "task.storage_delete"
+            | "task.storage_keys"
+            | "task.log" => self.state.call(request).await,
+            _ => self.inner.call(request).await,
         }
     }
 }
@@ -384,6 +413,8 @@ where
             form,
             task,
             initial_storage: _,
+            capture_state: _,
+            timeout_ms,
         } => match TaskSpec::parse(&script) {
             Ok(spec) => {
                 let runner = QuickJsTaskRunner::new(spec);
@@ -391,11 +422,15 @@ where
                     Value::Object(map) => map.into_iter().collect(),
                     _ => BTreeMap::new(),
                 };
+                let timeout = timeout_ms
+                    .filter(|ms| *ms > 0)
+                    .map(Duration::from_millis)
+                    .unwrap_or(job.limits.timeout);
                 let input = TaskRunInput {
                     action,
                     form: form_map,
                     task,
-                    timeout: Some(job.limits.timeout),
+                    timeout: Some(timeout),
                     cancel: Some(cancel.clone()),
                 };
                 runner.run_task(input, host_bridge).await
@@ -950,17 +985,22 @@ impl ProcessRunner {
                 .get("task")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            let options = parse_task_invocation_options(&request.params)?;
             RunPayload::Task {
                 script: script.clone(),
                 action,
                 form,
                 task,
-                initial_storage: BTreeMap::new(),
+                initial_storage: options.initial_storage,
+                capture_state: options.capture_state,
+                timeout_ms: Some(request.timeout.as_millis().clamp(1, 300_000) as u64),
             }
         } else {
             return Err(RuntimeFailure::protocol("runner has no plugin payload"));
         };
         let context = request.context.clone();
+        let timeout = request.timeout;
+        let cancel = request.cancel;
         let job = RunJob {
             family: self.family,
             policy: (*self.policy).clone(),
@@ -968,15 +1008,31 @@ impl ProcessRunner {
             payload,
         };
         job.validate()?;
-        run_process(
-            job,
-            request.timeout,
-            request.cancel,
-            self.bridge.clone(),
-            events,
-            context,
-        )
-        .await
+        let (capture_state, bridge, overlay): (bool, Arc<dyn HostBridge>, Option<Arc<TaskHost>>) =
+            match &job.payload {
+                RunPayload::Task {
+                    initial_storage,
+                    capture_state,
+                    ..
+                } if *capture_state || !initial_storage.is_empty() => {
+                    let state =
+                        Arc::new(TaskHost::new(self.policy.clone(), initial_storage.clone()));
+                    (
+                        *capture_state,
+                        Arc::new(TaskStateOverlayBridge {
+                            inner: self.bridge.clone(),
+                            state: state.clone(),
+                        }),
+                        Some(state),
+                    )
+                }
+                _ => (false, self.bridge.clone(), None),
+            };
+        let outcome = run_process(job, timeout, cancel, bridge, events, context).await;
+        match (outcome, overlay, capture_state) {
+            (Ok(result), Some(state), true) => Ok(task_state_envelope(result, &state)),
+            (outcome, _, _) => outcome,
+        }
     }
 }
 
@@ -1034,6 +1090,8 @@ mod tests {
                 form: json!({}),
                 task: json!({"id": "job-1", "name": "daily"}),
                 initial_storage: BTreeMap::new(),
+                capture_state: false,
+                timeout_ms: None,
             },
         }
     }
@@ -1375,5 +1433,94 @@ mod tests {
         // Only the exact hidden flag is accepted; other arguments are rejected
         // by the process-wide helper in main.
         assert_eq!(WORKER_ARG, "--internal-aigx-plugin-worker-v1");
+    }
+
+    #[tokio::test]
+    async fn duplex_task_capture_state_returns_envelope_with_seeded_storage() {
+        let script = task_script(
+            "export async function onSchedule(ctx) {\n\
+             const seed = await ctx.storage.get('seed');\n\
+             await ctx.storage.set('leaf', seed + '!');\n\
+             ctx.log('worker-log', 'ok');\n\
+             return { ok: true };\n\
+             }",
+            false,
+        );
+        let mut job = task_job(script);
+        let state = Arc::new(TaskHost::new(
+            Arc::new(job.policy.clone()),
+            BTreeMap::from([("seed".to_string(), "s".to_string())]),
+        ));
+        if let RunPayload::Task {
+            initial_storage,
+            capture_state,
+            ..
+        } = &mut job.payload
+        {
+            *initial_storage = BTreeMap::from([("seed".to_string(), "s".to_string())]);
+            *capture_state = true;
+        }
+        let bridge: Arc<dyn HostBridge> = Arc::new(TaskStateOverlayBridge {
+            inner: Arc::new(DenyHost),
+            state: state.clone(),
+        });
+        let (parent_reader, parent_writer, worker) = spawn_worker(job.clone()).await;
+        let result = supervise_duplex(
+            parent_reader,
+            parent_writer,
+            job,
+            Duration::from_secs(5),
+            None,
+            bridge,
+            None,
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, json!({"ok": true}));
+        let envelope = task_state_envelope(result, &state);
+        assert_eq!(envelope["result"], json!({"ok": true}));
+        assert_eq!(
+            envelope["aigx_task_state"]["storage"],
+            json!({"seed": "s", "leaf": "s!"})
+        );
+        assert_eq!(envelope["aigx_task_state"]["storage_dirty"], json!(true));
+        assert_eq!(
+            envelope["aigx_task_state"]["logs"],
+            json!([{"level": "log", "message": "worker-log ok"}])
+        );
+        let snapshot = state.storage_snapshot().unwrap();
+        assert!(snapshot.0);
+        assert_eq!(snapshot.1.get("leaf").map(String::as_str), Some("s!"));
+        assert!(worker.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn task_timeout_ms_overrides_job_limits_timeout() {
+        let script = task_script(
+            "export async function onSchedule(ctx) { await ctx.sleep(200); return { ok: true }; }",
+            false,
+        );
+        let mut job = task_job(script);
+        job.limits.timeout = Duration::from_millis(100);
+        if let RunPayload::Task { timeout_ms, .. } = &mut job.payload {
+            *timeout_ms = Some(3_000);
+        }
+        let host = Arc::new(TaskHost::new(Arc::new(job.policy.clone()), BTreeMap::new()));
+        let (parent_reader, parent_writer, worker) = spawn_worker(job.clone()).await;
+        let result = supervise_duplex(
+            parent_reader,
+            parent_writer,
+            job,
+            Duration::from_secs(3),
+            None,
+            host,
+            None,
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, json!({"ok": true}));
+        assert!(worker.await.unwrap().is_ok());
     }
 }

@@ -58,6 +58,13 @@ pub struct ErrorWire {
     pub message: String,
 }
 
+fn deserialize_present_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
 impl ErrorWire {
     pub fn from_failure(failure: &RuntimeFailure) -> Self {
         Self {
@@ -93,6 +100,12 @@ pub enum RunPayload {
         form: Value,
         task: Value,
         initial_storage: std::collections::BTreeMap<String, String>,
+        /// Return the `aigx_task_state` envelope (v3.7.4 task state capture).
+        #[serde(default)]
+        capture_state: bool,
+        /// Per-job timeout override in milliseconds (1..=300000).
+        #[serde(default)]
+        timeout_ms: Option<u64>,
     },
 }
 
@@ -150,7 +163,12 @@ impl RunJob {
                 }
                 Ok(())
             }
-            RunPayload::Task { script, .. } => {
+            RunPayload::Task {
+                script,
+                initial_storage,
+                timeout_ms,
+                ..
+            } => {
                 if self.family != PluginFamily::QuickJsTask {
                     return Err(RuntimeFailure::protocol(
                         "task payload used for non-task family",
@@ -159,6 +177,13 @@ impl RunJob {
                 if script.is_empty() || script.len() > TASK_SCRIPT_MAX_BYTES {
                     return Err(RuntimeFailure::protocol(
                         "task script is empty or exceeds 256 KiB",
+                    ));
+                }
+                super::task::validate_initial_storage_map(initial_storage)
+                    .map_err(RuntimeFailure::protocol)?;
+                if timeout_ms.is_some_and(|ms| !(1..=300_000).contains(&ms)) {
+                    return Err(RuntimeFailure::protocol(
+                        "task timeout_ms must be within 1..=300000",
                     ));
                 }
                 Ok(())
@@ -198,7 +223,15 @@ pub enum IpcFrame {
         protocol: u16,
         nonce: u64,
         call_id: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        // `serde_json` decodes JSON `null` into `Option::None`, which would
+        // make a legitimate `Value::Null` host result indistinguishable from
+        // an omitted field and fail `validate()`. Deserialize any present
+        // value (including `null`) as `Some(Value)`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_present_value"
+        )]
         result: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<ErrorWire>,
