@@ -49,6 +49,18 @@ fn no_store(value: Value) -> ([(HeaderName, &'static str); 1], Json<Value>) {
     )
 }
 
+/// Keeps the admin gate ahead of body parsing and any job/store access. The
+/// result is computed before this helper is called; errors short-circuit
+/// without invoking the handler body.
+async fn after_admin<F, Fut>(auth: Result<String, (StatusCode, Json<Value>)>, run: F) -> Reply
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Reply>,
+{
+    let actor = auth?;
+    run(actor).await
+}
+
 #[derive(serde::Deserialize)]
 pub(crate) struct HistoryQuery {
     limit: Option<u32>,
@@ -92,6 +104,72 @@ pub(crate) async fn batch_run(State(state): State<AppState>, request: Request) -
         let _ = (request, actor);
         Err(unavailable())
     }
+}
+
+pub(crate) async fn batch_start(State(state): State<AppState>, request: Request) -> Reply {
+    after_admin(
+        authorized(&state, request.headers()).await,
+        move |actor| async move {
+            #[cfg(feature = "sqlite-kv")]
+            {
+                enabled::batch_start(&state, request, actor).await
+            }
+            #[cfg(not(feature = "sqlite-kv"))]
+            {
+                let _ = (state, request, actor);
+                Err(unavailable())
+            }
+        },
+    )
+    .await
+}
+
+pub(crate) async fn batch_status(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::batch_status()
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = state;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn batch_status_by_id(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::batch_status_by_id(&id)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn batch_stop(State(state): State<AppState>, request: Request) -> Reply {
+    after_admin(
+        authorized(&state, request.headers()).await,
+        move |actor| async move {
+            #[cfg(feature = "sqlite-kv")]
+            {
+                enabled::batch_stop(&state, request, actor).await
+            }
+            #[cfg(not(feature = "sqlite-kv"))]
+            {
+                let _ = (state, request, actor);
+                Err(unavailable())
+            }
+        },
+    )
+    .await
 }
 
 pub(crate) async fn detail(
@@ -261,6 +339,10 @@ mod enabled {
     use crate::plugin_package::checkin::{
         self, AccountAuthority, DeclaredCapability, Refusal, ScheduleInput, Trigger,
     };
+    use crate::plugin_package::checkin_batch::{
+        BatchJobManager, BatchReceipt, BatchRow, BatchStartError, BatchStep, BatchStepResult,
+        BatchStopError, MANUAL_BATCH_BUDGET,
+    };
     use crate::storage::FileStore;
     use serde::de::DeserializeOwned;
 
@@ -295,6 +377,13 @@ mod enabled {
     struct VerifyBody {
         expected_account_revision: u64,
         occurrence_day: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StopBody {
+        id: String,
+        expected_revision: u64,
     }
 
     async fn read_json<T: DeserializeOwned>(
@@ -477,6 +566,8 @@ mod enabled {
     // This API is refused unless the server uses the local single-instance registry.
     // Separate simultaneous HTTP calls must not multiply in-flight provider work.
     static BATCH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    // One async manual batch job at a time (in-process, local single-instance mode).
+    static BATCH_JOBS: BatchJobManager = BatchJobManager::new();
 
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -484,7 +575,7 @@ mod enabled {
         accounts: Vec<Selection>,
     }
 
-    #[derive(serde::Deserialize)]
+    #[derive(serde::Deserialize, Debug)]
     #[serde(deny_unknown_fields)]
     struct Selection {
         account_id: String,
@@ -593,6 +684,118 @@ mod enabled {
         Ok(no_store(
             serde_json::json!({"mode": "manual_run", "results": results}),
         ))
+    }
+
+    fn receipt_reply(receipt: Option<BatchReceipt>) -> Reply {
+        Ok(no_store(serde_json::json!({"receipt": receipt})))
+    }
+
+    fn batch_rows(rows: Vec<Selection>) -> Result<Vec<BatchRow>, (StatusCode, Json<Value>)> {
+        rows.into_iter()
+            .map(|row| match (row.excluded, row.fence) {
+                (true, _) => Ok(BatchRow::Excluded),
+                (false, Some(fence)) => Ok(BatchRow::Dispatch {
+                    account_id: row.account_id,
+                    fence,
+                }),
+                (false, None) => Err(bad_batch()),
+            })
+            .collect()
+    }
+
+    pub(super) async fn batch_start(state: &AppState, request: Request, actor: String) -> Reply {
+        let rows = selection(request, true).await?;
+        let rows = batch_rows(rows)?;
+        let step_state = state.clone();
+        let step_actor = actor;
+        let step: BatchStep = Box::new(move |account_id, fence| {
+            let state = step_state.clone();
+            let actor = step_actor.clone();
+            Box::pin(async move {
+                let Ok(_permit) = BATCH_SLOTS.try_acquire() else {
+                    return BatchStepResult {
+                        success: false,
+                        manual: false,
+                    };
+                };
+                let store = state.alert_store.clone();
+                match load_account(store.as_ref(), &account_id) {
+                    Ok(account) => match checkin::run_reviewed_manual(
+                        store,
+                        account_authority(&state, &account, chrono::Utc::now().timestamp_millis()),
+                        actor,
+                        fence,
+                    )
+                    .await
+                    {
+                        Ok(result) => BatchStepResult {
+                            success: result.checked_in,
+                            manual: checkin::run_result_requires_manual_review(&result),
+                        },
+                        Err(error) => {
+                            let outcome = if matches!(
+                                error.downcast_ref::<Refusal>(),
+                                Some(Refusal::Conflict)
+                            ) {
+                                "stale_preview"
+                            } else {
+                                "unconfirmed"
+                            };
+                            BatchStepResult {
+                                success: false,
+                                manual: checkin::outcome_requires_manual_review(outcome, None),
+                            }
+                        }
+                    },
+                    Err(_) => BatchStepResult {
+                        success: false,
+                        manual: false,
+                    },
+                }
+            })
+        });
+        match BATCH_JOBS.start(rows, MANUAL_BATCH_BUDGET, PER_BATCH, step) {
+            Ok(receipt) => receipt_reply(Some(receipt)),
+            Err(BatchStartError::Busy) => Err(error_response(
+                "A plugin check-in batch job is already running",
+                StatusCode::CONFLICT,
+            )),
+        }
+    }
+
+    pub(super) fn batch_status() -> Reply {
+        receipt_reply(BATCH_JOBS.status())
+    }
+
+    pub(super) fn batch_status_by_id(id: &str) -> Reply {
+        match BATCH_JOBS.status_by_id(id) {
+            Some(receipt) => receipt_reply(Some(receipt)),
+            None => Err(error_response(
+                "Plugin check-in batch job not found",
+                StatusCode::NOT_FOUND,
+            )),
+        }
+    }
+
+    pub(super) async fn batch_stop(_state: &AppState, request: Request, _actor: String) -> Reply {
+        let input: StopBody = read_json(request, 4 * 1024).await?;
+        if input.id.is_empty() {
+            return Err(error_response(
+                "Invalid plugin check-in input",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        match BATCH_JOBS.stop(&input.id, input.expected_revision) {
+            Ok(receipt) => receipt_reply(Some(receipt)),
+            Err(BatchStopError::NotFound) => Err(error_response(
+                "Plugin check-in batch job not found",
+                StatusCode::NOT_FOUND,
+            )),
+            Err(BatchStopError::Conflict) => Err(error_response(
+                "Plugin check-in batch job state changed",
+                StatusCode::CONFLICT,
+            )),
+        }
     }
 
     pub(super) async fn detail(state: &AppState, id: &str) -> Reply {
@@ -815,5 +1018,96 @@ mod enabled {
         .await
         .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!(result)))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::plugin_package::checkin_batch::BatchPhase;
+
+        #[test]
+        fn empty_status_is_null_and_receipt_matches_frontend_contract() {
+            let (headers, Json(body)) = receipt_reply(None).unwrap();
+            assert_eq!(headers[0].1, super::super::NO_STORE);
+            assert_eq!(body["success"], true);
+            assert!(body["data"]["receipt"].is_null());
+
+            let receipt = BatchReceipt {
+                id: "batch-a".to_owned(),
+                revision: 2,
+                phase: BatchPhase::Running,
+                total: 3,
+                done: 1,
+                failed: 1,
+                remaining_seconds: 45,
+                manual_account_ids: vec!["a/b".to_owned()],
+            };
+            let (_, Json(body)) = receipt_reply(Some(receipt)).unwrap();
+            assert_eq!(
+                body["data"]["receipt"],
+                serde_json::json!({
+                    "id": "batch-a",
+                    "revision": 2,
+                    "phase": "running",
+                    "total": 3,
+                    "done": 1,
+                    "failed": 1,
+                    "remainingSeconds": 45,
+                    "manualAccountIds": ["a/b"]
+                })
+            );
+        }
+
+        #[tokio::test]
+        async fn admin_gate_rejects_before_body_or_job_handling() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let touched = std::sync::Arc::new(AtomicBool::new(false));
+            let flag = touched.clone();
+            let result = super::super::after_admin(
+                Err(super::super::error_response(
+                    "Not authenticated",
+                    StatusCode::UNAUTHORIZED,
+                )),
+                move |_actor| async move {
+                    flag.store(true, Ordering::SeqCst);
+                    Err(super::super::error_response(
+                        "unexpected",
+                        StatusCode::BAD_REQUEST,
+                    ))
+                },
+            )
+            .await;
+            let (status, Json(body)) = result.unwrap_err();
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(body["success"], false);
+            assert!(!touched.load(Ordering::SeqCst));
+        }
+
+        #[tokio::test]
+        async fn selection_requires_nonempty_unique_accounts_and_fences() {
+            let request = |body: &str| {
+                Request::builder()
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body.to_owned()))
+                    .unwrap()
+            };
+            let (status, _) = selection(request(r#"{"accounts":[]}"#), true)
+                .await
+                .unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            let (status, _) = selection(
+                request(r#"{"accounts":[{"account_id":"00000000-0000-0000-0000-000000000001","excluded":false}]}"#),
+                true,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            let fence = r#"{"account_id":"00000000-0000-0000-0000-000000000001","account_revision":1,"account_generation":1,"authority_revision":1,"plan_revision":0,"package_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","occurrence_day":"2026-01-01"}"#;
+            let duplicate = format!(
+                r#"{{"accounts":[{{"account_id":"00000000-0000-0000-0000-000000000001","excluded":false,"fence":{fence}}},{{"account_id":"00000000-0000-0000-0000-000000000001","excluded":false,"fence":{fence}}}]}}"#
+            );
+            let (status, _) = selection(request(&duplicate), true).await.unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
     }
 }
