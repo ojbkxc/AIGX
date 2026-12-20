@@ -20,3 +20,14 @@
   overflow-wrap: anywhere;
 }
 .ch-paged-scroll a, .ch-paged-browse nav a { text-decoration: underline; }
+
+.ch-paged-browse form > .filter-disclosure { width: 100%; }
+.ch-paged-browse .filter-disclosure-bar { align-items: end; }
+.ch-paged-browse .filter-disclosure-bar label { flex: 1 1 100%; }
+.ch-browse-options {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+  padding-block: 8px;
+}
+.ch-browse-options label, .ch-browse-options select { min-width: 0; }

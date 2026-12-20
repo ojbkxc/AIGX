@@ -29,9 +29,27 @@ test('exact admin owner filter separates one owner from three identical names', 
   await title.fill('prod');
   await expect(tableRows).toHaveCount(1);
   const status = page.getByRole('group', { name: '按状态筛选' });
+  const toggle = page.getByRole('button', { name: '筛选', exact: true });
+  const narrow = (page.viewportSize()?.width ?? 1280) <= 767;
+  await expect(toggle).toHaveAttribute('aria-expanded', String(!narrow));
+  if (narrow) {
+    await expect(status).toBeHidden();
+    await toggle.click();
+  }
+  await expect(status).toBeVisible();
   await status.getByRole('button', { name: '停用', exact: true }).click();
   await expect(tableRows.filter({ hasText: 'ojbkxc' })).toHaveCount(0);
-  await status.getByRole('button', { name: '全部', exact: true }).click();
+  await toggle.click();
+  await expect(status).toBeHidden();
+  await expect(toggle.locator('.filter-disclosure-count')).toHaveText('1');
+  await page.getByRole('button', { name: '重置高级筛选' }).click();
+  await expect(toggle).toBeFocused();
+  await expect(toggle.locator('.filter-disclosure-count')).toHaveCount(0);
+  await expect(title).toHaveValue('prod');
+  await expect(owner).toHaveValue('  OJBKXC@EXAMPLE.TEST ');
+  await expect(tableRows).toHaveCount(1);
+  await toggle.click();
+  await expect(status.getByRole('button', { name: '全部', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await owner.fill('');
   await expect(tableRows).toHaveCount(3);
   await expect(tableRows.nth(1).locator('td.col-select input')).not.toBeChecked();
@@ -54,5 +72,9 @@ test('ordinary users cannot see owner filter or request all-user tokens', async 
   await expect(page.locator('.keys-table tbody tr')).toHaveCount(1);
   await expect(page.getByRole('textbox', { name: '所属用户邮箱（精确匹配）' })).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: '搜索名称、分组或脱敏密钥' })).toBeVisible();
+  if ((page.viewportSize()?.width ?? 1280) <= 767) {
+    await expect(page.getByRole('button', { name: '筛选', exact: true })).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator('.keys-filterbar')).toBeHidden();
+  }
   expect(requests).toEqual(['']);
 });

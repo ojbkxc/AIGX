@@ -372,8 +372,8 @@ export async function fetchCheckinIndex(signal: AbortSignal) {
   return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available };
 }
 
-export default function PluginAccountCheckin({ accountId, disabled = false, standalone = false, showPlan = false, hostAvailable = true }: {
-  accountId: string; disabled?: boolean; standalone?: boolean; showPlan?: boolean; hostAvailable?: boolean;
+export default function PluginAccountCheckin({ accountId, disabled = false, standalone = false, showPlan = false, showHistory = false, hostAvailable = true }: {
+  accountId: string; disabled?: boolean; standalone?: boolean; showPlan?: boolean; showHistory?: boolean; hostAvailable?: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
   const [open, setOpen] = useState(standalone);
@@ -623,7 +623,7 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
             {t('保存签到计划')}
           </Button>
         </details>
-        <details className="plugin-account-checkin-history">
+        <details open={showHistory || undefined} className="plugin-account-checkin-history">
           <summary>{t('签到历史')}（{history.length}）</summary>
           {history.length === 0 ? <p>{t('暂无签到历史。')}</p> : (
             <ul className="list-disc ps-5">

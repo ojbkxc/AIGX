@@ -254,3 +254,13 @@
 .ord-remark {
   white-space: pre-wrap;
 }
+
+@media (max-width: 767px) {
+  .ord-body .filter-disclosure-bar { padding: 8px 12px; }
+  .ord-body .ord-search { flex: 1 1 150px; min-width: 0; max-width: none; }
+  .ord-body .ord-filters .ord-search { flex-basis: 100%; }
+  .ord-body .ord-search .form-input,
+  .ord-body .ord-mini-select { height: 44px; font-size: 16px; }
+  .ord-body .ord-seg { flex-wrap: wrap; }
+  .ord-body .ord-seg-btn { min-height: 40px; font-size: 13px; }
+}

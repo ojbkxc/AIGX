@@ -10,12 +10,13 @@ interface FilterDisclosureProps {
   /** Page-specific layout for the advanced controls. */
   panelClassName?: string;
   defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
   activeCount?: number;
   onResetAdvanced?: () => void;
 }
 
 export default function FilterDisclosure({
-  children, primary, panelClassName, defaultOpen = true, activeCount = 0, onResetAdvanced,
+  children, primary, panelClassName, defaultOpen = true, onOpenChange, activeCount = 0, onResetAdvanced,
 }: FilterDisclosureProps) {
   const { t } = useTranslation();
   const id = useId();
@@ -34,7 +35,7 @@ export default function FilterDisclosure({
           aria-expanded={open}
           aria-describedby={activeCount > 0 ? `${id}-count` : undefined}
           aria-controls={id}
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => { setOpen(!open); onOpenChange?.(!open); }}
         >
           <SlidersHorizontal size={15} aria-hidden="true" />
           {t('筛选')}
