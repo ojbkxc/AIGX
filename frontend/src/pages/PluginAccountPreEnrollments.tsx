@@ -208,11 +208,11 @@ function readCatalog(data: Record<string, unknown>, account: Account): Catalog {
   };
 }
 
-function AccountCatalogEditor({ account, disabled, onGone }: {
-  account: Account; disabled: boolean; onGone: () => void;
+function AccountCatalogEditor({ account, disabled, onGone, requestedAlias }: {
+  account: Account; disabled: boolean; onGone: () => void; requestedAlias: string | null;
 }): JSX.Element {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(requestedAlias !== null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Catalog | null>(null);
   const [operation, setOperation] = useState<'refresh' | 'sync'>('refresh');
@@ -226,11 +226,14 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   const [notice, setNotice] = useState('');
   const [failed, setFailed] = useState(false);
   const inflight = useRef<AbortController | null>(null);
+  const focusAnchor = useRef<Element | null>(null);
+  const aliasRow = useRef<HTMLTableRowElement>(null);
+  const focusDone = useRef(false);
   const path = `${PATH}/${encodeURIComponent(account.id)}/catalog`;
 
   useEffect(() => () => inflight.current?.abort(), []);
 
-  const applyCatalog = (saved: Catalog) => {
+  const applyCatalog = useCallback((saved: Catalog) => {
     setInspection(null);
     setSyncConfirmed(false);
     setDraft(saved);
@@ -239,7 +242,44 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
     setAliasInput(formatAliases(saved.approvedAliases.length > 0 ? saved.approvedAliases
       : saved.ids.map(id => ({ alias: id, model_id: id }))));
     setBindConfirmed(false);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (requestedAlias === null) return;
+    const controller = new AbortController();
+    inflight.current = controller;
+    focusAnchor.current = document.activeElement;
+    setBusy(true);
+    void request(controller.signal, path).then(data => {
+      if (!controller.signal.aborted) applyCatalog(readCatalog(data, account));
+    }).catch(() => {
+      // A stale URL must never loop through account reload, or fall back to another account.
+      if (!controller.signal.aborted) setFailed(true);
+    }).finally(() => {
+      if (inflight.current === controller) {
+        inflight.current = null;
+        setBusy(false);
+      }
+    });
+    return () => {
+      controller.abort();
+      if (inflight.current === controller) inflight.current = null;
+    };
+  }, [account, applyCatalog, path, requestedAlias]);
+
+  const exactMatches = requestedAlias !== null && draft?.published
+    ? draft.publishedModels.filter(row => row.account_id === account.id && row.public_model === requestedAlias)
+    : [];
+  const exactModel = exactMatches.length === 1 ? exactMatches[0].model_id : null;
+  useEffect(() => {
+    const row = aliasRow.current, active = document.activeElement;
+    if (!open || !row || focusDone.current || exactModel === null) return;
+    focusDone.current = true;
+    // Don't take focus away if the administrator moved elsewhere while the catalog loaded.
+    if (active !== focusAnchor.current && active !== document.body) return;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [exactModel, open]);
 
   const load = async (signal: AbortSignal) => {
     setDraft(null);
@@ -503,6 +543,11 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
         <div><dt>{t('模型同步状态')}</dt><dd>{t(SYNC_STATE_TEXT[draft.syncState])}{draft.syncError && CATALOG_ERROR_CODES.has(draft.syncError) ? ` (${syncErrorLabel(draft.syncError, t)})` : ''}</dd></div>
         <div><dt>{t('路由快照版本')}</dt><dd>{draft.routeVersion}</dd></div>
       </dl>}
+      {requestedAlias !== null && draft && <p role="status" className="form-hint">
+        {exactModel === null
+          ? t('此账号没有唯一匹配的已发布模型别名。')
+          : <>{t('已定位已发布模型别名：')} <code>{requestedAlias}</code></>}
+      </p>}
       {draft && summaryIds.length > 0 && <div className="plugin-account-model-overview">
         <h3>{t('模型审核与发布总览')}</h3>
         <div className="plugin-account-table-wrap">
@@ -525,7 +570,9 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
                   ...published.map(model => model.public_model),
                 ])];
                 const publishedNames = new Set(published.map(model => model.public_model));
-                return <tr key={id}>
+                const focused = exactModel === id;
+                return <tr key={id} ref={focused ? aliasRow : undefined} tabIndex={focused ? -1 : undefined}
+                  className={focused ? 'outline outline-2 outline-offset-[-2px]' : undefined}>
                   <td><code>{id}</code></td>
                   <td>{publicNames.length === 0 ? t('无') : publicNames.map(alias =>
                     publishedNames.has(alias)
@@ -779,7 +826,10 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
   const params = new URLSearchParams(window.location.search);
   const requestedAccount = params.get('account');
   const origin = params.get('fromProvider');
+  const rawAlias = params.get('model');
   const focusedAccount = requestedAccount && params.getAll('account').length === 1 && UUID.test(requestedAccount) ? requestedAccount : null;
+  const requestedAlias = rawAlias !== null && focusedAccount !== null && params.getAll('model').length === 1
+    && validIds([rawAlias]) ? rawAlias : null;
 
   const reload = useCallback(async (signal: AbortSignal) => {
     const generation = ++refreshed.current;
@@ -901,6 +951,9 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
       {state.kind === 'error' && <p role="alert">{t('无法读取账号预登记。')}</p>}
       {state.kind !== 'loading' && <Button variant="outline" size="sm" disabled={pending} onClick={() => { const signal = controller.current?.signal; if (signal) void reload(signal); }}>{t('刷新列表')}</Button>}
       {state.kind === 'ready' && <>
+        {rawAlias !== null && (requestedAlias === null || !state.accounts.some(account => account.id === focusedAccount &&
+          account.status === 'pre_enrolled')) &&
+          <p role="status">{t('无法定位链接指定的账号或模型。')}</p>}
         {requestedAccount !== null && <p>{t('正在查看指定账号。')} <a className="underline" href="/channels?tab=plugin-accounts">{t('查看所有账号')}</a></p>}
         {state.accounts.length === 0 ? <p>{t('暂无账号预登记。')}</p> : (
           <ul className="plugin-account-rows">
@@ -929,7 +982,8 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
                 <a href={`/channels/checkins?account=${encodeURIComponent(account.id)}`}>{t('查看此账号的上游签到')}</a>
                 <AccountCatalogEditor key={JSON.stringify([account.id, account.instance_id, account.revision,
                   account.source_lock.id, account.source_lock.version, account.source_lock.target, account.source_lock.catalog_sha256,
-                  account.source_lock.archive_sha256, account.source_lock.archive_bytes])} account={account} disabled={pending} onGone={() => {
+                  account.source_lock.archive_sha256, account.source_lock.archive_bytes, requestedAlias])} account={account} disabled={pending}
+                  requestedAlias={requestedAlias} onGone={() => {
                   const signal = controller.current?.signal;
                   if (!signal) return;
                   setNotice(t('记录已变化，请核对更新后的列表。'));

@@ -187,8 +187,13 @@ test('published alias opens its route with the source account, without modifying
   await expect(view.getByRole('heading', { name: '已排除 (1)' })).toBeVisible();
   await view.getByRole('link', { name: '返回来源账号的模型' }).click();
   await expect(page).toHaveURL(url => url.pathname === '/channels' && url.searchParams.get('account') === enrolled.id);
-  await expect(page.getByText(enrolled.id, { exact: true })).toBeVisible();
+  await expect(page.locator('.plugin-account-summary').getByText(enrolled.id, { exact: true })).toBeVisible();
   await expect(page.getByText(other.id, { exact: true })).toHaveCount(0);
+  const summary = page.getByRole('table', { name: '模型审核与发布总览' });
+  const focusedRow = summary.getByRole('row').filter({ has: page.getByRole('link', { name: alias, exact: true }) });
+  await expect(focusedRow).toContainText(upstream);
+  await expect(focusedRow).toBeFocused();
+  await expect(page.getByText('已定位已发布模型别名：', { exact: false })).toBeVisible();
 
   await page.goto('/routing?' + new URLSearchParams({ tab: 'plugins', model: alias, fromCatalog: other.id }));
   await expect(view.getByRole('heading', { name: '已排除 (1)' })).toBeVisible();
