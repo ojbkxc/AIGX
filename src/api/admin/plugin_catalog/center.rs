@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use super::super::common::{error_response, verify_admin_principal};
 use crate::api::openai::AppState;
 
-type ReplyError = (StatusCode, Json<Value>);
+pub(crate) type ReplyError = (StatusCode, Json<Value>);
 type Reply = Result<([(axum::http::HeaderName, &'static str); 1], Json<Value>), ReplyError>;
 
 const JSON_LIMIT: usize = 16 * 1024;
@@ -605,6 +605,50 @@ pub(crate) async fn remove_source(
     }
 }
 
+/// Shared "receive catalog bytes → record snapshot" refresh step.
+///
+/// Used by both the admin refresh endpoint and the `pluginCatalogCheck`
+/// maintenance task so both paths share the same single-flight permit, URL
+/// guard, size bound and official-task transport rules.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) async fn refresh_source_now(
+    state: &AppState,
+    id: String,
+    input: crate::plugin_package::center::RefreshInput,
+    actor: String,
+) -> Result<crate::plugin_package::center::SourceView, ReplyError> {
+    let permit = acquire(
+        &SOURCE_FETCH,
+        "Another plugin source refresh is in progress",
+    )?;
+    let prepare_id = id.clone();
+    let target = call_registry(state, None, move |registry| {
+        registry.prepare_refresh(&prepare_id, input)
+    })
+    .await?;
+    if target.needs_official_task_transport() {
+        let catalog = crate::plugin_package::center::official_task::download_catalog()
+            .await
+            .map_err(official_fetch_error)?;
+        call_registry(state, Some(permit), move |registry| {
+            registry.record_official_task_refresh(target, catalog, actor)
+        })
+        .await
+    } else {
+        let url = target.source_url().to_owned();
+        let bytes = fetch_https_bounded(
+            url,
+            crate::plugin_package::center::MAX_CATALOG_BYTES,
+            CATALOG_FETCH_TIMEOUT,
+        )
+        .await?;
+        call_registry(state, Some(permit), move |registry| {
+            registry.record_refresh(target, &bytes, actor)
+        })
+        .await
+    }
+}
+
 pub(crate) async fn refresh_source(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -615,36 +659,7 @@ pub(crate) async fn refresh_source(
     {
         let input: crate::plugin_package::center::RefreshInput =
             read_json(request, JSON_LIMIT).await?;
-        let permit = acquire(
-            &SOURCE_FETCH,
-            "Another plugin source refresh is in progress",
-        )?;
-        let prepare_id = id.clone();
-        let target = call_registry(&state, None, move |registry| {
-            registry.prepare_refresh(&prepare_id, input)
-        })
-        .await?;
-        let source = if target.needs_official_task_transport() {
-            let catalog = crate::plugin_package::center::official_task::download_catalog()
-                .await
-                .map_err(official_fetch_error)?;
-            call_registry(&state, Some(permit), move |registry| {
-                registry.record_official_task_refresh(target, catalog, actor)
-            })
-            .await?
-        } else {
-            let url = target.source_url().to_owned();
-            let bytes = fetch_https_bounded(
-                url,
-                crate::plugin_package::center::MAX_CATALOG_BYTES,
-                CATALOG_FETCH_TIMEOUT,
-            )
-            .await?;
-            call_registry(&state, Some(permit), move |registry| {
-                registry.record_refresh(target, &bytes, actor)
-            })
-            .await?
-        };
+        let source = refresh_source_now(&state, id, input, actor).await?;
         let (_, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
             "mode": "plugin_source_catalog_snapshot",

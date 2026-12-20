@@ -1,12 +1,21 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { api } from '../../api';
 import { listPluginSources, type PluginSource } from '../../api/pluginCenter';
 import { PLUGIN_PAGES } from '../../lib/pluginStatus';
+import type { MaintenanceRunView, MaintenanceTaskView } from '../../types';
 import { Button, Card, SkeletonList } from '../ui';
 import { PluginMaintenanceControls } from './PluginMaintenanceControls';
 
 type ReadState = { kind: 'idle' | 'loading' | 'unavailable' | 'error' } | { kind: 'ready'; sources: PluginSource[] };
+type MaintenanceRead =
+  | { kind: 'loading' }
+  | { kind: 'unavailable' }
+  | { kind: 'error' }
+  | { kind: 'ready'; task: MaintenanceTaskView | null; latest: MaintenanceRunView | null };
+
+const PLUGIN_TASK_ID = 'pluginCatalogCheck' as const;
 
 const FEED_NAMES = {
   official: 'A2A 官方目录',
@@ -27,12 +36,73 @@ function snapshotUtc(ms: number) {
   return Number.isFinite(date.getTime()) && ms > 0 ? date.toISOString() : null;
 }
 
+function isoOrUndefined(ms: number | null | undefined) {
+  return ms && Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : undefined;
+}
+
+function runStatusLabel(t: (s: string) => string, status: string): string {
+  switch (status) {
+    case 'running': return t('执行中…');
+    case 'completed': return t('已完成');
+    case 'partial': return t('部分失败');
+    case 'failed': return t('失败');
+    case 'skipped': return t('全部跳过');
+    case 'interrupted': return t('执行中断');
+    default: return status;
+  }
+}
+
 export default function PluginMaintenanceSnapshots(): JSX.Element {
   const { t } = useTranslation();
   const title = useId();
   const [read, setRead] = useState<ReadState>({ kind: 'idle' });
+  const [maintenance, setMaintenance] = useState<MaintenanceRead>({ kind: 'loading' });
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [actionNotice, setActionNotice] = useState('');
   const inflight = useRef<AbortController | null>(null);
-  useEffect(() => () => inflight.current?.abort(), []);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      inflight.current?.abort();
+    };
+  }, []);
+
+  const loadMaintenance = useCallback(async (): Promise<void> => {
+    try {
+      const res = await api.getMaintenanceOverview({ limit: 1 });
+      if (!mounted.current) return;
+      const data = res?.data;
+      const task = (data?.tasks ?? []).find(
+        (row): row is MaintenanceTaskView => !!row && row.id === PLUGIN_TASK_ID,
+      ) ?? null;
+      const latest = data?.latest?.[PLUGIN_TASK_ID] ?? null;
+      setMaintenance({ kind: 'ready', task, latest });
+    } catch (error) {
+      if (!mounted.current) return;
+      const status = error && typeof error === 'object' && 'status' in error
+        ? (error as { status?: unknown }).status : undefined;
+      setMaintenance({ kind: status === 404 || status === 503 ? 'unavailable' : 'error' });
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMaintenance();
+  }, [loadMaintenance]);
+
+  // 检查执行中时轻量轮询，跑完后自动转为最新结果（页面不可见时不请求）。
+  useEffect(() => {
+    if (maintenance.kind !== 'ready') return;
+    const running = maintenance.task?.running || maintenance.latest?.status === 'running';
+    if (!running) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadMaintenance();
+    }, 2_000);
+    return () => window.clearInterval(timer);
+  }, [maintenance, loadMaintenance]);
 
   function readStoredSnapshots() {
     if (inflight.current) return;
@@ -48,6 +118,64 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
     }).finally(() => {
       if (inflight.current === controller) inflight.current = null;
     });
+  }
+
+  const ready = maintenance.kind === 'ready' ? maintenance : null;
+  const task = ready?.task ?? null;
+  const latest = ready?.latest ?? null;
+
+  async function runCheck() {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setActionError('');
+    setActionNotice('');
+    try {
+      const res = await api.runMaintenance(PLUGIN_TASK_ID);
+      if (!mounted.current) return;
+      const running = res?.data?.status === 'running';
+      setActionNotice(running ? t('插件目录检查已开始，完成后会自动刷新状态') : t('插件目录检查已完成'));
+      await loadMaintenance();
+      if (running) window.setTimeout(() => { if (mounted.current) void loadMaintenance(); }, 2_000);
+    } catch (error) {
+      if (!mounted.current) return;
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (mounted.current) setActionBusy(false);
+    }
+  }
+
+  async function setAutoEnabled(enabled: boolean) {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setActionError('');
+    try {
+      await api.patchScheduledTask(PLUGIN_TASK_ID, { enabled });
+      if (mounted.current) await loadMaintenance();
+    } catch (error) {
+      if (mounted.current) setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (mounted.current) setActionBusy(false);
+    }
+  }
+
+  async function retryLatest() {
+    if (actionBusy || !latest) return;
+    setActionBusy(true);
+    setActionError('');
+    setActionNotice('');
+    try {
+      const res = await api.retryMaintenance(latest.id);
+      if (!mounted.current) return;
+      setActionNotice(res?.data?.status === 'running'
+        ? t('已重试失败项，完成后会自动刷新状态')
+        : t('已重新执行插件目录检查'));
+      await loadMaintenance();
+    } catch (error) {
+      if (!mounted.current) return;
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (mounted.current) setActionBusy(false);
+    }
   }
 
   return <Card>
@@ -80,10 +208,59 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
             </li>;
           })}
         </ul>)}
-      <div className="border-t pt-3">
-        <p>{t('原生插件目录的自动检查尚未接入。需要刷新时，请在安装管理按来源手动刷新。')}</p>
-        <p>{t('喜鹊插件的清单与已安装版本检查尚未接入自动维护。')}</p>
-        <PluginMaintenanceControls />
+      <div className="space-y-2 border-t pt-3">
+        <h4>{t('原生插件目录自动检查')}</h4>
+        <p>{t('自动升级：未启用（当前版本仅检查并报告可更新，不自动升级插件）')}</p>
+        {maintenance.kind === 'loading' && <p role="status">{t('正在读取插件目录检查状态…')}</p>}
+        {maintenance.kind === 'unavailable' && <p role="status">{t('当前后端未提供插件目录检查状态接口。')}</p>}
+        {maintenance.kind === 'error' && <p role="alert">{t('无法读取插件目录检查状态。')}</p>}
+        {ready && !task && <p role="status">{t('当前后端未提供 pluginCatalogCheck 维护任务。')}</p>}
+        {ready && task ? <>
+          {latest ? <p>
+            {t('最近一次检查')}：{t(runStatusLabel(t, latest.status))} ·{' '}
+            <time dateTime={new Date(latest.startedAt).toISOString()}>{new Date(latest.startedAt).toISOString()}</time>{' '}
+            · {t('成功')} {latest.refreshed} · {t('跳过')} {latest.skipped} · {t('失败')} {latest.failed}
+          </p> : <p>{t('尚无插件目录检查记录')}</p>}
+          {task.lastResult ? <p className="text-sm opacity-80">{task.lastResult}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={actionBusy || task.running}
+              onClick={() => void runCheck()}
+            >{actionBusy ? t('检查中…') : t('立即执行插件目录检查')}</Button>
+            {latest && latest.failed > 0 ? <Button
+              size="sm"
+              variant="outline"
+              disabled={actionBusy}
+              onClick={() => void retryLatest()}
+            >{t('重试失败项')}</Button> : null}
+          </div>
+        </> : null}
+        {actionNotice && <p role="status">{actionNotice}</p>}
+        {actionError && <p role="alert">{actionError}</p>}
+        <PluginMaintenanceControls
+          preferences={task ? {
+            nativeDirectory: {
+              enabled: task.enabled,
+              schedule: t('每 {{n}} 分钟', { n: task.interval }),
+              nextAt: isoOrUndefined(task.nextRunAt),
+            },
+          } : undefined}
+          results={latest ? {
+            nativeDirectory: {
+              outcome: latest.failed > 0 ? 'failure' : 'success',
+              at: new Date(latest.startedAt).toISOString(),
+            },
+          } : undefined}
+          actions={task ? {
+            nativeDirectory: {
+              setEnabled: (enabled: boolean) => { void setAutoEnabled(enabled); },
+              pending: actionBusy || task.running,
+            },
+          } : undefined}
+        />
+        <p>{t('Magpie 插件目录与已安装版本检查不在自动维护范围内；相关证据可在插件兼容性页查看。')}</p>
         <Link to={PLUGIN_PAGES.compatibility + '?ecosystem=magpie'}>{t('查看喜鹊插件证据')}</Link>
       </div>
     </section>
