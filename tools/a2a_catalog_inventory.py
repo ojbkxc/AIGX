@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture or verify AIGX's factual Agent2API v3.7.3 catalog inventory.
+"""Capture or verify AIGX's factual Agent2API catalog inventory (v3.7.3 / v3.7.4).
 
 Only reads the four published index files. Does not follow package links, verify
 publisher signatures, install packages, execute code or access accounts.
@@ -13,7 +13,11 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-BASELINE = {"tag": "v3.7.3", "commit": "f1f77a082ddfc76733e9c6980f1136a9388bad84"}
+BASELINES = {
+    "v3.7.3": {"tag": "v3.7.3", "commit": "f1f77a082ddfc76733e9c6980f1136a9388bad84"},
+    "v3.7.4": {"tag": "v3.7.4", "commit": "ba2afa31f8b6f81df4b37682f774e7399563aa49"},
+}
+DEFAULT_BASELINE = "v3.7.3"
 CDN = "https://cdn.agent2api.dev/agent2api/feeds/"
 FEEDS = {
     "official": ("plugins/catalog.json", "plugins", "schema", 1),
@@ -23,7 +27,10 @@ FEEDS = {
 }
 LIMIT = 5 * 1024 * 1024
 ROOT = Path(__file__).resolve().parents[1]
-SNAPSHOT = ROOT / "docs/fixtures/a2a-v3.7.3-catalog-inventory.json"
+
+
+def snapshot_path(baseline):
+    return ROOT / f"docs/fixtures/a2a-{baseline}-catalog-inventory.json"
 
 
 def require(condition, reason):
@@ -136,12 +143,12 @@ def project(source, raw):
     }
 
 
-def collect(inputs):
+def collect(inputs, baseline):
     def capture(source):
         return project(source, read(FEEDS[source][0], inputs))
 
     with ThreadPoolExecutor(max_workers=len(FEEDS)) as pool:
-        return {"schema": 1, "a2a": BASELINE, "feeds": list(pool.map(capture, FEEDS))}
+        return {"schema": 1, "a2a": BASELINES[baseline], "feeds": list(pool.map(capture, FEEDS))}
 
 
 def emit(value, stream):
@@ -158,8 +165,8 @@ def emit(value, stream):
     print("\n]}", file=stream)
 
 
-def validate(snapshot):
-    require(snapshot["schema"] == 1 and snapshot["a2a"] == BASELINE, "wrong source baseline")
+def validate(snapshot, baseline):
+    require(snapshot["schema"] == 1 and snapshot["a2a"] == BASELINES[baseline], "wrong source baseline")
     feeds = snapshot["feeds"]
     require([feed["source"] for feed in feeds] == list(FEEDS), "missing or unexpected index")
     for feed in feeds:
@@ -182,17 +189,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["capture", "verify"])
     parser.add_argument("--inputs", type=Path, help="Read archived raw feeds under this directory, as URLs' relative paths")
-    parser.add_argument("--snapshot", type=Path, default=SNAPSHOT)
+    parser.add_argument("--snapshot", type=Path, help="Snapshot path (defaults to the baseline's fixture)")
+    parser.add_argument("--baseline", choices=sorted(BASELINES), default=DEFAULT_BASELINE)
     args = parser.parse_args()
+    snapshot_path_arg = args.snapshot or snapshot_path(args.baseline)
     if args.mode == "capture":
-        captured = collect(args.inputs)
-        validate(captured)
+        captured = collect(args.inputs, args.baseline)
+        validate(captured, args.baseline)
         emit(captured, sys.stdout)
     else:
-        snapshot = json.loads(args.snapshot.read_bytes())
-        validate(snapshot)
+        snapshot = json.loads(snapshot_path_arg.read_bytes())
+        validate(snapshot, args.baseline)
         if args.inputs is not None:
-            require(collect(args.inputs) == snapshot, "raw feed digest, metadata or rows do not match the snapshot")
+            require(collect(args.inputs, args.baseline) == snapshot, "raw feed digest, metadata or rows do not match the snapshot")
         for feed in snapshot["feeds"]:
             print(feed["source"], feed["row_count"], json.dumps(feed["by_family"], sort_keys=True))
 

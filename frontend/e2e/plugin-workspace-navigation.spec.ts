@@ -5,6 +5,8 @@ import { emptyPluginState, installPluginMock } from './pluginFixtures';
 // that any upstream package, supplier account or customer route actually works.
 const workspaces = [
   ['插件安装管理', '/plugin-installations'],
+  ['喜鹊插件管理', '/magpie-plugins'],
+  ['插件定时任务', '/plugin-tasks'],
   ['插件账号', '/channels?tab=provider-accounts'],
   ['插件账号预登记与模型审核', '/channels?tab=plugin-accounts'],
   ['模型管理', '/model-manage'],
@@ -36,6 +38,15 @@ test('admin can traverse all plugin workspaces without submitting changes or inv
     await link.click();
     await expect(page).toHaveURL(current => current.pathname + current.search === url);
     await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
+    if (url === '/magpie-plugins') {
+      await expect(page.getByRole('region', { name: 'Magpie 软件包' }).getByRole('status')).toContainText('当前部署未提供 Magpie 软件包管理');
+      await expect(page.getByRole('region', { name: 'Magpie 软件包' }).getByRole('button')).toHaveCount(0);
+      await expect(page.getByText('AIGX 尚未验证', { exact: true })).toHaveCount(5);
+    }
+    if (url === '/plugin-tasks') {
+      await expect(page.getByRole('region', { name: '任务实例' }).getByRole('status')).toContainText('任务实例接口尚未接入');
+      await expect(page.getByRole('link', { name: '浏览定时插件目录' })).toHaveAttribute('href', '/plugin-installations?kind=scheduled_task');
+    }
     if (url === '/channels/checkins') {
       const row = page.getByRole('link', { name: 'fixture-provider · fixture-account' });
       await expect(row.locator('..')).toContainText('不支持签到');
@@ -54,7 +65,7 @@ test('customer direct links to plugin management never load private plugin data'
     const path = new URL(request.url()).pathname;
     if (path.startsWith('/api/plugins/')) privateRequests.push(path);
   });
-  for (const path of ['/plugin-center', '/plugin-installations', '/channels?tab=provider-accounts',
+  for (const path of ['/plugin-center', '/plugin-installations', '/magpie-plugins', '/plugin-tasks', '/channels?tab=provider-accounts',
     '/channels?tab=plugin-accounts', '/routing?tab=plugins', '/channels/checkins?account=fixture-account']) {
     await page.goto(path);
     await expect(page.getByRole('heading', { name: '无权访问' })).toBeVisible();

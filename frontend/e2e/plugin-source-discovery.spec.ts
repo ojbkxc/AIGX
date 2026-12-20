@@ -73,6 +73,17 @@ test('A2A 源刷新后显示新条目和不支持原因，发现不触发安装'
   await expect(futureRow).toBeVisible();
   expect(refreshes).toBe(1);
   expect(writes).toEqual(['POST /api/plugins/sources/official-ci/refresh']);
+  await page.goto('/plugin-installations?kind=scheduled_task');
+  const scoped = center.getByRole('region', {name:'目录条目 · official-ci',exact:true});
+  if (await scoped.count() === 0) {
+    await center.getByRole('region',{name:'插件源',exact:true}).getByRole('listitem')
+      .filter({has:page.getByText('official-ci',{exact:true})})
+      .getByRole('button',{name:'查看目录',exact:true}).click();
+  }
+  await expect(scoped.getByLabel('筛选插件类型', {exact:true})).toHaveValue('scheduled_task');
+  await expect(scoped.getByText('Future Native Fixture',{exact:true})).toHaveCount(0);
+  expect(writes).toEqual(['POST /api/plugins/sources/official-ci/refresh']);
+
   expect(pageErrors).toEqual([]);
 });
 

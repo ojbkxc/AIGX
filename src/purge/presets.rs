@@ -364,7 +364,14 @@ fn preset_index() -> &'static PresetIndex {
                 preset,
                 target_len: target.chars().count() as u32,
                 target_key: fold_version_v(&target),
-                family_tokens: family_tokens(preset.model),
+                // 别名条目（`exact_only`）只参与同名精确命中：它们的 model 名是
+                // 为精确命中合成的，进族匹配会抢走本该命中原始型号预设的请求
+                // （hy3-preview → hy-image-3.5、gpt-6.2-astra → gpt-image）。
+                family_tokens: if preset.exact_only {
+                    Vec::new()
+                } else {
+                    family_tokens(preset.model)
+                },
                 vendor_terms: vendor_family_terms(preset.vendor)
                     .iter()
                     .map(|term| fold_term(term))

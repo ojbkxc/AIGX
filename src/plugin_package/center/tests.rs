@@ -463,6 +463,108 @@ fn verification_distinguishes_unsigned_signature_invalid_and_digest_mismatch() {
 }
 
 #[test]
+fn source_removal_is_revision_protected_and_refuses_installed_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let zip = perform_zip("fixture", "1.0.0", &["clock.v1"], &[]);
+    let catalog_bytes = catalog(json!([{
+        "id": "fixture",
+        "category": "agent",
+        "releases": [release("1.0.0", &zip, Some(&module_sha256()), None)]
+    }]));
+    install_source(&store, "custom", vec![], &catalog_bytes);
+    let preview = verify_release(&registry, "custom", "fixture", "1.0.0", &zip).unwrap();
+    let approved = registry
+        .approve(
+            "fixture".to_owned(),
+            approve_input("1.0.0", &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert!(matches!(
+        registry
+            .remove_source(
+                "custom".to_owned(),
+                RevisionInput {
+                    expected_revision: 99
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::Conflict)
+    ));
+    assert!(matches!(
+        registry
+            .remove_source(
+                "custom".to_owned(),
+                RevisionInput {
+                    expected_revision: 1
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::InvalidState)
+    ));
+    assert_eq!(registry.list_sources().unwrap().len(), 1);
+    registry
+        .uninstall(
+            "fixture".to_owned(),
+            RevisionInput {
+                expected_revision: approved.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let removed = registry
+        .remove_source(
+            "custom".to_owned(),
+            RevisionInput {
+                expected_revision: 1,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(removed.id, "custom");
+    assert_eq!(removed.revision, 1);
+    assert!(removed.snapshot.is_none());
+    assert!(registry.list_sources().unwrap().is_empty());
+    assert!(matches!(
+        registry
+            .remove_source(
+                "custom".to_owned(),
+                RevisionInput {
+                    expected_revision: 1
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::NotFound)
+    ));
+    let events = registry.audit().unwrap();
+    assert!(events.iter().any(|event| event.action == "source_removed"
+        && event.source_id.as_deref() == Some("custom")
+        && event.revision == Some(1)));
+    let fresh = registry
+        .save_source(
+            "custom".to_owned(),
+            SourceInput {
+                url: SOURCE_URL.to_owned(),
+                trusted_keys: vec![],
+                signature_format: None,
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(fresh.revision, 1);
+    assert!(fresh.snapshot.is_none());
+}
+
+#[test]
 fn approval_permission_change_and_lifecycle_rollback_are_revision_protected() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_owned();
