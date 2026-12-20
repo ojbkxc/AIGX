@@ -6,8 +6,6 @@ import {
   computeConnStats,
   computeFpStats,
   connectivityBlockReason,
-  enabledAliases,
-  failedDisableTargets,
   failedTestTargets,
   fingerprintBlockReason,
   isNonChatModel,
@@ -54,7 +52,6 @@ describe('modelBatchTest helpers', () => {
       { alias: 'a', enabled: true, reasoning_effort: null },
       { alias: 'b', enabled: false, reasoning_effort: null },
     ]);
-    expect(enabledAliases(withEntries)).toEqual(['a']);
 
     const fallback = model({ aliases: ['old-a', 'old-b'], alias_entries: undefined });
     expect(modelAliases(fallback)).toEqual([
@@ -92,6 +89,16 @@ describe('modelBatchTest helpers', () => {
       reasoning_levels: ['high'],
       alias_entries: [{ alias: 'a', target: 'glm-4.7-flash', enabled: true, reasoning_effort: 'low' }],
     }))).toBe('');
+  });
+
+  it('skips only when all sources explicitly deny direct tests; mixed and legacy stay eligible', () => {
+    const base = { kind: 'channel', channel_id: 'known', name: 'channel' };
+    const unsupported = { ...base, supports_direct_model_test: false };
+    for (const block of [connectivityBlockReason, fingerprintBlockReason]) {
+      expect(block(model({ sources: [unsupported] }))).toBe('unsupported_source');
+      expect(block(model({ sources: [unsupported, { ...base, channel_id: 'legacy' }] }))).toBe('');
+      expect(block(model({ sources: [unsupported, { ...base, channel_id: 'direct', supports_direct_model_test: true }] }))).toBe('');
+    }
   });
 
   it('validates timeout seconds within 10..=600', () => {
@@ -156,7 +163,7 @@ describe('modelBatchTest helpers', () => {
     });
   });
 
-  it('targets only failed and still-enabled selected models for disable', () => {
+  it('targets only diagnostic failures for retry, regardless of model state', () => {
     const models = [
       model({ id: 'fail-on', enabled: true }),
       model({ id: 'fail-off', enabled: false }),
@@ -167,7 +174,6 @@ describe('modelBatchTest helpers', () => {
       'openai_compatible|fail-off': { status: 'fail' },
       'openai_compatible|ok-on': { status: 'ok' },
     };
-    expect(failedDisableTargets(models, 'connectivity', conn, {}).map((m) => m.id)).toEqual(['fail-on']);
     expect(failedTestTargets(models, 'connectivity', conn, {}).map((m) => m.id)).toEqual(['fail-on', 'fail-off']);
 
     const fp: Record<string, FpItemState> = {
@@ -175,6 +181,6 @@ describe('modelBatchTest helpers', () => {
       'openai_compatible|fail-off': { status: 'done', verdict: 'mismatch' },
       'openai_compatible|ok-on': { status: 'done', verdict: 'match' },
     };
-    expect(failedDisableTargets(models, 'fingerprint', {}, fp).map((m) => m.id)).toEqual(['fail-on']);
+    expect(failedTestTargets(models, 'fingerprint', {}, fp).map((m) => m.id)).toEqual(['fail-on']);
   });
 });

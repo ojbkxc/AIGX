@@ -4939,6 +4939,7 @@ mod tests {
                     channel_id: format!("ch-{provider}"),
                     name: provider.to_string(),
                     account_id: None,
+                    supports_direct_model_test: None,
                 }],
                 owned_by: owned_by.to_string(),
                 context_length: None,

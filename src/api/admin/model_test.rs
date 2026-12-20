@@ -669,10 +669,7 @@ fn pick_source(
 
 fn channel_matches(channel: &Channel, provider: &str, model: &str) -> bool {
     channel.is_enabled()
-        && !matches!(
-            channel.channel_type,
-            ChannelType::Account | ChannelType::Plugin
-        )
+        && channel.channel_type.supports_direct_model_test()
         && channel.channel_type.as_str() == provider
         && channel
             .effective_models()

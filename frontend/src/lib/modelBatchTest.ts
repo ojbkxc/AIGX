@@ -78,10 +78,6 @@ export function modelAliases(m: Pick<ManagedModel, 'aliases' | 'alias_entries'>)
 }
 
 /** 当前仍启用、需要随「禁用失败模型」一起关闭的客户别名。 */
-export function enabledAliases(m: Pick<ManagedModel, 'aliases' | 'alias_entries'>): string[] {
-  return modelAliases(m).filter((a) => a.enabled).map((a) => a.alias);
-}
-
 const NON_CHAT_CAPS = ['embedding', 'rerank', 'image', 'audio'] as const;
 
 /**
@@ -95,13 +91,21 @@ export function isNonChatModel(model: Pick<ManagedModel, 'capabilities'>): boole
   return caps.some((c) => NON_CHAT_CAPS.some((needle) => c.includes(needle)));
 }
 
-export type BlockReason = '' | 'no_source' | 'non_chat';
+export type BlockReason = '' | 'no_source' | 'unsupported_source' | 'non_chat';
+
+function sourceBlockReason(model: Pick<ManagedModel, 'sources'>): BlockReason {
+  const sources = model.sources ?? [];
+  if (!sources.length) return 'no_source';
+  if (sources.every(source => source.supports_direct_model_test === false)) return 'unsupported_source';
+  return '';
+}
 
 /** 批量连通性测试前置校验：返回码由组件翻译；非空 = 跳过不发送。 */
 export function connectivityBlockReason(
   model: Pick<ManagedModel, 'sources' | 'capabilities'>,
 ): BlockReason {
-  if ((model.sources ?? []).length === 0) return 'no_source';
+  const blocked = sourceBlockReason(model);
+  if (blocked) return blocked;
   if (isNonChatModel(model)) return 'non_chat';
   return '';
 }
@@ -110,8 +114,7 @@ export function connectivityBlockReason(
 export function fingerprintBlockReason(
   model: Pick<ManagedModel, 'sources'>,
 ): BlockReason {
-  if ((model.sources ?? []).length === 0) return 'no_source';
-  return '';
+  return sourceBlockReason(model);
 }
 
 const REASONING_RANK: Record<string, number> = {
@@ -270,16 +273,6 @@ export function resetAbortedFpMap(
 function isFailed(model: ManagedModel, mode: BatchTestMode, connMap: Readonly<Record<string, ConnItemState>>, fpMap: Readonly<Record<string, FpItemState>>): boolean {
   const key = modelRowKey(model);
   return mode === 'connectivity' ? connMap[key]?.status === 'fail' : fpMap[key]?.status === 'fail';
-}
-
-/** 「禁用失败模型」目标：选中模型里失败且当前仍启用的（enabled 由后端派生）。 */
-export function failedDisableTargets(
-  models: readonly ManagedModel[],
-  mode: BatchTestMode,
-  connMap: Readonly<Record<string, ConnItemState>>,
-  fpMap: Readonly<Record<string, FpItemState>>,
-): ManagedModel[] {
-  return models.filter((model) => isFailed(model, mode, connMap, fpMap) && model.enabled === true);
 }
 
 /** 「仅重试失败」目标：选中模型里测试状态为失败的全部模型（不要求仍启用）。 */

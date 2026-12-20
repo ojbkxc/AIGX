@@ -99,7 +99,6 @@ async function openDialog(mode: 'connectivity' | 'fingerprint') {
 const KEY_ALPHA = 'openai_compatible|alpha-model';
 const KEY_BETA = 'openai_compatible|beta-model';
 const KEY_GAMMA = 'openai_compatible|gamma-embed';
-const KEY_DELTA = 'openai_compatible|delta-off';
 
 beforeEach(async () => {
   localStorage.clear();
@@ -334,57 +333,43 @@ describe('ModelManage — 批量连通性测试', () => {
     expect(aborted).toBe(true);
   });
 
-  it('disables only failed enabled models after confirming upstream model and enabled customer aliases', async () => {
-    let disabled = false;
-    vi.spyOn(api, 'testModel').mockImplementation((payload) => {
-      if (payload.model === 'beta-model' || payload.model === 'delta-off') {
-        return Promise.resolve({ success: true, data: { ok: false, status: 500, error: 'boom' } }) as never;
-      }
-      return Promise.resolve({ success: true, data: { ok: true } }) as never;
+  it('keeps unsupported, no-route, timeout and transport diagnostics away from model or shared alias writes', async () => {
+    const shared = { alias: 'shared-public', target: 'beta-model', enabled: true };
+    const models = [
+      ...makeModels().map(m => ['alpha-model', 'beta-model'].includes(m.id)
+        ? { ...m, aliases: ['shared-public'], alias_entries: [shared] } : m),
+      model({ provider: 'fixture-plugin', id: 'plugin-model', sources: [
+        { kind: 'channel', channel_id: 'p-1', name: 'Synthetic plug-in channel', supports_direct_model_test: false },
+      ] }),
+      model({ id: 'no-route', sources: [] }),
+    ];
+    vi.mocked(api.listManageModels).mockResolvedValue({ success: true, data: makeView(models) } as never);
+    const testModel = vi.spyOn(api, 'testModel').mockImplementation(async payload => {
+      if (payload.model === 'alpha-model') throw new Error('transport reset');
+      if (payload.model === 'beta-model') return { success: true, data: { ok: false, status: 504, error: 'upstream timeout' } } as never;
+      return { success: true, data: { ok: false, error: 'no testable channel for plugin' } } as never;
     });
-    vi.mocked(api.listManageModels).mockImplementation(async () => ({
-      success: true,
-      data: makeView(makeModels().map((m) => (m.id === 'beta-model' && disabled ? { ...m, enabled: false, default_enabled: false } : m))),
-    }) as never);
-    const setEnabled = vi.spyOn(api, 'setModelEnabled').mockImplementation(async () => {
-      disabled = true;
-      return { success: true, data: makeView() } as never;
-    });
-    const setAlias = vi.spyOn(api, 'setModelAliasState').mockResolvedValue({ success: true, data: makeView() } as never);
+    const setEnabled = vi.spyOn(api, 'setModelEnabled');
+    const setAlias = vi.spyOn(api, 'setModelAliasState');
 
     renderPage();
-    await screen.findByLabelText('选择 beta-model');
-    await selectModel('beta-model');
-    await selectModel('delta-off');
+    for (const id of ['alpha-model', 'beta-model', 'plugin-model', 'no-route']) await selectModel(id);
     const dialog = await openDialog('connectivity');
+    expect(within(dialog).getByTestId('batch-diagnostic-scope')).toHaveTextContent('诊断结果不会更改模型或客户别名');
     fireEvent.click(within(dialog).getByTestId('batch-run'));
-
-    await waitFor(() => expect(within(dialog).getByTestId(`batch-status-${KEY_BETA}`)).toHaveTextContent('失败'));
-    await waitFor(() => expect(within(dialog).getByTestId(`batch-status-${KEY_DELTA}`)).toHaveTextContent('失败'));
-    // delta-off 当前已禁用 → 不在禁用目标里；仅 beta-model 可禁用
-    const disableBtn = within(dialog).getByTestId('batch-disable-failed');
-    expect(disableBtn).toHaveTextContent('禁用失败模型（1）');
-    fireEvent.click(disableBtn);
-
-    const confirm = await screen.findByRole('dialog', { name: '禁用失败模型' });
-    const target = within(confirm).getByTestId(`batch-disable-target-${KEY_BETA}`);
-    expect(target).toHaveTextContent('上游模型');
-    expect(target).toHaveTextContent('beta-model');
-    expect(target).toHaveTextContent('客户别名');
-    expect(target).toHaveTextContent('beta-public');
-    // 已关闭的别名不列为关闭目标
-    expect(target).not.toHaveTextContent('beta-off');
-    expect(within(confirm).queryByTestId(`batch-disable-target-${KEY_DELTA}`)).toBeNull();
-
-    fireEvent.click(within(confirm).getByRole('button', { name: '确认禁用' }));
-    await waitFor(() => expect(setEnabled).toHaveBeenCalledWith('openai_compatible', 'beta-model', false));
-    expect(setEnabled).toHaveBeenCalledTimes(1);
-    expect(setAlias).toHaveBeenCalledWith('beta-public', false);
-    expect(setAlias).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(within(dialog).getByTestId('batch-disable-report')).toHaveTextContent('已禁用 1 个失败模型'));
-    // 刷新后 beta-model 已禁用，禁用按钮消失
-    await waitFor(() => expect(within(dialog).queryByTestId('batch-disable-failed')).toBeNull());
-  });
+    await waitFor(() => expect(within(dialog).getByTestId('batch-progress')).toHaveTextContent('4/4 (100%)'));
+    expect(within(dialog).getByTestId('batch-status-openai_compatible|no-route')).toHaveTextContent('已跳过');
+    expect(within(dialog).getByTestId('batch-status-fixture-plugin|plugin-model')).toHaveTextContent('已跳过');
+    expect(within(dialog).getByTestId('batch-detail-fixture-plugin|plugin-model')).toHaveTextContent('不支持当前直连测试');
+    expect(within(dialog).getByTestId(`batch-detail-${KEY_ALPHA}`)).toHaveTextContent('transport reset');
+    expect(within(dialog).getByTestId(`batch-detail-${KEY_BETA}`)).toHaveTextContent('upstream timeout');
+    expect(testModel.mock.calls.map(([payload]) => payload.model).sort()).toEqual(['alpha-model', 'beta-model']);
+    expect(within(dialog).queryByTestId('batch-disable-failed')).toBeNull();
+    fireEvent.click(within(dialog).getByTestId('batch-retry-failed'));
+    await waitFor(() => expect(testModel).toHaveBeenCalledTimes(4));
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(setAlias).not.toHaveBeenCalled();
+  }, 20000);
 });
 
 describe('ModelManage — 批量指纹检测', () => {
@@ -462,6 +447,37 @@ describe('ModelManage — 批量指纹检测', () => {
     expect(candidates).toHaveTextContent('80%');
     expect(candidates).toHaveTextContent('Claude');
     expect(candidates).toHaveTextContent('20%');
+  });
+
+  it('does not expose a disable action or write model and alias state when fingerprint analysis fails', async () => {
+    vi.spyOn(api, 'getFingerprintStatus').mockResolvedValue({ status: { ready: true, model_count: 120 } } as never);
+    vi.spyOn(api, 'generateFingerprintChallenges').mockResolvedValue({
+      challenges: [{ id: 'c1', expected_count: 10, lang: 'en', prompt: 'List 10 numbers' }],
+    } as never);
+    vi.spyOn(api, 'testModel').mockResolvedValue({ success: true, data: { ok: true, reply: '1 2 3 4 5 6 7 8 9 10' } } as never);
+    vi.spyOn(api, 'analyzeFingerprint').mockRejectedValue(new Error('fingerprint analysis unavailable'));
+    const setEnabled = vi.spyOn(api, 'setModelEnabled');
+    const setAlias = vi.spyOn(api, 'setModelAliasState');
+    vi.mocked(api.listManageModels).mockResolvedValue({
+      success: true, data: makeView([...makeModels(), model({ id: 'unsupported-check', sources: [
+        { kind: 'channel', channel_id: 'p-1', name: 'Synthetic plug-in source', supports_direct_model_test: false },
+      ] })]),
+    } as never);
+    renderPage();
+    await selectModel('alpha-model');
+    await selectModel('unsupported-check');
+    const dialog = await openDialog('fingerprint');
+    const run = within(dialog).getByTestId('batch-run');
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(within(dialog).getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveTextContent('失败'));
+    expect(within(dialog).getByTestId('batch-status-openai_compatible|unsupported-check')).toHaveTextContent('已跳过');
+    expect(within(dialog).getByTestId('batch-detail-openai_compatible|unsupported-check')).toHaveTextContent('不支持当前直连测试');
+    expect(api.testModel).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByTestId('batch-diagnostic-scope')).toHaveTextContent('诊断结果不会更改模型或客户别名');
+    expect(within(dialog).queryByTestId('batch-disable-failed')).toBeNull();
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(setAlias).not.toHaveBeenCalled();
   });
 
   it('shows explicit unavailable state when fingerprint endpoints are not integrated (404/503) and never fakes results', async () => {

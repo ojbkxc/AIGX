@@ -17,6 +17,8 @@ export function blockReasonLabel(reason: BlockReason, tr: Tr): string {
   switch (reason) {
     case 'no_source':
       return tr('该模型没有可用承载来源，无法发起测试');
+    case 'unsupported_source':
+      return tr('这些来源不支持当前直连测试，已跳过。');
     case 'non_chat':
       return tr('非对话模型不支持批量连通性测试（/api/models/test 仅支持对话协议）');
     default:

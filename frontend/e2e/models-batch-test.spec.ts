@@ -160,50 +160,36 @@ test.describe('模型批量测试与指纹检测', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('connectivity: disabling failed models confirms upstream model + aliases and writes state', async ({ page, pageErrors, isMobile }) => {
+  test('diagnostic timeout and retry never write model or alias state', async ({ page, pageErrors, isMobile }) => {
     test.skip(Boolean(isMobile), 'desktop project covers this flow');
     const view = await setup(page);
-    await page.route('**/api/models/test', (route) =>
-      route.fulfill({ json: { success: true, data: { ok: false, status: 500, error: 'boom' } } }),
-    );
-    const stateBodies: unknown[] = [];
-    const aliasBodies: unknown[] = [];
+    let tests = 0;
+    await page.route('**/api/models/test', (route) => {
+      tests++;
+      return route.fulfill({ json: { success: true, data: { ok: false, status: 504, error: 'upstream timeout' } } });
+    });
+    const stateWrites: unknown[] = [];
+    const aliasWrites: unknown[] = [];
     await page.route('**/api/models/state', (route) => {
-      const body = route.request().postDataJSON() as { provider: string; id: string; enabled: boolean };
-      stateBodies.push(body);
-      const target = view.models.find((m) => m.provider === body.provider && m.id === body.id);
-      if (target) {
-        target.enabled = body.enabled;
-        target.default_enabled = body.enabled;
-      }
+      stateWrites.push(route.request().postDataJSON());
       return route.fulfill({ json: { success: true, data: view } });
     });
     await page.route('**/api/models/alias/state', (route) => {
-      aliasBodies.push(route.request().postDataJSON());
+      aliasWrites.push(route.request().postDataJSON());
       return route.fulfill({ json: { success: true, data: view } });
     });
-
     await page.locator('input[aria-label="选择 beta-model"]').check();
     await page.locator('#btn-batch-test').click();
     const dialog = page.getByRole('dialog', { name: '批量模型测试（连通性）' });
+    await expect(dialog.getByTestId('batch-diagnostic-scope')).toContainText('诊断结果不会更改模型或客户别名');
     await dialog.getByTestId('batch-run').click();
     await expect(dialog.getByTestId(`batch-status-${KEY_BETA}`)).toContainText('失败');
-
-    await dialog.getByTestId('batch-disable-failed').click();
-    const confirm = page.getByRole('dialog', { name: '禁用失败模型' });
-    await expect(confirm).toBeVisible();
-    await expect(confirm.getByTestId(`batch-disable-target-${KEY_BETA}`)).toContainText('上游模型');
-    await expect(confirm.getByTestId(`batch-disable-target-${KEY_BETA}`)).toContainText('beta-model');
-    await expect(confirm.getByTestId(`batch-disable-target-${KEY_BETA}`)).toContainText('beta-public');
-    await expect(confirm.getByTestId(`batch-disable-target-${KEY_BETA}`)).not.toContainText('beta-off');
-
-    await confirm.getByRole('button', { name: '确认禁用' }).click();
-    await expect(dialog.getByTestId('batch-disable-report')).toContainText('已禁用 1 个失败模型');
-    await expect.poll(() => stateBodies.length).toBe(1);
-    expect(stateBodies[0]).toEqual({ provider: 'openai_compatible', id: 'beta-model', enabled: false });
-    expect(aliasBodies).toEqual([{ alias: 'beta-public', enabled: false }]);
     await expect(dialog.getByTestId('batch-disable-failed')).toHaveCount(0);
-
+    await dialog.getByTestId('batch-retry-failed').click();
+    await expect.poll(() => tests).toBe(2);
+    await expect(dialog.getByTestId(`batch-status-${KEY_BETA}`)).toContainText('失败');
+    expect(stateWrites).toEqual([]);
+    expect(aliasWrites).toEqual([]);
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 

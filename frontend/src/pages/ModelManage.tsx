@@ -3451,7 +3451,6 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
           models={selectedRows}
           hiddenModels={hiddenSelected}
           onClose={() => setBatchTestMode(null)}
-          onRefresh={() => load()}
         />
       )}
 

@@ -198,6 +198,10 @@ pub struct ModelSource {
     /// 账号 id（仅 kind=account）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// Structural support for this source in the admin direct-model test.
+    /// Unknown for older snapshots; not a health/credential check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_direct_model_test: Option<bool>,
 }
 
 /// 聚合后的单行模型。
@@ -419,6 +423,8 @@ pub fn build_view(
             continue;
         }
 
+        let supports_direct_model_test = Some(channel.channel_type.supports_direct_model_test());
+
         if channel.channel_type == ChannelType::Plugin {
             // 插件渠道：provider 用 `plugin_provider`（不显示字面量 "plugin"）；
             // 模型优先渠道声明，留空回落插件目录（与 `collect_available_models`
@@ -450,6 +456,7 @@ pub fn build_view(
                         channel_id: channel.id.clone(),
                         name: channel.name.clone(),
                         account_id: None,
+                        supports_direct_model_test,
                     });
                 }
             }
@@ -475,6 +482,7 @@ pub fn build_view(
                     channel_id: channel.id.clone(),
                     name: channel.name.clone(),
                     account_id: None,
+                    supports_direct_model_test,
                 });
             }
         }
@@ -1185,6 +1193,10 @@ mod tests {
         );
         // 行：provider = plugin_provider（不出现 "plugin" 字面量）
         assert_eq!(view.models.len(), 1);
+        assert_eq!(
+            view.models[0].sources[0].supports_direct_model_test,
+            Some(false)
+        );
         assert_eq!(view.models[0].provider, provider);
         assert_eq!(view.models[0].id, "cat-a");
         // 分组：id/label 同样用 plugin_provider，source = remote + 目录时刻

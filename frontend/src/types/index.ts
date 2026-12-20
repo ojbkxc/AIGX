@@ -706,6 +706,8 @@ export interface ManagedModelSource {
   account_id?: string;
   /** 来源细分（可选，新后端提供）：remote=远程拉取 / modelsdev=社区目录补齐 / manual=手动登记 */
   source?: string;
+  /** Structural support in the admin direct-model test; absent on older snapshots. */
+  supports_direct_model_test?: boolean;
 }
 
 /** 统一模型管理里的定价条目（对应后端 `pricing::ModelPrice`） */

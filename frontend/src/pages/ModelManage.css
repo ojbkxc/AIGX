@@ -2385,14 +2385,6 @@ body.mm-colset-dragging {
   color: var(--text-muted);
 }
 
-.mm-bt-report {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--surface-bg);
-  font-size: 12.5px;
-  color: var(--text-main);
-}
-
 .mm-bt-list {
   display: flex;
   flex-direction: column;
@@ -2597,45 +2589,6 @@ body.mm-colset-dragging {
   justify-content: flex-end;
   gap: 8px;
   width: 100%;
-}
-
-.mm-bt-confirm p {
-  margin: 0 0 8px;
-}
-
-.mm-bt-confirm ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 260px;
-  overflow-y: auto;
-}
-
-.mm-bt-confirm li {
-  padding: 7px 9px;
-  border-radius: 8px;
-  background: var(--surface-bg);
-  border: 1px solid var(--border-color);
-}
-
-.mm-bt-confirm-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  font-size: 12.5px;
-}
-
-.mm-bt-confirm-line code {
-  font-family: var(--font-mono, ui-monospace, Menlo, monospace);
-  font-size: 11.5px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--chip-bg);
-  overflow-wrap: anywhere;
 }
 
 @media (max-width: 560px) {

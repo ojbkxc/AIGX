@@ -5,7 +5,6 @@ import { useToast } from './Toast';
 import Button from './ui/Button';
 import Switch from './ui/Switch';
 import Modal from './ui/Modal';
-import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
 import {
   ConnectivityBatchRow,
   FingerprintBatchRow,
@@ -33,12 +32,9 @@ import {
   computeConnStats,
   computeFpStats,
   connectivityBlockReason,
-  enabledAliases,
-  failedDisableTargets,
   failedTestTargets,
   fingerprintBlockReason,
   isNonChatModel,
-  modelAliases,
   modelRowKey,
   parseTimeoutSecs,
   resetAbortedConnMap,
@@ -55,8 +51,6 @@ interface Props {
   /** 当前筛选隐藏、但仍在已选集合里的模型（明确警告并列出） */
   hiddenModels: ManagedModel[];
   onClose: () => void;
-  /** 禁用失败模型后回读最新视图 */
-  onRefresh?: () => void | Promise<void>;
 }
 
 function errorMessage(err: unknown): string {
@@ -78,7 +72,6 @@ export default function ModelsBatchTestDialog({
   models,
   hiddenModels,
   onClose,
-  onRefresh,
 }: Props): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
@@ -92,15 +85,12 @@ export default function ModelsBatchTestDialog({
   const [skipNonChat, setSkipNonChat] = useState(true);
 
   const [running, setRunning] = useState(false);
-  const [disabling, setDisabling] = useState(false);
   const [connMap, setConnMap] = useState<Record<string, ConnItemState>>({});
   const [fpMap, setFpMap] = useState<Record<string, FpItemState>>({});
   const [bankStatus, setBankStatus] = useState<FingerprintBankStatus | null>(null);
   const [bankBusy, setBankBusy] = useState(false);
   const [bankError, setBankError] = useState('');
   const [fpUnavailable, setFpUnavailable] = useState('');
-  const [disableReport, setDisableReport] = useState('');
-  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const runSeqRef = useRef(0);
@@ -171,7 +161,6 @@ export default function ModelsBatchTestDialog({
   }, [addToast, tr]);
 
   const handleClose = (): void => {
-    if (disabling) return;
     abortAll(true);
     onClose();
   };
@@ -214,7 +203,6 @@ export default function ModelsBatchTestDialog({
     const ac = new AbortController();
     abortRef.current = ac;
     setRunning(true);
-    setDisableReport('');
 
     const runnable: ManagedModel[] = [];
     let preSkipped = 0;
@@ -331,7 +319,6 @@ export default function ModelsBatchTestDialog({
     const ac = new AbortController();
     abortRef.current = ac;
     setRunning(true);
-    setDisableReport('');
 
     const runnable: ManagedModel[] = [];
     const initialStates: Record<string, FpItemState> = {};
@@ -473,101 +460,10 @@ export default function ModelsBatchTestDialog({
   const progressPct = isConn ? connStats.pct : fpStats.pct;
   const finishedCount = isConn ? connStats.finished : fpStats.finished;
   const failCount = isConn ? connStats.fail : fpStats.fail;
-  const disableableFailed = useMemo(
-    () => failedDisableTargets(models, mode, connMap, fpMap),
-    [models, mode, connMap, fpMap],
-  );
   const retryTargets = useMemo(
     () => failedTestTargets(models, mode, connMap, fpMap),
     [models, mode, connMap, fpMap],
   );
-
-  async function performDisableFailed(): Promise<void> {
-    if (disabling || !disableableFailed.length) return;
-    setDisabling(true);
-    setDisableReport('');
-    let ok = 0;
-    let failed = 0;
-    let firstError = '';
-    try {
-      for (const model of disableableFailed) {
-        try {
-          await api.setModelEnabled(model.provider, model.id, false);
-          for (const alias of enabledAliases(model)) {
-            await api.setModelAliasState(alias, false);
-          }
-          ok += 1;
-        } catch (err) {
-          failed += 1;
-          if (!firstError) firstError = errorMessage(err);
-        }
-      }
-      try {
-        await onRefresh?.();
-      } catch (err) {
-        if (!firstError) firstError = errorMessage(err);
-      }
-      if (failed === 0) {
-        const msg = tr('已禁用 {{n}} 个失败模型', { n: ok });
-        setDisableReport(msg);
-        addToast(msg);
-      } else {
-        const msg = tr('禁用失败模型完成：成功 {{ok}} 个，失败 {{failed}} 个（{{error}}）', {
-          ok,
-          failed,
-          error: firstError,
-        });
-        setDisableReport(msg);
-        addToast(msg, 'error');
-      }
-    } finally {
-      setDisabling(false);
-    }
-  }
-
-  function requestDisableFailed(): void {
-    if (running || disabling || !disableableFailed.length) return;
-    setConfirmState({
-      title: tr('禁用失败模型'),
-      confirmText: tr('确认禁用'),
-      danger: true,
-      message: (
-        <div className="mm-bt-confirm" data-testid="batch-disable-confirm">
-          <p>
-            {tr('将关闭以下 {{n}} 个失败模型的默认绑定与已启用客户别名，客户将不能再调用：', {
-              n: disableableFailed.length,
-            })}
-          </p>
-          <ul>
-            {disableableFailed.map((m) => {
-              const key = modelRowKey(m);
-              const toClose = modelAliases(m).filter((a) => a.enabled).map((a) => a.alias);
-              return (
-                <li key={key} data-testid={`batch-disable-target-${key}`}>
-                  <div className="mm-bt-confirm-line">
-                    <span className="mm-bt-label">{t('上游模型')}</span>
-                    <code>{m.id}</code>
-                    <span className="mm-bt-prov">{m.provider_label || m.provider}</span>
-                  </div>
-                  <div className="mm-bt-confirm-line">
-                    <span className="mm-bt-label">{t('客户别名')}</span>
-                    {toClose.length > 0 ? (
-                      toClose.map((alias) => <code key={alias} className="mm-bt-alias">{alias}</code>)
-                    ) : (
-                      <span className="mm-bt-muted">{t('无（仅默认绑定）')}</span>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ),
-      onConfirm: async () => {
-        await performDisableFailed();
-      },
-    });
-  }
 
   const fpStartBlocked = mode === 'fingerprint' && (Boolean(fpUnavailable) || bankBusy || !bankStatus?.ready);
   const title = isConn ? t('批量模型测试（连通性）') : t('批量模型指纹检测');
@@ -583,23 +479,11 @@ export default function ModelsBatchTestDialog({
         </Button>
       ) : (
         <>
-          {disableableFailed.length > 0 && (
-            <Button
-              variant="danger"
-              size="sm"
-              data-testid="batch-disable-failed"
-              disabled={disabling}
-              onClick={requestDisableFailed}
-            >
-              {disabling ? t('禁用中…') : t('禁用失败模型（{{n}}）', { n: disableableFailed.length })}
-            </Button>
-          )}
           {failCount > 0 && (
             <Button
               variant="outline"
               size="sm"
               data-testid="batch-retry-failed"
-              disabled={disabling}
               onClick={() => {
                 if (isConn) void runConnectivity(retryTargets);
                 else void runFingerprint(retryTargets);
@@ -612,7 +496,7 @@ export default function ModelsBatchTestDialog({
             variant="primary"
             size="sm"
             data-testid="batch-run"
-            disabled={disabling || !models.length || fpStartBlocked}
+            disabled={!models.length || fpStartBlocked}
             onClick={() => {
               if (isConn) void runConnectivity(models);
               else void runFingerprint(models);
@@ -622,7 +506,7 @@ export default function ModelsBatchTestDialog({
           </Button>
         </>
       )}
-      <Button variant="ghost" size="sm" data-testid="batch-close" disabled={disabling} onClick={handleClose}>
+      <Button variant="ghost" size="sm" data-testid="batch-close" onClick={handleClose}>
         {running ? t('关闭并中止') : t('关闭')}
       </Button>
     </div>
@@ -633,13 +517,14 @@ export default function ModelsBatchTestDialog({
       <Modal
         open
         onClose={handleClose}
-        closeOnOverlayClick={!disabling}
-        disabledClose={disabling}
         size="xl"
         title={title}
         footer={footer}
       >
         <div className="mm-bt" data-testid="batch-test-dialog">
+          <p className="mm-dialog-note" data-testid="batch-diagnostic-scope">
+            {t('诊断结果不会更改模型或客户别名。如需调整，请回到模型管理，核实后再操作。')}
+          </p>
           <p className="mm-dialog-note">
             {isConn
               ? t('对已选 {{n}} 个模型按并发队列发起真实转发链路探测，结果实时显示在下方。', { n: models.length })
@@ -818,12 +703,6 @@ export default function ModelsBatchTestDialog({
             </div>
           </div>
 
-          {disableReport && (
-            <div className="mm-bt-report" role="status" data-testid="batch-disable-report">
-              {disableReport}
-            </div>
-          )}
-
           <div className="mm-bt-list" data-testid="batch-list">
             {models.length === 0 ? (
               <div className="mm-bt-empty">{t('没有已选模型')}</div>
@@ -862,7 +741,6 @@ export default function ModelsBatchTestDialog({
           )}
         </div>
       </Modal>
-      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </>
   );
 }
