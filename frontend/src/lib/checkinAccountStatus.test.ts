@@ -49,6 +49,12 @@ describe('deriveCheckinAccountStatus', () => {
     expect(deriveCheckinAccountStatus(account({ latest: latest('rejected', 'checked_in') }))).toBe('failed');
   });
 
+  it('maps a captcha requirement to manual without auto-solving or retrying', () => {
+    expect(deriveCheckinAccountStatus(account({ latest: latest('captcha') }))).toBe('manual');
+    expect(deriveCheckinAccountStatus(account({ latest: latest('captcha', 'unknown') }))).toBe('manual');
+    expect(deriveCheckinAccountStatus(account({ latest: latest('captcha', 'checked_in') }))).toBe('manual');
+  });
+
   it('maps in-flight or claimed occurrences without unresolved verification to processing', () => {
     expect(deriveCheckinAccountStatus(account({ latest: latest('claimed') }))).toBe('processing');
     expect(deriveCheckinAccountStatus(account({ latest: latest('started') }))).toBe('processing');

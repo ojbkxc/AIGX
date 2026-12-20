@@ -11,7 +11,7 @@ import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificatio
 import { CHECKIN_ACCOUNT_STATUSES, checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../lib/checkinAccountStatus';
 
 type Index = Awaited<ReturnType<typeof fetchCheckinIndex>>;
-const OCCURRENCES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected'] as const;
+const OCCURRENCES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected', 'captcha'] as const;
 
 function CheckinScheduleBadge({ row, details = false }: { row: Index['accounts'][number]; details?: boolean }) {
   const { t } = useTranslation();

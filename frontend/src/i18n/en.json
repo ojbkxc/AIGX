@@ -9874,6 +9874,8 @@
   "今日已确认签到（本次未重复发起）。": "Today's check-in already confirmed (no duplicate attempt was sent).",
   "今日已有记录（本次未重复发起）。": "A record already exists for today (no duplicate attempt was sent).",
   "上游拒绝本次签到。": "The upstream rejected this check-in.",
+  "需人工处理（人机验证），不会自动解或重试。": "Needs manual action (human verification); captcha is not auto-solved or retried.",
+  "需人工处理（人机验证）": "Needs manual action (human verification)",
   "结果待核对（不会自动补签）。": "Result needs verification (no automatic makeup check-in).",
   "此插件不支持签到。": "This plugin does not support check-in.",
   "运行器未就绪，未发起签到（不视为成功）。": "Runner is not ready; no check-in was sent (not counted as success).",

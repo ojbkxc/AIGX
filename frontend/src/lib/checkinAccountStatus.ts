@@ -5,6 +5,7 @@
  * account_active / capability.state 各自拼出不同结论：
  * - 未撤销与能力不支持优先于历史记录，绝不把不支持或未确认显示成失败/成功；
  * - 已确认（confirmed）或上游核对已签（verification=checked_in）才是「已签」；
+ * - 上游要求人机验证（captcha）时只标「待人工处理」，不自动解、不自动重试；
  * - 未确认、查证无结果或查证未签都归入「待人工处理」，不自动补签；
  * - 上游明确拒绝才是「失败」。
  */
@@ -36,6 +37,8 @@ export function deriveCheckinAccountStatus(account: CheckinStatusAccount): Check
   const latest = account.latest;
   if (!latest) return 'pending';
   if (latest.status === 'confirmed') return 'done';
+  // A captcha is never auto-solved or retried; a human must handle it.
+  if (latest.status === 'captcha') return 'manual';
   if (latest.status === 'rejected') return 'failed';
   const verification = latest.verification?.outcome;
   if (verification === 'checked_in') return 'done';

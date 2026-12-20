@@ -13,6 +13,7 @@ function describe(outcome: string, t: (s: string) => string, checked = false) {
     case 'confirmed': return checked ? t('已确认签到成功。') : t('结果待核对（不会自动补签）。');
     case 'already_claimed': return checked ? t('今日已确认签到（本次未重复发起）。') : t('今日已有记录（本次未重复发起）。');
     case 'rejected': return t('上游拒绝本次签到。');
+    case 'captcha': return t('需人工处理（人机验证），不会自动解或重试。');
     case 'runtime_unavailable': return t('运行器未就绪，未发起签到（不视为成功）。');
     case 'account_inactive': return t('已撤销');
     case 'account_not_found': return t('未找到该上游账号。');
