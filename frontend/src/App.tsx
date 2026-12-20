@@ -92,6 +92,8 @@ const PluginInstallations = lazyPage(() => import('./pages/PluginInstallations')
 const PluginTasks = lazyPage(() => import('./pages/PluginTasks'));
 const PluginOverview = lazyPage(() => import('./pages/PluginOverview'));
 const PluginCompatibilityMatrix = lazyPage(() => import('./pages/PluginCompatibilityMatrix'));
+// 插件工作区（A2A 插件菜单对齐的六类 rail 菜单壳；面板由 components/plugins/workspace 提供）
+const PluginsWorkspace = lazyPage(() => import('./pages/PluginsWorkspace'));
 
 /**
  * 带查询参数重定向的路由包装。
@@ -304,6 +306,9 @@ export default function App(): JSX.Element {
           <Route path="/docs" element={<Navigate to="/keys?tab=docs" replace />} />
           {/* 插件总览保留旧地址；安装管理独立于自动维护。 */}
           <Route path="/plugins" element={<Navigate to="/plugin-center" replace />} />
+          {/* 插件工作区：A2A 插件菜单对齐的统一入口（六类 rail + 子导航 + 现有页面可达） */}
+          <Route path="/plugin-workspace" element={<AdminRoute><PluginsWorkspace /></AdminRoute>} />
+          <Route path="/plugin-workspace/:rail" element={<AdminRoute><PluginsWorkspace /></AdminRoute>} />
           <Route path="/plugin-center" element={<AdminRoute><PluginOverview /></AdminRoute>} />
           <Route path={PLUGIN_PAGES.center} element={<AdminRoute><PluginInstallations /></AdminRoute>} />
           <Route path={PLUGIN_PAGES.legacyMagpie} element={<AdminRoute><Navigate to={PLUGIN_PAGES.magpie} replace /></AdminRoute>} />
