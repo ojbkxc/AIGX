@@ -13,6 +13,7 @@ type Tier = 'official' | 'recommended' | 'community';
 const tierLabels = { official: 'Magpie 官方', recommended: 'Magpie 推荐', community: 'Magpie 社区' };
 type Package = {
   tier?: Tier;
+  trust?: 'verified' | 'unverified';
   id: string; packageName: string; artifacts: readonly Artifact[]; installation?: Installation;
 };
 type Source = { id: string; label: string; packages: readonly Package[] };
@@ -35,7 +36,7 @@ const runtimeLabel: Record<Installation['runtime'], string> = {
   unknown: '尚无运行证据', stopped: '已停止', running: '正在运行', failed: '运行失败',
 };
 
-export default function MagpieInventory({ contract }: { contract?: MagpieInventoryContract }) {
+export default function MagpieInventory({ contract, entryId }: { contract?: MagpieInventoryContract; entryId?: string }) {
   const { t } = useTranslation();
   const [tier, setTier] = useState<Tier | 'all'>('all');
   const [search, setSearch] = useState('');
@@ -46,7 +47,7 @@ export default function MagpieInventory({ contract }: { contract?: MagpieInvento
   const [failed, setFailed] = useState(false);
   const source = contract?.sources.find(s => s.id === sourceId) ?? contract?.sources[0];
   const query = search.trim().toLowerCase();
-  const packages = source?.packages.filter(pkg => (tier === 'all' || pkg.tier === tier) &&
+  const packages = source?.packages.filter(pkg => (!entryId || pkg.id === entryId) && (tier === 'all' || pkg.tier === tier) &&
     (!query || [pkg.packageName, pkg.id, ...pkg.artifacts.map(artifact => artifact.version),
       ...(pkg.installation?.providerIds ?? [])].some(field => field.toLowerCase().includes(query)))) ?? [];
   const grants = contract?.perform ? contract.grants.filter(grant => {
@@ -111,7 +112,7 @@ export default function MagpieInventory({ contract }: { contract?: MagpieInvento
           setSearch(event.target.value); confirm(undefined); setFailed(false);
         }} /></label>
         {!packages.length && <p role="status">{t(query || tier !== 'all' ? '没有匹配的软件包。' : '暂无软件包。')}</p>}
-        {packages.map(pkg => <details key={JSON.stringify([source.id, pkg.id])}>
+        {packages.map(pkg => <details key={JSON.stringify([source.id, pkg.id])} open={entryId ? true : undefined}>
           <summary><code>{pkg.packageName}</code>{' '}
             <Badge tone="neutral">{t(pkg.installation ? '已安装' : '未安装')}</Badge></summary>
           <ul>{pkg.artifacts.map(artifact => <li key={JSON.stringify([artifact.version, artifact.integrity])}>

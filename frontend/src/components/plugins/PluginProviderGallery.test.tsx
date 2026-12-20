@@ -1,0 +1,82 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PluginProviderGallery, type PluginProviderGalleryRow } from './PluginProviderGallery'
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }) }))
+afterEach(cleanup)
+
+const rows: PluginProviderGalleryRow[] = [
+  { id: 'a2a:official:a', name: 'Alpha', version: '1.0.0', ecosystem: 'a2a', tier: 'official', trust: 'verified', installed: true, updatable: true },
+  { id: 'a2a:community:b', name: 'Beta', ecosystem: 'a2a', tier: 'community', trust: 'verified', installed: false },
+  { id: 'magpie:recommended:a', name: 'Alpha', version: '2.0.0', ecosystem: 'magpie', tier: 'recommended', trust: 'verified' },
+  { id: 'magpie:official:d', name: 'Delta', description: 'Ｆｉｘｔｕｒｅ', ecosystem: 'magpie', tier: 'official' },
+  { id: 'custom:repo:a', name: 'Custom Alpha', ecosystem: 'custom', sourceName: 'Private Feed', tier: 'official', trust: 'verified' },
+]
+
+describe('PluginProviderGallery', () => {
+  it('shows one unified gallery in upstream ecosystem order and selects by stable identity', () => {
+    const onSelect = vi.fn()
+    render(<PluginProviderGallery rows={rows} onSelect={onSelect} />)
+    const filter = screen.getByRole('group', { name: '按生态来源筛选' })
+    expect(within(filter).getAllByRole('button').map(button => button.textContent)).toEqual([
+      '全部来源5', 'Agent2API2', 'Magpie2', '自定义源1',
+    ])
+    expect(screen.getAllByRole('listitem')).toHaveLength(5)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Alpha' })[1])
+    expect(onSelect).toHaveBeenCalledWith(rows[2])
+    fireEvent.click(screen.getByRole('button', { name: '列表视图' }))
+    expect(screen.getByRole('button', { name: '列表视图' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('keeps search across scope switches, resets scoped tier and offers contextual management', () => {
+    const onManageCustomSources = vi.fn()
+    render(<PluginProviderGallery rows={rows} onManageCustomSources={onManageCustomSources} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Agent2API' }))
+    fireEvent.click(screen.getByRole('button', { name: '官方' }))
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Magpie' }))
+    expect(screen.getAllByRole('listitem')).toHaveLength(2)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'fixture' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('Delta')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '自定义源' }))
+    expect(screen.getByRole('status').textContent).toContain('没有符合条件')
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'fixture')
+    fireEvent.click(screen.getByRole('button', { name: '管理自定义源' }))
+    expect(onManageCustomSources).toHaveBeenCalledOnce()
+  })
+
+  it('includes only explicitly verified official or recommended rows in trusted results', () => {
+    render(<PluginProviderGallery rows={rows} />)
+    fireEvent.click(screen.getByRole('button', { name: '仅官方与推荐' }))
+    expect(screen.getAllByRole('listitem')).toHaveLength(2)
+    expect(screen.queryByText('Beta')).toBeNull()
+    expect(screen.queryByText('Delta')).toBeNull()
+    expect(screen.queryByText('Custom Alpha')).toBeNull()
+  })
+
+  it('never infers install state from unknown records', () => {
+    render(<PluginProviderGallery rows={rows} />)
+    const status = screen.getByRole('combobox', { name: '安装状态' })
+    fireEvent.change(status, { target: { value: 'missing' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('Beta')).toBeTruthy()
+    fireEvent.change(status, { target: { value: 'updatable' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('1.0.0')).toBeTruthy()
+  })
+
+  it('keeps explicit unavailable bookmarks honest and allows parent-controlled switching', () => {
+    const onEcosystemChange = vi.fn()
+    const onlyA2a = rows.slice(0, 2)
+    const { rerender } = render(<PluginProviderGallery rows={onlyA2a} ecosystem="magpie" onEcosystemChange={onEcosystemChange} />)
+    expect(screen.queryByRole('button', { name: 'Magpie' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '自定义源' })).toBeNull()
+    expect(screen.getByRole('status').textContent).toContain('Magpie 目录当前不可用')
+    fireEvent.click(screen.getByRole('button', { name: 'Agent2API' }))
+    expect(onEcosystemChange).toHaveBeenCalledWith('a2a')
+    rerender(<PluginProviderGallery rows={onlyA2a} ecosystem="a2a" onEcosystemChange={onEcosystemChange} hasMagpieCapability hasCustomSources />)
+    expect(screen.getByRole('button', { name: 'Magpie' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '自定义源' })).toBeTruthy()
+  })
+})

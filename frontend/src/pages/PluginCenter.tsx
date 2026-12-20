@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 import { useTranslation } from 'react-i18next';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Badge, Button, Input } from '../components/ui';
+import Modal from '../components/ui/Modal';
 import {
   approvePluginInstall,
   listPluginAudit,
@@ -22,6 +23,9 @@ import {
   type PluginSource,
   type TrustedKey,
 } from '../api/pluginCenter';
+import { PluginProviderGallery, type PluginProviderGalleryEcosystem } from '../components/plugins/PluginProviderGallery';
+import { resolvePluginDetailTarget } from '../lib/pluginDetailNavigation';
+import { pluginGalleryRows } from '../components/plugins/pluginGalleryRows';
 import MagpieInventory, { type MagpieInventoryContract } from '../components/plugins/MagpieInventory';
 import PluginSourceDiscovery, { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
 import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory, type CatalogFilter } from '../components/plugins/PluginCatalogControls';
@@ -64,11 +68,13 @@ async function fetchLists(signal: AbortSignal): Promise<Lists> {
   return Promise.all([listPluginSources(signal), listPluginInstalls(signal), listPluginAudit(signal)]);
 }
 
-export type PluginEcosystem = 'all' | 'a2a' | 'magpie';
+export type PluginEcosystem = PluginProviderGalleryEcosystem;
 
-export default function PluginCenter({ autoOpen = false, initialGroup = 'all', initialEcosystem = 'all', magpieContract }: {
+export default function PluginCenter({ autoOpen = false, initialGroup = 'all', initialEcosystem = 'all', onEcosystemChange, magpieContract, detailSource, detailEntry, detailLock, onResolvedDetail }: {
   autoOpen?: boolean; initialGroup?: CatalogFilter['group']; initialEcosystem?: PluginEcosystem;
-  magpieContract?: MagpieInventoryContract;
+  onEcosystemChange?: (next: PluginEcosystem) => void;
+  magpieContract?: MagpieInventoryContract; detailSource?: string; detailEntry?: string; detailLock?: unknown;
+  onResolvedDetail?: (target: NonNullable<ReturnType<typeof resolvePluginDetailTarget>>) => void;
 }): JSX.Element {
   const { t } = useTranslation();
   const prefix = useId();
@@ -368,11 +374,47 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
     });
   };
 
-  const activeSource = sources.find(source => source.id === selectedSourceId) ?? sources[0];
+  const galleryRows = useMemo(() => pluginGalleryRows(sources, installs, magpieContract), [sources, installs, magpieContract]);
+  const [galleryId, setGalleryId] = useState('');
+  const [unresolvedDetail, setUnresolvedDetail] = useState(false);
+  const attemptedDetail = useRef('');
+  useEffect(() => {
+    if (detailLock === undefined || state !== 'ready' || initialGroup === 'scheduled_task') return;
+    const target = resolvePluginDetailTarget(detailLock, sources);
+    if (!target) { setUnresolvedDetail(true); return; }
+    if (onResolvedDetail) onResolvedDetail(target);
+    else setGalleryId(JSON.stringify([target.ecosystem, target.source, target.entry]));
+  }, [detailLock, state, initialGroup, sources, onResolvedDetail]);
+
+  useEffect(() => {
+    if (!detailSource || !detailEntry) {
+      if (attemptedDetail.current) { attemptedDetail.current = ''; setGalleryId(''); setUnresolvedDetail(false); }
+      return;
+    }
+    if (state !== 'ready' || initialGroup === 'scheduled_task') return;
+    const targetKey = JSON.stringify([initialEcosystem, detailSource, detailEntry]);
+    if (attemptedDetail.current === targetKey) return;
+    const matches = galleryRows.filter(row => row.ecosystem === initialEcosystem && row.sourceId === detailSource && row.entryId === detailEntry);
+    // A real Magpie adapter can attach after the native directory finishes.
+    if (initialEcosystem === 'magpie' && !magpieContract) { setUnresolvedDetail(true); return; }
+    attemptedDetail.current = targetKey;
+    setUnresolvedDetail(matches.length !== 1);
+    setGalleryId(matches.length === 1 ? matches[0].id : '');
+  }, [state, detailSource, detailEntry, initialEcosystem, initialGroup, galleryRows, magpieContract]);
+  const galleryTarget = galleryRows.find(row => row.id === galleryId);
+  const nativeTarget = galleryTarget && galleryTarget.ecosystem !== 'magpie' ? galleryTarget : null;
+  const magpieTarget = galleryTarget?.ecosystem === 'magpie' ? galleryTarget : null;
+  const nativeSourceId = nativeTarget?.sourceId ?? selectedSourceId;
+  const activeSource = sources.find(source => source.id === nativeSourceId) ?? sources[0];
+  const magpieDetails = magpieTarget && magpieContract ? {
+    ...magpieContract,
+    sources: magpieContract.sources.filter(source => source.id === magpieTarget.sourceId),
+  } : undefined;
+  const dismissGalleryDetail = () => { setGalleryId(''); setPreview(null); setAckUnsigned(false); setConfirmPermission(false); };
   const snapshot = activeSource?.snapshot ?? null;
   const catalogFilter = catalogSearch && catalogSearch.source === activeSource?.id
     ? catalogSearch.filter : { ...DEFAULT_CATALOG_FILTER, group: initialGroup };
-  const catalogEntries = snapshot?.entries.filter(entry => matchesPluginCatalog(catalogFilter, entry.category, [
+  const catalogEntries = snapshot?.entries.filter(entry => nativeTarget ? entry.id === nativeTarget.entryId : matchesPluginCatalog(catalogFilter, entry.category, [
     entry.id, entry.name ?? '', entry.category, ...entry.releases.map(release => release.version),
   ])) ?? [];
   const installQuery = installSearch.trim().toLowerCase();
@@ -392,125 +434,12 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
     }
   };
 
-  return (
-    <section className="card plugin-center" aria-labelledby={`${prefix}-title`}>
-      <div className="card-header"><h3 id={`${prefix}-title`}>{t('插件安装与源')}</h3></div>
-      <div className="card-body">
-        <p className="form-hint">
-          {t('管理员配置 HTTPS 插件源、目录快照、包校验预览与安装生命周期。校验只是预览，批准安装与启用分开；不改变原生请求。')}
-        </p>
-        {state === 'closed' && <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>}
-        {state !== 'closed' && initialGroup !== 'scheduled_task' && (
-          <fieldset className="plugin-center-actions">
-            <legend>{t('按生态来源筛选')}</legend>
-            {(['all', 'a2a', 'magpie'] as const).map(option => (
-              <Button key={option} type="button" size="sm" disabled={pending}
-                aria-pressed={ecosystem === option} variant={ecosystem === option ? 'primary' : 'outline'}
-                onClick={() => { setEcosystem(option); setPreview(null); }}>
-                {option === 'all' ? t('全部') : option === 'a2a' ? 'A2A' : 'Magpie'}
-              </Button>
-            ))}
-          </fieldset>
-        )}
-        {state !== 'closed' && initialGroup !== 'scheduled_task' && ecosystem !== 'a2a' && (
-          <section className="plugin-center-section" aria-labelledby={`${prefix}-magpie`}>
-            <h4 id={`${prefix}-magpie`}>Magpie</h4>
-            <MagpieInventory contract={magpieContract} />
-            <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>
-          </section>
-        )}
-        {state === 'closed' && (
-          <>
-            <p className="form-hint">{t('插件中心默认收起；打开后才会读取插件源、校验预览与安装状态。')}</p>
-            <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('打开插件中心')}</Button>
-          </>
-        )}
-        {ecosystem !== 'magpie' && state === 'loading' && <p role="status">{t('正在加载插件中心…')}</p>}
-        {ecosystem !== 'magpie' && state === 'disabled' && (
-          <>
-            <p>{t('当前部署未启用插件中心。需要本机 SQLite 事务存储。')}</p>
-            <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('重新加载')}</Button>
-          </>
-        )}
-        {ecosystem !== 'magpie' && state === 'error' && (
-          <>
-            <p role="alert">{t('无法读取插件中心。')}</p>
-            <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('重新加载')}</Button>
-          </>
-        )}
-        {ecosystem !== 'magpie' && state === 'ready' && (
-          <>
-            <div role="status" aria-live="polite" className="form-hint">{notice}</div>
-            {error && <p role="alert" className="plugin-center-alert">{error}</p>}
-            <section className="plugin-center-section" aria-labelledby={`${prefix}-sources`}>
-              <div className="plugin-center-heading">
-                <h4 id={`${prefix}-sources`}>{t('插件源')}</h4>
-                <div className="plugin-center-actions">
-                  <Button variant="outline" size="sm" disabled={pending} loading={busy === 'reload-source-list'}
-                    onClick={reloadSourceList}>{t('重新加载')}</Button>
-                  <Button variant="outline" size="sm" disabled={pending} onClick={resetSourceForm}>{t('新建源')}</Button>
-                </div>
-              </div>
-              <form className="plugin-center-form" onSubmit={saveSource}>
-                <div className="form-group">
-                  <label htmlFor={`${prefix}-source-id`}>{t('插件源标识')}</label>
-                  <input id={`${prefix}-source-id`} type="text" value={form.id} disabled={pending || form.expected_revision > 0}
-                    autoComplete="off" spellCheck={false}
-                    onChange={event => setForm({ ...form, id: event.currentTarget.value })} />
-                </div>
-                <div className="form-group">
-                  <label htmlFor={`${prefix}-source-url`}>{t('HTTPS 目录地址')}</label>
-                  <input id={`${prefix}-source-url`} type="url" value={form.url} disabled={pending}
-                    autoComplete="off" spellCheck={false} placeholder="https://plugins.example.com/catalog.json"
-                    onChange={event => setForm({ ...form, url: event.currentTarget.value })} />
-                </div>
-                <div className="form-group">
-                  <label htmlFor={`${prefix}-source-keys`}>{t('可信公钥（每行 key_id=公钥，十六进制或 Base64）')}</label>
-                  <textarea id={`${prefix}-source-keys`} value={form.keys} disabled={pending} rows={2}
-                    autoComplete="off" spellCheck={false}
-                    onChange={event => setForm({ ...form, keys: event.currentTarget.value })} />
-                </div>
-                <Button type="submit" size="sm" loading={busy === 'source'} disabled={pending}>
-                  {t('保存插件源')}
-                </Button>
-              </form>
-              <p className="form-hint">{t('来源配置仅表示目录声明；不授予安装或运行权限。')}</p>
-              {sources.length === 0 ? <p>{t('没有已配置的插件源。请先添加 HTTPS 插件源。')}</p> : (
-                <ul className="plugin-center-list">
-                  {sources.map(source => (
-                    <li key={source.id} className="plugin-center-row">
-                      <div className="plugin-center-row-main">
-                        <strong>{source.id}</strong> <span className="form-hint">{t('修订 {{revision}}', { revision: source.revision })}</span>
-                        <br /><code>{source.url}</code>
-                        <br /><span className="form-hint">
-                          {source.snapshot?.upstream_discovery !== undefined
-                            ? t('目录发现 · {{entries}} 项', { entries: discoverySummary(source.snapshot.upstream_discovery) ?? '—' })
-                            : source.snapshot
-                              ? t('目录修订 {{revision}} · 条目 {{count}}', { revision: source.snapshot.revision, count: source.snapshot.entries.length })
-                              : t('尚无目录快照')}
-                        </span>
-                        {source.snapshot && <><br /><code className="plugin-center-digest">{source.snapshot.catalog_sha256}</code></>}
-                      </div>
-                      <div className="plugin-center-actions">
-                        <Button variant="outline" size="sm" disabled={pending} onClick={() => editSource(source)}>{t('编辑')}</Button>
-                        <Button variant="outline" size="sm" disabled={pending} loading={busy === `refresh:${source.id}`}
-                          onClick={() => refreshSource(source)}>{t('刷新目录')}</Button>
-                        <Button variant={activeSource?.id === source.id ? 'primary' : 'outline'} size="sm" disabled={pending}
-                          onClick={() => { setSelectedSourceId(source.id); setPreview(null); }}>{t('查看目录')}</Button>
-                        <Button variant="outline" size="sm" disabled={pending} loading={busy === `remove:${source.id}`}
-                          onClick={() => confirmSourceRemoval(source)}>{t('移除插件源')}</Button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
+  const catalogPanel = <>
             {activeSource && (
               <section className="plugin-center-section" aria-labelledby={`${prefix}-catalog`}>
                 <h4 id={`${prefix}-catalog`}>{t('目录条目')} · {activeSource.id}</h4>
                 {!snapshot ? <p>{t('尚无目录快照，请先刷新目录。')}</p> : snapshot.upstream_discovery !== undefined
-                  ? <PluginSourceDiscovery key={JSON.stringify([activeSource.id,activeSource.revision,snapshot.revision,snapshot.catalog_sha256])} value={snapshot.upstream_discovery} snapshotRevision={snapshot.revision} source={pending?undefined:activeSource} initialGroup={initialGroup}/>
+                  ? <PluginSourceDiscovery key={JSON.stringify([activeSource.id,activeSource.revision,snapshot.revision,snapshot.catalog_sha256])} value={snapshot.upstream_discovery} snapshotRevision={snapshot.revision} source={pending?undefined:activeSource} initialGroup={initialGroup} entryId={nativeTarget?.entryId}/>
                   : (
                   <>
                     <p className="form-hint">
@@ -519,13 +448,13 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
                       })}
                     </p>
                     {snapshot.omitted_entries > 0 && <p className="form-hint">{t('部分目录条目未通过校验，已省略。')}</p>}
-                    <PluginCatalogControls filter={catalogFilter} searchLabel={t('搜索目录插件或版本')}
-                      onChange={filter => setCatalogSearch({ source: activeSource.id, filter })} />
+                    {!nativeTarget && <PluginCatalogControls filter={catalogFilter} searchLabel={t('搜索目录插件或版本')}
+                      onChange={filter => setCatalogSearch({ source: activeSource.id, filter })} />}
                     {snapshot.entries.length === 0 ? <p>{t('暂无目录条目。')}</p> : !catalogEntries.length
                       ? <p role="status">{t('没有匹配的目录插件。')}</p> : (
                       <div className="plugin-center-entries">
                         {catalogEntries.map(entry => (
-                          <details key={entry.id} className="plugin-center-entry">
+                          <details key={entry.id} className="plugin-center-entry" open={nativeTarget ? true : undefined}>
                             <summary>
                               <strong>{entry.id}</strong>
                               {entry.name && entry.name !== entry.id && <> · {entry.name}</>}
@@ -653,6 +582,120 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
               </section>
             )}
 
+  </>;
+
+  return (
+    <section className="card plugin-center" aria-labelledby={`${prefix}-title`}>
+      <div className="card-header"><h3 id={`${prefix}-title`}>{t('插件安装与源')}</h3></div>
+      <div className="card-body">
+        <p className="form-hint">
+          {t('管理员配置 HTTPS 插件源、目录快照、包校验预览与安装生命周期。校验只是预览，批准安装与启用分开；不改变原生请求。')}
+        </p>
+        {state === 'closed' && <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>}
+        {state !== 'closed' && initialGroup !== 'scheduled_task' && (
+          <>
+            <PluginProviderGallery rows={galleryRows} ecosystem={ecosystem} searchSeed={unresolvedDetail ? detailEntry : undefined}
+              hasMagpieCapability={!!magpieContract || ecosystem === 'magpie'}
+              hasCustomSources={sources.some(source => !source.snapshot?.upstream_discovery)}
+              onEcosystemChange={next => { if (pending) return; setEcosystem(next); setUnresolvedDetail(false); dismissGalleryDetail(); onEcosystemChange?.(next); }}
+              onManageCustomSources={() => { const heading = document.getElementById(`${prefix}-sources`); heading?.focus(); heading?.scrollIntoView({ block: 'start' }); }}
+              onSelect={row => { if (pending) return; setUnresolvedDetail(false); setPreview(null); setGalleryId(row.id); }} />
+            {unresolvedDetail && <p role="status">{t('未找到可唯一确认的插件详情。')}</p>}
+            {ecosystem === 'magpie' && !magpieContract && <>
+              <MagpieInventory />
+              <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>
+            </>}
+          </>
+        )}
+        {state === 'closed' && (
+          <>
+            <p className="form-hint">{t('插件中心默认收起；打开后才会读取插件源、校验预览与安装状态。')}</p>
+            <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('打开插件中心')}</Button>
+          </>
+        )}
+        {ecosystem !== 'magpie' && state === 'loading' && <p role="status">{t('正在加载插件中心…')}</p>}
+        {ecosystem !== 'magpie' && state === 'disabled' && (
+          <>
+            <p>{t('当前部署未启用插件中心。需要本机 SQLite 事务存储。')}</p>
+            <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('重新加载')}</Button>
+          </>
+        )}
+        {ecosystem !== 'magpie' && state === 'error' && (
+          <>
+            <p role="alert">{t('无法读取插件中心。')}</p>
+            <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('重新加载')}</Button>
+          </>
+        )}
+        {ecosystem !== 'magpie' && state === 'ready' && (
+          <>
+            <div role="status" aria-live="polite" className="form-hint">{notice}</div>
+            {error && <p role="alert" className="plugin-center-alert">{error}</p>}
+            <section className="plugin-center-section" aria-labelledby={`${prefix}-sources`}>
+              <div className="plugin-center-heading">
+                <h4 id={`${prefix}-sources`} tabIndex={-1}>{t('插件源')}</h4>
+                <div className="plugin-center-actions">
+                  <Button variant="outline" size="sm" disabled={pending} loading={busy === 'reload-source-list'}
+                    onClick={reloadSourceList}>{t('重新加载')}</Button>
+                  <Button variant="outline" size="sm" disabled={pending} onClick={resetSourceForm}>{t('新建源')}</Button>
+                </div>
+              </div>
+              <form className="plugin-center-form" onSubmit={saveSource}>
+                <div className="form-group">
+                  <label htmlFor={`${prefix}-source-id`}>{t('插件源标识')}</label>
+                  <input id={`${prefix}-source-id`} type="text" value={form.id} disabled={pending || form.expected_revision > 0}
+                    autoComplete="off" spellCheck={false}
+                    onChange={event => setForm({ ...form, id: event.currentTarget.value })} />
+                </div>
+                <div className="form-group">
+                  <label htmlFor={`${prefix}-source-url`}>{t('HTTPS 目录地址')}</label>
+                  <input id={`${prefix}-source-url`} type="url" value={form.url} disabled={pending}
+                    autoComplete="off" spellCheck={false} placeholder="https://plugins.example.com/catalog.json"
+                    onChange={event => setForm({ ...form, url: event.currentTarget.value })} />
+                </div>
+                <div className="form-group">
+                  <label htmlFor={`${prefix}-source-keys`}>{t('可信公钥（每行 key_id=公钥，十六进制或 Base64）')}</label>
+                  <textarea id={`${prefix}-source-keys`} value={form.keys} disabled={pending} rows={2}
+                    autoComplete="off" spellCheck={false}
+                    onChange={event => setForm({ ...form, keys: event.currentTarget.value })} />
+                </div>
+                <Button type="submit" size="sm" loading={busy === 'source'} disabled={pending}>
+                  {t('保存插件源')}
+                </Button>
+              </form>
+              <p className="form-hint">{t('来源配置仅表示目录声明；不授予安装或运行权限。')}</p>
+              {sources.length === 0 ? <p>{t('没有已配置的插件源。请先添加 HTTPS 插件源。')}</p> : (
+                <ul className="plugin-center-list">
+                  {sources.map(source => (
+                    <li key={source.id} className="plugin-center-row">
+                      <div className="plugin-center-row-main">
+                        <strong>{source.id}</strong> <span className="form-hint">{t('修订 {{revision}}', { revision: source.revision })}</span>
+                        <br /><code>{source.url}</code>
+                        <br /><span className="form-hint">
+                          {source.snapshot?.upstream_discovery !== undefined
+                            ? t('目录发现 · {{entries}} 项', { entries: discoverySummary(source.snapshot.upstream_discovery) ?? '—' })
+                            : source.snapshot
+                              ? t('目录修订 {{revision}} · 条目 {{count}}', { revision: source.snapshot.revision, count: source.snapshot.entries.length })
+                              : t('尚无目录快照')}
+                        </span>
+                        {source.snapshot && <><br /><code className="plugin-center-digest">{source.snapshot.catalog_sha256}</code></>}
+                      </div>
+                      <div className="plugin-center-actions">
+                        <Button variant="outline" size="sm" disabled={pending} onClick={() => editSource(source)}>{t('编辑')}</Button>
+                        <Button variant="outline" size="sm" disabled={pending} loading={busy === `refresh:${source.id}`}
+                          onClick={() => refreshSource(source)}>{t('刷新目录')}</Button>
+                        <Button variant={activeSource?.id === source.id ? 'primary' : 'outline'} size="sm" disabled={pending}
+                          onClick={() => { setSelectedSourceId(source.id); setPreview(null); }}>{t('查看目录')}</Button>
+                        <Button variant="outline" size="sm" disabled={pending} loading={busy === `remove:${source.id}`}
+                          onClick={() => confirmSourceRemoval(source)}>{t('移除插件源')}</Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {!galleryTarget && catalogPanel}
+
             <section className="plugin-center-section" aria-labelledby={`${prefix}-installs`}>
               <h4 id={`${prefix}-installs`}>{t('已安装插件与版本')}</h4>
               <p className="form-hint">{t('此处显示安装配置，不代表此版本已通过运行验收或可参与路由。')}</p>
@@ -755,6 +798,14 @@ export default function PluginCenter({ autoOpen = false, initialGroup = 'all', i
           </>
         )}
       </div>
+      <Modal open={!!galleryTarget} onClose={dismissGalleryDetail} title={galleryTarget?.name} size="lg" disabledClose={pending}>
+        {nativeTarget && <>
+          <div role="status">{notice}</div>
+          {error && <p role="alert">{error}</p>}
+          {catalogPanel}
+        </>}
+        {magpieTarget && <MagpieInventory contract={magpieDetails} entryId={magpieTarget.entryId} />}
+      </Modal>
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
     </section>
   );

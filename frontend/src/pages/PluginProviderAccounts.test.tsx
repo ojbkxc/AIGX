@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PluginProviderAccounts from './PluginProviderAccounts';
 
@@ -67,6 +68,29 @@ function ok(data: unknown) {
 }
 
 describe('plugin provider accounts', () => {
+  it('passes only this account’s pinned source lock when opening installation management', async () => {
+    const fetch = vi.fn(async () => ok({ accounts: [
+      account(pendingId, 'tenant-a'), account(activeId, 'tenant-b', { source_lock: { ...source, archive_sha256: 'c'.repeat(64) } }),
+    ] }));
+    function Destination() {
+      const location = useLocation();
+      return <output>{JSON.stringify(location.state)}</output>;
+    }
+    vi.stubGlobal('fetch', fetch);
+    render(<MemoryRouter initialEntries={['/channels']}><Routes>
+      <Route path="/channels" element={<PluginProviderAccounts />} />
+      <Route path="/plugin-installations" element={<Destination />} />
+    </Routes></MemoryRouter>);
+    const row = (await screen.findByText(activeId)).closest('li')!;
+    const link = within(row).getByRole('link', { name: '查看插件详情' });
+    expect(link.getAttribute('href')).toBe('/plugin-installations');
+    expect(fetch.mock.calls).toHaveLength(1);
+    fireEvent.click(link);
+    const state = JSON.parse((await screen.findByRole('status')).textContent!);
+    expect(state).toEqual({ pluginSourceLock: { ...source, archive_sha256: 'c'.repeat(64) } });
+    expect(fetch.mock.calls).toHaveLength(1);
+  });
+
   it.each([{ methods: [] }, { methods: [{ method_index: 0, kind: 'future', label: 'Unknown' }] }, { methods: null }])(
     'does not start legacy login when discovery is empty, unsupported or unavailable',
     async ({ methods }) => {

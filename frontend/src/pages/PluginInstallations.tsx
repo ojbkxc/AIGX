@@ -1,14 +1,16 @@
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PLUGIN_PAGES } from '../lib/pluginStatus';
 import PluginCenter from './PluginCenter';
 
 export default function PluginInstallations(): JSX.Element {
   const { t } = useTranslation();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const detailLock = location.state && typeof location.state === 'object' ? location.state.pluginSourceLock : undefined;
   const scheduled = params.get('kind') === 'scheduled_task';
   const ecosystem = params.get('ecosystem');
-  const initialEcosystem = scheduled ? 'a2a' : ecosystem === 'magpie' || ecosystem === 'a2a' ? ecosystem : 'all';
+  const initialEcosystem = scheduled ? 'a2a' : ecosystem === 'magpie' || ecosystem === 'a2a' || ecosystem === 'custom' ? ecosystem : 'all';
   return (
     <>
       <header className="page-header">
@@ -21,7 +23,24 @@ export default function PluginInstallations(): JSX.Element {
           {scheduled && <Link to={PLUGIN_PAGES.scheduledTasks}>{t('插件定时任务')}</Link>}
         </nav>
       </header>
-      <PluginCenter autoOpen key={String(scheduled)} initialGroup={scheduled ? 'scheduled_task' : 'all'} initialEcosystem={initialEcosystem} />
+      <PluginCenter autoOpen key={String(scheduled)} initialGroup={scheduled ? 'scheduled_task' : 'all'} initialEcosystem={initialEcosystem} onEcosystemChange={next => {
+        setParams(current => {
+          const query = new URLSearchParams(current);
+          if (next === 'all') query.delete('ecosystem'); else query.set('ecosystem', next);
+          query.delete('source');
+          query.delete('entry');
+          return query;
+        });
+      }} detailSource={params.get('source') ?? undefined} detailEntry={params.get('entry') ?? undefined}
+        detailLock={detailLock} onResolvedDetail={target => {
+          setParams(current => {
+            const query = new URLSearchParams(current);
+            query.set('ecosystem', target.ecosystem);
+            query.set('source', target.source);
+            query.set('entry', target.entry);
+            return query;
+          }, { replace: true, state: null });
+        }} />
     </>
   );
 }
