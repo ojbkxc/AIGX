@@ -133,3 +133,65 @@ test('插件安装页按精确版本显示来源与归档，查看详情不修�
   expect(writes).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+test('插件源移除冲突只能重新读取并确认，不会自动重试或刷新上游', async ({page, pageErrors}) => {
+  await loginAsAdmin(page);
+  const catalogBase = { url: 'https://plugins.example.test/catalog.json', trusted_keys: [], snapshot: null };
+  const unrelated = { ...catalogBase, id: 'keep-source', revision: 1 };
+  let revision = 3;
+  let removed = false;
+  const source = () => ({ ...catalogBase, id: 'remove-source', revision });
+  const configuration = { mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false };
+  const writes: string[] = [];
+  const submittedRevisions: number[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/plugins/') && request.method() !== 'GET') writes.push(request.method() + ' ' + path);
+  });
+  await page.route('**/api/plugins/sources', route => route.fulfill({json:{success:true,data:{
+    ...configuration, sources: removed ? [unrelated] : [source(), unrelated],
+  }}}));
+  await page.route('**/api/plugins/sources/remove-source', route => {
+    expect(route.request().method()).toBe('DELETE');
+    const submitted = route.request().postDataJSON().expected_revision;
+    submittedRevisions.push(submitted);
+    if (submitted !== revision) return route.fulfill({status:409,json:{success:false}});
+    removed = true;
+    return route.fulfill({json:{success:true,data:{...configuration,removed:true,source:source()}}});
+  });
+  await page.route('**/api/plugins/installs', route => route.fulfill({json:{success:true,data:{
+    mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[],
+  }}}));
+  await page.route('**/api/plugins/installs/audit', route => route.fulfill({json:{success:true,data:{mode:'plugin_center_audit',events:[]}}}));
+  await page.goto('/plugin-installations');
+  const sources = page.getByRole('region',{name:'插件源',exact:true});
+  const target = sources.getByRole('listitem').filter({has:page.getByText('remove-source',{exact:true})});
+  const open = target.getByRole('button',{name:'移除插件源',exact:true});
+  const dialog = page.getByRole('dialog');
+  await open.click();
+  await expect(dialog.getByRole('button',{name:'取消',exact:true})).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toEqual([]);
+
+  revision = 4;
+  await open.click();
+  await dialog.getByRole('button',{name:'确认移除插件源',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('无法移除此源');
+  await expect(target).toContainText('修订 3');
+  expect(submittedRevisions).toEqual([3]);
+
+  await sources.getByRole('button',{name:'重新加载',exact:true}).click();
+  await expect(target).toContainText('修订 4');
+  expect(submittedRevisions).toEqual([3]);
+  await open.click();
+  await dialog.getByRole('button',{name:'确认移除插件源',exact:true}).click();
+  await expect(page.getByText('已移除插件源。',{exact:true})).toBeVisible();
+  await expect(target).toHaveCount(0);
+  await expect(sources.getByText('keep-source',{exact:true})).toBeVisible();
+  expect(submittedRevisions).toEqual([3, 4]);
+  expect(writes).toEqual(Array(2).fill('DELETE /api/plugins/sources/remove-source'));
+  // Chromium logs the intentionally mocked conflict as a failed resource.
+  const conflictLog = 'console: Failed to load resource: the server responded with a status of 409 (Conflict)';
+  expect(pageErrors.filter(error => error !== conflictLog)).toEqual([]);
+});
