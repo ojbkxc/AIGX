@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App';
 import './App.css';
 import './styles/density.css';
+import './styles/workspace.css';
 import { i18nReady } from './i18n';
 import { initTheme } from './lib/theme';
 import { initZoom } from './lib/zoom';

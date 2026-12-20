@@ -116,6 +116,10 @@ test('admin task page renders real instances and sends only real task API operat
   await expect.poll(() => writes.some(item => item.method === 'DELETE' && item.path === '/api/task-jobs/job-1/runs')).toBe(true);
 
   await card.getByRole('button', { name: '删除' }).click();
+  await expect(card.getByRole('button', { name: '删除', exact: true })).toHaveCount(0);
+  await card.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(card.getByRole('button', { name: '确认删除' })).toHaveCount(0);
+  await card.getByRole('button', { name: '删除', exact: true }).click();
   await card.getByRole('button', { name: '确认删除' }).click();
   await expect.poll(() => writes.some(item => item.method === 'DELETE' && item.path === '/api/task-jobs/job-1')).toBe(true);
 });

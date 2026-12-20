@@ -54,7 +54,7 @@ export default function ModelSquareCard({
   const { t } = useTranslation();
   return (
     <article
-      className={`mpg-card${selected ? ' is-selected' : ''}${className ? ` ${className}` : ''}`}
+      className={`mpg-card mpg-market-card${selected ? ' is-selected' : ''}${className ? ` ${className}` : ''}`}
       data-model={modelName}
     >
       <header className="mpg-card-head">
@@ -77,7 +77,7 @@ export default function ModelSquareCard({
           {countPrice}
         </div>
       </div>
-      {meta && <div className="mpg-card-meta">{meta}</div>}
+      {meta && <div className="mpg-card-meta mpg-market-tags">{meta}</div>}
       {perf && <div className="mpg-card-perf">{perf}</div>}
       {footer && <footer className="mpg-card-foot">{footer}</footer>}
       {children}

@@ -358,3 +358,38 @@ for (const theme of ['light', 'dark'] as const) {
     expect(pageErrors).toEqual([]);
   });
 }
+
+test('接入向导的三项输入在桌面同排，在手机不挤出卡片', async ({ page, isMobile }) => {
+  await loginAsAdmin(page);
+  await page.goto('/');
+  const form = page.locator('.gateway-setup form');
+  const inputs = form.locator('.form-input');
+  await expect(inputs).toHaveCount(3);
+  await expect(form).toBeVisible();
+  const bounds = await form.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return { left: rect.left, right: rect.right };
+  });
+  const fields = await inputs.evaluateAll(elements => elements.map(el => {
+    const { left, right, top } = el.getBoundingClientRect();
+    return { left, right, top };
+  }));
+  for (const field of fields) {
+    expect(field.left).toBeGreaterThanOrEqual(bounds.left - 1);
+    expect(field.right).toBeLessThanOrEqual(bounds.right + 1);
+  }
+  if (isMobile) expect(fields[2].top).toBeGreaterThan(fields[0].top);
+  else expect(Math.abs(fields[0].top - fields[2].top)).toBeLessThan(2);
+});
+
+test('密钥用量数值和单位不被单元格截断', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.goto('/keys');
+  const usage = page.locator('.keys-table .tk-usage-nums').first();
+  await expect(usage).toBeAttached();
+  await expect.poll(() => usage.evaluate(el => {
+    const cell = el.closest('td')!;
+    return el.scrollWidth <= el.clientWidth + 1 &&
+      el.getBoundingClientRect().right <= cell.getBoundingClientRect().right + 1;
+  })).toBe(true);
+});

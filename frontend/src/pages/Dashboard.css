@@ -609,3 +609,50 @@
 .customer-mini-list li + li { border-top: 1px solid var(--border-color); }
 .customer-mini-list li span { color: var(--text-muted); font-size: 13px; }
 .customer-today-badge { margin-inline-start: 8px; font-size: 12px; font-weight: 500; color: var(--text-muted); }
+
+/* The setup form and its documentation shortcut share the same card. */
+.gateway-setup:has(form) {
+  align-items: flex-start;
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
+}
+
+.gateway-setup-copy form {
+  margin-top: 14px;
+}
+
+.gateway-setup-copy form .gateway-setup-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 188px), 1fr));
+  align-items: end;
+}
+
+.gateway-setup-copy form label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.gateway-setup-copy form .form-input {
+  min-width: 0;
+}
+
+.gateway-setup-copy form > .btn {
+  margin-top: 10px;
+}
+
+.gateway-setup .gateway-setup-steps {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+.gateway-setup .gateway-setup-steps li[aria-current="step"] {
+  color: var(--workspace-ink);
+}
+
+@media (max-width: 767px) {
+  .gateway-setup .btn { min-height: 44px; }
+  .gateway-setup-copy form .form-input { font-size: 16px; }
+}

@@ -884,6 +884,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [showAll, setShowAll] = useState(false);
   const [quoteModel, setQuoteModel] = useState<string | null>(null);
   const [quoteComparison, setQuoteComparison] = useState<string | null>(null);
+  const [minContext, setMinContext] = useState(0);
   const [capability, setCapability] = useState('');
   // 模型广场（new-api 对照）新增筛选维度；对应字段旧后端缺失时选项为空、筛选控件不渲染。
   const [contextFilter, setContextFilter] = useState<ContextBucket>('all');
@@ -922,7 +923,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [expanded, setExpanded] = useState<string | null>(null);
   useEffect(() => {
     setCompareOnly(false);
-    setCapability('');
+    setCapability(''); setMinContext(0);
     setQuoteModel(null);
     setQuoteComparison(null);
     setQuery(modelPreset);
@@ -1371,6 +1372,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     const q = query.trim().toLowerCase();
     const terms = q.split(/\s+/);
     return baseRows.filter((m) => {
+      if (minContext && (!Number.isFinite(m.context_length) || (m.context_length ?? 0) < minContext)) return false;
       if (capability && !m.capabilities?.includes(capability)) return false;
       if (contextFilter !== 'all' && !matchesContextFilter(m.context_length, contextFilter)) return false;
       if (vendorFilter && (typeof m.vendor !== 'string' || m.vendor.trim() !== vendorFilter)) return false;
@@ -1405,7 +1407,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       if (cacheFilter === 'missing' && (hasCachePrice(m) || priceTypeOf(m.price_type) !== 'token')) return false;
       return true;
     });
-  }, [baseRows, query, exactModel, priceType, cacheFilter, billingMode, admin, showAll, savedSourceFilter, salesByName, capability, contextFilter, vendorFilter, tagFilter, endpointFilter]);
+  }, [baseRows, query, exactModel, priceType, cacheFilter, billingMode, admin, showAll, savedSourceFilter, salesByName, capability, minContext, contextFilter, vendorFilter, tagFilter, endpointFilter]);
 
   const stateCounts = useMemo(() => {
     const counts = { all: matches.length, listed: 0, unpriced: 0, delisted: 0, catalog: 0, conflict: 0 };
@@ -1606,6 +1608,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     sortUserSet.current = true;
     setSort(defaultSort());
     setCapability('');
+    setMinContext(0);
     setContextFilter('all');
     setVendorFilter('');
     setTagFilter('');
@@ -1623,6 +1626,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     sortUserSet.current = true;
     setCacheFilter('all');
     setCapability('');
+    setMinContext(0);
     setContextFilter('all');
     setVendorFilter('');
     setTagFilter('');
@@ -2155,7 +2159,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const hasCustomSort = sortValue !== defaultSortValue;
   const advancedCount =
     Number(cacheFilter !== 'all') + Number(hasCustomSort) + Number(Boolean(capability))
-    + Number(contextFilter !== 'all') + Number(Boolean(vendorFilter))
+    + Number(minContext > 0) + Number(contextFilter !== 'all') + Number(Boolean(vendorFilter))
     + Number(Boolean(tagFilter)) + Number(Boolean(endpointFilter));
   const canReset = Boolean(query.trim() || priceType !== 'all' || priceState !== 'all' || savedSourceFilter !== 'all' || advancedCount > 0);
   const updateSearch = (value: string) => {
@@ -2278,7 +2282,15 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     const endpoints = Array.isArray(row.endpoints) ? row.endpoints.filter(path => typeof path === 'string' && path) : [];
     const metaChips: ReactNode[] = [];
     capabilities.forEach((cap) => metaChips.push(
-      <span key={`cap-${cap}`} className="mpg-card-chip">{capabilityLabel(cap, t)}</span>,
+      <button
+        key={`cap-${cap}`}
+        type="button"
+        className="mpg-card-chip mpg-card-chip-btn"
+        aria-pressed={capability === cap}
+        onClick={() => setCapability(capability === cap ? '' : cap)}
+      >
+        {capabilityLabel(cap, t)}
+      </button>,
     ));
     if (row.context_length != null && Number.isFinite(row.context_length) && row.context_length > 0) {
       metaChips.push(
@@ -2344,6 +2356,9 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         perf={renderPerfBadge(row.model_name)}
         footer={(
           <>
+            <Button size="sm" variant="outline" onClick={() => toggleDetail(row.model_name)}>
+              {isOpen ? t('收起模型详情') : t('显示模型详情')}
+            </Button>
             <Button size="sm" variant="outline" onClick={() => setDrawerModel(row.model_name)}>
               <Info size={14} aria-hidden="true" />
               {t('详情')}
@@ -2576,7 +2591,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 onClick={() => switchView('table')}
               >
                 <List size={15} aria-hidden="true" />
-                {t('表格')}
+                {t('模型列表')}
               </button>
               <button
                 type="button"
@@ -2585,7 +2600,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 onClick={() => switchView('card')}
               >
                 <LayoutGrid size={15} aria-hidden="true" />
-                {t('卡片')}
+                {t('模型广场')}
               </button>
             </div>
             <button
@@ -2681,6 +2696,17 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 </button>
               </div>
             </div>
+            {(minContext > 0 || baseRows.some(row => (row.context_length ?? 0) >= 8192)) && (
+              <label className="mpg-facet">
+                <span className="mpg-facet-title">{t('最小上下文长度')}</span>
+                <select className="form-input mpg-mini-select" aria-label={t('最小上下文长度')}
+                  value={minContext} onChange={e => setMinContext(Number(e.target.value))}>
+                  <option value={0}>{t('不限上下文')}</option>
+                  {[8192, 32768, 65536, 131072, 1000000].map(n =>
+                    <option key={n} value={n}>≥ {formatNumber(n, i18n.language)} tokens</option>)}
+                </select>
+              </label>
+            )}
             {(capabilityOptions.length > 0 || capability) && (
               <label className="mpg-facet">
                 <span className="mpg-facet-title">{t('能力筛选')}</span>

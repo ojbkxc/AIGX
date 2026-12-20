@@ -180,7 +180,7 @@ describe('模型广场 — 标题与视图切换', () => {
     expect(document.querySelector('.mpg-table')).toBeTruthy();
     expect(document.querySelector('.mpg-card-grid')).toBeNull();
 
-    fireEvent.click(within(screen.getByRole('group', { name: '视图' })).getByRole('button', { name: '卡片' }));
+    fireEvent.click(within(screen.getByRole('group', { name: '视图' })).getByRole('button', { name: '模型广场' }));
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     expect(document.querySelector('.mpg-table')).toBeNull();
     expect(localStorage.getItem('mpg:view')).toBe('card');
@@ -191,7 +191,7 @@ describe('模型广场 — 标题与视图切换', () => {
     renderPage();
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     // 切回表格
-    fireEvent.click(within(screen.getByRole('group', { name: '视图' })).getByRole('button', { name: '表格' }));
+    fireEvent.click(within(screen.getByRole('group', { name: '视图' })).getByRole('button', { name: '模型列表' }));
     await waitFor(() => expect(document.querySelector('.mpg-table')).toBeTruthy());
     expect(localStorage.getItem('mpg:view')).toBe('table');
   });

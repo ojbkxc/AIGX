@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { pluginSection } from '../components/plugins/PluginRail';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PLUGIN_PAGES } from '../lib/pluginStatus';
@@ -9,7 +10,8 @@ export default function PluginInstallations(): JSX.Element {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const detailLock = location.state && typeof location.state === 'object' ? location.state.pluginSourceLock : undefined;
-  const scheduled = params.get('kind') === 'scheduled_task';
+  const section = pluginSection(params);
+  const scheduled = section === 'scheduled';
   const ecosystem = params.get('ecosystem');
   const initialEcosystem = scheduled ? 'a2a' : ecosystem === 'magpie' || ecosystem === 'a2a' || ecosystem === 'custom' ? ecosystem : 'all';
   // Keep this callback stable so PluginCenter's lock-resolution effect does
@@ -35,7 +37,7 @@ export default function PluginInstallations(): JSX.Element {
           {scheduled && <Link to={PLUGIN_PAGES.scheduledTasks}>{t('插件定时任务')}</Link>}
         </nav>
       </header>
-      <PluginCenter autoOpen key={String(scheduled)} initialGroup={scheduled ? 'scheduled_task' : 'all'} initialEcosystem={initialEcosystem} onEcosystemChange={next => {
+      <PluginCenter autoOpen key={section} section={section} initialGroup={scheduled ? 'scheduled_task' : section === 'collectors' ? 'local_collector' : 'all'} initialEcosystem={initialEcosystem} onEcosystemChange={next => {
         setParams(current => {
           const query = new URLSearchParams(current);
           if (next === 'all') query.delete('ecosystem'); else query.set('ecosystem', next);

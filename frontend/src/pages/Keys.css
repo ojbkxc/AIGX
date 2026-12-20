@@ -766,3 +766,15 @@
   top: 6px;
   right: 6px;
 }
+
+/* Column resizing and sticky actions can leave less than the nominal width. */
+.keys-table .tk-usage {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.keys-table .tk-usage-nums {
+  line-height: 1.45;
+  text-wrap: pretty;
+}

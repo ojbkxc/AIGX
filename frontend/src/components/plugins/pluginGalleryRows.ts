@@ -120,7 +120,9 @@ function magpieUpdatable(pkg: MagpiePackage): boolean {
 }
 
 export function pluginGalleryRows(sources: readonly PluginSource[], installs: readonly PluginInstall[],
-  magpie?: MagpieInventoryContract): GalleryRow[] {
+  magpie?: MagpieInventoryContract, group: string = 'all'): GalleryRow[] {
+  const providers = group === 'all';
+  const accepts = (category: string) => providers ? category === 'agent' || category === 'web' : category === group;
   const rows: GalleryRow[] = [];
   for (const source of sources) {
     const snapshot = source.snapshot;
@@ -130,14 +132,14 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
       if (!feed) continue;
       const tier = feed.feed_kind === 'official' ? 'official' : 'community';
       for (const entry of feed.packages) {
-        if (entry.family !== 'agent' && entry.family !== 'web') continue;
+        if (!accepts(entry.family)) continue;
         const releases = entry.releases.map(release => release.artifact
           ? { version: release.artifact.version, sha256: release.artifact.sha256, size: release.artifact.size }
           : undefined);
         const versions = [...new Set(releases.flatMap(release => release ? [release.version] : []))];
         rows.push({
           id: JSON.stringify(['a2a', source.id, entry.id]), sourceId: source.id, entryId: entry.id,
-          name: entry.name, searchTerms: [entry.id], ecosystem: 'a2a', sourceName: source.id, tier,
+          name: entry.name, searchTerms: [entry.id, ...versions], versions, ecosystem: 'a2a', sourceName: source.id, tier,
           ...(tier === 'official' && source.url === OFFICIAL ? {trust: 'verified'} : {}),
           version: versions.length === 1 ? versions[0] : undefined,
           installed: exactInstalled(installs, entry.id, source.id, releases),
@@ -148,10 +150,10 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
       }
     } else {
       for (const entry of snapshot.entries) {
-        if (entry.category !== 'agent' && entry.category !== 'web') continue;
+        if (!accepts(entry.category)) continue;
         rows.push({
           id: JSON.stringify(['custom', source.id, entry.id]), sourceId: source.id, entryId: entry.id,
-          name: entry.name ?? entry.id, searchTerms: [entry.id], ecosystem:'custom', sourceName: source.id,
+          name: entry.name ?? entry.id, versions: entry.releases.map(r => r.version), searchTerms: [entry.id, ...entry.releases.map(r => r.version)], ecosystem:'custom', sourceName: source.id,
           version: entry.releases.length === 1 ? entry.releases[0].version : undefined,
           installed: exactInstalled(installs, entry.id, source.id, entry.releases),
           ...(hasUpdateEvidence(installs, entry.id, source.id, entry.releases) ? {updatable: true} : {}),
@@ -159,6 +161,7 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
       }
     }
   }
+  if (!providers) return rows;
   for (const source of magpie?.sources ?? []) {
     for (const pkg of source.packages) {
       rows.push({

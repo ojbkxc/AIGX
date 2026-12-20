@@ -1270,7 +1270,7 @@ export default function PluginProviderAccounts(): JSX.Element {
   const visible = focused && matches.length !== 1 ? [] : matches;
 
   return (
-    <Card>
+    <Card bodyClassName="plugin-accounts-body">
       <h2 className="mb-1 text-base font-semibold">{t('插件账号')}</h2>
       <p>{t('仅管理员管理的上游供应账号：账号绑定到插件供应渠道，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。')}</p>
       <div role="status" aria-live="polite">{notice}</div>
@@ -1295,7 +1295,7 @@ export default function PluginProviderAccounts(): JSX.Element {
                   <code className="text-xs">{account.id}</code>
                 </div>
                 <PluginDetailLink lock={account.source_lock} />
-                <span>{t(STATUS_TEXT[account.status])}</span>
+                <span className="plugin-state">{t(STATUS_TEXT[account.status])}</span>
                 <details className="basis-full">
                   <summary>{t('账号详细信息')}</summary>
                   <dl className="my-2 grid gap-1 break-all">

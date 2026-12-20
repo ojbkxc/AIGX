@@ -109,3 +109,31 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   expect(query.has('channel')).toBe(false);
   await expect(page.getByRole('textbox', { name: '模型', exact: true }).first()).toHaveValue('token-only');
 });
+
+test('model gallery shares tariff, comparison and capability state with the list', async ({ page }) => {
+  await loginAsUser(page);
+  let reads = 0;
+  await page.route('**/api/pricing/public', route => {
+    reads++;
+    return route.fulfill({ json: { success: true, data: { currencies: { CNY: 8 }, models: [
+      { ...models[0], context_length: 131072 }, ...models.slice(1),
+    ], user_billing_mode: 'token' } } });
+  });
+  await page.goto('/pricing');
+  await page.getByRole('button', { name: '模型广场', exact: true }).click();
+  const cards = page.locator('.mpg-market-card');
+  await expect(cards).toHaveCount(4);
+  const token = cards.filter({ hasText: 'token-only' });
+  await expect(token).toContainText(/输入.*\$1.*输出.*\$2/s);
+  await expect(token).toContainText(/缓存.*\$0.5/);
+  await token.getByRole('checkbox').check();
+  await token.getByRole('button', { name: '显示模型详情' }).click();
+  await expect(token.getByRole('link', { name: '查看调用示例' })).toHaveAttribute('href', '/keys?model=token-only');
+  await token.locator('.mpg-market-tags button').click();
+  await expect(cards).toHaveCount(1);
+  await page.getByRole('button', { name: '模型列表', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: '对比 token-only' })).toBeChecked();
+  await page.getByRole('button', { name: '清除搜索与筛选' }).click();
+  await expect(page.locator('.mpg-table .mpg-model')).toHaveCount(4);
+  expect(reads).toBe(1);
+});
