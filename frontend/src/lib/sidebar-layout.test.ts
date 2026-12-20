@@ -115,3 +115,25 @@ describe('角色过滤：订单入口', () => {
     expect(userKeys()).not.toContain('/users');
   });
 });
+
+// 插件入口精简（UI 第二批A）：侧栏只保留统一工作区与兼容矩阵；
+// 安装管理 / 定时任务 / 状态总览统一从工作区子导航进入，避免同一功能多处重复。
+describe('侧栏插件入口：精简为统一工作区 + 兼容矩阵', () => {
+  const pluginMenus = SIDEBAR_MENUS.filter(m => m.key.startsWith('/plugin'));
+
+  it('侧栏只保留两个插件菜单项，且都只对管理员可见并归入网关分组', () => {
+    expect(pluginMenus.map(m => m.key)).toEqual(['/plugin-workspace', '/plugin-compatibility']);
+    expect(pluginMenus.map(m => m.labelKey)).toEqual(['插件工作区', '兼容矩阵']);
+    for (const menu of pluginMenus) {
+      expect(menu.adminOnly).toBe(true);
+      expect(menu.group).toBe('gateway');
+    }
+  });
+
+  it('安装管理 / 定时任务 / 状态总览不再是侧栏项（保留真实路由与工作区子导航可达）', () => {
+    const keys = SIDEBAR_MENUS.map(m => m.key);
+    expect(keys).not.toContain('/plugin-installations');
+    expect(keys).not.toContain('/plugin-tasks');
+    expect(keys).not.toContain('/plugin-center');
+  });
+});

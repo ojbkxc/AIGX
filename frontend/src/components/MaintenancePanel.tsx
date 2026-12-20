@@ -722,8 +722,8 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
           <tbody>
             {records.map((record) => (
               <tr key={record.id}>
-                <td className="mtp-time">{fmtTime(record.startedAt)}</td>
-                <td>
+                <td className="mtp-time" data-col={t('执行时间')}>{fmtTime(record.startedAt)}</td>
+                <td data-col={t('维护类型')}>
                   {taskLabel(t, record.taskId)}
                   {record.retryOf ? (
                     <span className="mtp-retry-label" title={t('失败重试')}>
@@ -731,15 +731,15 @@ export default function MaintenancePanel({ embedded = false }: MaintenancePanelP
                     </span>
                   ) : null}
                 </td>
-                <td>{sourceLabel(t, record.source)}</td>
-                <td>
+                <td data-col={t('触发方式')}>{sourceLabel(t, record.source)}</td>
+                <td data-col={t('结果')}>
                   <Badge tone={runStatus(t, record.status).tone}>{runStatus(t, record.status).label}</Badge>
                 </td>
-                <td>
+                <td data-col={t('执行汇总')}>
                   <RunCounts run={record} t={t} />
                 </td>
-                <td className="mtp-time">{fmtDuration(record.durationMs)}</td>
-                <td>
+                <td className="mtp-time" data-col={t('耗时')}>{fmtDuration(record.durationMs)}</td>
+                <td data-col={t('操作')}>
                   <div className="mtp-row-ops">
                     <Button variant="outline" size="sm" disabled={detailLoading === record.id} onClick={() => toggleDetail(record.id)}>
                       {t('查看明细')}
@@ -983,6 +983,7 @@ function MaintenanceDetailDialog({
                     ))}
                   </Select>
                 </FilterDisclosure>
+                <div className="table-wrapper mtp-detail-scroll">
                 <table className="mtp-table mtp-detail-table">
                   <thead>
                     <tr>
@@ -1025,15 +1026,15 @@ function MaintenanceDetailDialog({
                             }
                           }}
                         >
-                          <td>{item.providerLabel || item.provider || '—'}</td>
-                          <td>{scope}</td>
-                          <td>
+                          <td data-col={targetColumnTitle(t, detail.taskId)}>{item.providerLabel || item.provider || '—'}</td>
+                          <td data-col={scopeColumnTitle(t, detail.taskId)}>{scope}</td>
+                          <td data-col={t('结果')}>
                             <Badge tone={s.tone}>{s.label}</Badge>
                           </td>
-                          <td className="mtp-message">{change}</td>
-                          <td className="mtp-message">{describeItem(t, item, detail.taskId)}</td>
-                          <td className="mtp-time">{fmtDuration(item.durationMs)}</td>
-                          <td>
+                          <td className="mtp-message" data-col={changeColumnTitle(t, detail.taskId)}>{change}</td>
+                          <td className="mtp-message" data-col={t('原因 / 说明')}>{describeItem(t, item, detail.taskId)}</td>
+                          <td className="mtp-time" data-col={t('耗时')}>{fmtDuration(item.durationMs)}</td>
+                          <td data-col={t('操作')}>
                             <Button
                               variant="outline"
                               size="sm"
@@ -1057,6 +1058,7 @@ function MaintenanceDetailDialog({
                     ) : null}
                   </tbody>
                 </table>
+                </div>
                 {detail.metadata ? (
                   <div className="mtp-task-meta" style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <span>

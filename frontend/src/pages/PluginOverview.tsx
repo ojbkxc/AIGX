@@ -1,4 +1,3 @@
-import PluginRail from '../components/plugins/PluginRail';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -1130,7 +1129,7 @@ export default function PluginOverview(): JSX.Element {
       <header className="plugin-overview-header">
         <div>
           <h1>{t('插件总览')}</h1>
-          <p>{t('查看插件、供应账号、上游签到、模型与路由的当前状态和下一步。')}</p>
+          <p>{t('只读状态总览与证据；安装、启停与升级在插件工作区完成。')}</p>
         </div>
         <div className="plugin-overview-header-actions">
           <Button
@@ -1142,20 +1141,17 @@ export default function PluginOverview(): JSX.Element {
             {t('刷新状态')}
           </Button>
           <nav className="plugin-overview-nav" aria-label={t('插件页面导航')}>
-            <Link to={PLUGIN_PAGES.compatibility}>{t('兼容矩阵')}</Link>
-            <Link to={PLUGIN_PAGES.center}>{t('插件安装管理')}</Link>
+            <Link to={PLUGIN_PAGES.workspace}>{t('前往插件工作区')}</Link>
           </nav>
         </div>
       </header>
 
-      <PluginRail />
       <Card className="plugin-overview-shortcuts">
         <h2>{t('下一步入口')}</h2>
         <ul>
           {PLUGIN_OVERVIEW_SHORTCUTS.map(item => (
             <li key={item.path}>
-              <Link to={item.path}>{t(item.labelKey)}</Link>
-              <span>{t(item.hintKey)}</span>
+              <Link to={item.path} title={t(item.hintKey)}>{t(item.labelKey)}</Link>
             </li>
           ))}
         </ul>

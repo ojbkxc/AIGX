@@ -99,6 +99,21 @@ describe('PluginsWorkspace 菜单壳', () => {
     }
   });
 
+  it('子导航按三组组织，页面头不再重复放跳转按钮', () => {
+    renderAt('/plugin-workspace', makePanels([]));
+
+    const nav = screen.getByRole('navigation', { name: '插件工作区导航' });
+    expect(within(nav).getAllByText('工作区面板')).toHaveLength(1);
+    expect(within(nav).getAllByText('插件页面')).toHaveLength(1);
+    expect(within(nav).getAllByText('关联配置')).toHaveLength(1);
+    // 三个分组标题只出现一次，避免同一入口多处重复。
+    expect(nav.querySelectorAll('.plugin-workspace-subnav-group')).toHaveLength(3);
+
+    const header = document.querySelector('.page-header');
+    expect(header).toBeTruthy();
+    expect(header?.querySelectorAll('a, button')).toHaveLength(0);
+  });
+
   it('rail 路由映射到对应面板并传入正确 rail', () => {
     for (const [entry, panel, rail] of [
       ['/plugin-workspace/installed', 'installed', 'installed'],

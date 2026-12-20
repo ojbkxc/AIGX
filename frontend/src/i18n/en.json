@@ -11118,5 +11118,11 @@
   "暂无 Key 健康数据": "No key health data yet",
   "暂无断路器快照": "No circuit breaker snapshot",
   "暂无实测响应数据": "No measured latency data yet",
-  "Key 状态": "Key status"
+  "Key 状态": "Key status",
+  "插件页面": "Plugin pages",
+  "关联配置": "Related configuration",
+  "前往插件工作区": "Go to plugin workspace",
+  "返回插件工作区": "Back to plugin workspace",
+  "只读状态总览与证据；安装、启停与升级在插件工作区完成。": "Read-only status overview and evidence; installation, enabling and upgrades happen in the plugin workspace.",
+  "维护任务与执行记录": "Maintenance tasks and run history"
 }

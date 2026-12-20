@@ -132,65 +132,85 @@ export const WORKSPACE_PANEL_LINKS: readonly WorkspacePanelLink[] = [
   },
 ];
 
+export type WorkspaceExternalPageGroup = 'pages' | 'related';
+
 export type WorkspaceExternalPage = {
   path: string;
   labelKey: string;
   hintKey: string;
+  /** 子导航第二组「插件页面」（核心四页）/ 第三组「关联配置」（账号、签到、模型、维护）。 */
+  group: WorkspaceExternalPageGroup;
 };
 
-/** AIGX 已存在的真实插件相关页面（子导航第二组，全部是可达入口）。 */
+/** AIGX 已存在的真实插件相关页面（子导航核心页 + 关联配置，全部是可达入口）。 */
 export const WORKSPACE_EXTERNAL_PAGES: readonly WorkspaceExternalPage[] = [
   {
     path: '/plugin-center',
     labelKey: '插件总览',
     hintKey: '插件源、安装记录、账号、签到与模型草稿的只读总览。',
+    group: 'pages',
   },
   {
     path: '/plugin-installations',
     labelKey: '插件安装管理',
     hintKey: '插件源、目录条目、校验预览、批准、启停、升级与回滚。',
+    group: 'pages',
   },
   {
     path: '/plugin-tasks',
     labelKey: '插件定时任务',
     hintKey: '任务插件与定时任务实例（创建、执行、运行记录）。',
+    group: 'pages',
   },
   {
     path: '/plugin-compatibility',
     labelKey: '兼容矩阵',
     hintKey: '逐原包版本的兼容性、验证证据与阻塞原因。',
+    group: 'pages',
   },
   {
     path: '/channels?tab=provider-accounts',
     labelKey: '插件账号',
     hintKey: '插件提供商账号的登录、续期、停用与撤销。',
+    group: 'related',
   },
   {
     path: '/channels?tab=plugin-accounts',
     labelKey: '插件账号预登记与模型审核',
     hintKey: '离线预登记、模型目录同步与审核发布。',
+    group: 'related',
   },
   {
     path: '/channels/checkins',
     labelKey: '上游签到',
     hintKey: '上游插件签到计划、历史与批量执行。',
+    group: 'related',
   },
   {
     path: '/routing?tab=plugins',
     labelKey: '路由网络（插件）',
     hintKey: '插件模型路由、预演、发布快照与回滚。',
+    group: 'related',
   },
   {
     path: '/model-manage',
     labelKey: '模型管理',
     hintKey: '原生模型目录、插件模型草稿与价格。',
+    group: 'related',
   },
   {
     path: MAINTENANCE_SETTINGS_PATH,
     labelKey: '插件目录维护',
     hintKey: '插件目录快照与自动检查（系统设置 → 维护）。',
+    group: 'related',
   },
 ];
+
+/** 子导航分组标签（中文原文即 i18n key）。 */
+export const WORKSPACE_EXTERNAL_GROUP_LABELS: Record<WorkspaceExternalPageGroup, string> = {
+  pages: '插件页面',
+  related: '关联配置',
+};
 
 export type WorkspaceUnavailableFeature = {
   labelKey: string;

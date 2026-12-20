@@ -15,6 +15,8 @@
 import type { TFunction } from 'i18next';
 
 export const PLUGIN_PAGES = {
+  // 统一插件工作区（六类 rail + 子导航）；总览/安装管理/定时任务/兼容矩阵都在其子导航直达。
+  workspace: '/plugin-workspace',
   overview: '/plugin-center',
   compatibility: '/plugin-compatibility',
   center: '/plugin-installations',

@@ -1,0 +1,61 @@
+/* 自动维护页（系统设置 → 关于与更新 → 自动维护）布局：三块内容纵向排列，窄屏不溢出。 */
+
+.maintenance-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.maintenance-page > h2,
+.maintenance-page > p {
+  margin: 0;
+}
+
+.maintenance-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.maintenance-section-title {
+  margin: 0;
+  font-size: 15px;
+}
+
+/* 维护面板、快照卡、文件检查卡内部的长文本/代码允许断行，避免窄屏撑破 */
+.maintenance-page .card,
+.maintenance-page .table-wrapper {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.maintenance-page p,
+.maintenance-page li,
+.maintenance-page time,
+.maintenance-page strong {
+  overflow-wrap: anywhere;
+}
+
+.maintenance-page input,
+.maintenance-page select,
+.maintenance-page textarea {
+  max-width: 100%;
+}
+
+@media (max-width: 767px) {
+  .maintenance-page {
+    gap: 10px;
+  }
+
+  .maintenance-page .card-body {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .maintenance-section-title {
+    font-size: 14px;
+  }
+}
