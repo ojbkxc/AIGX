@@ -319,7 +319,9 @@ function isChallenge(value: unknown): value is LoginChallenge {
   const names = new Set<string>();
   return fields.every(field => {
     const entry = object(field);
-    if (!entry || typeof entry.name !== 'string' || !/^[a-z0-9_]{1,32}$/.test(entry.name) ||
+    // A2A v3.7.4 login interaction field key: [A-Za-z0-9_-]{1,64}; reject prototype-pollution keys.
+    if (!entry || typeof entry.name !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(entry.name) ||
+        entry.name === '__proto__' || entry.name === 'constructor' || entry.name === 'prototype' ||
         !boundedText(entry.label, 128) || typeof entry.secret !== 'boolean' ||
         typeof entry.required !== 'boolean' || names.has(entry.name)) return false;
     if (entry.options !== undefined && !isLoginOptions(entry.options)) return false;

@@ -31,6 +31,7 @@ export type SourceMock = {
   url: string;
   revision: number;
   trusted_keys: Array<{ key_id: string; public_key: string }>;
+  signature_format?: string;
   snapshot: null | {
     revision: number;
     source_revision: number;
@@ -38,7 +39,9 @@ export type SourceMock = {
     fetched_at_utc_ms: number;
     schema_version: 1 | 2;
     entries: Json[];
-    omitted_entries: number;
+    omitted_entries?: number;
+    upstream_discovery?: Json;
+    official_task_transport?: boolean;
   };
 };
 
@@ -272,6 +275,9 @@ export type PluginMockState = {
   taskRuns: Record<string, TaskRunMock[]>;
   taskNextId: number;
   capacity: CapacityMock;
+  routeNetwork: { route_version: number; runner_ready: boolean; channels: Json[]; models: Json[] } | null;
+  routeHistories: Record<string, Json>;
+  taskGrants: { grants: Record<string, boolean>; grantedTasks: string[] } | null;
   nextSerial: number;
 };
 
@@ -294,6 +300,9 @@ export function emptyPluginState(): PluginMockState {
     taskRuns: {},
     taskNextId: 1,
     capacity: defaultCapacity(),
+    routeNetwork: null,
+    routeHistories: {},
+    taskGrants: null,
     nextSerial: 1,
   };
 }
@@ -405,6 +414,11 @@ function accountView(account: ProviderAccountMock): Json {
 }
 
 export async function installPluginMock(page: Page, state: PluginMockState): Promise<void> {
+  await page.route('**/api/plugin-task-grants', async route => {
+    if (route.request().method() !== 'GET') return fail(route, 405, 'method not allowed');
+    const grants = state.taskGrants ?? { grants: {}, grantedTasks: [] };
+    return ok(route, { grants: grants.grants, grantedTasks: grants.grantedTasks });
+  });
   await page.route('**/api/plugins/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -546,6 +560,23 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
     }
     if (path === '/api/plugins/installs/audit' && method === 'GET') {
       return ok(route, { mode: 'plugin_center_audit', events: [] });
+    }
+    if (path === '/api/plugins/route-network' && method === 'GET') {
+      return ok(route, {
+        network: state.routeNetwork ?? {
+          route_version: 0,
+          runner_ready: state.runnerAttached && state.runtimeAuthorized,
+          channels: [],
+          models: [],
+        },
+      });
+    }
+    const routeHistoryMatch = path.match(/^\/api\/plugins\/route-channels\/([^/]+)\/history$/);
+    if (routeHistoryMatch && method === 'GET') {
+      const channelId = decodeURIComponent(routeHistoryMatch[1]);
+      const history = state.routeHistories[channelId];
+      if (!history) return fail(route, 404, 'route history not found');
+      return ok(route, { history });
     }
     const installMatch = path.match(/^\/api\/plugins\/installs\/([^/]+)\/(approve|enable|disable|upgrade|rollback|uninstall)$/);
     if (installMatch && method === 'POST') {
