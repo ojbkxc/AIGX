@@ -22,7 +22,9 @@
 // `#[allow(dead_code)]` 后写一行注释注明「为什么未接线 + 计划消费方」，
 // 并同步本清单；`cargo check --all-targets` 与
 // `cargo clippy --workspace --all-targets -- -D warnings` 必须保持 0 warning。
-#![recursion_limit = "512"]
+// OpenAPI 的 `paths_settings_ops()` 是一个大 `json!({...})` 字面量；任务插件/任务实例
+// 路径（/api/task-plugins*、/api/task-jobs*）登记后展开深度超过 512，故提到 1024。
+#![recursion_limit = "1024"]
 
 // ── reqwest 0.13 测试侧 provider 安装（波次2）──────────────────────
 // 单 target 后本函数是全进程唯一一份（原 lib.rs 的同名副本已随 lib 删除）；
