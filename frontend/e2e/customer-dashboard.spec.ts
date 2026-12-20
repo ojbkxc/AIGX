@@ -95,6 +95,13 @@ test('customer dashboard shows self-service, fetches the selected Key only on cl
 test('administrator keeps the system dashboard and no customer invitation or copying shortcut', async ({ page }) => {
   await loginAsAdmin(page);
   await page.goto('/');
+  const actions = page.getByRole('navigation', { name: '快捷操作' });
+  await expect(actions.getByRole('link', { name: '查看失败日志' })).toHaveAttribute('href', '/logs?status=error');
+  const models = actions.locator('a[href="/model-manage"]');
+  await expect(models).toBeHidden();
+  await actions.locator('summary').click();
+  await expect(models).toBeVisible();
+  expect(await actions.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   await expect(page.locator('.report-overview .stat-card')).toHaveCount(6);
   await expect(page.locator('.customer-home')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: '邀请好友' })).toHaveCount(0);

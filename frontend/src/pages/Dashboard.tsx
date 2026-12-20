@@ -34,6 +34,7 @@ import {
 } from '../hooks/useDashboard';
 import { drillRangeOf } from '../components/report/logs-drilldown';
 import './Dashboard.css';
+import './AdminActions.css';
 
 function RefreshIcon({ spinning }: { spinning: boolean }): JSX.Element {
   return (
@@ -279,18 +280,21 @@ function AdminDashboard(): JSX.Element {
   );
 
   const quickActions = (
-    <section className="dashboard-next" aria-label={t('快捷操作')}>
-      <p>{t('接入供应商后启用模型；如果请求失败，先看失败日志。')}</p>
-      <nav className="quick-toolbar" aria-label={t('快捷操作')}>
-        <Link className="quick-primary" to="/channels"><Server size={14} aria-hidden="true" />{t('管理供应商')}</Link>
-        <Link to="/model-manage"><Layers size={14} aria-hidden="true" />{t('模型管理')}</Link>
-        <Link to="/keys"><KeyRound size={14} aria-hidden="true" />{t('管理 API 密钥')}</Link>
-        <Link to="/users"><Users size={14} aria-hidden="true" />{t('用户管理')}</Link>
-        <Link to="/logs?status=error"><FileText size={14} aria-hidden="true" />{t('查看失败日志')}</Link>
-        <Link to="/products?tab=redemptions"><Ticket size={14} aria-hidden="true" />{t('兑换码管理')}</Link>
-        <Link to="/settings?tab=limit"><Settings2 size={14} aria-hidden="true" />{t('调整限额')}</Link>
-      </nav>
-    </section>
+    <nav className="admin-actions quick-toolbar" aria-label={t('快捷操作')}>
+      <Link className="quick-primary" to="/channels"><Server size={14} aria-hidden="true" />{t('管理供应商')}</Link>
+      <Link className="admin-log-link" to="/logs?status=error"><FileText size={14} aria-hidden="true" />{t('查看失败日志')}</Link>
+      <details>
+        <summary>{t('快捷操作')}</summary>
+        <div className="admin-action-list">
+          <Link to="/model-manage"><Layers size={14} aria-hidden="true" />{t('模型管理')}</Link>
+          <Link to="/keys"><KeyRound size={14} aria-hidden="true" />{t('管理 API 密钥')}</Link>
+          <Link to="/users"><Users size={14} aria-hidden="true" />{t('用户管理')}</Link>
+          <Link to="/products?tab=redemptions"><Ticket size={14} aria-hidden="true" />{t('兑换码管理')}</Link>
+          <Link to="/settings?tab=limit"><Settings2 size={14} aria-hidden="true" />{t('调整限额')}</Link>
+        </div>
+        <p>{t('接入供应商后启用模型；如果请求失败，先看失败日志。')}</p>
+      </details>
+    </nav>
   );
 
   // ── 管理员全局视图（顺序见规格 §12.2）──
