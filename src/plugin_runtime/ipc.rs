@@ -173,7 +173,7 @@ impl RunJob {
                     ));
                 }
                 super::task::validate_initial_storage_map(initial_storage)
-                    .map_err(|message| RuntimeFailure::protocol(message))?;
+                    .map_err(RuntimeFailure::protocol)?;
                 if timeout_ms.is_some_and(|ms| !(1..=300_000).contains(&ms)) {
                     return Err(RuntimeFailure::protocol(
                         "task timeout_ms must be within 1..=300000",

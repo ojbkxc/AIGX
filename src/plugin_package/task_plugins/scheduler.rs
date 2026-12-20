@@ -399,7 +399,6 @@ export async function onSchedule(ctx) { return null; }
                 plugin,
                 JobUpsertInput {
                     id: None,
-                    plugin_id: plugin.view.id.clone(),
                     name: "每日任务".to_string(),
                     cron_expression: "0 9 * * *".to_string(),
                     timezone: "UTC".to_string(),

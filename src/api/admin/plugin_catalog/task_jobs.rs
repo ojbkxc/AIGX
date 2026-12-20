@@ -534,7 +534,6 @@ mod enabled {
         let timeout_seconds = body.timeout_seconds.unwrap_or(default_timeout);
         let input = JobUpsertInput {
             id,
-            plugin_id,
             name: body.name,
             cron_expression: body.cron_expression,
             timezone: body.timezone,

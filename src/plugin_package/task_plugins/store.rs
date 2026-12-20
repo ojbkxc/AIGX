@@ -124,7 +124,6 @@ fn record_with_saved_secrets(mut record: JobRecord, data_dir: &Path) -> JobRecor
 /// Plain (non-secret) job form values plus secret updates.
 pub(crate) struct JobUpsertInput {
     pub id: Option<String>,
-    pub plugin_id: String,
     pub name: String,
     pub cron_expression: String,
     pub timezone: String,
@@ -776,7 +775,6 @@ export async function onSchedule(ctx) { return null; }
                 plugin,
                 JobUpsertInput {
                     id: None,
-                    plugin_id: plugin.view.id.clone(),
                     name: "每日任务".to_string(),
                     cron_expression: "* * * * *".to_string(),
                     timezone: "UTC".to_string(),
@@ -828,7 +826,6 @@ export async function onSchedule(ctx) { return null; }
                 &plugin,
                 JobUpsertInput {
                     id: Some(job.id.clone()),
-                    plugin_id: plugin.view.id.clone(),
                     name: "改名".to_string(),
                     cron_expression: "0 9 * * *".to_string(),
                     timezone: "UTC".to_string(),
@@ -847,7 +844,6 @@ export async function onSchedule(ctx) { return null; }
                 &plugin,
                 JobUpsertInput {
                     id: Some(job.id.clone()),
-                    plugin_id: plugin.view.id.clone(),
                     name: "改名".to_string(),
                     cron_expression: "0 9 * * *".to_string(),
                     timezone: "UTC".to_string(),

@@ -401,7 +401,7 @@ fn apply_script_return(outcome: &mut TaskExecutionOutcome, value: Value) {
     if let Some(image) = object
         .get("imageDataUrl")
         .and_then(Value::as_str)
-        .filter(|image| is_safe_image_data_url(*image))
+        .filter(|image| is_safe_image_data_url(image))
     {
         outcome.image_data_url = Some(image.to_string());
     }

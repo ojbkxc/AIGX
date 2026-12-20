@@ -300,13 +300,7 @@ pub(crate) fn take_callback(flow: &str) -> Option<String> {
         map.remove(flow);
         return None;
     }
-    if map
-        .get(flow)
-        .and_then(|entry| entry.callback.as_ref())
-        .is_none()
-    {
-        return None;
-    }
+    map.get(flow).and_then(|entry| entry.callback.as_ref())?;
     map.remove(flow).and_then(|entry| entry.callback)
 }
 
