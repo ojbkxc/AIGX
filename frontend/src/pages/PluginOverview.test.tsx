@@ -419,4 +419,19 @@ describe('PluginOverview unified states', () => {
     expect(within(blockerItems[1]).getByRole('link').getAttribute('href')).toBe('/routing?tab=plugins');
     expect(within(model).queryByText('共享授权存储尚未接入')).toBeNull();
   });
+
+  it('points to the unified workspace and keeps compact next-step links without the old rail', async () => {
+    stubFetch(healthyBackend());
+    renderPage();
+    expect(await screen.findByTestId('plugin-overview-page')).toBeTruthy();
+
+    // 职责：总览只做只读状态与证据，写操作统一去插件工作区 / 安装管理。
+    expect(screen.getByRole('link', { name: '前往插件工作区' }).getAttribute('href')).toBe('/plugin-workspace');
+    // 旧 view=… 插件 rail 已从总览移除（避免与工作区六类 rail 重复）。
+    expect(document.querySelector('.plugin-rail')).toBeNull();
+    // 下一步入口保留真实跳转（e2e 依赖这些链接名），但不再重复长说明。
+    expect(screen.getByRole('link', { name: '插件安装管理' }).getAttribute('href')).toBe('/plugin-installations');
+    expect(screen.getByRole('link', { name: '兼容矩阵' }).getAttribute('href')).toBe('/plugin-compatibility');
+    expect(screen.getByRole('link', { name: '插件定时任务' }).getAttribute('href')).toBe('/plugin-tasks');
+  });
 });

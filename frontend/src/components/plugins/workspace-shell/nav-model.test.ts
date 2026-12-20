@@ -3,6 +3,7 @@ import {
   PANEL_ROUTE_SEGMENTS,
   RAIL_TO_PANEL,
   WORKSPACE_BASE_PATH,
+  WORKSPACE_EXTERNAL_GROUP_LABELS,
   WORKSPACE_EXTERNAL_PAGES,
   WORKSPACE_PANEL_LINKS,
   WORKSPACE_RAILS,
@@ -106,6 +107,23 @@ describe('插件工作区导航模型', () => {
     expect(paths).toContain('/routing?tab=plugins');
     expect(paths).toContain('/model-manage');
     expect(paths.some(path => path.includes('settings'))).toBe(true);
+  });
+
+  it('子导航按「插件页面 / 关联配置」分组：核心四页与关联入口不混排', () => {
+    expect(WORKSPACE_EXTERNAL_GROUP_LABELS).toEqual({ pages: '插件页面', related: '关联配置' });
+    const pages = WORKSPACE_EXTERNAL_PAGES.filter(item => item.group === 'pages').map(item => item.path);
+    const related = WORKSPACE_EXTERNAL_PAGES.filter(item => item.group === 'related').map(item => item.path);
+    expect(pages).toEqual([
+      '/plugin-center',
+      '/plugin-installations',
+      '/plugin-tasks',
+      '/plugin-compatibility',
+    ]);
+    expect(related).toHaveLength(6);
+    expect(pages.length + related.length).toBe(WORKSPACE_EXTERNAL_PAGES.length);
+    for (const item of WORKSPACE_EXTERNAL_PAGES) {
+      expect(['pages', 'related']).toContain(item.group);
+    }
   });
 
   it('能力边界列出后端缺失能力且每条都有原因', () => {

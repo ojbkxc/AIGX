@@ -43,7 +43,7 @@ type RailCard = {
   unavailable?: boolean;
 };
 
-export default function WorkspaceHomePanel({ rail, onRailChange, onOpenPanel }: WorkspacePanelProps): JSX.Element {
+export default function WorkspaceHomePanel({ rail, onRailChange }: WorkspacePanelProps): JSX.Element {
   const { t } = useTranslation();
   const [data, setData] = useState<HomeData>(INITIAL);
   const [reload, setReload] = useState(0);
@@ -170,19 +170,10 @@ export default function WorkspaceHomePanel({ rail, onRailChange, onOpenPanel }: 
         <p role="alert">{t('任务实例：{{message}}', { message: describeLoadFailure(data.taskJobs.status, t) })}</p>
       )}
 
-      <section className="space-y-2" aria-label={t('管理面板')}>
-        <h2>{t('管理面板')}</h2>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => onOpenPanel('sources')}>{t('插件源管理')}</Button>
-          <Button variant="outline" size="sm" onClick={() => onOpenPanel('file-inspect')}>{t('文件与离线检查')}</Button>
-          <Button variant="outline" size="sm" onClick={() => onOpenPanel('settings')}>{t('运行与设置')}</Button>
-          <Button variant="outline" size="sm" onClick={() => onOpenPanel('notes')}>{t('发布说明')}</Button>
-        </div>
-        <p className="form-hint">
-          {t('安装、启用、停用、升级、回滚与卸载仍在安装管理页完成；本工作区不重复提供会改变安装状态的操作。')}{' '}
-          <a href="/plugin-installations">{t('前往安装管理')}</a>
-        </p>
-      </section>
+      <p className="form-hint">
+        {t('安装、启用、停用、升级、回滚与卸载仍在安装管理页完成；本工作区不重复提供会改变安装状态的操作。')}{' '}
+        <a href="/plugin-installations">{t('前往安装管理')}</a>
+      </p>
     </div>
   );
 }

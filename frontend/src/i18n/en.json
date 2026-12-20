@@ -11092,5 +11092,11 @@
   "目录中未找到": "Not found in catalog",
   "候选身份不匹配": "Candidate identity mismatch",
   "候选版本未通过校验": "Candidate version failed verification",
-  "无法确定": "Undetermined"
+  "无法确定": "Undetermined",
+  "插件页面": "Plugin pages",
+  "关联配置": "Related configuration",
+  "前往插件工作区": "Go to plugin workspace",
+  "返回插件工作区": "Back to plugin workspace",
+  "只读状态总览与证据；安装、启停与升级在插件工作区完成。": "Read-only status overview and evidence; installation, enabling and upgrades happen in the plugin workspace.",
+  "维护任务与执行记录": "Maintenance tasks and run history"
 }

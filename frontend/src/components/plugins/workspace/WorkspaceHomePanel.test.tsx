@@ -43,8 +43,7 @@ describe('WorkspaceHomePanel', () => {
     });
     vi.stubGlobal('fetch', fetch);
     const onRailChange = vi.fn();
-    const onOpenPanel = vi.fn();
-    render(<WorkspaceHomePanel rail="providers" onRailChange={onRailChange} onOpenPanel={onOpenPanel} />);
+    render(<WorkspaceHomePanel rail="providers" onRailChange={onRailChange} onOpenPanel={vi.fn()} />);
 
     const installedCard = await screen.findByRole('button', { name: /已安装插件/ });
     await waitFor(() => expect(installedCard.textContent).toContain('2'));
@@ -58,8 +57,9 @@ describe('WorkspaceHomePanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /提供商插件/ }));
     expect(onRailChange).toHaveBeenCalledWith('providers');
-    fireEvent.click(screen.getByRole('button', { name: '插件源管理' }));
-    expect(onOpenPanel).toHaveBeenCalledWith('sources');
+    // 面板入口统一由工作区子导航承担：首页不再重复渲染一排「插件源管理」等按钮。
+    expect(screen.queryByRole('button', { name: '插件源管理' })).toBeNull();
+    expect(screen.getByRole('link', { name: '前往安装管理' }).getAttribute('href')).toBe('/plugin-installations');
   });
 
   it('reports 503 endpoints as unavailable instead of zero counts', async () => {

@@ -179,10 +179,10 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
   }
 
   return <Card>
-    <section className="space-y-3" aria-labelledby={title}>
+    <section className="space-y-3 min-w-0" aria-labelledby={title}>
       <h3 id={title}>{t('插件目录维护')}</h3>
       <p>{t('这里只读取服务器保存的最近一次成功快照，不联系上游，也不能判断后续刷新是否失败。')}</p>
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" disabled={read.kind === 'loading'} onClick={readStoredSnapshots}>{t('读取已保存的目录快照')}</Button>
         <Link to={PLUGIN_PAGES.center}>{t('前往安装管理')}</Link>
         <Link to={PLUGIN_PAGES.scheduledTasks}>{t('插件定时任务')}</Link>
@@ -191,7 +191,7 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
       {read.kind === 'unavailable' && <p role="status">{t('当前部署未开放插件目录快照查询。')}</p>}
       {read.kind === 'error' && <p role="alert">{t('无法读取已保存的插件目录快照。')}</p>}
       {read.kind === 'ready' && (read.sources.length === 0 ? <p>{t('没有已配置的插件源。请先添加 HTTPS 插件源。')}</p> :
-        <ul className="divide-y">
+        <ul className="divide-y min-w-0">
           {read.sources.map(source => {
             const snapshot = source.snapshot;
             const stamp = snapshot && snapshotUtc(snapshot.fetched_at_utc_ms);

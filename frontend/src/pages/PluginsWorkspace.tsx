@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import PluginWorkspacePanelSlot from '../components/plugins/workspace-shell/PluginWorkspacePanelSlot';
 import PluginWorkspaceRail from '../components/plugins/workspace-shell/PluginWorkspaceRail';
@@ -70,16 +70,6 @@ export default function PluginsWorkspace({ panels }: PluginsWorkspaceProps): JSX
       <PageHeader
         title={t('插件工作区')}
         subtitle={t('统一入口：按 A2A 插件菜单的六类视图组织；后端未提供的能力会明确标注不可用，不伪造数据或操作。')}
-        actions={
-          <nav className="plugin-workspace-header-links" aria-label={t('插件页面导航')}>
-            <Link to="/plugin-center" className="btn btn-outline btn-sm">
-              {t('返回插件总览')}
-            </Link>
-            <Link to="/plugin-installations" className="btn btn-primary btn-sm">
-              {t('前往插件安装管理')}
-            </Link>
-          </nav>
-        }
       />
 
       <div className="plugin-workspace-layout">
