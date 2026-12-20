@@ -607,13 +607,13 @@ test.describe('模型管理', () => {
     await expect(page.locator('.mm-h-enable')).toHaveCount(0);
     await expect(page.locator('.mm-c-enable')).toHaveCount(0);
 
-    // 列设置面板不崩：v3.5.1 共 10 列（选择/上游模型/倍率/计价/可见性/来源/
+    // 列设置面板不崩：v3.6 共 11 列（选择/上游模型/行为指纹/倍率/计价/可见性/来源/
     // 上下文-输出/能力/模型映射/操作），且不得出现已删的「启用」
     await page.locator('.mm-colset > button').click();
     const panel = page.locator('.tbl-colset');
     await expect(panel).toBeVisible();
     await expect(panel.locator('.tbl-colset-row', { hasText: '启用' })).toHaveCount(0);
-    await expect(panel.locator('.tbl-colset-row')).toHaveCount(10);
+    await expect(panel.locator('.tbl-colset-row')).toHaveCount(11);
     // 面板仍可用：改一次对齐 → 触发回写；清洗后的存储不再残留 enable
     await panel.locator('.tbl-colset-row', { hasText: '计价' })
       .locator('.tbl-colset-align button', { hasText: '中' }).click();
@@ -648,7 +648,7 @@ test.describe('模型管理', () => {
     await expect(panel).toBeVisible();
     await expect(panel.locator('.tbl-colset-row', { hasText: '启用' })).toHaveCount(0);
     // 旧键里的 model / alias 顺序偏好仍被迁移保留（列仍按声明集合齐全）
-    await expect(panel.locator('.tbl-colset-row')).toHaveCount(10);
+    await expect(panel.locator('.tbl-colset-row')).toHaveCount(11);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
