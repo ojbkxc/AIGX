@@ -3614,3 +3614,35 @@ fn callback_input_accepts_provider_specific_forms() {
         );
     }
 }
+
+#[test]
+fn private_catalog_link_refuses_live_session_but_scrubs_expired_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let account = create(&registry, Some("tenant-a"), "plugin-a", "fixture", 1_000);
+    let session = begin(&registry, "tenant-a", &account.id, account.revision, 2_000);
+    let before = registry.get(&account.id, 2_100).unwrap();
+    refusal(
+        registry.link_private_catalog(&account.id, "fixture", action(before.revision), 2_100),
+        is_conflict,
+    );
+    let after = registry
+        .link_private_catalog(&account.id, "fixture", action(before.revision), 2_000 + TTL)
+        .unwrap();
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(after.status, before.status);
+    assert!(!after.credential.present);
+    let catalog_id = after.pre_enroll_account_id.as_deref().unwrap();
+    let catalog = super::super::account_registry::Registry::new(&store)
+        .unwrap()
+        .get(catalog_id)
+        .unwrap();
+    assert_eq!(catalog.source_lock, lock());
+    assert!(!catalog.runtime_authorized);
+    let persisted = registry.read_book().unwrap();
+    persisted.validate().unwrap();
+    let expired = persisted.sessions.get(&session.id).unwrap();
+    assert_eq!(expired.phase, SessionPhase::Expired);
+    assert!(expired.context_envelope.is_empty());
+}
