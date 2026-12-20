@@ -1,4 +1,9 @@
 {
+  "模型广场": "Model gallery",
+  "最小上下文长度": "Minimum context length",
+  "不限上下文": "Any context length",
+  "显示模型详情": "Show model details",
+  "收起模型详情": "Hide model details",
   "创建任务": "Create task",
   "执行记录": "Execution history",
   "自动执行": "Automatic execution",
