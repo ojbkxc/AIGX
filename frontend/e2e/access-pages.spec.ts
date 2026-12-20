@@ -112,6 +112,13 @@ test('login fits a short desktop viewport without clipping actions or legal link
   const register = page.getByRole('link', { name: '还没有账号？立即注册', exact: true });
   const privacy = page.getByRole('link', { name: '隐私政策', exact: true });
   await expect(providers.getByRole('button')).toHaveCount(3);
+  const circleSize = isMobile ? '44px' : '40px';
+  for (const provider of await providers.getByRole('button').all()) {
+    await expect(provider).toHaveCSS('width', circleSize);
+    await expect(provider).toHaveCSS('height', circleSize);
+    await expect(provider.locator('svg')).toHaveCSS('width', '24px');
+    await expect(provider.locator('svg')).toHaveCSS('height', '24px');
+  }
   await expect(password).toBeInViewport({ ratio: 1 });
   await expect(submit).toBeInViewport({ ratio: 1 });
 
