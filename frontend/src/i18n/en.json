@@ -10604,6 +10604,7 @@
   "不适用签到（能力未确认或不支持）": "Not applicable to check-in (capability unconfirmed or unsupported)",
   "签到处理状态": "Check-in handling status",
   "返回上游签到总览": "Back to upstream check-in overview",
+  "返回签到记录": "Back to check-in history",
   "返回批次进度": "Back to batch progress",
   "返回批次 {{id}}": "Back to batch {{id}}",
   "已提交后台批次，进度见上方异步批量签到。": "Background batch submitted; see async batch check-in above for progress.",

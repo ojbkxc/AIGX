@@ -31,8 +31,11 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
   const [conflict, setConflict] = useState(false);
 
   const [params] = useSearchParams();
-  const channelHint = params.get('channel') || '';
-  const accountHint = params.get('account') || '';
+  const channelHints = params.getAll('channel');
+  const accountHints = params.getAll('account');
+  // Reject ambiguous hints; only server-backed channel/account matches may prefill a draft.
+  const channelHint = channelHints.length === 1 ? channelHints[0] : '';
+  const accountHint = accountHints.length === 1 && ACCOUNT_ID.test(accountHints[0]) ? accountHints[0] : '';
   const originCatalog = params.get('fromCatalog');
   const opened = useRef('');
   const op = useRef<AbortController | null>(null);
