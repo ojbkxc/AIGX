@@ -10539,5 +10539,18 @@
   "没有未关联且与选定原包完全匹配的预登记。": "No unlinked pre-enrollment exactly matches the selected original package.",
   "创建并关联模型目录": "Create and link model catalog",
   "为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。": "Create a new private model catalog for this account. Existing credentials are kept; the plugin won’t be enabled and models won’t be published.",
-  "已关联新的私有模型目录，未发布模型。": "A new private model catalog is linked. No models were published."
+  "已关联新的私有模型目录，未发布模型。": "A new private model catalog is linked. No models were published.",
+  "待人工处理": "Needs manual action",
+  "今日已签到成功": "Checked in successfully today",
+  "结果待核对，需人工核对，不自动补签": "Result needs review; manual verification required, no automatic makeup check-in",
+  "今日尚未签到": "Not checked in today yet",
+  "不适用签到（能力未确认或不支持）": "Not applicable to check-in (capability unconfirmed or unsupported)",
+  "签到处理状态": "Check-in handling status",
+  "返回上游签到总览": "Back to upstream check-in overview",
+  "返回批次进度": "Back to batch progress",
+  "返回批次 {{id}}": "Back to batch {{id}}",
+  "已提交后台批次，进度见上方异步批量签到。": "Background batch submitted; see async batch check-in above for progress.",
+  "已有批量签到正在执行，请查看上方进度，不会自动重试。": "A batch check-in is already running; check the progress above. It will not retry automatically.",
+  "无法确认后台批次是否已启动，请查看上方进度，不会自动重试。": "Could not confirm whether the background batch started; check the progress above. It will not retry automatically.",
+  "后台执行签到": "Run batch in background"
 }

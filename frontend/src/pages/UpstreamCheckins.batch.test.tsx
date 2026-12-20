@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import UpstreamCheckins from './UpstreamCheckins';
+import type { BatchMonitor } from '../api/checkinBatch';
 
 vi.mock('react-i18next', () => ({useTranslation:()=>({t:(key:string)=>key})}));
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
@@ -15,6 +16,7 @@ const fence=(account_id:string)=>({account_id,account_revision:1,account_generat
   package_digest:'a'.repeat(64),occurrence_day:'2026-12-19'});
 const eligible=(account_id:string)=>({account_id,outcome:'eligible',fence:fence(account_id)});
 const mount=()=>render(<MemoryRouter initialEntries={['/channels/checkins']}><Routes><Route path="/channels/checkins" element={<UpstreamCheckins/>}/></Routes></MemoryRouter>);
+const mountWith=(monitor:BatchMonitor)=>render(<MemoryRouter initialEntries={['/channels/checkins']}><Routes><Route path="/channels/checkins" element={<UpstreamCheckins batchMonitor={monitor}/>}/></Routes></MemoryRouter>);
 const reply=(data:unknown,status=200)=>({ok:status===200,status,json:async()=>({success:status===200,data})});
 const base='/api/plugins/checkins';
 async function start(...indexes:number[]) {
@@ -111,4 +113,57 @@ describe('standalone check-in: explicit reviewed batch',()=>{
     expect(screen.queryByRole('button', { name: /确认执行签到/ })).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it('starts the async job only on explicit click, never auto-retries and never stops on unmount',async()=>{
+    const fetch=vi.fn(async(path:string)=>{
+      if(path===base) return reply(index(1));
+      if(path.endsWith('preview')) return reply({mode:'manual_preview',results:[eligible(ids[0])]});
+      throw new Error('unexpected '+path);
+    });
+    const start=vi.fn().mockResolvedValue(undefined);
+    const stop=vi.fn().mockResolvedValue(undefined);
+    const off=vi.fn();
+    const monitor:BatchMonitor={subscribe:cb=>{cb(null);return off;},start,stop};
+    vi.stubGlobal('fetch',fetch);
+    const view=mountWith(monitor);await start_(0);
+    expect(start).not.toHaveBeenCalled();
+    expect(screen.getByText('暂无可确认的批次进度。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'预检所选账号'}));
+    await screen.findByRole('button',{name:'确认执行签到 (1)'});
+    fireEvent.click(screen.getByRole('button',{name:'后台执行签到 (1)'}));
+    await screen.findByText('已提交后台批次，进度见上方异步批量签到。');
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith([{account_id:ids[0],excluded:false,fence:fence(ids[0])}]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button',{name:/确认执行签到/})).toBeNull();
+    expect(screen.queryByText(/继续执行/)).toBeNull();
+    view.unmount();
+    expect(off).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an async start conflict without retrying or claiming success',async()=>{
+    const fetch=vi.fn(async(path:string)=>{
+      if(path===base) return reply(index(1));
+      if(path.endsWith('preview')) return reply({mode:'manual_preview',results:[eligible(ids[0])]});
+      throw new Error('unexpected '+path);
+    });
+    const start=vi.fn().mockRejectedValue(Object.assign(new Error('busy'),{status:409}));
+    const monitor:BatchMonitor={subscribe:cb=>{cb(null);return ()=>{};},start};
+    vi.stubGlobal('fetch',fetch);
+    mountWith(monitor);await start_(0);
+    fireEvent.click(screen.getByRole('button',{name:'预检所选账号'}));
+    await screen.findByRole('button',{name:'后台执行签到 (1)'});
+    fireEvent.click(screen.getByRole('button',{name:'后台执行签到 (1)'}));
+    await screen.findByText('已有批量签到正在执行，请查看上方进度，不会自动重试。');
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('已提交后台批次，进度见上方异步批量签到。')).toBeNull();
+  });
 });
+
+async function start_(...indexes:number[]) {
+  fireEvent.click(await screen.findByRole('button',{name:'批量签到'}));
+  indexes.forEach(i=>fireEvent.click(screen.getByRole('checkbox',{name:'选择账号 '+ids[i]})));
+}

@@ -59,6 +59,19 @@ pub(crate) struct ManualFence {
     package_digest: String,
     occurrence_day: String,
 }
+
+#[cfg(test)]
+pub(crate) fn test_manual_fence(account_id: &str) -> ManualFence {
+    ManualFence {
+        account_id: account_id.to_owned(),
+        account_revision: 1,
+        account_generation: 1,
+        authority_revision: 1,
+        plan_revision: 0,
+        package_digest: "a".repeat(64),
+        occurrence_day: "2026-01-01".to_owned(),
+    }
+}
 const MIN_DUE_MS: i64 = 946_684_800_000;
 const MAX_DUE_MS: i64 = 4_102_444_800_000;
 /// Runtime invocations reject zero timeouts and anything over 300s.
@@ -377,6 +390,44 @@ pub(crate) struct RunResult {
     pub(crate) capability: CapabilityView,
     pub(crate) plan: PlanView,
     pub(crate) occurrence: Option<OccurrenceView>,
+}
+
+/// Whether one async batch result row needs an administrator to verify the
+/// outcome. Only real result evidence counts: unconfirmed/indeterminate
+/// outcomes, or an occurrence whose verification is still unknown or was
+/// observed as not checked in. Explicit terminal failure outcomes are never
+/// promoted to "manual review" here.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn outcome_requires_manual_review(
+    outcome: &str,
+    verification: Option<VerificationOutcome>,
+) -> bool {
+    match outcome {
+        "unconfirmed" | "indeterminate" => true,
+        "rejected"
+        | "unsupported"
+        | "ineligible"
+        | "excluded"
+        | "stale_preview"
+        | "runtime_unavailable"
+        | "account_not_found"
+        | "busy"
+        | "storage_unavailable" => false,
+        _ => matches!(
+            verification,
+            Some(VerificationOutcome::Unknown | VerificationOutcome::NotCheckedIn)
+        ),
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn run_result_requires_manual_review(result: &RunResult) -> bool {
+    let verification = result
+        .occurrence
+        .as_ref()
+        .and_then(|occurrence| occurrence.verification.as_ref())
+        .map(|record| record.outcome);
+    outcome_requires_manual_review(result.outcome, verification)
 }
 
 /// Result of an explicit status verification. `checked_in` is always false:
@@ -3746,5 +3797,89 @@ mod tests {
         assert_eq!(view.latest.unwrap().status, OccStatus::Confirmed);
         let stored: Ledger = store.get(&bad_key).unwrap().unwrap();
         assert_eq!(stored.schema, 2);
+    }
+
+    #[test]
+    fn batch_manual_review_is_derived_only_from_real_unconfirmed_or_unknown_evidence() {
+        for outcome in ["unconfirmed", "indeterminate"] {
+            assert!(outcome_requires_manual_review(outcome, None), "{outcome}");
+        }
+        for outcome in [
+            "rejected",
+            "unsupported",
+            "ineligible",
+            "excluded",
+            "stale_preview",
+            "runtime_unavailable",
+            "account_not_found",
+            "busy",
+            "storage_unavailable",
+        ] {
+            assert!(
+                !outcome_requires_manual_review(outcome, Some(VerificationOutcome::NotCheckedIn)),
+                "{outcome}"
+            );
+        }
+        assert!(!outcome_requires_manual_review("confirmed", None));
+        assert!(outcome_requires_manual_review(
+            "already_claimed",
+            Some(VerificationOutcome::Unknown)
+        ));
+        assert!(outcome_requires_manual_review(
+            "already_claimed",
+            Some(VerificationOutcome::NotCheckedIn)
+        ));
+        assert!(!outcome_requires_manual_review(
+            "already_claimed",
+            Some(VerificationOutcome::CheckedIn)
+        ));
+        assert!(!outcome_requires_manual_review("already_claimed", None));
+
+        let capability = capability_view(
+            "fixture",
+            Some(&DeclaredCapability {
+                checkin: true,
+                claims: true,
+                tasks: false,
+            }),
+            &[],
+        );
+        let plan = plan_view(None, true);
+        let result = |outcome: &'static str, verification: Option<VerificationOutcome>| RunResult {
+            account_id: "fixture".to_owned(),
+            outcome,
+            checked_in: false,
+            reason: None,
+            capability: capability.clone(),
+            plan: plan.clone(),
+            occurrence: verification.map(|outcome| OccurrenceView {
+                occurrence_day: "2026-01-01".to_owned(),
+                due_utc_ms: 1_800_000_000_000,
+                trigger: Trigger::Manual,
+                status: OccStatus::Indeterminate,
+                claimed_utc_ms: 1_800_000_000_000,
+                started_utc_ms: Some(1_800_000_000_000),
+                finished_utc_ms: None,
+                verification: Some(VerificationRecord {
+                    outcome,
+                    at_utc_ms: 1_800_000_000_001,
+                }),
+            }),
+        };
+        assert!(run_result_requires_manual_review(&result(
+            "unconfirmed",
+            None
+        )));
+        assert!(!run_result_requires_manual_review(&result(
+            "rejected", None
+        )));
+        assert!(run_result_requires_manual_review(&result(
+            "already_claimed",
+            Some(VerificationOutcome::Unknown)
+        )));
+        assert!(!run_result_requires_manual_review(&result(
+            "already_claimed",
+            Some(VerificationOutcome::CheckedIn)
+        )));
     }
 }

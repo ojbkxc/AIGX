@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Input, SkeletonList, Switch } from './ui';
+import { Badge, Button, Input, SkeletonList, Switch } from './ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
 import CheckinActionStatus from './CheckinActionStatus';
 import CheckinCalendarWindow from './CheckinCalendarWindow';
+import { checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../lib/checkinAccountStatus';
 import './PluginAccountCheckin.css';
 
 const BASE = '/api/plugins/checkins';
@@ -490,6 +491,8 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
 
   const supported = view?.capability.state === 'supported';
   const active = view?.account_active === true;
+  const derived = view ? deriveCheckinAccountStatus(view) : null;
+  const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
   const unconfirmed = view?.latest?.status === 'started' || view?.latest?.status === 'indeterminate';
   const controlsDisabled = disabled || busy || loading;
   const claimsSupported = view
@@ -512,6 +515,9 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
       {failed && <p role="alert">{t('无法读取上游签到状态。')}</p>}
       <p role="status" aria-live="polite">{notice}</p>
       {view && <>
+        {derived && <p role="status" data-checkin-status={derived}>
+          <Badge>{checkinAccountStatusLabel(derived, t)}</Badge> <span>{checkinAccountStatusHint(derived, t)}</span>
+        </p>}
         <p>
           {view.capability.state === 'supported'
             ? (view.capability.reason === 'manifest_declares_checkin'
@@ -525,7 +531,7 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
         <p>{claimsSupported ? t('积分/奖励领取：支持（不等于签到）。') : t('积分/奖励领取：不支持。')}</p>
         <p>{statusQuerySupported ? t('状态查询：支持（只读，不等于签到）。') : t('状态查询：不支持。')}</p>
         {!view.account_active && <p>{t('账号已撤销，不能签到。')}</p>}
-        {view.latest && <div>
+        {rawVisible && view.latest && <div>
           <p>
             {view.latest.occurrence_day} · {view.latest.trigger === 'scheduled' ? t('定时计划') : t('手动签到')} · {occurrenceStatusText(view.latest.status, t)}
           </p>

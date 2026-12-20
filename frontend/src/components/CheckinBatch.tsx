@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from './ui';
 import { capabilityReasonText, requestCheckin } from './PluginAccountCheckin';
-import { CHECKIN_BATCH_LIMIT, readReview, readReceipts, type Review, type Receipt, type Selection } from '../api/checkinBatch';
+import { CHECKIN_BATCH_LIMIT, readReview, readReceipts, type BatchMonitor, type Review, type Receipt, type Selection } from '../api/checkinBatch';
 
 type Account = {account_id: string; plugin_id: string};
 function describe(outcome: string, t: (s: string) => string, checked = false) {
@@ -27,8 +27,8 @@ function describe(outcome: string, t: (s: string) => string, checked = false) {
 }
 
 // Opens in read-only mode. Nothing is selected or dispatched automatically.
-export default function CheckinBatch<A extends Account>({accounts,visible,children}: {
-  accounts: A[]; visible: A[]; children: (a:A) => ReactNode;
+export default function CheckinBatch<A extends Account>({accounts,visible,children,monitor}: {
+  accounts: A[]; visible: A[]; children: (a:A) => ReactNode; monitor?: BatchMonitor;
 }) {
   const {t} = useTranslation();
   const [open,setOpen] = useState(false);
@@ -51,11 +51,14 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
     setIds(prev => prev.includes(id) ? prev.filter(v => v !== id) :
       prev.length < CHECKIN_BATCH_LIMIT ? [...prev,id] : prev);
   }
+  function reviewedAccounts(): Selection[] {
+    return review ? review.map(r =>
+      r.fence && !excluded.includes(r.account_id) ? {account_id:r.account_id,excluded:false,fence:r.fence}
+      : {account_id:r.account_id,excluded:true}) : [];
+  }
   async function submit(run: boolean) {
     if(inflight.current || hiddenSelections || !ids.length || (run && (!review || !available))) return;
-    const accounts: Selection[] = run && review ? review.map(r =>
-      r.fence && !excluded.includes(r.account_id) ? {account_id:r.account_id,excluded:false,fence:r.fence}
-      : {account_id:r.account_id,excluded:true}) : ids.map(account_id => ({account_id,excluded:false}));
+    const accounts: Selection[] = run && review ? reviewedAccounts() : ids.map(account_id => ({account_id,excluded:false}));
     const ctrl = new AbortController();
     inflight.current=ctrl; setBusy(true); setNotice(''); setReview(null); setReceipts(null); setExcluded([]);
     try {
@@ -68,6 +71,28 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
       setNotice(error && typeof error==='object' && 'status' in error && error.status===409
         ? t('预检已过期，请重新预检。')
         : run ? t('未能确认整批结果。请先查看各账号记录，不会自动重试。') : t('无法读取预检结果，未执行签到。'));
+    } finally {
+      if(!ctrl.signal.aborted){inflight.current=null;setBusy(false);}
+    }
+  }
+  // Async start is explicit and additive; it never replaces the synchronous reviewed run.
+  // Leaving the page detaches local state only; the server-side job keeps running.
+  async function startAsync() {
+    if(inflight.current || hiddenSelections || !ids.length || !review || !available || !monitor?.start) return;
+    const accounts = reviewedAccounts();
+    const ctrl = new AbortController();
+    inflight.current=ctrl; setBusy(true); setNotice(''); setReceipts(null);
+    try {
+      await monitor.start(accounts);
+      if (ctrl.signal.aborted) return;
+      setReview(null); setExcluded([]);
+      setNotice(t('已提交后台批次，进度见上方异步批量签到。'));
+    } catch(error) {
+      if(ctrl.signal.aborted) return;
+      const status = error && typeof error==='object' && 'status' in error ? error.status : undefined;
+      setNotice(status===409
+        ? t('已有批量签到正在执行，请查看上方进度，不会自动重试。')
+        : t('无法确认后台批次是否已启动，请查看上方进度，不会自动重试。'));
     } finally {
       if(!ctrl.signal.aborted){inflight.current=null;setBusy(false);}
     }
@@ -99,7 +124,8 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
             <label className="inline-flex min-h-10 items-center gap-1"><input type="checkbox" aria-label={t('排除账号')+' '+r.account_id}
               checked={excluded.includes(r.account_id)} onChange={e=>{const checked=e.currentTarget.checked;setExcluded(prev=>checked?[...prev,r.account_id]:prev.filter(id=>id!==r.account_id));}}/>
               {t('排除账号')}</label></>}
-        </li>)}</ul><Button disabled={!available || busy || hiddenSelections} onClick={()=>void submit(true)}>{t('确认执行签到')} ({available})</Button></>}
+        </li>)}</ul><div className="flex flex-wrap items-center gap-2"><Button disabled={!available || busy || hiddenSelections} onClick={()=>void submit(true)}>{t('确认执行签到')} ({available})</Button>
+        {monitor?.start && <Button size="sm" variant="outline" disabled={!available || busy || hiddenSelections} onClick={()=>void startAsync()}>{t('后台执行签到')} ({available})</Button>}</div></>}
       {receipts && <><h2>{t('本次批量结果')}</h2><ul aria-live="polite" className="divide-y">{receipts.map(r=>
         <li className="flex flex-wrap gap-2 py-2" key={r.account_id}><span className="break-all">{byId.get(r.account_id)} · {r.account_id}</span>
           <span>{describe(r.outcome,t,r.checked)}</span>
