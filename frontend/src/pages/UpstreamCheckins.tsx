@@ -7,6 +7,7 @@ import CheckinRetainedHistory from '../components/CheckinRetainedHistory';
 import PluginAccountCheckin, { fetchCheckinIndex } from '../components/PluginAccountCheckin';
 import { Badge, Button, Card, Input, Select, SkeletonList } from '../components/ui';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../lib/pluginStatus';
+import { CHECKIN_ACCOUNT_STATUSES, checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../lib/checkinAccountStatus';
 
 type Index = Awaited<ReturnType<typeof fetchCheckinIndex>>;
 const OCCURRENCES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected'] as const;
@@ -15,16 +16,20 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
   const { t } = useTranslation();
   const [params] = useSearchParams();
   const account = params.get('account');
+  const batch = params.get('batch');
   const historyView = params.get('tab') === 'history';
   const plansView = params.get('tab') === 'plans';
+  const pinned = batch !== null && !account && !historyView && !plansView;
   const overviewLink = plansView ? '/channels/checkins?tab=plans' : historyView ? '/channels/checkins?tab=history' : '/channels/checkins';
   const [index, setIndex] = useState<Index | null>(null);
   const [query, setQuery] = useState('');
   const [outcome, setOutcome] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [plugin, setPlugin] = useState('');
   const [failed, setFailed] = useState(false);
   const [generation, reload] = useState(0);
   useEffect(() => {
+    if (pinned) return;
     const controller = new AbortController();
     setFailed(false);
     setIndex(null);
@@ -32,7 +37,12 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
       if (!controller.signal.aborted) setIndex(value);
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [generation, account]);
+  }, [generation, account, pinned]);
+  if (pinned) return <div className="space-y-4">
+    <Link to="/channels/checkins">{t('返回上游签到总览')}</Link>
+    <h1>{t('上游签到')}</h1>
+    <AsyncCheckinProgress monitor={batchMonitor} batchId={batch}/>
+  </div>;
   const selected = index?.accounts.find(row => row.account_id === account);
   const plugins = [...new Set(index?.accounts.map(row => row.plugin_id))].sort();
   const activePlugin = plugins.includes(plugin) ? plugin : '';
@@ -40,7 +50,8 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
   const visible = index?.accounts.filter(row =>
     (!activePlugin || row.plugin_id === activePlugin) &&
     (!filter || [row.account_id, row.plugin_id].some(value => value.toLowerCase().includes(filter))) &&
-    (outcome === 'all' || (row.latest?.status ?? 'none') === outcome)
+    (outcome === 'all' || (row.latest?.status ?? 'none') === outcome) &&
+    (statusFilter === 'all' || deriveCheckinAccountStatus(row) === statusFilter)
   ) ?? [];
   return <div className="space-y-4">
     <nav aria-label={t('供应渠道')}><Link to="/channels">{t('供应渠道')}</Link>
@@ -58,6 +69,11 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
         {!index.hostAvailable && <p role="status">{t('运行器未就绪：不会执行签到')}</p>}
         {account ? selected ? <>
           <h2>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
+          <nav aria-label={t('返回')} className="flex flex-wrap gap-3 py-2">
+            <Link className="underline" to={overviewLink}>{t('返回上游签到总览')}</Link>
+            <Link className="underline" to="/channels/checkins#batch-progress">{t('返回批次进度')}</Link>
+            {batch && <Link className="underline" to={`/channels/checkins?batch=${encodeURIComponent(batch)}#batch-progress`}>{t('返回批次 {{id}}', { id: batch })}</Link>}
+          </nav>
           <PluginAccountCheckin key={selected.account_id} accountId={selected.account_id} standalone showPlan={plansView} hostAvailable={index.hostAvailable} />
         </> : <p role="alert">{t('未找到该上游账号。')}</p> :
         historyView ? <CheckinRetainedHistory plugins={plugins} /> :
@@ -72,7 +88,7 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
             {!row.account_active && <Badge>{t('已撤销')}</Badge>}
           </li>)}
         </ul> : <>
-          <div className="grid gap-2 sm:grid-cols-3">
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             <Select label={t('按插件筛选')} value={activePlugin} onChange={event => setPlugin(event.target.value)}>
               <option value="">{t('全部插件')}</option>
               {plugins.map(id => <option key={id} value={id}>{id}</option>)}
@@ -83,18 +99,27 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
               <option value="none">{t('暂无签到历史。')}</option>
               {OCCURRENCES.map(status => <option key={status} value={status}>{checkinOccurrenceLabel(status, t)}</option>)}
             </Select>
+            <Select label={t('签到处理状态')} value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+              <option value="all">{t('全部状态')}</option>
+              {CHECKIN_ACCOUNT_STATUSES.map(status => <option key={status} value={status}>{checkinAccountStatusLabel(status, t)}</option>)}
+            </Select>
           </div>
           {visible.length === 0 && <p role="status">{t('没有匹配的上游账号。')}</p>}
           <AsyncCheckinProgress monitor={batchMonitor}/>
-          <CheckinBatch accounts={index.accounts} visible={visible}>{row => <>
+          <CheckinBatch accounts={index.accounts} visible={visible} monitor={batchMonitor}>{row => {
+            const derived = deriveCheckinAccountStatus(row);
+            const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
+            return <>
           <Link to={'?account=' + encodeURIComponent(row.account_id)} className="break-all underline">
             {row.plugin_id} · <code>{row.account_id}</code></Link>
+          <Badge>{checkinAccountStatusLabel(derived, t)}</Badge>
+          <span>{checkinAccountStatusHint(derived, t)}</span>
           <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
           {!row.account_active && <Badge>{t('已撤销')}</Badge>}
           <span>{row.plan.auto_enabled ? t('自动签到已开启') : t('自动签到关闭')}</span>
-          {row.latest && <span>{row.latest.occurrence_day} · {checkinOccurrenceLabel(row.latest.status, t)}</span>}
-          {row.latest?.verification && <span>{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}
-        </>}</CheckinBatch>
+          {rawVisible && row.latest && <span>{row.latest.occurrence_day} · {checkinOccurrenceLabel(row.latest.status, t)}</span>}
+          {rawVisible && row.latest?.verification && <span>{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}
+        </>;}}</CheckinBatch>
         </>}
       </Card>}
   </div>;

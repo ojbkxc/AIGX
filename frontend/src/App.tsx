@@ -17,6 +17,7 @@ import { resolveSettingsLocation } from './lib/settings-navigation';
 import { useMobileColumns } from './hooks/useMobileColumns';
 
 import { PLUGIN_PAGES } from './lib/pluginStatus';
+import { checkinBatchMonitor } from './api/checkinBatchMonitor';
 import { MAINTENANCE_SETTINGS_PATH } from './lib/settings-navigation';
 const { AUTH } = STORAGE_KEYS;
 const QUOTA_CONVERSION_ROUTES = new Set(['/', '/dashboard', '/keys', '/logs', '/profile', '/users', '/products']);
@@ -231,7 +232,7 @@ export default function App(): JSX.Element {
           <Route path="/privacy" element={<LegalPage key="privacy" kind="privacy" />} />
           <Route path="/" element={<ProtectedLayout><Dashboard /></ProtectedLayout>} />
           {/* 供应商页：统一列表（providers）+ 健康子 Tab */}
-          <Route path="/channels/checkins" element={<AdminRoute><UpstreamCheckins /></AdminRoute>} />
+          <Route path="/channels/checkins" element={<AdminRoute><UpstreamCheckins batchMonitor={checkinBatchMonitor} /></AdminRoute>} />
           <Route path="/channels" element={<AdminRoute><Gateways /></AdminRoute>} />
           {/* 账号池已下线：旧书签落到供应商列表（不再有 accounts 子 Tab） */}
           <Route path="/accounts" element={<Navigate to="/channels" replace />} />

@@ -1600,6 +1600,18 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins/batch/run": {
             "post": op_body("插件", "仅按预检版本和当地日期手动派发；未排除的账号须提交自己的 fence；逐项返回结果", "{accounts:[{account_id,excluded,fence?}]}")
         },
+        "/api/plugins/checkins/batch/start": {
+            "post": op_body("插件", "启动异步批量签到作业并立即返回 receipt（同 batch/run 的已审核 selection+fence，每批 1 至 16 个；已有活动作业返回 409）", "{accounts:[{account_id,excluded,fence?}]}")
+        },
+        "/api/plugins/checkins/batch/status": {
+            "get": op("插件", "读取当前/最近一次异步批量签到作业 receipt（无作业时 receipt=null）")
+        },
+        "/api/plugins/checkins/batch/status/{id}": {
+            "get": op_params("插件", "按 id 读取异步批量签到作业 receipt（revision 单调递增；未知 id 404）", &[path_param("id")])
+        },
+        "/api/plugins/checkins/batch/stop": {
+            "post": op_body("插件", "请求停止运行中的异步批量签到作业（不匹配 expected_revision 或非 running 返回 409；停止后不再派发新账号）", "{id, expected_revision}")
+        },
         "/api/plugins/checkins/accounts/{id}": {
             "get": op_params("插件", "读取上游账号签到能力、计划、最近状态与历史（不会派发）", &[path_param("id")])
         },
@@ -2224,6 +2236,10 @@ mod tests {
         add("/api/plugins/checkins", &["get"]);
         add("/api/plugins/checkins/batch/preview", &["post"]);
         add("/api/plugins/checkins/batch/run", &["post"]);
+        add("/api/plugins/checkins/batch/start", &["post"]);
+        add("/api/plugins/checkins/batch/status", &["get"]);
+        add("/api/plugins/checkins/batch/status/{id}", &["get"]);
+        add("/api/plugins/checkins/batch/stop", &["post"]);
         add("/api/plugins/checkins/accounts/{id}", &["get"]);
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
