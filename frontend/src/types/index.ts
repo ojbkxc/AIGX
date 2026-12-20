@@ -901,6 +901,11 @@ export interface ModelTestPayload {
   proxy?: string;
   /** `proxy` 的别名（A2A 叫「测试节点」）；与 proxy 同时给出时 proxy 优先。 */
   node?: string;
+  /**
+   * 单次测试超时（秒，A2A 口径 10..=600，缺省 = 180）。
+   * 批量测试弹窗与单模型测试共用同一 `/api/models/test` 端点。
+   */
+  timeout_secs?: number;
 }
 
 /** 实际承载本次测试的来源 */
