@@ -4,7 +4,7 @@ import PluginRail, { type PluginSection } from '../components/plugins/PluginRail
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Badge, Button, Input } from '../components/ui';
+import { Badge, Button } from '../components/ui';
 import Modal from '../components/ui/Modal';
 import {
   approvePluginInstall,
@@ -35,7 +35,7 @@ import { resolvePluginDetailTarget } from '../lib/pluginDetailNavigation';
 import { pluginGalleryRows } from '../components/plugins/pluginGalleryRows';
 import MagpieInventory, { type MagpieInventoryContract } from '../components/plugins/MagpieInventory';
 import PluginSourceDiscovery, { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
-import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory, type CatalogFilter } from '../components/plugins/PluginCatalogControls';
+import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory, PluginSearch, type CatalogFilter } from '../components/plugins/PluginCatalogControls';
 import RuntimeCapacityPanel from '../components/plugins/RuntimeCapacityPanel';
 import { formatDateTime } from '../lib/format';
 import './PluginCenter.css';
@@ -102,6 +102,7 @@ function rollbackTargetVersion(install: PluginInstall): string | undefined {
 }
 
 function buildBatchPlan(installs: readonly PluginInstall[], selected: readonly string[], action: BatchAction): BatchPlanItem[] {
+  if (!selected.length) return [];
   const picked = new Set(selected);
   const plan: BatchPlanItem[] = [];
   for (const install of installs) {
@@ -553,8 +554,15 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
     }
   };
 
+  const batchPlans = useMemo(() => ({
+    enable: buildBatchPlan(installs, selectedInstalls, 'enable'),
+    disable: buildBatchPlan(installs, selectedInstalls, 'disable'),
+    uninstall: buildBatchPlan(installs, selectedInstalls, 'uninstall'),
+    rollback: buildBatchPlan(installs, selectedInstalls, 'rollback'),
+  }), [installs, selectedInstalls]);
+
   const requestBatch = (action: BatchAction): void => {
-    const plan = buildBatchPlan(installs, selectedInstalls, action);
+    const plan = batchPlans[action];
     if (!plan.length) {
       setError(t('没有可执行的插件操作。'));
       return;
@@ -639,17 +647,21 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
     scheduled: pluginGalleryRows(sources, installs, undefined, 'scheduled_task'),
     collectors: pluginGalleryRows(sources, installs, undefined, 'local_collector'),
   }), [sources, installs, magpieContract]);
-  const installed = installs.filter(item => item.state !== 'uninstalled' &&
-    Object.values(item.versions).some(version => version.installed));
+  const installed = useMemo(() => installs.filter(item => item.state !== 'uninstalled' &&
+    Object.values(item.versions).some(version => version.installed)), [installs]);
   const updates = useMemo(() => [...galleries.providers, ...galleries.scheduled, ...galleries.collectors]
     .filter(row => row.updatable && row.installed), [galleries]);
-  const scriptSources = magpieContract?.sources.map(source => ({
-    ...source, packages: source.packages.filter(pkg => pkg.installation && (
-      section === 'installed' || (section === 'error' && pkg.installation.runtime === 'failed') ||
-      (section === 'updatable' && updates.some(row => row.ecosystem === 'magpie' &&
-        row.sourceId === source.id && row.entryId === pkg.id))
-    )),
-  })).filter(source => source.packages.length) ?? [];
+  const scriptSources = useMemo(() => {
+    if (!magpieContract || (section !== 'installed' && section !== 'error' && section !== 'updatable')) return [];
+    const available = new Set(section === 'updatable' ? updates.filter(row => row.ecosystem === 'magpie')
+      .map(row => JSON.stringify([row.sourceId, row.entryId])) : []);
+    return magpieContract.sources.map(source => ({
+      ...source, packages: source.packages.filter(pkg => pkg.installation && (
+        section === 'installed' || (section === 'error' && pkg.installation.runtime === 'failed') ||
+        available.has(JSON.stringify([source.id, pkg.id]))
+      )),
+    })).filter(source => source.packages.length);
+  }, [magpieContract, section, updates]);
   const scriptCount = scriptSources.reduce((sum, source) => sum + source.packages.length, 0);
   const galleryRows = inventory ? updates : initialGroup === 'scheduled_task' ? galleries.scheduled
     : initialGroup === 'local_collector' ? galleries.collectors : galleries.providers;
@@ -696,7 +708,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
     setUnresolvedDetail(matches.length !== 1);
     setGalleryId(matches.length === 1 ? matches[0].id : '');
   }, [state, detailSource, detailEntry, initialEcosystem, initialGroup, galleryRows, magpieContract, urlDetailKey]);
-  const galleryTarget = galleryRows.find(row => row.id === galleryId);
+  const galleryTarget = galleryId ? galleryRows.find(row => row.id === galleryId) : undefined;
   const nativeTarget = galleryTarget && galleryTarget.ecosystem !== 'magpie' ? galleryTarget : null;
   const magpieTarget = galleryTarget?.ecosystem === 'magpie' ? galleryTarget : null;
   const nativeSourceId = nativeTarget?.sourceId ?? selectedSourceId;
@@ -716,25 +728,43 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
     }
   };
   const snapshot = activeSource?.snapshot ?? null;
-  const catalogFilter = catalogSearch && catalogSearch.source === activeSource?.id
-    ? catalogSearch.filter : { ...DEFAULT_CATALOG_FILTER, group: initialGroup };
-  const catalogEntries = snapshot?.entries.filter(entry => nativeTarget ? entry.id === nativeTarget.entryId : matchesPluginCatalog(catalogFilter, entry.category, [
-    entry.id, entry.name ?? '', entry.category, ...entry.releases.map(release => release.version),
-  ])) ?? [];
+  const catalogFilter = useMemo(() => catalogSearch && catalogSearch.source === activeSource?.id
+    ? catalogSearch.filter : { ...DEFAULT_CATALOG_FILTER, group: initialGroup }, [catalogSearch, activeSource?.id, initialGroup]);
+  const catalogEntries = useMemo(() => {
+    if (!snapshot) return [];
+    if (nativeTarget) return snapshot.entries.filter(entry => entry.id === nativeTarget.entryId);
+    const searchVersions = !!catalogFilter.text.trim();
+    if (!searchVersions && catalogFilter.group === 'all') return snapshot.entries;
+    return snapshot.entries.filter(entry => matchesPluginCatalog(catalogFilter, entry.category, searchVersions ? [
+      entry.id, entry.name ?? '', entry.category, ...entry.releases.map(release => release.version),
+    ] : []));
+  }, [snapshot, nativeTarget, catalogFilter]);
   const installQuery = installSearch.trim().toLowerCase();
   const installByPlugin = useMemo(() => new Map(installs.map(item => [item.plugin_id, item])), [installs]);
   const selectedInstall = nativeTarget ? installByPlugin.get(nativeTarget.entryId) : undefined;
   const modalInstall = selectedInstall && Object.values(selectedInstall.versions).every(
     version => version.source_id === nativeTarget?.sourceId) ? selectedInstall : undefined;
-  const candidateFor = (item: PluginInstall) => galleryRows.find(row => row.updatable &&
-    row.ecosystem !== 'magpie' && row.entryId === item.plugin_id && row.sourceId === item.update?.source_id);
-  const records = section === 'installed' ? installed : section === 'updatable'
-    ? installed.filter(candidateFor) : installs;
-  const visibleInstalls = installQuery ? records.filter(install =>
-    [install.plugin_id, ...Object.values(install.versions).flatMap(record => [record.version, record.source_id])]
-      .some(field => field.toLowerCase().includes(installQuery))) : records;
-  const actionableVisible = visibleInstalls.filter(install => install.state !== 'uninstalled');
-  const selectedVisibleCount = actionableVisible.filter(install => selectedInstalls.includes(install.plugin_id)).length;
+  // Keep the first matching catalog row for each exact source and plugin pair.
+  const candidates = useMemo(() => {
+    const index = new Map<string, typeof galleryRows[number]>();
+    for (const row of galleryRows) {
+      if (!row.updatable || row.ecosystem === 'magpie') continue;
+      const key = JSON.stringify([row.entryId, row.sourceId]);
+      if (!index.has(key)) index.set(key, row);
+    }
+    return index;
+  }, [galleryRows]);
+  const candidateFor = useCallback((item: PluginInstall) => item.update
+    ? candidates.get(JSON.stringify([item.plugin_id, item.update.source_id])) : undefined, [candidates]);
+  const records = useMemo(() => section === 'installed' ? installed : section === 'updatable'
+    ? installed.filter(candidateFor) : installs, [section, installed, installs, candidateFor]);
+  const visibleInstalls = useMemo(() => installQuery ? records.filter(install =>
+    install.plugin_id.toLowerCase().includes(installQuery) || Object.values(install.versions).some(record =>
+      record.version.toLowerCase().includes(installQuery) || record.source_id.toLowerCase().includes(installQuery)))
+    : records, [records, installQuery]);
+  const actionableVisible = useMemo(() => visibleInstalls.filter(install => install.state !== 'uninstalled'), [visibleInstalls]);
+  const selectedIds = useMemo(() => new Set(selectedInstalls), [selectedInstalls]);
+  const selectedVisibleCount = actionableVisible.filter(install => selectedIds.has(install.plugin_id)).length;
   const allVisibleSelected = actionableVisible.length > 0 && selectedVisibleCount === actionableVisible.length;
   const toggleInstallSelection = (pluginId: string): void => {
     setSelectedInstalls(previous => previous.includes(pluginId)
@@ -756,10 +786,10 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
 
   useEffect(() => {
     setSelectedInstalls(previous => {
-      const next = previous.filter(id => installs.some(install => install.plugin_id === id && install.state !== 'uninstalled'));
+      const next = previous.filter(id => installByPlugin.has(id) && installByPlugin.get(id)?.state !== 'uninstalled');
       return next.length === previous.length ? previous : next;
     });
-  }, [installs]);
+  }, [installByPlugin]);
 
   const stateLabel = (stateValue: PluginInstall['state']): string => {
     switch (stateValue) {
@@ -1130,8 +1160,8 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
             <section className="plugin-center-section" aria-labelledby={`${prefix}-installs`}>
               <h4 id={`${prefix}-installs`}>{t('已安装插件与版本')}</h4>
               <p className="form-hint">{t('此处显示安装配置，不代表此版本已通过运行验收或可参与路由。')}</p>
-              {records.length > 0 && <Input type="search" label={t('搜索安装记录（插件、版本或来源）')}
-                value={installSearch} onChange={event => setInstallSearch(event.currentTarget.value)} />}
+              {records.length > 0 && <PluginSearch label={t('搜索安装记录（插件、版本或来源）')}
+                value={installSearch} onChange={setInstallSearch} />}
               {records.length === 0 && inventory ? (section === 'installed' && !scriptCount ? <p>{t('没有匹配的安装记录。')}</p> : null) : installs.length === 0 ? <p>{t('尚未批准任何插件版本。')}</p> : !visibleInstalls.length
                 ? <p role="status">{t('没有匹配的安装记录。')}</p> : (
                 <>
@@ -1148,7 +1178,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
                       <span role="status">{t('已选 {{count}} 个插件', { count: selectedInstalls.length })}</span>
                       <div className="plugin-center-actions">
                         {(['enable', 'disable', 'uninstall', 'rollback'] as const).map(action => {
-                          const targets = buildBatchPlan(installs, selectedInstalls, action);
+                          const targets = batchPlans[action];
                           return (
                             <Button key={action} size="sm"
                               variant={action === 'uninstall' ? 'danger' : 'outline'}
@@ -1183,7 +1213,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
                               <label className="plugin-center-batch-select">
                                 <input type="checkbox"
                                   aria-label={t('选择插件 {{plugin}}', { plugin: install.plugin_id })}
-                                  checked={selectedInstalls.includes(install.plugin_id)}
+                                  checked={selectedIds.has(install.plugin_id)}
                                   disabled={pending}
                                   onChange={() => toggleInstallSelection(install.plugin_id)} />
                               </label>

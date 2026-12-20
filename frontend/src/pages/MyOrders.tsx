@@ -9,7 +9,7 @@ import QuotaAmount from '../components/QuotaAmount';
  * 订单号主色加粗可点（与「查看」按钮同效）→ 详情弹窗；用户端没有订单详情接口，
  * 弹窗直接用列表行数据（后端列表已返回完整字段）。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, Navigate } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
@@ -22,6 +22,7 @@ import { tablePageSizeKey } from '../lib/storage-keys';
 import { formatCurrency, formatNumber } from '../lib/format';
 import { supportOrderNumber } from '../lib/order-support';
 import './Orders.css';
+import './MyOrders.css';
 
 type MyOrderTab = 'topup' | 'subscription';
 
@@ -78,14 +79,22 @@ function fmtQuota(n?: number | null, locale?: string): string {
 }
 
 /** unix 秒 → 本地时间；空值显示 —。 */
-function fmtTime(ts?: number | null, locale?: string): string {
-  if (!ts) return '—';
-  return new Date(ts * 1000).toLocaleString(locale || undefined, { hour12: false });
+function useOrderTime(locale?: string) {
+  const formatter = useMemo(() => new Intl.DateTimeFormat(locale || undefined, {
+    year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: 'numeric', minute: 'numeric', second: 'numeric', hour12: false,
+  }), [locale]);
+  return (ts?: number | null) => {
+    if (!ts) return '—';
+    const date = new Date(ts * 1000);
+    return Number.isNaN(date.getTime()) ? '—' : formatter.format(date);
+  };
 }
 
 /* ────────────────────────── 当前套餐概览 ────────────────────────── */
 
 function SubscriptionOverview(): JSX.Element | null {
+  const fmtTime = useOrderTime();
   const { t } = useTranslation();
   const [subs, setSubs] = useState<UserSubscriptionItem[]>([]);
 
@@ -186,6 +195,7 @@ function useOrderRows<T>(
 
 function MyTopUpPanel(): JSX.Element {
   const { t, i18n } = useTranslation();
+  const fmtTime = useOrderTime(i18n.language);
   const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-topup'), CLIENT_PAGE_SIZES, 20);
   const { data, total, totalPages, page, setPage, loading, failed, refresh } =
     useOrderRows<OrderItem>(api.myOrders, pageSize);
@@ -256,7 +266,7 @@ function MyTopUpPanel(): JSX.Element {
                     <td className="ord-cell-status ta-center" data-col={t('状态')}>
                       <StatusBadge status={o.status} />
                     </td>
-                    <td className="ord-cell-time" data-col={t('创建时间')}>{fmtTime(o.create_time, i18n.language)}</td>
+                    <td className="ord-cell-time" data-col={t('创建时间')}>{fmtTime(o.create_time)}</td>
                     <td className="ord-cell-actions ta-center" data-col={t('操作')}>
                       <span className="ord-actions">
                         <button
@@ -311,9 +321,9 @@ function MyTopUpPanel(): JSX.Element {
               <StatusBadge status={detail.status} />
             </dd>
             <dt>{t('创建时间')}</dt>
-            <dd>{fmtTime(detail.create_time, i18n.language)}</dd>
+            <dd>{fmtTime(detail.create_time)}</dd>
             <dt>{t('支付时间')}</dt>
-            <dd>{fmtTime(detail.paid_time, i18n.language)}</dd>
+            <dd>{fmtTime(detail.paid_time)}</dd>
           </dl>
         )}
       </Modal>
@@ -325,6 +335,7 @@ function MyTopUpPanel(): JSX.Element {
 
 function MySubscriptionPanel(): JSX.Element {
   const { t, i18n } = useTranslation();
+  const fmtTime = useOrderTime(i18n.language);
   const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('my-orders-sub'), CLIENT_PAGE_SIZES, 20);
   const { data, total, totalPages, page, setPage, loading, failed, refresh } =
     useOrderRows<SubscriptionOrderItem>(api.mySubscriptionOrders, pageSize);
@@ -395,7 +406,7 @@ function MySubscriptionPanel(): JSX.Element {
                     <td className="ord-cell-status ta-center" data-col={t('订单状态')}>
                       <StatusBadge status={o.status} />
                     </td>
-                    <td className="ord-cell-time" data-col={t('创建时间')}>{fmtTime(o.create_time, i18n.language)}</td>
+                    <td className="ord-cell-time" data-col={t('创建时间')}>{fmtTime(o.create_time)}</td>
                     <td className="ord-cell-actions ta-center" data-col={t('操作')}>
                       <span className="ord-actions">
                         <button
@@ -450,9 +461,9 @@ function MySubscriptionPanel(): JSX.Element {
               <StatusBadge status={detail.status} />
             </dd>
             <dt>{t('创建时间')}</dt>
-            <dd>{fmtTime(detail.create_time, i18n.language)}</dd>
+            <dd>{fmtTime(detail.create_time)}</dd>
             <dt>{t('支付时间')}</dt>
-            <dd>{fmtTime(detail.paid_time, i18n.language)}</dd>
+            <dd>{fmtTime(detail.paid_time)}</dd>
           </dl>
         )}
       </Modal>
@@ -471,7 +482,7 @@ export default function MyOrders(): JSX.Element {
   if (isAdmin()) return <Navigate to="/orders-admin" replace />;
 
   return (
-    <div>
+    <div className="my-orders">
       <PageHeader
         title={t('我的订单')}
         subtitle={t('查看充值与订阅订单。选择一笔订单可查看金额、状态和时间。')}

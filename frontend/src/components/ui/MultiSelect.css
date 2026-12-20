@@ -3,6 +3,7 @@
 .ms-wrap {
   position: relative;
   width: 100%;
+  min-width: 0;
 }
 
 .ms-box {
@@ -14,7 +15,7 @@
   min-height: 32px;
   padding: 4px 6px;
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 10px;
   background: var(--card-bg, #fff);
   cursor: text;
 }
@@ -49,6 +50,9 @@
 
 .ms-chip-x {
   display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
   padding: 1px;
   border: 0;
   background: transparent;
@@ -63,7 +67,7 @@
 
 .ms-input {
   flex: 1 1 60px;
-  min-width: 60px;
+  min-width: min(60px, 100%);
   padding: 2px 4px;
   border: 0;
   background: transparent;
@@ -78,11 +82,13 @@
   left: 0;
   z-index: 40;
   width: 100%;
-  max-height: 260px;
+  max-height: min(260px, 40dvh);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 4px;
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 10px;
   background: var(--card-bg, #fff);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
 }
@@ -96,7 +102,10 @@
   background: transparent;
   color: var(--text-main);
   font-size: 12.5px;
-  text-align: left;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
   cursor: pointer;
 }
 
@@ -131,4 +140,12 @@
   padding: 6px 8px;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+@media (max-width: 767px) {
+  .ms-box { min-height: 44px; }
+  .ms-input { font-size: 16px; }
+  .ms-item { min-height: 44px; font-size: 14px; }
+  .ms-chip-x { width: 32px; height: 32px; }
+  .ms-chip-label { white-space: normal; overflow-wrap: anywhere; }
 }
