@@ -227,7 +227,7 @@ function MyTopUpPanel(): JSX.Element {
           </div>
         ) : (
           <div className="table-wrapper">
-            <table className="dense-table">
+            <table className="dense-table ord-table">
               <thead>
                 <tr>
                   <th>{t('订单号')}</th>
@@ -241,7 +241,7 @@ function MyTopUpPanel(): JSX.Element {
               <tbody>
                 {rows.map((o, i) => (
                   <tr key={o.trade_no ?? o.id ?? i}>
-                    <td>
+                    <td className="ord-cell-no" data-col={t('订单号')}>
                       <button
                         type="button"
                         className="ord-no"
@@ -251,13 +251,13 @@ function MyTopUpPanel(): JSX.Element {
                         {o.trade_no || '—'}
                       </button>
                     </td>
-                    <td className="ta-right">{fmtMoney(o.amount, i18n.language)}</td>
-                    <td className="ta-right">{fmtMoney(o.money, i18n.language)}</td>
-                    <td className="ta-center">
+                    <td className="ord-cell-amount ta-right" data-col={t('面值')}>{fmtMoney(o.amount, i18n.language)}</td>
+                    <td className="ord-cell-amount ta-right" data-col={t('实付')}>{fmtMoney(o.money, i18n.language)}</td>
+                    <td className="ord-cell-status ta-center" data-col={t('状态')}>
                       <StatusBadge status={o.status} />
                     </td>
-                    <td>{fmtTime(o.create_time, i18n.language)}</td>
-                    <td className="ta-center">
+                    <td className="ord-cell-time" data-col={t('创建时间')}>{fmtTime(o.create_time, i18n.language)}</td>
+                    <td className="ord-cell-actions ta-center" data-col={t('操作')}>
                       <span className="ord-actions">
                         <button
                           type="button"
@@ -366,7 +366,7 @@ function MySubscriptionPanel(): JSX.Element {
           </div>
         ) : (
           <div className="table-wrapper">
-            <table className="dense-table">
+            <table className="dense-table ord-table">
               <thead>
                 <tr>
                   <th>{t('订单号')}</th>
@@ -380,7 +380,7 @@ function MySubscriptionPanel(): JSX.Element {
               <tbody>
                 {rows.map((o, i) => (
                   <tr key={o.order_no ?? i}>
-                    <td>
+                    <td className="ord-cell-no" data-col={t('订单号')}>
                       <button
                         type="button"
                         className="ord-no"
@@ -390,13 +390,13 @@ function MySubscriptionPanel(): JSX.Element {
                         {o.order_no || '—'}
                       </button>
                     </td>
-                    <td>{o.period || '—'}</td>
-                    <td className="ta-right">{fmtMoney(o.amount, i18n.language)}</td>
-                    <td className="ta-center">
+                    <td data-col={t('周期')}>{o.period || '—'}</td>
+                    <td className="ord-cell-amount ta-right" data-col={t('订单金额')}>{fmtMoney(o.amount, i18n.language)}</td>
+                    <td className="ord-cell-status ta-center" data-col={t('订单状态')}>
                       <StatusBadge status={o.status} />
                     </td>
-                    <td>{fmtTime(o.create_time, i18n.language)}</td>
-                    <td className="ta-center">
+                    <td className="ord-cell-time" data-col={t('创建时间')}>{fmtTime(o.create_time, i18n.language)}</td>
+                    <td className="ord-cell-actions ta-center" data-col={t('操作')}>
                       <span className="ord-actions">
                         <button
                           type="button"

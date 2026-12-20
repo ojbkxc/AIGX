@@ -283,6 +283,21 @@ function TopUpOrdersPanel(): JSX.Element {
     await load();
   };
 
+  const statusSelect = (
+    <select
+      className="form-input ord-mini-select"
+      value={statusFilter}
+      onChange={(e) => setStatusFilter(e.target.value)}
+      aria-label={t('充值订单状态筛选')}
+    >
+      <option value="">{t('全部状态')}</option>
+      <option value="pending">{t('待支付')}</option>
+      <option value="paid">{t('已支付')}</option>
+      <option value="archived">{t('已归档')}</option>
+      <option value="expired">{t('已过期')}</option>
+    </select>
+  );
+
   return (
     <>
       <Card
@@ -302,10 +317,10 @@ function TopUpOrdersPanel(): JSX.Element {
         <FilterDisclosure
           defaultOpen={!mobile}
           onResetAdvanced={() => {
-            if (mobile) setAccount('');
+            if (mobile) { setAccount(''); return; }
             setStatusFilter('');
           }}
-          panelClassName="ord-filters" activeCount={[statusFilter, mobile && account.trim()].filter(Boolean).length}
+          panelClassName="ord-filters" activeCount={[(mobile ? '' : statusFilter), mobile && account.trim()].filter(Boolean).length}
           primary={<>
               <div className="ord-search">
                 <Search size={13} className="ord-search-icon" />
@@ -318,21 +333,11 @@ function TopUpOrdersPanel(): JSX.Element {
                 />
               </div>
               {!mobile && <OrderAccountFilter value={account} onChange={setAccount} />}
+              {mobile && statusSelect}
           </>}
         >
           {mobile && <OrderAccountFilter value={account} onChange={setAccount} />}
-          <select
-            className="form-input ord-mini-select"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label={t('充值订单状态筛选')}
-          >
-            <option value="">{t('全部状态')}</option>
-            <option value="pending">{t('待支付')}</option>
-            <option value="paid">{t('已支付')}</option>
-            <option value="archived">{t('已归档')}</option>
-            <option value="expired">{t('已过期')}</option>
-          </select>
+          {!mobile && statusSelect}
         </FilterDisclosure>
         {error && rows.length > 0 && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
         {loading && rows.length === 0 ? (
@@ -351,7 +356,7 @@ function TopUpOrdersPanel(): JSX.Element {
           </div>
         ) : (
           <div className="table-wrapper table-wrapper-scroll">
-            <table className="dense-table">
+            <table className="dense-table ord-table">
               <thead>
                 <tr>
                   <th>{t('订单号')}</th>
@@ -368,7 +373,7 @@ function TopUpOrdersPanel(): JSX.Element {
               <tbody>
                 {rows.map((o, i) => (
                   <tr key={o.trade_no ?? o.id ?? i}>
-                    <td>
+                    <td className="ord-cell-no" data-col={t('订单号')}>
                       <button
                         type="button"
                         className="ord-no"
@@ -379,17 +384,17 @@ function TopUpOrdersPanel(): JSX.Element {
                         {compactOrderNumber(o.trade_no)}
                       </button>
                     </td>
-                    <td><OrderAccount order={o} /></td>
-                    <td className="ta-right">{fmtMoney(o.amount, lang)}</td>
-                    <td className="ta-right">{fmtMoney(o.money, lang)}</td>
-                    <td className="ta-right"><QuotaAmount value={o.quota} /></td>
-                    <td>{t(payMethodLabel(o.payment_method))}</td>
-                    <td className="ta-center">
+                    <td className="ord-cell-user" data-col={t('用户')}><OrderAccount order={o} /></td>
+                    <td className="ord-cell-amount ta-right" data-col={t('面值')}>{fmtMoney(o.amount, lang)}</td>
+                    <td className="ord-cell-amount ta-right" data-col={t('订单应付')}>{fmtMoney(o.money, lang)}</td>
+                    <td className="ord-cell-amount ta-right" data-col={t('预计入账额度')}><QuotaAmount value={o.quota} /></td>
+                    <td className="ord-cell-pay" data-col={t('支付方式')}>{t(payMethodLabel(o.payment_method))}</td>
+                    <td className="ord-cell-status ta-center" data-col={t('状态')}>
                       <StatusBadge status={o.status} />
                       {o.archived_at != null ? <span className="badge badge-neutral">{t('已归档')}</span> : null}
                     </td>
-                    <td>{fmtTime(o.create_time, lang)}</td>
-                    <td className="ta-center">
+                    <td className="ord-cell-time" data-col={t('创建时间')}>{fmtTime(o.create_time, lang)}</td>
+                    <td className="ord-cell-actions ta-center" data-col={t('操作')}>
                       <div className="ord-actions">
                         {/* 手动补单：仅 pending 单可补（后端同样以 pending 为前置，非 pending 报错） */}
                         {o.status === 'pending' && o.archived_at == null && o.trade_no && (
@@ -650,6 +655,35 @@ function SubscriptionOrdersPanel(): JSX.Element {
     await load();
   };
 
+  const typeSeg = (
+    <div className="ord-seg" role="tablist" aria-label={t('订单类型筛选')}>
+      {TYPE_FILTERS.map(([value, label]) => (
+        <button
+          key={value || 'all'}
+          type="button"
+          className={`ord-seg-btn${typeFilter === value ? ' active' : ''}`}
+          onClick={() => setTypeFilter(value)}
+        >
+          {t(label)}
+        </button>
+      ))}
+    </div>
+  );
+  const statusSeg = (
+    <div className="ord-seg" role="tablist" aria-label={t('订单状态筛选')}>
+      {STATUS_FILTERS.map(([value, label]) => (
+        <button
+          key={value || 'all'}
+          type="button"
+          className={`ord-seg-btn${statusFilter === value ? ' active' : ''}`}
+          onClick={() => setStatusFilter(value)}
+        >
+          {t(label)}
+        </button>
+      ))}
+    </div>
+  );
+
   return (
     <>
       <Card
@@ -664,11 +698,11 @@ function SubscriptionOrdersPanel(): JSX.Element {
         <FilterDisclosure
           defaultOpen={!mobile}
           onResetAdvanced={() => {
-            if (mobile) setAccount('');
+            if (mobile) { setAccount(''); setTypeFilter(''); return; }
             setStatusFilter('');
             setTypeFilter('');
           }}
-          panelClassName="ord-filters" activeCount={[statusFilter, typeFilter, mobile && account.trim()].filter(Boolean).length}
+          panelClassName="ord-filters" activeCount={[(mobile ? '' : statusFilter), typeFilter, mobile && account.trim()].filter(Boolean).length}
           primary={<>
               <div className="ord-search">
                 <Search size={13} className="ord-search-icon" />
@@ -681,33 +715,12 @@ function SubscriptionOrdersPanel(): JSX.Element {
                 />
               </div>
               {!mobile && <OrderAccountFilter value={account} onChange={setAccount} />}
+              {mobile && statusSeg}
           </>}
         >
           {mobile && <OrderAccountFilter value={account} onChange={setAccount} />}
-          <div className="ord-seg" role="tablist" aria-label={t('订单类型筛选')}>
-            {TYPE_FILTERS.map(([value, label]) => (
-              <button
-                key={value || 'all'}
-                type="button"
-                className={`ord-seg-btn${typeFilter === value ? ' active' : ''}`}
-                onClick={() => setTypeFilter(value)}
-              >
-                {t(label)}
-              </button>
-            ))}
-          </div>
-          <div className="ord-seg" role="tablist" aria-label={t('订单状态筛选')}>
-            {STATUS_FILTERS.map(([value, label]) => (
-              <button
-                key={value || 'all'}
-                type="button"
-                className={`ord-seg-btn${statusFilter === value ? ' active' : ''}`}
-                onClick={() => setStatusFilter(value)}
-              >
-                {t(label)}
-              </button>
-            ))}
-          </div>
+          {typeSeg}
+          {!mobile && statusSeg}
         </FilterDisclosure>
         {error && rows.length > 0 && <div className="error-message" style={{ margin: '10px 14px 0' }}>{error}</div>}
         {loading && rows.length === 0 ? (
@@ -726,7 +739,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
           </div>
         ) : (
           <div className="table-wrapper table-wrapper-scroll">
-            <table className="dense-table">
+            <table className="dense-table ord-table">
               <thead>
                 <tr>
                   <th>{t('订单号')}</th>
@@ -743,7 +756,7 @@ function SubscriptionOrdersPanel(): JSX.Element {
               <tbody>
                 {rows.map((o, i) => (
                   <tr key={o.order_no ?? i}>
-                    <td>
+                    <td className="ord-cell-no" data-col={t('订单号')}>
                       <button
                         type="button"
                         className="ord-no"
@@ -754,18 +767,18 @@ function SubscriptionOrdersPanel(): JSX.Element {
                         {compactOrderNumber(o.order_no)}
                       </button>
                     </td>
-                    <td><OrderAccount order={o} /></td>
-                    <td>{t(ORDER_TYPE_LABEL[o.order_type] ?? o.order_type ?? '—')}</td>
-                    <td title={o.plan_id}>
+                    <td className="ord-cell-user" data-col={t('用户')}><OrderAccount order={o} /></td>
+                    <td className="ord-cell-pay" data-col={t('类型')}>{t(ORDER_TYPE_LABEL[o.order_type] ?? o.order_type ?? '—')}</td>
+                    <td className="ord-cell-plan" data-col={t('订阅计划')} title={o.plan_id}>
                       {o.plan_name || <span className="ord-mono ord-muted">{o.plan_id || '—'}</span>}
                     </td>
-                    <td>{o.period || '—'}</td>
-                    <td className="ta-right">{fmtMoney(o.amount, lang)}</td>
-                    <td className="ta-center">
+                    <td data-col={t('周期')}>{o.period || '—'}</td>
+                    <td className="ord-cell-amount ta-right" data-col={t('支付金额')}>{fmtMoney(o.amount, lang)}</td>
+                    <td className="ord-cell-status ta-center" data-col={t('状态')}>
                       <StatusBadge status={o.status} />
                     </td>
-                    <td>{fmtTime(o.create_time, lang)}</td>
-                    <td className="ta-center">
+                    <td className="ord-cell-time" data-col={t('创建时间')}>{fmtTime(o.create_time, lang)}</td>
+                    <td className="ord-cell-actions ta-center" data-col={t('操作')}>
                       {/* 已支付订单才对应生效订阅；取消会立即失效并回退用户分组 */}
                       {o.status === 'paid' && o.user_id ? (
                         <button

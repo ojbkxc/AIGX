@@ -50,6 +50,7 @@ export default function WalletLedger({ userId, preview = false }: { userId?: str
   }, [key, cursor, userId, limit]);
   return (
     <Card
+      className="wallet-ledger-card"
       title={t('额度流水')}
       actions={compact && (page?.next_cursor || (page?.entries.length ?? 0) > WALLET_PREVIEW_LIMIT) ? (
         <Button size="sm" variant="outline" onClick={() => setExpanded(true)}>{t('查看全部流水')}</Button>
@@ -76,8 +77,8 @@ export default function WalletLedger({ userId, preview = false }: { userId?: str
             : t('暂不能验证当前记录与账面额度是否一致。')}</p> : null}
           {page.truncated ? <p className="form-hint">{userId ? t('存储只保留最近的额度流水。') : t('这里只显示近期额度流水。')}</p> : null}
           {page.entries.length === 0 ? <p>{t('暂无已记录的额度变动')}</p> : (
-            <div className="table-scroll" style={{ overflowX: 'auto' }}>
-              <table className="table">
+            <div className="table-scroll wallet-ledger-scroll">
+              <table className="table wallet-ledger-table">
                 <thead><tr>
                   <th>{t('时间')}</th><th>{t('类型')}</th><th>{t('额度变动')}</th>
                   <th>{t('变动后账面额度')}</th><th>{t('关联记录')}</th>
@@ -85,11 +86,11 @@ export default function WalletLedger({ userId, preview = false }: { userId?: str
                 <tbody>
                   {(compact ? page.entries.slice(0, WALLET_PREVIEW_LIMIT) : page.entries).map((entry) => (
                     <tr key={entry.id}>
-                      <td>{formatDateTime(entry.created_at, i18n.language)}</td>
-                      <td>{t(KINDS[entry.kind] ?? '额度变动')}</td>
-                      <td>{userId ? qty(entry.delta_quota, true) : <QuotaAmount value={entry.delta_quota} signed />}</td>
-                      <td>{userId ? qty(entry.balance_after_quota) : <QuotaAmount value={entry.balance_after_quota} />}</td>
-                      <td style={{ overflowWrap: 'anywhere' }}>{entry.reference || '—'}</td>
+                      <td data-label={t('时间')}>{formatDateTime(entry.created_at, i18n.language)}</td>
+                      <td data-label={t('类型')}>{t(KINDS[entry.kind] ?? '额度变动')}</td>
+                      <td data-label={t('额度变动')}>{userId ? qty(entry.delta_quota, true) : <QuotaAmount value={entry.delta_quota} signed />}</td>
+                      <td data-label={t('变动后账面额度')}>{userId ? qty(entry.balance_after_quota) : <QuotaAmount value={entry.balance_after_quota} />}</td>
+                      <td data-label={t('关联记录')} style={{ overflowWrap: 'anywhere' }}>{entry.reference || '—'}</td>
                     </tr>
                   ))}
                 </tbody>

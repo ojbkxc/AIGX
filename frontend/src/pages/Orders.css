@@ -256,11 +256,109 @@
 }
 
 @media (max-width: 767px) {
+  .ord-overview { flex-direction: column; }
+  .ord-overview-chip { width: 100%; }
+  .card:has(> .ord-body) > .card-header .btn { min-height: 44px; }
   .ord-body .filter-disclosure-bar { padding: 8px 12px; }
   .ord-body .ord-search { flex: 1 1 150px; min-width: 0; max-width: none; }
   .ord-body .ord-filters .ord-search { flex-basis: 100%; }
+  /* 窄屏：搜索独占一行；状态筛选（下拉或分段）直接显示在筛选栏，账号筛选留在高级面板 */
+  .ord-body .filter-disclosure-bar .ord-search { flex: 1 1 100%; max-width: none; }
+  .ord-body .filter-disclosure-bar .ord-mini-select { flex: 1 1 130px; max-width: none; }
   .ord-body .ord-search .form-input,
   .ord-body .ord-mini-select { height: 44px; font-size: 16px; }
   .ord-body .ord-seg { flex-wrap: wrap; }
-  .ord-body .ord-seg-btn { min-height: 40px; font-size: 13px; }
+  .ord-body .ord-seg-btn { min-height: 44px; font-size: 13px; padding: 4px 10px; }
+
+  /* 订单表：移动端卡片——订单号置顶，状态与操作前置，其余字段按标签排成清单 */
+  .ord-body .table-wrapper .ord-table tr {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px;
+    margin: 0 0 10px;
+    border-radius: 12px;
+  }
+  .ord-body .table-wrapper .ord-table td {
+    display: flex;
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    width: auto;
+    min-width: 0;
+    padding: 2px 0;
+    text-align: start;
+    white-space: normal;
+  }
+  .ord-body .table-wrapper .ord-table td::before {
+    content: attr(data-col);
+    flex: 0 0 auto;
+    min-width: 5.5em;
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--text-muted);
+  }
+  .ord-body .table-wrapper .ord-table td > * { min-width: 0; }
+  .ord-body .table-wrapper .ord-table .ord-cell-no {
+    order: 1;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    padding-bottom: 8px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .ord-body .table-wrapper .ord-table .ord-cell-no .ord-no {
+    font-size: 14px;
+    white-space: normal;
+    word-break: break-all;
+    text-overflow: clip;
+  }
+  .ord-body .table-wrapper .ord-table .ord-cell-status { order: 2; align-items: center; }
+  .ord-body .table-wrapper .ord-table .ord-cell-actions {
+    order: 3;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 6px 0 2px;
+    border-top: 1px dashed var(--border-color);
+  }
+  .ord-body .table-wrapper .ord-table .ord-cell-actions .ord-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 8px;
+    width: 100%;
+  }
+  .ord-body .table-wrapper .ord-table .ord-cell-actions .btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+  .ord-body .table-wrapper .ord-table .ord-cell-pay,
+  .ord-body .table-wrapper .ord-table .ord-cell-user,
+  .ord-body .table-wrapper .ord-table .ord-cell-time,
+  .ord-body .table-wrapper .ord-table .ord-cell-plan,
+  .ord-body .table-wrapper .ord-table .ord-cell-amount { order: 4; }
+  .ord-body .table-wrapper .ord-table .ord-cell-user { align-items: flex-start; }
+  .ord-body .table-wrapper .ord-table .ord-account { text-align: end; }
+  .ord-body .table-wrapper .ord-table .badge { font-weight: 600; }
+}
+
+/* ── 详情弹窗：窄屏单列标签在上、值在下 ── */
+@media (max-width: 640px) {
+  .ord-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .ord-detail-grid dt { margin-top: 8px; }
+  .ord-detail-grid dt:first-child { margin-top: 0; }
+  .ord-detail-grid dd { margin-bottom: 2px; }
+  .ord-dialog-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .ord-dialog-actions .btn { width: 100%; min-height: 44px; }
 }

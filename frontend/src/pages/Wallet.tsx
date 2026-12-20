@@ -904,6 +904,41 @@ export default function Wallet(): JSX.Element {
   const packMode = (mode?: string) => mode === 'count' ? t('按次计费')
     : mode === '' || mode === 'token' ? t('按量计费') : t('未知');
 
+  // 资产概览的额度包汇总：只统计当前有效的额度包（与下方表格同一口径），
+  // 任何字段不合法时不做猜测，整项显示「—」。
+  const packOverview = useMemo(() => {
+    if (subscriptionRead !== 'ready') {
+      return { ready: false, count: null as number | null, remaining: 0, unlimited: false, invalid: false, nearest: null as number | null };
+    }
+    let remaining = 0;
+    let unlimited = false;
+    let invalid = false;
+    let nearest: number | null = null;
+    for (const sub of currentPacks) {
+      const valid = quotaValue(sub.amount_total) && quotaValue(sub.amount_used);
+      if (!valid) {
+        invalid = true;
+        continue;
+      }
+      if (sub.amount_total === 0) {
+        unlimited = true;
+      } else {
+        remaining += Math.max(0, sub.amount_total - sub.amount_used);
+      }
+      if (Number.isSafeInteger(sub.end_time) && (nearest === null || sub.end_time < nearest)) {
+        nearest = sub.end_time;
+      }
+    }
+    return { ready: true, count: currentPacks.length, remaining, unlimited, invalid, nearest };
+  }, [currentPacks, subscriptionRead]);
+  const packOverviewRemaining = !packOverview.ready
+    ? (subscriptionRead === 'loading' ? '…' : '—')
+    : packOverview.count === 0 || packOverview.invalid
+      ? '—'
+      : packOverview.unlimited
+        ? (packOverview.remaining > 0 ? `${fmtQuotaUnit(packOverview.remaining)} + ${t('不限')}` : t('不限'))
+        : fmtQuotaUnit(packOverview.remaining);
+
   // 关键请求失败（支付信息 / 账户信息）→ 错误态（横幅 + 重试），
   // 不能落到下方「未配置易支付」分支把故障误报成未启用。
   const criticalFailed = epayFailed || accountFailed;
@@ -944,7 +979,7 @@ export default function Wallet(): JSX.Element {
 
       {isAdmin() ? <p className="wallet-note"><Link to="/orders-admin">{t('查看平台订单管理')}</Link></p> : null}
       {me ? (
-        <Card bodyClassName="wallet-account">
+        <Card title={t('资产概览')} bodyClassName="wallet-account">
           <div className="wallet-summary-row">
             <div>
               <div className="wallet-label">{t('当前账户')}</div>
@@ -960,6 +995,30 @@ export default function Wallet(): JSX.Element {
             <div>
               <div className="wallet-label">{t('已用额度')}</div>
               <div className="wallet-value-16"><QuotaAmount value={me.used_quota} unit /></div>
+            </div>
+          </div>
+          <div className="wallet-asset-facts">
+            <div className="wallet-asset-fact">
+              <span className="wallet-label">{t('生效额度包')}</span>
+              <span className="wallet-asset-value">
+                {packOverview.count === null
+                  ? (subscriptionRead === 'loading' ? '…' : '—')
+                  : t('{{count}} 个', { count: packOverview.count })}
+              </span>
+            </div>
+            <div className="wallet-asset-fact">
+              <span className="wallet-label">{t('套餐剩余额度')}</span>
+              <span className="wallet-asset-value wallet-accent">{packOverviewRemaining}</span>
+            </div>
+            <div className="wallet-asset-fact">
+              <span className="wallet-label">{t('最近到期')}</span>
+              <span className="wallet-asset-value">
+                {packOverview.nearest !== null ? formatDateTime(packOverview.nearest, i18n.language) : '—'}
+              </span>
+            </div>
+            <div className="wallet-asset-fact wallet-asset-rule">
+              <span className="wallet-label">{t('扣费规则')}</span>
+              <span className="wallet-sub">{t('优先从生效中的套餐额度包扣减；套餐额度包用尽后是否回退钱包余额，以对应套餐规则为准。套餐额度包不计入钱包可用额度。')}</span>
             </div>
           </div>
         </Card>
@@ -989,7 +1048,7 @@ export default function Wallet(): JSX.Element {
                       <small className="wallet-unit-sub">{t('订阅编号')}：<code>{sub.id}</code></small>
                       <small className="wallet-unit-sub">{packMode(sub.billing_mode)}</small>
                     </th>
-                    <td data-label={t('剩余额度')}>{!valid ? '—' : sub.amount_total === 0 ? t('不限') : fmtQuotaUnit(Math.max(0, sub.amount_total - sub.amount_used))}</td>
+                    <td className="wallet-pack-remaining" data-label={t('剩余额度')}>{!valid ? '—' : sub.amount_total === 0 ? t('不限') : fmtQuotaUnit(Math.max(0, sub.amount_total - sub.amount_used))}</td>
                     <td data-label={t('用量明细')}>{valid ? <>
                       <span>{split ? t('已结算用量') : t('已用（含预占）')}：{fmtQuotaUnit(split ? sub.amount_used - reserved : sub.amount_used)}</span>
                       {split && <small className="wallet-unit-sub">{t('预占额度')}：{fmtQuotaUnit(reserved)}</small>}
@@ -1125,11 +1184,11 @@ export default function Wallet(): JSX.Element {
                   <span className="wallet-plan-price">{fmtYuan(Number(p.price || 0))}</span>
                 </div>
                 <div className="wallet-plan-body">
-                  <div className="wallet-plan-meta">
+                  <div className="wallet-plan-meta wallet-plan-meta-strong">
                     <span className="wallet-plan-meta-label">{t('时长')}</span>
                     <span>{fmtSubDuration(p)}</span>
                   </div>
-                  <div className="wallet-plan-meta">
+                  <div className="wallet-plan-meta wallet-plan-meta-strong">
                     <span className="wallet-plan-meta-label">{t('订阅配额')}</span>
                     <span>{p.total_amount ? <><QuotaAmount value={p.total_amount} unit />（≈{fmtYuan(yuanOf(p.total_amount))}）</> : t('不限')}</span>
                   </div>

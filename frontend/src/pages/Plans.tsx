@@ -409,7 +409,9 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                     {p.plan_type === 'subscription' && <span className="badge badge-info">{t('订阅')}</span>}
                     {p.plan_type === 'subscription' && isMembershipTier(p.membership_tier) &&
                       <span className="badge">{p.membership_tier === 'default' ? t('普通用户') : p.membership_tier === 'plus' ? 'Plus' : 'Pro'}</span>}
-                    {p.enabled === false && <span className="badge badge-neutral">{t('已停售')}</span>}
+                    <span className={`badge ${p.enabled === false ? 'badge-neutral' : 'badge-success'}`}>
+                      {p.enabled === false ? t('已停售') : t('在售')}
+                    </span>
                   </div>
                   <div className="plan-price">
                     {p.price ? `¥${Number(p.price).toFixed(2)}` : '—'}
@@ -422,7 +424,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                         <span className="plan-meta-label">{t('时长')}</span>
                         <span>{fmtSubDuration(p)}</span>
                       </div>
-                      <div className="plan-meta">
+                      <div className="plan-meta plan-meta-primary">
                         <span className="plan-meta-label">{t('订阅配额')}</span>
                         <span>{p.total_amount ? <QuotaAmount value={p.total_amount} unit /> : t('不限')}</span>
                       </div>
@@ -449,7 +451,7 @@ export default function Plans({ embedded = false }: { embedded?: boolean } = {})
                     </>
                   ) : (
                     <>
-                      <div className="plan-meta">
+                      <div className="plan-meta plan-meta-primary">
                         <span className="plan-meta-label">{t('额度')}</span>
                         <span>{p.quota ? <QuotaAmount value={p.quota} unit /> : t('不限')}</span>
                       </div>

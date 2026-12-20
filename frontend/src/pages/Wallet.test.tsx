@@ -843,3 +843,63 @@ it('shows the actual credited quota for a verified voucher redemption', async ()
   await waitFor(() => expect(toastAdd).toHaveBeenCalledWith('兑换成功，已到账 345 额度。'));
   expect(apiMock.redeem).toHaveBeenCalledOnce();
 });
+
+describe('Wallet asset overview', () => {
+  const now = 1_800_000_000;
+  const pack = (id: string, name: string, end: number, total: number, used: number, extra: Record<string, unknown> = {}) => ({
+    id, plan_id: id, plan_name: name, status: 'active', billing_mode: 'token',
+    start_time: now - 10, end_time: end, amount_total: total, amount_used: used,
+    amount_reserved: 0, next_reset_time: 0, ...extra,
+  });
+
+  it('unifies wallet balance, active packs, nearest expiry and charging rules', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now * 1000);
+    primeAllSuccess();
+    apiMock.getMe.mockReturnValue(ok({ id: 'wallet-user', email: 'u@example.com', remaining: 750, used_quota: 100 }));
+    apiMock.subscriptionSelf.mockReturnValue(ok([
+      pack('plus', 'Plus', now + 600, 6000, 500),
+      pack('legacy', '旧按次月卡', now + 120, 1000, 100, { billing_mode: 'count' }),
+      pack('expired', '过期包', now - 1, 5000, 0),
+      pack('foreign', '其他用户额度包', now + 60, 9000, 0, { user_id: 'other' }),
+    ]));
+    render(<MemoryRouter initialEntries={['/wallet']}><Wallet /></MemoryRouter>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    const overview = screen.getByRole('heading', { name: '资产概览' }).closest('.card') as HTMLElement;
+    expect(within(overview).getAllByText('钱包可用额度')).toHaveLength(1);
+    expect(within(overview).getByText('750 额度')).toBeTruthy();
+    expect(within(overview).getByText('生效额度包').nextElementSibling?.textContent).toBe('2 个');
+    expect(within(overview).getByText('套餐剩余额度').nextElementSibling?.textContent).toBe('6,400 额度');
+    expect(within(overview).getByText('最近到期').nextElementSibling?.textContent)
+      .toBe(new Date((now + 120) * 1000).toLocaleString('zh-CN'));
+    expect(within(overview).getByText('扣费规则')).toBeTruthy();
+    expect(within(overview).getByText(/优先从生效中的套餐额度包扣减/)).toBeTruthy();
+    expect(within(overview).queryByText('其他用户额度包')).toBeNull();
+    expect(apiMock.subscriptionBalancePay).not.toHaveBeenCalled();
+  });
+
+  it('marks unlimited packs and never fabricates a total for invalid pack data', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now * 1000);
+    primeAllSuccess();
+    apiMock.getMe.mockReturnValue(ok({ id: 'wallet-user', remaining: 750 }));
+    apiMock.subscriptionSelf.mockReturnValue(ok([
+      pack('unlimited', '不限套餐', now + 300, 0, 500),
+    ]));
+    const first = render(<MemoryRouter initialEntries={['/wallet']}><Wallet /></MemoryRouter>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    let overview = screen.getByRole('heading', { name: '资产概览' }).closest('.card') as HTMLElement;
+    expect(within(overview).getByText('生效额度包').nextElementSibling?.textContent).toBe('1 个');
+    expect(within(overview).getByText('套餐剩余额度').nextElementSibling?.textContent).toBe('不限');
+    first.unmount();
+
+    apiMock.subscriptionSelf.mockReturnValue(ok([
+      pack('broken', '异常包', now + 300, 6000, 500, { amount_used: 'x' }),
+    ]));
+    render(<MemoryRouter initialEntries={['/wallet']}><Wallet /></MemoryRouter>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    overview = screen.getByRole('heading', { name: '资产概览' }).closest('.card') as HTMLElement;
+    expect(within(overview).getByText('套餐剩余额度').nextElementSibling?.textContent).toBe('—');
+  });
+});

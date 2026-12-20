@@ -86,6 +86,49 @@
   }
 }
 
+/* ── 资产概览：额度包摘要 + 扣费规则 ── */
+.wallet-asset-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 20px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
+  font-variant-numeric: tabular-nums;
+}
+.wallet-asset-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.wallet-asset-fact .wallet-label { margin: 0; }
+.wallet-asset-value {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+.wallet-asset-rule {
+  grid-column: 1 / -1;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color);
+}
+.wallet-asset-rule .wallet-sub { line-height: 1.5; }
+
+@media (max-width: 767px) {
+  .wallet-asset-facts { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .wallet-asset-fact {
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .wallet-asset-fact .wallet-asset-value { text-align: end; }
+  .wallet-asset-rule { flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 4px; }
+  .wallet-asset-rule .wallet-asset-value { text-align: start; }
+}
+
 .wallet-metrics-row {
   display: flex;
   flex-wrap: wrap;
@@ -286,10 +329,22 @@
 .wallet-plan-meta {
   display: flex;
   justify-content: space-between;
+  gap: 12px;
+}
+
+.wallet-plan-meta > span:last-child {
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.wallet-plan-meta-strong > span:last-child {
+  font-weight: 600;
+  color: var(--text-main);
 }
 
 .wallet-plan-meta-label {
   color: var(--text-2);
+  flex: 0 0 auto;
 }
 
 .wallet-plan-desc {
@@ -438,27 +493,163 @@
   white-space: normal;
 }
 
-@media (max-width: 640px) {
-  .wallet-pack-table,
-  .wallet-pack-table tbody,
-  .wallet-pack-table tr,
-  .wallet-pack-table th[scope="row"],
-  .wallet-pack-table td {
+@media (max-width: 767px) {
+  /* 当前套餐额度包：表格行拆为卡片，「剩余额度」放大突出，到期/状态一目了然。
+     选择器带 .table-wrapper 前缀，压过 App.css 的通用移动端卡片规则。 */
+  .table-wrapper .wallet-pack-table,
+  .table-wrapper .wallet-pack-table tbody,
+  .table-wrapper .wallet-pack-table tr,
+  .table-wrapper .wallet-pack-table th[scope="row"],
+  .table-wrapper .wallet-pack-table td {
     display: block;
     width: auto;
     min-width: 0;
     text-align: start;
     white-space: normal;
   }
-  .wallet-pack-table thead {
+  .table-wrapper .wallet-pack-table thead {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .wallet-pack-table td::before {
-    content: attr(data-label) ": ";
-    font-weight: 600;
+  .table-wrapper .wallet-pack-table tbody {
+    display: grid;
+    gap: 12px;
   }
+  .table-wrapper .wallet-pack-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 12px;
+    padding: 14px;
+    margin: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--card-bg);
+  }
+  .table-wrapper .wallet-pack-table th[scope="row"] {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0 0 8px;
+    border-bottom: 1px solid var(--border-color);
+    font-size: 14px;
+  }
+  .table-wrapper .wallet-pack-table td {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0;
+    border: 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .table-wrapper .wallet-pack-table td::before {
+    content: attr(data-label);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
+  }
+  .table-wrapper .wallet-pack-table .wallet-pack-remaining {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-main);
+  }
+  .table-wrapper .wallet-pack-table .wallet-unit-sub { margin-left: 0; }
+}
+
+/* ── 额度流水 / 返现记录：窄屏卡片化（保留 table 语义供读屏） ── */
+.wallet-ledger-scroll { overflow-x: auto; }
+.wallet-cashback-scroll { overflow-x: auto; }
+
+@media (max-width: 767px) {
+  .wallet-ledger-scroll,
+  .wallet-cashback-scroll { overflow-x: visible; }
+
+  .wallet-ledger-table,
+  .wallet-ledger-table tbody,
+  .wallet-ledger-table tr,
+  .wallet-ledger-table td,
+  .wallet-cashback-table,
+  .wallet-cashback-table tbody,
+  .wallet-cashback-table tr,
+  .wallet-cashback-table td {
+    display: block;
+    width: auto;
+    min-width: 0;
+    text-align: start;
+    white-space: normal;
+  }
+  .wallet-ledger-table thead,
+  .wallet-cashback-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .wallet-ledger-table tr,
+  .wallet-cashback-table tr {
+    display: grid;
+    gap: 6px;
+    padding: 12px;
+    margin: 0 0 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: var(--card-bg);
+  }
+  .wallet-ledger-table td,
+  .wallet-cashback-table td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0;
+    border: 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .wallet-ledger-table td::before,
+  .wallet-cashback-table td::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .wallet-cashback-table caption {
+    padding: 0 0 8px;
+    text-align: start;
+  }
+  .wallet-cashback-table :is(th, td):first-child,
+  .wallet-cashback-table :is(th, td):nth-child(n+3) { width: auto; text-align: start; }
+}
+
+/* ── 订阅套餐卡片：窄屏单列 + 大号主操作按钮 ── */
+@media (max-width: 767px) {
+  .wallet-plans-grid--spaced { margin-bottom: 12px; }
+  .wallet-plans-grid--spaced,
+  .plans-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .plan-card.wallet-plan-card { padding: 14px; }
+  .wallet-plan-card .wallet-plan-price { font-size: 17px; }
+  .wallet-plan-card .wallet-plan-buy { min-height: 44px; font-size: 14px; }
+  .wallet-plan-card-head { flex-wrap: wrap; gap: 4px 10px; }
+  .wallet-plan-name { overflow-wrap: anywhere; }
+  /* 订单预览表：订单号置顶、状态徽标更醒目、金额行更易读 */
+  .wallet-orders-table .wallet-order-cell-no { grid-column: 1 / -1; }
+  .wallet-orders-table .wallet-order-cell-no::before { content: none; }
+  .wallet-orders-table .wallet-order-code {
+    max-width: none;
+    white-space: normal;
+    word-break: break-all;
+  }
+  .wallet-orders-table .wallet-order-cell-status { flex-direction: row; align-items: center; justify-content: space-between; }
+  .wallet-topup-form .btn { min-height: 44px; }
+  .wallet-form-stack .btn { min-height: 44px; }
+  .wallet-topup-form .form-input,
+  .wallet-form-stack .form-input { min-height: 44px; font-size: 16px; }
+  .wallet-workspace-nav a { padding: 0 14px; }
 }

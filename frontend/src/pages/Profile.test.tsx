@@ -118,3 +118,30 @@ describe('Profile subscription display does not change group or access', () => {
     expect(await screen.findByText('旧月卡')).toBeTruthy();
   });
 });
+
+describe('Profile hierarchy and quick navigation', () => {
+  it('links the frequently used sections in order without duplicating wallet shortcuts', async () => {
+    openProfile();
+    await screen.findByText('reader@example.test');
+    const nav = screen.getByRole('navigation', { name: '个人中心导航' });
+    expect(within(nav).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
+      '#profile-account', '#profile-wallet', '#daily-checkin', '#profile-password', '#profile-totp', '#profile-oauth',
+    ]);
+    for (const id of ['profile-account', 'profile-wallet', 'profile-totp', 'profile-oauth']) {
+      expect(document.getElementById(id)).toBeTruthy();
+    }
+    const summary = screen.getByRole('region', { name: '余额与签到' });
+    expect(within(summary).getByRole('link', { name: '打开个人钱包' }).getAttribute('href')).toBe('/wallet');
+    expect(within(summary).getByRole('link', { name: '我的订单' }).getAttribute('href')).toBe('/my-orders');
+  });
+
+  it('keeps the low-frequency username form collapsed inside the account card', async () => {
+    openProfile();
+    await screen.findByText('reader@example.test');
+    const account = screen.getByRole('region', { name: '账户信息' });
+    const details = within(account).getByText('修改用户名').closest('details');
+    expect(details).toBeTruthy();
+    expect(details!.open).toBe(false);
+    expect(details!.querySelector('form.profile-name-form')).toBeTruthy();
+  });
+});

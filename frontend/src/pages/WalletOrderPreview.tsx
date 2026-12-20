@@ -143,7 +143,7 @@ export default function WalletOrderPreview({
         <EmptyState message={t('暂无订单')} icon={<Receipt size={32} strokeWidth={1.6} aria-hidden="true" />} />
       ) : (
         <div className="table-wrapper table-wrapper-scroll">
-          <table className="dense-table">
+          <table className="dense-table wallet-orders-table">
             <colgroup>
               {orderCols.map((c) => (
                 <col key={c.key} data-col-key={c.key} style={c.width != null ? { width: `${c.width}px` } : undefined} />
@@ -172,26 +172,26 @@ export default function WalletOrderPreview({
               {recentOrders.map((o) => (
                 <tr key={o.trade_no}>
                   {orderKeySet.has('trade_no') && (
-                  <td><code className="key-value wallet-order-code">{o.trade_no}</code></td>
+                  <td className="wallet-order-cell-no" data-col={t('订单号')}><code className="key-value wallet-order-code">{o.trade_no}</code></td>
                   )}
                   {orderKeySet.has('amount') && (
-                  <td>{o.amount != null ? fmtYuan(Number(o.amount)) : '—'}</td>
+                  <td data-col={t('面值')}>{o.amount != null ? fmtYuan(Number(o.amount)) : '—'}</td>
                   )}
                   {orderKeySet.has('money') && (
-                  <td>{o.money != null ? fmtYuan(Number(o.money)) : '—'}</td>
+                  <td data-col={t('实付')}>{o.money != null ? fmtYuan(Number(o.money)) : '—'}</td>
                   )}
                   {orderKeySet.has('quota') && (
-                  <td>
+                  <td data-col={t('到账额度')}>
                     {o.quota != null && o.quota > 0
                       ? <><QuotaAmount value={o.quota} unit />（≈{fmtYuan(yuanOf(o.quota))}）</>
                       : '—'}
                   </td>
                   )}
                   {orderKeySet.has('pay') && (
-                  <td>{o.payment_method}</td>
+                  <td data-col={t('支付方式')}>{o.payment_method}</td>
                   )}
                   {orderKeySet.has('status') && (
-                  <td>
+                  <td className="wallet-order-cell-status" data-col={t('状态')}>
                     <span className={
                       o.status === 'paid' ? 'badge badge-success'
                         : o.status === 'pending' ? 'badge badge-warning'
@@ -202,7 +202,7 @@ export default function WalletOrderPreview({
                   </td>
                   )}
                   {orderKeySet.has('created') && (
-                  <td>{formatDateTime(o.create_time, i18n.language)}</td>
+                  <td data-col={t('创建时间')}>{formatDateTime(o.create_time, i18n.language)}</td>
                   )}
                 </tr>
               ))}

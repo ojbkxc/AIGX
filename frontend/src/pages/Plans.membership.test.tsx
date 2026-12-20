@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
@@ -134,5 +134,22 @@ describe('Plan repeat purchase setting', () => {
     await waitFor(() => expect(api.upsertPlan).toHaveBeenCalledWith(expect.objectContaining({
       block_same_plan_overlap: false, quota_reset_period: 'daily',
     })));
+  });
+});
+
+describe('Plan card hierarchy', () => {
+  it('shows an explicit on-sale/off-sale badge and highlights the quota metric', async () => {
+    api.listPlans.mockResolvedValue({ success: true, data: [
+      { id: 'p1', name: '月包', plan_type: 'subscription', price: 12, total_amount: 6000, enabled: true },
+      { id: 'p2', name: '旧包', plan_type: 'once', price: 5, quota: 1000, enabled: false },
+    ] });
+    renderPlans();
+    const active = (await screen.findByText('月包')).closest('.plan-card') as HTMLElement;
+    expect(within(active).getByText('在售')).toBeTruthy();
+    expect(active.querySelector('.plan-meta-primary')?.textContent).toContain('订阅配额');
+    const disabled = screen.getByText('旧包').closest('.plan-card') as HTMLElement;
+    expect(within(disabled).getByText('已停售')).toBeTruthy();
+    expect(within(disabled).getByRole('button', { name: '发放密钥' })).toBeTruthy();
+    expect(disabled.classList.contains('plan-disabled')).toBe(true);
   });
 });
