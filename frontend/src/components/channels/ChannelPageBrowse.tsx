@@ -1,9 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
 import { parseChannelPage, type ChannelPage } from '../../lib/channel-page-result';
 import { Button } from '../ui';
+import FilterDisclosure from '../ui/FilterDisclosure';
 import './ChannelPageBrowse.css';
 
 const states = [['all', '全部状态'], ['on', '已启用'], ['off', '已禁用']] as const;
@@ -24,6 +25,7 @@ function allow(raw: string | null, options: readonly (readonly [string, string])
 export default function ChannelPageBrowse(): JSX.Element {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
+  const [mobile] = useState(() => !!window.matchMedia?.('(max-width: 767px)').matches);
   const pageRaw = Number(params.get('page'));
   const page = Number.isSafeInteger(pageRaw) && pageRaw > 0 ? pageRaw : 1;
   const size = Number(sizes.find((value) => value === params.get('page_size')) ?? sizes[0]);
@@ -80,6 +82,22 @@ export default function ChannelPageBrowse(): JSX.Element {
   const data = current?.page;
   const lastPage = data ? Math.max(1, Math.ceil(data.total / size)) : undefined;
 
+  const searchField = <label>{t('搜索供应商')}<input className="form-input" name="search" defaultValue={search} maxLength={256} /></label>;
+  const submit = <Button type="submit" size="sm">{t('应用筛选')}</Button>;
+  const options = (
+    <>
+      <label>{t('状态')}{selectOptions('state', states, state, t)}</label>
+      <label>{t('形态')}{selectOptions('kind', kinds, kind, t)}</label>
+      <label>{t('类型')}{selectOptions('channel_type', types, type, t)}</label>
+      <label>{t('排序')}{selectOptions('sort', sorts, sort, t)}</label>
+      <label>{t('每页条数')}
+        <select className="form-input" name="page_size" defaultValue={size}>
+          {sizes.map((value) => <option key={value}>{value}</option>)}
+        </select>
+      </label>
+    </>
+  );
+
   return (
     <section className="card ch-paged-browse" aria-label={t('分页浏览渠道')}>
       <header>
@@ -90,17 +108,14 @@ export default function ChannelPageBrowse(): JSX.Element {
         <Link className="btn btn-outline btn-sm" to={workspace}>{t('返回完整管理列表')}</Link>
       </header>
       <form key={filterKey} onSubmit={applyFilters}>
-        <label>{t('搜索供应商')}<input className="form-input" name="search" defaultValue={search} maxLength={256} /></label>
-        <label>{t('状态')}{selectOptions('state', states, state, t)}</label>
-        <label>{t('形态')}{selectOptions('kind', kinds, kind, t)}</label>
-        <label>{t('类型')}{selectOptions('channel_type', types, type, t)}</label>
-        <label>{t('排序')}{selectOptions('sort', sorts, sort, t)}</label>
-        <label>{t('每页条数')}
-          <select className="form-input" name="page_size" defaultValue={size}>
-            {sizes.map((value) => <option key={value}>{value}</option>)}
-          </select>
-        </label>
-        <Button type="submit" size="sm">{t('应用筛选')}</Button>
+        {mobile ? (
+          <MobileBrowseFilters
+            activeCount={[state !== 'all', kind !== 'all', type !== 'all', sort !== 'default'].filter(Boolean).length}
+            primary={<>{searchField}{submit}</>}
+          >
+            {options}
+          </MobileBrowseFilters>
+        ) : <>{searchField}{options}{submit}</>}
       </form>
       {current === null && <p role="status">{t('加载中...')}</p>}
       {current !== null && data === null && (
@@ -156,6 +171,34 @@ export default function ChannelPageBrowse(): JSX.Element {
         </>
       )}
     </section>
+  );
+}
+
+function MobileBrowseFilters({ primary, children, activeCount }: {
+  primary: ReactNode;
+  children: ReactNode;
+  activeCount: number;
+}): JSX.Element {
+  const panel = useRef<HTMLDivElement>(null);
+  const [count, setCount] = useState(activeCount);
+  // Keep the search and page size when resetting the four advanced filters.
+  const filters = () => Array.from(panel.current?.querySelectorAll<HTMLSelectElement>('select:not([name="page_size"])') ?? []);
+  return (
+    <FilterDisclosure
+      primary={primary}
+      defaultOpen={false}
+      activeCount={count}
+      onResetAdvanced={() => {
+        for (const select of filters()) select.selectedIndex = 0;
+        setCount(0);
+        panel.current?.closest('form')?.requestSubmit();
+      }}
+    >
+      <div ref={panel} className="ch-browse-options"
+        onChange={() => setCount(filters().filter((select) => select.selectedIndex > 0).length)}>
+        {children}
+      </div>
+    </FilterDisclosure>
   );
 }
 
