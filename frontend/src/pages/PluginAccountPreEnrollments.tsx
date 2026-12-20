@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import PluginDetailLink from '../components/plugins/PluginDetailLink';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Select, SkeletonList, Textarea } from '../components/ui';
 import { object, request, PUBLICATION_BLOCKER_TEXT, ROUTE_REASON_TEXT, MODE_TEXT, readNetwork, routeReasonText, type RouteNetwork, type PublicationBlocker, type RouteReason } from '../api/pluginRouteNetwork';
@@ -828,6 +829,7 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
               <div className="plugin-account-summary"><strong>{account.source_lock.id} · {account.source_lock.version}</strong><br /><code>{account.id}</code></div>
               {(origin === null || (requestedAccount === account.id && params.getAll('fromProvider').length === 1 && UUID.test(origin))) &&
                 <a href={`/channels?tab=provider-accounts&catalogAccount=${encodeURIComponent(account.id)}${origin === null ? '' : '&providerAccount=' + encodeURIComponent(origin)}`}>{t('查看关联的插件账号')}</a>}
+              <PluginDetailLink lock={account.source_lock} />
               <span>{account.status === 'revoked' ? t('已撤销') : t('已预登记 · 未启用')}</span>
               <details className="basis-full">
                 <summary>{t('账号详情')}</summary>

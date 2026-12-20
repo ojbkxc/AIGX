@@ -195,3 +195,50 @@ test('插件源移除冲突只能重新读取并确认，不会自动重试或�
   const conflictLog = 'console: Failed to load resource: the server responded with a status of 409 (Conflict)';
   expect(pageErrors.filter(error => error !== conflictLog)).toEqual([]);
 });
+
+test('同名来源只打开本卡片的插件详情，精确旧链接不触发写入', async ({ page }) => {
+  await loginAsAdmin(page);
+  const named = 'Same Provider Display';
+  const official = {
+    id: 'native-gallery', url: 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json', revision: 1, trusted_keys: [],
+    snapshot: { revision: 1, source_revision: 1, catalog_sha256: '1'.repeat(64), fetched_at_utc_ms: 1,
+      schema_version: 1, entries: [], omitted_entries: 0, upstream_discovery: { feed_kind: 'official', packages: [{
+        id: 'native-entry', name: named, family: 'agent', enabled: true, status: 'listed_only', releases: [],
+      }] } }
+  };
+  const custom = {
+    id: 'custom-gallery', url: 'https://plugins.example.test/catalog.json', revision: 1, trusted_keys: [],
+    snapshot: { revision: 1, source_revision: 1, catalog_sha256: '2'.repeat(64), fetched_at_utc_ms: 1,
+      schema_version: 2, omitted_entries: 0, entries: [{ id: 'custom-entry', name: named, category: 'agent',
+        enabled: true, omitted_releases: 0, releases: [] }] }
+  };
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/api/plugins/') && request.method() !== 'GET') writes.push(request.method());
+  });
+  await page.route('**/api/plugins/sources', route => route.fulfill({json:{success:true,data:{
+    mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,sources:[official,custom],
+  }}}));
+  await page.route('**/api/plugins/installs', route => route.fulfill({json:{success:true,data:{
+    mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[],
+  }}}));
+  await page.route('**/api/plugins/installs/audit', route => route.fulfill({json:{success:true,data:{mode:'plugin_center_audit',events:[]}}}));
+  await page.goto('/plugin-installations');
+  const gallery = page.getByRole('region', { name: '提供商插件', exact: true });
+  await expect(gallery.getByRole('button', { name: named, exact: true })).toHaveCount(2);
+  await gallery.getByRole('button', { name: '仅官方与推荐', exact: true }).click();
+  await expect(gallery.getByRole('button', { name: named, exact: true })).toHaveCount(1);
+  await gallery.getByRole('button', { name: named, exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: named, exact: true });
+  await expect(dialog.getByText('native-entry', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('custom-entry', { exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await page.goto('/plugin-installations?ecosystem=custom&source=custom-gallery&entry=custom-entry');
+  await expect(dialog.getByText('custom-entry', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('native-entry', { exact: true })).toHaveCount(0);
+  await page.goto('/plugin-installations?ecosystem=custom&source=native-gallery&entry=custom-entry');
+  await expect(page.getByText('未找到可唯一确认的插件详情。', {exact: true})).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toEqual([]);
+});

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import PluginDetailLink from '../components/plugins/PluginDetailLink';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { PluginProviderAccountExplorer } from '../components/plugins/PluginProviderAccountExplorer';
 import { Button, Card, Select, SkeletonList } from '../components/ui';
@@ -1084,6 +1085,7 @@ export default function PluginProviderAccounts(): JSX.Element {
                   <span>{account.channel_id} · {account.provider} · {t('租户')} {account.tenant_id}</span><br />
                   <code className="text-xs">{account.id}</code>
                 </div>
+                <PluginDetailLink lock={account.source_lock} />
                 <span>{t(STATUS_TEXT[account.status])}</span>
                 <details className="basis-full">
                   <summary>{t('账号详细信息')}</summary>

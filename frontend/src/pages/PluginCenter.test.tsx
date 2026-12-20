@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PluginCenter from './PluginCenter';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string, values?: Record<string, unknown>) => {
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string, values?: Record<string, unknown> | string) => {
+  if (typeof values === 'string') return values;
   if (!values) return value;
   return Object.entries(values).reduce((text, [key, value]) => text.replace(`{{${key}}}`, String(value)), value);
 } }) }));
@@ -92,11 +93,11 @@ describe('plugin center lifecycle UI', () => {
     expect(await screen.findByRole('region',{name:'Magpie 软件包'})).toBeTruthy();
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
     expect(screen.queryByRole('button',{name:'保存插件源'})).toBeNull();
-    fireEvent.click(screen.getByRole('button',{name:'A2A'}));
+    fireEvent.click(screen.getByRole('button',{name:'Agent2API'}));
     expect(await screen.findByRole('button',{name:'保存插件源'})).toBeTruthy();
     expect(screen.queryByRole('region',{name:'Magpie 软件包'})).toBeNull();
-    fireEvent.click(screen.getByRole('button',{name:'全部'}));
-    expect(await screen.findByRole('region',{name:'Magpie 软件包'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'全部来源'}));
+    expect(screen.queryByRole('button',{name:/^Magpie$/})).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
@@ -158,18 +159,19 @@ describe('plugin center lifecycle UI', () => {
     render(<PluginCenter/>);
     expect(fetch).not.toHaveBeenCalled();
     fireEvent.click(buttonOf('打开插件中心'));
-    await screen.findByText('Known Provider');
+    const sourceCatalog = within(await screen.findByRole('region', { name: /^目录条目 · official$/ }));
+    await sourceCatalog.findByText('Known Provider');
     expect(screen.getByText('暂不支持此协议')).toBeTruthy();
-    expect(screen.queryByText('Future Provider')).toBeNull();
+    expect(sourceCatalog.queryByText('Future Provider')).toBeNull();
     expect(screen.queryByText('校验版本')).toBeNull();
     fireEvent.click(screen.getAllByRole('button',{name:'刷新目录'})[0]);
-    expect(await screen.findByText('Future Provider')).toBeTruthy();
+    expect(await sourceCatalog.findByText('Future Provider')).toBeTruthy();
     expect(screen.getByText('A2A 官方目录')).toBeTruthy();
     expect(screen.getByText(/上游声明的包（未下载）/)).toBeTruthy();
     expect(screen.queryByText('批准安装此版本')).toBeNull();
     fireEvent.change(screen.getByRole('searchbox',{name:'筛选上游插件'}),{target:{value:'known-upstream'}});
-    expect(screen.queryByText('Future Provider')).toBeNull();
-    expect(screen.getByText('Known Provider')).toBeTruthy();
+    expect(sourceCatalog.queryByText('Future Provider')).toBeNull();
+    expect(sourceCatalog.getByText('Known Provider')).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button',{name:'查看目录'})[1]);
     expect(buttonOf('校验版本').disabled).toBe(false);
     expect(fetch.mock.calls.filter(([,opts])=>opts?.method==='POST').map(([url])=>url)).toEqual(['/api/plugins/sources/official/refresh']);

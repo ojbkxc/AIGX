@@ -83,7 +83,7 @@ test('Magpie is a source filter in the same admin installation workspace', async
   const magpie = page.getByRole('region', { name: 'Magpie 软件包' });
   await expect(magpie.getByRole('status')).toContainText('当前部署未提供 Magpie 软件包管理');
   await expect(magpie.getByRole('button')).toHaveCount(0);
-  await page.getByRole('button', { name: 'A2A', exact: true }).click();
+  await page.getByRole('button', { name: 'Agent2API', exact: true }).click();
   await expect(magpie).toHaveCount(0);
   await expect(page.getByRole('region', { name: '插件源', exact: true })).toBeVisible();
   expect(writes).toEqual([]);

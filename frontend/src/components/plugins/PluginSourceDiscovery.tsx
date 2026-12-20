@@ -45,7 +45,7 @@ function entry(value:unknown):value is Entry {
     (p.require_signed===undefined || typeof p.require_signed==='boolean') && known(p.status,STATE) &&
     p.enabled===(p.status!=='upstream_disabled') && Array.isArray(p.releases) && p.releases.length<=32 && p.releases.every(release);
 }
-function parse(value:unknown):Feed | null {
+export function parsePluginDiscovery(value:unknown):Feed | null {
   const f=obj(value);
   if (!f || !known(f.feed_kind,KIND) ||
       (f.reported_revision!==undefined && (typeof f.reported_revision!=='number' || !Number.isSafeInteger(f.reported_revision) || f.reported_revision<0)) ||
@@ -60,15 +60,15 @@ export function discoverySummary(data:unknown) {
   return Array.isArray(packages) && packages.length<=200 ? packages.length : undefined;
 }
 
-export default function PluginSourceDiscovery({value,snapshotRevision,source,initialGroup='all'}:{value:unknown;snapshotRevision:number;source?:PluginSource;initialGroup?:CatalogFilter['group']}) {
+export default function PluginSourceDiscovery({value,snapshotRevision,source,initialGroup='all',entryId}:{value:unknown;snapshotRevision:number;source?:PluginSource;initialGroup?:CatalogFilter['group'];entryId?:string}) {
   const {t,i18n}=useTranslation();
   const [filter,setFilter]=useState<CatalogFilter>(() => ({...DEFAULT_CATALOG_FILTER,group:initialGroup}));
   const [openRelease,setOpenRelease]=useState('');
-  const feed=useMemo(()=>parse(value),[value]);
+  const feed=useMemo(()=>parsePluginDiscovery(value),[value]);
   if(!feed) return <p role="status">{t('无法读取上游发现结果；不会把未知数据用于安装。')}</p>;
   const hasCustody=feed.packages.some(p=>p.releases.some(r=>officialTarget(source,feed.feed_kind,p,r)!==null));
   const english=i18n?.language?.startsWith('en');
-  const rows=feed.packages.filter(p=>matchesPluginCatalog(filter,p.family,[
+  const rows=feed.packages.filter(p=>(!entryId || p.id === entryId) && matchesPluginCatalog(filter,p.family,[
     p.id,p.name,p.family,...p.releases.flatMap(r=>r.artifact?[r.release_ref,r.artifact.version]:[r.release_ref]),
   ]));
   return <>
@@ -81,7 +81,7 @@ export default function PluginSourceDiscovery({value,snapshotRevision,source,ini
     <PluginCatalogControls filter={filter} onChange={setFilter} searchLabel={t('筛选上游插件')} />
     {!rows.length && <p>{t('没有匹配的上游插件。')}</p>}
     <div className="plugin-center-entries">
-      {rows.map(p=><details key={p.id} className="plugin-center-entry">
+      {rows.map(p=><details key={p.id} className="plugin-center-entry" open={entryId ? true : undefined}>
         <summary><strong>{p.name}</strong>{p.name!==p.id && <> · <code>{p.id}</code></>}{' '}
           <PluginCatalogCategory category={p.family} />{' '}<Badge tone={p.status==='listed_only'?'neutral':'warning'}>{t(STATE[p.status])}</Badge>
         </summary>
