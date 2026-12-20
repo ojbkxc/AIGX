@@ -228,7 +228,7 @@
 }
 
 .login-page--minimal .login-oauth-icon,
-.login-page--minimal .login-oauth-icon-sm { width: 20px; height: 20px; }
+.login-page--minimal .login-oauth-icon-sm { width: 24px; height: 24px; }
 
 @media (max-width: 767px), (pointer: coarse) {
   .login-page--minimal .btn.login-oauth-btn { --oauth-size: 44px; }
