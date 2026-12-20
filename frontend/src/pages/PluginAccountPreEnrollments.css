@@ -36,3 +36,24 @@
 .plugin-account-pre-enrollments .plugin-account-catalog-tools select { max-inline-size: 100%; }
 .plugin-account-pre-enrollments .plugin-account-catalog-tools ul { margin: 4px 0; padding-inline-start: 16px; }
 .plugin-account-pre-enrollments .plugin-account-catalog-tools code { overflow-wrap: anywhere; }
+
+.plugin-account-pre-enrollments .plugin-account-review-counts { margin: 4px 0; font-size: 12px; }
+.plugin-account-pre-enrollments .plugin-account-model-choices { display: grid; gap: 4px; margin: 6px 0; }
+.plugin-account-pre-enrollments .plugin-account-model-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.plugin-account-pre-enrollments .plugin-account-alias-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.plugin-account-pre-enrollments .plugin-account-alias-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px;
+  border: 1px solid var(--border-color); border-radius: 999px; font-size: 11px; overflow-wrap: anywhere;
+}
+.plugin-account-pre-enrollments .plugin-account-alias-chip em { font-style: normal; color: var(--text-muted); }
+.plugin-account-pre-enrollments .plugin-account-alias-missing { font-size: 12px; color: var(--warning-color, #b45309); }
+.plugin-account-pre-enrollments .plugin-account-model-overview { margin: 8px 0; }
+.plugin-account-pre-enrollments .plugin-account-model-overview h3 { margin: 8px 0 4px; font-size: 13px; }
+.plugin-account-pre-enrollments .plugin-account-table-wrap { max-width: 100%; overflow-x: auto; }
+.plugin-account-pre-enrollments .plugin-account-model-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.plugin-account-pre-enrollments .plugin-account-model-table th,
+.plugin-account-pre-enrollments .plugin-account-model-table td {
+  padding: 4px 8px; border-bottom: 1px solid var(--border-color); text-align: left; vertical-align: top; overflow-wrap: anywhere;
+}
+.plugin-account-pre-enrollments .plugin-account-model-table th { color: var(--text-muted); font-weight: 500; white-space: nowrap; }
+.plugin-account-pre-enrollments .plugin-account-model-table code { font-size: 11px; }

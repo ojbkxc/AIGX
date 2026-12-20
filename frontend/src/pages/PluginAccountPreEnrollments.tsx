@@ -5,6 +5,8 @@ import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Select, SkeletonList, Textarea } from '../components/ui';
 import { object, request, PUBLICATION_BLOCKER_TEXT, ROUTE_REASON_TEXT, MODE_TEXT, readNetwork, routeReasonText, type RouteNetwork, type PublicationBlocker, type RouteReason } from '../api/pluginRouteNetwork';
 export { routeReasonText } from '../api/pluginRouteNetwork';
+import { CATALOG_STATE_TEXT, readPublicationBlockers, type CatalogState } from '../api/pluginAccountCatalog';
+export { readPublicationBlockers } from '../api/pluginAccountCatalog';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../api/pluginPreview';
 import { syncErrorLabel } from '../lib/pluginStatus';
 import './PluginAccountPreEnrollments.css';
@@ -46,14 +48,6 @@ function status(error: unknown): number | undefined {
   return typeof value === 'number' ? value : undefined;
 }
 
-const CATALOG_STATE_TEXT = {
-  not_staged: '尚未暂存',
-  draft: '草稿',
-  approved: '已审核',
-  revoked: '已撤回',
-} as const;
-type CatalogState = keyof typeof CATALOG_STATE_TEXT;
-
 const SYNC_STATE_TEXT = {
   manual: '手工暂存',
   fresh: '同步最新',
@@ -82,11 +76,6 @@ type Catalog = {
   publishedModels: PublishedModel[];
 };
 
-export function readPublicationBlockers(value: unknown): PublicationBlocker[] {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((reason): reason is PublicationBlocker =>
-    typeof reason === 'string' && Object.prototype.hasOwnProperty.call(PUBLICATION_BLOCKER_TEXT, reason)))];
-}
 const modelBytes = new TextEncoder();
 
 export function validIds(ids: string[]): boolean {
@@ -428,6 +417,35 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
   };
   const orderedSelected = draft ? draft.ids.filter(id => selected.includes(id)) : [];
   const parsedAliases = parseAliasLines(aliasInput);
+  const aliasesByModel = new Map<string, string[]>();
+  if (parsedAliases.valid) {
+    for (const binding of parsedAliases.aliases) {
+      const list = aliasesByModel.get(binding.model_id) ?? [];
+      list.push(binding.alias);
+      aliasesByModel.set(binding.model_id, list);
+    }
+  }
+  const summaryIds = draft ? [...new Set([
+    ...draft.ids,
+    ...draft.preflight.map(row => row.model_id),
+    ...draft.publishedModels.map(model => model.model_id),
+  ])] : [];
+  const routingHref = (publicModel: string) =>
+    `/routing?${new URLSearchParams({ tab: 'plugins', model: publicModel, fromCatalog: account.id })}`;
+  const fillDefaultAliases = () => {
+    if (busy || disabled || !draft || (aliasInput.trim() !== '' && !parsedAliases.valid)) return;
+    const next = [...(parsedAliases.valid ? parsedAliases.aliases : [])];
+    const covered = new Set(next.map(binding => binding.model_id));
+    for (const id of orderedSelected) {
+      if (!covered.has(id)) {
+        next.push({ alias: id, model_id: id });
+        covered.add(id);
+      }
+    }
+    setAliasInput(formatAliases(next));
+    setSyncConfirmed(false);
+    setBindConfirmed(false);
+  };
   const query = modelFilter.trim().toLowerCase();
   const aliasMatches = new Set(query ? parsedAliases.aliases.filter(binding => binding.alias.toLowerCase().includes(query)).map(binding => binding.model_id) : []);
   const visibleIds = (draft?.ids ?? []).filter(id => !query || id.toLowerCase().includes(query) || aliasMatches.has(id));
@@ -484,9 +502,45 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
         <div><dt>{t('草稿审核状态')}</dt><dd>{t(CATALOG_STATE_TEXT[draft.state])}</dd></div>
         <div><dt>{t('模型同步状态')}</dt><dd>{t(SYNC_STATE_TEXT[draft.syncState])}{draft.syncError && CATALOG_ERROR_CODES.has(draft.syncError) ? ` (${syncErrorLabel(draft.syncError, t)})` : ''}</dd></div>
         <div><dt>{t('路由快照版本')}</dt><dd>{draft.routeVersion}</dd></div>
-        <div><dt>{t('已发布模型')}</dt><dd>{draft.publishedModels.length === 0
-          ? t('无') : draft.publishedModels.map(model => <a className="me-2 underline" key={model.public_model} href={`/routing?${new URLSearchParams({ tab: 'plugins', model: model.public_model, fromCatalog: account.id })}`}>{model.public_model}</a>)}</dd></div>
       </dl>}
+      {draft && summaryIds.length > 0 && <div className="plugin-account-model-overview">
+        <h3>{t('模型审核与发布总览')}</h3>
+        <div className="plugin-account-table-wrap">
+          <table className="plugin-account-model-table" aria-label={t('模型审核与发布总览')}>
+            <thead>
+              <tr>
+                <th>{t('上游模型 id')}</th>
+                <th>{t('审核别名 / 公开名')}</th>
+                <th>{t('预演结论 / 原因')}</th>
+                <th>{t('是否已发布')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {summaryIds.map(id => {
+                const preflight = draft.preflight.find(row => row.model_id === id);
+                const published = draft.publishedModels.filter(model => model.model_id === id);
+                const approvedAliases = draft.approvedAliases.filter(binding => binding.model_id === id).map(binding => binding.alias);
+                const publicNames = [...new Set([
+                  ...approvedAliases,
+                  ...published.map(model => model.public_model),
+                ])];
+                const publishedNames = new Set(published.map(model => model.public_model));
+                return <tr key={id}>
+                  <td><code>{id}</code></td>
+                  <td>{publicNames.length === 0 ? t('无') : publicNames.map(alias =>
+                    publishedNames.has(alias)
+                      ? <a className="me-2 underline" key={alias} href={routingHref(alias)}>{alias}</a>
+                      : <code className="me-2" key={alias}>{alias}</code>)}</td>
+                  <td>{preflight
+                    ? (preflight.route_eligible ? t('可参与路由') : t(ROUTE_REASON_TEXT[preflight.reason]))
+                    : t('尚无预演结果')}</td>
+                  <td>{published.length > 0 ? t('已发布') : t('未发布')}</td>
+                </tr>;
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>}
       {draft && draft.preflight.length > 0 && <ul aria-label={t('逐模型路由预演')} className="plugin-account-preflight">
         {draft.preflight.map(row => <li key={row.model_id}>
           <code>{row.model_id}</code> — {row.route_eligible ? t('可参与路由') : t(ROUTE_REASON_TEXT[row.reason])}
@@ -548,6 +602,9 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
         {draft.ids.length > 0 && <fieldset className="plugin-account-review">
           <legend>{t('审核模型、别名与账号绑定')}</legend>
           <p>{t('选择允许的模型并填写公开别名（每行“公开别名 => 模型标识”）。')}</p>
+          <p className="plugin-account-review-counts">
+            {t('已选')} {orderedSelected.length} / {t('草稿')} {draft.ids.length} · {t('公开别名')} {parsedAliases.valid ? parsedAliases.aliases.length : 0} {t('条')}
+          </p>
           <label>{t('筛选此账号的模型或公开别名')}
             <input type="search" value={modelFilter} onChange={event => { setModelFilter(event.target.value); setBindConfirmed(false); }} />
           </label>
@@ -556,15 +613,33 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
           </p>}
           {query && visibleIds.length === 0 && <p>{t('没有匹配的模型。')}</p>}
           <div className="plugin-account-model-choices">
-            {visibleIds.map(id => <label key={id} className="inline-flex items-center gap-1">
-              <input
-                type="checkbox"
-                checked={selected.includes(id)}
-                disabled={busy || disabled}
-                onChange={event => toggleSelected(id, event.target.checked)}
-              />
-              <code>{id}</code>
-            </label>)}
+            {visibleIds.map(id => {
+              const aliases = aliasesByModel.get(id) ?? [];
+              const checked = selected.includes(id);
+              const missingAlias = (parsedAliases.valid || aliasInput.trim() === '') && aliases.length === 0;
+              return <div key={id} className="plugin-account-model-row">
+                <label className="inline-flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={busy || disabled}
+                    onChange={event => toggleSelected(id, event.target.checked)}
+                  />
+                  <code>{id}</code>
+                </label>
+                {aliases.length > 0
+                  ? <span className="plugin-account-alias-chips">{aliases.map(alias =>
+                    <span key={alias} className="plugin-account-alias-chip">
+                      <code>{alias}</code>
+                      {alias === id ? <em>{t('默认绑定')}</em> : null}
+                    </span>)}</span>
+                  : missingAlias
+                    ? <span className="plugin-account-alias-missing">{checked
+                      ? t('此模型无公开别名，保存后无法参与路由')
+                      : t('此模型无公开别名')}</span>
+                    : null}
+              </div>;
+            })}
           </div>
           <Textarea
             label={t('模型别名绑定（每行：公开别名 => 模型标识）')}
@@ -577,6 +652,11 @@ function AccountCatalogEditor({ account, disabled, onGone }: {
             rows={3}
             spellCheck={false}
           />
+          <Button variant="outline" size="sm"
+            disabled={busy || disabled || orderedSelected.length === 0 || (aliasInput.trim() !== '' && !parsedAliases.valid) || draft.revision >= CATALOG_LIMITS.revision}
+            onClick={fillDefaultAliases}>
+            {t('为无别名的已选模型生成默认别名')}
+          </Button>
           <label className="inline-flex items-start gap-1">
             <input
               type="checkbox"
@@ -814,7 +894,7 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
   return (
     <Card className="plugin-account-pre-enrollments">
       <h2 ref={title} tabIndex={-1}>{t('插件账号预登记')}</h2>
-      <p>{t('这里只保存账号预登记，不验证发布者签名，不保存凭据，也不会运行插件或接入路由。')}</p>
+      <p>{t('这里管理账号预登记（不验证发布者签名、不保存凭据）、模型草稿审核发布与路由网络；预登记本身不会运行插件或接入路由。')}</p>
       <div role="status" aria-live="polite">{notice}</div>
       {state.kind === 'loading' && <SkeletonList rows={3} />}
       {state.kind === 'disabled' && <p>{t('当前部署未启用本地账号预登记。')}</p>}

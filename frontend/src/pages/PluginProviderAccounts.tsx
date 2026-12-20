@@ -6,6 +6,8 @@ import { PluginProviderAccountExplorer } from '../components/plugins/PluginProvi
 import { Button, Card, Select, SkeletonList } from '../components/ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../api/pluginPreview';
+import { CATALOG_STATE_TEXT, readCatalogSummary, type CatalogSummary } from '../api/pluginAccountCatalog';
+import { PUBLICATION_BLOCKER_TEXT } from '../api/pluginRouteNetwork';
 
 const PATH = '/api/plugins/provider-accounts';
 const PRE_ENROLLMENTS = '/api/plugins/accounts/pre-enrollments';
@@ -157,6 +159,76 @@ const DISPATCH_REASON_TEXT: Record<string, string> = {
   account_not_found: '账号不存在或不属于当前租户',
   generation_stale: '账号代次已变化',
 };
+
+type CatalogSummaryState =
+  | { kind: 'loading' }
+  | { kind: 'ready'; summary: CatalogSummary }
+  | { kind: 'missing' }
+  | { kind: 'conflict' }
+  | { kind: 'disabled' }
+  | { kind: 'error' };
+
+function CatalogSummaryBox({ catalogId, state, disabled, onLoad }: {
+  catalogId: string;
+  state: CatalogSummaryState | undefined;
+  disabled: boolean;
+  onLoad: (refresh?: boolean) => void;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const summary = state?.kind === 'ready' ? state.summary : null;
+  return (
+    <div className="plugin-provider-catalog-summary basis-full min-w-0 text-sm">
+      {!state && (
+        <Button variant="outline" size="sm" disabled={disabled} onClick={() => onLoad(false)}>
+          {t('读取模型目录摘要')}
+        </Button>
+      )}
+      {state?.kind === 'loading' && <p>{t('正在读取模型目录摘要…')}</p>}
+      {state?.kind === 'missing' && (
+        <p role="alert">
+          {t('未找到关联的预登记账号或模型目录。')}{' '}
+          <Button variant="outline" size="sm" disabled={disabled} onClick={() => onLoad(true)}>{t('重试')}</Button>
+        </p>
+      )}
+      {state?.kind === 'conflict' && (
+        <p role="alert">
+          {t('预登记账号已撤销或状态已变化，无法读取模型目录。')}{' '}
+          <Button variant="outline" size="sm" disabled={disabled} onClick={() => onLoad(true)}>{t('重试')}</Button>
+        </p>
+      )}
+      {state?.kind === 'disabled' && <p>{t('当前部署未启用本地模型目录。')}</p>}
+      {state?.kind === 'error' && (
+        <p role="alert">
+          {t('无法读取模型目录摘要。')}{' '}
+          <Button variant="outline" size="sm" disabled={disabled} onClick={() => onLoad(true)}>{t('重试')}</Button>
+        </p>
+      )}
+      {summary && <>
+        <dl className="my-1 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          <div><dt className="inline">{t('模型目录状态')}：</dt><dd className="inline">{t(CATALOG_STATE_TEXT[summary.state])}</dd></div>
+          <div><dt className="inline">{t('草稿模型')}：</dt><dd className="inline">{summary.modelCount}</dd></div>
+          <div><dt className="inline">{t('已审核模型')}：</dt><dd className="inline">{summary.approvedModelCount}</dd></div>
+          <div><dt className="inline">{t('公开别名')}：</dt><dd className="inline">{summary.aliasCount}</dd></div>
+          <div><dt className="inline">{t('已发布公开模型')}：</dt><dd className="inline">{summary.publishedModelCount}</dd></div>
+        </dl>
+        {summary.modelCount === 0 && <p>{t('尚未暂存模型草稿。')}</p>}
+        {summary.publishedModels.length > 0 && <p>
+          {t('已发布公开名：')}
+          {summary.publishedModels.map(model => (
+            <a className="me-2 underline" key={model.public_model}
+              href={`/routing?${new URLSearchParams({ tab: 'plugins', model: model.public_model, fromCatalog: catalogId })}`}>
+              {model.public_model}
+            </a>
+          ))}
+        </p>}
+        {summary.blockers.length > 0 && <p>
+          {t('发布阻塞：')}{summary.blockers.map(reason => t(PUBLICATION_BLOCKER_TEXT[reason])).join('；')}
+        </p>}
+        <Button variant="outline" size="sm" disabled={disabled} onClick={() => onLoad(true)}>{t('刷新目录摘要')}</Button>
+      </>}
+    </div>
+  );
+}
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -733,11 +805,40 @@ export default function PluginProviderAccounts(): JSX.Element {
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
   const [methodsFor, setMethodsFor] = useState<{ accountId: string; revision: number; generation: number; methods: LoginMethodInfo[] } | null>(null);
+  const [catalogSummaries, setCatalogSummaries] = useState<Record<string, CatalogSummaryState>>({});
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const controller = useRef<AbortController | null>(null);
   const working = useRef(false);
   const refreshed = useRef(0);
   const createGeneration = useRef(0);
+  const catalogInflight = useRef(new Set<string>());
+
+  const loadCatalogSummary = async (catalogId: string, refresh = false) => {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted || catalogInflight.current.has(catalogId)) return;
+    if (!refresh && catalogSummaries[catalogId]?.kind === 'ready') return;
+    catalogInflight.current.add(catalogId);
+    setCatalogSummaries(previous => ({ ...previous, [catalogId]: { kind: 'loading' } }));
+    try {
+      const data = await request(signal, `/api/plugins/accounts/pre-enrollments/${encodeURIComponent(catalogId)}/catalog`);
+      const summary = readCatalogSummary(data.catalog, catalogId);
+      if (!signal.aborted) {
+        setCatalogSummaries(previous => ({ ...previous, [catalogId]: { kind: 'ready', summary } }));
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      const code = status(error);
+      setCatalogSummaries(previous => ({
+        ...previous,
+        [catalogId]: code === 404 ? { kind: 'missing' }
+          : code === 409 ? { kind: 'conflict' }
+            : code === 503 ? { kind: 'disabled' }
+              : { kind: 'error' },
+      }));
+    } finally {
+      catalogInflight.current.delete(catalogId);
+    }
+  };
 
   const reload = useCallback(async (signal: AbortSignal) => {
     const generation = ++refreshed.current;
@@ -1199,7 +1300,15 @@ export default function PluginProviderAccounts(): JSX.Element {
                   </dl>
                 </details>
                 {account.pre_enroll_account_id
-                  ? <a href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看此账号的模型')}</a>
+                  ? <>
+                      <a href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看此账号的模型')}</a>
+                      <CatalogSummaryBox
+                        catalogId={account.pre_enroll_account_id}
+                        state={catalogSummaries[account.pre_enroll_account_id]}
+                        disabled={pending}
+                        onLoad={refresh => void loadCatalogSummary(account.pre_enroll_account_id!, refresh)}
+                      />
+                    </>
                   : <span>{t('未关联模型目录')}</span>}
                 {canLinkPrivateCatalog(account) && (
                   <Button variant="outline" size="sm" disabled={pending} onClick={() => confirmLinkPrivateCatalog(account)}>
