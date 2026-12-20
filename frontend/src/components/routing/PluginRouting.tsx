@@ -131,15 +131,16 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
         </p>}
         {!selected ? <p>{t('没有与此别名匹配的已审核模型。')}</p> : [true,false].map(ok => <div key={String(ok)}>
           <h4>{ok ? t('可参与路由') : t('已排除')} ({matched.filter(c => c.eligible === ok).length})</h4>
-          <ul>{matched.filter(c => c.eligible === ok).map(c => <li key={JSON.stringify([c.channel_id,c.account_id,c.model_id])}>
+          <ul className="pr-candidates">{matched.filter(c => c.eligible === ok).map(c => <li key={JSON.stringify([c.channel_id,c.account_id,c.model_id])} className={`pr-candidate${c.eligible ? ' is-eligible' : ' is-excluded'}`}>
+            {c.role && <span className={`pr-role-tag${c.role === 'primary' ? ' is-primary' : ''}`}>{c.role === 'primary' ? t('主') : t('备')}</span>}
             <strong>{c.public_model || c.model_id}</strong>
             {c.public_model && c.public_model !== c.model_id && <> · {t('上游模型')} <code>{c.model_id}</code></>}
             {' · '}{c.plugin_id}@{c.plugin_version}<br/>
             <small title={c.account_id}>{t('账号')}：{labels.get(c.account_id) ?? c.account_id} · {c.channel_name || t('未绑定渠道')}</small>
             {c.account_id === focusedCatalog && <span> · {t('来源账号')}</span>}
             {labels.has(c.account_id) && <div><Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts',account:c.account_id})}`}>{t('查看此账号的模型')}</Link>{' · '}<Link to={`/channels/checkins?${new URLSearchParams({account:c.account_id})}`}>{t('签到记录')}</Link></div>}
-            {c.role && <div>{c.role === 'primary' ? t('主') : t('备')} · {t('优先级')} {c.priority} · {t('权重')} {c.weight}</div>}
-            {!ok && <div>{t(routeReasonText(c.reason))} <code>{c.reason}</code></div>}
+            {c.role && <div className="pr-candidate-meta">{t('优先级')} {c.priority} · {t('权重')} {c.weight}</div>}
+            {!ok && <div className="pr-candidate-reason">{t(routeReasonText(c.reason))} <code>{c.reason}</code></div>}
           </li>)}</ul>
         </div>)}
       </section><section><div className="pr-head"><h3>{t('路由渠道与账号')}</h3>
@@ -149,6 +150,13 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
           <small>{c.accounts.length} {t('账号')} · {t('版本')} {c.revision}</small>{' '}
           <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => edit(fromChannel(c))}>{t('编辑该渠道')}</Button>{' '}
           <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => {setNotice('');setHistoryId(c.channel_id);}}>{t('版本记录')}</Button>
+          {c.accounts.length > 0 && <div className="pr-account-list" aria-label={t('主备账号')}>
+            {c.accounts.map(a => <span key={a.account_id} className={`pr-account-chip${a.role === 'primary' ? ' is-primary' : ''}`}>
+              <span className={`pr-role-tag${a.role === 'primary' ? ' is-primary' : ''}`}>{a.role === 'primary' ? t('主') : t('备')}</span>
+              <span className="pr-account-name" title={a.account_id}>{labels.get(a.account_id) ?? a.account_id}</span>
+              <small>{t('优先级')} {a.priority} · {t('权重')} {a.weight}{a.available === false ? ` · ${t('不可用')}` : ''}</small>
+            </span>)}
+          </div>}
         </div>)}
         {historyChannel && <RouteHistory key={historyId+':'+network.route_version} channel={historyChannel} routeVersion={network.route_version}
           labels={labels} onClose={() => setHistoryId('')} onReload={() => {setNetwork(null);setReload(x=>x+1);}}

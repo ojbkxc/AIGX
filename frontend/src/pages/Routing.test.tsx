@@ -1188,4 +1188,117 @@ describe('Routing 页冒烟', () => {
     await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(1));
     expect(container.querySelector('.rt-replay-item')?.textContent).toContain('inflight-30');
   });
+
+  it('当前生效配置只读已保存快照，主备候选链与 rail 分组标签可见', async () => {
+    const { container } = renderRouting();
+    await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
+
+    // rail 分组标签：默认规则 / 模型路由 / 自定义路由组（不再只有散落的条目）
+    const railTitles = Array.from(container.querySelectorAll('.rt-rail-group-title')).map((el) => el.textContent);
+    expect(railTitles.some((text) => text?.includes('默认规则'))).toBe(true);
+    expect(railTitles.some((text) => text?.includes('模型路由') && text?.includes('1'))).toBe(true);
+    expect(railTitles.some((text) => text?.includes('自定义路由组') && text?.includes('1'))).toBe(true);
+
+    // 全局默认作用域的默认生效快照（enabled=true）
+    const summary = screen.getByRole('region', { name: '当前生效配置' });
+    expect(summary.textContent).toContain('已保存并生效');
+    expect(summary.textContent).toContain('多规则已启用');
+    expect(summary.textContent).toContain('版本 {{revision}}');
+    expect(summary.textContent).not.toContain('草稿未保存');
+    const grid = summary.querySelector('.rt-active-grid')?.textContent ?? '';
+    expect(grid).toContain('全局默认');
+    expect(grid).toContain('加权随机');
+    expect(grid).toContain('自动');
+    expect(grid).toContain('会话粘滞 > 消耗顺序');
+    expect(summary.textContent).toContain('当前作用域没有引用路由组；请求按候选渠道顺序选路。');
+
+    // 移动端快速切换作用域的选项覆盖模型 / 路由组 / 高级规则
+    const quick = screen.getByRole('combobox', { name: '快速切换路由作用域' }) as HTMLSelectElement;
+    expect(quick.value).toBe('global');
+    const optionValues = Array.from(quick.options).map((option) => option.value);
+    expect(optionValues).toEqual(expect.arrayContaining(['global', 'm:gpt-4o', 'g:g1', 'errors']));
+  });
+
+  it('快速切换作用域后展示已保存策略与主备候选链，草稿只标记不改写生效值', async () => {
+    const { container } = renderRouting();
+    await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
+    const quick = screen.getByRole('combobox', { name: '快速切换路由作用域' }) as HTMLSelectElement;
+
+    // 模型级：已保存 strategy=ranked，默认组 g1 → 主备候选链来自已保存组
+    fireEvent.change(quick, { target: { value: 'm:gpt-4o' } });
+    let summary = screen.getByRole('region', { name: '当前生效配置' });
+    expect(summary.querySelector('.rt-active-grid')?.textContent).toContain('gpt-4o');
+    expect(summary.querySelector('.rt-active-grid')?.textContent).toContain('多因子调度');
+    expect(summary.querySelector('.rt-active-grid')?.textContent).toContain('模型覆盖字段');
+    expect(summary.querySelector('.rt-active-grid')?.textContent).toContain('{{n}} 项');
+    expect(summary.textContent).toContain('路由组 {{name}}');
+    const chain = summary.querySelector('.rt-candidate-chain');
+    expect(chain?.getAttribute('aria-label')).toBe('主备候选顺序');
+    expect(chain?.textContent).toContain('首选');
+    expect(chain?.textContent).toContain('openai');
+    expect(chain?.textContent).toContain('gpt-4o-2024-08-06');
+    expect(chain?.querySelector('.rt-candidate-node.is-primary')).toBeTruthy();
+
+    // 编辑草稿（清空某字段）：摘要提示草稿未保存，但生效策略仍是已保存的 ranked
+    const clearBtns = Array.from(container.querySelectorAll('.rt-workspace-editor .rt-seg button')).filter(
+      (b) => b.textContent === '清空',
+    );
+    expect(clearBtns.length).toBeGreaterThan(0);
+    fireEvent.click(clearBtns[0]);
+    await waitFor(() => expect(summary.textContent).toContain('草稿未保存'));
+    expect(summary.textContent).toContain('当前生效的仍是已保存配置，保存后下一请求生效。');
+    expect(summary.querySelector('.rt-active-grid')?.textContent).toContain('多因子调度');
+
+    // 路由组作用域：组内覆盖取已保存组的三态值（组内轮询 / 会话内）
+    fireEvent.change(quick, { target: { value: 'g:g1' } });
+    summary = screen.getByRole('region', { name: '当前生效配置' });
+    const grid = summary.querySelector('.rt-active-grid')?.textContent ?? '';
+    expect(grid).toContain('快速组');
+    expect(grid).toContain('组内覆盖');
+    expect(grid).toContain('组内轮询');
+    expect(grid).toContain('会话内');
+    expect(summary.textContent).toContain('路由组 {{name}}');
+    expect(summary.querySelector('.rt-candidate-chain')?.textContent).toContain('openai');
+
+    // 切到高级规则（错误处理）时不再展示配置画布的「当前生效配置」摘要
+    fireEvent.change(quick, { target: { value: 'errors' } });
+    await waitFor(() => expect(screen.queryByRole('region', { name: '当前生效配置' })).toBeNull());
+    expect(quick.value).toBe('errors');
+  });
+
+  it('候选预演卡片标出首选 / 备选 n 与顺位', async () => {
+    renderRouting();
+    await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
+    apiMock.getRoutingQueue.mockResolvedValueOnce({
+      success: true,
+      data: {
+        strategy: 'ranked',
+        sticky: 'auto',
+        model: 'gpt-4o',
+        pickedId: 'c1',
+        ordered: [
+          { id: 'c1', name: '渠道一', provider: 'openai', state: 'closed' },
+          { id: 'c2', name: '渠道二', provider: 'zai', state: 'closed' },
+        ],
+        blocked: [],
+        profilesEnabled: true,
+        appliedLayers: ['global'],
+        skipped: { provider_not_allowed: 0, provider_disabled: 0 },
+      },
+    });
+    const preview = screen.getByRole('region', { name: '已保存配置的候选预演' });
+    const input = within(preview).getByRole('textbox', { name: '输入模型名（请求名），如 gpt-4o' });
+    fireEvent.change(input, { target: { value: 'gpt-4o' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(preview.querySelectorAll('.rt-candidate')).toHaveLength(2));
+    const cards = Array.from(preview.querySelectorAll('.rt-candidate'));
+    expect(cards[0].classList.contains('is-primary')).toBe(true);
+    expect(cards[0].textContent).toContain('首选');
+    expect(cards[0].textContent).toContain('渠道一');
+    expect(cards[0].querySelector('.rt-candidate-rank')?.textContent).toBe('1');
+    expect(cards[1].classList.contains('is-primary')).toBe(false);
+    expect(cards[1].textContent).toContain('备选 {{n}}');
+    expect(cards[1].textContent).toContain('渠道二');
+    expect(cards[1].querySelector('.rt-candidate-rank')?.textContent).toBe('2');
+  });
 });

@@ -11,6 +11,7 @@ import { useToast } from '../components/Toast';
 import { SkeletonList, Switch } from '../components/ui';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
+import SettingsMobileSaveBar, { type MobileSaveAction } from '../components/SettingsMobileSaveBar';
 import CheckinSettingsCard from '../components/CheckinSettingsCard';
 import { useThemeMode, applyTheme, type ThemeMode } from '../lib/theme';
 import { getZoom, applyZoom, ZOOM_LEVELS } from '../lib/zoom';
@@ -223,6 +224,7 @@ function SettingsSearch({ onSelect }: { onSelect: (result: SettingsSearchResult)
 
   const select = (result: SettingsSearchResult): void => {
     setSearchQuery('');
+    searchInputRef.current?.blur();
     onSelect(result);
   };
 
@@ -418,12 +420,14 @@ export default function Settings() {
   // 逐行增删的编辑器对几个域名来说太啰嗦。
   const [emailWlEnabled, setEmailWlEnabled] = useState(false);
   const [emailWlText, setEmailWlText] = useState('');
+  const [emailWlSaved, setEmailWlSaved] = useState<{ enabled: boolean; text: string } | null>(null);
   const [emailWlLoading, setEmailWlLoading] = useState(false);
   const [emailWlSaving, setEmailWlSaving] = useState(false);
 
   // ── 汇率（USD 基准，CNY 可编辑）──
   const [fxRate, setFxRate] = useState('');
   const [fxSaved, setFxSaved] = useState('');
+  const [fxTouched, setFxTouched] = useState(false);
   const [fxLoading, setFxLoading] = useState(false);
   const [fxSaving, setFxSaving] = useState(false);
   const [fxError, setFxError] = useState('');
@@ -468,6 +472,7 @@ export default function Settings() {
           : String(DEFAULT_FX_RATE_CNY);
       setFxRate(shown);
       setFxSaved(configured ? shown : '');
+      setFxTouched(false);
     } catch (err) {
       setFxError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -519,8 +524,11 @@ export default function Settings() {
       const suffix = Array.isArray(d?.email_whitelist_suffix)
         ? (d.email_whitelist_suffix as string[]).map((s) => String(s).trim()).filter((s) => s !== '')
         : [];
-      setEmailWlEnabled(Boolean(d?.email_whitelist_enable));
-      setEmailWlText(suffix.join(','));
+      const enabled = Boolean(d?.email_whitelist_enable);
+      const text = suffix.join(',');
+      setEmailWlEnabled(enabled);
+      setEmailWlText(text);
+      setEmailWlSaved({ enabled, text });
     } catch {
       // 邮箱白名单未启用或加载失败，静默处理（区块照常渲染，默认关闭）
     } finally {
@@ -550,6 +558,7 @@ export default function Settings() {
       });
       // 回填规范化后的文本，让用户看到最终生效的形态（去重、去 @、小写）
       setEmailWlText(domains.join(','));
+      setEmailWlSaved({ enabled: emailWlEnabled, text: domains.join(',') });
       addToast(t('邮箱白名单已保存，下一个注册立即生效'));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -679,8 +688,64 @@ export default function Settings() {
 
   if (loading || destination) return <SkeletonList rows={6} />;
 
+  // 移动端底部保存栏：仅列出当前确有未保存改动、且按钮本身可保存的项。
+  // 不改动任何保存/校验路径，只是把页面上已有的保存按钮镜像到底部固定栏。
+  const scopeDirty = (scope: LimitScope): boolean =>
+    limitsReady && LIMIT_RULES[scope].some(({ field }) => limits[field].trim() !== savedLimits![field].trim());
+  const timeoutDirty = limitsReady && savedTimeouts !== null
+    && TIMEOUT_FIELDS.some(({ field }) => timeouts[field].trim() !== savedTimeouts[field].trim());
+  const fxMobileDirty = fxTouched && fxDirty;
+  const emailWlDirty = emailWlSaved !== null
+    && (emailWlEnabled !== emailWlSaved.enabled || emailWlText.trim() !== emailWlSaved.text);
+  const mobileSaveActions: MobileSaveAction[] = [];
+  if (scopeDirty('quota')) {
+    mobileSaveActions.push({
+      key: 'quota',
+      label: t('保存使用限额'),
+      onSave: () => void saveLimits('quota'),
+      busy: savingScope === 'quota',
+      disabled: !limitsReady || savingScope !== null || timeoutSaving,
+    });
+  }
+  if (timeoutDirty) {
+    mobileSaveActions.push({
+      key: 'timeout',
+      label: t('保存超时'),
+      onSave: () => void saveTimeouts(),
+      busy: timeoutSaving,
+      disabled: !limitsReady || timeoutSaving || savingScope !== null,
+    });
+  }
+  if (scopeDirty('body')) {
+    mobileSaveActions.push({
+      key: 'body',
+      label: t('保存请求体上限'),
+      onSave: () => void saveLimits('body'),
+      busy: savingScope === 'body',
+      disabled: !limitsReady || savingScope !== null || timeoutSaving,
+    });
+  }
+  if (fxMobileDirty) {
+    mobileSaveActions.push({
+      key: 'fx',
+      label: t('保存汇率'),
+      onSave: () => void handleSaveExchangeRate(),
+      busy: fxSaving,
+      disabled: fxSaving || fxLoading || !fxDirty,
+    });
+  }
+  if (emailWlDirty) {
+    mobileSaveActions.push({
+      key: 'email-whitelist',
+      label: t('保存邮箱白名单'),
+      onSave: () => void handleEmailWhitelistSave(),
+      busy: emailWlSaving,
+      disabled: emailWlSaving,
+    });
+  }
+
   return (
-    <div>
+    <div className={mobileSaveActions.length ? 'settings-page settings-page--dirty' : 'settings-page'}>
       <PageHeader
         title={t('系统设置')}
         subtitle={t('管理站点、网关和安全配置。也可以直接搜索设置项。')}
@@ -780,7 +845,7 @@ export default function Settings() {
                       placeholder={t('未配置')}
                       value={fxRate}
                       disabled={fxLoading || fxSaving}
-                      onChange={(e) => setFxRate(e.target.value)}
+                      onChange={(e) => { setFxRate(e.target.value); setFxTouched(true); }}
                     />
                     <span className="form-hint">
                       {fxSaved
@@ -1202,6 +1267,7 @@ export default function Settings() {
 
         </div>
       </div>
+      <SettingsMobileSaveBar actions={mobileSaveActions} />
     </div>
   );
 }
