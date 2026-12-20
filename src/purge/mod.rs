@@ -949,13 +949,13 @@ pub fn record_synonym_hit() {
     bump_with(&STAT_SYNONYM_HITS, EventKind::SynonymHits);
 }
 
+/// 测试内串行化自动预设计数：某些用例在持有该锁期间会调用
+/// `record_auto_preset_hit()`（例如 `preset_already_present_is_still_recorded_and_counted`
+/// 持有锁再走 `apply_request`），所以这里必须是可重入锁；普通 `Mutex` 会自锁死。
 #[cfg(test)]
-fn auto_preset_stat_lock() -> std::sync::MutexGuard<'static, ()> {
-    use std::sync::{Mutex, OnceLock};
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn auto_preset_stat_lock() -> parking_lot::ReentrantMutexGuard<'static, ()> {
+    static LOCK: parking_lot::ReentrantMutex<()> = parking_lot::const_reentrant_mutex(());
+    LOCK.lock()
 }
 
 pub fn record_auto_preset_hit() {
