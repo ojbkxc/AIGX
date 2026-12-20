@@ -48,8 +48,10 @@ export function PluginProviderGallery({
   useEffect(() => setTier('all'), [active])
   const [trusted, setTrusted] = useState(false)
   const [install, setInstall] = useState<InstallFilter>('all')
-  const [search, setSearch] = useState(searchSeed ?? '')
-  useEffect(() => { if (searchSeed) setSearch(searchSeed) }, [searchSeed])
+  // A broken deep link can suggest a search, but never owns the user's input.
+  // Removing the link via history removes its suggestion, not manual input.
+  const [manualSearch, setSearch] = useState<string | null>(null)
+  const search = manualSearch ?? searchSeed ?? ''
   const [view, setView] = useState<'cards' | 'rows'>('cards')
   const [pageSize, setPageSize] = useState(48)
   useEffect(() => setPageSize(48), [active, tier, trusted, install, search])

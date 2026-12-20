@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import AsyncCheckinProgress, { type BatchMonitor } from '../components/AsyncCheckinProgress';
@@ -36,6 +36,9 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
   const account = params.get('account');
   const batch = params.get('batch');
   const historyView = params.get('tab') === 'history';
+  // The history list and its account drill-down use the same admin index.
+  // The selected account component fetches its detail independently.
+  const indexAccount = historyView ? null : account;
   const plansView = params.get('tab') === 'plans';
   const pinned = batch !== null && !account && !historyView && !plansView;
   const overviewLink = plansView ? '/channels/checkins?tab=plans' : historyView ? '/channels/checkins?tab=history' : '/channels/checkins';
@@ -46,6 +49,12 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
   const [plugin, setPlugin] = useState('');
   const [failed, setFailed] = useState(false);
   const [generation, reload] = useState(0);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const selected = index?.accounts.find(row => row.account_id === account);
+  const selectedAccountId = selected?.account_id;
+  useEffect(() => {
+    if (historyView && selectedAccountId) detailHeading.current?.focus();
+  }, [historyView, selectedAccountId]);
   useEffect(() => {
     if (pinned) return;
     const controller = new AbortController();
@@ -55,13 +64,12 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
       if (!controller.signal.aborted) setIndex(value);
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [generation, account, pinned]);
+  }, [generation, indexAccount, pinned]);
   if (pinned) return <div className="space-y-4">
     <Link to="/channels/checkins">{t('返回上游签到总览')}</Link>
     <h1>{t('上游签到')}</h1>
     <AsyncCheckinProgress monitor={batchMonitor} batchId={batch}/>
   </div>;
-  const selected = index?.accounts.find(row => row.account_id === account);
   const plugins = [...new Set(index?.accounts.map(row => row.plugin_id))].sort();
   const activePlugin = plugins.includes(plugin) ? plugin : '';
   const filter = query.trim().toLowerCase();
@@ -82,19 +90,18 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
     </nav>}
     <p>{t('仅管理员管理上游账号的签到，与客户每日领额度签到完全分离。')}</p>
     <Button variant="outline" size="sm" onClick={() => reload(n => n + 1)}>{t('刷新')}</Button>
-    {failed ? <p role="alert">{t('无法读取上游签到状态。')}</p> : !index ? <SkeletonList rows={2} /> :
+    {failed ? <p role="alert">{t('无法读取上游签到状态。')}</p> : !index ? <SkeletonList rows={2} /> : historyView && !account ? null :
       <Card>
         {!index.hostAvailable && <p role="status">{t('运行器未就绪：不会执行签到')}</p>}
         {account ? selected ? <>
-          <h2>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
+          <h2 ref={detailHeading} tabIndex={historyView ? -1 : undefined}>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
           <nav aria-label={t('返回')} className="flex flex-wrap gap-3 py-2">
-            <Link className="underline" to={overviewLink}>{t('返回上游签到总览')}</Link>
+            <Link className="underline" to={overviewLink}>{historyView ? t('返回签到记录') : t('返回上游签到总览')}</Link>
             <Link className="underline" to="/channels/checkins#batch-progress">{t('返回批次进度')}</Link>
             {batch && <Link className="underline" to={`/channels/checkins?batch=${encodeURIComponent(batch)}#batch-progress`}>{t('返回批次 {{id}}', { id: batch })}</Link>}
           </nav>
-          <PluginAccountCheckin key={selected.account_id} accountId={selected.account_id} standalone showPlan={plansView} hostAvailable={index.hostAvailable} />
+          <PluginAccountCheckin key={selected.account_id} accountId={selected.account_id} standalone showPlan={plansView} showHistory={historyView} hostAvailable={index.hostAvailable} />
         </> : <p role="alert">{t('未找到该上游账号。')}</p> :
-        historyView ? <CheckinRetainedHistory plugins={plugins} /> :
         index.accounts.length === 0 ? <p>{t('暂无上游签到账号。')}</p> :
         plansView ? <ul className="divide-y">
           {index.accounts.map(row => <li key={row.account_id} className="flex flex-wrap items-center gap-3 py-3">
@@ -139,5 +146,12 @@ export default function UpstreamCheckins({ batchMonitor }: { batchMonitor?: Batc
         </>;}}</CheckinBatch>
         </>}
       </Card>}
+    {/* Keep the read-only history and its loaded pages mounted across account drill-down. */}
+    {historyView && <div hidden={!!account || failed || !index}>
+      <Card>
+        {index && !index.hostAvailable && <p role="status">{t('运行器未就绪：不会执行签到')}</p>}
+        <CheckinRetainedHistory key={generation} plugins={plugins} visible={!account && !failed && !!index} />
+      </Card>
+    </div>}
   </div>;
 }

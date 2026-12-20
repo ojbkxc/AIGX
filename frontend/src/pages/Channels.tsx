@@ -1324,6 +1324,8 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   const [chFilters] = useState(() => normalizeChannelFilters(getFilter<Record<string, string>>(
     LS_FILTERS, { state: 'all', kind: 'all', type: 'all', sort: 'default', search: '' },
   )));
+  // ListPage remounts the results on each filter request. Restore the last toggle.
+  const [filtersOpen, setFiltersOpen] = useState(() => !window.matchMedia?.('(max-width: 767px)').matches);
   const [search, setSearch] = useState<string>(chFilters.search || '');
   const [stateFilter, setStateFilter] = useState<ChStateFilter>(chFilters.state);
   const [kindFilter, setKindFilter] = useState<ChKindFilter>(chFilters.kind);
@@ -2619,6 +2621,8 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
           />
           {/* 筛选/排序分段（对齐模型管理页 mm-filters） */}
           <FilterDisclosure
+            defaultOpen={filtersOpen}
+            onOpenChange={setFiltersOpen}
             onResetAdvanced={() => {
               setStateFilter('all');
               setKindFilter('all');

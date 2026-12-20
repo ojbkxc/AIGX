@@ -48,7 +48,7 @@ async function query(q:URLSearchParams,signal:AbortSignal){
   return parse(json.data);
 }
 function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
-export default function CheckinRetainedHistory({plugins}:{plugins:string[]}){
+export default function CheckinRetainedHistory({plugins,visible=true}:{plugins:string[];visible?:boolean}){
   const {t}=useTranslation();
   const [plugin,setPlugin]=useState('');
   const [source,setSource]=useState('');
@@ -61,6 +61,15 @@ export default function CheckinRetainedHistory({plugins}:{plugins:string[]}){
   const [error,setError]=useState('');
   const inflight=useRef<AbortController|null>(null);
   useEffect(()=>()=>inflight.current?.abort(),[]);
+  const lastRecordLink=useRef<HTMLAnchorElement|null>(null);
+  useEffect(()=>{
+    if(!visible)return;
+    const link=lastRecordLink.current;
+    lastRecordLink.current=null;
+    if(!link?.isConnected)return;
+    link.focus({preventScroll:true});
+    link.scrollIntoView?.({block:'nearest'});
+  },[visible]);
   const labels:Record<string,string>={
     confirmed:t('已确认签到成功'),rejected:t('上游拒绝'),unconfirmed:t('结果待核对（不会自动补签）'),
     already_claimed:t('当日已有记录（未重复发起）'),claimed:t('已占用当日签到名额'),dispatched:t('已发起一次签到'),
@@ -127,7 +136,8 @@ export default function CheckinRetainedHistory({plugins}:{plugins:string[]}){
         {!page.rows.length&&<p>{t('筛选范围内没有已保留的签到记录。')}</p>}
         <ul className="divide-y">{page.rows.map(r=><li key={eventKey(r)} className="flex flex-wrap items-center gap-2 py-2">
           <time dateTime={new Date(r.event.at_utc_ms).toISOString()}>{new Date(r.event.at_utc_ms).toISOString().slice(0,16).replace('T',' ')} UTC</time>
-          <Link className="break-all underline" to={'?tab=history&account='+encodeURIComponent(r.account_id)}>{r.current_plugin_id} · {r.account_id}</Link>
+          <Link className="break-all underline" to={'?tab=history&account='+encodeURIComponent(r.account_id)}
+            onClick={e=>{if(e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey)lastRecordLink.current=e.currentTarget;}}>{r.current_plugin_id} · {r.account_id}</Link>
           <span>{r.event.trigger==='manual'?t('手动签到'):r.event.trigger==='scheduled'?t('定时计划'):t('配置变更')}</span>
           <span>{Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}</span>
           {r.event.occurrence_day&&<span>{t('账号本地日期')} {r.event.occurrence_day}</span>}

@@ -30,3 +30,21 @@ it('does not silently broaden a selected supplier when a refresh removes it', ()
   rerender(view([]));
   expect(screen.getByText('暂无插件上游账号。')).toBeTruthy();
 });
+
+it('keeps supplier selection while collapsed and lets mobile users reset it', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  try {
+    render(view(accounts));
+    const toggle = screen.getByRole('button', { name: '筛选' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByRole('combobox', { name: /供应商筛选/ }), { target: { value: 'WB' } });
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: '重置高级筛选' }));
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

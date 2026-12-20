@@ -317,6 +317,38 @@ describe('Routing 页冒烟', () => {
     expect(await screen.findByRole('heading', { name: 'row/log' })).toBeTruthy();
   });
 
+  it.each([
+    ['channel=channel-A&channel=channel-A&account=duplicate', false, ''],
+    ['channel=channel-A&account=duplicate', true, ''],
+    ['channel=missing&account=invalid', false, ''],
+    ['account=one', false, '00000000-0000-4000-8000-000000000001'],
+    ['', false, ''],
+  ] as const)('validates plugin route deep-link hints (%s)', async (query, autoOpen, expectedAccount) => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const other = '00000000-0000-4000-8000-000000000002';
+    const candidate = { public_model:'hint-fixture', model_id:'upstream', account_id:id, plugin_id:'workbuddy',
+      plugin_version:'1.2', channel_id:'channel-A', channel_name:'测试渠道', eligible:true, reason:'eligible' };
+    const network = { route_version:1, runner_ready:true, models:[{public_model:'hint-fixture', candidates:[candidate]}],
+      channels:[{channel_id:'channel-A', name:'测试渠道', mode:'ordinary', revision:1, accounts:[]}] };
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => new Response(JSON.stringify({
+      success:true, data: String(input).endsWith('/pre-enrollments')
+        ? {accounts:[{id,status:'pre_enrolled',source_lock:{id:'workbuddy',version:'1.2'}}]} : {network},
+    })));
+    try {
+      const hints = query.replace('account=duplicate', `account=${id}&account=${other}`).replace('account=one', `account=${id}`);
+      renderRouting(`/routing?tab=plugins${hints ? '&' + hints : ''}`);
+      await screen.findByText(/账号：workbuddy@1.2/);
+      if (autoOpen) expect(await screen.findByRole('group', {name:'配置路由渠道'})).toBeTruthy();
+      else {
+        expect(screen.queryByRole('group', {name:'配置路由渠道'})).toBeNull();
+        fireEvent.click(screen.getByRole('button',{name:'编辑该渠道'}));
+      }
+      expect(await screen.findByRole('option',{name:/workbuddy@1.2/})).toBeTruthy();
+      expect(screen.getByRole<HTMLSelectElement>('combobox',{name:'选择账号'}).value).toBe(expectedAccount);
+      expect(fetcher.mock.calls.some(([, options]) => !!options?.method && options.method !== 'GET')).toBe(false);
+    } finally { fetcher.mockRestore(); }
+  });
+
   it('插件别名直达：按服务端区分账号候选，选择已有账号，带上真实版本保存', async () => {
     const id = '00000000-0000-4000-8000-000000000001';
     const other = '00000000-0000-4000-8000-000000000002';
