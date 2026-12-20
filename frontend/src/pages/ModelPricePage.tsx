@@ -97,7 +97,7 @@
  * 排序控件退化为模型名升序。移动端（≤767px）表格卡片化靠 td 的 `data-col` 列名。
  */
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Coins, RefreshCw, Search, X } from 'lucide-react';
@@ -875,6 +875,16 @@ function ratioNoteText(
     : t('实付价 · 本组 ×{{ratio}}', { ratio: formatPriceNumber(groupRatio) });
 }
 
+// Keep price formatting independent of search, expanded details and edit drafts.
+interface PriceCellProps {
+  row: PublicPricingModel;
+  fx: number;
+  currency: string;
+  groupRatio: number;
+  billingMode: BillingMode;
+  t: (key: string, opts?: Record<string, unknown>) => string;
+}
+
 /**
  * 按量价单元格（token 三行小布局）：输入 / 输出 / 缓存。
  *
@@ -885,16 +895,9 @@ function ratioNoteText(
  * - 实付 = 基准 × 模型倍率 × 本组倍率；任一倍率 ≠1 时 hover 给公式、行下给说明，
  *   倍率全 1 只显示基准价（不双显）。
  */
-function renderVolumePriceCell(
-  row: PublicPricingModel,
-  fx: number,
-  unit: TokenUnit,
-  currency: string,
-  groupRatio: number,
-  groupName: string,
-  billingMode: BillingMode,
-  t: (key: string, opts?: Record<string, unknown>) => string,
-): ReactNode {
+const VolumePriceCell = memo(function VolumePriceCell({
+  row, fx, currency, groupRatio, billingMode, t, unit, groupName,
+}: PriceCellProps & { unit: TokenUnit; groupName: string }) {
   const pt = priceTypeOf(row.price_type);
   const symbol = currencySymbol(currency);
   const modelRatio = rowModelRatio(row);
@@ -969,7 +972,7 @@ function renderVolumePriceCell(
       )}
     </div>
   );
-}
+});
 
 /**
  * 按次价单元格：`count_price`（CNY/次；与 token 单位无关，不缩放）。
@@ -981,14 +984,9 @@ function renderVolumePriceCell(
  * - 其余（按量套餐 + token 型未配）→「—」（该列不适用）。
  * 实付 = 基准 × 模型倍率 × 本组倍率。
  */
-function renderCountPriceCell(
-  row: PublicPricingModel,
-  fx: number,
-  currency: string,
-  groupRatio: number,
-  billingMode: BillingMode,
-  t: (key: string, opts?: Record<string, unknown>) => string,
-): ReactNode {
+const CountPriceCell = memo(function CountPriceCell({
+  row, fx, currency, groupRatio, billingMode, t,
+}: PriceCellProps) {
   const pt = priceTypeOf(row.price_type);
   const modelRatio = rowModelRatio(row);
   const totalRatio = modelRatio * groupRatio;
@@ -1043,7 +1041,7 @@ function renderCountPriceCell(
     );
   }
   return countPlan;
-}
+});
 
 export interface ModelPricePageProps {
   /** 嵌入宿主页（Keys「模型价格」tab）时为 true：隐藏自身 PageHeader，只渲染内容。 */
@@ -1711,7 +1709,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
    * 输入/输出价排序只适用于同口径的按量视图。
    * 混合计价与纯按次视图均保留模型名排序，不用 input_price 的存储字段代替按次套餐费。
    */
-  const visiblePriceTypes = new Set(visibleRows.map((row) => priceTypeOf(row.price_type)));
+  const visiblePriceTypes = useMemo(() => new Set(visibleRows.map(row => priceTypeOf(row.price_type))), [visibleRows]);
   const priceSortDisabled = visiblePriceTypes.size > 0 &&
     (visiblePriceTypes.size > 1 || !visiblePriceTypes.has('token'));
 
@@ -1767,9 +1765,9 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   // 行计数（跟随搜索/筛选）：客户视图「共 N 个模型」；管理端开关打开后
   // 「可见 X / 共 Y 个模型」（X = 当前结果里客户可见的行数；悬空定价不计入）。
   const partialCatalog = admin && showAll && (catalogQuery.isError || !catalogQuery.data);
-  const visibleInFiltered = filtered.filter(
-    (r) => isCustomerVisible(r) && !(r as PriceRow).catalog_only,
-  ).length;
+  const visibleInFiltered = useMemo(() => admin && showAll
+    ? filtered.reduce((count, row) => count + Number(!row.catalog_only && isCustomerVisible(row)), 0)
+    : filtered.length, [admin, showAll, filtered]);
   const countText =
     partialCatalog && !comparing ? t('目录未核全 · 已显示 {{n}} 个模型', { n: filtered.length })
       : admin && showAll
@@ -2705,19 +2703,12 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                           <Badge tone={typeTone}>{typeLabel}</Badge>
                         </td>
                         <td className="ta-right" data-col={volumeHeader}>
-                          {renderVolumePriceCell(
-                            row,
-                            fx,
-                            unit,
-                            currency,
-                            groupRatio,
-                            groupName,
-                            billingMode,
-                            t,
-                          )}
+                          <VolumePriceCell row={row} fx={fx} unit={unit} currency={currency}
+                            groupRatio={groupRatio} groupName={groupName} billingMode={billingMode} t={t} />
                         </td>
                         <td className="ta-right" data-col={countHeader}>
-                          {renderCountPriceCell(row, fx, currency, groupRatio, billingMode, t)}
+                          <CountPriceCell row={row} fx={fx} currency={currency}
+                            groupRatio={groupRatio} billingMode={billingMode} t={t} />
                         </td>
                         <td className="ta-right mpg-actions-cell" data-col={t('操作')}>
                           <div className="mpg-actions">
@@ -2832,19 +2823,12 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                             onClick={() => setQuoteModel(row.model_name)}>{t('试算')}</Button>
                         </td>
                         <td className={volumePlaceholder ? 'ta-right mpg-price-placeholder' : 'ta-right'} data-col={volumeHeader}>
-                          {renderVolumePriceCell(
-                            row,
-                            fx,
-                            unit,
-                            currency,
-                            groupRatio,
-                            groupName,
-                            billingMode,
-                            t,
-                          )}
+                          <VolumePriceCell row={row} fx={fx} unit={unit} currency={currency}
+                            groupRatio={groupRatio} groupName={groupName} billingMode={billingMode} t={t} />
                         </td>
                         <td className={countPlaceholder ? 'ta-right mpg-price-placeholder' : 'ta-right'} data-col={countHeader}>
-                          {renderCountPriceCell(row, fx, currency, groupRatio, billingMode, t)}
+                          <CountPriceCell row={row} fx={fx} currency={currency}
+                            groupRatio={groupRatio} billingMode={billingMode} t={t} />
                         </td>
                         {admin && (
                           <td className="ta-right mpg-actions-cell" data-col={t('操作')}>
