@@ -1337,7 +1337,6 @@ impl<'a> Registry<'a> {
 
     /// Evaluate real `updatable` state for every install record without
     /// mutating the book. Reused by maintenance checks and unit tests.
-    #[allow(dead_code)] // 由 pluginCatalogCheck 维护任务（#225，stacked）与单测复用；#218 单 PR 期间非 test 构建无生产调用
     pub(crate) fn plugin_update_assessments(
         &self,
     ) -> anyhow::Result<Vec<updatable::PluginUpdateAssessment>> {
@@ -1953,6 +1952,49 @@ impl<'a> Registry<'a> {
         let mut events = book.audit;
         events.reverse();
         Ok(events)
+    }
+
+    /// Undo a lifecycle mutation whose runner synchronization failed.
+    ///
+    /// `prior` is the exact install record captured before the mutation and
+    /// `failed_revision` is the revision it returned. The prior record is
+    /// restored only while the install still carries `failed_revision`, so a
+    /// concurrent lifecycle mutation always wins and is left untouched. The
+    /// current record is returned afterwards for diagnostics.
+    pub(crate) fn restore_install_after_runner_failure(
+        &self,
+        plugin_id: String,
+        prior: Option<InstallRecord>,
+        failed_revision: u64,
+        actor: String,
+    ) -> anyhow::Result<Option<InstallRecord>> {
+        anyhow::ensure!(
+            valid_id_like(&plugin_id) && valid_actor_id(&actor) && failed_revision >= 1,
+            Refusal::Input
+        );
+        if let Some(record) = &prior {
+            anyhow::ensure!(record.plugin_id == plugin_id, Refusal::Corrupt);
+        }
+        let return_id = plugin_id.clone();
+        let book = self
+            .store
+            .mutate_with_writes(KEY, move |prior_book: Option<Book>| {
+                let mut book = prior_book.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let current = book.installs.get(&plugin_id).ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(current.revision == failed_revision, Refusal::Conflict);
+                match prior {
+                    Some(record) => {
+                        book.installs.insert(plugin_id.clone(), record);
+                    }
+                    None => {
+                        book.installs.remove(&plugin_id);
+                    }
+                }
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        Ok(book.installs.get(&return_id).cloned())
     }
 }
 

@@ -348,6 +348,74 @@ async fn sync_plugin_runner(state: &AppState, plugin_id: String) -> Result<(), R
     }
 }
 
+/// Snapshot the install record before a lifecycle mutation so a failed runner
+/// synchronization can restore the exact prior metadata state.
+#[cfg(feature = "sqlite-kv")]
+async fn lookup_install_record(
+    state: &AppState,
+    plugin_id: String,
+) -> Result<Option<crate::plugin_package::center::InstallRecord>, ReplyError> {
+    call_registry(
+        state,
+        None,
+        move |registry| -> anyhow::Result<Option<crate::plugin_package::center::InstallRecord>> {
+            Ok(registry
+                .list_installs()?
+                .into_iter()
+                .find(|record| record.plugin_id == plugin_id))
+        },
+    )
+    .await
+}
+
+/// Restore the captured install record after `sync_plugin_runner` failed for
+/// the mutation that produced `failed_revision`, then re-align the runtime
+/// registry with the restored state. Errors are logged: the caller still
+/// returns the original synchronization failure.
+#[cfg(feature = "sqlite-kv")]
+async fn restore_after_runner_sync_failure(
+    state: &AppState,
+    plugin_id: String,
+    prior: Option<crate::plugin_package::center::InstallRecord>,
+    failed_revision: u64,
+    actor: String,
+) {
+    let store = state.alert_store.clone();
+    let data_dir = state.data_dir.clone();
+    let restore_id = plugin_id.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let registry =
+            crate::plugin_package::center::Registry::with_artifacts(store.as_ref(), &data_dir)?;
+        registry.restore_install_after_runner_failure(
+            plugin_id.clone(),
+            prior,
+            failed_revision,
+            actor,
+        )?;
+        if let Err(error) =
+            crate::plugin_package::runner_install::sync_plugin_global(&store, &data_dir, &plugin_id)
+        {
+            tracing::warn!(
+                plugin_id = %plugin_id,
+                "plugin runner synchronization after rollback failed: {error}"
+            );
+        }
+        Ok(())
+    })
+    .await;
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(
+            plugin_id = %restore_id,
+            "plugin install rollback after runner sync failure was not applied: {error}"
+        ),
+        Err(_) => tracing::warn!(
+            plugin_id = %restore_id,
+            "plugin install rollback task did not complete"
+        ),
+    }
+}
+
 #[cfg(feature = "sqlite-kv")]
 fn runner_flags(plugin_id: &str) -> (bool, bool) {
     let status = crate::plugin_package::runner_install::runner_status(
@@ -1043,6 +1111,21 @@ pub(crate) async fn list_installs(State(state): State<AppState>, headers: Header
         })
         .await?;
         let (runner_attached, runtime_authorized) = global_runner_flags();
+        // Additive per-install runner flags: the top-level flags cover the
+        // whole process-wide registry and cannot prove a single install's
+        // active version is attached/authorized. Existing fields stay intact.
+        let installs: Vec<Value> = installs
+            .into_iter()
+            .map(|row| {
+                let (attached, authorized) = runner_flags(&row.install.plugin_id);
+                let mut value = serde_json::to_value(&row).unwrap_or(Value::Null);
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("runner_attached".to_string(), Value::Bool(attached));
+                    object.insert("runtime_authorized".to_string(), Value::Bool(authorized));
+                }
+                value
+            })
+            .collect();
         Ok(reply(json!({
             "mode": "plugin_install_state",
             "runner_attached": runner_attached,
@@ -1101,11 +1184,24 @@ pub(crate) async fn enable_install(
         let input: crate::plugin_package::center::VersionActionInput =
             read_json(request, VERIFY_LIMIT).await?;
         let sync_id = plugin_id.clone();
+        let prior = lookup_install_record(&state, sync_id.clone()).await?;
+        let rollback_actor = actor.clone();
         let install = call_registry(&state, None, move |registry| {
             registry.enable(plugin_id, input, actor)
         })
         .await?;
-        sync_plugin_runner(&state, sync_id.clone()).await?;
+        let failed_revision = install.revision;
+        if let Err(error) = sync_plugin_runner(&state, sync_id.clone()).await {
+            restore_after_runner_sync_failure(
+                &state,
+                sync_id.clone(),
+                prior,
+                failed_revision,
+                rollback_actor,
+            )
+            .await;
+            return Err(error);
+        }
         let (runner_attached, runtime_authorized) = runner_flags(&sync_id);
         Ok(reply(json!({
             "mode": "plugin_install_lifecycle",
@@ -1163,11 +1259,24 @@ pub(crate) async fn upgrade_install(
         let input: crate::plugin_package::center::VersionActionInput =
             read_json(request, VERIFY_LIMIT).await?;
         let sync_id = plugin_id.clone();
+        let prior = lookup_install_record(&state, sync_id.clone()).await?;
+        let rollback_actor = actor.clone();
         let install = call_registry(&state, None, move |registry| {
             registry.upgrade(plugin_id, input, actor)
         })
         .await?;
-        sync_plugin_runner(&state, sync_id.clone()).await?;
+        let failed_revision = install.revision;
+        if let Err(error) = sync_plugin_runner(&state, sync_id.clone()).await {
+            restore_after_runner_sync_failure(
+                &state,
+                sync_id.clone(),
+                prior,
+                failed_revision,
+                rollback_actor,
+            )
+            .await;
+            return Err(error);
+        }
         let (runner_attached, runtime_authorized) = runner_flags(&sync_id);
         Ok(reply(json!({
             "mode": "plugin_install_lifecycle",
@@ -1194,11 +1303,24 @@ pub(crate) async fn rollback_install(
         let input: crate::plugin_package::center::VersionActionInput =
             read_json(request, VERIFY_LIMIT).await?;
         let sync_id = plugin_id.clone();
+        let prior = lookup_install_record(&state, sync_id.clone()).await?;
+        let rollback_actor = actor.clone();
         let install = call_registry(&state, None, move |registry| {
             registry.rollback(plugin_id, input, actor)
         })
         .await?;
-        sync_plugin_runner(&state, sync_id.clone()).await?;
+        let failed_revision = install.revision;
+        if let Err(error) = sync_plugin_runner(&state, sync_id.clone()).await {
+            restore_after_runner_sync_failure(
+                &state,
+                sync_id.clone(),
+                prior,
+                failed_revision,
+                rollback_actor,
+            )
+            .await;
+            return Err(error);
+        }
         let (runner_attached, runtime_authorized) = runner_flags(&sync_id);
         Ok(reply(json!({
             "mode": "plugin_install_lifecycle",
