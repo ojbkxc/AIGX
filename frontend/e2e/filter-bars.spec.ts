@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { test, expect, loginAsAdmin, loginAsUser } from './fixtures';
 
@@ -17,11 +18,25 @@ async function cssOf(locator: import('@playwright/test').Locator, prop: string):
   return locator.evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop);
 }
 
+async function openAdvancedFilters(page: Page): Promise<void> {
+  const toggle = page.getByRole('button', { name: '筛选', exact: true });
+  const mobile = page.viewportSize()!.width <= 767;
+  await expect(toggle).toHaveAttribute('aria-expanded', String(!mobile));
+  if (mobile) {
+    await expect(page.locator('.lg-filters')).toBeHidden();
+    await expect(page.getByRole('textbox', { name: '关键词' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '查询', exact: true })).toBeVisible();
+    await toggle.click();
+  }
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
+
 test.describe('筛选工具条观感统一', () => {
   test('日志与审计：工具条对齐 + 响应式控件 + 状态分段触发查询', async ({ page, pageErrors }) => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/logs');
 
+    await openAdvancedFilters(page);
     const bar = page.locator('.lg-filters');
     await expect(bar).toBeVisible();
 
@@ -66,7 +81,7 @@ for (const width of [390, 1440]) {
     const toggle = page.getByRole('button', { name: '筛选', exact: true });
     const panel = page.locator('.lg-filters');
     const status = panel.locator('.lg-seg[aria-label="状态筛选"]');
-    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await openAdvancedFilters(page);
     expect(await toggle.getAttribute('aria-controls')).toBe(await panel.getAttribute('id'));
 
     const client = panel.getByRole('textbox', { name: '客户端' });
@@ -104,6 +119,7 @@ test('管理员共享链接只包含已应用的安全筛选，清除筛选不�
   await expect(user).toHaveValue('');
   await user.fill('person@example.com');
   await keyword.fill('private term');
+  await openAdvancedFilters(page);
   const time = page.getByLabel('开始时间', { exact: true });
   await time.fill('2026-12-12T11:15');
   await expect(page).toHaveURL(/\/logs\?status=error$/); // unsaved draft never enters the URL
@@ -131,6 +147,8 @@ test('普通用户打开分享链接仍只看到请求记录和安全重置', as
   await loginAsUser(page);
   await page.goto('/logs?tab=audits&status=error&range=7');
   await expect(page.getByRole('heading', { name: '请求日志', level: 1, exact: true })).toBeVisible();
+  await expect(page.locator('.lg-applied-filters')).toContainText('失败');
+  await expect(page.locator('.lg-filter-tools .filter-disclosure-count')).toHaveText('2');
   await expect(page.getByRole('button', { name: '清除筛选', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: '清空全部', exact: true })).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: '用户', exact: true })).toHaveCount(0);
@@ -140,6 +158,7 @@ test('请求日志下载沿用已应用的客户端筛选与 Key 尾号', async 
   await loginAsAdmin(page);
   await page.goto('/logs');
 
+  await openAdvancedFilters(page);
   const client = page.getByRole('textbox', { name: '客户端', exact: true });
   const key = page.getByRole('textbox', { name: '命中 Key 尾号', exact: true });
   const queryButton = page.getByRole('button', { name: '查询', exact: true });

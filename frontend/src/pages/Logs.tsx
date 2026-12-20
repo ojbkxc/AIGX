@@ -645,6 +645,7 @@ export default function Logs(): JSX.Element {
   };
   const [tab, setTab] = useState<LogTab>(() => (admin && params.get('tab') === 'audits' ? 'audits' : 'requests'));
   const [view, setView] = useState<LogView>(() => (tab === 'requests' && params.get('view') === 'timeline' ? 'timeline' : 'table'));
+  const [filtersOpen, setFiltersOpen] = useState(() => !window.matchMedia?.('(max-width: 767px)').matches);
   const [logs, setLogs] = useState<LogItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(() => {
@@ -1370,9 +1371,9 @@ export default function Logs(): JSX.Element {
         {tab === 'requests' && (
           <FilterDisclosure
             panelClassName="lg-filters"
-            activeCount={[appliedFilters.range !== 'all', appliedFilters.status, appliedFilters.user,
-              appliedFilters.model, appliedFilters.channel, appliedFilters.key, appliedFilters.client,
-              appliedFilters.keyword].filter(Boolean).length}
+            defaultOpen={filtersOpen}
+            onOpenChange={setFiltersOpen}
+            activeCount={appliedLabels.length}
             primary={<>
               {admin ? (
                 <div className="lg-search">
