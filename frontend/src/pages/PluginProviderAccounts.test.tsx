@@ -196,7 +196,7 @@ describe('plugin provider accounts', () => {
     ] }));
     function Destination() {
       const location = useLocation();
-      return <output>{JSON.stringify(location.state)}</output>;
+      return <output>{JSON.stringify({ pathname: location.pathname, search: location.search, state: location.state })}</output>;
     }
     vi.stubGlobal('fetch', fetch);
     render(<MemoryRouter initialEntries={['/channels']}><Routes>
@@ -204,12 +204,16 @@ describe('plugin provider accounts', () => {
       <Route path="/plugin-installations" element={<Destination />} />
     </Routes></MemoryRouter>);
     const row = (await screen.findByText(activeId)).closest('li')!;
-    const link = within(row).getByRole('link', { name: '查看插件详情' });
-    expect(link.getAttribute('href')).toBe('/plugin-installations');
+    const action = within(row).getByRole('button', { name: '查看插件详情' });
+    expect(action.getAttribute('type')).toBe('button');
+    expect(within(row).queryByRole('link', { name: '查看插件详情' })).toBeNull();
+    expect(action.hasAttribute('href')).toBe(false);
     expect(fetch.mock.calls).toHaveLength(1);
-    fireEvent.click(link);
-    const state = JSON.parse((await screen.findByRole('status')).textContent!);
-    expect(state).toEqual({ pluginSourceLock: { ...source, archive_sha256: 'c'.repeat(64) } });
+    fireEvent.click(action);
+    expect(JSON.parse((await screen.findByRole('status')).textContent!)).toEqual({
+      pathname: '/plugin-installations', search: '',
+      state: { pluginSourceLock: { ...source, archive_sha256: 'c'.repeat(64) } },
+    });
     expect(fetch.mock.calls).toHaveLength(1);
   });
 
