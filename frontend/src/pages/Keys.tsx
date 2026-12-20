@@ -4,7 +4,7 @@ import { lazy, Suspense, useState, useEffect, useMemo, useRef, useCallback, type
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  Columns3,
+  Columns3, X,
   Eye, EyeOff, MoreHorizontal, Search, Pencil, Power, PowerOff,
   Loader2, RotateCcw, Trash2, Copy, Check, RefreshCcw,
 } from 'lucide-react';
@@ -565,21 +565,29 @@ export function KeysPanel({
     return { all: tokens.length, enabled, disabled, limited };
   }, [tokens]);
 
+  // 仅搜索时索引名称和分组；不缓存密钥或复制明文。
+  const searching = Boolean(q);
+  const searchFields = useMemo(() => searching ? tokens.map((tk) => ({
+    name: (tk.name || '').toLowerCase(),
+    group: (tk.group || '').toLowerCase(),
+  })) : null, [tokens, searching]);
+
   // 状态分段 + 关键词叠加过滤（AND）
   const filtered = useMemo(() => {
     const now = Math.floor(Date.now() / 1000);
-    return tokens.filter((tk) => {
+    if (!focusedKeyId && !ownerQuery && !q && statusFilter === 'all') return tokens;
+    return tokens.filter((tk, index) => {
       if (focusedKeyId && String(tk.id).toLowerCase() !== focusedKeyId) return false;
       if (statusFilter === 'enabled' && !isKeyActive(tk, now)) return false;
       if (statusFilter === 'disabled' && isKeyActive(tk, now)) return false;
       if (statusFilter === 'limited' && !isKeyLimited(tk)) return false;
       if (ownerQuery && tk.user_email?.trim().toLowerCase() !== ownerQuery) return false;
-      if (!q) return true;
-      return (tk.name || '').toLowerCase().includes(q)
-        || (tk.group || '').toLowerCase().includes(q)
+      if (!searchFields) return true;
+      return searchFields[index].name.includes(q)
+        || searchFields[index].group.includes(q)
         || (tk.key || '').toLowerCase().includes(q);
     });
-  }, [tokens, q, ownerQuery, statusFilter, focusedKeyId]);
+  }, [tokens, searchFields, q, ownerQuery, statusFilter, focusedKeyId]);
 
   // FE-05：搜索变化时把选择收敛到仍可见的行 —— 隐藏行不再被批量删除/停用
   //（批量条也不会出现「已选 1 / 0」这种状态）。
@@ -603,7 +611,10 @@ export function KeysPanel({
   const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(filtered.length / pageSize));
   // 渲染用钳位页：page 越界时按末页渲染（显示层兜底）
   const safePage = Math.min(page, totalPages);
-  const pageItems = pageSize === 'all' ? filtered : filtered.slice((safePage - 1) * pageSizeNum, safePage * pageSizeNum);
+  const pageItems = useMemo(
+    () => pageSize === 'all' ? filtered : filtered.slice((safePage - 1) * pageSizeNum, safePage * pageSizeNum),
+    [filtered, pageSize, pageSizeNum, safePage],
+  );
 
   // 页码真复位：删除/筛选收缩令总页数减少后，把 page state 夹回末页。
   // 原先只有 safePage 渲染钳位（page 本身仍停在旧值），再次增删会跳到意外页。
@@ -1066,7 +1077,7 @@ export function KeysPanel({
 
   /** 表单里「可用模型」的候选：勾了提供商就跟着这几家的并集走（A2A modelsByProvider 联动），
    *  没勾就退回全量可用模型——空 = 还没约束范围，此时给出全部候选才不误导。 */
-  const formModelOptions = ((): string[] => {
+  const formModelOptions = useMemo((): string[] => {
     if (!form.allowed_providers.length) return modelOptions;
     const set = new Set<string>();
     for (const p of form.allowed_providers) {
@@ -1074,7 +1085,7 @@ export function KeysPanel({
     }
     // 候选表里查不到该家（旧后端/聚合渠道无模型明细）时不收窄，避免把用户卡成空列表
     return set.size ? [...set].sort() : modelOptions;
-  })();
+  }, [form.allowed_providers, modelOptions, modelsByProvider]);
 
   // 骨架列数与 KEYS_COL_DEFS 同步（新增「提供商」列后 11 → 12），
   // 否则加载态的表头宽度与真实表头对不齐、出现一次跳动。
@@ -1087,18 +1098,29 @@ export function KeysPanel({
         actions={
           <div className="keys-toolbar">
             <div className="keys-search">
-              <Search size={14} />
+              <Search size={16} aria-hidden="true" />
               <input
                 ref={searchRef}
+                autoComplete="off"
+                spellCheck={false}
                 aria-label={t('搜索名称、分组或脱敏密钥')}
                 placeholder={t('搜索名称、分组或脱敏密钥')}
                 value={search}
                 onChange={(e) => { if (focusedKeyId) clearKeyFocus(); setSearch(e.target.value); setPage(1); }}
               />
+              {search && (
+                <button
+                  type="button"
+                  aria-label={t('清除搜索')}
+                  onClick={() => { setSearch(''); setPage(1); searchRef.current?.focus(); }}
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              )}
             </div>
             {showOwnerFilter && (
               <div className="keys-search">
-                <Search size={14} aria-hidden="true" />
+                <Search size={16} aria-hidden="true" />
                 <input
                   aria-label={t('所属用户邮箱（精确匹配）')}
                   placeholder={t('所属用户邮箱（精确匹配）')}
