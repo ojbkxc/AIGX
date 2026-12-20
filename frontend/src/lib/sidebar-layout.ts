@@ -27,7 +27,7 @@ import {
   LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package, Tag,
   Settings, MessageSquare, Boxes, Bot, Headphones, UserRound,
   Route as RouteIcon, Flame, Sparkles, Plug, ListChecks,
-  Receipt, ClipboardList, CalendarCheck,
+  Receipt, ClipboardList, CalendarCheck, Puzzle, Download, CalendarClock,
   type LucideIcon,
 } from 'lucide-react';
 import { classifyLayoutRead, createLayoutSyncGate } from './layout-sync-gate';
@@ -94,6 +94,10 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/channels/checkins', labelKey: '上游签到', icon: CalendarCheck, adminOnly: true, group: 'gateway' },
   { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true, group: 'gateway' },
   { key: '/routing', labelKey: '路由网络', icon: RouteIcon, adminOnly: true, group: 'gateway' },
+  // 插件工作区（A2A 插件菜单对齐）：六类 rail + 子导航；安装管理 / 定时任务 / 总览 / 兼容矩阵各自可达。
+  { key: '/plugin-workspace', labelKey: '插件工作区', icon: Puzzle, adminOnly: true, group: 'gateway' },
+  { key: '/plugin-installations', labelKey: '插件安装管理', icon: Download, adminOnly: true, group: 'gateway' },
+  { key: '/plugin-tasks', labelKey: '插件定时任务', icon: CalendarClock, adminOnly: true, group: 'gateway' },
   { key: '/plugin-center', labelKey: '插件总览', icon: Plug, adminOnly: true, group: 'gateway' },
   { key: '/plugin-compatibility', labelKey: '兼容矩阵', icon: ListChecks, adminOnly: true, group: 'gateway' },
   // 分发与商业化
