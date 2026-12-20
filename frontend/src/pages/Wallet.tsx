@@ -1,7 +1,7 @@
 import { readCheckinView, type CheckinView } from '../lib/checkin-eligibility';
 import { readWalletQuota } from '../lib/wallet-quota';
 import QuotaAmount from '../components/QuotaAmount';
-import { useState, useEffect, type FormEvent, useRef, useCallback } from 'react';
+import { useState, useEffect, useMemo, type FormEvent, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { isAdmin } from '../lib/utils';
@@ -884,15 +884,22 @@ export default function Wallet(): JSX.Element {
     return { cls: 'badge badge-success', text: t('生效中') };
   };
 
-  const activePeriod = (sub: MySubscription) => sub.status === 'active'
-    && Number.isSafeInteger(sub.start_time) && Number.isSafeInteger(sub.end_time)
-    && sub.start_time <= subscriptionClock && subscriptionClock < sub.end_time;
-  // The self endpoint is account-scoped. Do not show explicitly foreign
-  // records if an older or malformed server sends a mixed response.
-  const accountPacks = mySubs.filter((sub) => sub.user_id == null || sub.user_id === accountId);
-  const currentPacks = accountPacks.filter(activePeriod).sort((a, b) =>
-    a.end_time - b.end_time || a.start_time - b.start_time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const otherPacks = accountPacks.filter((sub) => !activePeriod(sub));
+  // Changing a top-up or redemption input should not re-sort account history.
+  const { currentPacks, otherPacks } = useMemo(() => {
+    const currentPacks: MySubscription[] = [];
+    const otherPacks: MySubscription[] = [];
+    for (const sub of mySubs) {
+      // Older self endpoints can return mixed records. Keep the account guard.
+      if (sub.user_id != null && sub.user_id !== accountId) continue;
+      const active = sub.status === 'active'
+        && Number.isSafeInteger(sub.start_time) && Number.isSafeInteger(sub.end_time)
+        && sub.start_time <= subscriptionClock && subscriptionClock < sub.end_time;
+      (active ? currentPacks : otherPacks).push(sub);
+    }
+    currentPacks.sort((a, b) => a.end_time - b.end_time || a.start_time - b.start_time
+      || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return { currentPacks, otherPacks };
+  }, [mySubs, accountId, subscriptionClock]);
   const quotaValue = (value: number | undefined) => value !== undefined && Number.isSafeInteger(value) && value >= 0;
   const packMode = (mode?: string) => mode === 'count' ? t('按次计费')
     : mode === '' || mode === 'token' ? t('按量计费') : t('未知');
@@ -1286,6 +1293,7 @@ export default function Wallet(): JSX.Element {
               <Input
                 label={t('充值金额（元）')}
                 type="number"
+                inputMode="numeric"
                 step="1"
                 min={epay.min_topup || 1}
                 value={amount}
