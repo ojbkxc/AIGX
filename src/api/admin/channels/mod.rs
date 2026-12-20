@@ -559,6 +559,14 @@ fn mask_error_text(raw: Option<&str>) -> Option<String> {
 /// - `last_error` / `balance_last_error`（上游文案，可能回显凭证）→ 见 [`mask_error_text`]。
 pub fn mask_channel(ch: &Channel, seq: Option<u64>) -> Value {
     let masked_key = mask_secret(&ch.api_key);
+    // 插件渠道需要回显 `plugin_provider` 供插件供应账号页/编辑表单绑定
+    // （`GET /api/channels?channel_type=plugin` 过滤后按它选渠道）；非插件渠道
+    // 不输出可能残留的旧值，避免把无关 provider 串回展示层。
+    let plugin_provider = if ch.channel_type == ChannelType::Plugin {
+        ch.plugin_provider.as_str()
+    } else {
+        ""
+    };
     // quirks.headers 脱敏：敏感头（余额凭证 / 客户端令牌 / 账号密码）整体
     // 替换为掩码（前端只需要知道「有没有配」）
     let mut quirks = ch.quirks.clone();
@@ -572,6 +580,8 @@ pub fn mask_channel(ch: &Channel, seq: Option<u64>) -> Value {
         "seq": seq.unwrap_or(0),
         "name": ch.name,
         "channel_type": ch.channel_type.as_str(),
+        // 插件渠道的 provider id（非机密；非插件渠道固定空串）
+        "plugin_provider": plugin_provider,
         "base_url": ch.base_url,
         // 备用入口（非机密，原样回显供编辑表单）
         "backup_base_urls": ch.backup_base_urls,
@@ -1184,6 +1194,40 @@ mod tests {
         let missing = exact_channel_snapshot(None);
         assert_eq!(missing["total"], 0);
         assert_eq!(missing["data"], json!([]));
+    }
+
+    /// 插件渠道必须回显 `plugin_provider`（插件供应账号页绑定渠道与编辑回填依赖），
+    /// 非插件渠道不得透出可能残留的旧值；其余脱敏字段口径不变。
+    #[test]
+    fn plugin_provider_is_exposed_for_plugin_channels_only() {
+        let mut plugin = channel_for_mask();
+        plugin.channel_type = ChannelType::Plugin;
+        plugin.plugin_provider = "provider-a".into();
+        let v = mask_channel(&plugin, Some(7));
+        assert_eq!(v["channel_type"], json!("plugin"));
+        assert_eq!(v["plugin_provider"], json!("provider-a"));
+        assert_eq!(v["seq"], json!(7));
+        assert_eq!(v["can_edit_model_scope"], json!(false));
+
+        let mut plugin_empty = channel_for_mask();
+        plugin_empty.channel_type = ChannelType::Plugin;
+        let v = mask_channel(&plugin_empty, None);
+        assert_eq!(v["plugin_provider"], json!(""));
+
+        let mut other = channel_for_mask();
+        other.channel_type = ChannelType::OpenaiCompatible;
+        other.plugin_provider = "stale-provider-value".into();
+        let v = mask_channel(&other, None);
+        assert_eq!(v["plugin_provider"], json!(""));
+        assert!(!v.to_string().contains("stale-provider-value"));
+
+        let mut disabled = channel_for_mask();
+        disabled.channel_type = ChannelType::Plugin;
+        disabled.plugin_provider = "provider-b".into();
+        disabled.status = "disabled".into();
+        let v = mask_channel(&disabled, None);
+        assert_eq!(v["plugin_provider"], json!("provider-b"));
+        assert_eq!(v["status"], json!("disabled"));
     }
 
     /// PR2 要求①：两个含上游文案的键**都**过同一道脱敏——凭证形态必须消失。
