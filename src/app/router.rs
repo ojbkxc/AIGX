@@ -752,6 +752,22 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::checkin::batch_run),
         )
         .route(
+            "/api/plugins/checkins/batch/start",
+            post(api::admin::plugin_catalog::checkin::batch_start),
+        )
+        .route(
+            "/api/plugins/checkins/batch/status",
+            get(api::admin::plugin_catalog::checkin::batch_status),
+        )
+        .route(
+            "/api/plugins/checkins/batch/status/:id",
+            get(api::admin::plugin_catalog::checkin::batch_status_by_id),
+        )
+        .route(
+            "/api/plugins/checkins/batch/stop",
+            post(api::admin::plugin_catalog::checkin::batch_stop),
+        )
+        .route(
             "/api/plugins/checkins/accounts/:id",
             get(api::admin::plugin_catalog::checkin::detail),
         )
