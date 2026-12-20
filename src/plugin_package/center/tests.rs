@@ -1797,3 +1797,98 @@ fn updatable_requires_a_verified_same_source_candidate_and_is_independent_of_app
         Some("1.0.1")
     );
 }
+
+#[test]
+fn list_installs_with_updates_aligns_each_install_with_its_own_assessment() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let pair = key_pair();
+    let alpha_v1 = perform_zip("alpha", "1.0.0", &["clock.v1"], &[]);
+    let alpha_v2 = perform_zip("alpha", "1.0.1", &["clock.v1"], &[]);
+    let beta_v1 = perform_zip("beta", "2.0.0", &["clock.v1"], &[]);
+    let catalog_bytes = catalog(json!([
+        {
+            "id": "alpha",
+            "category": "agent",
+            "releases": [
+                release(
+                    "1.0.0",
+                    &alpha_v1,
+                    Some(&module_sha256()),
+                    Some(signature_for(&alpha_v1, "release-key", &pair)),
+                ),
+                release(
+                    "1.0.1",
+                    &alpha_v2,
+                    Some(&module_sha256()),
+                    Some(signature_for(&alpha_v2, "release-key", &pair)),
+                ),
+            ]
+        },
+        {
+            "id": "beta",
+            "category": "agent",
+            "releases": [release(
+                "2.0.0",
+                &beta_v1,
+                Some(&module_sha256()),
+                Some(signature_for(&beta_v1, "release-key", &pair)),
+            )]
+        }
+    ]));
+    install_source(
+        &store,
+        "custom",
+        vec![public_key_input("release-key")],
+        &catalog_bytes,
+    );
+    for (id, version, zip) in [("alpha", "1.0.0", &alpha_v1), ("beta", "2.0.0", &beta_v1)] {
+        let preview = verify_release(&registry, "custom", id, version, zip).unwrap();
+        let approved = registry
+            .approve(
+                id.to_owned(),
+                approve_input(version, &preview),
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+        registry
+            .enable(
+                id.to_owned(),
+                VersionActionInput {
+                    version: version.to_owned(),
+                    expected_revision: approved.revision,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+    }
+    let alpha_candidate = verify_release(&registry, "custom", "alpha", "1.0.1", &alpha_v2).unwrap();
+    assert_eq!(
+        alpha_candidate.verification_state,
+        VerificationState::Verified
+    );
+    let views = registry.list_installs_with_updates().unwrap();
+    assert_eq!(
+        views
+            .iter()
+            .map(|view| view.install.plugin_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["alpha", "beta"]
+    );
+    assert!(views[0].updatable);
+    assert_eq!(views[0].update_status, "updatable");
+    let update = views[0].update.as_ref().unwrap();
+    assert_eq!(update.candidate_version, "1.0.1");
+    assert_eq!(update.source_id, "custom");
+    assert!(!views[1].updatable);
+    assert_eq!(views[1].update_status, "up_to_date");
+    assert!(views[1].update.is_none());
+    let assessed = registry.plugin_update_assessments().unwrap();
+    assert_eq!(assessed.len(), views.len());
+    for (view, assessment) in views.iter().zip(assessed) {
+        assert_eq!(view.install.plugin_id, assessment.plugin_id);
+        assert_eq!(view.updatable, assessment.update.is_some());
+        assert_eq!(view.update, assessment.update);
+    }
+}

@@ -1353,18 +1353,26 @@ impl<'a> Registry<'a> {
     }
 
     /// Install records with computed update fields for `GET /api/plugins/installs`.
+    /// Loads the book once so installs and assessments always come from the
+    /// same snapshot even while concurrent writers commit new revisions.
     pub(crate) fn list_installs_with_updates(
         &self,
     ) -> anyhow::Result<Vec<updatable::InstallWithUpdate>> {
-        let installs = self.list_installs()?;
-        let assessments = self.plugin_update_assessments()?;
-        Ok(installs
-            .into_iter()
-            .zip(assessments)
-            .map(|(install, assessment)| {
-                debug_assert_eq!(install.plugin_id, assessment.plugin_id);
-                updatable::InstallWithUpdate {
+        let Some(book) = self.load_book()? else {
+            return Ok(Vec::new());
+        };
+        Ok(book
+            .installs
+            .values()
+            .map(|install| {
+                let assessment = updatable::assess_install(
                     install,
+                    &book.sources,
+                    &book.snapshots,
+                    &book.previews,
+                );
+                updatable::InstallWithUpdate {
+                    install: install.clone(),
                     updatable: assessment.update.is_some(),
                     update_status: assessment.status.as_str(),
                     update: assessment.update,
