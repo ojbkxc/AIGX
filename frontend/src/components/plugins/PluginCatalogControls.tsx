@@ -1,3 +1,5 @@
+import { useId } from 'react';
+import { Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Input, Select } from '../ui';
 
@@ -32,15 +34,32 @@ export function PluginCatalogCategory({ category }: { category: string }) {
   return <span title={category}>{t(CATEGORY_LABELS[categoryGroup(category)])}</span>;
 }
 
+export function PluginSearch({ label, value, onChange }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  return <div className="plugin-search-field">
+    <Input id={id} type="search" label={label} value={value} enterKeyHint="search"
+      onChange={event => onChange(event.currentTarget.value)} />
+    <Search size={16} aria-hidden="true" />
+    {value && <button type="button" aria-label={t('清除搜索')} aria-controls={id}
+      onClick={() => { onChange(''); document.getElementById(id)?.focus(); }}>
+      <X size={16} aria-hidden="true" />
+    </button>}
+  </div>;
+}
+
 export default function PluginCatalogControls({ filter, onChange, searchLabel }: {
   filter: CatalogFilter;
   onChange: (filter: CatalogFilter) => void;
   searchLabel: string;
 }) {
   const { t } = useTranslation();
-  return <div className="grid gap-2 sm:grid-cols-2">
-    <Input type="search" label={searchLabel} value={filter.text}
-      onChange={event => onChange({ ...filter, text: event.currentTarget.value })} />
+  return <div className="plugin-catalog-controls">
+    <PluginSearch label={searchLabel} value={filter.text} onChange={text => onChange({ ...filter, text })} />
     <Select label={t('筛选插件类型')} value={filter.group}
       onChange={event => {
         const value = event.currentTarget.value;
