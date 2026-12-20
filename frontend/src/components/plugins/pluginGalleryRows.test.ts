@@ -221,3 +221,13 @@ describe('comparePluginVersions', () => {
     expect(comparePluginVersions('not-a-version', '1.2.3')).toBeNull();
   });
 });
+
+it.each(['scheduled_task', 'local_collector'] as const)('keeps %s in its own gallery with exact source evidence', group => {
+  const catalog = source();
+  catalog.snapshot!.entries[0].category = group;
+  const installed = install(version(true), 'disabled');
+  expect(pluginGalleryRows([catalog], [installed])).toHaveLength(0);
+  const rows = pluginGalleryRows([catalog], [installed], undefined, group);
+  expect(rows).toMatchObject([{ entryId: id, sourceId: 'source-a', installed: true }]);
+  expect(pluginGalleryRows([{ ...catalog, id: 'another' }], [installed], undefined, group)[0].installed).toBeUndefined();
+});
