@@ -693,3 +693,104 @@ describe('plugin provider accounts', () => {
     }]);
   });
 });
+
+describe('plugin provider account catalog summary', () => {
+  const catalogId = '00000000-0000-4000-8000-000000000031';
+  const catalogPath = `/api/plugins/accounts/pre-enrollments/${catalogId}/catalog`;
+  const catalog = (overrides: Record<string, unknown> = {}) => ({
+    account_id: catalogId, catalog_revision: 3, model_ids: ['m1', 'm2'], state: 'approved',
+    approved_model_ids: ['m1'], approved_aliases: [{ alias: 'pub1', model_id: 'm1' }],
+    published: true, customer_visible: true, route_eligible: true,
+    published_models: [{ public_model: 'pub1', model_id: 'm1', account_id: catalogId }],
+    publication_blockers: [], ...overrides,
+  });
+
+  it('shows an explicit unlinked state without requesting any catalog', async () => {
+    const fetch = vi.fn(async () => ok({ accounts: [account(pendingId, 'tenant-a')] }));
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    const row = (await screen.findByText(pendingId)).closest('li')!;
+    expect(within(row).getByText('未关联预登记账号，无模型目录')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: '读取模型目录摘要' })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads the linked catalog on demand, deduplicates shared accounts and refreshes explicitly', async () => {
+    let resolveCatalog!: (value: ReturnType<typeof ok>) => void;
+    let catalogCalls = 0;
+    const fetch = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url === '/api/plugins/provider-accounts') {
+        return ok({ accounts: [
+          account(pendingId, 'tenant-a', { pre_enroll_account_id: catalogId }),
+          { ...active(activeId, 'tenant-b'), pre_enroll_account_id: catalogId },
+        ] });
+      }
+      if (url === catalogPath) {
+        catalogCalls += 1;
+        if (catalogCalls === 1) return new Promise<ReturnType<typeof ok>>(resolve => { resolveCatalog = resolve; });
+        return ok({ catalog: catalog() });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    const firstRow = (await screen.findByText(pendingId)).closest('li')!;
+    const secondRow = screen.getByText(activeId).closest('li')!;
+    expect(catalogCalls).toBe(0);
+    const buttons = screen.getAllByRole('button', { name: '读取模型目录摘要' });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[0]);
+    fireEvent.click(buttons[1]);
+    expect(catalogCalls).toBe(1);
+    expect(within(firstRow).getByText('正在读取模型目录摘要…')).toBeTruthy();
+    resolveCatalog(ok({ catalog: catalog() }));
+    await waitFor(() => expect(within(firstRow).getByText('已审核')).toBeTruthy());
+    expect(within(firstRow).getByText('公开别名：').nextSibling?.textContent).toBe('1');
+    expect(within(firstRow).getByText('已发布公开模型：').nextSibling?.textContent).toBe('1');
+    expect(within(firstRow).getByRole('link', { name: 'pub1' }).getAttribute('href'))
+      .toBe('/routing?tab=plugins&model=pub1&fromCatalog=' + catalogId);
+    expect(within(secondRow).getByText('已审核')).toBeTruthy();
+    expect(within(firstRow).queryByText('尚未暂存模型草稿。')).toBeNull();
+    fireEvent.click(within(firstRow).getByRole('button', { name: '刷新目录摘要' }));
+    await waitFor(() => expect(catalogCalls).toBe(2));
+    await waitFor(() => expect(within(firstRow).getByText('已审核')).toBeTruthy());
+  });
+
+  it('shows an empty catalog state honestly', async () => {
+    const fetch = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url === '/api/plugins/provider-accounts') {
+        return ok({ accounts: [account(pendingId, 'tenant-a', { pre_enroll_account_id: catalogId })] });
+      }
+      return ok({ catalog: catalog({ catalog_revision: 0, model_ids: [], state: 'not_staged',
+        approved_model_ids: [], approved_aliases: [], published: false, customer_visible: false,
+        route_eligible: false, published_models: [], publication_blockers: ['not_staged'] }) });
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    fireEvent.click(await screen.findByRole('button', { name: '读取模型目录摘要' }));
+    expect(await screen.findByText('尚未暂存模型草稿。')).toBeTruthy();
+    expect(screen.getByText('尚未暂存')).toBeTruthy();
+  });
+
+  it.each([
+    [404, '未找到关联的预登记账号或模型目录。'],
+    [409, '预登记账号已撤销或状态已变化，无法读取模型目录。'],
+    [503, '当前部署未启用本地模型目录。'],
+    [500, '无法读取模型目录摘要。'],
+  ])('maps HTTP %i to an explicit catalog summary state', async (status, message) => {
+    const fetch = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url === '/api/plugins/provider-accounts') {
+        return ok({ accounts: [account(pendingId, 'tenant-a', { pre_enroll_account_id: catalogId })] });
+      }
+      return { ok: false, status, json: async () => ({ success: false, error: 'secret-backend-detail' }) };
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginProviderAccounts />);
+    fireEvent.click(await screen.findByRole('button', { name: '读取模型目录摘要' }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByText('secret-backend-detail')).toBeNull();
+  });
+});
