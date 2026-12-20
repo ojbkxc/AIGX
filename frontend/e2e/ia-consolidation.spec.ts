@@ -74,7 +74,7 @@ test.describe('IA 整合 · 侧栏与路由', () => {
 
     const nav = sidebar(page);
     for (const gone of ['渠道与账号池', '签到中心', '定时任务', '自动维护']) {
-      await expect(nav).not.toContainText(gone);
+      await expect(nav.getByRole('link', { name: gone, exact: true })).toHaveCount(0);
     }
     for (const kept of ['供应渠道', '用户管理', '系统设置', '模型管理']) {
       await expect(nav).toContainText(kept);

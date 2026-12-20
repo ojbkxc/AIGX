@@ -152,11 +152,7 @@ impl PerfCounters {
         }
         let avg_latency_ms = self.latency_sum_ms / self.request_count;
         let success_rate = round2(self.success_count as f64 / self.request_count as f64 * 100.0);
-        let avg_ttft_ms = if self.ttft_count > 0 {
-            Some(self.ttft_sum_ms / self.ttft_count)
-        } else {
-            None
-        };
+        let avg_ttft_ms = self.ttft_sum_ms.checked_div(self.ttft_count);
         let avg_tps = if self.generation_ms > 0 {
             Some(round2(
                 self.output_tokens as f64 / (self.generation_ms as f64 / 1000.0),
@@ -327,14 +323,15 @@ mod tests {
 
     #[test]
     fn summary_computes_real_metrics_and_omits_missing_ttft_tps() {
-        let mut records = Vec::new();
         // 5 条样本：3 成功 2 失败；延迟 100..=500 → 平均 300；TTFT 只捕获 2 条 → 平均 25；
         // 输出 token 只在成功且有延迟的请求上算端到端速率。
-        records.push(rec("M", 100, 100, Some(20), 200, 100));
-        records.push(rec("m", 200, 200, Some(30), 200, 100));
-        records.push(rec("M", 300, 300, None, 200, 100));
-        records.push(rec("m", 400, 400, None, 500, 0));
-        records.push(rec("M", 500, 500, None, 429, 0));
+        let records = vec![
+            rec("M", 100, 100, Some(20), 200, 100),
+            rec("m", 200, 200, Some(30), 200, 100),
+            rec("M", 300, 300, None, 200, 100),
+            rec("m", 400, 400, None, 500, 0),
+            rec("M", 500, 500, None, 429, 0),
+        ];
         let result = model_perf(&records, "m", 0, 1_000);
         assert_eq!(result.sample_size, 5);
         let summary = result.summary.expect("5 条样本应产出 summary");

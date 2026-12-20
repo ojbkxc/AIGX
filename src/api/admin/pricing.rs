@@ -479,6 +479,7 @@ fn public_endpoints(meta: &ModelMetadata) -> Vec<&'static str> {
 ///   组倍率（实付价 = 表价 × 模型倍率 × 本组倍率）与计费模式（token/count）。
 ///   **不再下发整张 `group_ratio` 表**：`/api/ratios` 是 admin-only，
 ///   向任意登录用户下发全表等于泄露各组倍率（lead 定口径 A）。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // 纯组装函数：数据源 + 三个判据参数平铺，比再包结构体直白
 pub(crate) fn build_public_pricing(
     pricing: &PricingStore,
@@ -504,7 +505,7 @@ pub(crate) fn build_public_pricing(
 }
 
 /// 带模型广场排序的公开定价构建器（`/api/pricing/public` handler 用）：
-/// 在 [`build_public_pricing`] 基础上追加顶层 `model_order`（new-api 同形
+/// 在 `build_public_pricing` 基础上追加顶层 `model_order`（new-api 同形
 /// `{recommended, requests, tokens}`，只含调用者可见模型名，不含用量数值）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_public_pricing_with_square(

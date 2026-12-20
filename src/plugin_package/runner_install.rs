@@ -478,8 +478,8 @@ mod tests {
 
     use super::*;
     use crate::plugin_package::center::{
-        ApproveInput, ModuleDigestState, PreviewRecord, RefreshInput, SignatureState, SourceInput,
-        VerificationState, VerifyInput,
+        ApproveInput, ModuleDigestState, PreviewRecord, RefreshInput, Refusal, SignatureState,
+        SourceInput, VerificationState, VerifyInput,
     };
 
     const MODULE: &[u8] = b"\0asm\x01\0\0\0";
@@ -677,8 +677,8 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn register_and_enable_with_catalog(
-        store: &Arc<FileStore>,
+    fn register_and_verify_with_catalog<'a>(
+        store: &'a Arc<FileStore>,
         dir: &Path,
         plugin_id: &str,
         version: &str,
@@ -686,7 +686,7 @@ mod tests {
         category: &str,
         trusted_keys: serde_json::Value,
         release_entry: serde_json::Value,
-    ) -> (PreviewRecord, InstallRecord) {
+    ) -> (Registry<'a>, PreviewRecord) {
         let target = if category == "scheduled_task" {
             "task-script"
         } else {
@@ -746,6 +746,30 @@ mod tests {
         let preview = registry
             .record_verify(target, archive, "admin-a".to_owned())
             .unwrap();
+        (registry, preview)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_and_enable_with_catalog(
+        store: &Arc<FileStore>,
+        dir: &Path,
+        plugin_id: &str,
+        version: &str,
+        archive: &[u8],
+        category: &str,
+        trusted_keys: serde_json::Value,
+        release_entry: serde_json::Value,
+    ) -> (PreviewRecord, InstallRecord) {
+        let (registry, preview) = register_and_verify_with_catalog(
+            store,
+            dir,
+            plugin_id,
+            version,
+            archive,
+            category,
+            trusted_keys,
+            release_entry,
+        );
         assert!(
             preview.installable(),
             "fixture package should verify: {:?}",
@@ -1025,7 +1049,7 @@ mod tests {
             ("wasm.json", wasm.as_slice()),
             ("fixture.wasm", MODULE),
         ]);
-        let (preview, install) = register_and_enable_with_catalog(
+        let (registry, preview) = register_and_verify_with_catalog(
             &store,
             dir.path(),
             "fixture-unknown-capability",
@@ -1035,22 +1059,36 @@ mod tests {
             json!([]),
             serde_json::Value::Null,
         );
-        assert!(preview.installable());
-        assert_eq!(preview.verification_state, VerificationState::Unsigned);
-        assert_eq!(install.state, PluginState::Enabled);
-
-        let registry = RunnerRegistry::new();
-        install_enabled_installs_with_registry(&registry, &store, dir.path()).unwrap();
-        assert!(registry.versions("fixture-unknown-capability").is_empty());
-        let error =
-            sync_plugin_with_registry(&registry, &store, dir.path(), "fixture-unknown-capability")
-                .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unknown or unsupported capability"),
-            "{error}"
+        assert_eq!(
+            preview.verification_state,
+            VerificationState::LayoutRejected
         );
+        assert_eq!(preview.signature_state, SignatureState::NotChecked);
+        assert_eq!(
+            preview.layout_findings,
+            vec!["runtime_provider_policy_rejected"]
+        );
+        assert!(!preview.installable());
+        let error = registry
+            .approve(
+                "fixture-unknown-capability".to_owned(),
+                ApproveInput {
+                    source_id: "custom".to_owned(),
+                    version: "1.0.0".to_owned(),
+                    expected_install_revision: 0,
+                    expected_preview_revision: preview.preview_revision,
+                    acknowledge_unsigned: true,
+                    confirm_permission_change: false,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Refusal>(),
+            Some(Refusal::NotInstallable)
+        ));
+        assert!(registry.list_installs().unwrap().is_empty());
+        let registry = RunnerRegistry::new();
         let status = runner_status(&registry, "fixture-unknown-capability");
         assert!(!status.attached);
         assert!(!status.runtime_authorized);
@@ -1164,7 +1202,7 @@ mod tests {
         );
         let (trusted_keys, signature) = detached_signature(&archive);
         let release = signed_release("1.0.0", &archive, signature);
-        let (preview, install) = register_and_enable_with_catalog(
+        let (registry, preview) = register_and_verify_with_catalog(
             &store,
             dir.path(),
             "fixture-wrong-provider-codearts-cap",
@@ -1174,27 +1212,36 @@ mod tests {
             trusted_keys,
             release,
         );
-        assert!(preview.installable());
-        assert_eq!(install.state, PluginState::Enabled);
-
-        let registry = RunnerRegistry::new();
-        install_enabled_installs_with_registry(&registry, &store, dir.path()).unwrap();
-        assert!(registry
-            .versions("fixture-wrong-provider-codearts-cap")
-            .is_empty());
-        let error = sync_plugin_with_registry(
-            &registry,
-            &store,
-            dir.path(),
-            "fixture-wrong-provider-codearts-cap",
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("only allowed for provider codearts"),
-            "{error}"
+        assert_eq!(
+            preview.verification_state,
+            VerificationState::LayoutRejected
         );
+        assert_eq!(preview.signature_state, SignatureState::NotChecked);
+        assert_eq!(
+            preview.layout_findings,
+            vec!["runtime_provider_policy_rejected"]
+        );
+        assert!(!preview.installable());
+        let error = registry
+            .approve(
+                "fixture-wrong-provider-codearts-cap".to_owned(),
+                ApproveInput {
+                    source_id: "custom".to_owned(),
+                    version: "1.0.0".to_owned(),
+                    expected_install_revision: 0,
+                    expected_preview_revision: preview.preview_revision,
+                    acknowledge_unsigned: true,
+                    confirm_permission_change: false,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Refusal>(),
+            Some(Refusal::NotInstallable)
+        ));
+        assert!(registry.list_installs().unwrap().is_empty());
+        let registry = RunnerRegistry::new();
         let status = runner_status(&registry, "fixture-wrong-provider-codearts-cap");
         assert!(!status.attached);
         assert!(!status.runtime_authorized);

@@ -13,7 +13,7 @@ export default function PluginInstallations(): JSX.Element {
   const section = pluginSection(params);
   const scheduled = section === 'scheduled';
   const ecosystem = params.get('ecosystem');
-  const initialEcosystem = scheduled ? 'a2a' : ecosystem === 'magpie' || ecosystem === 'a2a' || ecosystem === 'custom' ? ecosystem : 'all';
+  const initialEcosystem = ecosystem === 'magpie' || ecosystem === 'a2a' || ecosystem === 'custom' ? ecosystem : 'all';
   // Keep this callback stable so PluginCenter's lock-resolution effect does
   // not re-run on every parent render.
   const onResolvedDetail = useCallback((target: { ecosystem: string; source: string; entry: string }) => {

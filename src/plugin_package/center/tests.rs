@@ -2641,7 +2641,7 @@ fn verify_rejects_scheduled_task_headers_the_runner_task_parser_refuses() {
         ),
     ];
     for (id, version, script) in &cases {
-        let archive = embedded_task_archive(*id, version, script, None);
+        let archive = embedded_task_archive(id, version, script, None);
         let module_sha = hex::encode(Sha256::digest(script));
         let source_id = format!("custom-{id}");
         install_source(
@@ -2654,7 +2654,7 @@ fn verify_rejects_scheduled_task_headers_the_runner_task_parser_refuses() {
                 "releases": [signed_task_catalog_release(version, &archive, &module_sha)]
             }])),
         );
-        let preview = verify_release(&registry, &source_id, *id, version, &archive).unwrap();
+        let preview = verify_release(&registry, &source_id, id, version, &archive).unwrap();
         assert_eq!(
             preview.verification_state,
             VerificationState::LayoutRejected,

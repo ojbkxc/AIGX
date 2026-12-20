@@ -79,14 +79,22 @@ export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken
     'isolated discovery registry must contain only the two HTTPS sources');
   assert.deepEqual(sources.find(s=>s.id===baselineId),baseline.body.data.source);
   assert.deepEqual(sources.find(s=>s.id===id)?.snapshot,snapshot);
+  // Feed packages are verifiable/installable only through a real verified
+  // preview plus explicit unsigned acknowledgement. Unsupported entries and
+  // undeclared versions are refused before any archive lookup.
+  const unsupportedVerify=await api(base,'POST',pathRoot+'/'+id+'/verify',{plugin_id:unsupported.id,version:'4.2.0',
+    expected_source_revision:1,expected_snapshot_revision:1},adminToken);
+  assert.equal(unsupportedVerify.status,422,'unsupported protocol discovery entries must not resolve an archive');
+  const missingVerify=await api(base,'POST',pathRoot+'/'+id+'/verify',{plugin_id:listed.id,version:'9.9.9',
+    expected_source_revision:1,expected_snapshot_revision:1},adminToken);
+  assert.equal(missingVerify.status,422,'an undeclared discovery version must not resolve an archive');
+  // This isolated test never contacts the public CDN, so the listed official
+  // candidate is only checked up to the pre-verification approval fence.
   for(const entry of [listed,unsupported]) {
-    const verify=await api(base,'POST',pathRoot+'/'+id+'/verify',{plugin_id:entry.id,version:'4.2.0',
-      expected_source_revision:1,expected_snapshot_revision:1},adminToken);
-    assert.equal(verify.status,422,'read-only discovery must not resolve an archive for verification');
     const approve=await api(base,'POST','/api/plugins/installs/'+entry.id+'/approve',{source_id:id,version:'4.2.0',
       expected_install_revision:0,expected_preview_revision:1,acknowledge_unsigned:false,
       confirm_permission_change:false},adminToken);
-    assert.equal(approve.status,409,'read-only discovery must not become installable');
+    assert.equal(approve.status,409,'discovery without a verified preview must not become installable');
   }
 
   const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});
@@ -130,9 +138,14 @@ export async function verifyNativeDiscovery({workdir,dataDir,base,api,adminToken
         const unsupportedRow=catalog.locator('details').filter({hasText:'Native Unsupported Fixture'});
         await listedRow.getByText('仅发现',{exact:true}).waitFor({state:'visible'});
         await unsupportedRow.getByText('暂不支持此协议',{exact:true}).waitFor({state:'visible'});
+        await listedRow.getByText('仅发现',{exact:true}).click();
+        await listedRow.getByRole('button',{name:'校验版本',exact:true}).waitFor({state:'visible'});
+        assert.equal(await listedRow.getByRole('button',{
+          name:/^(批准安装此版本|启用此版本)$/,includeHidden:true,
+        }).count(),0,'feed candidates require a verified preview before approval or enable');
         await unsupportedRow.getByText('Native Unsupported Fixture',{exact:true}).click();
         await unsupportedRow.getByText(/上游声明的包（未下载）/).waitFor({state:'visible'});
-        assert.equal(await panel.getByRole('button',{
+        assert.equal(await unsupportedRow.getByRole('button',{
           name:/^(校验版本|批准安装此版本|启用此版本)$/,includeHidden:true,
         }).count(),0);
         assert.deepEqual(writes,[],profile+' discovery must make no plugin writes');
