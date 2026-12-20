@@ -697,9 +697,13 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                         ))
                     }
                     _ => {
-                        if crate::plugin_runtime::transport::installed_provider_runner(
-                            crate::plugin_runtime::global_registry(),
-                        ) {
+                        // Local single-instance plugin metadata always wires
+                        // the runtime transport: readiness is evaluated
+                        // dynamically from the pinned runner registry on every
+                        // call, so enabling the first provider after startup
+                        // takes effect without a restart. Database-backed modes
+                        // keep the unavailable transport.
+                        if !config.database.is_enabled() && store.is_local_sqlite() {
                             let accounts = std::sync::Arc::new(
                                 crate::plugin_runtime::transport::StoredRouteAccounts::new(
                                     store.clone(),

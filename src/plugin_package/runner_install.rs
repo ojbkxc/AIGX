@@ -28,7 +28,7 @@ use crate::plugin_runtime::policy::RootEnvironment;
 use crate::plugin_runtime::task::TaskSpec;
 use crate::plugin_runtime::{
     global_registry, CollectorHost, DenyHost, HostBridge, PermissionPolicy, PluginFamily,
-    RunnerRegistry, RunnerState, TaskHost,
+    RunnerDescriptor, RunnerRegistry, RunnerState, TaskHost,
 };
 use crate::storage::FileStore;
 
@@ -218,6 +218,37 @@ fn build_install(
     })
 }
 
+/// A failed sync must never leave a runner for another version authorized.
+///
+/// When activation or installation for the persisted active version fails
+/// while the registry still holds a descriptor for a different version, new
+/// acquisitions are disabled so `runner_attached`/`runtime_authorized` and
+/// route/login/check-in dispatch all fail closed until a later sync succeeds.
+/// Same-version descriptors are left untouched: they still pin the approved
+/// active version bytes and only their generation is stale.
+fn disable_stale_versions(
+    registry: &RunnerRegistry,
+    plugin_id: &str,
+    target_version: &str,
+    existing: &[RunnerDescriptor],
+) {
+    if !existing
+        .iter()
+        .any(|descriptor| descriptor.version.as_str() != target_version)
+    {
+        return;
+    }
+    match registry.disable(plugin_id) {
+        Ok(()) => {}
+        Err(failure) if failure.code == "not_found" => {}
+        Err(failure) => tracing::warn!(
+            plugin_id = %plugin_id,
+            "failed to disable stale plugin runner after sync failure: {}",
+            failure.message
+        ),
+    }
+}
+
 fn sync_enabled(
     registry: &RunnerRegistry,
     record: &InstallRecord,
@@ -250,6 +281,7 @@ fn sync_enabled(
         descriptor.generation == generation
             && descriptor.version.as_str() != version.version.as_str()
     }) {
+        disable_stale_versions(registry, &record.plugin_id, &version.version, &existing);
         return Err(anyhow!(
             "runner generation {generation} is already used by another version"
         ));
@@ -259,11 +291,21 @@ fn sync_enabled(
             && descriptor.generation == generation
     });
     if already_installed {
-        activate_runner(registry, &record.plugin_id, &version.version, generation)
-            .map_err(|failure| anyhow!("runner activation failed: {}", failure.message))?;
+        if let Err(failure) =
+            activate_runner(registry, &record.plugin_id, &version.version, generation)
+        {
+            disable_stale_versions(registry, &record.plugin_id, &version.version, &existing);
+            return Err(anyhow!("runner activation failed: {}", failure.message));
+        }
     } else {
         let artifacts = ArtifactStore::new(data_dir);
-        let install = build_install(record, version, &artifacts)?;
+        let install = match build_install(record, version, &artifacts) {
+            Ok(install) => install,
+            Err(error) => {
+                disable_stale_versions(registry, &record.plugin_id, &version.version, &existing);
+                return Err(error);
+            }
+        };
         let family = install.family;
         let result = if family.is_wasm_provider() {
             let book = Arc::new(ProviderAccountBook::new(
@@ -280,13 +322,14 @@ fn sync_enabled(
         } else {
             install_approved_runner(registry, install, true)
         };
-        result.map_err(|failure| {
-            anyhow!(
+        if let Err(failure) = result {
+            disable_stale_versions(registry, &record.plugin_id, &version.version, &existing);
+            return Err(anyhow!(
                 "runner install failed: {}: {}",
                 failure.code,
                 failure.message
-            )
-        })?;
+            ));
+        }
     }
     // Installing while the entry was disabled leaves the slot `Disabled`;
     // enabling after activation restores `Ready` without fabricating state.
@@ -329,7 +372,18 @@ fn sync_record(
                 .map_err(|failure| anyhow!("runner uninstall failed: {}", failure.message))?;
             Ok(RunnerSyncOutcome::Uninstalled)
         }
-        PluginState::Approved => Ok(RunnerSyncOutcome::NotEnabled),
+        // An approved (not enabled) install has no active version; any runner
+        // still attached for it must not remain authorized.
+        PluginState::Approved => {
+            match registry.disable(plugin_id) {
+                Ok(()) => {}
+                Err(failure) if failure.code == "not_found" => {}
+                Err(failure) => {
+                    return Err(anyhow!("runner disable failed: {}", failure.message));
+                }
+            }
+            Ok(RunnerSyncOutcome::NotEnabled)
+        }
     }
 }
 
@@ -1189,5 +1243,274 @@ mod tests {
         assert_eq!(descriptors[0].state, RunnerState::Ready);
         let lease = registry.acquire("fixture-collector").unwrap();
         assert_eq!(lease.family(), PluginFamily::LocalCollector);
+    }
+
+    #[test]
+    fn failed_upgrade_disables_stale_runner_and_restore_reactivates_prior_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let v1_archive = provider_zip("fixture", "1.0.0");
+        let install =
+            register_and_enable(&store, dir.path(), "fixture", "1.0.0", &v1_archive, "agent");
+        let registry = RunnerRegistry::new();
+        install_enabled_installs_with_registry(&registry, &store, dir.path()).unwrap();
+        assert_eq!(registry.versions("fixture").len(), 1);
+        assert!(runner_status(&registry, "fixture").runtime_authorized);
+
+        // 1.0.1 verifies and approves normally; its persisted archive is then
+        // removed so runner assembly fails at sync time (also independent of
+        // the verify-side policy gate).
+        let v2_archive = provider_zip("fixture", "1.0.1");
+        let center = Registry::with_artifacts(store.as_ref(), dir.path()).unwrap();
+        let source = center
+            .list_sources()
+            .unwrap()
+            .into_iter()
+            .find(|source| source.id == "custom")
+            .unwrap();
+        let refresh = center
+            .prepare_refresh(
+                "custom",
+                RefreshInput {
+                    expected_revision: source.revision,
+                },
+            )
+            .unwrap();
+        center
+            .record_refresh(
+                refresh,
+                &catalog(json!([{
+                    "id": "fixture",
+                    "category": "agent",
+                    "releases": [
+                        release("1.0.0", &v1_archive, "wasm32-unknown-unknown"),
+                        release("1.0.1", &v2_archive, "wasm32-unknown-unknown"),
+                    ]
+                }])),
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+        let source = center
+            .list_sources()
+            .unwrap()
+            .into_iter()
+            .find(|source| source.id == "custom")
+            .unwrap();
+        let snapshot = source.snapshot.unwrap();
+        let verify = center
+            .prepare_verify(
+                "custom".to_owned(),
+                VerifyInput {
+                    plugin_id: "fixture".to_owned(),
+                    version: "1.0.1".to_owned(),
+                    expected_source_revision: source.revision,
+                    expected_snapshot_revision: snapshot.revision,
+                },
+            )
+            .unwrap();
+        let preview = center
+            .record_verify(verify, &v2_archive, "admin-a".to_owned())
+            .unwrap();
+        assert!(preview.installable());
+        let approved = center
+            .approve(
+                "fixture".to_owned(),
+                ApproveInput {
+                    source_id: "custom".to_owned(),
+                    version: "1.0.1".to_owned(),
+                    expected_install_revision: install.revision,
+                    expected_preview_revision: preview.preview_revision,
+                    acknowledge_unsigned: true,
+                    confirm_permission_change: false,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+        let v2_archive_digest = hex::encode(Sha256::digest(&v2_archive));
+        std::fs::remove_file(
+            ArtifactStore::new(dir.path())
+                .root()
+                .join("archives")
+                .join(format!("{v2_archive_digest}.bin")),
+        )
+        .unwrap();
+        let upgraded = center
+            .upgrade(
+                "fixture".to_owned(),
+                crate::plugin_package::center::VersionActionInput {
+                    version: "1.0.1".to_owned(),
+                    expected_revision: approved.revision,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+        assert_eq!(upgraded.active_version.as_deref(), Some("1.0.1"));
+
+        let error =
+            sync_plugin_with_registry(&registry, &store, dir.path(), "fixture").unwrap_err();
+        assert!(error.to_string().contains("archive unavailable"), "{error}");
+        // The failed upgrade leaves no authorized stale runner behind.
+        let descriptors = registry.versions("fixture");
+        assert_eq!(descriptors.len(), 1);
+        assert_eq!(descriptors[0].version, "1.0.0");
+        assert_eq!(descriptors[0].state, RunnerState::Disabled);
+        let status = runner_status(&registry, "fixture");
+        assert!(status.attached);
+        assert!(!status.runtime_authorized);
+        assert!(registry.acquire("fixture").is_err());
+
+        // The API layer restores the exact prior record after the failure
+        // and re-syncs the runtime registry back to the working 1.0.0 runner.
+        let restored = center
+            .restore_install_after_runner_failure(
+                "fixture".to_owned(),
+                Some(install.clone()),
+                upgraded.revision,
+                "admin-a".to_owned(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.state, PluginState::Enabled);
+        assert_eq!(restored.active_version.as_deref(), Some("1.0.0"));
+        assert_eq!(restored.revision, install.revision);
+        assert!(!restored.versions.contains_key("1.0.1"));
+        assert_eq!(
+            sync_plugin_with_registry(&registry, &store, dir.path(), "fixture").unwrap(),
+            RunnerSyncOutcome::AlreadyInstalled
+        );
+        let status = runner_status(&registry, "fixture");
+        assert!(status.attached);
+        assert!(status.runtime_authorized);
+        let lease = registry.acquire("fixture").unwrap();
+        assert_eq!(lease.version(), "1.0.0");
+        assert_eq!(lease.generation(), install.revision);
+    }
+
+    #[test]
+    fn restore_requires_the_failed_revision_and_rejects_stale_rollbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let archive = provider_zip("fixture", "1.0.0");
+        let approved = approve_without_enable(&store, dir.path(), "fixture", "1.0.0", &archive);
+        assert_eq!(approved.state, PluginState::Approved);
+        let center = Registry::with_artifacts(store.as_ref(), dir.path()).unwrap();
+        let enabled = center
+            .enable(
+                "fixture".to_owned(),
+                crate::plugin_package::center::VersionActionInput {
+                    version: "1.0.0".to_owned(),
+                    expected_revision: approved.revision,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+        // A different revision than the failed one must not be overwritten.
+        let error = center
+            .restore_install_after_runner_failure(
+                "fixture".to_owned(),
+                Some(approved.clone()),
+                enabled.revision - 1,
+                "admin-a".to_owned(),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("revision changed"), "{error}");
+        // Matching revision restores the approved (not enabled) record.
+        let restored = center
+            .restore_install_after_runner_failure(
+                "fixture".to_owned(),
+                Some(approved.clone()),
+                enabled.revision,
+                "admin-a".to_owned(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.state, PluginState::Approved);
+        assert_eq!(restored.active_version, None);
+        assert!(!restored.versions.get("1.0.0").unwrap().installed);
+        // Restoring a prior "no record" state removes the failed approval.
+        assert!(center
+            .restore_install_after_runner_failure(
+                "fixture".to_owned(),
+                None,
+                approved.revision,
+                "admin-a".to_owned(),
+            )
+            .unwrap()
+            .is_none());
+        assert!(center.list_installs().unwrap().is_empty());
+    }
+
+    fn approve_without_enable(
+        store: &Arc<FileStore>,
+        dir: &Path,
+        plugin_id: &str,
+        version: &str,
+        archive: &[u8],
+    ) -> InstallRecord {
+        let registry = Registry::with_artifacts(store.as_ref(), dir).unwrap();
+        let source_input: SourceInput = serde_json::from_value(json!({
+            "url": SOURCE_URL,
+            "trusted_keys": [],
+            "expected_revision": 0,
+        }))
+        .unwrap();
+        let source = registry
+            .save_source("custom".to_owned(), source_input, "admin-a".to_owned())
+            .unwrap();
+        let target_refresh = registry
+            .prepare_refresh(
+                "custom",
+                RefreshInput {
+                    expected_revision: source.revision,
+                },
+            )
+            .unwrap();
+        registry
+            .record_refresh(
+                target_refresh,
+                &catalog(json!([{
+                    "id": plugin_id,
+                    "category": "agent",
+                    "releases": [release(version, archive, "wasm32-unknown-unknown")]
+                }])),
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+        let source = registry
+            .list_sources()
+            .unwrap()
+            .into_iter()
+            .find(|source| source.id == "custom")
+            .unwrap();
+        let snapshot = source.snapshot.unwrap();
+        let target = registry
+            .prepare_verify(
+                "custom".to_owned(),
+                VerifyInput {
+                    plugin_id: plugin_id.to_owned(),
+                    version: version.to_owned(),
+                    expected_source_revision: source.revision,
+                    expected_snapshot_revision: snapshot.revision,
+                },
+            )
+            .unwrap();
+        let preview = registry
+            .record_verify(target, archive, "admin-a".to_owned())
+            .unwrap();
+        assert!(preview.installable());
+        registry
+            .approve(
+                plugin_id.to_owned(),
+                ApproveInput {
+                    source_id: "custom".to_owned(),
+                    version: version.to_owned(),
+                    expected_install_revision: 0,
+                    expected_preview_revision: preview.preview_revision,
+                    acknowledge_unsigned: true,
+                    confirm_permission_change: false,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap()
     }
 }

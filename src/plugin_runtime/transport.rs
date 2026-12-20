@@ -1137,8 +1137,9 @@ fn events_from_result(result: PluginChatResult) -> Vec<PluginStreamEvent> {
 }
 
 /// Whether the process-wide registry has any installed Wasm provider runner.
-/// Bootstrap uses this to choose the runtime transport when no isolated HTTP
-/// upstream is configured; readiness itself is still checked per request.
+/// Diagnostic helper only: bootstrap wires `RuntimePluginTransport`
+/// unconditionally for local SQLite plugin metadata and readiness is evaluated
+/// dynamically per request.
 pub fn installed_provider_runner(registry: &RunnerRegistry) -> bool {
     registry
         .status()
