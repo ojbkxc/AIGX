@@ -248,7 +248,7 @@ function parsePermissions(raw: unknown): PermissionsView | null {
 }
 
 export function parseInstalls(data: Record<string, unknown>): InstallsData | null {
-  if (!Array.isArray(data.installs) || data.installs.length > 64) return null;
+  if (!Array.isArray(data.installs) || data.installs.length > 128) return null;
   const installs: InstallView[] = [];
   for (const item of data.installs) {
     const row = obj(item);

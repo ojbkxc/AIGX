@@ -165,7 +165,7 @@ function optionalBool(value: unknown): { ok: true; value: boolean | null } | { o
 }
 
 function parseInstalls(data: Record<string, unknown>): InstallsData | null {
-  if (!Array.isArray(data.installs) || data.installs.length > 64) return null;
+  if (!Array.isArray(data.installs) || data.installs.length > 128) return null;
   const installs: InstallRow[] = [];
   for (const item of data.installs) {
     const row = obj(item);

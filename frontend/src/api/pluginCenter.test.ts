@@ -383,3 +383,21 @@ it('accepts optional per-install runner flags and rejects non-boolean values', a
   await expect(listPluginInstalls(signal)).rejects.toThrow('Invalid plugin install list');
   await expect(listPluginInstalls(signal)).rejects.toThrow('Invalid plugin install list');
 });
+
+it('accepts up to 128 install records and rejects 129', async () => {
+  localStorage.setItem('token', 'fixture-token');
+  const rows = (count: number) => Array.from({ length: count }, (_, index) => ({
+    plugin_id: `plugin-${index}`, revision: 1, state: 'approved', active_version: null, versions: {},
+  }));
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: rows(128),
+    }))
+    .mockResolvedValueOnce(envelope({
+      mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: rows(129),
+    }));
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+  await expect(listPluginInstalls(signal)).resolves.toHaveLength(128);
+  await expect(listPluginInstalls(signal)).rejects.toThrow('Invalid plugin install list');
+});

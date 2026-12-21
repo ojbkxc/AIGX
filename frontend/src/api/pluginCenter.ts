@@ -530,7 +530,7 @@ export async function listPluginInstalls(signal: AbortSignal): Promise<PluginIns
   const data = await request(INSTALLS_PATH, { method: 'GET', headers: authHeaders(), signal });
   if (data.mode !== 'plugin_install_state' || typeof data.runner_attached !== 'boolean'
       || typeof data.runtime_authorized !== 'boolean' || !Array.isArray(data.installs)
-      || data.installs.length > 64 || !data.installs.every(isInstall)) {
+      || data.installs.length > 128 || !data.installs.every(isInstall)) {
     throw new Error('Invalid plugin install list');
   }
   return data.installs;
