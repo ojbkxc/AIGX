@@ -35,64 +35,49 @@ import { useTranslation } from 'react-i18next';
 import {
   Archive,
   ChevronDown,
-  Copy,
   Eye,
   Globe,
   Heading,
   History,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
   ScrollText,
   Search,
   SlidersHorizontal,
-  Trash2,
 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Badge, Button, Card, Loading, Switch } from '../components/ui';
+import { Badge, Button, Loading, Switch } from '../components/ui';
 import RouteReplayPanel, { RouteReplayView } from '../components/RouteReplay';
 import RouteSticky from '../components/RouteSticky';
 import RoutingPanel from '../components/RoutingPanel';
 import RoutingErrorsPanel from '../components/RoutingErrorsPanel';
-import ProfileForm from '../components/routing/ProfileForm';
 import RoutingChanges from '../components/routing/RoutingChanges';
 import { profileChanges, sameRoutingProfiles } from '../components/routing/profileChanges';
-import GroupEditor from '../components/routing/GroupEditor';
-import {
-  RoutingCanvasGroups,
-  RoutingCanvasLayout,
-  RoutingConfigShell,
-} from '../components/routing/RoutingCanvas';
+import { RoutingConfigShell } from '../components/routing/RoutingCanvas';
 import { useRoutingCanvasActivity } from '../components/routing/RoutingCanvasActivity';
-import { LayerChip } from '../components/routing/TriStateField';
-import {
-  PROFILE_FIELD_LABELS,
-  profileFieldText,
-} from '../components/routing/profileSummary';
 import CompactRoutes from '../components/routing/special/CompactRoutes';
 import TitleRoutes from '../components/routing/special/TitleRoutes';
 import VisionCompat from '../components/routing/special/VisionCompat';
 import SpecialHits from '../components/routing/special/SpecialHits';
 // v1.0.93：图片兼容（原系统设置「聊天」Tab 的 ImageCompatPanel）并入路由「特殊请求路由 → 图片兼容」
 import ImageCompatPanel from '../components/ImageCompatPanel';
-import RoutingWorkspace from '../components/routing/RoutingWorkspace';
 import PluginRouting from '../components/routing/PluginRouting';
 // #7：插件路由只读一览（最近一次路由快照的逐别名候选 / 排除原因），编辑仍走 PluginRouting。
 import PluginsRoutingView from './routing/PluginsRoutingView';
 import ProxyPool from './ProxyPool';
-import { PreviewEmpty, PreviewExclusions } from '../components/routing/PreviewEvidence';
+import RoutingConfigView, { type RoutingConfigViewProps } from './routing/RoutingConfigView';
+import ParallelRequestsPanel from './routing/ParallelRequestsPanel';
 import {
   EMPTY_NEEDS,
   EMPTY_SCOPE,
-  PROFILE_FIELDS,
   ROUTING_CAPS,
   emptyProfile,
-  isProfileEmpty,
   mergeProfiles,
   profileOverrideCount,
-  type Layer,
   type RoutingGroup,
   type RoutingPolicyWithProfiles,
   type RoutingPreviewItem,
@@ -101,7 +86,6 @@ import {
   type RoutingQueueWithLayers,
 } from '../types/routing-profile';
 import type { RoutingQueueEntryItem, RoutingQueueItem } from '../types';
-import ProviderConsumptionOrder from '../components/routing/ProviderConsumptionOrder';
 import './Routing.css';
 import './RoutingShell.css';
 // 对齐 A2A 新增的页头工具条 / 左栏头零件（本页骨架以外的增量样式，
@@ -121,7 +105,7 @@ function validReplayId(value: string | null): value is string {
 }
 
 /** 配置视图左栏可切换的面板 */
-type ConfigPanel = 'global' | 'errors' | 'compact' | 'vision' | 'title' | 'group';
+type ConfigPanel = 'global' | 'errors' | 'parallel' | 'compact' | 'vision' | 'title' | 'group';
 /** 特殊请求路由三项（照 Agent2API SPECIAL_RAIL 的文案与顺序） */
 const SPECIAL_RAIL: Array<{ key: 'compact' | 'vision' | 'title'; label: string; icon: typeof SlidersHorizontal }> = [
   { key: 'compact', label: '压缩上下文', icon: Archive },
@@ -247,7 +231,6 @@ export default function Routing(): JSX.Element {
   const [railSearch, setRailSearch] = useState('');
   const railContentId = useId();
   const workspaceId = useId();
-  const forecastId = `${workspaceId}-forecast`;
   const [baseStrategyOpened, setBaseStrategyOpened] = useState(false);
   const baseStrategyRef = useRef<HTMLDetailsElement>(null);
   const [stickyOpened, setStickyOpened] = useState(false);
@@ -330,7 +313,6 @@ export default function Routing(): JSX.Element {
   const mutation = useRef(false);
   /** 档案保存端点是否就绪（首次 404/405 后置 false，避免反复试错） */
   const [profilesEndpointReady, setProfilesEndpointReady] = useState(true);
-  const [showJson, setShowJson] = useState(false);
 
   /** 错误处理草稿状态；切页内区块保持已打开的编辑器。 */
   const [errorsDirty, setErrorsDirty] = useState(false);
@@ -630,7 +612,7 @@ export default function Routing(): JSX.Element {
   );
 
   /** rail 条目总数（对齐 A2A RoutingRail：2 个默认规则项 + 特殊三项 + 模型 + 路由组） */
-  const railItemCount = 2 + SPECIAL_RAIL.length + modelNames.length + (profiles?.groups.length ?? 0);
+  const railItemCount = 3 + SPECIAL_RAIL.length + modelNames.length + (profiles?.groups.length ?? 0);
 
   const railQuery = railSearch.trim().toLocaleLowerCase();
   const visibleModels = modelNames.filter((name) => name.toLocaleLowerCase().includes(railQuery));
@@ -813,7 +795,6 @@ export default function Routing(): JSX.Element {
    * （全局/模型级的 `default_group`，或正在编辑的那个组）。
    * 在途接口无法归因到实际组或槽位，因此仅显示正式流量总数。 */
   const canvasActive = mode === 'config' && (panel === 'global' || panel === 'group');
-  const activity = useRoutingCanvasActivity(canvasActive && showGraph);
   const groupList = profiles?.groups ?? EMPTY_GROUPS;
   const activeGroupId = panel === 'group' ? groupSel || null : null;
   const activeGroup = activeGroupId
@@ -861,18 +842,6 @@ export default function Routing(): JSX.Element {
     : layerSel === 'global'
       ? globalDirty
       : modelKey != null ? modelLayerDirty(modelKey) : false;
-
-  /** 本层真正引用到的组（连线的 `data-route-connected` 判据） */
-  const connectedGroupIds = useMemo(() => {
-    const ids = new Set<string>();
-    if (activeGroupId) {
-      if (activeGroup) ids.add(activeGroup.id);
-      return ids;
-    }
-    const referenced = currentProfile?.default_group?.trim();
-    if (referenced) ids.add(referenced);
-    return ids;
-  }, [activeGroupId, activeGroup, currentProfile]);
 
   const patchGroupList = (next: RoutingGroup[]): void => {
     if (!profiles) return;
@@ -1080,19 +1049,6 @@ export default function Routing(): JSX.Element {
 
   const enabled = policy?.enabled === true;
 
-  const renderCandidate = (c: RoutingQueueEntryItem, i: number): JSX.Element => (
-    <li key={c.id} className={`rt-candidate${i === 0 ? ' is-primary' : ''}`}>
-      <span className="rt-candidate-rank" aria-hidden="true">{i + 1}</span>
-      <span className="rt-candidate-main">
-        <span className="rt-candidate-role">{i === 0 ? t('首选') : t('备选 {{n}}', { n: i + 1 })}</span>
-        <strong>{c.name}</strong>
-        <span className="rt-muted form-hint">
-          {` · ${c.provider} · ${t(STATUS_HINT[c.state] ?? c.state)}`}
-        </span>
-      </span>
-    </li>
-  );
-
   /** 主备候选链：只读已保存路由组的参与成员顺序（草稿不冒充生效）。 */
   const renderCandidateChain = (group: RoutingGroup | undefined): JSX.Element | null => {
     if (!group) return null;
@@ -1178,7 +1134,8 @@ export default function Routing(): JSX.Element {
   ) : null;
 
   const quickScopeValue = panel === 'errors' ? 'errors'
-    : panel === 'compact' || panel === 'title' || panel === 'vision' ? panel
+    : panel === 'parallel' ? 'parallel'
+      : panel === 'compact' || panel === 'title' || panel === 'vision' ? panel
       : panel === 'group' || layerSel === 'groups' ? `g:${groupSel || groupList[0]?.id || ''}`
         : modelKey ? `m:${modelKey}` : 'global';
   const chooseQuickScope = (value: string): void => {
@@ -1186,383 +1143,65 @@ export default function Routing(): JSX.Element {
     if (value.startsWith('m:')) { choosePanel('global'); setLayerSel(value as LayerSel); return; }
     if (value.startsWith('g:')) { choosePanel('group'); setLayerSel('groups'); setGroupSel(value.slice(2)); return; }
     if (value === 'errors') { choosePanel('errors'); return; }
+    if (value === 'parallel') { choosePanel('parallel'); return; }
     if (value === 'compact' || value === 'title' || value === 'vision') choosePanel(value);
   };
 
-  const configView = (
-    <div className="rt-config-overview">
-      <section className="rt-workspace-editor" aria-label={t('分层档案')}>
-        <header className="rt-workspace-editor-head">
-          <div>
-            <div className="rt-workspace-eyebrow">{t('分层档案')}</div>
-            <h2>{layerSel === 'groups' ? activeGroup?.name || t('路由组') : layerSel === 'global' ? t('全局默认') : modelKey}</h2>
-            <p>{layerSel === 'groups'
-              ? t('调整路由组内的成员和顺序。')
-              : layerSel === 'global'
-                ? t('为没有独立配置的模型设置默认规则。')
-                : t('只覆盖此模型需要调整的规则，其余沿用全局默认。')}</p>
-          </div>
-          {dirty ? <span className="rt-dirty">{t('有未保存的修改')}</span> : null}
-        </header>
-        {noProfiles ? (
-          <div className="rt-notice rt-notice-warn" role="status">{t('当前服务未提供路由档案，不能保存到服务器。')}</div>
-        ) : !enabled ? (
-          <div className="rt-workspace-note" role="status">{t('多规则未启用。可以编辑，启用后新请求才会使用档案。')}</div>
-        ) : null}
-        {profileConflict ? (
-          <div className="rt-notice rt-notice-warn" role="status">
-            <p>{t('服务器上的路由版本已变化，或无法验证保存结果。没有继续写入，本页草稿仍保留。')}</p>
-            <div className="rt-workspace-save-actions">
-              {dirty ? <Button variant="outline" size="sm" onClick={() => void copyJson()}>{t('复制档案草稿')}</Button> : null}
-              <Button variant="outline" size="sm" onClick={reloadWithConfirm} disabled={loading || savingProfiles || enabledBusy}>{t('重新读取')}</Button>
-            </div>
-          </div>
-        ) : !noProfiles && !policyRevision && !loading ? (
-          <div className="rt-notice rt-notice-warn" role="status">{t('当前服务未提供版本校验。为避免覆盖他人的修改，不能保存。')}</div>
-        ) : null}
-        <div className="rt-workspace-save">
-          <span role="status">{savingProfiles ? t('正在保存档案…') : noProfiles || !profiles ? t('当前没有可保存的档案') : dirty
-            ? t('有未保存的修改') : t('档案已同步')}</span>
-          <div className="rt-workspace-save-actions">
-            <Button
-              variant="outline"
-              onClick={() => {
-                setProfiles(savedProfiles);
-                addToast(t('已放弃未保存的修改'));
-              }}
-              disabled={!dirty || savingProfiles}
-            >
-              {t('放弃更改')}
-            </Button>
-            <Button
-              variant="primary"
-              onClick={saveProfiles}
-              disabled={!dirty || savingProfiles || loading || enabledBusy || queueLoading || pvLoading || !profiles || noProfiles || !profilesEndpointReady || !policyRevision || profileConflict}
-            >
-              {savingProfiles ? <Loader2 size={13} className="spin" /> : null}
-              {changes?.needsConfirm ? t('检查后保存') : t('保存档案')}
-            </Button>
-          </div>
-        </div>
-        {dirty && savedProfiles && profiles ? (
-          <details className="rt-workspace-note">
-            <summary>{t('查看本次变更（{{n}} 处）', { n: (changes?.rows.length ?? 0) + Number(Boolean(changes?.groupOrder)) })}</summary>
-            <RoutingChanges before={savedProfiles} after={profiles} />
-          </details>
-        ) : null}
-        <div className="rt-workspace-note">{t('保存会提交所有档案草稿，不限于当前范围。')}</div>
-        <div className="rt-workspace-more-actions">
-          {policyRevision && profileHistory?.revision === policyRevision && profileHistory.available ? (
-            <Button variant="outline" size="sm" onClick={() => void reviewRollback()} disabled={dirty || loading || savingProfiles || enabledBusy || profileConflict}>
-              {t('查看上一版档案')}
-            </Button>
-          ) : null}
-          <a className="rt-forecast-link" href={`#${forecastId}`}>{t('已保存配置的候选预演')}</a>
-          <Button variant="outline" size="sm" aria-expanded={showGraph} onClick={() => setShowGraph((open) => !open)}>
-            {t('路由关系图')}
-          </Button>
-          {layerSel === 'global' ? <Button variant="outline" size="sm" onClick={scrollToSticky}>{t('会话粘滞')}</Button> : null}
-        </div>
-          <div className="rt-mt12">
-            <RoutingCanvasLayout
-              showGraph={showGraph}
-              inflightCount={activity}
-              note={
-                layerSel === 'groups'
-                  ? t('成员参与和顺序保存在本组，不用来判定请求转发，也不会启停供应渠道。')
-                  : layerSel === 'global'
-                    ? t('关系图展示路由组和模型成员，不代表真实请求路径。')
-                    : t('仅影响此路由的后续请求')
-              }
-              groups={
-                <RoutingCanvasGroups
-                  groups={groupList}
-                  connectedIds={connectedGroupIds}
-                  activeGroupId={activeGroupId}
-                  onGroupsChange={profiles ? patchGroupList : undefined}
-                  editingDisabled={loading || savingProfiles || enabledBusy || profileConflict || noProfiles || !policyRevision}
-                  onPreview={(model) => {
-                    setQueueModel(model);
-                    setQueue(null);
-                    setQueueError('');
-                    forecastInput.current?.focus();
-                  }}
-                  onOpen={(id) => {
-                    setPanel('group');
-                    setLayerSel('groups');
-                    setGroupSel(id);
-                  }}
-                />
-              }
-            >
-              <div
-                className="routing-canvas-source"
-                data-route-source
-              >
-              {layerSel === 'groups' ? (
-                profiles ? (
-                  <GroupEditor groups={profiles.groups} onChange={patchGroupList} focusId={groupSel || null} />
-                ) : null
-              ) : currentProfile && profiles ? (
-                <>
-                  <div className="rt-mt10">
-                    <ProfileForm
-                      value={currentProfile}
-                      onChange={(next) => {
-                        if (layerSel === 'global') {
-                          setProfiles({ ...profiles, global: next });
-                        } else if (modelKey != null) {
-                          setModelProfile(modelKey, next);
-                        }
-                      }}
-                      inherited={inheritedProfile}
-                      inheritSource={layerSel === 'global' ? t('内置默认') : t('全局')}
-                      groupIds={groupIds}
-                      protection={{
-                        labels: policy?.breaker?.enabled ? ['熔断保护'] : [],
-                        onOpen: openBaseStrategy,
-                        onOpenErrors: () => choosePanel('errors'),
-                      }}
-                    />
-                  </div>
+  /** 供应商前缀模型名：PUT /api/routing 读-改-写，只传该字段 + 当前 revision（与总开关同一套 CAS）。 */
+  const toggleProviderPrefixed = async (next: boolean): Promise<void> => {
+    const expected = loadedRevision.current;
+    if (!expected || profileConflict || mutation.current || loading) return;
+    mutation.current = true;
+    setEnabledBusy(true);
+    try {
+      const res = await api.saveRoutingPolicy({ provider_prefixed_models: next, expected_revision: expected });
+      if (!mounted.current || !res.success || !res.data) return;
+      const saved = res.data;
+      const sameBaseline = Boolean(saved.revision) && sameRoutingProfiles(savedProfiles, saved.profiles);
+      if (sameBaseline) loadedRevision.current = saved.revision;
+      else setProfileConflict(true);
+      setPolicy((current) => current ? {
+        ...current,
+        provider_prefixed_models: saved.provider_prefixed_models ?? next,
+        revision: sameBaseline ? saved.revision : current.revision,
+      } : current);
+      addToast(next
+        ? t('已开启供应商前缀模型名：模型列表额外输出「供应商/模型」')
+        : t('已关闭供应商前缀模型名'));
+    } catch (err) {
+      if (!mounted.current) return;
+      if (statusOf(err) === 409) setProfileConflict(true);
+      else addToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      mutation.current = false;
+      if (mounted.current) setEnabledBusy(false);
+    }
+  };
 
-                  {layerSel === 'global' ? (
-                    <ProviderConsumptionOrder
-                      value={profiles.provider_balance_order}
-                      onChange={(next) => setProfiles({ ...profiles, provider_balance_order: next })}
-                      profilesEnabled={Boolean(policy?.enabled)}
-                      disabled={savingProfiles || enabledBusy || profileConflict || noProfiles}
-                    />
-                  ) : null}
-
-                  {isProfileEmpty(currentProfile) ? (
-                    <div className="rt-state-note rt-state-inherit rt-mt10">
-                      {t('本层全部字段都是「继承」：这一层等价于不存在（不产生任何覆盖）。')}
-                    </div>
-                  ) : null}
-                </>
-              ) : null}
-            </div>
-            </RoutingCanvasLayout>
-
-            </div>
-
-        {!profilesEndpointReady ? (
-          <div className="rt-notice rt-notice-warn" role="status">
-            {t('保存端点未就绪：修改只在本页，刷新即丢 —— 可先「复制 JSON」留档')}
-          </div>
-        ) : null}
-
-        <details className="rt-workspace-more">
-          <summary>{t('档案工具')}</summary>
-          <div className="rt-workspace-more-actions">
-            <Button variant="outline" size="sm" onClick={() => void copyJson()} disabled={!profiles}>
-              <Copy size={13} /> {t('复制 JSON')}
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => setShowJson((open) => !open)}>
-              {showJson ? t('收起 JSON') : t('查看 JSON')}
-            </Button>
-            {modelKey ? (
-              <Button variant="outline" size="sm" disabled={savingProfiles} onClick={() => removeModel(modelKey)}>
-                <Trash2 size={13} /> {t('删除「{{name}}」的档案', { name: modelKey })}
-              </Button>
-            ) : null}
-          </div>
-          {showJson && profiles ? (
-            <textarea
-              className="form-input rt-json rt-mt10"
-              aria-label={t('档案 JSON')}
-              readOnly
-              value={JSON.stringify(profiles, null, 2)}
-            />
-          ) : null}
-        </details>
-      </section>
-
-      {/* ④ 预览与来源：候选与命中层 */}
-      <div className="rt-workspace-forecast-column">
-      <section id={forecastId} aria-label={t('已保存配置的候选预演')} tabIndex={-1}>
-        <Card title={t('已保存配置的候选预演')}>
-          <div className="rt-notice">
-            {t('只读取服务端已保存的配置与当前状态。不包含草稿、不发送上游请求，也不保证下次实际结果。')}
-          </div>
-          <div className="rt-flex-row rt-mt10">
-            <input
-              ref={forecastInput}
-              className="form-input rt-input-320"
-              placeholder={t('输入模型名（请求名），如 gpt-4o')}
-              aria-label={t('输入模型名（请求名），如 gpt-4o')}
-              value={queueModel ?? modelKey ?? ''}
-              disabled={queueLoading}
-              onChange={(e) => { setQueueModel(e.target.value); setQueue(null); setQueueError(''); }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void loadQueue();
-              }}
-            />
-            <Button variant="outline" onClick={() => void loadQueue()} disabled={queueLoading || savingProfiles || enabledBusy || loading || !(queueModel ?? modelKey ?? '').trim()}>
-              {queueLoading ? <Loader2 size={13} className="spin" /> : null}
-              {t('预演')}
-            </Button>
-          </div>
-
-          {queueError ? <div className="rt-notice rt-notice-warn rt-mt10" role="status">{queueError}</div> : null}
-          {queue && queueResultModel === (queueModel ?? modelKey ?? '').trim() ? (
-            <div className="rt-mt12">
-              <div className="rt-flex-row rt-flex-row--center">
-                <span className="rt-muted">{t('命中层：')}</span>
-                {queue.appliedLayers?.length ? (
-                  queue.appliedLayers.map((l: Layer) => <LayerChip key={l} layer={l} size="md" />)
-                ) : (
-                  <span className="rt-muted">{t('（未命中任何档案层，只走内置默认）')}</span>
-                )}
-                <span className="rt-muted rt-ml8">
-                  {t('生效策略：')}
-                  {queue.strategy}
-                  {` · `}
-                  {t('粘性：')}
-                  {queue.sticky}
-                  {` · `}
-                  {t('生效优先级：')}
-                  {queue.priority === 'consumption'
-                    ? t('消耗顺序 > 会话粘滞')
-                    : t('会话粘滞 > 消耗顺序')}
-                </span>
-                {queue.skipped &&
-                (queue.skipped.provider_not_allowed || queue.skipped.provider_disabled) ? (
-                  <span className="rt-muted">
-                    {t('被档案裁掉：提供商不在名单 {{a}} 个 · 提供商被排除 {{b}} 个', {
-                      a: queue.skipped.provider_not_allowed ?? 0,
-                      b: queue.skipped.provider_disabled ?? 0,
-                    })}
-                  </span>
-                ) : null}
-              </div>
-
-              {queue.ordered?.length ? (
-                <ul className="rt-list rt-list--candidates">
-                  {queue.ordered.map(renderCandidate)}
-                </ul>
-              ) : (
-                <PreviewEmpty state={queue.previewState} />
-              )}
-
-              <PreviewExclusions channels={queue.blocked} />
-
-              {queue.strategy === 'round_robin' ? (
-                <div className="form-hint">
-                  {t('组内轮询下实际首挑由游标决定，预演以静态排序为准。')}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-        </Card>
-      </section>
-
-      <details className="rt-workspace-more rt-workspace-forecast">
-        <summary>{t('高级预演')}</summary>
-        <Card title={t('指定组与规则来源')}>
-          <div className="rt-notice">
-            {t('可指定路由组，查看每条规则来自哪一层。不模拟工具、图片、视频或客户 Key 的权限。')}
-          </div>
-
-          <div className="rt-flex-row rt-flex-row--center rt-mt10">
-            <input
-              className="form-input rt-input-280"
-              placeholder={t('模型名（请求名）')}
-              value={pvModel}
-              disabled={pvLoading}
-              aria-label={t('模型名（请求名）')}
-              onChange={(e) => { setPvModel(e.target.value); setPv(null); }}
-            />
-            <input
-              className="form-input rt-input-200"
-              list="rt-group-ids-preview"
-              placeholder={t('指定组 id（可选）')}
-              value={pvGroup}
-              disabled={pvLoading}
-              aria-label={t('指定组 id（可选）')}
-              onChange={(e) => { setPvGroup(e.target.value); setPv(null); }}
-            />
-            <datalist id="rt-group-ids-preview">
-              {groupIds.map((g) => (
-                <option key={g} value={g} />
-              ))}
-            </datalist>
-            <Button variant="outline" onClick={() => void runPreview()} disabled={pvLoading || savingProfiles || enabledBusy || loading || !pvModel.trim()}>
-              {pvLoading ? <Loader2 size={13} className="spin" /> : null}
-              {t('预演')}
-            </Button>
-          </div>
-
-          {pvNotReady ? (
-            <div className="rt-notice rt-notice-warn rt-mt10">
-              {t('预演端点尚未就绪（404/405）。就绪后这里会显示：命中层、逐字段来源、候选与被裁原因 —— 全部取自后端的同一次判定，界面不复算。上方「候选与命中层」已可看到候选与命中层。')}
-            </div>
-          ) : pv ? (
-            <div className="rt-mt12">
-              <div className="rt-flex-row rt-flex-row--center">
-                <span className="rt-muted">{t('命中层：')}</span>
-                {pv.appliedLayers?.length ? (
-                  pv.appliedLayers.map((l: Layer) => <LayerChip key={l} layer={l} size="md" />)
-                ) : (
-                  <span className="rt-muted">{t('（未命中任何档案层，只走内置默认）')}</span>
-                )}
-                {pv.groupId ? (
-                  <Badge tone="info">{t('生效组：{{id}}', { id: pv.groupId })}</Badge>
-                ) : null}
-              </div>
-
-              {pv.profile ? (
-                <div className="rt-table-wrap rt-mt10">
-                  <table className="rt-table">
-                    <thead>
-                      <tr>
-                        <th>{t('字段')}</th>
-                        <th>{t('生效值')}</th>
-                        <th>{t('来源层')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {PROFILE_FIELDS.map((f) => (
-                        <tr key={f}>
-                          <td>{t(PROFILE_FIELD_LABELS[f])}</td>
-                          <td>{profileFieldText(pv.profile as RoutingProfile, f, t)}</td>
-                          <td>
-                            <LayerChip
-                              layer={
-                                pv.provenance
-                                  ? pv.provenance[f]
-                                  : undefined /* 后端未给来源 → 显示「来源未知」而非推测 */
-                              }
-                            />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
-
-              {pv.ordered?.length ? (
-                <ul className="rt-list rt-list--spaced rt-list--candidates">
-                  {pv.ordered.map(renderCandidate)}
-                </ul>
-              ) : <PreviewEmpty state={pv.previewState} />}
-              <PreviewExclusions channels={pv.blocked} />
-            </div>
-          ) : null}
-        </Card>
-      </details>
-
-      {/* ⑥ 模型覆盖对比（工作台，be-routing） */}
-      <details className="rt-workspace-more" onToggle={(event) => setShowWorkspace(event.currentTarget.open)}>
-        <summary>{t('模型覆盖对比')}</summary>
-        {showWorkspace ? <RoutingWorkspace active={mode === 'config'} /> : null}
-      </details>
-      </div>
-    </div>
-  );
-
+  /* 配置视图已抽成独立组件（pages/routing/RoutingConfigView.tsx，A2A 三栏工作台）；
+     本页只把选择态 / 草稿 / 预演 / 总开关这些「跨视图共享」的状态与动作透传下去。 */
+  const configViewProps: RoutingConfigViewProps = {
+    mode, panel, layerSel, modelKey, groupSel,
+    policy, profiles, savedProfiles, currentProfile, inheritedProfile, groupIds,
+    setProfiles, setModelProfile, patchGroupList,
+    profilesEndpointReady, noProfiles, policyRevision, profileConflict,
+    dirty, changes, savingProfiles,
+    loading, enabledBusy, queueLoading, pvLoading,
+    showGraph, setShowGraph,
+    queueModel, setQueueModel, queue, queueResultModel, queueError, forecastInput,
+    pvModel, setPvModel, pvGroup, setPvGroup, pv, pvNotReady,
+    showWorkspace, setShowWorkspace,
+    copyJson, reloadWithConfirm, saveProfiles, toggleEnabled, reviewRollback,
+    loadQueue, runPreview,
+    openBaseStrategy, scrollToSticky, choosePanel,
+    removeModel, toggleProviderPrefixed,
+    providerBalanceOrder: profiles?.provider_balance_order,
+    onProviderBalanceOrder: (next) => {
+      if (!profiles) return;
+      setProfiles({ ...profiles, provider_balance_order: next });
+    },
+  };
+  const configView = <RoutingConfigView {...configViewProps} />;
   /**
    * 回放左栏的行状态点（A2A RoutingRequestState：成功 / 失败 / 运行中 / 已取消）。
    *
@@ -1941,8 +1580,27 @@ export default function Routing(): JSX.Element {
               ) : null}
               {globalDirty ? <span className="rt-nav-dirty" title={t('有未保存的修改')} /> : null}
             </button>
+            <button
+              type="button"
+              className={`rt-nav-item${panel === 'errors' ? ' is-on' : ''}`}
+              aria-current={panel === 'errors' ? 'true' : undefined}
+              onClick={() => choosePanel('errors')}
+            >
+              <RefreshCw size={14} className="rt-nav-icon" aria-hidden="true" />
+              <span className="rt-nav-label">{t('错误处理')}</span>
+              {errorsDirty ? <span className="rt-nav-dirty" title={t('有未保存的修改')} /> : null}
+            </button>
+            <button
+              type="button"
+              className={`rt-nav-item${panel === 'parallel' ? ' is-on' : ''}`}
+              aria-current={panel === 'parallel' ? 'true' : undefined}
+              onClick={() => choosePanel('parallel')}
+            >
+              <Layers size={14} className="rt-nav-icon" aria-hidden="true" />
+              <span className="rt-nav-label">{t('并发请求')}</span>
+            </button>
             </div>
-            {railItemCount > 2 + SPECIAL_RAIL.length ? (
+            {railItemCount > 3 + SPECIAL_RAIL.length ? (
               <div className="rt-rail-search">
                 <Search size={14} aria-hidden="true" />
                 <input
@@ -2014,19 +1672,8 @@ export default function Routing(): JSX.Element {
 
             </div>
             ) : null}
-            <details className="rt-rail-section rt-rail-advanced" open={(!canvasActive || errorsDirty) || undefined}>
-              <summary>{t('高级规则')}</summary>
-            <button
-              type="button"
-              className={`rt-nav-item${panel === 'errors' ? ' is-on' : ''}`}
-              aria-current={panel === 'errors' ? 'true' : undefined}
-              onClick={() => choosePanel('errors')}
-            >
-              <RefreshCw size={14} className="rt-nav-icon" aria-hidden="true" />
-              <span className="rt-nav-label">{t('错误处理')}</span>
-              {errorsDirty ? <span className="rt-nav-dirty" title={t('有未保存的修改')} /> : null}
-            </button>
             <div className="rt-rail-section" role="group" aria-label={t('特殊请求路由')}>
+            <div className="rt-rail-group-title" aria-hidden="true">{t('特殊请求路由')}</div>
             {SPECIAL_RAIL.map(({ key, label, icon: Icon }) => (
               <button
                 key={key}
@@ -2041,7 +1688,6 @@ export default function Routing(): JSX.Element {
             ))}
 
             </div>
-            </details>
             <div className="rt-rail-add">
               <input
                 ref={addModelRef}
@@ -2091,6 +1737,7 @@ export default function Routing(): JSX.Element {
                 ) : null}
                 <optgroup label={t('高级规则')}>
                   <option value="errors">{t('错误处理')}</option>
+                  <option value="parallel">{t('并发请求')}</option>
                   {SPECIAL_RAIL.map(({ key, label }) => <option key={key} value={key}>{t(label)}</option>)}
                 </optgroup>
               </select>
@@ -2128,6 +1775,9 @@ export default function Routing(): JSX.Element {
           ) : null}
           {visitedPanels.has('errors') ? (
             <div hidden={!panelIsActive('errors')}><RoutingErrorsPanel onDirty={setErrorsDirty} /></div>
+          ) : null}
+          {visitedPanels.has('parallel') ? (
+            <div hidden={!panelIsActive('parallel')}><ParallelRequestsPanel /></div>
           ) : null}
           {visitedPanels.has('compact') ? (
             <div className="rt-special-split" hidden={!panelIsActive('compact')}>

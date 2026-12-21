@@ -1,95 +1,224 @@
 /**
- * 提供商卡片（对齐 Agent2API v3.5.1 `routing-provider-card.tsx` 的卡片面）。
+ * 路由「账号组」卡（`/routing` 配置视图右列）—— 对齐 A2A v3.7.4 `routing-provider-card.tsx`。
  *
- * AIGX 侧这张卡承载档案参与名单（`RoutingScope.providers` /
- * `disabled_providers`），只保留**提供商/渠道级**能力：
- * 序号 · 标记 · 名称 · 参与开关 · 更多（提高/降低优先级、移出/加入）。
+ * 卡头：拖动把手 · 序号 · 供应商标记 · 名称 + 「{selected}/{total} 个账号启用」
+ *      · 展开三角 · 启用开关 · 设置 · 更多（启用全部 / 禁用全部 / 上移 / 下移）
+ * 卡身：消耗顺序行（AIGX 只能做家内轮询的余额排序；积分规则 AIGX 不存在，整段不渲染）
+ * 展开：渠道行（= A2A 的 account 行）：启用开关 · 名称 · 优先级/权重/失败策略 ·
+ *      余额（若有）· 「账号设置」跳到渠道编辑页。
  *
- * 账号级能力（账号行 / 账号消耗顺序 / 分组设置 / 批量启停）已随账号池
- * 整体下线删除（`RoutingScope.account_order` 等字段同步移除）。
+ * ── 与 A2A 的差异（数据源决定，不造假数据）────────────────────────
+ *  - **参与本路由**：AIGX 的路由名单是「档案级 `scope.providers`」，与渠道启停是两套
+ *    语义（渠道启停 = 数据面全局生效；档案名单 = 选路前裁剪）。本卡是「账号组」，
+ *    对应 A2A 的全局账号视图，开关 = 渠道启停；「加入本路由名单」是卡内「更多」里的
+ *    独立动作，写的是草稿（要保存才生效），和启停不能混成一个开关。
+ *  - **拖动排序**：AIGX 渠道顺序由「渠道」页的优先级 / 权重决定，路由算法按权重选，
+ *    所以本卡不提供「拖了就改了选路」的假动作——按住把手只提示这一点。
  */
+import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDown, ArrowUp, Search } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, GripVertical, Plus, Settings2 } from 'lucide-react';
+import Switch from '../ui/Switch';
 import { RoutingActions, RoutingProviderMark } from './routing-actions';
+import type { ProviderGroup, RouteChannelRow } from './routeChannelGroups';
 
 export interface RoutingProviderCardProps {
-  id: string;
-  /** 提供商展示名（缺省 = id；A2A provider.label） */
-  label?: string;
-  /** 参与中的序号（排除的传 -1 → 显示「—」） */
+  group: ProviderGroup;
+  /** 本卡在列表中的序号（0 起；-1 = 不显示） */
   rank: number;
-  included: boolean;
   first: boolean;
   last: boolean;
+  open: boolean;
+  /** 页面忙碌（保存中 / 加载中）时全部控件 lock */
   locked: boolean;
-  onJoin(on: boolean): void;
+  /** 搜索词（有值时行内高亮匹配） */
+  query: string;
+  onOpen(open: boolean): void;
+  onToggle(row: RouteChannelRow): void;
+  onToggleGroup(enabled: boolean): void;
   onMove(direction: number): void;
+  onAccount(row: RouteChannelRow): void;
+  /** 把本供应商名下的全部渠道「加入本路由名单」（写档案草稿的 scope.providers） */
+  onJoinScope?(): void;
+  /** 打开渠道编辑页 */
+  onOpenChannels?(): void;
+}
+
+const FAILURE_POLICY_LABELS = {
+  inherit: '跟随全局',
+  request_only: '仅本次请求',
+  upstream_managed: '上游托管',
+} as const;
+
+function formatBalance(row: RouteChannelRow): string | null {
+  if (row.balance == null) return null;
+  const unit = row.balanceUnit && row.balanceUnit !== 'QUOTA' ? row.balanceUnit : '';
+  if (unit === '%') return `${row.balance.toFixed(1)}%`;
+  const fixed = Math.abs(row.balance) < 1 ? row.balance.toFixed(4) : row.balance.toFixed(2);
+  return unit ? `${fixed} ${unit}` : fixed;
 }
 
 export function RoutingProviderCard({
-  id,
-  label,
+  group,
   rank,
-  included,
   first,
   last,
+  open,
   locked,
-  onJoin,
+  query,
+  onOpen,
+  onToggle,
+  onToggleGroup,
   onMove,
+  onAccount,
+  onJoinScope,
+  onOpenChannels,
 }: RoutingProviderCardProps): JSX.Element {
   const { t } = useTranslation();
-  const name = label || id;
-  const summary = included ? t('本层参与') : t('本层排除');
+  const bodyId = `${useId().replace(/:/g, '')}-body`;
+  const name = group.label;
+  const allEnabled = group.enabledCount === group.total;
+  const noneEnabled = group.enabledCount === 0;
+  const summary = allEnabled
+    ? t('{n} 个账号启用', { n: group.enabledCount })
+    : t('{selected} / {total} 个账号启用', { selected: group.enabledCount, total: group.total });
+  const [orderHint, setOrderHint] = useState(false);
+  const matchedRow = (row: RouteChannelRow): boolean =>
+    !query || row.name.toLowerCase().includes(query) || row.id.toLowerCase().includes(query) || name.toLowerCase().includes(query);
+  const rows = open ? group.rows : group.rows.slice(0, 3);
+
   return (
     <section
-      data-route-node={id}
-      data-route-connected={included ? '' : undefined}
-      className={`rt-config-provider${included ? '' : ' is-off'}`}
+      data-route-node={group.provider}
+      data-route-connected={group.enabledCount > 0 ? '' : undefined}
+      data-route-list
+      className={`rt-provider-card${group.enabledCount > 0 ? '' : ' is-off'}`}
     >
       <header>
-        <span className="rt-config-rank">{included ? String(rank + 1).padStart(2, '0') : '—'}</span>
+        <button
+          type="button"
+          className="rt-config-grip"
+          disabled={locked}
+          title={t('拖动调整顺序（仅影响查看顺序，不改变选路）')}
+          aria-label={t('拖动调整 {name} 的显示顺序', { name })}
+          onClick={() => setOrderHint(true)}
+        >
+          <GripVertical size={14} />
+        </button>
+        <span className="rt-config-rank">{rank >= 0 ? String(rank + 1).padStart(2, '0') : '—'}</span>
         <RoutingProviderMark label={name} />
-        <span className="rt-provider-name">
-          <b title={name}>{name}</b>
-          <small>{summary}</small>
-        </span>
-        <label className="rt-switch" title={included ? t('移出本路由') : t('加入路由')}>
-          <input
-            type="checkbox"
-            checked={included}
-            disabled={locked}
-            aria-label={included ? t('{{provider}} 参与本路由', { provider: name }) : t('{{provider}} 加入路由', { provider: name })}
-            onChange={(event) => onJoin(event.currentTarget.checked)}
-          />
-        </label>
+        <button
+          type="button"
+          className="rt-provider-toggle"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => onOpen(!open)}
+        >
+          <span className="rt-provider-name">
+            <b title={name}>{name}</b>
+            <small>{summary}</small>
+          </span>
+          <ChevronDown size={13} aria-hidden="true" className="rt-provider-chevron" />
+        </button>
+        <Switch
+          checked={group.enabledCount > 0}
+          onChange={onToggleGroup}
+          disabled={locked}
+          ariaLabel={t('启用 {provider} 的账号', { provider: name })}
+          title={allEnabled ? t('禁用全部账号') : t('启用全部账号')}
+        />
         <RoutingActions
-          label={t('提供商路由设置')}
+          label={t('账号组操作')}
           actions={[
-            {
-              label: t('提高优先级'),
-              icon: <ArrowUp size={14} aria-hidden="true" />,
-              disabled: locked || !included || first,
-              onClick: () => onMove(-1),
-            },
-            {
-              label: t('降低优先级'),
-              icon: <ArrowDown size={14} aria-hidden="true" />,
-              disabled: locked || !included || last,
-              onClick: () => onMove(1),
-            },
-            {
-              label: included ? t('移出本路由') : t('加入路由'),
-              disabled: locked,
-              onClick: () => onJoin(!included),
-            },
+            { label: t('启用全部账号'), disabled: locked || allEnabled, onClick: () => onToggleGroup(true) },
+            { label: t('禁用全部账号'), disabled: locked || noneEnabled, onClick: () => onToggleGroup(false) },
+            { label: t('提高优先级'), icon: <ArrowUp size={14} />, disabled: locked || first, onClick: () => onMove(-1) },
+            { label: t('降低优先级'), icon: <ArrowDown size={14} />, disabled: locked || last, onClick: () => onMove(1) },
+            ...(onJoinScope
+              ? [{ label: t('加入本路由名单'), disabled: locked, onClick: onJoinScope }]
+              : []),
           ]}
         />
       </header>
+
+      <div className="rt-consumption-order">
+        <Settings2 size={13} aria-hidden="true" />
+        <span>{t('消耗顺序')}</span>
+        <small>
+          {group.balanceUnitConsistent
+            ? t('余额排序对家内轮询生效（渠道有余额时）')
+            : t('本组余额单位不一致，余额排序不会生效')}
+        </small>
+      </div>
+
+      {orderHint ? (
+        <p className="rt-provider-hint" role="status">
+          {t('AIGX 的渠道顺序由「渠道」页的优先级与权重决定，这里的排列只影响查看顺序。')}
+          <button type="button" className="rt-link-btn" onClick={() => setOrderHint(false)}>{t('知道了')}</button>
+        </p>
+      ) : null}
+
+      <div id={bodyId} className="rt-provider-body" hidden={!open}>
+        {rows.map((row) => {
+          const balance = formatBalance(row);
+          return (
+            <div
+              key={row.id}
+              data-route-account={row.id}
+              data-route-connected={row.enabled ? '' : undefined}
+              className={`rt-provider-row${row.enabled ? '' : ' is-off'}${matchedRow(row) ? '' : ' is-unmatched'}`}
+            >
+              <Switch
+                checked={row.enabled}
+                onChange={() => onToggle(row)}
+                disabled={locked}
+                ariaLabel={t('{name} 启用', { name: row.name })}
+                title={row.enabled ? t('禁用此账号') : t('启用此账号')}
+              />
+              <span className="rt-provider-row-name">
+                <b title={row.name}>{row.name}</b>
+                <small>
+                  {t('优先级')} {row.priority} · {t('权重')} {row.weight}
+                  {' · '}{t(FAILURE_POLICY_LABELS[row.failurePolicy])}
+                  {balance ? ` · ${t('余额')} ${balance}` : ''}
+                </small>
+              </span>
+              <button
+                type="button"
+                className="rt-link-btn"
+                onClick={() => onAccount(row)}
+                title={t('打开此渠道的编辑页')}
+              >
+                {t('账号设置')}
+              </button>
+            </div>
+          );
+        })}
+        {open && group.rows.length === 0 ? <p className="rt-provider-empty">{t('该提供商没有账号。')}</p> : null}
+        {open && group.rows.length > 0 ? (
+          <div className="rt-provider-foot">
+            {onOpenChannels ? (
+              <button type="button" className="rt-link-btn" onClick={onOpenChannels}>
+                {t('在「渠道」页管理 {n} 个账号', { n: group.total })}
+              </button>
+            ) : null}
+            {onJoinScope ? (
+              <button type="button" className="rt-link-btn" onClick={onJoinScope} disabled={locked}>
+                <Plus size={12} /> {t('加入本路由名单')}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </section>
   );
 }
 
-/** 参与 / 排除两段的卡片列表（A2A 折叠区的等价形态）。 */
+/**
+ * 供应商卡片列表（参与 / 全部两段）—— 保留旧调用方（ProfileForm 的参与名单编辑器）
+ * 的 `included / excluded` 契约不变，内部改用新卡片的数据形状：这里没有渠道数据，
+ * 所以只渲染「名字 + 参与开关 + 上下移」，不渲染账号行。
+ */
 export function RoutingProviderList({
   included,
   excluded,
@@ -109,22 +238,39 @@ export function RoutingProviderList({
   const visible = (id: string): boolean => !query || id.toLowerCase().includes(query);
   const activeVisible = included.filter(visible);
   const excludedVisible = excluded.filter(visible);
+  const card = (id: string, on: boolean, idx: number): JSX.Element => (
+    <section key={id} data-route-node={id} data-route-connected={on ? '' : undefined} className={`rt-config-provider${on ? '' : ' is-off'}`}>
+      <header>
+        <span className="rt-config-rank">{on ? String(idx + 1).padStart(2, '0') : '—'}</span>
+        <RoutingProviderMark label={id} />
+        <span className="rt-provider-name">
+          <b title={id}>{id}</b>
+          <small>{on ? t('本层参与') : t('本层排除')}</small>
+        </span>
+        <label className="rt-switch" title={on ? t('移出本路由') : t('加入路由')}>
+          <input
+            type="checkbox"
+            checked={on}
+            disabled={locked}
+            aria-label={t('{{provider}} 参与本路由', { provider: id })}
+            onChange={(event) => onJoin(id, event.currentTarget.checked)}
+          />
+        </label>
+        <RoutingActions
+          label={t('提供商路由设置')}
+          actions={[
+            { label: t('提高优先级'), icon: <ArrowUp size={14} />, disabled: locked || !on || idx === 0, onClick: () => onMove(id, -1) },
+            { label: t('降低优先级'), icon: <ArrowDown size={14} />, disabled: locked || !on || idx >= included.length - 1, onClick: () => onMove(id, 1) },
+            { label: on ? t('移出本路由') : t('加入路由'), disabled: locked, onClick: () => onJoin(id, !on) },
+          ]}
+        />
+      </header>
+    </section>
+  );
   return (
     <div className="rt-config-listcol">
       <div className="rt-config-participants" data-route-list>
-        {activeVisible.map((id) => (
-          <RoutingProviderCard
-            key={id}
-            id={id}
-            rank={included.indexOf(id)}
-            included
-            first={included[0] === id}
-            last={included[included.length - 1] === id}
-            locked={locked}
-            onJoin={(on) => onJoin(id, on)}
-            onMove={(direction) => onMove(id, direction)}
-          />
-        ))}
+        {activeVisible.map((id, idx) => card(id, true, idx))}
       </div>
       {!included.length ? (
         <div className="rt-state-note rt-state-inherit">
@@ -133,27 +279,10 @@ export function RoutingProviderList({
         </div>
       ) : null}
       {excludedVisible.length ? (
-        <div className="rt-config-excluded">
-          <div className="rt-excluded-trigger">
-            <Search size={12} aria-hidden="true" />
-            {t('排除的提供商')} · {excludedVisible.length}
-          </div>
-          <div data-route-list>
-            {excludedVisible.map((id) => (
-              <RoutingProviderCard
-                key={id}
-                id={id}
-                rank={-1}
-                included={false}
-                first={false}
-                last={false}
-                locked={locked}
-                onJoin={(on) => onJoin(id, on)}
-                onMove={() => undefined}
-              />
-            ))}
-          </div>
-        </div>
+        <details className="rt-config-excluded">
+          <summary className="rt-excluded-trigger">{t('排除的提供商')} · {excludedVisible.length}</summary>
+          <div data-route-list>{excludedVisible.map((id) => card(id, false, -1))}</div>
+        </details>
       ) : null}
       {query && !activeVisible.length && !excludedVisible.length ? (
         <div className="rt-state-note rt-state-inherit">{t('没有匹配的提供商')}</div>

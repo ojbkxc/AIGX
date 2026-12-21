@@ -1,0 +1,88 @@
+/* 路由配置视图（pages/routing/RoutingConfigView.tsx）—— A2A v3.7.4 三栏工作台的补充样式。
+   主体网格/画布/连线走 RoutingCanvas.css；这里只补中列配置卡与右列账号组的零件。 */
+
+.rt-parity-view { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+.routing-config-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 10px;
+  background: var(--card-bg, #fff);
+  box-shadow: var(--shadow-1, 0 1px 2px rgba(0, 0, 0, 0.05));
+}
+.routing-config-card-scroll { min-height: 0; overflow-y: auto; border-radius: 10px 10px 0 0; }
+.routing-config-head { display: flex; align-items: flex-start; gap: 8px; padding: 14px 16px 10px; }
+.routing-config-head > div { flex: 1; min-width: 0; }
+.routing-config-eyebrow { color: var(--text-muted, #6b7280); font-size: 11px; }
+.routing-config-head h2 { margin: 4px 0 0; font-size: 18px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.rt-config-delete { flex: none; color: var(--danger-color, #dc2626); }
+
+.routing-config-rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 10px; padding: 0 16px 10px; }
+.routing-config-card-scroll > .rt-field-grid,
+.routing-config-card-scroll > .rt-profile-form { padding: 0 16px 10px; }
+
+.routing-config-draft {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-color, #e5e7eb);
+}
+.routing-config-draft > .right { margin-left: auto; display: flex; gap: 6px; }
+.routing-draft-state { display: flex; align-items: center; gap: 5px; color: var(--text-muted, #6b7280); font-size: 12px; }
+.routing-config-draft.is-dirty .routing-draft-state { color: var(--warning-color, #b45309); }
+.routing-config-draft.is-dirty .routing-draft-state::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+
+.rt-priority-summary { display: flex; align-items: center; gap: 6px; padding: 0 16px 10px; font-size: 12px; }
+.rt-scope-summary { margin-top: 6px; font-size: 12px; color: var(--text-muted, #6b7280); }
+.rt-needs-row { display: flex; gap: 18px; flex-wrap: wrap; }
+.rt-needs-item { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.routing-prefix-row { flex-wrap: nowrap; align-items: center; gap: 8px; }
+.routing-prefix-row .rt-prefix-tip { flex: 1; min-width: 0; }
+.routing-prefix-label { font-weight: 500; }
+
+/* 右列：账号组 */
+.rt-groups-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rt-groups-search { flex: 1; min-width: 160px; display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--border-color, #e5e7eb); border-radius: 6px; background: var(--card-bg, #fff); color: var(--text-muted, #6b7280); }
+.rt-groups-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: inherit; font-size: 13px; }
+.rt-groups-order { width: auto; max-width: 140px; }
+.rt-groups-filter { display: flex; flex-direction: column; gap: 4px; }
+.rt-groups-filter > label { font-size: 12px; color: var(--text-muted, #6b7280); }
+.routing-groups-hint { margin: 0; color: var(--text-muted, #6b7280); font-size: 11.5px; line-height: 1.6; }
+
+.rt-provider-card { position: relative; min-width: 0; margin-bottom: 10px; border: 1px solid var(--border-color, #e5e7eb); border-radius: 8px; background: var(--card-bg, #fff); box-shadow: var(--shadow-1, 0 1px 2px rgba(0, 0, 0, 0.05)); }
+.rt-provider-card.is-off { border-style: dashed; background: var(--surface-2, transparent); box-shadow: none; }
+.rt-provider-card > header { display: flex; align-items: center; gap: 6px; padding: 10px 8px; }
+.rt-config-grip { flex: none; width: 20px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--text-muted, #6b7280); opacity: 0.6; cursor: grab; }
+.rt-config-grip:hover { opacity: 1; }
+.rt-config-grip:disabled { cursor: default; opacity: 0.25; }
+.rt-config-rank { flex: none; width: 20px; text-align: center; color: var(--text-muted, #6b7280); font-size: 11px; font-variant-numeric: tabular-nums; }
+.rt-provider-toggle { display: flex; flex: 1; align-items: center; gap: 5px; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.rt-provider-toggle:hover { background: transparent; }
+.rt-provider-name { flex: 1; min-width: 0; }
+.rt-provider-name b { display: block; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-provider-name small { display: block; margin-top: 3px; font-size: 11px; color: var(--text-muted, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-provider-chevron { color: var(--text-muted, #6b7280); transform: rotate(-90deg); transition: transform 120ms ease; }
+.rt-provider-toggle[aria-expanded='true'] .rt-provider-chevron { transform: none; }
+
+.rt-consumption-order { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px; color: var(--text-muted, #6b7280); font-size: 11.5px; }
+.rt-provider-hint { margin: 0 12px 8px; padding: 6px 8px; border-radius: 6px; background: var(--hover-bg, rgba(128, 128, 128, 0.1)); font-size: 11.5px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.rt-provider-body { border-top: 1px solid var(--border-color, #e5e7eb); padding: 4px 6px 6px; }
+.rt-provider-row { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 4px; }
+.rt-provider-row + .rt-provider-row { border-top: 1px solid var(--border-color, #e5e7eb); }
+.rt-provider-row.is-off { color: var(--text-muted, #6b7280); }
+.rt-provider-row.is-unmatched { opacity: 0.45; }
+.rt-provider-row-name { flex: 1; min-width: 0; }
+.rt-provider-row-name b { display: block; font-size: 12px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-provider-row-name small { display: block; margin-top: 2px; font-size: 11px; color: var(--text-muted, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-provider-empty { margin: 6px 4px; font-size: 12px; color: var(--text-muted, #6b7280); }
+.rt-provider-foot { display: flex; flex-wrap: wrap; gap: 10px; padding: 6px 4px 2px; }
+
+@media (max-width: 720px) {
+  .routing-config-rules { grid-template-columns: minmax(0, 1fr); }
+}
