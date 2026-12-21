@@ -9,6 +9,7 @@ import {
   Loader2, RotateCcw, Trash2, Copy, Check, RefreshCcw,
 } from 'lucide-react';
 import { api } from '../api';
+import { loadAvailableModels } from '../lib/models-cache';
 import { useToast } from '../components/Toast';
 import { isAdmin } from '../lib/utils';
 import { formatDateTime, formatNumber } from '../lib/format';
@@ -458,7 +459,7 @@ export function KeysPanel({
   // 与 keys 列表分开拉，失败静默降级——候选拿不到时 MultiSelect 仍允许自由填。
   useEffect(() => {
     let mounted = true;
-    api.listModels()
+    loadAvailableModels()
       .then((res) => {
         if (!mounted) return;
         const raw = Array.isArray(res) ? res : res?.data;

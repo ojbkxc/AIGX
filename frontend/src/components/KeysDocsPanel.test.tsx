@@ -12,6 +12,7 @@ import KeysDocsPanel from './KeysDocsPanel';
 import { ToastProvider } from './Toast';
 import { api } from '../api';
 import { i18nReady } from '../i18n';
+import { resetAvailableModelsCache } from '../lib/models-cache';
 
 const LONG_ID = 'sn-sensenova-6-8-flash-lite-very-long-name';
 const LONG_OWNER = 'deepseek-ai-platform-very-long-org-name';
@@ -22,6 +23,7 @@ beforeEach(async () => {
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');
   vi.restoreAllMocks();
+  resetAvailableModelsCache();
   vi.spyOn(api, 'listModels').mockResolvedValue({
     success: true,
     data: [{ id: LONG_ID, owned_by: LONG_OWNER }],

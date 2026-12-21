@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Copy, RefreshCw } from 'lucide-react';
 import { api } from '../api';
+import { loadAvailableModels } from '../lib/models-cache';
 import { useToast } from '../components/Toast';
 import { Button, Card, EmptyState, Loading } from '../components/ui';
 import { isAdmin } from '../lib/utils';
@@ -124,7 +125,7 @@ export default function KeysDocsPanel(): JSX.Element {
     setLoadingModels(true);
     setModelError('');
     try {
-      const res = await api.listModels();
+      const res = await loadAvailableModels();
       setModels(Array.isArray(res?.data) ? res.data : []);
     } catch (err) {
       setModelError(err instanceof Error ? err.message : String(err));
