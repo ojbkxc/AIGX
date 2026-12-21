@@ -190,6 +190,7 @@ mod tests {
             channel_id: "fixture-channel".into(),
             provider: "fixture-provider".into(),
             pre_enroll_account_id: None,
+            label: None,
             source_lock: serde_json::from_value(json!({
                 "id": "fixture", "version": "1.0.0", "target": "wasm32-unknown-unknown",
                 "catalog_sha256": "a".repeat(64), "archive_sha256": "b".repeat(64),
