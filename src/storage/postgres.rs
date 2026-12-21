@@ -38,6 +38,14 @@ type RawWrites = Vec<(String, String)>;
 #[cfg(feature = "sqlite-kv")]
 type RawMutationWithWrites =
     Box<dyn FnOnce(Option<String>) -> anyhow::Result<(String, RawWrites)> + Send>;
+#[cfg(feature = "sqlite-kv")]
+type RawMutationWithDependency =
+    Box<dyn FnOnce(Option<String>, Option<String>) -> anyhow::Result<(String, RawWrites)> + Send>;
+#[cfg(feature = "sqlite-kv")]
+type RawMutationWithLinkedSnapshot = Box<
+    dyn FnOnce(Option<String>, Option<String>) -> anyhow::Result<(String, String, RawWrites)>
+        + Send,
+>;
 
 /// 存储层命令（后台线程内执行 sqlx 异步查询）
 enum Cmd {
@@ -69,13 +77,11 @@ enum Cmd {
         reply: SyncSender<anyhow::Result<Vec<String>>>,
     },
     ListRange {
-        prefix: String,
         from: String,
         to: String,
         reply: SyncSender<anyhow::Result<Vec<String>>>,
     },
     ListRangeAsc {
-        prefix: String,
         from: String,
         to: String,
         limit: usize,
@@ -101,6 +107,33 @@ enum Cmd {
         f: RawMutationWithWrites,
         reply: SyncSender<anyhow::Result<String>>,
         replace: bool,
+    },
+    /// Single transaction: lock/read primary, read dependency (read-only),
+    /// upsert primary and insert-only auxiliary writes.
+    #[cfg(feature = "sqlite-kv")]
+    MutateWithReadDependency {
+        key: String,
+        dependency_key: String,
+        f: RawMutationWithDependency,
+        reply: SyncSender<anyhow::Result<String>>,
+    },
+    /// Single transaction: lock/read primary and linked snapshot, upsert both
+    /// and insert-only auxiliary writes (never overwrite either snapshot key).
+    #[cfg(feature = "sqlite-kv")]
+    MutateWithLinkedSnapshot {
+        key: String,
+        linked_key: String,
+        f: RawMutationWithLinkedSnapshot,
+        reply: SyncSender<anyhow::Result<String>>,
+    },
+    /// Single transaction: lock/read primary, upsert primary, insert-only
+    /// auxiliary writes, then delete at most one pruned history key.
+    #[cfg(feature = "sqlite-kv")]
+    MutateWithPrunedHistory {
+        key: String,
+        prune: Option<String>,
+        f: RawMutationWithWrites,
+        reply: SyncSender<anyhow::Result<String>>,
     },
 }
 
@@ -252,10 +285,9 @@ impl PgStore {
     }
 
     /// 前缀内字典序 `[from, to)` 区间的键（升序，索引范围扫描）
-    pub fn list_range(&self, prefix: &str, from: &str, to: &str) -> anyhow::Result<Vec<String>> {
+    pub fn list_range(&self, _prefix: &str, from: &str, to: &str) -> anyhow::Result<Vec<String>> {
         let (reply, rx) = sync_channel(1);
         self.send(Cmd::ListRange {
-            prefix: prefix.to_string(),
             from: from.to_string(),
             to: to.to_string(),
             reply,
@@ -269,14 +301,13 @@ impl PgStore {
     /// 不再把整个前缀的键物化后排序。
     pub fn list_range_asc(
         &self,
-        prefix: &str,
+        _prefix: &str,
         from: &str,
         to: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<String>> {
         let (reply, rx) = sync_channel(1);
         self.send(Cmd::ListRangeAsc {
-            prefix: prefix.to_string(),
             from: from.to_string(),
             to: to.to_string(),
             limit,
@@ -355,6 +386,157 @@ impl PgStore {
         })?;
         rx.recv()?
     }
+
+    /// 单事务读主键与只读依赖键（`FOR UPDATE`），upsert 主键并执行
+    /// insert-only 附属写。依赖键不可被附属写覆盖，且必须与主键不同。
+    #[cfg(feature = "sqlite-kv")]
+    pub(crate) fn mutate_raw_with_read_dependency(
+        &self,
+        key: &str,
+        dependency_key: &str,
+        f: impl FnOnce(Option<String>, Option<String>) -> anyhow::Result<(String, RawWrites)>
+            + Send
+            + 'static,
+    ) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            key != dependency_key,
+            "dependency must not be the primary key"
+        );
+        let (reply, rx) = sync_channel(1);
+        self.send(Cmd::MutateWithReadDependency {
+            key: key.to_owned(),
+            dependency_key: dependency_key.to_owned(),
+            f: Box::new(f),
+            reply,
+        })?;
+        rx.recv()?
+    }
+
+    /// 单事务读主键与 linked 快照（`FOR UPDATE`），upsert 两者并执行
+    /// insert-only 附属写；附属写不得覆盖任一快照键，两快照键必须不同。
+    #[cfg(feature = "sqlite-kv")]
+    pub(crate) fn mutate_raw_with_linked_snapshot(
+        &self,
+        key: &str,
+        linked_key: &str,
+        f: impl FnOnce(Option<String>, Option<String>) -> anyhow::Result<(String, String, RawWrites)>
+            + Send
+            + 'static,
+    ) -> anyhow::Result<String> {
+        anyhow::ensure!(key != linked_key, "linked snapshot must have its own key");
+        let (reply, rx) = sync_channel(1);
+        self.send(Cmd::MutateWithLinkedSnapshot {
+            key: key.to_owned(),
+            linked_key: linked_key.to_owned(),
+            f: Box::new(f),
+            reply,
+        })?;
+        rx.recv()?
+    }
+
+    /// 单事务读主键、upsert 主键、insert-only 附属写，最后删除 prune 键。
+    #[cfg(feature = "sqlite-kv")]
+    pub(crate) fn mutate_raw_with_pruned_history(
+        &self,
+        key: &str,
+        prune: Option<&str>,
+        f: impl FnOnce(Option<String>) -> anyhow::Result<(String, RawWrites)> + Send + 'static,
+    ) -> anyhow::Result<String> {
+        if let Some(expired) = prune {
+            anyhow::ensure!(expired != key, "history key cannot be the active snapshot");
+        }
+        let (reply, rx) = sync_channel(1);
+        self.send(Cmd::MutateWithPrunedHistory {
+            key: key.to_owned(),
+            prune: prune.map(str::to_owned),
+            f: Box::new(f),
+            reply,
+        })?;
+        rx.recv()?
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn pg_read_locked_snapshot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &str,
+) -> anyhow::Result<Option<String>> {
+    let row = sqlx::query("SELECT value FROM kv WHERE key = $1 FOR UPDATE")
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| anyhow::anyhow!("pg lock read {key}: {e}"))?;
+    Ok(row.map(|r| r.get::<String, _>(0)))
+}
+
+/// Lock (and read) a primary key that the transaction is about to upsert.
+///
+/// An absent row gets no lock from `SELECT ... FOR UPDATE`, so two concurrent
+/// writers could both see `None`. Inserting a placeholder row first (replaced
+/// before commit, or removed by rollback on any error) gives a missing primary
+/// the same exclusive row lock an existing one gets.
+#[cfg(feature = "sqlite-kv")]
+async fn pg_lock_primary_for_upsert(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &str,
+) -> anyhow::Result<Option<String>> {
+    let inserted = sqlx::query(
+        "INSERT INTO kv (key, value, updated_at) VALUES ($1, '', 0) ON CONFLICT (key) DO NOTHING",
+    )
+    .bind(key)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| anyhow::anyhow!("pg lock placeholder {key}: {e}"))?
+    .rows_affected()
+        > 0;
+    if inserted {
+        return Ok(None);
+    }
+    pg_read_locked_snapshot(tx, key).await
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn pg_upsert_primary(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &str,
+    value: &str,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO kv (key, value, updated_at) VALUES ($1, $2, $3)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(now_ts())
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| anyhow::anyhow!("pg primary upsert {key}: {e}"))?;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn pg_apply_auxiliary_writes(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    writes: RawWrites,
+    replace: bool,
+) -> anyhow::Result<()> {
+    for (key, value) in writes {
+        let sql = if replace {
+            "INSERT INTO kv (key, value, updated_at) VALUES ($1, $2, $3) \
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at"
+        } else {
+            // Insert-only: a duplicate key is an error and rolls back the whole transaction.
+            "INSERT INTO kv (key, value, updated_at) VALUES ($1, $2, $3)"
+        };
+        sqlx::query(sql)
+            .bind(&key)
+            .bind(&value)
+            .bind(now_ts())
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| anyhow::anyhow!("pg auxiliary write {key}: {e}"))?;
+    }
+    Ok(())
 }
 
 /// 后台工作线程：独立 runtime 上执行 sqlx 异步查询。
@@ -489,12 +671,7 @@ fn pg_worker(rx: Receiver<Cmd>, url: &str, max_conn: u32) -> anyhow::Result<()> 
                     .await;
                     let _ = reply.send(r);
                 }
-                Cmd::ListRange {
-                    prefix: _,
-                    from,
-                    to,
-                    reply,
-                } => {
+                Cmd::ListRange { from, to, reply } => {
                     // 与 `SqliteStore::list_range` 同语义：**纯键区间**，prefix
                     // 只作兼容签名保留（当前三后端的生产调用方都把前缀算进
                     // from/to）。旧实现把 prefix 拼进 LIKE，PG 上是「区间 ∧ 模式」、
@@ -516,7 +693,6 @@ fn pg_worker(rx: Receiver<Cmd>, url: &str, max_conn: u32) -> anyhow::Result<()> 
                     let _ = reply.send(r);
                 }
                 Cmd::ListRangeAsc {
-                    prefix: _,
                     from,
                     to,
                     limit,
@@ -576,38 +752,158 @@ fn pg_worker(rx: Receiver<Cmd>, url: &str, max_conn: u32) -> anyhow::Result<()> 
                 } => {
                     let r = async {
                         let mut tx = pool.begin().await?;
-                        let row = sqlx::query("SELECT value FROM kv WHERE key = $1 FOR UPDATE")
-                            .bind(&key)
-                            .fetch_optional(&mut *tx)
-                            .await?;
-                        let existing = row.map(|r| r.get::<String, _>(0));
-                        let (next, writes) = f(existing)?;
-                        // This method only changes an existing primary record. Refuse a
-                        // concurrent insert or disappearance instead of committing only the journal.
-                        let changed = sqlx::query("UPDATE kv SET value = $2, updated_at = $3 WHERE key = $1")
-                            .bind(&key)
-                            .bind(&next)
-                            .bind(now_ts())
-                            .execute(&mut *tx)
-                            .await?;
-                        anyhow::ensure!(changed.rows_affected() == 1, "journal primary record vanished");
-                        for (key, value) in writes {
-                            let sql = if replace {
-                                "INSERT INTO kv (key, value, updated_at) VALUES ($1, $2, $3) \
-                                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at"
-                            } else {
-                                "INSERT INTO kv (key, value, updated_at) VALUES ($1, $2, $3)"
-                            };
-                            sqlx::query(sql)
-                                .bind(&key)
-                                .bind(&value)
-                                .bind(now_ts())
-                                .execute(&mut *tx)
-                                .await?;
+                        let result: anyhow::Result<String> = async {
+                            // Same upsert semantics as SQLite `put_conn`: the
+                            // primary may be created or replaced in-place, and
+                            // the row lock is held across read/callback/write.
+                            let existing = pg_lock_primary_for_upsert(&mut tx, &key).await?;
+                            let (next, writes) = f(existing)?;
+                            pg_upsert_primary(&mut tx, &key, &next).await?;
+                            pg_apply_auxiliary_writes(&mut tx, writes, replace).await?;
+                            Ok(next)
                         }
-                        tx.commit().await?;
-                        Ok::<String, anyhow::Error>(next)
-                    }.await;
+                        .await;
+                        match result {
+                            Ok(next) => {
+                                tx.commit()
+                                    .await
+                                    .map_err(|e| anyhow::anyhow!("pg commit: {e}"))?;
+                                Ok(next)
+                            }
+                            Err(error) => {
+                                let _ = tx.rollback().await;
+                                Err(error)
+                            }
+                        }
+                    }
+                    .await;
+                    let _ = reply.send(r);
+                }
+                #[cfg(feature = "sqlite-kv")]
+                Cmd::MutateWithReadDependency {
+                    key,
+                    dependency_key,
+                    f,
+                    reply,
+                } => {
+                    let r = async {
+                        let mut tx = pool.begin().await?;
+                        let result: anyhow::Result<String> = async {
+                            let existing = pg_lock_primary_for_upsert(&mut tx, &key).await?;
+                            let dependency =
+                                pg_read_locked_snapshot(&mut tx, &dependency_key).await?;
+                            let (next, writes) = f(existing, dependency)?;
+                            anyhow::ensure!(
+                                writes.iter().all(|(k, _)| k != &dependency_key),
+                                "dependency is read-only"
+                            );
+                            pg_upsert_primary(&mut tx, &key, &next).await?;
+                            pg_apply_auxiliary_writes(&mut tx, writes, false).await?;
+                            Ok(next)
+                        }
+                        .await;
+                        match result {
+                            Ok(next) => {
+                                tx.commit()
+                                    .await
+                                    .map_err(|e| anyhow::anyhow!("pg commit: {e}"))?;
+                                Ok(next)
+                            }
+                            Err(error) => {
+                                let _ = tx.rollback().await;
+                                Err(error)
+                            }
+                        }
+                    }
+                    .await;
+                    let _ = reply.send(r);
+                }
+                #[cfg(feature = "sqlite-kv")]
+                Cmd::MutateWithLinkedSnapshot {
+                    key,
+                    linked_key,
+                    f,
+                    reply,
+                } => {
+                    let r = async {
+                        let mut tx = pool.begin().await?;
+                        let result: anyhow::Result<String> = async {
+                            let existing = pg_lock_primary_for_upsert(&mut tx, &key).await?;
+                            let linked =
+                                pg_lock_primary_for_upsert(&mut tx, &linked_key).await?;
+                            let (next, next_linked, writes) = f(existing, linked)?;
+                            anyhow::ensure!(
+                                writes
+                                    .iter()
+                                    .all(|(k, _)| k != &key && k != &linked_key),
+                                "audit must not overwrite a registry snapshot"
+                            );
+                            pg_upsert_primary(&mut tx, &key, &next).await?;
+                            pg_upsert_primary(&mut tx, &linked_key, &next_linked).await?;
+                            pg_apply_auxiliary_writes(&mut tx, writes, false).await?;
+                            Ok(next)
+                        }
+                        .await;
+                        match result {
+                            Ok(next) => {
+                                tx.commit()
+                                    .await
+                                    .map_err(|e| anyhow::anyhow!("pg commit: {e}"))?;
+                                Ok(next)
+                            }
+                            Err(error) => {
+                                let _ = tx.rollback().await;
+                                Err(error)
+                            }
+                        }
+                    }
+                    .await;
+                    let _ = reply.send(r);
+                }
+                #[cfg(feature = "sqlite-kv")]
+                Cmd::MutateWithPrunedHistory {
+                    key,
+                    prune,
+                    f,
+                    reply,
+                } => {
+                    let r = async {
+                        let mut tx = pool.begin().await?;
+                        let result: anyhow::Result<String> = async {
+                            let existing = pg_lock_primary_for_upsert(&mut tx, &key).await?;
+                            let (next, writes) = f(existing)?;
+                            pg_upsert_primary(&mut tx, &key, &next).await?;
+                            pg_apply_auxiliary_writes(&mut tx, writes, false).await?;
+                            if let Some(expired) = &prune {
+                                anyhow::ensure!(
+                                    expired != &key,
+                                    "history key cannot be the active snapshot"
+                                );
+                                sqlx::query("DELETE FROM kv WHERE key = $1")
+                                    .bind(expired)
+                                    .execute(&mut *tx)
+                                    .await
+                                    .map_err(|e| {
+                                        anyhow::anyhow!("pg prune history {expired}: {e}")
+                                    })?;
+                            }
+                            Ok(next)
+                        }
+                        .await;
+                        match result {
+                            Ok(next) => {
+                                tx.commit()
+                                    .await
+                                    .map_err(|e| anyhow::anyhow!("pg commit: {e}"))?;
+                                Ok(next)
+                            }
+                            Err(error) => {
+                                let _ = tx.rollback().await;
+                                Err(error)
+                            }
+                        }
+                    }
+                    .await;
                     let _ = reply.send(r);
                 }
                 Cmd::Mutate { key, f, reply } => {

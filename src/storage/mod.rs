@@ -536,14 +536,17 @@ impl FileStore {
         self.get_calls.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(crate) fn is_local_sqlite(&self) -> bool {
-        #[cfg(feature = "postgres")]
-        {
-            matches!(&self.inner, FileStoreInner::Sqlite(_))
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            true
+    /// Whether this backend provides transactional plugin metadata storage.
+    ///
+    /// Both SQLite and PostgreSQL implement the KV/transaction primitives the
+    /// plugin center, account registry, provider accounts and plugin task
+    /// stores depend on. Features that require a SQLite-only side table
+    /// (official-task custody) still reject PostgreSQL separately.
+    pub(crate) fn supports_plugin_metadata(&self) -> bool {
+        match &self.inner {
+            FileStoreInner::Sqlite(_) => true,
+            #[cfg(feature = "postgres")]
+            FileStoreInner::Postgres(_) => true,
         }
     }
 
@@ -948,14 +951,44 @@ impl FileStore {
         f: F,
     ) -> anyhow::Result<T>
     where
-        T: DeserializeOwned + Serialize,
+        T: DeserializeOwned + Serialize + 'static,
         D: DeserializeOwned,
-        F: FnOnce(Option<T>, Option<D>) -> anyhow::Result<(T, AtomicKvWrites)>,
+        F: FnOnce(Option<T>, Option<D>) -> anyhow::Result<(T, AtomicKvWrites)> + Send + 'static,
     {
+        anyhow::ensure!(
+            key != dependency_key,
+            "dependency must not be the primary key"
+        );
         match &self.inner {
             FileStoreInner::Sqlite(s) => s.mutate_with_read_dependency(key, dependency_key, f),
             #[cfg(feature = "postgres")]
-            FileStoreInner::Postgres(_) => anyhow::bail!("local plugin metadata unavailable"),
+            FileStoreInner::Postgres(p) => {
+                let dependency_arg = dependency_key.to_owned();
+                let dep_key_for_check = dependency_arg.clone();
+                let raw = p.mutate_raw_with_read_dependency(
+                    key,
+                    &dependency_arg,
+                    move |previous, dependency| {
+                        let current: Option<T> =
+                            previous.as_deref().map(serde_json::from_str).transpose()?;
+                        let dependency: Option<D> = dependency
+                            .as_deref()
+                            .map(serde_json::from_str)
+                            .transpose()?;
+                        let (next, entries) = f(current, dependency)?;
+                        anyhow::ensure!(
+                            entries.iter().all(|(key, _)| key != &dep_key_for_check),
+                            "dependency is read-only"
+                        );
+                        let writes = entries
+                            .into_iter()
+                            .map(|(key, value)| Ok((key, serde_json::to_string(&value)?)))
+                            .collect::<anyhow::Result<Vec<_>>>()?;
+                        Ok((serde_json::to_string(&next)?, writes))
+                    },
+                )?;
+                Ok(serde_json::from_str(&raw)?)
+            }
         }
     }
 
@@ -968,14 +1001,46 @@ impl FileStore {
         f: F,
     ) -> anyhow::Result<T>
     where
-        T: DeserializeOwned + Serialize,
+        T: DeserializeOwned + Serialize + 'static,
         D: DeserializeOwned + Serialize,
-        F: FnOnce(Option<T>, Option<D>) -> anyhow::Result<(T, D, AtomicKvWrites)>,
+        F: FnOnce(Option<T>, Option<D>) -> anyhow::Result<(T, D, AtomicKvWrites)> + Send + 'static,
     {
+        anyhow::ensure!(key != linked_key, "linked snapshot must have its own key");
         match &self.inner {
             FileStoreInner::Sqlite(s) => s.mutate_with_linked_snapshot(key, linked_key, f),
             #[cfg(feature = "postgres")]
-            FileStoreInner::Postgres(_) => anyhow::bail!("local plugin metadata unavailable"),
+            FileStoreInner::Postgres(p) => {
+                let key_arg = key.to_owned();
+                let linked_arg = linked_key.to_owned();
+                let key_check = key_arg.clone();
+                let linked_check = linked_arg.clone();
+                let raw = p.mutate_raw_with_linked_snapshot(
+                    &key_arg,
+                    &linked_arg,
+                    move |previous, linked| {
+                        let current: Option<T> =
+                            previous.as_deref().map(serde_json::from_str).transpose()?;
+                        let linked: Option<D> =
+                            linked.as_deref().map(serde_json::from_str).transpose()?;
+                        let (next, next_linked, entries) = f(current, linked)?;
+                        anyhow::ensure!(
+                            entries.iter().all(|(audit_key, _)| audit_key != &key_check
+                                && audit_key != &linked_check),
+                            "audit must not overwrite a registry snapshot"
+                        );
+                        let writes = entries
+                            .into_iter()
+                            .map(|(key, value)| Ok((key, serde_json::to_string(&value)?)))
+                            .collect::<anyhow::Result<Vec<_>>>()?;
+                        Ok((
+                            serde_json::to_string(&next)?,
+                            serde_json::to_string(&next_linked)?,
+                            writes,
+                        ))
+                    },
+                )?;
+                Ok(serde_json::from_str(&raw)?)
+            }
         }
     }
 
@@ -988,13 +1053,25 @@ impl FileStore {
         f: F,
     ) -> anyhow::Result<T>
     where
-        T: DeserializeOwned + Serialize,
-        F: FnOnce(Option<T>) -> anyhow::Result<(T, AtomicKvWrites)>,
+        T: DeserializeOwned + Serialize + 'static,
+        F: FnOnce(Option<T>) -> anyhow::Result<(T, AtomicKvWrites)> + Send + 'static,
     {
         match &self.inner {
             FileStoreInner::Sqlite(s) => s.mutate_with_pruned_history(key, f, prune),
             #[cfg(feature = "postgres")]
-            FileStoreInner::Postgres(_) => anyhow::bail!("local plugin history unavailable"),
+            FileStoreInner::Postgres(p) => {
+                let raw = p.mutate_raw_with_pruned_history(key, prune, move |previous| {
+                    let current: Option<T> =
+                        previous.as_deref().map(serde_json::from_str).transpose()?;
+                    let (next, entries) = f(current)?;
+                    let writes = entries
+                        .into_iter()
+                        .map(|(key, value)| Ok((key, serde_json::to_string(&value)?)))
+                        .collect::<anyhow::Result<Vec<_>>>()?;
+                    Ok((serde_json::to_string(&next)?, writes))
+                })?;
+                Ok(serde_json::from_str(&raw)?)
+            }
         }
     }
 
@@ -1187,6 +1264,7 @@ fn migrate_sqlite_to_pg(pg: &FileStore, sqlite_dirs: &[std::path::PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use tempfile::TempDir;
 
     #[test]
@@ -1545,5 +1623,146 @@ mod tests {
         let keys = store.list_range("a:", "a:", "c").unwrap();
         assert_eq!(keys, vec!["a:1".to_string(), "b:1".to_string()]);
         assert_eq!(store.count_range("a:", "c").unwrap(), 2);
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    #[test]
+    fn plugin_metadata_contract_matches_sqlite_transaction_semantics() {
+        let dir = TempDir::new().unwrap();
+        let store = FileStore::open(dir.path().to_path_buf()).unwrap();
+        assert!(store.supports_plugin_metadata());
+        store.put("dep", &5_u64).unwrap();
+        store.put("primary", &1_u64).unwrap();
+
+        let next = store
+            .mutate_local_with_read_dependency::<u64, u64, _>(
+                "primary",
+                "dep",
+                |prior, dependency| {
+                    assert_eq!(prior, Some(1));
+                    assert_eq!(dependency, Some(5));
+                    Ok((2, vec![("audit:read-dep".to_string(), json!(9))]))
+                },
+            )
+            .unwrap();
+        assert_eq!(next, 2);
+        assert_eq!(store.get::<u64>("primary").unwrap(), Some(2));
+        assert_eq!(store.get::<u64>("dep").unwrap(), Some(5));
+        assert_eq!(store.get::<u64>("audit:read-dep").unwrap(), Some(9));
+
+        // Missing primary is created (upsert), matching SQLite `put_conn`.
+        let created = store
+            .mutate_local_with_read_dependency::<u64, u64, _>(
+                "fresh-primary",
+                "dep",
+                |prior, dependency| {
+                    assert_eq!(prior, None);
+                    assert_eq!(dependency, Some(5));
+                    Ok((7, vec![]))
+                },
+            )
+            .unwrap();
+        assert_eq!(created, 7);
+        assert_eq!(store.get::<u64>("fresh-primary").unwrap(), Some(7));
+
+        // Dependency is read-only for the callback's auxiliary writes.
+        assert!(store
+            .mutate_local_with_read_dependency::<u64, u64, _>("primary", "dep", |_, _| Ok((
+                3,
+                vec![("dep".to_string(), json!(3))]
+            )))
+            .is_err());
+        assert_eq!(store.get::<u64>("primary").unwrap(), Some(2));
+        assert_eq!(store.get::<u64>("dep").unwrap(), Some(5));
+        assert!(store
+            .mutate_local_with_read_dependency::<u64, u64, _>("dep", "dep", |_, _| Ok((1, vec![])))
+            .is_err());
+        assert_eq!(store.get::<u64>("dep").unwrap(), Some(5));
+
+        // Insert-only auxiliary writes roll back the primary too.
+        store.put("audit:occupied", &10_u64).unwrap();
+        assert!(store
+            .mutate_local_with_read_dependency::<u64, u64, _>("primary", "dep", |_, _| Ok((
+                3,
+                vec![
+                    ("audit:new".to_string(), json!(1)),
+                    ("audit:occupied".to_string(), json!(2)),
+                ]
+            )))
+            .is_err());
+        assert_eq!(store.get::<u64>("primary").unwrap(), Some(2));
+        assert_eq!(store.get::<u64>("audit:new").unwrap(), None);
+        assert_eq!(store.get::<u64>("audit:occupied").unwrap(), Some(10));
+
+        // Linked snapshots: both keys are upserted, neither is an audit target.
+        store.put("linked", &4_u64).unwrap();
+        let linked_next = store
+            .mutate_local_with_linked_snapshot::<u64, u64, _>(
+                "primary",
+                "linked",
+                |prior, linked| {
+                    assert_eq!(prior, Some(2));
+                    assert_eq!(linked, Some(4));
+                    Ok((5, 6, vec![("audit:linked".to_string(), json!(7))]))
+                },
+            )
+            .unwrap();
+        assert_eq!(linked_next, 5);
+        assert_eq!(store.get::<u64>("primary").unwrap(), Some(5));
+        assert_eq!(store.get::<u64>("linked").unwrap(), Some(6));
+        assert_eq!(store.get::<u64>("audit:linked").unwrap(), Some(7));
+
+        assert!(store
+            .mutate_local_with_linked_snapshot::<u64, u64, _>("primary", "linked", |_, _| Ok((
+                8,
+                9,
+                vec![("linked".to_string(), json!(10))]
+            )))
+            .is_err());
+        assert_eq!(store.get::<u64>("primary").unwrap(), Some(5));
+        assert_eq!(store.get::<u64>("linked").unwrap(), Some(6));
+        assert!(store
+            .mutate_local_with_linked_snapshot::<u64, u64, _>("linked", "linked", |_, _| Ok((
+                1,
+                2,
+                vec![]
+            )))
+            .is_err());
+
+        // Pruned history deletes at most the named key after all writes.
+        store.put("history:old", &1_u64).unwrap();
+        let pruned = store
+            .mutate_with_pruned_history::<u64, _>("primary", Some("history:old"), |prior| {
+                assert_eq!(prior, Some(5));
+                Ok((
+                    11,
+                    vec![("history:new".to_string(), json!({"revision": 11}))],
+                ))
+            })
+            .unwrap();
+        assert_eq!(pruned, 11);
+        assert_eq!(store.get::<u64>("primary").unwrap(), Some(11));
+        assert_eq!(store.get::<u64>("history:old").unwrap(), None);
+        assert_eq!(
+            store.get::<serde_json::Value>("history:new").unwrap(),
+            Some(json!({"revision": 11}))
+        );
+        // A duplicate insert-only write rolls back primary + prune too.
+        store.put("history:hold", &2_u64).unwrap();
+        assert!(store
+            .mutate_with_pruned_history::<u64, _>("primary", Some("history:hold"), |_| {
+                Ok((
+                    12,
+                    vec![("history:new".to_string(), json!({"revision": 12}))],
+                ))
+            })
+            .is_err());
+        assert_eq!(store.get::<u64>("primary").unwrap(), Some(11));
+        assert_eq!(store.get::<u64>("history:hold").unwrap(), Some(2));
+        // Pruning the active snapshot key is rejected.
+        assert!(store
+            .mutate_with_pruned_history::<u64, _>("primary", Some("primary"), |_| Ok((12, vec![])))
+            .is_err());
+        assert_eq!(store.get::<u64>("primary").unwrap(), Some(11));
     }
 }
