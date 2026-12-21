@@ -72,4 +72,24 @@ export const PLUGIN_INSTALL_STATUS_LABEL: Record<PluginInstallStatusFilter, stri
   unknown: '安装状态未确认',
 };
 
+/** 来源分级（照 A2A ProviderTier；AIGX 用“社区”代替 community）。 */
+export const PLUGIN_TIERS = ['all', 'official', 'recommended', 'community'] as const;
+export type PluginTierFilter = (typeof PLUGIN_TIERS)[number];
+
+export const PLUGIN_TIER_LABEL: Record<PluginTierFilter, string> = {
+  all: '全部分级',
+  official: '官方',
+  recommended: '推荐',
+  community: '社区',
+};
+
+/** 视图模式：卡片 / 列表（落 localStorage）。 */
+export const PLUGIN_VIEW_MODES = ['cards', 'list'] as const;
+export type PluginViewMode = (typeof PLUGIN_VIEW_MODES)[number];
+
 export const PLUGIN_VIEW_MODE_STORAGE_KEY = 'aigx-plugins-view-mode';
+
+/** 稳定的中文 locale 比较（避免不同运行环境 ICU 差异导致排序不确定）。 */
+export function comparePluginName(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}

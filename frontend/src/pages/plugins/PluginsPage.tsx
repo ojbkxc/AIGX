@@ -1,35 +1,46 @@
 /**
- * 插件页骨架（#2 建立；plugins-page #3 接力实现）。
+ * 插件主页面（A2A v3.7.4「插件菜单」1:1；plugins-page #3 实现）。
  *
- * 现状是“最小但真实”的骨架：already 接 AIGX 现有真实接口（sources + installs +
- * magpie catalog），已能按六类 rail 过滤、按搜索过滤、显示真实计数与空态/错误态；
- * **不伪造任何数据或按钮**。lightweight 的卡片/列表全部只读，操作（安装/启用等）
- * 留给 #3 按 AIGX 审批流接入 —— 此骨架刻意不放任何“点了没反应”的按钮。
+ * 结构照 A2A plugins-page.tsx：
+ *   左「六类 rail」 + 右「画廊（工具栏 + 筛选条 + 卡片/列表）」 + 弹窗。
+ * 数据全部来自 AIGX 真实接口：
+ *   - GET /api/plugins/sources   （原生目录：官方 / 自定义源）
+ *   - GET /api/plugins/installs  （真实安装记录：已安装 / 可更新）
+ *   - GET /api/plugins/magpie/catalog（Magpie 目录：只读浏览）
+ * 统一行模型取 `./mappers` 纯函数；不同能力缺失一律「禁用 + 明示原因」，绝不造假。
  *
- * 契约（#3 改这里时保持）：
+ * 契约（#3 保持）：
  * - 入口是命名导出 `PluginsPage`（index.ts 已 re-export，App.tsx 已懒加载）。
  * - 当前 rail 读自 `?rail=`（兼容旧 /plugin-workspace/:rail 重定向）；非法值回退 installed。
- * - 数据/计数取 `./mappers` 的纯函数；rail 文案取 `./docs` 的中文原文 key。
+ * - `error` rail 仅计数 >0 时出现；`scheduled` / `collectors` 的真实计数与列表来自 #4 的
+ *   pane，本页未接入前对这两类 rail 显示「未提供」（不渲染假 0），列表交给实现 pane。
+ *
+ * 降级（蓝图 §4.3 / §10）：Magpie 行安装/启用禁用 +「AIGX 当前无 Magpie 脚本宿主」；
+ * 采集不显示远端 scope；「全部更新」改为「批量检查更新」（不绕过审批）。
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import PageHeader from '../../components/PageHeader';
-import { Badge, Button, SkeletonList } from '../../components/ui';
+import { Button, SkeletonList } from '../../components/ui';
 import { listPluginInstalls, listPluginSources, type PluginInstall, type PluginSource } from '../../api/pluginCenter';
-import {
-  failedResource,
-  type Resource,
-} from '../../components/plugins/workspace/types';
+import { failedResource, type Resource } from '../../components/plugins/workspace/types';
 import { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
+import type { MagpieCatalog } from '../../api/magpieCatalog';
+import { isPluginRailKey, type PluginRailKey, type PluginSortKey, type PluginViewMode } from './docs';
 import {
-  PLUGIN_RAIL_HINT,
-  PLUGIN_RAIL_KEYS,
-  PLUGIN_RAIL_LABEL,
-  isPluginRailKey,
-  type PluginRailKey,
-} from './docs';
-import { buildPluginRows, countRows, type PluginRow } from './mappers';
+  buildPluginRows,
+  countRows,
+  ecosystemOf,
+  installStatusOf,
+  tierOf,
+  type PluginRow,
+  type PluginEcosystem,
+  type PluginTier,
+} from './mappers';
+import { PluginRail, PluginRailMobile } from './PluginsRail';
+import { PluginsToolbar } from './PluginsToolbar';
+import { PluginsGalleryPane } from './PluginsGalleryPane';
+import { PluginsDialogs } from './PluginsDialogs';
 import './PluginsPage.css';
 
 function settle<T>(promise: Promise<T>): Promise<Resource<T>> {
@@ -39,30 +50,47 @@ function settle<T>(promise: Promise<T>): Promise<Resource<T>> {
   );
 }
 
-type NativeData = {
-  sources: Resource<PluginSource[]>;
-  installs: Resource<PluginInstall[]>;
-};
-
+type NativeData = { sources: Resource<PluginSource[]>; installs: Resource<PluginInstall[]> };
 const INITIAL: NativeData = { sources: { kind: 'loading' }, installs: { kind: 'loading' } };
 
-/** 当前 rail 的过滤口径。未知安装状态的行在“已安装/可更新/异常” rail 里不出现（诚实）。 */
+/** 概览类型（installed / updatable rail 的二级过滤）；providers rail 也有同构的一组。 */
+export type OverviewType = 'all' | 'provider' | 'scheduled' | 'collector';
+
+export type ProvidersFilter = {
+  ecosystem: PluginEcosystem | 'all';
+  tier: PluginTier | 'all';
+  installed: 'all' | 'installed' | 'missing' | 'updatable' | 'unknown';
+  officialOnly: boolean;
+};
+
+export type DialogsState = null | { kind: 'detail'; row: PluginRow } | { kind: 'sources' } | { kind: 'more' };
+
+const DEFAULT_FILTER: ProvidersFilter = { ecosystem: 'all', tier: 'all', installed: 'all', officialOnly: false };
+
 function rowsForRail(rows: readonly PluginRow[], rail: PluginRailKey): readonly PluginRow[] {
   switch (rail) {
     case 'installed': return rows.filter((r) => r.installed === true);
     case 'updatable': return rows.filter((r) => r.installed === true && r.updatable);
     case 'error': return rows.filter((r) => r.installed === true && r.errored);
     case 'providers': return rows;
-    // 定时任务 / 用量采集由各 pane（#4）提供；骨架阶段为空，不伪造。
     case 'scheduled':
     case 'collectors':
-    default: return [];
+    default: return []; // #4 pane 自带列表；本页不渲染行
   }
 }
 
-function RailBadge({ count, tone }: { count: number | null; tone?: 'warning' | 'danger' }) {
-  if (count === null || count === 0) return null;
-  return <Badge tone={tone ?? 'neutral'}>{count}</Badge>;
+function sortRows(rows: readonly PluginRow[], sort: PluginSortKey): PluginRow[] {
+  const list = [...rows];
+  const byName = (a: PluginRow, b: PluginRow) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.key < b.key ? -1 : 1);
+  switch (sort) {
+    case 'name': return list.sort(byName);
+    case 'installed-first': return list.sort((a, b) => Number(b.installed === true) - Number(a.installed === true) || byName(a, b));
+    case 'downloads': return list.sort((a, b) => (b.downloads ?? -1) - (a.downloads ?? -1) || byName(a, b));
+    case 'stars': return list.sort((a, b) => (b.stars ?? -1) - (a.stars ?? -1) || byName(a, b));
+    case 'updated': return list.sort((a, b) => b.publishedAtMs - a.publishedAtMs || byName(a, b));
+    case 'default':
+    default: return list.sort(byName);
+  }
 }
 
 export function PluginsPage(): JSX.Element {
@@ -73,8 +101,17 @@ export function PluginsPage(): JSX.Element {
 
   const [data, setData] = useState<NativeData>(INITIAL);
   const [reload, setReload] = useState(0);
-  const [query, setQuery] = useState('');
   const magpie = useMagpieCatalog(true);
+
+  // UI 状态
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<PluginSortKey>('default');
+  const [view, setView] = useState<PluginViewMode>(() => {
+    try { return localStorage.getItem('aigx-plugins-view-mode') === 'list' ? 'list' : 'cards'; } catch { return 'cards'; }
+  });
+  const [overviewType, setOverviewType] = useState<OverviewType>('all');
+  const [filter, setFilter] = useState<ProvidersFilter>(DEFAULT_FILTER);
+  const [dialog, setDialog] = useState<DialogsState>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -89,15 +126,17 @@ export function PluginsPage(): JSX.Element {
     return () => { active = false; controller.abort(); };
   }, [reload]);
 
+  const magpieCatalog: MagpieCatalog | null = magpie.resource.kind === 'ready' ? magpie.resource.catalog : null;
+
   const rows = useMemo(() => {
     const sources = data.sources.kind === 'ready' ? data.sources.value : [];
-    // 安装接口不可用时传 null（未知），不能传空数组冒充“全未安装”。
-    const installs = data.installs.kind === 'ready' ? data.installs.value : null;
-    const magpieEntries = magpie.resource.kind === 'ready' ? magpie.resource.catalog.entries : [];
+    const installs = data.installs.kind === 'ready' ? data.installs.value : null; // null = 未知，不冒充“全未安装”
+    const magpieEntries = magpieCatalog ? magpieCatalog.entries : [];
     return buildPluginRows(sources, installs, magpieEntries);
-  }, [data, magpie.resource]);
+  }, [data, magpieCatalog]);
 
   const counts = useMemo(() => countRows(rows), [rows]);
+
   const railCount = (key: PluginRailKey): number | null => {
     switch (key) {
       case 'installed': return counts.installed;
@@ -105,109 +144,158 @@ export function PluginsPage(): JSX.Element {
       case 'error': return counts.error;
       case 'providers': return counts.total;
       case 'scheduled':
-      case 'collectors': return null; // #4 提供真实计数前保持“未提供”，不显示假 0
+      case 'collectors': return null; // #4 pane 并入后接入真实计数；未接入前不显示假 0
       default: return null;
     }
   };
 
-  const keyword = query.trim().toLocaleLowerCase();
-  const visible = useMemo(() => {
+  // 生态 / 分级 的权威计数（按当前行集）。
+  const ecoCounts = useMemo(() => {
+    const base: Record<PluginEcosystem | 'all', number> = { all: rows.length, a2a: 0, magpie: 0, custom: 0 };
+    for (const row of rows) base[ecosystemOf(row)] += 1;
+    return base;
+  }, [rows]);
+
+  const tierCounts = useMemo(() => {
+    const base: Record<PluginTier | 'all', number> = { all: 0, official: 0, recommended: 0, community: 0 };
+    const eco = filter.ecosystem;
+    for (const row of rows) {
+      if (eco !== 'all' && ecosystemOf(row) !== eco) continue;
+      base.all += 1;
+      base[tierOf(row)] += 1;
+    }
+    return base;
+  }, [rows, filter.ecosystem]);
+
+  const overviewCounts = useMemo(() => {
     const list = rowsForRail(rows, rail);
-    return keyword ? list.filter((r) => r.searchText.includes(keyword)) : list;
-  }, [rows, rail, keyword]);
+    const provider = list.filter((r) => r.kind !== 'magpie-catalog').length;
+    return { all: list.length, provider };
+  }, [rows, rail]);
+
+  // 过滤 + 排序（providers 用多维筛选，installed/updatable 用类型筛选；两者都用搜索）。
+  const visible = useMemo(() => {
+    const keyword = query.trim().toLocaleLowerCase();
+    let list = rowsForRail(rows, rail);
+    if (rail === 'providers') {
+      list = list.filter((r) => {
+        if (filter.ecosystem !== 'all' && ecosystemOf(r) !== filter.ecosystem) return false;
+        if (filter.ecosystem !== 'custom' && filter.tier !== 'all' && tierOf(r) !== filter.tier) return false;
+        if (filter.officialOnly) {
+          const eligible = ecosystemOf(r) !== 'custom' && r.trust === 'verified'
+            && (tierOf(r) === 'official' || (ecosystemOf(r) === 'magpie' && tierOf(r) === 'recommended'));
+          if (!eligible) return false;
+        }
+        const status = installStatusOf(r);
+        if (filter.installed === 'updatable' && !(r.installed === true && r.updatable)) return false;
+        if (filter.installed === 'installed' && status !== 'installed') return false;
+        if (filter.installed === 'missing' && status !== 'missing') return false;
+        if (filter.installed === 'unknown' && status !== 'unknown') return false;
+        return !keyword || r.searchText.includes(keyword);
+      });
+    } else if (overviewType !== 'all' && (rail === 'installed' || rail === 'updatable')) {
+      list = list.filter((r) => (overviewType === 'provider' ? r.kind !== 'magpie-catalog' : false));
+    }
+    if (keyword && rail !== 'providers') list = list.filter((r) => r.searchText.includes(keyword));
+    return sortRows(list, sort);
+  }, [rows, rail, filter, overviewType, query, sort]);
 
   const changeRail = (next: PluginRailKey) => {
     const nextParams = new URLSearchParams(params);
     nextParams.set('rail', next);
     setParams(nextParams, { replace: true });
+    setDialog(null);
+  };
+
+  const changeView = (next: PluginViewMode) => {
+    setView(next);
+    try { localStorage.setItem('aigx-plugins-view-mode', next); } catch { /* keep session preference */ }
   };
 
   const loading = data.sources.kind === 'loading' || data.installs.kind === 'loading';
-  const failed = data.sources.kind !== 'ready' || data.installs.kind !== 'ready';
+  const failed = data.sources.kind !== 'ready' && data.sources.kind !== 'loading'
+    || data.installs.kind !== 'ready' && data.installs.kind !== 'loading';
+
+  const railEntries = (['installed', 'updatable', 'error', 'providers', 'scheduled', 'collectors'] as PluginRailKey[]);
 
   return (
-    <div className="plugins-page" data-testid="plugins-page" data-rail={rail}>
-      <PageHeader
-        title={t('插件')}
-        subtitle={t('按 A2A 插件页的六类视图组织：已安装、可更新、启动异常、提供商、定时任务与用量采集。后端未提供的能力会明确标注不可用，不伪造数据或操作。')}
+    <div className="plugins-page" data-testid="plugins-page" data-rail={rail} data-view={view}>
+      <PluginRailMobile
+        entries={railEntries}
+        rail={rail}
+        countOf={railCount}
+        onChange={changeRail}
       />
 
       <div className="plugins-page-layout">
-        <nav className="plugins-rail" aria-label={t('插件分类')}>
-          {PLUGIN_RAIL_KEYS.map((key) => (
-            <button
-              key={key}
-              type="button"
-              className="plugins-rail-item"
-              aria-current={key === rail ? 'page' : undefined}
-              onClick={() => changeRail(key)}
-            >
-              <span className="plugins-rail-label">{t(PLUGIN_RAIL_LABEL[key])}</span>
-              <RailBadge
-                count={railCount(key)}
-                tone={key === 'error' ? 'danger' : key === 'updatable' ? 'warning' : undefined}
-              />
-            </button>
-          ))}
-        </nav>
+        <PluginRail entries={railEntries} rail={rail} countOf={railCount} onChange={changeRail} />
 
         <section className="plugins-main" aria-live="polite">
-          <header className="plugins-main-head">
-            <div>
-              <h2 className="plugins-main-title">
-                {t(PLUGIN_RAIL_LABEL[rail])}
-                {visible.length > 0 && <span className="plugins-count">{t('{{count}} 个', { count: visible.length })}</span>}
-              </h2>
-              <p className="plugins-main-hint">{t(PLUGIN_RAIL_HINT[rail])}</p>
-            </div>
-            <div className="plugins-main-tools">
-              <input
-                type="search"
-                className="plugins-search"
-                placeholder={t('搜索插件')}
-                aria-label={t('搜索插件')}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-              <Button variant="outline" size="sm" onClick={() => setReload((n) => n + 1)}>
-                {t('刷新')}
-              </Button>
-            </div>
-          </header>
+          <PluginsToolbar
+            rail={rail}
+            count={visible.length}
+            query={query}
+            onQuery={setQuery}
+            sort={sort}
+            onSort={setSort}
+            view={view}
+            onView={changeView}
+            loading={loading}
+            magpieRefreshing={magpie.refreshing}
+            onRefresh={() => { setReload((n) => n + 1); magpie.reload(); }}
+            onCheckUpdates={() => setDialog({ kind: 'more' })}
+            onMore={() => setDialog({ kind: 'more' })}
+          />
 
           {loading ? (
             <SkeletonList rows={4} />
-          ) : failed ? (
+          ) : failed && rows.length === 0 ? (
             <div className="plugins-empty" role="status">
               <p>{t('插件数据暂时不可用，请稍后重试。')}</p>
-              <Button variant="outline" size="sm" onClick={() => setReload((n) => n + 1)}>
+              <Button variant="outline" size="sm" onClick={() => { setReload((n) => n + 1); magpie.reload(); }}>
                 {t('重新加载')}
               </Button>
             </div>
-          ) : visible.length === 0 ? (
-            <div className="plugins-empty" role="status">
-              <p>{t('当前分类下没有插件。')}</p>
-            </div>
           ) : (
-            <ul className="plugins-grid">
-              {visible.map((row) => (
-                <li key={row.key} className="plugins-card">
-                  <div className="plugins-card-head">
-                    <span className="plugins-card-name">{row.name}</span>
-                    <Badge tone={row.installed === true ? 'success' : row.installed === null ? 'warning' : 'neutral'}>
-                      {row.installed === true ? t('已安装') : row.installed === null ? t('安装状态未确认') : t('未安装')}
-                    </Badge>
-                  </div>
-                  {row.version && <p className="plugins-card-meta">{t('版本')}：{row.version}</p>}
-                  {row.sourceName && <p className="plugins-card-meta">{row.sourceName}</p>}
-                </li>
-              ))}
-            </ul>
+            <PluginsGalleryPane
+              rail={rail}
+              visible={visible}
+              overviewType={overviewType}
+              onOverviewType={setOverviewType}
+              overviewCounts={overviewCounts}
+              filter={filter}
+              onFilter={setFilter}
+              ecoCounts={ecoCounts}
+              tierCounts={tierCounts}
+              hasMagpie={!!magpieCatalog && (magpieCatalog.entries.length > 0 || magpieCatalog.counts.total > 0)}
+              view={view}
+              onOpenDetail={(row) => setDialog({ kind: 'detail', row })}
+            />
           )}
         </section>
       </div>
+
+      <PluginsDialogs
+        state={dialog}
+        onClose={() => setDialog(null)}
+        sources={data.sources}
+        installs={data.installs}
+        magpie={magpie}
+        onReload={() => { setReload((n) => n + 1); magpie.reload(); }}
+      />
     </div>
   );
 }
 
 export default PluginsPage;
+
+// 供其它模块/测试复用的计数口径（不发请求）。
+export function railCountOf(counts: ReturnType<typeof countRows>, key: PluginRailKey): number | null {
+  switch (key) {
+    case 'installed': return counts.installed;
+    case 'updatable': return counts.updatable;
+    case 'error': return counts.error;
+    case 'providers': return counts.total;
+    default: return null;
+  }
+}

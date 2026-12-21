@@ -56,6 +56,8 @@ export type PluginRow = {
   searchText: string;
   /** 来源展示名（生态/分级/自定义源名）。 */
   sourceName?: string;
+  /** 目录真实来源分级（Magpie 带 official/recommended/community；原生行缺省由 bucket 推导）。 */
+  tier?: 'official' | 'recommended' | 'community';
   /** 仅来自真实验证证据，不按 tier 自封。 */
   trust?: 'verified' | 'unverified';
   /** 该行在 AIGX 中可否安装（Magpie 目录恒 false；原生目录看是否有可安装版本）。 */
@@ -78,6 +80,35 @@ export function emptyRowCounts(): RowCounts {
   return { total: 0, installed: 0, updatable: 0, error: 0 };
 }
 
+/** 来源分级（UI 过滤维度；先由 bucket 推导，Magpie 行用目录真实 tier 覆盖）。 */
+export type PluginTier = 'official' | 'recommended' | 'community';
+
+/** 生态分段（UI 过滤维度）。 */
+export type PluginEcosystem = 'a2a' | 'magpie' | 'custom';
+
+/** 行 → 生态分段（与原 srcid 口径一致：原生 upstream_discovery = Agent2API，其余原生 = 自定义源）。 */
+export function ecosystemOf(row: PluginRow): PluginEcosystem {
+  if (row.kind === 'magpie-catalog') return 'magpie';
+  return row.bucket === 'community' || row.bucket === 'wasm-community' ? 'a2a' : 'custom';
+}
+
+/** 行 → 来源分级（不按可信度自封；只翻译 bucket / 目录 tier）。 */
+export function tierOf(row: PluginRow): PluginTier {
+  switch (row.bucket) {
+    case 'community': return 'official';
+    case 'magpie-official': return 'official';
+    case 'magpie-recommended': return 'recommended';
+    default: return 'community';
+  }
+}
+
+/** 安装状态过滤键（true/false 确定；null = 未知）。 */
+export function installStatusOf(row: PluginRow): 'installed' | 'missing' | 'unknown' {
+  if (row.installed === true) return 'installed';
+  if (row.installed === false) return 'missing';
+  return 'unknown';
+}
+
 /** A2A 原生 provider 家族（与 ProvidersPanel.isProviderFamily 一致）。 */
 const PROVIDER_FAMILIES = new Set(['agent', 'web', 'provider']);
 
@@ -95,8 +126,10 @@ function upstreamFeedKind(snapshot: PluginSnapshot): string | undefined {
   return undefined;
 }
 
-function bucketOfNative(feedKind: string | undefined): PluginRowBucket {
-  // 官方源 → community（A2A 原生官方），其余（社区/自定义）→ wasm-community。
+function bucketOfNative(snapshot: PluginSnapshot, feedKind: string | undefined): PluginRowBucket {
+  // 无 upstream_discovery = 纯目录快照（自定义源）→ custom-sources；
+  // 有发现清单的官方源 → community；其余社区 feed → wasm-community。
+  if (snapshot.upstream_discovery === undefined) return 'custom-sources';
   return feedKind === 'official' ? 'community' : 'wasm-community';
 }
 
@@ -110,7 +143,7 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
   const snapshot = source.snapshot;
   if (!snapshot) return [];
   const feedKind = upstreamFeedKind(snapshot);
-  const bucket = bucketOfNative(feedKind);
+  const bucket = bucketOfNative(snapshot, feedKind);
   const installsKnown = installs !== null;
   const activeIds = new Set((installs ?? []).filter(isInstallActive).map((i) => i.plugin_id));
   const updatableIds = new Set((installs ?? []).filter((i) => i.updatable === true).map((i) => i.plugin_id));
@@ -182,6 +215,8 @@ export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginR
         entry.version, ...entry.providers, summary?.zh, summary?.en,
       ]),
       sourceName: entry.source,
+      // 保留目录真实 tier（mappers.tierOf 优先读它，不被 bucket 粗分掉推荐级）。
+      tier: entry.tier,
       // 官方/推荐视为可信是上游名单口径；第三方不赋 verified（不按 tier 自封）。
       trust: entry.tier === 'official' || entry.tier === 'recommended' ? 'verified' : 'unverified',
       aigxInstallSupported: entry.aigx_install_supported,

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { PluginInstall, PluginSnapshot, PluginSource } from '../../api/pluginCenter';
 import type { MagpieCatalogEntry } from '../../api/magpieCatalog';
-import { buildMagpieRows, buildPluginRows, countRows, emptyRowCounts } from './mappers';
+import {
+  buildMagpieRows,
+  buildPluginRows,
+  countRows,
+  ecosystemOf,
+  emptyRowCounts,
+  installStatusOf,
+  tierOf,
+} from './mappers';
 
 function source(id: string, feedKind: string | undefined, entries: PluginSnapshot['entries']): PluginSource {
   const snapshot: PluginSnapshot = {
@@ -111,5 +119,38 @@ describe('countRows', () => {
 
   it('emptyRowCounts returns zeroed object', () => {
     expect(emptyRowCounts()).toEqual({ total: 0, installed: 0, updatable: 0, error: 0 });
+  });
+});
+
+describe('ecosystemOf / tierOf / installStatusOf', () => {
+  it('maps native official feed → a2a/official, custom catalog source → custom', () => {
+    const [official] = buildPluginRows([source('s1', 'official', [entry('p', 'provider')])], [], []);
+    expect(ecosystemOf(official)).toBe('a2a');
+    expect(tierOf(official)).toBe('official');
+
+    // 社区 feed（仍有 upstream_discovery）仍属 Agent2API 生态，只是社区分级。
+    const [communityFeed] = buildPluginRows([source('s2', 'community_feed', [entry('p', 'provider')])], [], []);
+    expect(ecosystemOf(communityFeed)).toBe('a2a');
+    expect(tierOf(communityFeed)).toBe('community');
+
+    // 无 upstream_discovery 的目录快照 = 自定义源。
+    const [custom] = buildPluginRows([source('s3', undefined, [entry('p', 'provider')])], [], []);
+    expect(ecosystemOf(custom)).toBe('custom');
+  });
+
+  it('uses Magpie catalog tier (recommended preserved), not just bucket', () => {
+    const rows = buildMagpieRows([magpie('a', 'recommended')]);
+    expect(ecosystemOf(rows[0])).toBe('magpie');
+    expect(tierOf(rows[0])).toBe('recommended');
+    expect(installStatusOf(rows[0])).toBe('unknown');
+  });
+
+  it('installStatusOf distinguishes installed / missing / unknown', () => {
+    const installed = buildPluginRows([source('s1', 'official', [entry('a', 'provider')])], [install('a')], []);
+    const missing = buildPluginRows([source('s1', 'official', [entry('b', 'provider')])], [], []);
+    const unknown = buildPluginRows([source('s1', 'official', [entry('c', 'provider')])], null, []);
+    expect(installStatusOf(installed[0])).toBe('installed');
+    expect(installStatusOf(missing[0])).toBe('missing');
+    expect(installStatusOf(unknown[0])).toBe('unknown');
   });
 });
