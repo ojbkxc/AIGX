@@ -5,7 +5,14 @@
  * - 草稿形状、默认值、提交负载、时间/耗时格式、cron 预设与时区列表；
  * - 过滤与状态判定，全部可单测，不含副作用。
  */
-import type { TaskJob, TaskJobInput, TaskPlugin } from '../../api/taskPlugins';
+import type {
+  TaskJob,
+  TaskJobInput,
+  TaskPlugin,
+  TaskPluginAvailabilityState,
+  TaskPluginDraft,
+  TaskPluginInstallState,
+} from '../../api/taskPlugins';
 import {
   draftValuesFromJob,
   fieldDefaultValues,
@@ -155,13 +162,21 @@ export function filterScheduledJobs(
   });
 }
 
-/** A2A 最近执行分类：running / success / failed / 尚未运行。 */
-export type JobStatusKind = 'running' | 'success' | 'failed' | 'none';
+/**
+ * 最近执行分类：running / success / failed / stopped / uncertain / none。
+ * `uncertain` 且 failureCode=cancelled 是用户主动停止（已停止）；其它 uncertain
+ * 是结果未知（进程中断/无法确认），两者都不自动重跑。
+ */
+export type JobStatusKind = 'running' | 'success' | 'failed' | 'stopped' | 'uncertain' | 'none';
 
-export function jobStatusKind(status: string | null | undefined): JobStatusKind {
+export function jobStatusKind(
+  status: string | null | undefined,
+  failureCode?: string | null,
+): JobStatusKind {
   if (status === 'running') return 'running';
   if (status === 'success' || status === 'succeeded') return 'success';
-  if (status === 'failed' || status === 'error' || status === 'uncertain') return 'failed';
+  if (status === 'failed' || status === 'error') return 'failed';
+  if (status === 'uncertain') return failureCode === 'cancelled' ? 'stopped' : 'uncertain';
   return 'none';
 }
 
@@ -172,11 +187,75 @@ export function runTriggerLabel(triggerType: string, triggerLabel: string): stri
   return triggerLabel || '按钮操作';
 }
 
-/** 运行记录状态分类（A2A 历史卡片：成功/失败/其它按运行中展示）。 */
-export function runStatusKind(status: string): 'success' | 'failed' | 'running' {
+/** 运行记录状态分类（成功 / 失败 / 已停止 / 结果未知 / 运行中）。 */
+export type RunStatusKind = 'success' | 'failed' | 'stopped' | 'uncertain' | 'running';
+
+export function runStatusKind(status: string, failureCode?: string | null): RunStatusKind {
   if (status === 'success' || status === 'succeeded') return 'success';
-  if (status === 'failed' || status === 'error' || status === 'uncertain') return 'failed';
+  if (status === 'failed' || status === 'error') return 'failed';
+  if (status === 'uncertain') return failureCode === 'cancelled' ? 'stopped' : 'uncertain';
   return 'running';
+}
+
+/**
+ * 任务关联插件的可用性分类：区分 未安装 / 已停用 / 运行器未就绪 / 可用。
+ * 只用 `/api/task-plugins` payload 的 `plugins`（已启用已审批）与 `installs`
+ * （插件中心安装记录）判断，不做启发式猜测。
+ */
+export function pluginAvailabilityOf(
+  pluginId: string,
+  pluginMap: ReadonlyMap<string, TaskPlugin>,
+  installs: readonly TaskPluginInstallState[],
+): TaskPluginAvailabilityState {
+  const plugin = pluginMap.get(pluginId);
+  if (plugin) return plugin.runtimeReady === false ? 'runner_not_ready' : 'ready';
+  const install = installs.find((item) => item.pluginId === pluginId);
+  if (!install || install.state === 'uninstalled') return 'not_installed';
+  if (install.state === 'disabled' || install.state === 'approved') return 'disabled';
+  // Enabled install that did not resolve (approval/digest/artifact issue) → runner not ready.
+  return 'runner_not_ready';
+}
+
+/** 可用性状态对应的原因文案（调用方用 t() 翻译）。 */
+export function availabilityReason(state: TaskPluginAvailabilityState): string {
+  if (state === 'ready') return '插件可用';
+  if (state === 'disabled') return '插件已停用';
+  if (state === 'runner_not_ready') return '运行器未就绪';
+  return '插件未安装';
+}
+
+/**
+ * 从调度模板预填的停用草稿：只带 pluginId / Cron / 时区 / 超时，enabled 恒为 false。
+ * 插件可用时继承其字段默认值；不可用时仍可打开草稿但不能保存/运行。
+ */
+export function createDraftFromTemplate(
+  prefill: { pluginId: string; cronExpression: string; timezone: string; timeoutSeconds: number },
+  plugin?: TaskPlugin,
+): TaskJobDraft {
+  const base = plugin ? createDraftFromPlugin(plugin) : null;
+  return {
+    id: null,
+    pluginId: prefill.pluginId,
+    name: base?.name || prefill.pluginId,
+    cronExpression: prefill.cronExpression,
+    timezone: prefill.timezone || base?.timezone || 'Asia/Shanghai',
+    timeoutSeconds: prefill.timeoutSeconds || base?.timeoutSeconds || 60,
+    proxyId: '',
+    // 模板导入只生成停用草稿，绝不默认启用。
+    enabled: false,
+    values: base?.values ?? {},
+    savedSecrets: {},
+    clearSecrets: [],
+    statusSummary: {},
+  };
+}
+
+/** 关键词过滤停用草稿（name / id / description）。 */
+export function filterDraftsByQuery(drafts: readonly TaskPluginDraft[], query: string): TaskPluginDraft[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...drafts];
+  return drafts.filter((draft) =>
+    `${draft.name} ${draft.id} ${draft.description}`.toLowerCase().includes(q));
 }
 
 /** A2A 任务插件 tab 计数（`store`/`updates` 在 AIGX 恒为空 → 0）。 */

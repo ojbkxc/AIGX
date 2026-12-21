@@ -1724,10 +1724,30 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "读取上游账号签到历史（最新在前，最多 200 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限")])
         },
         "/api/task-plugins": {
-            "get": op("插件", "列出已启用且审批有效的定时任务插件元数据（从已批准脚本头部解析，只读）")
+            "get": op("插件", "列出已启用且审批有效的定时任务插件、停用草稿与任务插件安装状态（只读；草稿永不可运行）"),
+            "post": op_body("插件", "导入单文件任务脚本为停用草稿（仅 rawScript；不安装、不审批、不执行，不接受任务参数或密钥）", "{rawScript}")
         },
         "/api/task-plugins/parse": {
             "post": op_body("插件", "解析单文件 QuickJS 任务脚本头部声明并归一化；只读，不安装、不执行", "{rawScript}")
+        },
+        "/api/task-plugins/import": {
+            "post": op_body("插件", "导入单文件任务脚本为停用草稿（与 POST /api/task-plugins 等价；仅 rawScript，不泄密钥）", "{rawScript}")
+        },
+        "/api/task-plugins/{id}": {
+            "put": op_body("插件", "编辑停用草稿（rawScript 头部 id 必须一致；expectedRevision 过期返回 409；已审批启用插件不可直接编辑）", "{rawScript, expectedRevision?}"),
+            "delete": op_params("插件", "删除停用草稿；已启用任务插件请走插件中心停用/卸载", &[path_param("id")])
+        },
+        "/api/task-plugins/{id}/draft": {
+            "get": op_params("插件", "读取停用草稿详情（含当前活动版本 rawScript 与版本列表；不含任务参数/密钥）", &[path_param("id")])
+        },
+        "/api/task-plugins/{id}/export": {
+            "get": op_params("插件", "导出单文件任务脚本（仅头部声明与脚本体，不含任务参数、密钥、运行结果）", &[path_param("id"), query_param("version", "string", "草稿版本；省略时用活动版本")])
+        },
+        "/api/task-plugins/{id}/versions/{version}/activate": {
+            "post": op_params("插件", "把草稿的指定版本设为当前版本（草稿仍不可运行）", &[path_param("id"), path_param("version")])
+        },
+        "/api/task-plugins/{id}/versions/{version}": {
+            "delete": op_params("插件", "删除草稿的指定版本（最后一个版本返回 409，请删除整个草稿）", &[path_param("id"), path_param("version")])
         },
         "/api/task-jobs": {
             "get": op("插件", "列出定时任务实例与运行状态（不含加密凭据）"),
@@ -1766,6 +1786,12 @@ fn paths_settings_ops() -> Value {
                 query_param("key_id", "string", "API Key 内部 id；给出时计算该 Key 的 customer_available / customer_reason_code"),
                 query_param("group", "string", "分组名；缺省用 Key 的 group（无 Key 时为 default）"),
             ])
+        },
+        "/api/task-jobs/template/validate": {
+            "post": op_body("插件", "校验导入的调度模板并返回停用草稿预填与插件可用性（未安装/已停用/运行器未就绪）；模板仅含 cron/时区/超时/插件身份", "{schema?, kind?, pluginId, pluginVersion?, cronExpression, timezone?, timeoutSeconds?}")
+        },
+        "/api/task-jobs/{id}/template": {
+            "get": op_params("插件", "导出调度模板（仅 Cron、时区、超时与插件身份；不含任务参数、密钥、运行结果）", &[path_param("id")])
         },
         "/api/plugins/route-network": {
             "get": op("插件", "读取插件路由渠道配置、账号主备/优先级/权重/可用状态与逐模型排除原因")
@@ -2394,8 +2420,17 @@ mod tests {
         add("/api/plugins/checkins/accounts/{id}/verify", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/history", &["get"]);
         add("/api/plugins/checkins/history", &["get"]);
-        add("/api/task-plugins", &["get"]);
+        add("/api/task-plugins", &["get", "post"]);
         add("/api/task-plugins/parse", &["post"]);
+        add("/api/task-plugins/import", &["post"]);
+        add("/api/task-plugins/{id}", &["put", "delete"]);
+        add("/api/task-plugins/{id}/draft", &["get"]);
+        add("/api/task-plugins/{id}/export", &["get"]);
+        add(
+            "/api/task-plugins/{id}/versions/{version}/activate",
+            &["post"],
+        );
+        add("/api/task-plugins/{id}/versions/{version}", &["delete"]);
         add("/api/task-jobs", &["get", "post"]);
         add("/api/task-jobs/validate-cron", &["post"]);
         add("/api/task-jobs/cron-preview", &["post"]);
@@ -2406,6 +2441,8 @@ mod tests {
         add("/api/task-jobs/{id}/duplicate", &["post"]);
         add("/api/task-jobs/{id}/runs", &["get", "delete"]);
         add("/api/plugins/account-catalog", &["get"]);
+        add("/api/task-jobs/template/validate", &["post"]);
+        add("/api/task-jobs/{id}/template", &["get"]);
         add("/api/plugins/route-network", &["get"]);
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);

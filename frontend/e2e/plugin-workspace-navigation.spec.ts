@@ -37,15 +37,18 @@ test('admin can traverse all plugin workspaces without submitting changes or inv
     await expect(link).toHaveAttribute('href', url);
     await link.click();
     await expect(page).toHaveURL(current => current.pathname + current.search === url);
-    await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
+    // Pages use h1 (PageHeader) or h2 (e.g. accounts pane); either way a visible
+    // main heading proves the workspace rendered instead of a blank route.
+    await expect(page.locator('main h1, main h2').first()).toBeVisible();
     if (url === '/routing?tab=plugins') {
       await expect(page.getByRole('tab', { name: '插件路由', exact: true })).toHaveAttribute('aria-selected', 'true');
     }
     if (url === '/plugin-tasks') {
-      const instances = page.getByRole('region', { name: '任务实例' });
-      await expect(instances.getByText('没有已启用的定时任务插件。')).toBeVisible();
-      await expect(instances.getByText('暂无记录')).toBeVisible();
-      await expect(page.getByRole('link', { name: '浏览定时插件目录' })).toHaveAttribute('href', '/plugin-installations?kind=scheduled_task');
+      // /plugin-tasks now serves the A2A aligned scheduled page (same as /scheduled-tasks).
+      await expect(page.getByRole('heading', { level: 1, name: '定时任务' })).toBeVisible();
+      await expect(page.getByText('还没有定时任务')).toBeVisible();
+      await expect(page.getByRole('link', { name: '安装任务插件' })).toHaveAttribute('href', '/plugins?rail=scheduled');
+      await expect(page.getByTestId('scheduled-job-row')).toHaveCount(0);
     }
     if (url === '/channels/checkins') {
       const row = page.getByRole('link', { name: 'fixture-provider · fixture-account' });

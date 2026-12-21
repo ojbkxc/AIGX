@@ -63,15 +63,25 @@ export default function ScheduledJobHistoryDialog({
         ) : (
           <div className="scheduled-runs">
             {runs.map((run) => {
-              const kind = runStatusKind(run.status);
+              const kind = runStatusKind(run.status, run.failureCode);
               const outputText = run.output ? run.output.trimEnd() : '';
               return (
                 <div key={run.id} className="scheduled-run" data-testid="scheduled-run">
                   <div className="scheduled-run-head">
                     <div className="scheduled-run-badges">
-                      <Badge tone={kind === 'success' ? 'success' : kind === 'failed' ? 'danger' : 'info'}>
-                        {kind === 'success' ? t('成功') : kind === 'failed' ? t('失败') : t('运行中')}
-                      </Badge>
+                      {kind === 'uncertain' ? (
+                        <span title={t('结果未知：执行被中断或无法确认结果，不会自动重跑')}>
+                          <Badge tone="warning">{t('结果未知')}</Badge>
+                        </span>
+                      ) : kind === 'stopped' ? (
+                        <span title={t('任务被用户停止，不会自动重跑')}>
+                          <Badge tone="neutral">{t('已停止')}</Badge>
+                        </span>
+                      ) : (
+                        <Badge tone={kind === 'success' ? 'success' : kind === 'failed' ? 'danger' : 'info'}>
+                          {kind === 'success' ? t('成功') : kind === 'failed' ? t('失败') : t('运行中')}
+                        </Badge>
+                      )}
                       <Badge tone="neutral">{t(runTriggerLabel(run.triggerType, run.triggerLabel))}</Badge>
                     </div>
                     <span className="scheduled-run-time">

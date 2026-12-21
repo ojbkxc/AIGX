@@ -13,7 +13,8 @@
 | --- | --- | --- |
 | 单文件 `.js` 头部 `@agent2api-task-plugin` 解析/归一化/序列化 | 已实现 | `task_plugins/types.rs`：id/name/version、defaultCron/Timezone/Timeout、permissions（domains 归一去重、notify/captcha）、fields≤64（8 种控件/联动条件/select 选项）、actions≤16、statusFields≤16、256KB 上限 |
 | 任务 ZIP 安装与签名审批 | 复用插件中心（未改） | `center` 的 `scheduled_task` / `task-script-v1` 审批与 `ArtifactStore`；运行前 `resolve.rs` 重新校验 center 审批、模块摘要、header 身份与 id/version |
-| 单文件裸 `.js` 直接安装 | 不做（仅只读解析） | `POST /api/task-plugins/parse` 只解析头部并返回归一化脚本；安装仍走插件中心审批后的 ZIP 制品 |
+| 单文件 `.js` 导入/编辑（停用草稿） | 已实现（草稿不可运行） | `drafts.rs`：`plugin_task_draft:v1:<id>` 存单文件脚本版本；`POST /api/task-plugins` / `/import` 仅生成停用草稿，`PUT /api/task-plugins/:id` 带 `expectedRevision`（过期 409）；草稿不进 `plugins`、不被 `resolve_enabled_plugin` 解析、不会被调度；安装/审批仍走插件中心 ZIP 制品 |
+| 调度模板导入/导出 | 已实现（仅 Cron/时区/超时/插件身份） | `GET /api/task-jobs/:id/template` 不含任务参数、密钥、运行结果或历史；`POST /api/task-jobs/template/validate` 白名单校验并返回停用草稿预填（`enabled:false`）与插件可用性（未安装/已停用/运行器未就绪/版本不一致） |
 | `ctx.form` / `ctx.task` | 已实现（driver 注入） | `driver.rs` 传 `form` 与 `task{id,name,pluginId,trigger,action,triggerTime}`；runtime 补默认值 |
 | `ctx.http`（domains 白名单/公网 DNS/2MB 响应/逐跳重定向） | 由 plugin-runtime 负责 | `host.rs` 任务 HTTP 白名单/公网 DNS/2MB 上限已存在；3xx 逐跳重验、响应头小写合并与 setCookies parity 在 plugin-runtime `fix/backend-runtime-gaps` 分支实现 |
 | `ctx.storage`（每任务 256 键/256KB/加密持久化） | 驱动与存储已实现；依赖 runtime capture_state | `store.rs` 用 `crypto::secret`（AES-256-GCM `enc1:`）保存 `storage_enc`；`driver.rs` 按冻结契约传 `initial_storage` 并消费 `aigx_task_state.storage/storage_dirty`；未返回信封时如实标记 `storageUpdated=false` 且不伪造持久化 |
@@ -61,7 +62,14 @@ A2A camelCase 命名。
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/task-plugins` | 列出已启用且审批有效的 `scheduled_task` 插件元数据（从已批准脚本头部解析）；含 `archiveSha256/moduleSha256/runtimeReady/notifyChannel/captchaChannel` |
+| `GET /api/task-plugins` | 列出已启用且审批有效的 `scheduled_task` 插件元数据（从已批准脚本头部解析）；含 `archiveSha256/moduleSha256/runtimeReady/notifyChannel/captchaChannel`，并附 `drafts`（停用草稿列表，永不可运行）与 `installs`（插件中心 scheduled_task 安装状态，区分未安装/已停用/运行器未就绪） |
+| `POST /api/task-plugins` ≡ `POST /api/task-plugins/import` | `{rawScript}` 导入单文件脚本为停用草稿（只接受 `rawScript`，拒绝 `values`/`secrets`/`zipBase64` 等其它字段）；不安装、不审批、不执行 |
+| `PUT /api/task-plugins/:id` | 编辑停用草稿 `{rawScript, expectedRevision?}`；rawScript 头部 id 必须一致；`expectedRevision` 过期返回 409；已审批启用插件不可直接编辑（409） |
+| `DELETE /api/task-plugins/:id` | 删除整个停用草稿；已启用任务插件返回 409（请走插件中心停用/卸载） |
+| `GET /api/task-plugins/:id/draft` | 读取停用草稿详情（含当前活动版本 `rawScript` 与版本列表；不含任务参数/密钥） |
+| `GET /api/task-plugins/:id/export?version=` | 导出单文件脚本（仅头部声明与脚本体，不含任务参数、密钥、运行结果）；草稿任意版本或已启用插件 |
+| `POST /api/task-plugins/:id/versions/:version/activate` | 切换草稿当前版本（草稿仍不可运行） |
+| `DELETE /api/task-plugins/:id/versions/:version` | 删除草稿指定版本；最后一个版本返回 409（需删除整个草稿） |
 | `POST /api/task-plugins/parse` | `{rawScript}` 只读解析/归一化单文件脚本，返回 `plugin` 与归一化 `rawScript`；不安装、不执行 |
 | `GET /api/task-jobs` | 列出任务实例（运行中的任务 `lastStatus` 呈现为 `running`） |
 | `POST /api/task-jobs` | 新建任务 `{pluginId,name,cronExpression,timezone?,timeoutSeconds?,enabled?,values?,clearSecrets?}` |
@@ -76,16 +84,40 @@ A2A camelCase 命名。
 | `DELETE /api/task-jobs/:id/runs` | 清空运行记录 |
 | `POST /api/task-jobs/validate-cron` | `{cronExpression,timezone?}` 校验并返回后续 3 次执行时间（无效时 400） |
 | `POST /api/task-jobs/cron-preview` | `{cronExpression,timezone?,count?}` 校验并预览最多 5 次执行时间；无效时 200 `{valid:false,error}`（与 A2A 一致） |
+| `GET /api/task-jobs/:id/template` | 导出调度模板（仅 `schema/kind/pluginId/pluginVersion/cronExpression/timezone/timeoutSeconds`；不含任务名、参数、密钥、运行结果或历史） |
+| `POST /api/task-jobs/template/validate` | 白名单校验调度模板（拒绝 `values`/`secrets`/结果等其它字段），返回停用草稿预填（`enabled:false`）与插件可用性（`ready`/`runner_not_ready`/`disabled`/`not_installed`）及 `versionMismatch` |
 
-路径与 A2A v3.7.4 完全对齐：`/api/task-plugins*`、`/api/task-jobs*`。A2A 中
-单文件/商店安装（`POST /api/task-plugins`、`/import`、`/install-store`）、
-编辑器试跑（`/preview`）、验证码租约（`/captcha/*`）与导出/权限（`/{id}/export`、
-`/{id}/permissions`）在本实现中不提供：安装/审批仍由 AIGX 插件中心统一负责，
+路径与 A2A v3.7.4 对齐：`/api/task-plugins*`、`/api/task-jobs*`。A2A 中
+商店安装（`/install-store`）、编辑器试跑（`/preview`）、验证码租约（`/captcha/*`）
+与 `/{id}/permissions` 在本实现中不提供：安装/审批仍由 AIGX 插件中心统一负责，
 未声明能力保持 fail-closed（见第 6 节）。
 
+### 任务插件草稿与调度模板（组 5a）
+
+- **导入/编辑只生成停用草稿**：`POST /api/task-plugins`（或 `/import`）与
+  `PUT /api/task-plugins/:id` 复用 `TaskPluginView::parse_script` 头部校验，
+  把规范化单文件脚本写入 `plugin_task_draft:v1:<id>`；每次读取重新解析校验，
+  坏草稿 fail-closed。草稿**不是**插件中心 install，不出现在 `plugins` 数组中，
+  `resolve_enabled_plugin` / 调度器永远不会解析到它。
+- **密钥不泄露**：草稿只存脚本头部与脚本体；任务参数、加密密钥、`ctx.storage`
+  快照与运行历史仍在 `TaskStore`，导入/编辑/导出/模板接口都不读取它们。
+  导出只返回 `{filename,content,sha256,version,draft,approvalRequired,runnable}`。
+- **版本管理**：同一草稿可保存多个 `version`，`expectedRevision` 做乐观锁
+  （过期 409）；切换/删除版本只改草稿；删除最后一个版本返回 409。已审批启用
+  的插件不可直接编辑（409），需在插件中心按来源审批更新。
+- **调度模板**：只包含 `schema/kind/pluginId/pluginVersion/cronExpression/
+  timezone/timeoutSeconds`；导入校验后只预填**停用**任务草稿（`enabled:false`），
+  不执行脚本；插件不可用时明确区分未安装/已停用/运行器未就绪，且草稿不能保存/运行
+  （能存停用草稿不等于能运行）。
+- **状态区分**：任务与运行记录区分 `失败`（failed/error）、`结果未知`
+  （uncertain 且非 cancelled，例如进程中断）、`已停止`（uncertain +
+  failureCode=cancelled）、`执行中`（running）；结果未知不自动重跑。
+- **与 5b 的边界**：维护页的原生目录检查 / 喜鹊清单刷新 / 已安装脚本版本检查
+  归 5b；5a 只负责任务插件草稿、调度模板与对应后端路由。
+
 OpenAPI 自描述与路由门禁：`src/api/admin/openapi.rs` 的
-`paths_settings_ops()` / `real_admin_routes()` 已同步登记 11 条路径；
-`tools/extract_routes.py` 报告 477 真实路由 / 447 文档 / 34 豁免，A–G 均为 0。
+`paths_settings_ops()` / `real_admin_routes()` 已同步登记全部新路径；
+`tools/extract_routes.py` 报告 ROUTE-GATE OK（505 真实路由 / 475 文档 / 34 豁免，A–G 均为 0）。
 
 ## 4. 运行器接口冻结契约（与 plugin-runtime）
 
@@ -173,8 +205,12 @@ Rust 编译/单测与真后端 e2e 由 CI / 独立验收在合入 plugin-runtime
 3. **编辑器试跑**：只允许执行插件中心审批通过的已安装脚本；不提供浏览器提交
    脚本直接执行的试跑入口。
 4. **补签/补跑**：A2A 调度器本身不做错过周期的补跑；AIGX 同样只从当前时间
-   推进 `next_run_at`，`uncertain` 结果留给管理员显式重试。
+   推进 `next_run_at`，`uncertain` 结果留给管理员显式重试（不会自动重跑）。
 5. **活动/奖励领取**：保持只读 `activity-capability` 参考证据，不新增通用
    奖励或 `claims/tasks` 执行路径；客户 `/api/checkin` 钱包签到完全独立。
 6. **原包实测**：仓库不含 A2A 原任务插件包字节；e2e 使用合成 inert 脚本，
    不把合成结果当作原包运行证据。
+7. **ZIP 任务插件包导入**：草稿导入只接受单文件 `rawScript`；提交 `zipBase64`
+   返回 400。ZIP 安装仍走插件中心来源审批。
+8. **在线编辑已审批启用插件**：已审批启用的插件不能直接编辑（409）；草稿与审批
+   链路分离，草稿必须经插件中心来源校验与审批后才会成为可运行插件。

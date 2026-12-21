@@ -111,6 +111,161 @@ pub(crate) async fn parse_script(State(state): State<AppState>, request: Request
     }
 }
 
+pub(crate) async fn import_task_plugin(State(state): State<AppState>, request: Request) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::import_task_plugin(state, actor, request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, actor, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn update_task_plugin(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::update_task_plugin(state, actor, id, request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, actor, id, request);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn delete_task_plugin(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::delete_task_plugin(state, id)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn get_task_plugin_draft(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::get_task_plugin_draft(state, id)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id);
+        Err(unavailable())
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ExportQuery {
+    #[serde(default)]
+    version: Option<String>,
+}
+
+pub(crate) async fn export_task_plugin(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ExportQuery>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::export_task_plugin(state, id, query.version)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id, query.version);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn activate_task_plugin_version(
+    State(state): State<AppState>,
+    Path((id, version)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Reply {
+    let actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::activate_task_plugin_version(state, actor, id, version)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, actor, id, version);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn delete_task_plugin_version(
+    State(state): State<AppState>,
+    Path((id, version)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Reply {
+    let actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::delete_task_plugin_version(state, actor, id, version)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, actor, id, version);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn export_job_template(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::export_job_template(state, id)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn validate_job_template(
+    State(state): State<AppState>,
+    request: Request,
+) -> Reply {
+    let _actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::validate_job_template(state, request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, request);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn list_jobs(State(state): State<AppState>, headers: HeaderMap) -> Reply {
     let _actor = authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
@@ -295,7 +450,7 @@ pub(crate) async fn validate_cron(State(state): State<AppState>, request: Reques
     let _actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        enabled::validate_cron(request).await
+        enabled::validate_cron_endpoint(request).await
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
@@ -320,6 +475,10 @@ pub(crate) async fn cron_preview(State(state): State<AppState>, request: Request
 #[cfg(feature = "sqlite-kv")]
 mod enabled {
     use super::*;
+    use crate::plugin_package::center::{Category, PluginState, Registry};
+    use crate::plugin_package::task_plugins::drafts::{
+        sha256_hex, DraftError, DraftRecord, TaskDraftStore,
+    };
     use crate::plugin_package::task_plugins::driver::{RuntimeTaskExecutor, TaskExecutor};
     use crate::plugin_package::task_plugins::resolve::{
         list_enabled_task_plugins, resolve_enabled_plugin,
@@ -327,7 +486,8 @@ mod enabled {
     use crate::plugin_package::task_plugins::scheduler;
     use crate::plugin_package::task_plugins::store::{JobUpsertInput, TaskStore};
     use crate::plugin_package::task_plugins::types::{
-        preview_next_runs, ResolvedTaskPlugin, TaskPluginView, TaskRefusal,
+        preview_next_runs, valid_slug, validate_cron, validate_timezone, ResolvedTaskPlugin,
+        TaskPluginView, TaskRefusal,
     };
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -504,6 +664,19 @@ mod enabled {
                 entry
             })
             .collect();
+        // Disabled drafts (imported/edited single-file scripts): listed for
+        // editing/export only. They are never part of `plugins` and can never
+        // resolve as executable installs.
+        let draft_store = TaskDraftStore::new(state.alert_store.clone());
+        let draft_records = draft_store
+            .list()
+            .map_err(|error| map_draft_error(&error))?;
+        let mut draft_entries = Vec::with_capacity(draft_records.len());
+        for record in &draft_records {
+            draft_entries
+                .push(draft_to_json(record, false).map_err(|error| map_draft_error(&error))?);
+        }
+        let installs = install_states(&store).map_err(|error| map_error(&error))?;
         Ok(no_store(json!({
             "mode": "scheduled_task_plugins",
             "customer_checkin_separate": true,
@@ -511,6 +684,11 @@ mod enabled {
             "notify_supported": false,
             "captcha_supported": false,
             "plugins": entries,
+            // Disabled draft versions (never approved, never runnable).
+            "drafts": draft_entries,
+            // Scheduled-task install records regardless of enabled state, so
+            // job rows can tell 未安装 / 已停用 / 运行器未就绪 apart.
+            "installs": installs,
             // AIGX has no remote task-plugin store or updater; keep the A2A
             // payload shape with honest empty lists instead of omitting keys.
             "store": [],
@@ -741,7 +919,7 @@ mod enabled {
         Ok(json!({ "nextRuns": runs }))
     }
 
-    pub(super) async fn validate_cron(request: Request) -> Reply {
+    pub(super) async fn validate_cron_endpoint(request: Request) -> Reply {
         let body: ValidateCronBody = read_json(request, MAX_INLINE_BODY).await?;
         let after_ms = crate::clock::now_ms();
         let payload = validate_cron_payload(&body.cron_expression, &body.timezone, after_ms)
@@ -760,12 +938,583 @@ mod enabled {
         );
         Ok(no_store(payload))
     }
+
+    // ---------------------------------------------------------------------
+    // Task plugin drafts: import / edit / export / version management
+    // ---------------------------------------------------------------------
+
+    const MAX_TEMPLATE_BODY: usize = 16 * 1024;
+    const TEMPLATE_SCHEMA: i64 = 1;
+    const TEMPLATE_KIND: &str = "aigx-schedule-template";
+
+    fn drafts(state: &AppState) -> TaskDraftStore {
+        TaskDraftStore::new(state.alert_store.clone())
+    }
+
+    fn map_draft_error(error: &anyhow::Error) -> (StatusCode, Json<Value>) {
+        match error.downcast_ref::<DraftError>() {
+            Some(DraftError::Input(message)) => error_response(message, StatusCode::BAD_REQUEST),
+            Some(DraftError::NotFound(message)) => error_response(message, StatusCode::NOT_FOUND),
+            Some(DraftError::Conflict(message)) => error_response(message, StatusCode::CONFLICT),
+            Some(DraftError::Storage) => error_response(
+                "Plugin task draft storage is unavailable",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            Some(DraftError::Corrupt) => error_response(
+                "Plugin task draft state is corrupt",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            None => error_response(
+                "Could not complete plugin task draft operation",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        }
+    }
+
+    /// A2A-shaped draft plugin row with honest draft flags. Includes the raw
+    /// script only for the single-draft detail endpoint (never in list rows).
+    fn draft_to_json(record: &DraftRecord, include_script: bool) -> anyhow::Result<Value> {
+        let view = record.active_view()?;
+        let mut object = match serde_json::to_value(&view) {
+            Ok(Value::Object(map)) => map,
+            _ => return Err(anyhow::Error::from(DraftError::Corrupt)),
+        };
+        object.insert("enabled".to_string(), Value::Bool(false));
+        object.insert("notifyAllowed".to_string(), Value::Bool(false));
+        object.insert("captchaAllowed".to_string(), Value::Bool(false));
+        object.insert("source".to_string(), Value::String("draft".to_string()));
+        object.insert("draft".to_string(), Value::Bool(true));
+        object.insert("approved".to_string(), Value::Bool(false));
+        object.insert("runnable".to_string(), Value::Bool(false));
+        object.insert("approvalRequired".to_string(), Value::Bool(true));
+        object.insert("revision".to_string(), Value::from(record.revision));
+        object.insert(
+            "activeVersion".to_string(),
+            Value::String(record.active_version.clone()),
+        );
+        let versions: Vec<Value> = record
+            .versions
+            .values()
+            .map(|entry| {
+                json!({
+                    "version": entry.version,
+                    "revision": entry.revision,
+                    "active": entry.version == record.active_version,
+                    "sha256": entry.sha256,
+                    "createdAt": entry.created_at,
+                    "updatedAt": entry.updated_at,
+                    "updatedBy": entry.updated_by,
+                })
+            })
+            .collect();
+        object.insert("versions".to_string(), Value::Array(versions));
+        object.insert("createdAt".to_string(), Value::from(record.created_at));
+        object.insert("updatedAt".to_string(), Value::from(record.updated_at));
+        object.insert(
+            "updatedBy".to_string(),
+            Value::String(record.updated_by.clone()),
+        );
+        if include_script {
+            if let Some(entry) = record.active_version_entry() {
+                object.insert(
+                    "rawScript".to_string(),
+                    Value::String(entry.raw_script.clone()),
+                );
+            }
+        }
+        Ok(Value::Object(object))
+    }
+
+    /// Read `{rawScript}` for import/edit. Only the single-file script is
+    /// accepted: job values, secrets, results and request params are rejected
+    /// so a script import can never carry or echo credentials.
+    async fn read_raw_script(
+        request: Request,
+        allow_expected_revision: bool,
+    ) -> Result<(String, Option<u64>), (StatusCode, Json<Value>)> {
+        let payload: Value = read_json(request, MAX_SCRIPT_BODY).await?;
+        let Some(object) = payload.as_object() else {
+            return Err(error_response(
+                "请求体必须是 JSON 对象",
+                StatusCode::BAD_REQUEST,
+            ));
+        };
+        if object.contains_key("zipBase64") {
+            return Err(error_response(
+                "AIGX 不支持 ZIP 任务插件包导入；请提供单文件脚本 rawScript",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        for key in object.keys() {
+            let allowed =
+                key == "rawScript" || (allow_expected_revision && key == "expectedRevision");
+            if !allowed {
+                return Err(error_response(
+                    "导入/编辑只接受单文件脚本 rawScript，不接受任务参数、密钥或其它字段",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+        }
+        let raw = object
+            .get("rawScript")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if raw.trim().is_empty() {
+            return Err(error_response(
+                "请提供单文件脚本内容 rawScript",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let expected_revision = match object.get("expectedRevision") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_u64().ok_or_else(|| {
+                error_response("expectedRevision 必须是整数", StatusCode::BAD_REQUEST)
+            })?),
+        };
+        Ok((raw.to_string(), expected_revision))
+    }
+
+    pub(super) async fn import_task_plugin(
+        state: AppState,
+        actor: String,
+        request: Request,
+    ) -> Reply {
+        let (raw, _) = read_raw_script(request, false).await?;
+        let store = drafts(&state);
+        let record = store
+            .save_script(&actor, &raw, None, None)
+            .map_err(|error| map_draft_error(&error))?;
+        let plugin = draft_to_json(&record, false).map_err(|error| map_draft_error(&error))?;
+        Ok(no_store(json!({
+            "plugin": plugin,
+            "draft": true,
+            "approvalRequired": true,
+            "runnable": false,
+            "message": "已保存为停用草稿；草稿未经插件中心审批，不会运行",
+        })))
+    }
+
+    pub(super) async fn update_task_plugin(
+        state: AppState,
+        actor: String,
+        id: String,
+        request: Request,
+    ) -> Reply {
+        let (raw, expected_revision) = read_raw_script(request, true).await?;
+        let store = drafts(&state);
+        if store
+            .get(&id)
+            .map_err(|error| map_draft_error(&error))?
+            .is_none()
+        {
+            let enabled_plugins =
+                list_enabled_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
+            if enabled_plugins.iter().any(|plugin| plugin.view.id == id) {
+                return Err(error_response(
+                    "已审批启用的任务插件不可直接编辑；请导入为新版本草稿，经插件中心审批后生效",
+                    StatusCode::CONFLICT,
+                ));
+            }
+            return Err(error_response("草稿不存在", StatusCode::NOT_FOUND));
+        }
+        let record = store
+            .save_script(&actor, &raw, Some(&id), expected_revision)
+            .map_err(|error| map_draft_error(&error))?;
+        let plugin = draft_to_json(&record, false).map_err(|error| map_draft_error(&error))?;
+        Ok(no_store(json!({
+            "plugin": plugin,
+            "draft": true,
+            "approvalRequired": true,
+            "runnable": false,
+            "message": "草稿已保存；未经插件中心审批不会运行",
+        })))
+    }
+
+    pub(super) fn delete_task_plugin(state: AppState, id: String) -> Reply {
+        let store = drafts(&state);
+        if store.delete(&id).map_err(|error| map_draft_error(&error))? {
+            return Ok(no_store(json!({"deleted": id, "draft": true})));
+        }
+        let enabled_plugins =
+            list_enabled_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
+        if enabled_plugins.iter().any(|plugin| plugin.view.id == id) {
+            return Err(error_response(
+                "已启用的任务插件请通过插件中心停用或卸载；此处只能删除草稿",
+                StatusCode::CONFLICT,
+            ));
+        }
+        Err(error_response("草稿不存在", StatusCode::NOT_FOUND))
+    }
+
+    pub(super) fn get_task_plugin_draft(state: AppState, id: String) -> Reply {
+        let store = drafts(&state);
+        let record = store
+            .get(&id)
+            .map_err(|error| map_draft_error(&error))?
+            .ok_or_else(|| error_response("草稿不存在", StatusCode::NOT_FOUND))?;
+        let draft = draft_to_json(&record, true).map_err(|error| map_draft_error(&error))?;
+        Ok(no_store(json!({"draft": draft})))
+    }
+
+    /// Export an A2A single-file task script: header + script body only.
+    /// Task job values, encrypted secrets, storage snapshots and run history
+    /// live in `TaskStore` and are never read or included here.
+    pub(super) fn export_task_plugin(
+        state: AppState,
+        id: String,
+        version: Option<String>,
+    ) -> Reply {
+        let store = drafts(&state);
+        if let Some(record) = store.get(&id).map_err(|error| map_draft_error(&error))? {
+            let requested = version.unwrap_or_else(|| record.active_version.clone());
+            let Some(entry) = record.versions.get(&requested) else {
+                return Err(error_response(
+                    &format!("草稿版本「{requested}」不存在"),
+                    StatusCode::NOT_FOUND,
+                ));
+            };
+            return Ok(no_store(json!({
+                "filename": format!("{}-{}.task-plugin.js", record.id, entry.version),
+                "content": entry.raw_script.clone(),
+                "sha256": entry.sha256.clone(),
+                "version": entry.version.clone(),
+                "draft": true,
+                "approvalRequired": true,
+                "runnable": false,
+            })));
+        }
+        let enabled_plugins =
+            list_enabled_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
+        let Some(plugin) = enabled_plugins.iter().find(|item| item.view.id == id) else {
+            return Err(error_response(
+                "未找到草稿或已启用任务插件",
+                StatusCode::NOT_FOUND,
+            ));
+        };
+        if let Some(requested) = version {
+            if requested != plugin.version {
+                return Err(error_response(
+                    &format!("版本「{requested}」不是已启用的任务插件版本"),
+                    StatusCode::NOT_FOUND,
+                ));
+            }
+        }
+        let content = plugin.view.serialize_single_file();
+        let sha256 = sha256_hex(&content);
+        Ok(no_store(json!({
+            "filename": format!("{}-{}.task-plugin.js", plugin.view.id, plugin.version),
+            "content": content,
+            "sha256": sha256,
+            "version": plugin.version,
+            "draft": false,
+            "approvalRequired": false,
+            "runnable": true,
+        })))
+    }
+
+    pub(super) fn activate_task_plugin_version(
+        state: AppState,
+        actor: String,
+        id: String,
+        version: String,
+    ) -> Reply {
+        let store = drafts(&state);
+        let record = store
+            .activate_version(&actor, &id, &version)
+            .map_err(|error| map_draft_error(&error))?;
+        let plugin = draft_to_json(&record, false).map_err(|error| map_draft_error(&error))?;
+        Ok(no_store(json!({
+            "plugin": plugin,
+            "draft": true,
+            "approvalRequired": true,
+            "runnable": false,
+        })))
+    }
+
+    pub(super) fn delete_task_plugin_version(
+        state: AppState,
+        actor: String,
+        id: String,
+        version: String,
+    ) -> Reply {
+        let store = drafts(&state);
+        let record = store
+            .delete_version(&actor, &id, &version)
+            .map_err(|error| map_draft_error(&error))?;
+        let plugin = draft_to_json(&record, false).map_err(|error| map_draft_error(&error))?;
+        Ok(no_store(json!({
+            "plugin": plugin,
+            "draft": true,
+            "approvalRequired": true,
+            "runnable": false,
+        })))
+    }
+
+    /// All scheduled-task install records regardless of enabled state, so the
+    /// UI can tell 未安装 / 已停用 / 运行器未就绪 apart for old job links.
+    fn install_states(store: &TaskStore) -> anyhow::Result<Vec<Value>> {
+        let center = Registry::with_artifacts(store.file_store().as_ref(), store.data_dir())?;
+        let installs = center.list_installs()?;
+        let mut rows = Vec::new();
+        for record in installs {
+            if !record
+                .versions
+                .values()
+                .any(|version| version.category == Category::ScheduledTask)
+            {
+                continue;
+            }
+            let state = serde_json::to_value(record.state)
+                .unwrap_or_else(|_| Value::String("unknown".to_string()));
+            let installed_versions: Vec<String> = record
+                .versions
+                .values()
+                .filter(|version| version.category == Category::ScheduledTask && version.installed)
+                .map(|version| version.version.clone())
+                .collect();
+            let disabled = record.state != PluginState::Enabled;
+            rows.push(json!({
+                "pluginId": record.plugin_id,
+                "state": state,
+                "disabled": disabled,
+                "activeVersion": record.active_version,
+                "installedVersions": installed_versions,
+            }));
+        }
+        rows.sort_by(|a, b| {
+            a.get("pluginId")
+                .and_then(Value::as_str)
+                .cmp(&b.get("pluginId").and_then(Value::as_str))
+        });
+        Ok(rows)
+    }
+
+    /// Availability of one task plugin, reusing the enabled-resolved list and
+    /// plugin-center install states (no heuristics).
+    fn plugin_availability(store: &TaskStore, plugin_id: &str) -> anyhow::Result<Value> {
+        let enabled = list_enabled_task_plugins(store)?;
+        if let Some(plugin) = enabled.iter().find(|item| item.view.id == plugin_id) {
+            let runtime_ready = plugin.runtime_ready;
+            return Ok(json!({
+                "pluginId": plugin_id,
+                "available": runtime_ready,
+                "state": if runtime_ready { "ready" } else { "runner_not_ready" },
+                "runtimeReady": runtime_ready,
+                "version": plugin.version,
+            }));
+        }
+        let center = Registry::with_artifacts(store.file_store().as_ref(), store.data_dir())?;
+        let installs = center.list_installs()?;
+        if let Some(record) = installs
+            .into_iter()
+            .find(|item| item.plugin_id == plugin_id)
+        {
+            let state = match record.state {
+                PluginState::Uninstalled => "not_installed",
+                PluginState::Enabled => "runner_not_ready",
+                PluginState::Disabled | PluginState::Approved => "disabled",
+            };
+            return Ok(json!({
+                "pluginId": plugin_id,
+                "available": false,
+                "state": state,
+                "runtimeReady": false,
+                "version": record.active_version,
+            }));
+        }
+        Ok(json!({
+            "pluginId": plugin_id,
+            "available": false,
+            "state": "not_installed",
+            "runtimeReady": false,
+        }))
+    }
+
+    /// Export a schedule template: cron, timezone, timeout and plugin identity
+    /// only. Job name, form values, encrypted secrets, run results and history
+    /// are deliberately excluded.
+    pub(super) fn export_job_template(state: AppState, id: String) -> Reply {
+        let store = tasks(&state);
+        let record = store
+            .get_job_record(&id)
+            .map_err(|error| map_error(&error))?
+            .ok_or_else(|| error_response("定时任务不存在", StatusCode::NOT_FOUND))?;
+        let job = &record.view;
+        let enabled = list_enabled_task_plugins(&store).map_err(|error| map_error(&error))?;
+        let plugin_version = enabled
+            .iter()
+            .find(|item| item.view.id == job.plugin_id)
+            .map(|item| item.version.clone());
+        let template = json!({
+            "schema": TEMPLATE_SCHEMA,
+            "kind": TEMPLATE_KIND,
+            "pluginId": job.plugin_id.clone(),
+            "pluginVersion": plugin_version,
+            "cronExpression": job.cron_expression.clone(),
+            "timezone": job.timezone.clone(),
+            "timeoutSeconds": job.timeout_seconds,
+        });
+        let content = serde_json::to_string_pretty(&template).unwrap_or_else(|_| "{}".to_string());
+        Ok(no_store(json!({
+            "filename": format!("schedule-template-{}.json", job.plugin_id),
+            "content": content,
+            "template": template,
+        })))
+    }
+
+    /// Validate an imported schedule template and return the disabled draft
+    /// prefill plus honest plugin availability (未安装 / 已停用 / 运行器未就绪).
+    /// Normalized, validated schedule template fields (no job values/secrets).
+    pub(super) struct TemplateFields {
+        pub(super) plugin_id: String,
+        pub(super) plugin_version: Option<String>,
+        pub(super) cron: String,
+        pub(super) timezone: String,
+        pub(super) timeout_seconds: i64,
+    }
+
+    /// Whitelist-only schedule template validation: schema/kind/pluginId/
+    /// pluginVersion/cronExpression/timezone/timeoutSeconds. Any other key
+    /// (job values, secrets, results, history) is rejected.
+    pub(super) fn parse_template_fields(
+        payload: &Value,
+    ) -> Result<TemplateFields, (StatusCode, Json<Value>)> {
+        let Some(object) = payload.as_object() else {
+            return Err(error_response(
+                "调度模板必须是 JSON 对象",
+                StatusCode::BAD_REQUEST,
+            ));
+        };
+        let allowed = [
+            "schema",
+            "kind",
+            "pluginId",
+            "pluginVersion",
+            "cronExpression",
+            "timezone",
+            "timeoutSeconds",
+        ];
+        for key in object.keys() {
+            if !allowed.contains(&key.as_str()) {
+                return Err(error_response(
+                        "调度模板只允许 schema/kind/pluginId/pluginVersion/cronExpression/timezone/timeoutSeconds；不含任务参数、密钥或运行结果",
+                        StatusCode::BAD_REQUEST,
+                    ));
+            }
+        }
+        if let Some(kind) = object.get("kind").and_then(Value::as_str) {
+            if kind != TEMPLATE_KIND {
+                return Err(error_response(
+                    "不是 AIGX 调度模板（kind 不匹配）",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+        }
+        if let Some(schema) = object.get("schema").and_then(Value::as_i64) {
+            if schema != TEMPLATE_SCHEMA {
+                return Err(error_response(
+                    "不支持的调度模板版本",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+        }
+        let plugin_id = object
+            .get("pluginId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !valid_slug(&plugin_id) {
+            return Err(error_response(
+                "调度模板缺少有效的 pluginId",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let cron_raw = object
+            .get("cronExpression")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let cron =
+            validate_cron(cron_raw).map_err(|error| map_error(&anyhow::Error::from(error)))?;
+        let tz_raw = object
+            .get("timezone")
+            .and_then(Value::as_str)
+            .unwrap_or("Asia/Shanghai");
+        let timezone =
+            validate_timezone(tz_raw).map_err(|error| map_error(&anyhow::Error::from(error)))?;
+        let timeout_seconds = match object.get("timeoutSeconds") {
+            None | Some(Value::Null) => 60,
+            Some(value) => value
+                .as_i64()
+                .filter(|value| (1..=300).contains(value))
+                .ok_or_else(|| {
+                    error_response("超时时间必须是 1–300 的整数秒", StatusCode::BAD_REQUEST)
+                })?,
+        };
+        let plugin_version = object
+            .get("pluginVersion")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        Ok(TemplateFields {
+            plugin_id,
+            plugin_version,
+            cron,
+            timezone,
+            timeout_seconds,
+        })
+    }
+
+    pub(super) async fn validate_job_template(state: AppState, request: Request) -> Reply {
+        let payload: Value = read_json(request, MAX_TEMPLATE_BODY).await?;
+        let TemplateFields {
+            plugin_id,
+            plugin_version,
+            cron,
+            timezone,
+            timeout_seconds,
+        } = parse_template_fields(&payload)?;
+        let availability =
+            plugin_availability(&tasks(&state), &plugin_id).map_err(|error| map_error(&error))?;
+        let resolved_version = availability
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let version_mismatch = match (&plugin_version, &resolved_version) {
+            (Some(expected), Some(actual)) => expected != actual,
+            _ => false,
+        };
+        let template = json!({
+            "schema": TEMPLATE_SCHEMA,
+            "kind": TEMPLATE_KIND,
+            "pluginId": plugin_id.clone(),
+            "pluginVersion": plugin_version,
+            "cronExpression": cron.clone(),
+            "timezone": timezone.clone(),
+            "timeoutSeconds": timeout_seconds,
+        });
+        Ok(no_store(json!({
+            "valid": true,
+            "template": template,
+            "plugin": availability,
+            "versionMismatch": version_mismatch,
+            "draft": {
+                "pluginId": plugin_id,
+                "cronExpression": cron,
+                "timezone": timezone,
+                "timeoutSeconds": timeout_seconds,
+                "enabled": false,
+            },
+        })))
+    }
 }
 
 #[cfg(all(test, feature = "sqlite-kv"))]
 mod tests {
     use super::enabled::{
-        check_proxy_id, cron_preview_payload, validate_cron_payload, InlinePatchBody,
+        check_proxy_id, cron_preview_payload, parse_template_fields, validate_cron_payload,
+        InlinePatchBody,
     };
     use serde_json::json;
 
@@ -816,5 +1565,52 @@ mod tests {
             serde_json::from_value::<InlinePatchBody>(json!({"enabled": true, "extra": 1}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn template_fields_accept_only_schedule_identity() {
+        let fields = parse_template_fields(&json!({
+            "schema": 1,
+            "kind": "aigx-schedule-template",
+            "pluginId": "  Daily-Check ",
+            "pluginVersion": "1.2.0",
+            "cronExpression": "0 8 * * *",
+            "timezone": "Asia/Shanghai",
+            "timeoutSeconds": 90,
+        }))
+        .unwrap();
+        assert_eq!(fields.plugin_id, "daily-check");
+        assert_eq!(fields.plugin_version.as_deref(), Some("1.2.0"));
+        assert_eq!(fields.cron, "0 8 * * *");
+        assert_eq!(fields.timezone, "Asia/Shanghai");
+        assert_eq!(fields.timeout_seconds, 90);
+
+        let defaults = parse_template_fields(&json!({
+            "pluginId": "daily-check",
+            "cronExpression": "0 8 * * *",
+        }))
+        .unwrap();
+        assert_eq!(defaults.timezone, "Asia/Shanghai");
+        assert_eq!(defaults.timeout_seconds, 60);
+        assert!(defaults.plugin_version.is_none());
+    }
+
+    #[test]
+    fn template_fields_reject_values_secrets_and_bad_input() {
+        for bad in [
+            json!({"pluginId": "daily-check", "cronExpression": "0 8 * * *", "values": {"token": "x"}}),
+            json!({"pluginId": "daily-check", "cronExpression": "0 8 * * *", "secrets": {"k": "v"}}),
+            json!({"pluginId": "daily-check", "cronExpression": "0 8 * * *", "lastStatus": "success"}),
+            json!({"pluginId": "Bad Id", "cronExpression": "0 8 * * *"}),
+            json!({"pluginId": "daily-check", "cronExpression": "not a cron"}),
+            json!({"pluginId": "daily-check", "cronExpression": "0 8 * * *", "timezone": "Mars/Base"}),
+            json!({"pluginId": "daily-check", "cronExpression": "0 8 * * *", "timeoutSeconds": 0}),
+            json!({"pluginId": "daily-check", "cronExpression": "0 8 * * *", "timeoutSeconds": 301}),
+            json!({"kind": "other", "pluginId": "daily-check", "cronExpression": "0 8 * * *"}),
+            json!({"schema": 2, "pluginId": "daily-check", "cronExpression": "0 8 * * *"}),
+            json!(["not", "an", "object"]),
+        ] {
+            assert!(parse_template_fields(&bad).is_err(), "{bad}");
+        }
     }
 }
