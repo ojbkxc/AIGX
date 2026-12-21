@@ -58,12 +58,12 @@ test('mobile drawer closes even when selecting the already open dashboard', asyn
   const drawer = page.getByRole('dialog', { name: '导航菜单' });
   const more = drawer.getByRole('button', { name: '更多', exact: true });
   await expect(more).toHaveAttribute('aria-expanded', 'false');
-  await expect(drawer.getByRole('link', { name: 'API 密钥' })).toBeVisible();
+  await expect(drawer.getByRole('link', { name: '网关 Key' })).toBeVisible();
   await expect(drawer.getByRole('link', { name: '我的订单' })).toHaveCount(0);
   await more.click();
   await expect(drawer.getByRole('link', { name: '我的订单' })).toBeVisible();
-  await expect(drawer.getByRole('link', { name: '系统设置' })).toHaveCount(0);
-  await drawer.getByRole('link', { name: '仪表盘' }).click();
+  await expect(drawer.getByRole('link', { name: '设置', exact: true })).toHaveCount(0);
+  await drawer.getByRole('link', { name: '报表', exact: true }).click();
   await expect(drawer).toHaveCount(0);
 });
 
@@ -100,7 +100,7 @@ test('administrators keep their separate mobile drawer without customer shortcut
   await page.getByRole('button', { name: '打开菜单' }).click();
   const drawer = page.getByRole('dialog', { name: '导航菜单' });
   await expect(drawer).toBeVisible();
-  await expect(drawer.getByRole('link', { name: '供应渠道' })).toBeVisible();
+  await expect(drawer.getByRole('link', { name: '账号', exact: true })).toBeVisible();
   await drawer.getByRole('button', { name: '更多', exact: true }).click();
   await expect(drawer.getByRole('link', { name: '用户管理' })).toBeVisible();
 });
