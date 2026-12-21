@@ -18,6 +18,9 @@ export type CenterTabKey = 'center' | 'schedule' | 'makeup' | 'records';
 
 const TABS: readonly CenterTabKey[] = ['center', 'schedule', 'makeup', 'records'];
 
+/** 旧签到页深链（?tab=history）落到现在唯一的记录视图：records tab。 */
+const TAB_ALIASES: Record<string, CenterTabKey> = { history: 'records' };
+
 export function groupByProvider(accounts: CheckinAccount[]): ProviderGroup[] {
   const counts = new Map<string, number>();
   for (const row of accounts) counts.set(row.plugin_id, (counts.get(row.plugin_id) ?? 0) + 1);
@@ -30,7 +33,8 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const tabParam = params.get('tab');
-  const tab: CenterTabKey = tabParam === 'history' ? 'records' : TABS.find(key => key === tabParam) ?? 'center';
+  const tab: CenterTabKey = TABS.find(key => key === tabParam)
+    ?? (tabParam ? TAB_ALIASES[tabParam] : undefined) ?? 'center';
   const pluginParam = params.get('plugin') ?? 'all';
   const accountId = params.get('account');
   const batchId = params.get('batch');
@@ -61,10 +65,14 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
 
   const accounts = index?.accounts ?? [];
   const selected = accountId ? accounts.find(row => row.account_id === accountId) : undefined;
+  // 记录 tab 的账号下钻：列表链接随详情打开而卸载，把焦点交给账号标题，
+  // 键盘用户不会掉回 body。旧签到页同样只在该视图接管焦点。
   const detailHeading = useRef<HTMLHeadingElement>(null);
+  const fromRecords = tab === 'records';
+  const selectedAccountId = selected?.account_id;
   useEffect(() => {
-    if (tab === 'records' && selected?.account_id) detailHeading.current?.focus();
-  }, [tab, selected?.account_id]);
+    if (fromRecords && selectedAccountId) detailHeading.current?.focus();
+  }, [fromRecords, selectedAccountId]);
 
   // A pinned batch view reads only that job; it is reachable from the records tab or a deep link.
   if (batchId && !accountId) return <div className="checkin-center space-y-4">
@@ -76,11 +84,6 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
   const groups = groupByProvider(accounts);
   const effectivePlugin = pluginParam === 'all' || groups.some(group => group.pluginId === pluginParam) ? pluginParam : 'all';
   const scoped = effectivePlugin === 'all' ? accounts : accounts.filter(row => row.plugin_id === effectivePlugin);
-  const recordsParams = new URLSearchParams({ tab: 'records' });
-  if (effectivePlugin !== 'all') recordsParams.set('plugin', effectivePlugin);
-  const recordsPath = '/channels/checkins?' + recordsParams.toString();
-  const returnPath = tab === 'records' ? recordsPath
-    : tab === 'center' ? '/channels/checkins' : `/channels/checkins?tab=${tab}`;
 
   const tabItems = [
     { key: 'center', label: t('签到中心') },
@@ -110,24 +113,33 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
         : <div className="checkin-center-body">
           <ProviderRail groups={groups} total={accounts.length} active={effectivePlugin} onSelect={selectPlugin} />
           <div className="checkin-center-panel">
-            <Card>
-              {selected && <>
-                <nav aria-label={t('返回')}>
-                  <Link to={returnPath}>{tab === 'records' ? t('返回签到记录') : t('返回签到中心')}</Link>
-                </nav>
-                <h2 ref={detailHeading} tabIndex={tab === 'records' ? -1 : undefined}>
-                  {selected.plugin_id} · <code>{selected.account_id}</code>
-                </h2>
-                <PluginAccountCheckin key={selected.account_id} accountId={selected.account_id} standalone
-                  showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable} />
-              </>}
-              {!selected && tab === 'center' && <CenterTab index={index} scoped={scoped} filter={effectivePlugin} monitor={batchMonitor} />}
-              {!selected && tab === 'schedule' && <ScheduleTab index={index} scoped={scoped} />}
-              {!selected && tab === 'makeup' && <MakeupTab accounts={scoped} />}
-              {/* Keep the cursor, filters and originating link mounted during account drill-down. */}
-              {tab === 'records' && <RecordsTab plugins={groups.map(group => group.pluginId)}
-                visible={!selected} recordsPath={recordsPath} />}
-            </Card>
+            {selected ? <Card>
+              <nav aria-label={t('返回')}><Link to={tab === 'center' ? '/channels/checkins' : `/channels/checkins?tab=${tab}`}>{tab === 'records' ? t('返回签到记录') : t('返回签到中心')}</Link></nav>
+              <h2 ref={detailHeading} tabIndex={fromRecords ? -1 : undefined}>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
+              <PluginAccountCheckin key={selected.account_id} accountId={selected.account_id} standalone
+                showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable} />
+            </Card> : null}
+            {/* 各 tab 恒挂载、hidden 切换：下钻账号不清掉记录列表的筛选与已加载页 */}
+            <div hidden={tab !== 'records' || Boolean(selected)}>
+              <Card>
+                <RecordsTab plugins={groups.map(group => group.pluginId)} visible={!selected} />
+              </Card>
+            </div>
+            <div hidden={tab !== 'center' || Boolean(selected)}>
+              <Card>
+                <CenterTab index={index} scoped={scoped} filter={effectivePlugin} monitor={batchMonitor} />
+              </Card>
+            </div>
+            <div hidden={tab !== 'schedule' || Boolean(selected)}>
+              <Card>
+                <ScheduleTab index={index} scoped={scoped} />
+              </Card>
+            </div>
+            <div hidden={tab !== 'makeup' || Boolean(selected)}>
+              <Card>
+                <MakeupTab accounts={scoped} />
+              </Card>
+            </div>
           </div>
         </div>}
   </div>;
