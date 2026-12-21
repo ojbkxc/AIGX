@@ -635,6 +635,9 @@ export default function Agent(): JSX.Element {
         <h1 className="sr-only">{t('AI 运维工作台')}</h1>
         <div className="agent-workspace-top">
           <p className="agent-workspace-title" title={sessionTitle}>{sessionTitle}</p>
+          {/* 与 A2A「Agent 配置」的区别说明：AIGX 这里是运维对话工作台，不是给本机 AI 编码客户端写配置的页面。
+              侧栏标签改叫「Agent 配置」后，用户容易被误导，故此页内如实标注 —— 只说明差异，不伪装成配置页。 */}
+          <p className="agent-scope-note">{t('本页是 AI 运维对话工作台，与 Agent2API 的「Agent 配置」（为外部客户端写配置）不同。')}</p>
           <nav className="agent-workspace-nav" aria-label={t('AI 运维导航')}>
             <button type="button" aria-label={t('会话列表')} aria-expanded={drawerOpen}
               onClick={() => setDrawerOpen((open) => !open)}>
