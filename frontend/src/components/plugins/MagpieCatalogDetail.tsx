@@ -11,7 +11,8 @@ const TIER_LABELS: Record<MagpieCatalogTier, string> = {
 
 export function magpieBlockedReason(t: TFunction, catalog: MagpieCatalog, entry: MagpieCatalogEntry): string {
   if (!catalog.runtime.available) {
-    if (catalog.runtime.reason === 'magpie_script_host_unavailable') {
+    if (catalog.runtime.reason === 'magpie_script_host_unavailable'
+      || catalog.runtime.reason === 'script_host_unavailable') {
       return t('AIGX 当前未启用 Magpie 脚本宿主，目录可浏览/筛选，安装运行待宿主接入。');
     }
     if (catalog.runtime.reason) {
@@ -69,7 +70,7 @@ export default function MagpieCatalogDetail({
         <code>{entry.name}</code>
         {entry.version && <Badge tone="neutral">v{entry.version}</Badge>}
         <Badge tone={entry.tier === 'community' ? 'neutral' : 'info'}>{t(TIER_LABELS[entry.tier])}</Badge>
-        <Badge tone="neutral">{t('未安装')}</Badge>
+        <Badge tone="neutral">{t('pluginGallery.unknownInstall', '安装状态未确认')}</Badge>
       </div>
       {summary && <p>{summary}</p>}
       <dl className="grid gap-1 text-sm sm:grid-cols-2">

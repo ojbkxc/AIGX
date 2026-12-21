@@ -789,9 +789,24 @@ fn pg_worker(rx: Receiver<Cmd>, url: &str, max_conn: u32) -> anyhow::Result<()> 
                     let r = async {
                         let mut tx = pool.begin().await?;
                         let result: anyhow::Result<String> = async {
-                            let existing = pg_lock_primary_for_upsert(&mut tx, &key).await?;
-                            let dependency =
-                                pg_read_locked_snapshot(&mut tx, &dependency_key).await?;
+                            anyhow::ensure!(
+                                key != dependency_key,
+                                "dependency must not be the primary key"
+                            );
+                            // Lock both keys in lexicographic order so concurrent
+                            // transactions that use the same pair in opposite roles
+                            // (account_registry <-> provider_accounts) cannot deadlock.
+                            let (existing, dependency) = if key < dependency_key {
+                                let existing = pg_lock_primary_for_upsert(&mut tx, &key).await?;
+                                let dependency =
+                                    pg_read_locked_snapshot(&mut tx, &dependency_key).await?;
+                                (existing, dependency)
+                            } else {
+                                let dependency =
+                                    pg_read_locked_snapshot(&mut tx, &dependency_key).await?;
+                                let existing = pg_lock_primary_for_upsert(&mut tx, &key).await?;
+                                (existing, dependency)
+                            };
                             let (next, writes) = f(existing, dependency)?;
                             anyhow::ensure!(
                                 writes.iter().all(|(k, _)| k != &dependency_key),
@@ -828,9 +843,22 @@ fn pg_worker(rx: Receiver<Cmd>, url: &str, max_conn: u32) -> anyhow::Result<()> 
                     let r = async {
                         let mut tx = pool.begin().await?;
                         let result: anyhow::Result<String> = async {
-                            let existing = pg_lock_primary_for_upsert(&mut tx, &key).await?;
-                            let linked =
-                                pg_lock_primary_for_upsert(&mut tx, &linked_key).await?;
+                            anyhow::ensure!(
+                                key != linked_key,
+                                "linked snapshot must have its own key"
+                            );
+                            // Deterministic lock order (see MutateWithReadDependency).
+                            let (existing, linked) = if key < linked_key {
+                                let existing = pg_lock_primary_for_upsert(&mut tx, &key).await?;
+                                let linked =
+                                    pg_lock_primary_for_upsert(&mut tx, &linked_key).await?;
+                                (existing, linked)
+                            } else {
+                                let linked =
+                                    pg_lock_primary_for_upsert(&mut tx, &linked_key).await?;
+                                let existing = pg_lock_primary_for_upsert(&mut tx, &key).await?;
+                                (existing, linked)
+                            };
                             let (next, next_linked, writes) = f(existing, linked)?;
                             anyhow::ensure!(
                                 writes

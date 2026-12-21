@@ -145,12 +145,15 @@ export function magpieCatalogRows(catalog: MagpieCatalog, language?: string): Ga
       ecosystem: 'magpie',
       sourceName: 'Magpie',
       tier,
+      // Magpie tier comes from the official CDN feed's publisher label; keep
+      // official/recommended eligible for the "仅官方与推荐" filter.
       ...(tier === 'official' || tier === 'recommended' ? { trust: 'verified' as const } : {}),
       searchTerms: [
         entry.id, entry.name, entry.label, entry.repository ?? '', entry.repository_url ?? '',
         entry.summary?.zh ?? '', entry.summary?.en ?? '', ...entry.providers,
       ].filter(Boolean),
-      installed: false,
+      // AIGX has no Magpie install registry/script host, so "installed" is
+      // genuinely unknown (undefined), never a certain false.
       downloads: entry.downloads ?? undefined,
       stars: entry.stars ?? undefined,
       magpie: entry,

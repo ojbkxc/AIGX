@@ -219,7 +219,7 @@ describe('magpie catalog projection', () => {
     last_synced_at: null,
     policy_revision: 1,
     counts: { total: 2, official: 1, recommended: 0, community: 1, installable: 0 },
-    runtime: { available: false, reason: 'magpie_script_host_unavailable', message: null },
+    runtime: { available: false, reason: 'script_host_unavailable', message: null },
     refreshing: false,
     entries: [
       {
@@ -241,19 +241,21 @@ describe('magpie catalog projection', () => {
     ],
   };
 
-  it('maps real catalog entries with truthful installed=false and localized summary', () => {
+  it('maps real catalog entries with truthful unknown install state and localized summary', () => {
     const rows = magpieCatalogRows(catalog, 'en-US');
     expect(rows.map(row => row.entryId)).toEqual(['weather', 'feed']);
     expect(rows[0]).toMatchObject({
       id: JSON.stringify(['magpie', 'magpie-official', 'weather']),
       name: 'Weather Tools', description: 'Weather tools', ecosystem: 'magpie',
-      tier: 'official', trust: 'verified', installed: false, downloads: 1200, stars: 42,
+      tier: 'official', trust: 'verified', downloads: 1200, stars: 42,
       version: '1.2.0', versions: ['1.2.0'],
     });
+    expect(rows[0].installed).toBeUndefined();
     expect(rows[1]).toMatchObject({
       id: JSON.stringify(['magpie', 'magpie-community', 'feed']),
-      description: 'Read feeds', tier: 'community', installed: false,
+      description: 'Read feeds', tier: 'community',
     });
+    expect(rows[1].installed).toBeUndefined();
     expect(rows[1].trust).toBeUndefined();
     expect(rows[0].searchTerms).toContain('weather-api');
     expect(rows[0].searchTerms).toContain('https://github.com/owner/weather');

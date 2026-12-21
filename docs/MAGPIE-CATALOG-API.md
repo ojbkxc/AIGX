@@ -29,7 +29,7 @@
 
 ```json
 {
-  "id": "= name",
+  "id": "name（同名多源时为 name|source）",
   "name": "string",
   "label": "string（空/缺失回退 name，截断到 256 字节）",
   "version": "string",
@@ -54,10 +54,15 @@
 
 规则与上限：
 
-- **必填并决定去留的字段**：`name`（去首尾空白后非空，≤ 180 字节，且目录内唯一）、
-  `version`（≤ 80 字节）、`publisher`（≤ 64 字节）、`source`（≤ 512 字节）。
+- **必填并决定去留的字段**：`name`（去首尾空白后非空，≤ 180 字节）、
+  `publisher`（≤ 64 字节）、`source`（≤ 512 字节）。`version`（≤ 80 字节）允许
+  缺失或空串：feed 中尚未声明有效版本（`"version": ""`）的条目**保留**为
+  `"version": ""`（通常同时 `installable: false` 并带 `unavailable_reason`）；
+  非字符串、超长或含控制字符仍按非法跳过。
   - 缺失/空白/超长/含控制字符，或条目不是 JSON object → **跳过该条并计入 `omitted`**。
-  - `name` 重复时保留第一条，后续重复条**跳过并计入 `omitted`**。
+  - `name` 在 feed 中重复时**不丢弃**（社区 feed 常见多个仓库同名 fork，`source` 不同）：
+    这些条目的 `id` 取 `name|source` 保证唯一；`name` 唯一的条目 `id` 仍等于 `name`。
+    若 `name|source` 仍碰撞（极端的截断后重复），按出现顺序追加 `|2`、`|3` 后缀。
   - `publisher` 归一：`official` → `official`；`recommended` → `recommended`；
     其他任何非空值（未知 publisher）→ `third-party`。`tier` 随之
     `official` / `recommended` / `community`。
@@ -84,7 +89,7 @@
 - `counts.total`：**归一化后入库条目数**（不是 feed 原始数组长度）。
 - `counts.official` / `recommended` / `community`：按 `tier` 计数。
 - `counts.installable`：`installable == true` 的入库条目数（仅反映 feed 声明）。
-- `omitted`：被跳过的 feed 原始条目数（缺必填字段、非法 shape、重复 `name`）。
+- `omitted`：被跳过的 feed 原始条目数（缺必填字段、非法 shape）。
 
 ## 3. 快照结构与存储
 
@@ -96,7 +101,7 @@
   "updated_at": "2026-12-20T10:00:00Z",
   "last_synced_at": "2026-12-21T01:02:03Z",
   "policy_revision": "7",
-  "counts": {"total": 4, "official": 1, "recommended": 1, "community": 2, "installable": 3},
+  "counts": {"total": 5, "official": 2, "recommended": 1, "community": 2, "installable": 3},
   "omitted": 0,
   "runtime": {
     "available": false,

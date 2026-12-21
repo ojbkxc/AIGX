@@ -67,7 +67,7 @@
 | Gateway benchmark binary run `50376191901` | skipped | 非失败 |
 | **Plugin slot PostgreSQL evidence** | **success（已重跑）** | run `50380014841`，job `155429826762`，head `803042e35`（产品代码同 `f7cb56102`），`workflow_dispatch`，`2026-12-18T20:17:09Z–20:21:11Z`；步骤 `Exercise SQL and Rust dispatch against throwaway PostgreSQL`（含 `--run-rust` PostgreSQL 时段适配器测试）success：https://github.com/ojbkxc/AIGX/actions/runs/50380014841 。历史：run `50357308118`（`ca3b7a2055` 中间合并提交）曾 failure，不构成当前阻塞 |
 
-> `e2e-browser` 运行方式（`tests/e2e/run-browser-e2e.mjs:167-215`）：临时 HOME + 本地 SQLite、`AIGX_PLUGIN_ACCOUNT_REGISTRY=local_metadata_single_instance`、`AIGX_PLUGIN_ROUTE_UPSTREAM=<loopback plugin-route-upstream.mjs>`，使用**合成来源锁** `browser-receipt-fixture` 与合成 ZIP；不是原始插件包，也不是生产配置。
+> `e2e-browser` 运行方式（`tests/e2e/run-browser-e2e.mjs:167-215`）：临时 HOME + 本地 SQLite、`AIGX_PLUGIN_ACCOUNT_REGISTRY=local_metadata_single_instance`（e2e 兼容值；生产默认开启，`disabled` 可关）、`AIGX_PLUGIN_ROUTE_UPSTREAM=<loopback plugin-route-upstream.mjs>`，使用**合成来源锁** `browser-receipt-fixture` 与合成 ZIP；不是原始插件包，也不是生产配置。
 
 ## 2. 本地实跑证据（`D:/tmp/aigx-team-plugin/verifier`，Node v22.23.5，未本地编译 Rust）
 
@@ -132,7 +132,7 @@
 - 已批准原包字节不落盘：插件中心 `install_approved` 只保存审批元数据；`assembly.rs::install_approved_runner` 需要包字节/受控路径，bootstrap 未装配任何 runner（`global_registry` 空）。因此 login/checkin/route 的 fail-closed 结果属预期，不是伪造成功。
 - 凭据 ABI 取舍：宿主 `account.get` 按 A2A ABI 会把含 `secret` 的账号记录送入隔离 worker 内存；若要求明文凭据永不进 worker，需改为宿主侧 HTTP 凭据注入（超出通用 ABI）。
 - 多实例/PostgreSQL：插件账号/签到 HTTP 元数据支持 SQLite 与单实例 PostgreSQL 元数据后端（默认开启，`disabled` 可关闭）；官方任务 custody/私有安装仍仅本地 SQLite（PostgreSQL 返回 503）；PostgreSQL 另实现签到时段共享契约；共享库多实例插件元数据模式未实现。
-- 显式开启本地插件注册表后原生路由存在每请求同步 SQLite 查询（§0.6）；默认关闭无此查询。
+- 插件注册表在 SQLite 与单实例 PostgreSQL 上默认开启（`AIGX_PLUGIN_ACCOUNT_REGISTRY=disabled` 可关）；开启后原生路由存在每请求同步元数据查询（§0.6），多实例一致性未实现。
 - 全量 vitest 在并行负载下 2 个非插件测试超时（单独复跑通过）；CI 同提交通过。
 
 ## 6. 放行 #10 前必须完成（建议顺序）

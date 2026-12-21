@@ -1014,10 +1014,10 @@ export const A2A_V374_GAP_TOTAL = {
 
 export const A2A_V374_P0_GAPS: ReadonlyArray<{ key: string; labelKey: string }> = [
   { key: 'script-host', labelKey: '脚本 provider 宿主整体缺失（Magpie/OpenCode/Pi 无 Bun 宿主）' },
-  { key: 'official-install', labelKey: '官方与社区目录目前仅发现，不可安装；官方内嵌签名被拒' },
+  { key: 'official-install', labelKey: '官方与社区目录已可发现并校验安装（未签名需显式确认）；内嵌签名未作为信任来源' },
   { key: 'host-capabilities', labelKey: '大量宿主能力仅策略接受无实现（websocket、managed login、desktop.launch 等）' },
   { key: 'tasks-collectors', labelKey: '任务与采集缺少生产调度/执行调用方' },
-  { key: 'routing-storage', labelKey: '路由生产围栏与多实例插件元数据存储未接线（PostgreSQL 503）' },
+  { key: 'routing-storage', labelKey: '多实例插件元数据一致性未实现（当前仅单实例 SQLite/PostgreSQL）' },
   { key: 'real-acceptance', labelKey: '真实账号、真实上游与全量目录验收为 0' },
 ];
 

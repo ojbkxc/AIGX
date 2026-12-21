@@ -27,7 +27,7 @@ const catalog = {
   last_synced_at: '2026-12-20T00:00:00Z',
   policy_revision: 3,
   counts: { total: 1, official: 1, recommended: 0, community: 0, installable: 0 },
-  runtime: { available: false, reason: 'magpie_script_host_unavailable', message: 'host disabled' },
+  runtime: { available: false, reason: 'script_host_unavailable', message: 'host disabled' },
   refreshing: false,
   entries: [entry],
 };

@@ -264,7 +264,7 @@
 
 | 工作项 | 负责人 | 当前状态 | 验收证据 | 缺口与阻塞 | 下一步 |
 |---|---|---|---|---|---|
-| 管理员管理的上游账号接入供应渠道 | provider-accounts | 仅预登记（未启用） | 预登记 API + 页面 Tab；Rust 测试；真后端 e2e 段；Playwright mock spec | 仅本地单实例 SQLite + 环境变量开关；`runtime_authorized=false`；不挂渠道、不可登录；e2e-browser 红 | 设计真实供应账号记录（渠道类型/租户/插件版本/账号代次/状态），替换预登记临时存放 |
+| 管理员管理的上游账号接入供应渠道 | provider-accounts | 仅预登记（未启用） | 预登记 API + 页面 Tab；Rust 测试；真后端 e2e 段；Playwright mock spec | 单实例 SQLite/PostgreSQL（默认开启，`AIGX_PLUGIN_ACCOUNT_REGISTRY=disabled` 可关）；多实例未实现；`runtime_authorized=false`；不挂渠道、不可登录 | 设计真实供应账号记录（渠道类型/租户/插件版本/账号代次/状态），替换预登记临时存放 |
 | 授权登录、取消、续期、撤销、停用 | provider-accounts | 未实现 | 预登记撤销（并发仅一次成功）与 `revoked` 墓碑测试；无登录 | 无登录会话/回调/表单状态；无续期与 token CAS；无凭据存储；无运行器可调用插件 | 先对齐 A2A 登录契约（表单/浏览器步骤/取消）；服务端保管凭据、前端不执行插件 HTML/JS；两测试账号隔离测试 |
 | 凭据仅服务端保管，不进浏览器/日志/路由快照 | provider-accounts | 未实现 | 预登记接口显式拒绝 `credential` 字段（真后端 e2e 断言 400） | 无凭据存储/加密/脱敏日志设计；无路由快照可泄漏（尚未接入） | 建立服务端加密凭据引用与审计脱敏；测试浏览器响应/日志/快照不含密文 |
 | 两测试账号不串号；旧登录/续期不覆盖撤销状态 | provider-accounts | 部分（仅预登记层） | 预登记两账号草稿隔离、并发撤销 200/409、撤回后旧版本写入 409 | 登录/续期竞态完全不覆盖；撤销需按代次 fencing | 账号代次 + revision 增加 fencing；补旧登录/续期与撤销并发测试 |

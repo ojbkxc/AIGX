@@ -325,7 +325,7 @@ export function emptyMagpieCatalog(): MagpieCatalogMock {
     last_synced_at: null,
     policy_revision: 1,
     counts: { total: 0, official: 0, recommended: 0, community: 0, installable: 0 },
-    runtime: { available: false, reason: 'magpie_script_host_unavailable', message: 'script host disabled' },
+    runtime: { available: false, reason: 'script_host_unavailable', message: 'script host disabled' },
     refreshing: false,
     entries: [],
   };

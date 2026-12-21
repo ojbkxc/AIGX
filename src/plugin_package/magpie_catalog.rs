@@ -187,14 +187,40 @@ pub(crate) fn parse_feed(bytes: &[u8], fetched_at_utc_ms: u64) -> Result<Snapsho
         return Err(ParseError::TooManyEntries);
     }
 
-    let mut entries = Vec::with_capacity(raw_entries.len());
-    let mut seen_names = HashSet::with_capacity(raw_entries.len());
+    // The community feed routinely lists several forks/repos under the same
+    // plugin `name` (different `source`, e.g. multiple `magpie-marvis` repos).
+    // Keep every entry: duplicate names get a deterministic `name|source` id.
+    let mut parsed = Vec::with_capacity(raw_entries.len());
     let mut omitted = 0_usize;
     for raw in raw_entries {
         match parse_entry(raw) {
-            Some(entry) if seen_names.insert(entry.name.clone()) => entries.push(entry),
-            _ => omitted += 1,
+            Some(entry) => parsed.push(entry),
+            None => omitted += 1,
         }
+    }
+    let mut name_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in &parsed {
+        *name_counts.entry(entry.name.clone()).or_insert(0) += 1;
+    }
+    let mut entries = Vec::with_capacity(parsed.len());
+    let mut seen_ids = HashSet::with_capacity(parsed.len());
+    for mut entry in parsed {
+        if name_counts.get(&entry.name).copied().unwrap_or(0) > 1 {
+            entry.id = format!("{}|{}", entry.name, entry.source);
+        }
+        if !seen_ids.insert(entry.id.clone()) {
+            let base = entry.id.clone();
+            let mut suffix = 2_usize;
+            loop {
+                let candidate = format!("{base}|{suffix}");
+                if seen_ids.insert(candidate.clone()) {
+                    entry.id = candidate;
+                    break;
+                }
+                suffix += 1;
+            }
+        }
+        entries.push(entry);
     }
 
     let snapshot = Snapshot {
@@ -220,7 +246,20 @@ pub(crate) fn parse_feed(bytes: &[u8], fetched_at_utc_ms: u64) -> Result<Snapsho
 fn parse_entry(value: &Value) -> Option<Entry> {
     let object = value.as_object()?;
     let name = bounded_text(object, "name", MAX_NAME_BYTES)?;
-    let version = bounded_text(object, "version", MAX_VERSION_BYTES)?;
+    // The community feed can list a plugin before it declares a version
+    // (`version: ""`, usually `installable: false`). Keep the row with an
+    // empty version instead of dropping it from the catalog.
+    let version = match object.get("version") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.len() > MAX_VERSION_BYTES || trimmed.chars().any(char::is_control) {
+                return None;
+            }
+            trimmed.to_owned()
+        }
+        Some(_) => return None,
+    };
     let publisher_raw = bounded_text(object, "publisher", MAX_PUBLISHER_BYTES)?;
     let source = bounded_text(object, "source", MAX_SOURCE_BYTES)?;
     let (publisher, tier) = normalize_publisher(&publisher_raw);
@@ -512,12 +551,12 @@ mod tests {
             Some("2026-12-21T01:02:03Z")
         );
         assert_eq!(snapshot.policy_revision.as_deref(), Some("7"));
-        assert_eq!(snapshot.omitted, 3);
+        assert_eq!(snapshot.omitted, 1);
         assert_eq!(
             snapshot.counts,
             Counts {
-                total: 4,
-                official: 1,
+                total: 6,
+                official: 3,
                 recommended: 1,
                 community: 2,
                 installable: 3,
@@ -526,10 +565,13 @@ mod tests {
         assert_eq!(snapshot.runtime, RuntimeStatus::unavailable());
         assert_eq!(snapshot.runtime.reason, "script_host_unavailable");
         assert!(!snapshot.runtime.available);
-        assert_eq!(snapshot.entries.len(), 4);
+        assert_eq!(snapshot.entries.len(), 6);
 
         let official = &snapshot.entries[0];
-        assert_eq!(official.id, official.name);
+        assert_eq!(
+            official.id,
+            "magpie-community-opencode-astudio-auth|magpie:@magpie-community/opencode-astudio-auth"
+        );
         assert_eq!(official.name, "magpie-community-opencode-astudio-auth");
         assert_eq!(official.publisher, "official");
         assert_eq!(official.tier, Tier::Official);
@@ -586,19 +628,41 @@ mod tests {
         assert_eq!(normalized.blocked_reason, "script_host_unavailable");
         assert!(!normalized.aigx_install_supported);
 
+        // 未声明版本的条目保留（version 为空串，installable 由 feed 声明为 false）
+        let unversioned = &snapshot.entries[4];
+        assert_eq!(unversioned.name, "missing-version");
+        assert_eq!(unversioned.version, "");
+        assert!(!unversioned.installable);
+
+        // 同名不同源：两条都保留，id 用 name|source 区分
+        let duplicate = &snapshot.entries[5];
+        assert_eq!(duplicate.name, "magpie-community-opencode-astudio-auth");
+        assert_eq!(
+            duplicate.id,
+            "magpie-community-opencode-astudio-auth|magpie:dup"
+        );
+        assert_eq!(duplicate.version, "9.9.9");
+        assert_eq!(snapshot.entries[1].id, snapshot.entries[1].name);
+        assert!(snapshot
+            .entries
+            .iter()
+            .filter(|e| e.name == "magpie-community-opencode-astudio-auth")
+            .all(|e| e.id != e.name));
+
         let serialized = serde_json::to_string(&snapshot).unwrap();
         assert!(!serialized.contains("data:image"));
         assert!(serialized.len() <= MAX_SNAPSHOT_BYTES);
         let value = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(value["entries"][0]["tier"], "official");
-        assert_eq!(value["entries"][0]["id"], value["entries"][0]["name"]);
+        assert_ne!(value["entries"][0]["id"], value["entries"][0]["name"]);
+        assert_eq!(value["entries"][5]["id"], duplicate.id.as_str());
         assert_eq!(
             value["entries"][0]["blocked_reason"],
             "script_host_unavailable"
         );
         assert_eq!(value["entries"][0]["aigx_install_supported"], false);
         assert_eq!(value["counts"]["community"], 2);
-        assert_eq!(value["omitted"], 3);
+        assert_eq!(value["omitted"], 1);
     }
 
     #[test]
@@ -723,6 +787,6 @@ mod tests {
         let loaded = load(&store).unwrap().expect("saved snapshot");
         assert_eq!(loaded, snapshot);
         assert_eq!(loaded.schema, 1);
-        assert_eq!(loaded.counts.total, 4);
+        assert_eq!(loaded.counts.total, 6);
     }
 }

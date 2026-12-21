@@ -189,7 +189,7 @@ export const magpieCatalogFixture = {
   last_synced_at: '2026-12-20T00:00:00Z',
   policy_revision: 1,
   counts: { total: 3, official: 1, recommended: 1, community: 1, installable: 0 },
-  runtime: { available: false, reason: 'magpie_script_host_unavailable', message: 'script host disabled' },
+  runtime: { available: false, reason: 'script_host_unavailable', message: 'script host disabled' },
   refreshing: false,
   entries: [
     {

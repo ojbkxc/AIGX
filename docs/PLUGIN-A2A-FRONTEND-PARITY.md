@@ -15,7 +15,7 @@
 
 ## 全 A2A 插件系统总览页（`/plugin-system`，#23）
 
-- 布局与路由：管理员页 `/plugin-system`（侧栏「A2A 插件系统」，插件总览与兼容矩阵互链；非管理员深链不请求 `/api/plugins/*`）。
+- 布局与路由：管理员页 `/plugin-system`（由插件工作区总览快捷入口与兼容矩阵内链进入；侧栏插件分组维持「插件工作区」+「兼容矩阵」两项；非管理员深链不请求 `/api/plugins/*`）。
 - 数据源：只读后端实时端点 `/api/plugins/sources`、`/installs`、`/package/source-locks`、`/accounts/pre-enrollments`（含每账号 `/catalog`，首屏最多 32 个未撤销账号，超出明示未逐项读取）、`/provider-accounts`、`/checkins`、`/route-network`（含每渠道 `/history`，最多 16 个渠道）、`/api/plugin-task-grants`。页面不硬编码包 ID、版本、默认源或签名；503/404/读取失败与空列表分开显示。
 - 展示范围：A2A v3.7.4 契约插件族（agent WASM、web WASM、QuickJS 定时任务、本机采集、脚本 provider、Magpie 非 provider 扩展）× 生命周期阶段（来源/目录 → 验证/签名 → 审核/批准 → 安装 → 启用/运行 → 停用/升级回滚/卸载），以及账号登录/续期/撤销/预登记、模型同步/审核/发布、签到/受控任务、路由候选/主备/排除原因/历史修订、能力权限与签名信任汇总、缺口矩阵域级快照。
 - 四态与口径：与 `docs/PLUGIN-A2A-V374-FULL-GAP-MATRIX.md` 对齐。没有运行健康接口时「通过」恒为 0；预览、目录声明、合成样本、单测与静态检查不计为已运行或已兼容。真实账号/真实上游验收仍为 0，须由独立验收（#24）在隔离环境完成。
