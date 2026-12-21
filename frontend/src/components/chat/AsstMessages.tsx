@@ -17,7 +17,7 @@
  *   · 复制 / 编辑重发 / 重新生成 / 分叉 / 删除；
  *   · 错误态尾部内联 notice + 重试（缺口 23，复用 onRegenerate）。
  */
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Check, Pencil, Trash2, RefreshCw, GitFork, AlertTriangle } from 'lucide-react';
 import MessageViewer from '../MessageViewer';
@@ -274,6 +274,14 @@ function MessageRowImpl({
 /** memo：流式期间只有最后一条在变，历史行 message 引用不变 ⇒ 不重渲染 */
 const MessageRow = memo(MessageRowImpl);
 
+/**
+ * 长对话只渲染最近若干条：流式/重渲染时 DOM 数量不随历史线性增长。
+ * 窗口始终贴着尾部（新消息进来不会把旧消息挤出视野），用户点「显示更早消息」
+ * 才把更早的一段放进 DOM。index 仍是全量下标，复制/编辑等回调语义不变。
+ */
+export const MESSAGE_WINDOW = 60;
+const WINDOW_STEP = 60;
+
 export default function AsstMessages({
   messages,
   model,
@@ -286,27 +294,46 @@ export default function AsstMessages({
   onFork,
   reasoningMsOf,
 }: AsstMessagesProps): JSX.Element {
+  const { t } = useTranslation();
+  const [visibleCount, setVisibleCount] = useState(MESSAGE_WINDOW);
   const lastIndex = messages.length - 1;
+  const start = Math.max(0, messages.length - visibleCount);
+  const hiddenCount = start;
   return (
     <>
-      {messages.map((message, index) => (
-        <MessageRow
-          // 稳定 key：id 优先，旧会话/未接线路径回退下标
-          key={message.id ?? index}
-          message={message}
-          index={index}
-          isLast={index === lastIndex}
-          model={model}
-          busy={busy}
-          isCopied={copiedIndex === index}
-          onCopy={onCopy}
-          onBeginEdit={onBeginEdit}
-          onDelete={onDelete}
-          onRegenerate={onRegenerate}
-          onFork={onFork}
-          reasoningMs={reasoningMsOf?.(message)}
-        />
-      ))}
+      {hiddenCount > 0 && (
+        <div className="asst-msg-earlier">
+          <button
+            type="button"
+            className="asst-msg-earlier-btn"
+            onClick={() => setVisibleCount((n) => n + WINDOW_STEP)}
+          >
+            {t('显示更早消息')}
+          </button>
+          <span>{t('还有 {{n}} 条更早的消息未显示', { n: hiddenCount })}</span>
+        </div>
+      )}
+      {messages.slice(start).map((message, offset) => {
+        const index = start + offset;
+        return (
+          <MessageRow
+            // 稳定 key：id 优先，旧会话/未接线路径回退下标
+            key={message.id ?? index}
+            message={message}
+            index={index}
+            isLast={index === lastIndex}
+            model={model}
+            busy={busy}
+            isCopied={copiedIndex === index}
+            onCopy={onCopy}
+            onBeginEdit={onBeginEdit}
+            onDelete={onDelete}
+            onRegenerate={onRegenerate}
+            onFork={onFork}
+            reasoningMs={reasoningMsOf?.(message)}
+          />
+        );
+      })}
     </>
   );
 }

@@ -1,5 +1,5 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -13,7 +13,8 @@ import { useListKeyboard } from '../hooks/useListKeyboard';
 import type { ChannelItem as ApiChannelItem } from '../types';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import ChatDebugger from '../components/ChatDebugger';
+// 对话调试弹窗（含消息渲染与流式调试代码）只在点开「对话」时才需要。
+const ChatDebugger = lazy(() => import('../components/ChatDebugger'));
 import ModelMappingEditor from '../components/ModelMappingEditor';
 import CostPricingEditor from '../components/CostPricingEditor';
 import type { BadgeTone } from '../components/ui/Badge';
@@ -3766,6 +3767,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
           title={`${t('对话调试')} — ${chatChannel.name}`}
         >
               <div className="chat-modal-body">
+              <Suspense fallback={<p role="status">{t('加载中…')}</p>}>
               <ChatDebugger
                 channelId={String(chatChannel.id)}
                 channelModels={Array.from(new Set([
@@ -3777,6 +3779,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                 directUpstream={!chatChannel.api_key ? { base_url: chatChannel.base_url, channel_type: chatChannel.channel_type } : undefined}
                 compact
               />
+              </Suspense>
               </div>
         </Modal>
       )}

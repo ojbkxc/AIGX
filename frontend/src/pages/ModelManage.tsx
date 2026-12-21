@@ -1,5 +1,5 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, memo } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, memo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import AliasPricingImpact, { aliasPricingCatalogKey, type AliasImpactBinding } from '../components/AliasPricingImpact';
 import { useTranslation } from 'react-i18next';
@@ -55,7 +55,8 @@ import {
   useFingerprintStoreState,
 } from '../lib/modelFingerprintStore';
 import ModelCapabilityDialog from '../components/ModelCapabilityDialog';
-import ModelDrawer from '../components/ModelDrawer';
+// 详情抽屉只在用户点开某一行时才需要，按需加载，不进入模型管理首屏 chunk。
+const ModelDrawer = lazy(() => import('../components/ModelDrawer'));
 import { fmtCompact, isAdmin } from '../lib/utils';
 import { adminHttpStatus } from '../lib/admin-api-message';
 import { modelManagementPriceCell } from '../lib/model-management-pricing';
@@ -3695,6 +3696,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
 
       {/* ── 统一模型详情抽屉（映射与等级 / 能力与规格 / 计价与来源）── */}
       {drawerTarget && (
+        <Suspense fallback={null}>
         <ModelDrawer
           model={drawerTarget}
           shownModels={filtered}
@@ -3720,6 +3722,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
             deleteCustom(row);
           }}
         />
+        </Suspense>
       )}
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />

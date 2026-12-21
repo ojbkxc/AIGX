@@ -201,6 +201,27 @@
 }
 .asst-flow .asst-msg-retry:hover { background: var(--hover-bg); }
 
+/* 长对话窗口化：只渲染最近若干条，更早的消息点按钮再放进 DOM */
+.asst-msg-earlier {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.asst-msg-earlier-btn {
+  padding: 6px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.asst-msg-earlier-btn:hover { border-color: var(--line-strong); }
+
 /* 窄屏：用户气泡占满可用宽 */
 @media (max-width: 900px) {
   .asst-flow .asst-msg-usercol { width: 100%; }

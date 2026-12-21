@@ -151,6 +151,11 @@ export const SESSION = {
   PURGE_AI_HANDOFF_V1: 'aigx_purge_ai_handoff_v1',
 } as const;
 
+/** 新用户首次使用引导：进度、场景与模型选择（lib/onboarding.ts） */
+export const ONBOARDING = {
+  STATE: 'aigx.onboarding.v1',
+} as const;
+
 /** 通配族键类型：`aigx-tbl-cols.<页面域>` / `aigx-tbl-pagesize.<页面域>` */
 export type ColcfgKey = `${typeof TABLE_COLUMNS.COLCFG_PREFIX}${string}`;
 export type PageSizeKey = `${typeof TABLE_COLUMNS.PAGE_SIZE_PREFIX}${string}`;
@@ -167,7 +172,8 @@ export type FixedStorageKey =
   | (typeof TABLE_COLUMNS.LEGACY)[keyof typeof TABLE_COLUMNS.LEGACY]
   | (typeof FILTERS)[keyof typeof FILTERS]
   | (typeof BIZ)[keyof typeof BIZ]
-  | (typeof SESSION)[keyof typeof SESSION];
+  | (typeof SESSION)[keyof typeof SESSION]
+  | (typeof ONBOARDING)[keyof typeof ONBOARDING];
 
 /** 存储键全集：固定键 + 两个通配族 */
 export type ChatModelMemoryKey = `aigx.chat.model-memory.v1.${string}`;
@@ -208,4 +214,5 @@ export const STORAGE_KEYS = {
   FILTERS,
   BIZ,
   SESSION,
+  ONBOARDING,
 } as const;
