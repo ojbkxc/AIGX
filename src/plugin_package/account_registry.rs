@@ -377,7 +377,7 @@ struct ModelRoutePreflight {
 }
 
 #[derive(Clone, Debug, Serialize)]
-struct PublishedModelView {
+pub(crate) struct PublishedModelView {
     public_model: String,
     model_id: String,
     account_id: String,

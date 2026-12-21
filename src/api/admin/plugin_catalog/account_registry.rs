@@ -920,27 +920,35 @@ mod tests {
 
         // A published, routable alias can still be unusable for a specific
         // key: every customer gate is reported independently.
-        let cases: [(&str, fn(&mut CustomerGateInputs)); 9] = [
-            ("key_disabled", |inputs| inputs.key_disabled = true),
-            ("key_expired", |inputs| inputs.key_expired = true),
-            ("key_quota_exhausted", |inputs| {
-                inputs.key_quota_exhausted = true
-            }),
-            ("key_model_not_allowed", |inputs| {
-                inputs.key_model_allowed = false
-            }),
-            ("group_not_allowed", |inputs| inputs.group_allowed = false),
-            ("model_not_priced", |inputs| inputs.priced = false),
-            ("model_not_listed", |inputs| inputs.listed = false),
-            ("hidden", |inputs| inputs.hidden = true),
-            ("key_provider_not_allowed", |inputs| {
-                inputs.key_provider_allowed = false
-            }),
-        ];
-        for (expected, mutate) in cases {
-            let mut inputs = eligible();
-            mutate(&mut inputs);
+        fn assert_gate(inputs: CustomerGateInputs, expected: &'static str) {
             assert_eq!(customer_availability(inputs), (expected, false));
         }
+        let mut inputs = eligible();
+        inputs.key_disabled = true;
+        assert_gate(inputs, "key_disabled");
+        let mut inputs = eligible();
+        inputs.key_expired = true;
+        assert_gate(inputs, "key_expired");
+        let mut inputs = eligible();
+        inputs.key_quota_exhausted = true;
+        assert_gate(inputs, "key_quota_exhausted");
+        let mut inputs = eligible();
+        inputs.key_model_allowed = false;
+        assert_gate(inputs, "key_model_not_allowed");
+        let mut inputs = eligible();
+        inputs.group_allowed = false;
+        assert_gate(inputs, "group_not_allowed");
+        let mut inputs = eligible();
+        inputs.priced = false;
+        assert_gate(inputs, "model_not_priced");
+        let mut inputs = eligible();
+        inputs.listed = false;
+        assert_gate(inputs, "model_not_listed");
+        let mut inputs = eligible();
+        inputs.hidden = true;
+        assert_gate(inputs, "hidden");
+        let mut inputs = eligible();
+        inputs.key_provider_allowed = false;
+        assert_gate(inputs, "key_provider_not_allowed");
     }
 }
