@@ -24,6 +24,9 @@ pub(crate) async fn exercise(
     config: &crate::config::AppConfig,
 ) -> anyhow::Result<()> {
     require_disposable_fixture()?;
+    // The browser fixture expects an empty source registry that it seeds
+    // itself; keep default A2A source seeding from adding sources ahead of it.
+    std::env::set_var("AIGX_PLUGIN_CENTER_DEFAULT_SOURCES", "0");
     let home = std::env::current_dir()?.canonicalize()?;
     anyhow::ensure!(state.data_dir.canonicalize()?.starts_with(&home));
     let store = state.alert_store.clone();
