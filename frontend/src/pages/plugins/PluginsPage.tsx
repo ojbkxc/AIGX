@@ -32,6 +32,7 @@ import {
   countRows,
   ecosystemOf,
   installStatusOf,
+  isProviderRow,
   tierOf,
   type PluginRow,
   type PluginEcosystem,
@@ -73,10 +74,21 @@ function rowsForRail(rows: readonly PluginRow[], rail: PluginRailKey): readonly 
     case 'installed': return rows.filter((r) => r.installed === true);
     case 'updatable': return rows.filter((r) => r.installed === true && r.updatable);
     case 'error': return rows.filter((r) => r.installed === true && r.errored);
-    case 'providers': return rows;
+    case 'providers': return rows.filter(isProviderRow); // 只收 agent/web/provider（+ Magpie 659）
+    case 'collectors': return rows.filter((r) => r.family === 'local_collector');
     case 'scheduled':
-    case 'collectors':
-    default: return []; // #4 pane 自带列表；本页不渲染行
+    default: return []; // 定时任务 pane 自带列表；本页不渲染行
+  }
+}
+
+/** 概览类型分段：按 family 真实分区（provider 含全部 provider 行；collector=local_collector）。 */
+function matchesOverviewType(row: PluginRow, type: OverviewType): boolean {
+  switch (type) {
+    case 'all': return true;
+    case 'provider': return row.family === 'agent' || row.family === 'web' || row.family === 'provider';
+    case 'scheduled': return row.family === 'scheduled_task';
+    case 'collector': return row.family === 'local_collector';
+    default: return true;
   }
 }
 
@@ -137,41 +149,52 @@ export function PluginsPage(): JSX.Element {
   }, [data, magpieCatalog]);
 
   const counts = useMemo(() => countRows(rows), [rows]);
+  const providerCount = useMemo(() => rows.filter(isProviderRow).length, [rows]);
+  const collectorInstalled = useMemo(
+    () => rows.filter((r) => r.family === 'local_collector' && r.installed === true).length,
+    [rows],
+  );
 
   const railCount = (key: PluginRailKey): number | null => {
     switch (key) {
       case 'installed': return counts.installed;
       case 'updatable': return counts.updatable;
       case 'error': return counts.error;
-      case 'providers': return counts.total;
-      case 'scheduled':
-      case 'collectors': return null; // #4 pane 并入后接入真实计数；未接入前不显示假 0
+      case 'providers': return providerCount;
+      case 'collectors': return collectorInstalled; // 已安装 local_collector（生产 8）
+      case 'scheduled': return null; // 定时任务真实计数在 pane；rail 不显示假 0
       default: return null;
     }
   };
 
-  // 生态 / 分级 的权威计数（按当前行集）。
+  // 生态 / 分级 的权威计数（只按 providers rail 的行集：agent/web/provider + Magpie）。
+  const providerRows = useMemo(() => rows.filter(isProviderRow), [rows]);
   const ecoCounts = useMemo(() => {
-    const base: Record<PluginEcosystem | 'all', number> = { all: rows.length, a2a: 0, magpie: 0, custom: 0 };
-    for (const row of rows) base[ecosystemOf(row)] += 1;
+    const base: Record<PluginEcosystem | 'all', number> = { all: providerRows.length, a2a: 0, magpie: 0, custom: 0 };
+    for (const row of providerRows) base[ecosystemOf(row)] += 1;
     return base;
-  }, [rows]);
+  }, [providerRows]);
 
   const tierCounts = useMemo(() => {
     const base: Record<PluginTier | 'all', number> = { all: 0, official: 0, recommended: 0, community: 0 };
     const eco = filter.ecosystem;
-    for (const row of rows) {
+    for (const row of providerRows) {
       if (eco !== 'all' && ecosystemOf(row) !== eco) continue;
       base.all += 1;
       base[tierOf(row)] += 1;
     }
     return base;
-  }, [rows, filter.ecosystem]);
+  }, [providerRows, filter.ecosystem]);
 
+  // 概览类型分段计数：按当前 rail 的行集，按 family 真实分区。
   const overviewCounts = useMemo(() => {
     const list = rowsForRail(rows, rail);
-    const provider = list.filter((r) => r.kind !== 'magpie-catalog').length;
-    return { all: list.length, provider };
+    return {
+      all: list.length,
+      provider: list.filter((r) => matchesOverviewType(r, 'provider')).length,
+      scheduled: list.filter((r) => matchesOverviewType(r, 'scheduled')).length,
+      collector: list.filter((r) => matchesOverviewType(r, 'collector')).length,
+    };
   }, [rows, rail]);
 
   // 过滤 + 排序（providers 用多维筛选，installed/updatable 用类型筛选；两者都用搜索）。
@@ -195,7 +218,7 @@ export function PluginsPage(): JSX.Element {
         return !keyword || r.searchText.includes(keyword);
       });
     } else if (overviewType !== 'all' && (rail === 'installed' || rail === 'updatable')) {
-      list = list.filter((r) => (overviewType === 'provider' ? r.kind !== 'magpie-catalog' : false));
+      list = list.filter((r) => matchesOverviewType(r, overviewType));
     }
     if (keyword && rail !== 'providers') list = list.filter((r) => r.searchText.includes(keyword));
     return sortRows(list, sort);

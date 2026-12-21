@@ -36,12 +36,22 @@ export type PluginRowKind = 'native-installed' | 'native-catalog' | 'magpie-cata
 /** 安装状态：true 已安装 / false 未安装 / null 未知（安装接口不可用）。 */
 export type InstalledFlag = boolean | null;
 
+/**
+ * 插件家族（router 的 category）。原生行来自目录条目/上游发现的 family，
+ * Magpie 行一律 `provider`（Magpie 目录只列 provider 包，kind 字段不保证）。
+ */
+export type PluginFamily = 'agent' | 'web' | 'provider' | 'scheduled_task' | 'local_collector';
+
 /** 统一行模型（字段尽量对齐 A2A UnifiedPluginRow，缺的字段用 null 表示“未知”）。 */
 export type PluginRow = {
   kind: PluginRowKind;
   bucket: PluginRowBucket;
+  /** 插件家族：providers rail 只收 agent/web/provider；installed/collectors/scheduled 用 family 分区。 */
+  family: PluginFamily;
   /** 稳定唯一键（kind+source+id scoped）。 */
   key: string;
+  /** 目录条目 id（原生行 = package id；Magpie 行 = entry.name）。详情链接的 entry 参数用这个，不是 key。 */
+  entryId: string;
   installed: InstalledFlag;
   updatable: boolean;
   errored: boolean;
@@ -111,8 +121,25 @@ export function installStatusOf(row: PluginRow): 'installed' | 'missing' | 'unkn
   return 'unknown';
 }
 
+/** 是否 provider 家族（agent/web/provider）——providers rail 只收这些。 */
+export function isProviderRow(row: PluginRow): boolean {
+  return PROVIDER_FAMILIES.has(row.family);
+}
+
 /** A2A 原生 provider 家族（与 ProvidersPanel.isProviderFamily 一致）。 */
 const PROVIDER_FAMILIES = new Set(['agent', 'web', 'provider']);
+
+/** 任意 family 字符串 → 规范化 PluginFamily（与后端 center.rs read_family 口径一致：空/未知 → agent）。 */
+function normalizeFamily(raw: string | undefined): PluginFamily {
+  switch (raw) {
+    case 'web': return 'web';
+    case 'scheduled_task': return 'scheduled_task';
+    case 'local_collector': return 'local_collector';
+    case 'provider': return 'provider';
+    case 'agent':
+    default: return 'agent';
+  }
+}
 
 function lowerJoin(values: Array<string | null | undefined>): string {
   return values.filter((v): v is string => typeof v === 'string' && v.length > 0)
@@ -135,12 +162,84 @@ function bucketOfNative(snapshot: PluginSnapshot, feedKind: string | undefined):
   return feedKind === 'official' ? 'community' : 'wasm-community';
 }
 
+function obj(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+}
+
+/**
+ * 一个目录条目 / 上游发现包体统一后的扁平结构。
+ * 生产默认 A2A 源是 **entries: [] + upstream_discovery.packages**（packages 才有数据）；
+ * entries 形态的源则直接给 entries。两者字段略有差异，这里抹平。
+ */
+type NormalizedEntry = {
+  id: string;
+  name: string;
+  family: PluginFamily;
+  enabled: boolean;
+  /** release 级可用性：{ version, enabled }。 */
+  releases: Array<{ version: string; enabled: boolean }>;
+};
+
+/** 从 snapshot 取规范化条目：entries 非空用 entries，否则转 upstream_discovery.packages；按 id 去重。 */
+export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
+  const out: NormalizedEntry[] = [];
+  const seen = new Set<string>();
+  const push = (item: NormalizedEntry) => {
+    if (seen.has(item.id)) return;
+    seen.add(item.id);
+    out.push(item);
+  };
+
+  if (snapshot.entries.length > 0) {
+    for (const entry of snapshot.entries) {
+      push({
+        id: entry.id,
+        name: entry.name ?? entry.id,
+        family: normalizeFamily(entry.category),
+        enabled: entry.enabled,
+        releases: entry.releases.map((r) => ({ version: r.version, enabled: r.enabled })),
+      });
+    }
+    return out;
+  }
+
+  // 生产形状：entries 为空，数据在 upstream_discovery.packages。
+  const disc = obj(snapshot.upstream_discovery);
+  const packages = disc && Array.isArray(disc.packages) ? disc.packages : [];
+  for (const raw of packages) {
+    const p = obj(raw);
+    if (!p || typeof p.id !== 'string' || p.id.length === 0) continue;
+    const name = typeof p.name === 'string' && p.name.length > 0 ? p.name : p.id;
+    const family = normalizeFamily(typeof p.family === 'string' ? p.family : undefined);
+    const enabled = p.enabled === true;
+    const releases: Array<{ version: string; enabled: boolean }> = [];
+    if (Array.isArray(p.releases)) {
+      for (const rel of p.releases) {
+        const r = obj(rel);
+        if (!r) continue;
+        const artifact = obj(r.artifact);
+        const version = artifact && typeof artifact.version === 'string' ? artifact.version : undefined;
+        if (!version) continue;
+        // 目录声明：release 可安装性看 包 enabled + release.prerelease。
+        releases.push({ version, enabled: enabled && r.prerelease !== true });
+      }
+    }
+    push({ id: p.id, name, family, enabled, releases });
+  }
+  return out;
+}
+
 function isInstallActive(install: PluginInstall): boolean {
   if (install.state === 'uninstalled') return false;
   return Object.values(install.versions).some((record) => record.installed);
 }
 
-/** 某来源下的原生 provider 行（按条目去重；已安装状态来自 installs 真实记录）。 */
+/**
+ * 某来源下的原生行（按条目去重；已安装状态来自 installs 真实记录）。
+ * 覆盖全部 family：providers（agent/web/provider）+ scheduled_task + local_collector；
+ * 行集合的 rail 归属由调用方（PluginsPage）按 family 分区。
+ */
 function nativeRowsFromSource(source: PluginSource, installs: readonly PluginInstall[] | null): PluginRow[] {
   const snapshot = source.snapshot;
   if (!snapshot) return [];
@@ -151,35 +250,40 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
   const updatableIds = new Set((installs ?? []).filter((i) => i.updatable === true).map((i) => i.plugin_id));
   const rows: PluginRow[] = [];
 
-  for (const entry of snapshot.entries) {
-    if (!PROVIDER_FAMILIES.has(entry.category)) continue;
-    const name = entry.name ?? entry.id;
+  for (const entry of snapshotEntries(snapshot)) {
     const installed: InstalledFlag = installsKnown ? activeIds.has(entry.id) : null;
     const versions = entry.releases.map((release) => release.version);
     const installableVersions = entry.enabled
       ? entry.releases.filter((release) => release.enabled).map((release) => release.version)
       : [];
     const aigxInstallSupported = installableVersions.length > 0;
+    const detailPath = entry.family === 'local_collector'
+      ? '/plugin-installations?kind=local_collector'
+      : entry.family === 'scheduled_task'
+        ? '/plugin-installations?kind=scheduled_task'
+        : '/plugin-installations';
     rows.push({
       kind: installed === true ? 'native-installed' : 'native-catalog',
       bucket,
+      family: entry.family,
       key: `native:${source.id}:${entry.id}`,
+      entryId: entry.id,
       installed,
       updatable: installed === true && updatableIds.has(entry.id),
       errored: false,
-      name,
+      name: entry.name,
       version: versions.length === 1 ? versions[0] : undefined,
       versions,
       stars: null,
       downloads: null,
       publishedAt: null,
       publishedAtMs: 0,
-      searchText: lowerJoin([entry.id, name, source.id, ...versions]),
+      searchText: lowerJoin([entry.id, entry.name, source.id, ...versions]),
       sourceName: source.id,
       trust: feedKind === 'official' ? 'verified' : 'unverified',
       aigxInstallSupported,
       unavailableReason: aigxInstallSupported ? undefined : '该条目当前没有可安装版本',
-      detailPath: '/plugin-installations',
+      detailPath,
     });
   }
   return rows;
@@ -217,7 +321,9 @@ export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginR
     return {
       kind: 'magpie-catalog' as const,
       bucket: magpieBucket(entry),
+      family: 'provider' as const,
       key: `magpie:${entry.source}:${entry.name}`,
+      entryId: entry.name,
       installed: null,
       updatable: false,
       errored: false,
