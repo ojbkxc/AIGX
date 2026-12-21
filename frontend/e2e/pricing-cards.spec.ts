@@ -63,3 +63,44 @@ test('用户角色与分组筛选请求后端并保持在 URL 中', async ({ pag
   await expect(page.getByRole('combobox', { name: '按分组筛选' })).toHaveValue('default');
   await expect(page.getByRole('combobox', { name: '按角色筛选' })).toHaveValue('admin');
 });
+
+test('价格卡片按可用宽度分列，切换币种和展开一张卡不撑开其他行', async ({ page, isMobile }) => {
+  await loginAsUser(page);
+  await page.goto('/pricing');
+  const cards = page.locator('.mpg-market-card');
+  await expect(cards).toHaveCount(4);
+  const firstRowSize = () => cards.evaluateAll(items =>
+    items.filter(card => card.getBoundingClientRect().top === items[0].getBoundingClientRect().top).length);
+  if (isMobile) {
+    await expect.poll(firstRowSize).toBe(1);
+  } else {
+    for (const [width, columns] of [[1728, 4], [1024, 2], [1366, 3]]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(firstRowSize).toBe(columns);
+    }
+    const prices = await cards.evaluateAll(items => items.slice(0, 3).map(item =>
+      item.querySelector('.mpg-card-prices')!.getBoundingClientRect().top));
+    expect(new Set(prices).size).toBe(1);
+  }
+  const billing = page.locator('.mpg-billing-info');
+  await expect(billing).toBeHidden();
+  await page.getByText('计费说明', { exact: true }).click();
+  await expect(billing).toContainText('按量模型按 Token 扣费');
+  await expect(billing).toBeVisible();
+  await page.getByText('计费说明', { exact: true }).click();
+  for (const currency of ['USD', 'CNY']) {
+    await page.getByRole('combobox', { name: '货币' }).selectOption(currency);
+    await expect(cards.locator('.mpg-token-prices .mpg-price').first()).toContainText(currency === 'USD' ? '$' : '¥');
+    expect(await cards.evaluateAll(items => items.every(card =>
+      card.scrollWidth <= card.clientWidth + 1 &&
+      Array.from(card.querySelectorAll('.mpg-price')).every(price =>
+        price.getBoundingClientRect().height < 2 * parseFloat(getComputedStyle(price).lineHeight))))).toBe(true);
+  }
+  const last = cards.last();
+  const before = await last.evaluate(el => el.clientHeight);
+  const expand = cards.first().getByRole('button', { name: '显示模型详情' });
+  await expand.click();
+  await expect(cards.first().getByRole('button', { name: '收起模型详情' })).toHaveAttribute('aria-expanded', 'true');
+  expect(await last.evaluate(el => el.clientHeight)).toBe(before);
+  await expect(cards.first().getByRole('button', { name: '复制模型 ID' })).toHaveCount(1);
+});

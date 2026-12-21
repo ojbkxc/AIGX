@@ -118,7 +118,7 @@ import { Fragment, lazy, Suspense, memo, useEffect, useMemo, useRef, useState, t
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ArrowUpDown, ChevronDown, ChevronUp, Coins, Copy, Info, LayoutGrid, List,
+  ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, Coins, Copy, Info, LayoutGrid, List,
   RefreshCw, RotateCcw, Search, SlidersHorizontal, X,
 } from 'lucide-react';
 import { api } from '../api';
@@ -728,10 +728,10 @@ const VolumePriceCell = memo(function VolumePriceCell({
       totalRatio !== 1 && v != null
         ? priceFormulaTitle(v, symbol, modelRatio, groupRatio, effective, t)
         : undefined;
+    const formatted = symbol + formatPriceNumber(effective);
     return (
-      <span className={cls} title={title}>
-        {symbol}
-        {formatPriceNumber(effective)}
+      <span className={cls} title={title} data-digits={formatted.length > 15 ? 'long' : formatted.length > 9 ? 'wide' : undefined}>
+        {formatted}
       </span>
     );
   };
@@ -746,7 +746,8 @@ const VolumePriceCell = memo(function VolumePriceCell({
         {amount(output)}
       </span>
       <span
-        className="mpg-price-line"
+        className="mpg-price-line mpg-cache-line"
+        data-empty={cache == null || undefined}
         title={
           cache == null
             ? t('未配置缓存价')
@@ -1876,13 +1877,13 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   );
 
   /** 快捷操作（详情行与详情抽屉共用；仅客户可见且非管理全集视图）。 */
-  const renderAccessActions = (row: PublicPricingModel): ReactNode => (
+  const renderAccessActions = (row: PublicPricingModel, inCard = false): ReactNode => (
     <div className="mpg-model-access">
-      <Button variant="outline" size="sm" onClick={() => {
+      {!inCard && <Button variant="outline" size="sm" onClick={() => {
         void copyText(row.model_name).then((ok) => {
           addToast(ok ? t('已复制') : t('复制失败，请手动选择复制'), ok ? 'success' : 'error');
         });
-      }}>{t('复制模型 ID')}</Button>
+      }}>{t('复制模型 ID')}</Button>}
       {!admin && <a className="btn btn-outline btn-sm" href={`/pricing?model=${encodeURIComponent(row.model_name)}`}>
         {t('模型定价链接')}
       </a>}
@@ -2345,8 +2346,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     }
     const unpriced = isUnpriced(row);
     const pt = priceTypeOf(row.price_type);
-    const typeTone = unpriced ? 'neutral' : pt === 'free' ? 'success' : pt === 'count' ? 'warning' : 'info';
-    const typeLabel = unpriced ? t('未定价') : pt === 'token' ? t('按量') : pt === 'count' ? t('按次') : t('免费');
+    const kind = unpriced ? 'unpriced' : isFreeForBillingMode(row, billingMode) ? 'free' : pt;
     const isOpen = expanded === row.model_name;
     const canAccess = !showAll && isCustomerVisible(row);
     const capabilities = row.capabilities ?? [];
@@ -2382,10 +2382,10 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       <span key={`tag-${tag}`} className="mpg-card-chip">{tag}</span>,
     ));
     const endpointChips: ReactNode[] = [];
-    endpoints.slice(0, 2).forEach((path) => endpointChips.push(
+    (isOpen ? endpoints : endpoints.slice(0, 2)).forEach((path) => endpointChips.push(
       <span key={`ep-${path}`} className="mpg-card-chip" title={path}><code>{path}</code></span>,
     ));
-    if (endpoints.length > 2) {
+    if (!isOpen && endpoints.length > 2) {
       endpointChips.push(
         <span key="ep-more" className="mpg-card-chip" title={endpoints.slice(2).join('\n')}>
           +{endpoints.length - 2}
@@ -2418,14 +2418,21 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             <Copy size={14} aria-hidden="true" />
           </button>
         )}
-        badges={renderModelBadges(row, displayRowOf(row), t, billingMode, groupRatio, i18n.language)}
-        typeBadge={!unpriced && pt !== 'free' && <Badge tone={typeTone}>{typeLabel}</Badge>}
+        kind={kind}
+        mode={billingMode}
+        badges={(
+          <>
+            {kind === 'token' && <Badge tone="info">{t('按量')}</Badge>}
+            {kind === 'count' && <Badge tone="warning">{t('按次')}</Badge>}
+            {renderModelBadges(row, displayRowOf(row), t, billingMode, groupRatio, i18n.language)}
+          </>
+        )}
         vendor={typeof row.vendor === 'string' ? row.vendor : null}
-        volumePrice={(unpriced || (pt !== 'free' && (pt !== 'count' || isFreeModel(row)))) && (
+        volumePrice={kind === 'token' && (
           <VolumePriceCell row={row} fx={fx} unit={unit} currency={currency}
             groupRatio={groupRatio} groupName={groupName} billingMode={billingMode} t={t} />
         )}
-        countPrice={(pt !== 'free' && (pt === 'count' || billingMode === 'count' || countPriceOf(row) != null)) && (
+        countPrice={(kind === 'count' || (kind === 'token' && (billingMode === 'count' || countPriceOf(row) != null))) && (
           <CountPriceCell row={row} fx={fx} currency={currency}
             groupRatio={groupRatio} billingMode={billingMode} t={t} />
         )}
@@ -2433,18 +2440,23 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         perf={renderPerfBadge(row.model_name)}
         footer={(
           <>
-            <Button size="sm" variant="outline" onClick={() => toggleDetail(row.model_name)}>
-              {isOpen ? t('收起模型详情') : t('显示模型详情')}
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => setDrawerModel(row.model_name)}>
-              <Info size={14} aria-hidden="true" />
-              {t('详情')}
-            </Button>
-            {canAccess && (
-              <Button className="mpg-quote-action" size="sm" variant="outline"
-                aria-label={t('试算 {{model}}', { model: row.model_name })}
-                onClick={() => setQuoteModel(row.model_name)}>{t('试算')}</Button>
-            )}
+            <div className="mpg-card-links">
+              <button type="button" aria-expanded={isOpen}
+                aria-label={isOpen ? t('收起模型详情') : t('显示模型详情')}
+                onClick={() => toggleDetail(row.model_name)}>
+                {isOpen ? t('收起') : t('展开')}
+                {isOpen ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+              </button>
+              {canAccess && (
+                <button type="button" className="mpg-quote-action"
+                  aria-label={t('试算 {{model}}', { model: row.model_name })}
+                  onClick={() => setQuoteModel(row.model_name)}>{t('试算')}</button>
+              )}
+              <button type="button" className="mpg-card-details" aria-haspopup="dialog"
+                onClick={() => setDrawerModel(row.model_name)}>
+                {t('详情')}<ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </div>
             {admin && (
               <div className="mpg-actions">
                 <Button
@@ -2483,7 +2495,16 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           </>
         )}
       >
-        {isOpen && <div className="mpg-card-detail">{renderDetailContent(row)}</div>}
+        {isOpen && (
+          <div className="mpg-card-detail">
+            {canAccess ? (
+              <>
+                {renderOfficialDetail(row, fx, currency, groupRatio, i18n.language, t)}
+                {renderAccessActions(row, true)}
+              </>
+            ) : renderDetailContent(row)}
+          </div>
+        )}
         {admin && editingModel === row.model_name && (
           <div className="mpg-card-edit">{renderEditForm(row)}</div>
         )}
@@ -2493,12 +2514,49 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
 
   return (
     <div className="mpg-page">
-      <PageHeader
-        title={t('模型价格')}
-        hidden={embedded}
-        subtitle={t('搜索和对比模型价格')}
-        actions={refreshButton}
-      />
+      <div className="mpg-heading">
+        <PageHeader title={t('模型价格')} hidden={embedded} subtitle={t('搜索和对比模型价格')} />
+        {data && (
+          <div className="mpg-billing" role="status">
+            <details>
+              <summary>
+                {!showAll && <strong className="mpg-account-price">{t('你的账户价')}</strong>}
+                <span className="mpg-billing-tag">{billingMode === 'count' ? t('按次计费') : t('按量计费')}</span>
+                {groupRatio !== 1 && <span>{t('本组倍率')} ×{formatPriceNumber(groupRatio)}</span>}
+                <span className="mpg-billing-more">{t('计费说明')}<ChevronDown size={14} aria-hidden="true" /></span>
+              </summary>
+              <div className="mpg-billing-info">
+                <span>{t('展示币种：{{currency}}', { currency })}</span>
+                <span>{billingMode === 'count'
+                  ? t('按每次价扣费。未定每次价时，按固定额度扣费。')
+                  : t('按量模型按 Token 扣费，按次模型按每次价扣费。')}</span>
+                {groupRatio !== 1 && (
+                  <div className="mpg-hints">
+                    <p className="mpg-hint">
+                      {groupName
+                        ? t('下表已显示实付价。用户组「{{group}}」倍率 ×{{ratio}}。实付价 = 基准价 × 模型倍率 × 本组倍率。', {
+                            group: groupName,
+                            ratio: formatPriceNumber(groupRatio),
+                          })
+                        : t('下表已显示实付价。用户组倍率 ×{{ratio}}。实付价 = 基准价 × 模型倍率 × 本组倍率。', {
+                            ratio: formatPriceNumber(groupRatio),
+                          })}
+                    </p>
+                  </div>
+                )}
+                {groupRatio === 1 && hasModelRatio && (
+                  <div className="mpg-hints">
+                    <p className="mpg-hint">
+                      {t('部分模型设有模型倍率。下表已显示实付价：基准价 × 模型倍率 × 本组倍率。')}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </details>
+          </div>
+        )}
+        {refreshButton}
+      </div>
 
       {isError && (
         <div className="error-message mpg-error" role="alert">
@@ -2515,22 +2573,6 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             <RefreshCw size={13} />
             {t('重试')}
           </Button>
-        </div>
-      )}
-
-      {/* 说明当前账户计费方式，和目录筛选保持独立。 */}
-      {data && (
-        <div className={`mpg-billing mpg-billing-${billingMode}`} role="status">
-          {!showAll && <strong className="mpg-account-price">{t('你的账户价')}</strong>}
-          <span>{t('展示币种：{{currency}}', { currency })}</span>
-          <span className="mpg-billing-tag">
-            {billingMode === 'count' ? t('按次计费') : t('按量计费')}
-          </span>
-          <span className="mpg-billing-text">
-            {billingMode === 'count'
-              ? t('按每次价扣费。未定每次价时，按固定额度扣费。')
-              : t('按量模型按 Token 扣费，按次模型按每次价扣费。')}
-          </span>
         </div>
       )}
 
@@ -2554,29 +2596,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         </div>
       )}
 
-      {groupRatio !== 1 && (
-        <div className="mpg-hints">
-          <p className="mpg-hint">
-            {groupName
-              ? t('下表已显示实付价。用户组「{{group}}」倍率 ×{{ratio}}。实付价 = 基准价 × 模型倍率 × 本组倍率。', {
-                  group: groupName,
-                  ratio: formatPriceNumber(groupRatio),
-                })
-              : t('下表已显示实付价。用户组倍率 ×{{ratio}}。实付价 = 基准价 × 模型倍率 × 本组倍率。', {
-                  ratio: formatPriceNumber(groupRatio),
-                })}
-          </p>
-        </div>
-      )}
-      {groupRatio === 1 && hasModelRatio && (
-        <div className="mpg-hints">
-          <p className="mpg-hint">
-            {t('部分模型设有模型倍率。下表已显示实付价：基准价 × 模型倍率 × 本组倍率。')}
-          </p>
-        </div>
-      )}
-
-      <div className="mpg-panel" data-comparing={comparing}>
+      <div className="mpg-panel" data-comparing={comparing} data-gallery={viewMode === 'card' && !comparing}>
         {picked.length > 0 && (
           <div className="mpg-comparison">
             <button
@@ -2671,19 +2691,19 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 type="button"
                 className={`mpg-seg-btn${viewMode === 'table' ? ' active' : ''}`}
                 aria-pressed={viewMode === 'table'}
+                aria-label={t('模型列表')} title={t('列表视图')}
                 onClick={() => switchView('table')}
               >
-                <List size={15} aria-hidden="true" />
-                {t('模型列表')}
+                <List size={18} aria-hidden="true" />
               </button>
               <button
                 type="button"
                 className={`mpg-seg-btn${viewMode === 'card' ? ' active' : ''}`}
                 aria-pressed={viewMode === 'card'}
+                aria-label={t('模型价格')} title={t('卡片视图')}
                 onClick={() => switchView('card')}
               >
-                <LayoutGrid size={15} aria-hidden="true" />
-                {t('模型价格')}
+                <LayoutGrid size={18} aria-hidden="true" />
               </button>
             </div>
             <button
@@ -2723,20 +2743,6 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 {t('模型价格排序')}
               </button>
             )}
-            {embedded && refreshButton}
-          </div>
-          <div className="mpg-quick" role="group" aria-label={t('计价类型')}>
-            {PRICE_TYPE_OPTIONS.map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={`mpg-seg-btn${priceType === value ? ' active' : ''}`}
-                aria-pressed={priceType === value}
-                onClick={() => setPriceType(value)}
-              >
-                {t(label)}
-              </button>
-            ))}
           </div>
         </div>
         <div className="mpg-layout">
@@ -2850,6 +2856,21 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           <div className="mpg-content">
         {data && (
           <div className="mpg-viewbar">
+            {!comparing && (
+              <div className="mpg-quick" role="group" aria-label={t('计价类型')}>
+                {PRICE_TYPE_OPTIONS.map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`mpg-seg-btn${priceType === value ? ' active' : ''}`}
+                    aria-pressed={priceType === value}
+                    onClick={() => setPriceType(value)}
+                  >
+                    {t(label)}
+                  </button>
+                ))}
+              </div>
+            )}
             <span className="mpg-count" aria-live="polite">{countText}</span>
             {!comparing && !isEmpty && canReset && (
               <button type="button" className="mpg-reset" onClick={resetFilters}>

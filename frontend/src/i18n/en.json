@@ -1,4 +1,7 @@
 {
+  "计费说明": "Billing details",
+  "按量套餐参考": "Token plan reference",
+  "调用此模型不扣费": "No charge for calls to this model",
   "批量操作包含所有分页中符合筛选条件的可操作模型": "Bulk actions include eligible models matching the filters across all pages.",
   "币种": "Currency",
   "模型名升序": "Name A–Z",
