@@ -1,14 +1,14 @@
 /**
- * ModelSquare.test.tsx —— 「模型广场」（/pricing）new-api 对照新增能力测试：
+ * ModelSquare.test.tsx —— 「模型价格」（/pricing）new-api 对照新增能力测试：
  *
- * 1. 页面标题/菜单改名「模型广场」（路由与嵌入模式不变）；
+ * 1. 页面标题/菜单改名「模型价格」（路由与嵌入模式不变）；
  * 2. 表格 ↔ 卡片视图切换 + 独立持久化键 `mpg:view`（不破坏 `mpg:display` 形状）；
  * 3. 卡片内容：徽标、双计价、能力/上下文/厂商/标签/端点、真实性能徽标与「暂无数据」；
  * 4. 新增筛选维度：厂商 / 标签 / 端点 / 上下文长度（字段缺失时优雅降级）；
  * 5. 服务端 model_order：推荐排序 / 请求最多 / Token 最多（缺失时旧行为不变）；
  * 6. 详情抽屉：概览 / 能力与上下文 / 性能与可用性（真实数据，无数据明示「暂无数据」）；
- * 7. 管理员模型广场排序弹窗：GET/PUT 契约 + 旧后端显式标不可用；
- * 8. 上架/下架 = 模型广场显示/隐藏文案对齐。
+ * 7. 管理员模型价格排序弹窗：GET/PUT 契约 + 旧后端显式标不可用；
+ * 8. 上架/下架 = 模型价格显示/隐藏文案对齐。
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
@@ -151,6 +151,7 @@ function modelOrder(): string[] {
 beforeEach(async () => {
   await i18nReady;
   localStorage.clear();
+  localStorage.setItem('mpg:view', 'table');
   localStorage.setItem('mpg:display', JSON.stringify({ currency: 'CNY', unit: '1m' }));
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');
@@ -163,24 +164,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('模型广场 — 标题与视图切换', () => {
-  it('页面标题为「模型广场」，嵌入模式仍隐藏 H1', async () => {
+describe('模型价格 — 标题与视图切换', () => {
+  it('页面标题为「模型价格」，嵌入模式仍隐藏 H1', async () => {
     renderPage();
     await screen.findByText('gpt-4o-mini');
-    expect(screen.getByRole('heading', { level: 1, name: '模型广场' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: '模型价格' })).toBeTruthy();
     cleanup();
     renderPage({ embedded: true });
     await screen.findByText('gpt-4o-mini');
     expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
   });
 
-  it('默认表格；切到卡片网格并写独立持久化键 mpg:view（mpg:display 形状不变）', async () => {
+  it('首次进入默认展示价格卡片，点击模型名打开详情', async () => {
+    localStorage.removeItem('mpg:view');
+    renderPage();
+    const name = await screen.findByRole('button', { name: 'gpt-4o-mini' });
+    expect(name.closest('.mpg-card')).toBeTruthy();
+    fireEvent.click(name);
+    expect(await screen.findByRole('dialog', { name: 'gpt-4o-mini' })).toBeTruthy();
+  });
+
+  it('已选择表格；切到卡片网格并写独立持久化键 mpg:view（mpg:display 形状不变）', async () => {
     renderPage();
     await screen.findByText('gpt-4o-mini');
     expect(document.querySelector('.mpg-table')).toBeTruthy();
     expect(document.querySelector('.mpg-card-grid')).toBeNull();
 
-    fireEvent.click(within(screen.getByRole('group', { name: '视图' })).getByRole('button', { name: '模型广场' }));
+    fireEvent.click(within(screen.getByRole('group', { name: '视图' })).getByRole('button', { name: '模型价格' }));
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     expect(document.querySelector('.mpg-table')).toBeNull();
     expect(localStorage.getItem('mpg:view')).toBe('card');
@@ -244,7 +254,7 @@ describe('模型广场 — 标题与视图切换', () => {
   });
 });
 
-describe('模型广场 — 新增筛选维度（厂商 / 标签 / 端点 / 上下文）', () => {
+describe('模型价格 — 新增筛选维度（厂商 / 标签 / 端点 / 上下文）', () => {
   async function openFilters(): Promise<void> {
     const toggle = screen.getByRole('button', { name: '筛选' });
     if (toggle.getAttribute('aria-expanded') === 'false') fireEvent.click(toggle);
@@ -307,7 +317,7 @@ describe('模型广场 — 新增筛选维度（厂商 / 标签 / 端点 / 上�
   });
 });
 
-describe('模型广场 — 服务端 model_order 排序', () => {
+describe('模型价格 — 服务端 model_order 排序', () => {
   const ORDERED = {
     ...BASE_DATA,
     models: [
@@ -348,7 +358,7 @@ describe('模型广场 — 服务端 model_order 排序', () => {
   });
 });
 
-describe('模型广场 — 详情抽屉', () => {
+describe('模型价格 — 详情抽屉', () => {
   async function openDrawer(model = 'gpt-4o-mini'): Promise<HTMLElement> {
     fireEvent.click(await screen.findByRole('button', { name: `查看 ${model} 详情` }));
     return (await screen.findByRole('dialog', { name: model })) as HTMLElement;
@@ -412,7 +422,7 @@ describe('模型广场 — 详情抽屉', () => {
     expect(within(dialog).getByText('210 ms')).toBeTruthy();
     expect(within(dialog).getByText('44.1 tok/s')).toBeTruthy();
     expect(within(dialog).getByText('42')).toBeTruthy();
-    expect(within(dialog).getByText('在模型广场展示')).toBeTruthy();
+    expect(within(dialog).getByText('在模型价格展示')).toBeTruthy();
     expect(within(dialog).getAllByText('12').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
@@ -422,7 +432,7 @@ describe('模型广场 — 详情抽屉', () => {
     expect(within(dialog2).getByText('暂无数据')).toBeTruthy();
   });
 
-  it('管理端详情显示模型广场可见性（已下架 = 已从模型广场隐藏）', async () => {
+  it('管理端详情显示模型价格可见性（已下架 = 已从模型价格隐藏）', async () => {
     setAdmin();
     stubApi({
       ...BASE_DATA,
@@ -441,11 +451,11 @@ describe('模型广场 — 详情抽屉', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看 hidden-model 详情' }));
     const dialog = (await screen.findByRole('dialog', { name: 'hidden-model' })) as HTMLElement;
     fireEvent.click(within(dialog).getByRole('tab', { name: '性能与可用性' }));
-    expect(within(dialog).getByText('已从模型广场隐藏')).toBeTruthy();
+    expect(within(dialog).getByText('已从模型价格隐藏')).toBeTruthy();
   });
 });
 
-describe('模型广场 — 管理员排序设置', () => {
+describe('模型价格 — 管理员排序设置', () => {
   const SETTING = {
     setting: { sort_mode: 'manual', sort_metric: 'requests', sort_days: 7, sort_models: ['claude-sonnet'] },
     order: { recommended: ['claude-sonnet'], requests: ['claude-sonnet'], tokens: [] },
@@ -468,8 +478,8 @@ describe('模型广场 — 管理员排序设置', () => {
     };
     renderPage();
     await screen.findByText('gpt-4o-mini');
-    fireEvent.click(screen.getByRole('button', { name: '模型广场排序' }));
-    const dialog = (await screen.findByRole('dialog', { name: '模型广场排序' })) as HTMLElement;
+    fireEvent.click(screen.getByRole('button', { name: '模型价格排序' }));
+    const dialog = (await screen.findByRole('dialog', { name: '模型价格排序' })) as HTMLElement;
     await waitFor(() => expect(within(dialog).getByRole('combobox', { name: '排序方式' })).toBeTruthy());
     expect((within(dialog).getByRole('combobox', { name: '排序方式' }) as HTMLSelectElement).value).toBe('manual');
 
@@ -502,40 +512,40 @@ describe('模型广场 — 管理员排序设置', () => {
       sort_days: 7,
       sort_models: ['gpt-4o-mini', 'claude-sonnet'],
     });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '模型广场排序' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '模型价格排序' })).toBeNull());
   });
 
   it('旧后端（404）时弹窗显式标不可用，无保存按钮', async () => {
     setAdmin();
     renderPage();
     await screen.findByText('gpt-4o-mini');
-    fireEvent.click(screen.getByRole('button', { name: '模型广场排序' }));
-    const dialog = (await screen.findByRole('dialog', { name: '模型广场排序' })) as HTMLElement;
+    fireEvent.click(screen.getByRole('button', { name: '模型价格排序' }));
+    const dialog = (await screen.findByRole('dialog', { name: '模型价格排序' })) as HTMLElement;
     await waitFor(() => expect(within(dialog).getByText('暂不可用')).toBeTruthy());
-    expect(within(dialog).getByText(/当前后端不支持模型广场排序设置/)).toBeTruthy();
+    expect(within(dialog).getByText(/当前后端不支持模型价格排序设置/)).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: '保存排序' })).toBeNull();
   });
 });
 
-describe('模型广场 — 上下架 = 广场显示/隐藏文案', () => {
+describe('模型价格 — 上下架 = 广场显示/隐藏文案', () => {
   it('管理员管理视图提示「上架即展示 / 下架即隐藏」', async () => {
     setAdmin();
     renderPage();
     await screen.findByText('gpt-4o-mini');
     fireEvent.click(screen.getByRole('switch', { name: '显示未定价 / 已下架' }));
     await waitFor(() => expect(
-      screen.getByText('「上架」即在模型广场展示；「下架」即从模型广场隐藏，客户调用会被拒绝（403）。'),
+      screen.getByText('「上架」即在模型价格展示；「下架」即从模型价格隐藏，客户调用会被拒绝（403）。'),
     ).toBeTruthy());
   });
 });
 
-describe('模型广场 — 第三批 A 移动端密度与价格对比', () => {
-  it('视图按钮命名为「模型广场 / 模型列表」；旧持久化值 cards 兼容读作卡片', async () => {
+describe('模型价格 — 第三批 A 移动端密度与价格对比', () => {
+  it('视图按钮命名为「模型价格 / 模型列表」；旧持久化值 cards 兼容读作卡片', async () => {
     localStorage.setItem('mpg:view', 'cards');
     renderPage();
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     const viewGroup = screen.getByRole('group', { name: '视图' });
-    expect(within(viewGroup).getByRole('button', { name: '模型广场' })).toBeTruthy();
+    expect(within(viewGroup).getByRole('button', { name: '模型价格' })).toBeTruthy();
     expect(within(viewGroup).getByRole('button', { name: '模型列表' })).toBeTruthy();
     fireEvent.click(within(viewGroup).getByRole('button', { name: '模型列表' }));
     await waitFor(() => expect(document.querySelector('.mpg-table')).toBeTruthy());

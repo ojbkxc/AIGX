@@ -45,7 +45,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'node e2e/static-server.mjs',
+    command: 'node e2e/static-server.ts',
     url: `http://127.0.0.1:${process.env.E2E_PORT || 4173}/index.html`,
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,

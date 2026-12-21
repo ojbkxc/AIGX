@@ -106,7 +106,7 @@ const usageFrame = (prompt: number, completion: number, total: number, estimated
   })}\n\n`;
 
 /**
- * 两跳链路的固定数字（与 static-server.mjs 的 E2E_UPSTREAM_USAGE 一致）：
+ * 两跳链路的固定数字（与 static-server.ts 的 E2E_UPSTREAM_USAGE 一致）：
  * 断言用常量而非常量再抄一遍帧内容——帧由桩的**条件分支**产出，不是测试手写。
  */
 const TWO_HOP_USAGE = { prompt: 11, completion: 7, total: 18 };
@@ -125,7 +125,7 @@ const ACCOUNT_MARK = '[e2e-upstream:account]';
  */
 const SLOW_MARK = '[e2e-upstream:slow]';
 
-/** 后端双合成的估算数字（与 static-server.mjs 的 E2E_GATEWAY_USAGE 一致）；
+/** 后端双合成的估算数字（与 static-server.ts 的 E2E_GATEWAY_USAGE 一致）；
  *  刻意与上游真值 TWO_HOP_USAGE 不同——断言到 26/9/35 才证明走的是合成支路 */
 const GATEWAY_USAGE = { prompt: 26, completion: 9, total: 35 };
 
@@ -278,7 +278,7 @@ test.describe('聊天 · SSE 渐进渲染与工具调用卡片', () => {
 
   // ── #22：usage 去桩自证（不打页内桩，请求真打到两跳链）──────────────────
   //
-  // 链路（static-server.mjs）：前端 ─▶ `/api/channels/chat_test` 后端双（按
+  // 链路（static-server.ts）：前端 ─▶ `/api/channels/chat_test` 后端双（按
   // #21-A：stream=true 时往出站 payload 注入 `stream_options.include_usage`，
   // 上游 400 则去字段单次重试，SSE 原样透传）─▶ `/mock-upstream/chat/completions`
   // 上游双（真 OpenAI 行为：**只有**收到该字段才在 [DONE] 前吐 usage 终帧）。

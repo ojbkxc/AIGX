@@ -9,7 +9,7 @@ import { test, expect, loginAsAdmin } from './fixtures';
  * - 全部清除：POST body {all: true}、清空态
  * - 搜索过滤：id/渠道名包含匹配
  *
- * 桩：static-server.mjs 进程内 stickyEntries（/api/routing/sticky +
+ * 桩：static-server.ts 进程内 stickyEntries（/api/routing/sticky +
  * /api/routing/sticky/clear）。**这里 spec 用 page.route 精确分流覆盖桩**
  * （单条清除断言 body 时拦截记账；桩负责列表形状）——两类都演示精确路径
  * 分流，不用宽 glob。

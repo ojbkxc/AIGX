@@ -12,7 +12,7 @@ import { test, expect, loginAsAdmin } from './fixtures';
  * items 数组顺序 = 列顺序）；旧 aigx-ch-colcfg/ch-cols/ch-colw 由页面 init
  * 一次性搬迁（搬迁逻辑在 Channels 的 colState 初始化）。
  *
- * 数据桩：static-server.mjs 的 `/api/channels` 返回三条样本，使表格渲染，
+ * 数据桩：static-server.ts 的 `/api/channels` 返回三条样本，使表格渲染，
  * 否则 `channels.length === 0` 时整张表不渲染，列设置面板无法在真实表头上验证。
  */
 
@@ -54,7 +54,7 @@ test('渠道精确链接仅展示指定供应商，不打开编辑框', async ({
   await page.getByRole('button', { name: '全部供应商', exact: true }).click();
   await expect(page).toHaveURL(/\/channels$/);
   await expect(data.first()).toBeVisible();
-  expect(await data.count()).toBeGreaterThan(1);
+  await expect.poll(() => data.count()).toBeGreaterThan(1);
 });
 
 test.describe('渠道列设置面板', () => {

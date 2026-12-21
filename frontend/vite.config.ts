@@ -90,6 +90,8 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],
     globals: true,
+    // DST assertions change TZ, which Node worker threads cannot apply to Date.
+    poolMatchGlobs: [['**/request-log-query.test.ts', 'forks']],
     // 固定 NODE_ENV=test：宿主 shell 若已导出 NODE_ENV=production，
     // React 会加载生产构建，@testing-library 的 act() 直接抛错。
     env: { NODE_ENV: 'test' },

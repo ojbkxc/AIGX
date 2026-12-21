@@ -13,6 +13,7 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   await page.route('**/api/pricing/public', (route) => route.fulfill({
     json: { success: true, data: { currencies: { CNY: 8 }, models, user_billing_mode: mode } },
   }));
+  await page.addInitScript(() => localStorage.setItem('mpg:view', 'table'));
   await page.goto('/pricing');
   const row = (name: string) => page.locator('.mpg-table-simple tbody tr').filter({ hasText: name });
   const volume = (name: string) => row(name).locator('td[data-col^="按量价"]');
@@ -84,6 +85,7 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   page.on('request', request => {
     if (new URL(request.url()).pathname === '/api/channels/chat_test') generationRequests.push(request.url());
   });
+  await page.addInitScript(() => localStorage.setItem('mpg:view', 'table'));
   await page.goto('/pricing');
   await row('token-only').getByRole('button', { name: 'token-only', exact: true }).click();
   await page.getByRole('link', { name: '试用此模型' }).click();
@@ -120,7 +122,7 @@ test('model gallery shares tariff, comparison and capability state with the list
     ], user_billing_mode: 'token' } } });
   });
   await page.goto('/pricing');
-  await page.getByRole('button', { name: '模型广场', exact: true }).click();
+  await page.getByRole('button', { name: '模型价格', exact: true }).click();
   const cards = page.locator('.mpg-market-card');
   await expect(cards).toHaveCount(4);
   const token = cards.filter({ hasText: 'token-only' });

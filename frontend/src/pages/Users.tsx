@@ -106,6 +106,19 @@ export default function Users(): JSX.Element {
   const initialQuery = params.get('q') ?? '';
   const targetUserId = params.get('user_id') ?? '';
 
+  const groupFilter = targetUserId ? '' : params.get('group') || '';
+  const role = params.get('role');
+  const roleFilter = !targetUserId && (role === 'admin' || role === 'user') ? role : '';
+  const filterUsers = (field: 'role' | 'group', value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(field, value);
+    else next.delete(field);
+    next.delete('page');
+    const term = query.trim();
+    if (term) next.set('q', term);
+    else next.delete('q');
+    setParams(next, { replace: true });
+  };
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   const [showModal, setShowModal] = useState(false);
@@ -127,7 +140,7 @@ export default function Users(): JSX.Element {
     key: LS_PSZ,
     sizes: SERVER_PAGE_SIZES,
     fallback: 20,
-    resetDeps: [keyword, targetUserId],
+    resetDeps: [keyword, targetUserId, groupFilter, roleFilter],
   });
 
   // 列设置已迁公共层（tableColumns v2）
@@ -201,7 +214,7 @@ export default function Users(): JSX.Element {
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, size, keyword, targetUserId]);
+  }, [page, size, keyword, targetUserId, groupFilter, roleFilter]);
 
   // Table filters should only fetch table data. Account identity and group
   // choices are page context; slow context must not hold up the table.
@@ -281,6 +294,8 @@ export default function Users(): JSX.Element {
     try {
       const listRes = await api.listUsers({
         page, size, keyword: targetUserId ? '' : keyword, ...(targetUserId ? { user_id: targetUserId } : {}),
+        ...(groupFilter ? { group: groupFilter } : {}),
+        ...(roleFilter ? { role: roleFilter } : {}),
       });
       // P2-22：过期响应直接丢弃（否则分页器显示第 3 页、内容是第 2 页）
       if (seq !== loadSeqRef.current) return;
@@ -496,7 +511,7 @@ export default function Users(): JSX.Element {
         error={error}
         onRetry={() => { readContext(); void load(); }}
         extra={me && (
-        <Card bodyClassName="">
+        <Card bodyClassName="us-current-account">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
             <div>
               <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('当前登录')}</div>
@@ -542,6 +557,20 @@ export default function Users(): JSX.Element {
                 </button>
               )}
             </div>
+            {!targetUserId && <>
+              <select className="form-input us-scope" aria-label={t('按分组筛选')} value={groupFilter}
+                onChange={event => filterUsers('group', event.target.value)}>
+                <option value="">{t('全部分组')}</option>
+                {[...new Set(['default', ...groups.map(group => group.name), groupFilter].filter(Boolean))].map(name =>
+                  <option key={name} value={name}>{name}</option>)}
+              </select>
+              <select className="form-input us-scope" aria-label={t('按角色筛选')} value={roleFilter}
+                onChange={event => filterUsers('role', event.target.value)}>
+                <option value="">{t('全部角色')}</option>
+                <option value="admin">{t('管理员')}</option>
+                <option value="user">{t('普通用户')}</option>
+              </select>
+            </>}
             {targetUserId && (
               <Button variant="outline" size="sm" onClick={() => {
                 const next = new URLSearchParams(params);

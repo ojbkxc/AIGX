@@ -110,6 +110,7 @@ export type CheckinMock = {
     verification: null | { outcome: 'checked_in' | 'not_checked_in' | 'unknown'; at_utc_ms: number };
   };
   history_count: number;
+  calendar_window?: null;
 };
 
 export type PreAccountMock = {

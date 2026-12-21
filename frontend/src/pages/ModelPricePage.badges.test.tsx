@@ -98,6 +98,7 @@ function draft(overrides: Partial<PriceEditDraft> = {}): PriceEditDraft {
 beforeEach(async () => {
   await i18nReady;
   localStorage.clear();
+  localStorage.setItem('mpg:view', 'table');
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');
   fetchMock = vi.fn();

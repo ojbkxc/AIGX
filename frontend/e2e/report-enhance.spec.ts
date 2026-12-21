@@ -18,7 +18,7 @@ import type { Page } from '@playwright/test';
  *     两张饼图共用同一份设置，图例始终列全量；
  *   · 趋势的指标与形态各自独立生效（读数换、图形本体换）。
  *
- * 桩的数据形状见 `static-server.mjs` 的 REPORT_TOP_SOURCES / REPORT_MODELS /
+ * 桩的数据形状见 `static-server.ts` 的 REPORT_TOP_SOURCES / REPORT_MODELS /
  * REPORT_TOP_CLIENTS / daily_trend —— 那些数字是**故意**挑成能区分正确与错误
  * 实现的（同序、同量、单点都会让断言失去意义）。
  */

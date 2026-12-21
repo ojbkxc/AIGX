@@ -339,7 +339,7 @@ test('60 · 所有输入控件都有可读名称（输入框无标签=读屏只�
   await gotoPurge(page);
 
   const unnamed = await page.evaluate(() => {
-    const readable = (el) => {
+    const readable = (el: Element) => {
       if (el.getAttribute('aria-label')?.trim()) return true;
       const labelledBy = el.getAttribute('aria-labelledby');
       if (labelledBy && document.getElementById(labelledBy)?.textContent?.trim()) return true;
@@ -356,7 +356,7 @@ test('60 · 所有输入控件都有可读名称（输入框无标签=读屏只�
     };
     // 只看真正渲染出来的控件（隐藏的 file input 靠点击按钮触发，不参与）
     const controls = Array.from(
-      document.querySelectorAll('input:not([type="file"]):not([type="hidden"]), textarea, select'),
+      document.querySelectorAll<HTMLElement>('input:not([type="file"]):not([type="hidden"]), textarea, select'),
     ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
     return controls
       .filter((el) => !readable(el))
@@ -381,7 +381,7 @@ test('59 · 全页每个按钮都有可读名称（无名称=读屏只念「按�
   await page.keyboard.press('Escape');
 
   const unnamed = await page.evaluate(() => {
-    const readable = (el) => {
+    const readable = (el: Element) => {
       const aria = el.getAttribute('aria-label')?.trim();
       if (aria) return true;
       const labelledBy = el.getAttribute('aria-labelledby');

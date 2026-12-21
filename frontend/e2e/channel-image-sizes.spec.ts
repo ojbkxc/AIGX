@@ -65,5 +65,5 @@ test('edits exact size declarations without rewriting them on unrelated saves', 
   await sizes.fill('');
   await save.click();
   await expect(dialog).toHaveCount(0);
-  expect(declarations.at(-1)).toEqual([]);
+  expect(declarations[declarations.length - 1]).toEqual([]);
 });

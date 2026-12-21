@@ -899,7 +899,7 @@
 .mpg-value-batch-models fieldset label { flex-wrap: wrap; margin: 4px 0; }
 .mpg-value-batch-models .form-input { max-width: min(100%, 180px); }
 
-/* ── 模型广场（new-api 对照）：工具栏 + 左侧筛选栏 + 卡片视图 + 详情入口 ── */
+/* ── 模型价格（new-api 对照）：工具栏 + 左侧筛选栏 + 卡片视图 + 详情入口 ── */
 .mpg-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -908,7 +908,6 @@
   padding: 12px 16px 8px;
 }
 .mpg-toolbar .mpg-search { flex: 1 1 240px; min-width: 200px; }
-.mpg-toolbar .mpg-sort { min-width: 128px; }
 .mpg-view-switch {
   display: inline-flex;
   align-items: stretch;
@@ -1024,75 +1023,8 @@
   .mpg-sidebar { padding-inline: 0; }
   .mpg-detail-trigger { min-height: 44px; margin-inline-start: 0; }
 }
-.mpg-market-switch, .mpg-market-tags, .mpg-market-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.mpg-market-switch {
-  background: var(--surface-2);
-  border-radius: 12px;
-  padding: 4px;
-}
-.mpg-market-switch button, .mpg-market-tags button, .mpg-market-tags span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: 9px;
-  color: var(--text-muted);
-  padding: 6px 10px;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.mpg-market-tags :is(button, span) { background: var(--surface-2); font-size: 12px; }
-.mpg-market-switch button[aria-pressed="true"], .mpg-market-tags button[aria-pressed="true"] {
-  color: var(--accent-contrast);
-  background: var(--accent-color);
-}
-.mpg-market {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 316px), 1fr));
-  gap: 14px;
-  padding: 12px;
-  list-style: none;
-  margin: 0;
-}
-.mpg-market-card {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px;
-  min-width: 0;
-  border: 1px solid var(--border-color);
-  border-radius: var(--r-lg);
-  background: var(--card-bg);
-  overflow-wrap: anywhere;
-}
-.mpg-market-card:hover { border-color: var(--line-strong); }
-.mpg-market-card[data-picked="true"] { box-shadow: inset 0 0 0 2px var(--accent-color); }
-.mpg-market-card .mpg-model { font-size: 16px; white-space: normal; text-align: start; }
-.mpg-market-tags:empty { display: none; }
-.mpg-market-tariff {
-  display: grid;
-  gap: 8px;
-  border-top: 1px solid var(--border-color);
-  padding-top: 12px;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-.mpg-market-tariff > strong { color: var(--text-muted); font-weight: 500; }
-.mpg-market-tariff .mpg-price-line { display: flex; flex-wrap: wrap; justify-content: space-between; }
-.mpg-market-tariff .mpg-price-stack { width: 100%; }
-.mpg-market-actions { margin-top: auto; }
 .mpg-market-card .mpg-detail { padding: 12px; border-radius: var(--r-md); }
-@media (max-width: 767px) {
-  .mpg-market { padding: 6px 0; }
-  .mpg-market-card { padding: 14px; }
-  .mpg-market-switch button, .mpg-market-tags button, .mpg-market-actions .btn { min-height: 44px; }
-}
 
-/* ── UI 第三批 A：模型广场移动端密度与价格对比 ─────────────────────── */
 .mpg-compare-label { display: none; }
 .mpg-card-chip-btn {
   appearance: none;
@@ -1139,7 +1071,7 @@
 }
 
 @media (max-width: 767px) {
-  /* 工具栏：搜索 → 视图切换（整行，突出「模型广场」价格卡片入口）→ 其余筛选 */
+  /* 工具栏：搜索 → 视图切换（整行，突出「模型价格」价格卡片入口）→ 其余筛选 */
   .mpg-toolbar .mpg-search { flex-basis: 100%; order: 0; }
   .mpg-view-switch {
     order: 1;
@@ -1219,4 +1151,31 @@
   .mpg-market-card .mpg-market-actions .btn,
   .mpg-market-card .mpg-market-tags .mpg-card-chip-btn,
   .mpg-market-card .mpg-detail-trigger { min-height: 44px; }
+}
+
+.mpg-pickers {
+  display: grid;
+  grid-template-columns: minmax(84px, 1fr) minmax(0, 1.75fr);
+  gap: 8px;
+  width: min(100%, 256px);
+}
+.mpg-picker {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.mpg-picker > span { padding-inline-start: 6px; }
+.mpg-panel .mpg-picker select.mpg-mini-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  border-radius: var(--r-md);
+  padding-inline-start: 10px;
+  font-size: 14px;
+}
+.mpg-compare-display .mpg-picker { min-width: 92px; }
+@media (max-width: 640px) {
+  .mpg-pickers { width: 100%; }
 }

@@ -7,7 +7,7 @@ import { test, expect, loginAsAdmin } from './fixtures';
  * 从 `latency` 直接跳到 `status` —— 「一次就通」还是「试了三家才通」只能点开详情
  * 或去路由回放翻。它加列时顺带给了「>1 上 warning 色 / 1 次次要色」的同列可比性。
  *
- * 这条 spec 之所以必要：`static-server.mjs` 的 REQUEST_LOGS **原先没有 `attempts`
+ * 这条 spec 之所以必要：`static-server.ts` 的 REQUEST_LOGS **原先没有 `attempts`
  * 字段**，于是 `l.attempts ?? 1` 让每一行都渲染成 1 —— 「>1 上色」那条臂在 E2E 里
  * 永远不出现。列加上去、CI 全绿，而真正的判据（>1 才上色）从没被执行过。
  * 现在桩给 3 / 2 / 1 三档，两条臂都能断言。
