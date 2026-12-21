@@ -1307,6 +1307,42 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(disabledTask.autoUpdate, false, 'automatic upgrade remains explicitly off');
   log('PASS — pluginCatalogCheck 刷新目录快照、报告可更新且默认不自动升级（autoUpdate 明确拒绝）');
 
+  // ── 5c. installedScriptCheck reads the real plugin-center script inventory
+  // (script_inventory bridge): never 「未接入」 on a sqlite-kv build, never
+  // fabricated rows; empty registry → one skipped 「无已安装脚本」 row.
+  const scriptTask = scheduled.tasks.find((task) => task.id === 'installedScriptCheck');
+  assert.ok(scriptTask, 'installedScriptCheck task must be registered');
+  assert.equal(scriptTask.runner, 'backend');
+  const scriptLaunched = await data('POST', '/api/maintenance/run/installedScriptCheck');
+  assert.equal(scriptLaunched.taskId, 'installedScriptCheck');
+  let scriptDetail = scriptLaunched;
+  const scriptDeadline = Date.now() + 30_000;
+  while (scriptDetail.status === 'running' && Date.now() < scriptDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    scriptDetail = await data('GET',
+      `/api/maintenance/records/${encodeURIComponent(scriptDetail.id)}`);
+  }
+  assert.notEqual(scriptDetail.status, 'running', 'installedScriptCheck must finish');
+  assert.ok(Array.isArray(scriptDetail.results) && scriptDetail.results.length >= 1,
+    'installedScriptCheck must always report at least one explicit row');
+  assert.notEqual(scriptDetail.results[0].changeLabel, '未接入',
+    'script inventory bridge must be active on a sqlite-kv build');
+  for (const item of scriptDetail.results) {
+    assert.ok(item.provider, 'each script row names the script id or registry');
+    assert.ok(['skipped', 'failed'].includes(item.status), 'never auto-upgrades (no refreshed rows)');
+    assert.ok(item.changeLabel, 'each row carries an explicit conclusion label');
+  }
+  const emptyScripts = scriptDetail.results.length === 1
+    && scriptDetail.results[0].changeLabel === '无已安装脚本';
+  if (emptyScripts) {
+    assert.equal(scriptDetail.status, 'skipped', 'no installed scripts is skipped, not completed');
+  } else {
+    for (const item of scriptDetail.results) {
+      assert.ok(item.currentVersion, 'real script row carries the installed version');
+    }
+  }
+  log('PASS — installedScriptCheck 读取真实脚本安装清单并逐条评估（空注册表=无已安装脚本，不伪造）');
+
   const uninstalled = await uninstallPlugin(FIXTURE_ID, installRecord.revision);
   installRecord = uninstalled.install;
   assert.equal(installRecord.state, 'uninstalled');
