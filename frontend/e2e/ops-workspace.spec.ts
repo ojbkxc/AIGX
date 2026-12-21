@@ -10,9 +10,12 @@ test('one admin sidebar entry groups two independently mounted canonical pages',
   const mobileMenu = page.getByRole('button', { name: '打开菜单' });
   if (await mobileMenu.isVisible()) await mobileMenu.click();
   const sidebar = page.getByRole('navigation', { name: '导航菜单' });
-  await expect(sidebar.getByRole('link', { name: '运维', exact: true })).toHaveAttribute('aria-current', 'page');
-  await expect(sidebar.getByRole('link', { name: 'MCP & Skills', exact: true })).toHaveCount(0);
-  await sidebar.getByRole('link', { name: '运维', exact: true }).click();
+  // 抽屉里 /tools 不在固定快捷项里：它落在「更多」折叠区，展开后才能看到当前页项。
+  const moreToggle = sidebar.getByRole('button', { name: '更多', exact: true });
+  if (await moreToggle.isVisible()) await moreToggle.click();
+  // A2A 侧栏把运维拆成两个独立菜单项，两页仍是同一个工作区 rail。
+  await expect(sidebar.getByRole('link', { name: 'MCP & Skills', exact: true })).toHaveAttribute('aria-current', 'page');
+  await sidebar.getByRole('link', { name: 'Agent 配置', exact: true }).click();
 
   await expect(page).toHaveURL(/\/agent$/);
   await expect(workspace.getByRole('link', { name: 'AI 运维' })).toHaveAttribute('aria-current', 'page');
