@@ -846,15 +846,25 @@ fn script_outcome_row(
     elapsed_ms: i64,
 ) -> Value {
     let (status, change_label, message) = if let Some(error) = &outcome.error {
-        let label = if error.starts_with("GitHub 仓库不存在")
-            || error.starts_with("GitHub 仓库或对应分支不存在")
-            || error.contains("已隐藏或不存在")
-        {
-            "仓库不可访问"
-        } else {
-            "检查失败"
+        // 插件中心更新评估的未决状态码（来自 script_inventory）→ 本地化结论，绝不冒充「已是最新」。
+        let (label, text) = match error.as_str() {
+            "untrusted_source" => ("来源不可信", "来源不可信，未评估更新"),
+            "snapshot_missing" => ("缺少快照", "缺少目录快照，未评估更新"),
+            "snapshot_stale" => ("快照过期", "目录快照已过期，未评估更新"),
+            "identity_mismatch" => ("身份不匹配", "插件身份不匹配，未评估更新"),
+            "current_unverified" | "unverified_candidate" => {
+                ("待核验", "版本尚未核验，无法判定是否可更新")
+            }
+            "undetermined" => ("无法判定", "无法判定是否有更新"),
+            code if code.starts_with("GitHub 仓库不存在")
+                || code.starts_with("GitHub 仓库或对应分支不存在")
+                || code.contains("已隐藏或不存在") =>
+            {
+                ("仓库不可访问", code)
+            }
+            _ => ("检查失败", error.as_str()),
         };
-        ("failed", label.to_string(), error.clone())
+        ("failed", label.to_string(), text.to_string())
     } else if outcome.available {
         (
             "skipped",
@@ -1112,10 +1122,13 @@ mod tests {
                 outcome("up", true, None, "2.0.0"),
                 outcome("ok", false, None, ""),
                 outcome("err", false, Some("HTTP 500"), ""),
+                outcome("stale", false, Some("snapshot_stale"), ""),
+                outcome("trust", false, Some("untrusted_source"), ""),
+                outcome("undecided", false, Some("undetermined"), ""),
             ])),
             34,
         );
-        assert_eq!(items.len(), 3);
+        assert_eq!(items.len(), 6);
         assert_eq!(items[0].status, "skipped");
         assert_eq!(items[0].change_label.as_deref(), Some("可更新 2.0.0"));
         assert_eq!(items[0].latest_version.as_deref(), Some("2.0.0"));
@@ -1123,6 +1136,11 @@ mod tests {
         assert_eq!(items[1].change_label.as_deref(), Some("已是最新"));
         assert_eq!(items[2].status, "failed");
         assert_eq!(items[2].change_label.as_deref(), Some("检查失败"));
+        // 插件中心未决状态码 → 本地化结论（failed，不冒充「已是最新」）
+        assert_eq!(items[3].status, "failed");
+        assert_eq!(items[3].change_label.as_deref(), Some("快照过期"));
+        assert_eq!(items[4].change_label.as_deref(), Some("来源不可信"));
+        assert_eq!(items[5].change_label.as_deref(), Some("无法判定"));
         // 有一条失败、无成功 → 整轮 failed（不是 completed）
         assert_eq!(types::status(0, 1, None), "failed");
         // 已接入但确实没有安装脚本 → skipped（不是 completed）
