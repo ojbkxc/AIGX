@@ -278,6 +278,11 @@ pub(crate) struct TaskJobView {
     pub cron_expression: String,
     pub timezone: String,
     pub timeout_seconds: i64,
+    /// A2A v3.7.4 job views carry `proxyId`; AIGX has no task proxy pool, so
+    /// this is always the empty string (system/no proxy) and is accepted only
+    /// empty on write paths.
+    #[serde(default)]
+    pub proxy_id: String,
     pub enabled: bool,
     pub values: BTreeMap<String, Value>,
     pub saved_secrets: BTreeMap<String, bool>,

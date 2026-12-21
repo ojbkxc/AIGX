@@ -381,10 +381,37 @@ mod enabled {
         raw_script: String,
     }
 
+    const PROXY_UNSUPPORTED: &str = "AIGX 不支持任务网络代理（proxyId 必须为空）";
+
+    /// A2A v3.7.4 job/action payloads carry `proxyId`; AIGX has no task proxy
+    /// pool, so only the empty value (system/no proxy) is accepted.
+    pub(super) fn check_proxy_id(proxy_id: Option<&str>) -> Result<(), String> {
+        match proxy_id {
+            None => Ok(()),
+            Some(value) if value.trim().is_empty() => Ok(()),
+            Some(_) => Err(PROXY_UNSUPPORTED.to_string()),
+        }
+    }
+
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct InlinePatchBody {
-        enabled: bool,
+    pub(super) struct InlinePatchBody {
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        proxy_id: Option<String>,
+    }
+
+    impl InlinePatchBody {
+        /// Accept `{enabled}` and/or `{proxyId: ""}` like A2A PATCH; reject
+        /// empty payloads and non-empty proxy selections.
+        pub(super) fn validate(&self) -> Result<Option<bool>, String> {
+            check_proxy_id(self.proxy_id.as_deref())?;
+            if self.enabled.is_none() && self.proxy_id.is_none() {
+                return Err("没有需要更新的字段".to_string());
+            }
+            Ok(self.enabled)
+        }
     }
 
     #[derive(Deserialize)]
@@ -397,6 +424,8 @@ mod enabled {
         timezone: String,
         #[serde(default)]
         timeout_seconds: Option<i64>,
+        #[serde(default)]
+        proxy_id: Option<String>,
         #[serde(default = "default_true")]
         enabled: bool,
         #[serde(default)]
@@ -415,6 +444,8 @@ mod enabled {
         action_id: String,
         #[serde(default)]
         values: Option<BTreeMap<String, Value>>,
+        #[serde(default)]
+        proxy_id: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -463,6 +494,12 @@ mod enabled {
                         "captchaChannel".to_string(),
                         Value::String("not_configured".to_string()),
                     );
+                    // A2A v3.7.4 plugin rows carry these flags; AIGX only lists
+                    // enabled approved task plugins and has no notification
+                    // channel, so notify/captcha permissions stay false.
+                    object.insert("enabled".to_string(), Value::Bool(true));
+                    object.insert("notifyAllowed".to_string(), Value::Bool(false));
+                    object.insert("captchaAllowed".to_string(), Value::Bool(false));
                 }
                 entry
             })
@@ -471,7 +508,13 @@ mod enabled {
             "mode": "scheduled_task_plugins",
             "customer_checkin_separate": true,
             "proxy_supported": false,
+            "notify_supported": false,
+            "captcha_supported": false,
             "plugins": entries,
+            // AIGX has no remote task-plugin store or updater; keep the A2A
+            // payload shape with honest empty lists instead of omitting keys.
+            "store": [],
+            "updates": [],
         })))
     }
 
@@ -501,6 +544,7 @@ mod enabled {
         }
         Ok(no_store(json!({
             "jobs": jobs,
+            "proxies": [],
             "proxy_supported": false,
         })))
     }
@@ -516,6 +560,9 @@ mod enabled {
                 "请选择定时任务插件",
                 StatusCode::BAD_REQUEST,
             ));
+        }
+        if let Err(message) = check_proxy_id(body.proxy_id.as_deref()) {
+            return Err(error_response(&message, StatusCode::BAD_REQUEST));
         }
         let resolved =
             resolve_enabled_plugin(store, &plugin_id).map_err(|error| map_error(&error))?;
@@ -566,8 +613,11 @@ mod enabled {
             let inline: InlinePatchBody = serde_json::from_value(payload).map_err(|_| {
                 error_response("Invalid plugin task input", StatusCode::BAD_REQUEST)
             })?;
+            let enabled = inline
+                .validate()
+                .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
             let job = store
-                .patch_job_inline(&id, Some(inline.enabled))
+                .patch_job_inline(&id, enabled)
                 .map_err(|error| map_error(&error))?;
             return Ok(no_store(json!({"job": job})));
         }
@@ -582,9 +632,12 @@ mod enabled {
 
     pub(super) async fn patch_job(state: AppState, id: String, request: Request) -> Reply {
         let body: InlinePatchBody = read_json(request, MAX_INLINE_BODY).await?;
+        let enabled = body
+            .validate()
+            .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
         let store = tasks(&state);
         let job = store
-            .patch_job_inline(&id, Some(body.enabled))
+            .patch_job_inline(&id, enabled)
             .map_err(|error| map_error(&error))?;
         Ok(no_store(json!({"job": job})))
     }
@@ -626,6 +679,9 @@ mod enabled {
         let action_id = body.action_id.trim().to_string();
         if action_id.is_empty() {
             return Err(error_response("缺少按钮动作标识", StatusCode::BAD_REQUEST));
+        }
+        if let Err(message) = check_proxy_id(body.proxy_id.as_deref()) {
+            return Err(error_response(&message, StatusCode::BAD_REQUEST));
         }
         let store = tasks(&state);
         let outcome = scheduler::execute_action(&store, executor(), &id, &action_id, body.values)
@@ -708,7 +764,9 @@ mod enabled {
 
 #[cfg(all(test, feature = "sqlite-kv"))]
 mod tests {
-    use super::enabled::{cron_preview_payload, validate_cron_payload};
+    use super::enabled::{
+        check_proxy_id, cron_preview_payload, validate_cron_payload, InlinePatchBody,
+    };
     use serde_json::json;
 
     #[test]
@@ -729,5 +787,34 @@ mod tests {
         let ok = validate_cron_payload("0 8 * * *", "UTC", 1_700_000_000_000).unwrap();
         assert_eq!(ok["nextRuns"].as_array().unwrap().len(), 3);
         assert!(validate_cron_payload("not a cron", "UTC", 1_700_000_000_000).is_err());
+    }
+
+    #[test]
+    fn proxy_id_is_accepted_only_empty() {
+        assert!(check_proxy_id(None).is_ok());
+        assert!(check_proxy_id(Some("")).is_ok());
+        assert!(check_proxy_id(Some("  ")).is_ok());
+        let error = check_proxy_id(Some("px_1")).unwrap_err();
+        assert!(error.contains("不支持任务网络代理"), "{error}");
+    }
+
+    #[test]
+    fn inline_patch_accepts_enabled_or_empty_proxy_without_unknown_fields() {
+        let enabled: InlinePatchBody = serde_json::from_value(json!({"enabled": true})).unwrap();
+        assert_eq!(enabled.validate().unwrap(), Some(true));
+        let proxy_only: InlinePatchBody = serde_json::from_value(json!({"proxyId": ""})).unwrap();
+        assert_eq!(proxy_only.validate().unwrap(), None);
+        let both: InlinePatchBody =
+            serde_json::from_value(json!({"enabled": false, "proxyId": ""})).unwrap();
+        assert_eq!(both.validate().unwrap(), Some(false));
+        let empty: InlinePatchBody = serde_json::from_value(json!({})).unwrap();
+        assert!(empty.validate().is_err());
+        let bad_proxy: InlinePatchBody =
+            serde_json::from_value(json!({"proxyId": "px_1"})).unwrap();
+        assert!(bad_proxy.validate().is_err());
+        assert!(
+            serde_json::from_value::<InlinePatchBody>(json!({"enabled": true, "extra": 1}))
+                .is_err()
+        );
     }
 }
