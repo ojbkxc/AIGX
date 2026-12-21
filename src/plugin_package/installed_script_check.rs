@@ -170,4 +170,207 @@ mod bridge_tests {
         assert!(!stale.available);
         assert_eq!(stale.error.as_deref(), Some("snapshot_stale"));
     }
+
+    // ── 真实安装夹具：通过插件中心真实目录/校验/批准链路安装一个 scheduled_task 脚本 ──
+
+    const FIXTURE_SEED: [u8; 32] = [9_u8; 32];
+
+    fn fixture_key_pair() -> ring::signature::Ed25519KeyPair {
+        ring::signature::Ed25519KeyPair::from_seed_unchecked(&FIXTURE_SEED).unwrap()
+    }
+
+    fn fixture_script(id: &str, version: &str) -> Vec<u8> {
+        let header = serde_json::json!({
+            "id": id,
+            "version": version,
+            "name": "Bridge fixture task",
+            "defaultCron": "0 1 * * *",
+            "defaultTimezone": "UTC",
+            "permissions": {"domains": [], "notify": false, "captcha": false}
+        });
+        format!("/* @agent2api-task-plugin\r\n{header}\r\n*/\r\n// inert fixture\r\n").into_bytes()
+    }
+
+    fn fixture_script_signature(
+        id: &str,
+        version: &str,
+        script: &[u8],
+        pair: &ring::signature::Ed25519KeyPair,
+    ) -> serde_json::Value {
+        use base64::Engine as _;
+        use ring::signature::KeyPair as _;
+        use sha2::Digest as _;
+        let digest = hex::encode(sha2::Sha256::digest(script));
+        let message = format!("task-script-v1\n{id}\n{version}\n{digest}");
+        serde_json::json!({
+            "algorithm": "ed25519",
+            "key_id": "task-bridge-key",
+            "value": base64::engine::general_purpose::STANDARD.encode(pair.sign(message.as_bytes()).as_ref())
+        })
+    }
+
+    fn fixture_archive(
+        id: &str,
+        version: &str,
+        script: &[u8],
+        signature: serde_json::Value,
+    ) -> Vec<u8> {
+        use std::io::{Cursor, Write as _};
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("pack.json", options).unwrap();
+        serde_json::to_writer(
+            &mut zip,
+            &serde_json::json!({
+                "id": id,
+                "version": version,
+                "category": "scheduled_task",
+                "target": "task-script",
+                "entry": "script.js",
+                "signature": signature,
+            }),
+        )
+        .unwrap();
+        zip.start_file("script.js", options).unwrap();
+        zip.write_all(script).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// 真实有脚本安装 → script_inventory 逐条返回，桥接映射后 current/latest 为已安装版本且不冒充未决。
+    #[test]
+    fn installed_script_flows_through_bridge_as_real_outcome_row() {
+        use crate::plugin_package::center::{
+            ApproveInput, RefreshInput, Registry, SourceInput, SourceSignatureFormat,
+            TrustedKeyInput, VerifyInput,
+        };
+        use ring::signature::KeyPair as _;
+        use sha2::Digest as _;
+
+        let id = "bridge-fixture-task";
+        let version = "1.0.0";
+        let pair = fixture_key_pair();
+        let script = fixture_script(id, version);
+        let signature = fixture_script_signature(id, version, &script, &pair);
+        let archive = fixture_archive(id, version, &script, signature);
+        let catalog = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "plugins": [{
+                "id": id,
+                "category": "scheduled_task",
+                "name": "Bridge fixture task",
+                "releases": [{
+                    "version": version,
+                    "asset": {
+                        "url": "https://plugins.example.test/bridge-task.zip",
+                        "size": archive.len(),
+                        "target": "task-script",
+                        "sha256": hex::encode(sha2::Sha256::digest(&archive)),
+                        "module_sha256": hex::encode(sha2::Sha256::digest(&script)),
+                    }
+                }]
+            }]
+        }))
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::storage::FileStore::open(dir.path().join("kv")).unwrap();
+        let registry = Registry::with_artifacts(&store, dir.path()).unwrap();
+        let trusted_key: TrustedKeyInput = serde_json::from_value(serde_json::json!({
+            "key_id": "task-bridge-key",
+            "public_key": hex::encode(pair.public_key().as_ref()),
+        }))
+        .unwrap();
+        let configured = registry
+            .save_source(
+                "bridge-source".to_owned(),
+                SourceInput {
+                    url: "https://plugins.example.test/catalog.json".to_owned(),
+                    trusted_keys: vec![trusted_key],
+                    signature_format: Some(SourceSignatureFormat::A2aTaskV1),
+                    expected_revision: 0,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+        let target = registry
+            .prepare_refresh(
+                "bridge-source",
+                RefreshInput {
+                    expected_revision: configured.revision,
+                },
+            )
+            .unwrap();
+        let refreshed = registry
+            .record_refresh(target, &catalog, "admin-a".to_owned())
+            .unwrap();
+        let snapshot = refreshed.snapshot.expect("catalog snapshot recorded");
+        let source = registry
+            .list_sources()
+            .unwrap()
+            .into_iter()
+            .find(|source| source.id == "bridge-source")
+            .unwrap();
+        let verify_target = registry
+            .prepare_verify(
+                "bridge-source".to_owned(),
+                VerifyInput {
+                    plugin_id: id.to_owned(),
+                    version: version.to_owned(),
+                    expected_source_revision: source.revision,
+                    expected_snapshot_revision: snapshot.revision,
+                },
+            )
+            .unwrap();
+        let preview = registry
+            .record_verify(verify_target, &archive, "admin-a".to_owned())
+            .unwrap();
+        assert!(
+            preview.installable(),
+            "fixture preview must be installable (got {:?})",
+            preview.verification_state
+        );
+        let install = registry
+            .approve(
+                id.to_owned(),
+                ApproveInput {
+                    source_id: preview.source_id.clone(),
+                    version: version.to_owned(),
+                    expected_install_revision: 0,
+                    expected_preview_revision: preview.preview_revision,
+                    acknowledge_unsigned: true,
+                    confirm_permission_change: false,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+        assert_eq!(install.plugin_id, id);
+
+        // 经真实维护接缝读取：有已安装脚本 → 逐条 outcome。
+        let rows =
+            crate::plugin_package::script_inventory::installed_script_update_check(&store, true)
+                .unwrap();
+        assert_eq!(rows.len(), 1, "one installed scheduled_task script");
+        let mapped: Vec<ScriptUpdateOutcome> = rows.into_iter().map(from_inventory).collect();
+        assert_eq!(mapped[0].id, id);
+        assert_eq!(mapped[0].current, version);
+        assert_eq!(mapped[0].latest, version);
+        assert_eq!(mapped[0].source_label, "bridge-source");
+        assert_eq!(
+            mapped[0].error, None,
+            "fresh approved install is decided, not undecided"
+        );
+        assert!(!mapped[0].available);
+        assert_eq!(
+            ScriptCheckAvailability::Ready(mapped),
+            ScriptCheckAvailability::Ready(vec![ScriptUpdateOutcome {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                current: version.to_owned(),
+                latest: version.to_owned(),
+                source_label: "bridge-source".to_owned(),
+                available: false,
+                error: None,
+            }])
+        );
+    }
 }
