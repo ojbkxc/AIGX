@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { CatalogRelease, PermissionSet, PluginInstall, PluginSource, VersionRecord } from '../../api/pluginCenter';
 import type { MagpieInventoryContract } from './MagpieInventory';
-import { comparePluginVersions, pluginGalleryRows } from './pluginGalleryRows';
+import type { MagpieCatalog } from '../../api/magpieCatalog';
+import { comparePluginVersions, magpieCatalogRows, pluginGalleryRows } from './pluginGalleryRows';
 
 const id = 'fixture-plugin';
 const sha256 = 'a'.repeat(64);
@@ -206,6 +207,65 @@ describe('pluginGalleryRows Magpie updates', () => {
       expect(byId.get(label)?.updatable, label).toBeUndefined();
     }
     expect(byId.get('prerelease-upgrade')?.updatable).toBe(true);
+  });
+});
+
+describe('magpie catalog projection', () => {
+  const catalog: MagpieCatalog = {
+    schema: 1,
+    source: 'magpie-community',
+    fetched_at_utc_ms: 1700000000000,
+    updated_at: null,
+    last_synced_at: null,
+    policy_revision: 1,
+    counts: { total: 2, official: 1, recommended: 0, community: 1, installable: 0 },
+    runtime: { available: false, reason: 'magpie_script_host_unavailable', message: null },
+    refreshing: false,
+    entries: [
+      {
+        id: 'weather', name: 'weather', label: 'Weather Tools', version: '1.2.0',
+        providers: ['weather-api'], source: 'magpie-official', selector: 'official/weather',
+        publisher: 'official', tier: 'official', kind: 'provider', installable: false,
+        unavailable_reason: null, repository: 'owner/weather', repository_url: 'https://github.com/owner/weather',
+        stars: 42, downloads: 1200, summary: { zh: '天气工具', en: 'Weather tools' }, icon_url: null,
+        blocked_reason: 'script_host_unavailable', aigx_install_supported: false,
+      },
+      {
+        id: 'feed', name: 'feed', label: 'Feed Reader', version: null,
+        providers: ['rss'], source: '', selector: null,
+        publisher: 'third-party', tier: 'community', kind: 'provider', installable: true,
+        unavailable_reason: null, repository: null, repository_url: null,
+        stars: 3, downloads: 5, summary: { en: 'Read feeds' }, icon_url: null,
+        blocked_reason: null, aigx_install_supported: false,
+      },
+    ],
+  };
+
+  it('maps real catalog entries with truthful installed=false and localized summary', () => {
+    const rows = magpieCatalogRows(catalog, 'en-US');
+    expect(rows.map(row => row.entryId)).toEqual(['weather', 'feed']);
+    expect(rows[0]).toMatchObject({
+      id: JSON.stringify(['magpie', 'magpie-official', 'weather']),
+      name: 'Weather Tools', description: 'Weather tools', ecosystem: 'magpie',
+      tier: 'official', trust: 'verified', installed: false, downloads: 1200, stars: 42,
+      version: '1.2.0', versions: ['1.2.0'],
+    });
+    expect(rows[1]).toMatchObject({
+      id: JSON.stringify(['magpie', 'magpie-community', 'feed']),
+      description: 'Read feeds', tier: 'community', installed: false,
+    });
+    expect(rows[1].trust).toBeUndefined();
+    expect(rows[0].searchTerms).toContain('weather-api');
+    expect(rows[0].searchTerms).toContain('https://github.com/owner/weather');
+    expect(rows[0].magpie?.blocked_reason).toBe('script_host_unavailable');
+  });
+
+  it('appends catalog rows to the unified provider gallery only for the provider group', () => {
+    const unified = pluginGalleryRows([], [], undefined, 'all', catalog, 'zh');
+    expect(unified.filter(row => row.ecosystem === 'magpie')).toHaveLength(2);
+    expect(unified.find(row => row.entryId === 'weather')?.description).toBe('天气工具');
+    const scheduled = pluginGalleryRows([], [], undefined, 'scheduled_task', catalog, 'zh');
+    expect(scheduled.filter(row => row.ecosystem === 'magpie')).toHaveLength(0);
   });
 });
 

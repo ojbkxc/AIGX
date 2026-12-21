@@ -1,5 +1,5 @@
 import { expect, loginAsAdmin, loginAsUser, test } from './fixtures';
-import { emptyPluginState, installPluginMock } from './pluginFixtures';
+import { emptyMagpieCatalog, emptyPluginState, installPluginMock } from './pluginFixtures';
 
 // Browser navigation contracts only: these are local API fixtures, not evidence
 // that any upstream package, supplier account or customer route actually works.
@@ -75,7 +75,30 @@ test('customer direct links to plugin management never load private plugin data'
 
 test('Magpie is a source filter in the same admin installation workspace', async ({ page }) => {
   await loginAsAdmin(page);
-  await installPluginMock(page, emptyPluginState());
+  const state = emptyPluginState();
+  state.magpieCatalog = {
+    ...emptyMagpieCatalog(),
+    counts: { total: 2, official: 1, recommended: 0, community: 1, installable: 0 },
+    entries: [
+      {
+        id: 'weather', name: 'weather', label: 'Weather Tools', version: '1.2.0',
+        providers: ['weather-api'], source: 'magpie-official', selector: 'official/weather',
+        publisher: 'official', tier: 'official', kind: 'provider', installable: false,
+        unavailable_reason: null, repository: 'owner/weather', repository_url: 'https://github.com/owner/weather',
+        stars: 42, downloads: 1200, summary: { zh: '天气工具', en: 'Weather tools' }, icon_url: null,
+        blocked_reason: 'script_host_unavailable', aigx_install_supported: false,
+      },
+      {
+        id: 'third', name: 'third', label: 'Third Party', version: '0.2.0',
+        providers: [], source: 'magpie-community', selector: null,
+        publisher: 'third-party', tier: 'community', kind: 'provider', installable: true,
+        unavailable_reason: null, repository: null, repository_url: null,
+        stars: 1, downloads: 0, summary: { en: 'Third party plugin' }, icon_url: null,
+        blocked_reason: null, aigx_install_supported: false,
+      },
+    ],
+  };
+  await installPluginMock(page, state);
   const writes: string[] = [];
   page.on('request', request => {
     if (new URL(request.url()).pathname.startsWith('/api/plugins/') && request.method() !== 'GET')
@@ -85,11 +108,17 @@ test('Magpie is a source filter in the same admin installation workspace', async
   await expect(page).toHaveURL(/\/plugin-installations\?ecosystem=magpie$/);
   await expect(page.getByRole('heading', { level: 1, name: '插件安装管理' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Magpie', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  const magpie = page.getByRole('region', { name: 'Magpie 软件包' });
-  await expect(magpie.getByRole('status')).toContainText('当前部署未提供 Magpie 软件包管理');
-  await expect(magpie.getByRole('button')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Weather Tools' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Third Party' })).toBeVisible();
+  await page.getByRole('button', { name: 'Weather Tools' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Weather Tools' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '安装并运行' })).toBeDisabled();
+  await expect(dialog).toContainText('AIGX 当前未启用 Magpie 脚本宿主，目录可浏览/筛选，安装运行待宿主接入。');
+  await expect(dialog).toContainText('weather-api');
+  await dialog.getByRole('button', { name: '关闭' }).click();
   await page.getByRole('button', { name: 'Agent2API', exact: true }).click();
-  await expect(magpie).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Weather Tools' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: '插件源', exact: true })).toBeVisible();
   expect(writes).toEqual([]);
 });

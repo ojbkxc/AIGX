@@ -2,7 +2,13 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PluginProviderGallery, type PluginProviderGalleryRow } from './PluginProviderGallery'
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }) }))
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, fallbackOrOptions?: unknown) => (
+      typeof fallbackOrOptions === 'string' ? fallbackOrOptions : key
+    ),
+  }),
+}))
 afterEach(cleanup)
 
 const rows: PluginProviderGalleryRow[] = [
@@ -112,6 +118,34 @@ describe('PluginProviderGallery', () => {
     expect(within(status).queryByRole('option', { name: '未安装' })).toBeNull()
     expect(status).toHaveProperty('value', 'all')
     expect(screen.getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('uses authoritative Magpie counts and sorts by real downloads or stars', () => {
+    const magpieRows: PluginProviderGalleryRow[] = [
+      { id: 'magpie:a', name: 'Low Downloads', ecosystem: 'magpie', tier: 'official', installed: false, downloads: 5, stars: 50 },
+      { id: 'magpie:b', name: 'High Downloads', ecosystem: 'magpie', tier: 'recommended', installed: false, downloads: 90, stars: 1 },
+    ]
+    render(
+      <PluginProviderGallery
+        rows={[...rows.slice(0, 2), ...magpieRows]}
+        ecosystem="magpie"
+        ecosystemCounts={{ magpie: 658 }}
+        tierCountsByScope={{ magpie: { official: 66, recommended: 12, community: 592 } }}
+      />,
+    )
+    expect(within(screen.getByRole('group', { name: '按生态来源筛选' })).getByRole('button', { name: /^Magpie/ }).textContent).toContain('658')
+    const tierGroup = screen.getByRole('group', { name: 'Magpie 来源分级' })
+    expect(within(tierGroup).getAllByRole('button').map(button => button.textContent)).toEqual([
+      '全部2', 'Magpie 官方66', 'Magpie 推荐12', 'Magpie 社区592',
+    ])
+    const sort = screen.getByRole('combobox', { name: '插件排序' })
+    fireEvent.change(sort, { target: { value: 'downloads' } })
+    expect(screen.getAllByRole('listitem')[0].textContent).toContain('High Downloads')
+    fireEvent.change(sort, { target: { value: 'stars' } })
+    expect(screen.getAllByRole('listitem')[0].textContent).toContain('Low Downloads')
+    fireEvent.click(within(tierGroup).getByRole('button', { name: /Magpie 官方/ }))
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('Low Downloads')).toBeTruthy()
   })
 
 })

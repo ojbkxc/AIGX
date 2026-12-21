@@ -278,8 +278,58 @@ export type PluginMockState = {
   routeNetwork: { route_version: number; runner_ready: boolean; channels: Json[]; models: Json[] } | null;
   routeHistories: Record<string, Json>;
   taskGrants: { grants: Record<string, boolean>; grantedTasks: string[] } | null;
+  magpieCatalog: MagpieCatalogMock | null;
   nextSerial: number;
 };
+
+export type MagpieCatalogMock = {
+  schema: 1;
+  source: string;
+  fetched_at_utc_ms: number;
+  updated_at: string | null;
+  last_synced_at: string | null;
+  policy_revision: number;
+  counts: { total: number; official: number; recommended: number; community: number; installable: number };
+  runtime: { available: boolean; reason: string; message?: string };
+  refreshing?: boolean;
+  entries: Array<{
+    id: string;
+    name: string;
+    label: string;
+    version: string | null;
+    providers: string[];
+    source: string;
+    selector: string | null;
+    publisher: 'official' | 'recommended' | 'third-party';
+    tier: 'official' | 'recommended' | 'community';
+    kind: string;
+    installable: boolean;
+    unavailable_reason: string | null;
+    repository: string | null;
+    repository_url: string | null;
+    stars: number;
+    downloads: number;
+    summary: { zh?: string; en?: string };
+    icon_url: string | null;
+    blocked_reason: string | null;
+    aigx_install_supported: boolean;
+  }>;
+};
+
+export function emptyMagpieCatalog(): MagpieCatalogMock {
+  return {
+    schema: 1,
+    source: 'magpie-community',
+    fetched_at_utc_ms: 1700000000000,
+    updated_at: null,
+    last_synced_at: null,
+    policy_revision: 1,
+    counts: { total: 0, official: 0, recommended: 0, community: 0, installable: 0 },
+    runtime: { available: false, reason: 'magpie_script_host_unavailable', message: 'script host disabled' },
+    refreshing: false,
+    entries: [],
+  };
+}
 
 export const INSTANCE_ID = '00000000-0000-4000-8000-000000000099';
 
@@ -303,6 +353,7 @@ export function emptyPluginState(): PluginMockState {
     routeNetwork: null,
     routeHistories: {},
     taskGrants: null,
+    magpieCatalog: null,
     nextSerial: 1,
   };
 }
@@ -423,6 +474,15 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const method = request.method();
+
+    /* ── 喜鹊（Magpie）插件目录 ── */
+    if (path === '/api/plugins/magpie/catalog') {
+      if (method === 'GET') return ok(route, state.magpieCatalog ?? emptyMagpieCatalog());
+      return fail(route, 405, 'method not allowed');
+    }
+    if (path === '/api/plugins/magpie/catalog/refresh' && method === 'POST') {
+      return ok(route, state.magpieCatalog ?? emptyMagpieCatalog());
+    }
 
     /* ── 离线来源证据 ── */
     if (path === '/api/plugins/package/source-match' && method === 'POST') {
