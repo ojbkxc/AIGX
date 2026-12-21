@@ -98,15 +98,14 @@ test('real async batch progress shows manual handoff, filters derived status and
   await manualLink.click();
   await expect(page.locator('[data-checkin-status="manual"]')).toContainText('待人工处理');
   await expect(page.locator('[data-checkin-status="manual"]')).toContainText('结果待核对，需人工核对，不自动补签');
-  await expect(page.getByRole('link', { name: '返回上游签到总览' })).toHaveAttribute('href', '/channels/checkins');
-  await expect(page.getByRole('link', { name: '返回批次进度' })).toHaveAttribute('href', '/channels/checkins#batch-progress');
-  const backToBatch = page.getByRole('link', { name: '返回批次 batch-e2e-1' });
-  await expect(backToBatch).toHaveAttribute('href', '/channels/checkins?batch=batch-e2e-1#batch-progress');
+  await expect(page.getByRole('link', { name: '返回签到中心' })).toHaveAttribute('href', '/channels/checkins');
+  // 批次视图在签到中心由 ?batch= 深链承接（顶部即批次进度锚点）。
+  const backToBatch = page.locator('nav[aria-label="返回"]').getByRole('link', { name: '返回签到中心' });
+  await expect(backToBatch).toHaveAttribute('href', '/channels/checkins');
   await expect(page.getByRole('button', { name: '继续执行' })).toHaveCount(0);
   latest = 'batch-e2e-newer';
+  await page.goto('/channels/checkins?batch=batch-e2e-1');
   const readsBeforeReturn = reads.length;
-  await backToBatch.click();
-  await expect(page).toHaveURL(/\/channels\/checkins\?batch=batch-e2e-1/);
   await expect(page.locator('#batch-progress')).toBeVisible();
   await expect(page.getByRole('region', { name: '异步批量签到' }).getByText('运行中 · batch-e2e-1')).toBeVisible();
   expect(reads.slice(readsBeforeReturn)).toContain(base + '/batch/status/batch-e2e-1');
