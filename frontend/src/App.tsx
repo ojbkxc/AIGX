@@ -20,6 +20,7 @@ const OnboardingWizard = lazyPage(() => import('./components/OnboardingWizard'))
 
 import { PLUGIN_PAGES } from './lib/pluginStatus';
 import { checkinBatchMonitor } from './api/checkinBatchMonitor';
+// /scheduled-tasks 的重定向仍用此常量（#4 改独立页时会替换）
 import { MAINTENANCE_SETTINGS_PATH } from './lib/settings-navigation';
 const { AUTH } = STORAGE_KEYS;
 const QUOTA_CONVERSION_ROUTES = new Set(['/', '/dashboard', '/keys', '/logs', '/profile', '/users', '/products']);
@@ -99,6 +100,7 @@ const PluginCompatibilityMatrix = lazyPage(() => import('./pages/PluginCompatibi
 // 插件工作区（旧六类 rail 壳，用户反馈交互割裂）：仅保留为兼容重定向，不再渲染。
 // 新入口统一为 A2A「插件」单页（pages/plugins）。
 const PluginsPage = lazyPage(() => import('./pages/plugins'));
+const Maintenance = lazyPage(() => import('./pages/Maintenance'));
 const PluginSystemCompatibility = lazyPage(() => import('./pages/PluginSystemCompatibility'));
 
 /** 旧 /plugin-workspace[/:rail] → /plugins（:rail 透传为 ?rail=，便于直达对应视图） */
@@ -304,8 +306,9 @@ export default function App(): JSX.Element {
             <Route path="/agent" element={<Agent />} />
             <Route path="/tools" element={<ToolsPage />} />
           </Route>
-          {/* 旧自动维护入口：目标仍通过系统设置的管理员守卫。 */}
-          <Route path="/maintenance" element={<Navigate to={MAINTENANCE_SETTINGS_PATH} replace />} />
+          {/* 自动维护：A2A 侧栏「诊断 → 自动维护」独立可达页（pages/Maintenance.tsx）；
+              单页维护面板在设置「关于与更新 → 自动维护」区块仍就地可看。 */}
+          <Route path="/maintenance" element={<AdminRoute><Maintenance /></AdminRoute>} />
           {/* 限流：已并入系统设置「限流」Tab，旧路由重定向防书签失效 */}
           <Route path="/limit" element={<Navigate to="/settings?tab=limit" replace />} />
           {/* 上游签到独立管理页，保留原签到书签。 */}
