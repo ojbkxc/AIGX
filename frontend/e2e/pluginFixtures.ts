@@ -173,6 +173,7 @@ export type TaskJobMock = {
   cronExpression: string;
   timezone: string;
   timeoutSeconds: number;
+  proxyId?: string;
   enabled: boolean;
   values: Record<string, unknown>;
   savedSecrets: Record<string, boolean>;
@@ -182,6 +183,7 @@ export type TaskJobMock = {
   lastStatus: string | null;
   lastDurationMs: number | null;
   lastError: string | null;
+  lastFailureCode?: string | null;
   createdAt: number;
   updatedAt: number;
 };
