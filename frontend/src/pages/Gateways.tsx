@@ -11,7 +11,7 @@ import './Gateways.css';
 // 显示的，避免首次进入多一次 chunk 往返。
 const Diagnostics = lazy(() => import('./Diagnostics'));
 const PluginAccountPreEnrollments = lazy(() => import('./PluginAccountPreEnrollments'));
-const PluginProviderAccounts = lazy(() => import('./PluginProviderAccounts'));
+const PluginAccountsPage = lazy(() => import('./accounts/PluginAccountsPage'));
 
 /**
  * 供应渠道 —— 供应渠道 / 健康与熔断 / 插件账号预登记 / 插件账号。
@@ -61,8 +61,8 @@ export default function Gateways(): JSX.Element {
         items={[
           { key: 'providers', label: t('供应渠道') },
           { key: 'health', label: t('健康与熔断') },
-          { key: 'plugin-accounts', label: t('插件账号预登记') },
-          { key: 'provider-accounts', label: t('插件账号') },
+          { key: 'plugin-accounts', label: t('模型审核') },
+          { key: 'provider-accounts', label: t('账号') },
         ]}
         panels={{
           providers: (
@@ -85,7 +85,7 @@ export default function Gateways(): JSX.Element {
           ),
           'provider-accounts': (
             <Suspense fallback={<SkeletonList rows={4} />}>
-              <PluginProviderAccounts />
+              <PluginAccountsPage />
             </Suspense>
           ),
         }}
