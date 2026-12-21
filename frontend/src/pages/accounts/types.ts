@@ -99,6 +99,8 @@ export type Dispatch = {
 export type Account = {
   id: string;
   pre_enroll_account_id?: string | null;
+  /** 管理员备注名（后端仅在设置过时返回该字段）。 */
+  label?: string | null;
   tenant_id: string;
   channel_id: string;
   provider: string;
@@ -111,6 +113,13 @@ export type Account = {
   login_session: Session | null;
   created_at_ms: number;
   updated_at_ms: number;
+};
+export type BatchActionKind = 'enable' | 'disable' | 'revoke';
+export type BatchItemOutcome = {
+  id: string;
+  ok: boolean;
+  account?: Account;
+  error?: string;
 };
 export type PreEnrollment = {
   id: string;
@@ -301,6 +310,19 @@ export function isDispatch(value: unknown, accountId: string): value is Dispatch
     integer(row.generation, 1);
 }
 
+// Label charset rule shared by the validator (kept out of a regex literal so
+// lint's no-control-regex guard stays quiet).
+function hasControlChars(value: string): boolean {
+  return Array.from(value).some(ch => {
+    const code = ch.charCodeAt(0);
+    return (code < 32 && ch !== '	') || (code >= 127 && code <= 159);
+  });
+}
+
+export function isAccountLabel(value: string): boolean {
+  return value.length > 0 && value.length <= 64 && !hasControlChars(value);
+}
+
 export function isAccount(value: unknown): value is Account {
   const row = object(value);
   if (!row) return false;
@@ -310,6 +332,7 @@ export function isAccount(value: unknown): value is Account {
       typeof channelId !== 'string' || !SLUG.test(channelId) ||
       typeof provider !== 'string' || !PROVIDER_ID.test(provider) ||
       (row.pre_enroll_account_id != null && (typeof row.pre_enroll_account_id !== 'string' || !UUID.test(row.pre_enroll_account_id))) ||
+      (row.label != null && (typeof row.label !== 'string' || !isAccountLabel(row.label))) ||
       !isSourceEvidence(row.source_lock) || !integer(revision, 1) || !integer(generation, 1) ||
       !['pending_login', 'active', 'disabled', 'revoked'].includes(String(row.status)) ||
       !isCredential(row.credential) || !isDispatch(row.dispatch, id) ||

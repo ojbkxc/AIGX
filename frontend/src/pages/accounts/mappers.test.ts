@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  credentialView, expiryState, formatDateTime, groupByProvider, matchesAccount,
-  rowsByProvider, sourceLabel, statusCounts,
+  credentialView, displayName, expiryState, formatDateTime, groupByProvider, matchesAccount,
+  moveWithinProviderGroup, rowsByProvider, selectionSummary, sourceLabel, statusCounts,
 } from './mappers';
 import { isAccount, isLoginMethod, isPreEnrollment, readAccountList } from './types';
 
@@ -124,5 +124,42 @@ describe('runtime validators', () => {
     const method = { method_index: 0, kind: 'api', label: 'API', prompts: [{ key: '__proto__', label: 'x', placeholder: '', secret: true, optional: false }] };
     expect(isLoginMethod(method)).toBe(false);
     expect(isLoginMethod({ method_index: 0, kind: 'api', label: 'API', prompts: [{ key: 'token', label: 'Token', placeholder: '', secret: true, optional: false }] })).toBe(true);
+  });
+});
+
+describe('displayName', () => {
+  it('prefers the admin label and falls back to the source lock', () => {
+    expect(displayName({ label: '  主力  ', source_lock: lock })).toBe('主力');
+    expect(displayName({ label: null, source_lock: lock })).toBe('agent2api-wasm-codearts · 0.1.0');
+    expect(displayName({ label: undefined, source_lock: lock })).toBe('agent2api-wasm-codearts · 0.1.0');
+  });
+});
+
+describe('moveWithinProviderGroup', () => {
+  const ordered = [
+    { id: 'a', provider: 'CodeArts' },
+    { id: 'b', provider: 'CodeArts' },
+    { id: 'c', provider: 'WB' },
+    { id: 'd', provider: 'CodeArts' },
+  ];
+  it('swaps with the adjacent account inside the same provider group', () => {
+    expect(moveWithinProviderGroup(ordered, 'b', -1)).toEqual(['b', 'a', 'c', 'd']);
+    expect(moveWithinProviderGroup(ordered, 'a', 1)).toEqual(['b', 'a', 'c', 'd']);
+    // 组内最后一行不能再下移（WB 在中间不算同组邻居）
+    expect(moveWithinProviderGroup(ordered, 'd', 1)).toBeNull();
+    expect(moveWithinProviderGroup(ordered, 'c', -1)).toBeNull();
+  });
+  it('returns null for unknown ids', () => {
+    expect(moveWithinProviderGroup(ordered, 'zz', 1)).toBeNull();
+  });
+});
+
+describe('selectionSummary', () => {
+  const visible = [{ id: 'a' }, { id: 'b' }];
+  it('reports all/some/none selection states', () => {
+    expect(selectionSummary(visible, new Set())).toEqual({ allPicked: false, somePicked: false });
+    expect(selectionSummary(visible, new Set(['a']))).toEqual({ allPicked: false, somePicked: true });
+    expect(selectionSummary(visible, new Set(['a', 'b']))).toEqual({ allPicked: true, somePicked: false });
+    expect(selectionSummary([], new Set(['a']))).toEqual({ allPicked: false, somePicked: false });
   });
 });

@@ -5,15 +5,17 @@ import Button from '../../components/ui/Button';
 import Skeleton from '../../components/ui/Skeleton';
 import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog';
 import {
-  cancelSession, failureBlockers, failureStatus, discoverLoginMethods, importCredential,
-  linkPrivateCatalog, listProviderAccounts, runAccountAction, startLogin, stepSession,
+  batchAccounts, cancelSession, failureBlockers, failureStatus, discoverLoginMethods, importCredential,
+  linkPrivateCatalog, listProviderAccounts, reorderAccounts, runAccountAction, startLogin,
+  stepSession, updateAccountLabel,
 } from './api';
-import { isLoginMethod, readAccountList, type Account } from './types';
+import { isLoginMethod, readAccountList, type Account, type BatchActionKind } from './types';
 import {
-  groupByProvider, matchesAccount, rowsByProvider, statusCounts,
+  displayName, groupByProvider, matchesAccount, moveWithinProviderGroup,
+  rowsByProvider, selectionSummary, statusCounts,
 } from './mappers';
-import ProviderAccountRail, { type RailValue } from './ProviderAccountRail';
 import AccountTable, { type RowActionHandlers } from './AccountTable';
+import AccountSettingsDialog from './AccountSettingsDialog';
 import AddAccountDialog from './AddAccountDialog';
 import LoginPanel, { type LoginPanelState } from './LoginPanel';
 import './accounts.css';
@@ -24,21 +26,30 @@ type LoadState =
   | { kind: 'error' }
   | { kind: 'ready'; accounts: Account[]; unsupported: Set<string> };
 
-/**
- * 「账号」页（`/channels?tab=provider-accounts`）—— 照 A2A v3.7.4 accounts 页的 IA：
- * 左提供商 rail + 账号列表（状态 / 凭据 / 到期 / 动作）+ 添加账号 + 登录面板。
- *
- * 数据全部来自 AIGX 真实接口 `/api/plugins/provider-accounts*`；AIGX 没有的
- * 能力（桌面启动 / 远端服务器 / Codex 切换 / 透支 / Token 用量）不渲染。
- */
 function loginMethodIndex(method: { method_index?: number }): number {
   return typeof method.method_index === 'number' ? method.method_index : 0;
 }
 
+const STATUS_FILTERS = [
+  { value: '', label: '全部' },
+  { value: 'active', label: '已授权' },
+  { value: 'pending_login', label: '待登录' },
+  { value: 'disabled', label: '已停用' },
+  { value: 'revoked', label: '已撤销' },
+] as const;
+
+/**
+ * 「账号」页（`/channels?tab=provider-accounts`）—— 照 A2A v3.7.4 accounts 页 1:1：
+ * 工具条（提供商 / 搜索 / 状态分段）+ 批量条（全选 / 批量启用·停用·撤销 / 折叠分组）+
+ * 按 provider 分带的账号表（选择 / 顺序 / 账号 / 状态 / 有效期 / 模型目录 / 操作）+
+ * 添加账号向导与账号设置弹窗。数据全部来自 AIGX 真实接口 `/api/plugins/provider-accounts*`；
+ * AIGX 没有的能力（代理 / 连接数 / 限流 / 余额 / 今日消耗 / 自定义分组 / 隐藏账号 /
+ * 列设置 / 导入导出 / 签到）不渲染、不伪造。
+ */
 export default function PluginAccountsPage() {
   const { t, i18n } = useTranslation();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
-  const [provider, setProvider] = useState<RailValue>('all');
+  const [provider, setProvider] = useState('');
   const [status, setStatus] = useState('');
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState(false);
@@ -46,6 +57,9 @@ export default function PluginAccountsPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [login, setLogin] = useState<LoginPanelState>({ kind: 'idle' });
+  const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const controller = useRef<AbortController | null>(null);
   const working = useRef(false);
   const reloadToken = useRef(0);
@@ -111,68 +125,112 @@ export default function PluginAccountsPage() {
   const accounts = useMemo(() => (state.kind === 'ready' ? state.accounts : []), [state]);
   const groups = useMemo(() => groupByProvider(accounts), [accounts]);
   const visible = useMemo(() => accounts.filter(account =>
-    matchesAccount(account, { provider: provider === 'all' ? undefined : provider, status, query })), [accounts, provider, status, query]);
+    matchesAccount(account, { provider: provider || undefined, status, query })), [accounts, provider, status, query]);
   const rows = useMemo(() => rowsByProvider(visible), [visible]);
   const counts = useMemo(() => statusCounts(visible), [visible]);
+  const selection = useMemo(() => selectionSummary(visible, selected), [visible, selected]);
+  const settingsAccount = useMemo(
+    () => accounts.find(account => account.id === settingsFor) ?? null,
+    [accounts, settingsFor],
+  );
 
-  const handlers: RowActionHandlers = {
-    onLogin: account => openLogin(account),
-    onRenew: account => void mutate(async signal => {
-      await runAccountAction(signal, account, 'renew');
-      return t('账号授权已续期，服务端凭据版本已更新。');
-    }),
-    onDisable: account => void mutate(async signal => {
-      await runAccountAction(signal, account, 'disable');
-      return t('账号已停用，新派发资格已取消。');
-    }),
-    onEnable: account => void mutate(async signal => {
-      await runAccountAction(signal, account, 'enable');
-      return t('账号已重新启用。');
-    }),
-    onRevoke: account => setConfirm({
-      title: t('撤销上游账号'),
+  const togglePick = (accountId: string, next: boolean) => {
+    setSelected(previous => {
+      const nextSet = new Set(previous);
+      if (next) nextSet.add(accountId);
+      else nextSet.delete(accountId);
+      return nextSet;
+    });
+  };
+
+  const setAllPicked = (ids: readonly string[], next: boolean) => {
+    setSelected(previous => {
+      const nextSet = new Set(previous);
+      for (const id of ids) {
+        if (next) nextSet.add(id);
+        else nextSet.delete(id);
+      }
+      return nextSet;
+    });
+  };
+
+  const toggleAllVisible = (next: boolean) => setAllPicked(visible.map(account => account.id), next);
+  const clearSelection = () => setSelected(new Set());
+
+  const move = (accountId: string, delta: -1 | 1) => {
+    const queue = moveWithinProviderGroup(accounts, accountId, delta);
+    if (!queue) return;
+    void mutate(async signal => {
+      await reorderAccounts(signal, queue);
+    });
+  };
+
+  const confirmRevoke = (account: Account) => setConfirm({
+    title: t('撤销上游账号'),
+    message: (
+      <>
+        <p>{t('撤销后将销毁服务端凭据并立即取消新派发资格，此操作不可恢复。')}</p>
+        <strong>{displayName(account)}</strong><br />
+        <strong>{account.channel_id} · {account.provider}</strong><br />
+        <code>{account.id}</code>
+      </>
+    ),
+    confirmText: t('撤销上游账号'),
+    danger: true,
+    onConfirm: () => {
+      setConfirm(null);
+      setSettingsFor(null);
+      void mutate(async signal => {
+        await runAccountAction(signal, account, 'revoke');
+        return t('账号已撤销，服务端凭据已销毁。');
+      });
+    },
+  });
+
+  const confirmBatch = () => {
+    const items = accounts.filter(account => selected.has(account.id));
+    if (!items.length) return;
+    setConfirm({
+      title: t('批量撤销'),
       message: (
         <>
-          <p>{t('撤销后将销毁服务端凭据并立即取消新派发资格，此操作不可恢复。')}</p>
-          <strong>{account.source_lock.id} · {account.source_lock.version}</strong><br />
-          <strong>{account.channel_id} · {account.provider}</strong><br />
-          <code>{account.id}</code>
+          <p>{t('将撤销 {{n}} 个账号：服务端凭据被销毁、取消新派发资格，且不可恢复。', { n: items.length })}</p>
+          <code>{items.map(account => displayName(account)).join('、')}</code>
         </>
       ),
-      confirmText: t('撤销上游账号'),
+      confirmText: t('批量撤销'),
       danger: true,
       onConfirm: () => {
         setConfirm(null);
-        void mutate(async signal => {
-          await runAccountAction(signal, account, 'revoke');
-          return t('账号已撤销，服务端凭据已销毁。');
-        });
+        runBatch('revoke', items);
       },
-    }),
-    onCancelLogin: account => {
-      if (account.login_session) void mutate(async signal => {
-        await cancelSession(signal, account, account.login_session!);
-        return t('登录会话已取消。');
-      });
-    },
-    onLinkCatalog: account => setConfirm({
-      title: t('创建并关联模型目录'),
-      message: (
-        <>
-          <p>{t('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')}</p>
-          <strong>{account.source_lock.id} · {account.source_lock.version}</strong><br />
-          <strong>{account.channel_id} · {account.provider}</strong>
-        </>
-      ),
-      confirmText: t('创建并关联模型目录'),
-      onConfirm: () => {
-        setConfirm(null);
-        void mutate(async signal => {
-          await linkPrivateCatalog(signal, account);
-          return t('已关联新的私有模型目录，未发布模型。');
-        });
-      },
-    }),
+    });
+  };
+
+  const runBatch = (action: BatchActionKind, items: Account[]) => {
+    void mutate(async signal => {
+      const outcomes = await batchAccounts(
+        signal,
+        action,
+        items.map(item => ({ id: item.id, expectedRevision: item.revision })),
+      );
+      const ok = outcomes.filter(row => row.ok).length;
+      const failed = outcomes.length - ok;
+      const failedNames = outcomes.filter(row => !row.ok).map(row => row.id);
+      if (failed === 0) {
+        clearSelection();
+        return t('批量操作完成：{{n}} 个账号已处理。', { n: ok });
+      }
+      return t('批量操作完成：{{ok}} 个成功，{{failed}} 个失败（{{names}}）。', { ok, failed, names: failedNames.join('、') });
+    });
+  };
+
+  const saveLabel = (account: Account, label: string) => {
+    void mutate(async signal => {
+      await updateAccountLabel(signal, account, label.trim() === '' ? null : label.trim());
+      setSettingsFor(null);
+      return t('备注名已保存。');
+    });
   };
 
   const closeLogin = () => setLogin({ kind: 'idle' });
@@ -260,11 +318,11 @@ export default function PluginAccountsPage() {
   const loginPanelFor = (account: Account): JSX.Element | null => {
     if (state.kind !== 'ready') return null;
     const session = account.login_session;
-    const selected = login.kind === 'picking' && login.accountId === account.id &&
+    const selectedLogin = login.kind === 'picking' && login.accountId === account.id &&
       login.revision === account.revision && login.generation === account.generation;
     const discovering = login.kind === 'discovering' && login.accountId === account.id;
     const errored = login.kind === 'error' && login.accountId === account.id;
-    if (!session && !selected && !discovering && !errored) return null;
+    if (!session && !selectedLogin && !discovering && !errored) return null;
     return (
       <LoginPanel
         accountId={account.id}
@@ -280,8 +338,39 @@ export default function PluginAccountsPage() {
     );
   };
 
+  const handlers: RowActionHandlers = {
+    onLogin: account => openLogin(account),
+    onRenew: account => void mutate(async signal => {
+      await runAccountAction(signal, account, 'renew');
+      return t('账号授权已续期，服务端凭据版本已更新。');
+    }),
+    onRevoke: account => confirmRevoke(account),
+    onCancelLogin: account => {
+      if (account.login_session) void mutate(async signal => {
+        await cancelSession(signal, account, account.login_session!);
+        return t('登录会话已取消。');
+      });
+    },
+    onToggleStatus: (account, nextEnabled) => void mutate(async signal => {
+      await runAccountAction(signal, account, nextEnabled ? 'enable' : 'disable');
+      return nextEnabled ? t('账号已重新启用。') : t('账号已停用，新派发资格已取消。');
+    }),
+    onSettings: account => setSettingsFor(account.id),
+    onTogglePick: togglePick,
+    onMove: move,
+    onToggleGroup: target => {
+      setCollapsed(previous => {
+        const nextSet = new Set(previous);
+        if (nextSet.has(target)) nextSet.delete(target);
+        else nextSet.add(target);
+        return nextSet;
+      });
+    },
+  };
+
+  const allCollapsed = rows.length > 0 && rows.every(row => collapsed.has(row.provider));
   const locale = i18n.language || 'zh';
-  const emptyReason = provider !== 'all' || status || query;
+  const filterActive = provider !== '' || status !== '' || query.trim() !== '';
 
   return (
     <section className="pa-page" aria-label={t('插件账号')}>
@@ -300,7 +389,81 @@ export default function PluginAccountsPage() {
         </div>
       </header>
 
+      <div className="pa-filters">
+        <select className="pa-input pa-status-filter" aria-label={t('按提供商筛选')}
+          value={provider} onChange={event => setProvider(event.target.value)}>
+          <option value="">{t('全部（{{n}}）', { n: accounts.length })}</option>
+          {groups.map(group => (
+            <option key={group.provider} value={group.provider}>
+              {group.provider}（{group.total}）
+            </option>
+          ))}
+        </select>
+        <label className="pa-search">
+          <Search size={14} aria-hidden />
+          <input
+            value={query}
+            placeholder={t('账号名 / 渠道 / 租户 / 来源')}
+            aria-label={t('搜索账号')}
+            onChange={event => setQuery(event.target.value)}
+          />
+        </label>
+        <div className="pa-segments" role="group" aria-label={t('按状态筛选')}>
+          {STATUS_FILTERS.map(item => (
+            <button key={item.value} type="button"
+              className="pa-segment" aria-pressed={status === item.value}
+              onClick={() => setStatus(item.value)}>
+              {t(item.label)}
+              {item.value === '' ? <span aria-hidden>{counts.all}</span>
+                : <span aria-hidden>{counts[item.value as keyof typeof counts]}</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div role="status" aria-live="polite" className="pa-notice">{notice}</div>
+
+      {state.kind === 'ready' && (selection.somePicked || selected.size > 0) && (
+        <div className="pa-batch" role="group" aria-label={t('批量操作')}>
+          <label className="pa-batch-all">
+            <input
+              type="checkbox"
+              checked={selection.allPicked}
+              ref={node => { if (node) node.indeterminate = selection.somePicked; }}
+              disabled={visible.length === 0 || pending}
+              aria-label={t('选择当前显示的账号')}
+              onChange={event => toggleAllVisible(event.target.checked)}
+            />
+            <span>{t('已选 {{n}} / 共 {{total}} 个', { n: selected.size, total: accounts.length })}</span>
+          </label>
+          <Button size="xs" variant="ghost" disabled={pending} onClick={clearSelection}>{t('取消选择')}</Button>
+          {filterActive && (
+            <Button size="xs" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setQuery(''); }}>
+              {t('清除筛选')}
+            </Button>
+          )}
+          <div className="pa-batch-actions">
+            <Button size="xs" variant="outline"
+              title={allCollapsed ? t('展开全部分组') : t('折叠全部分组（只留组头）')}
+              disabled={rows.length === 0}
+              onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(rows.map(row => row.provider)))}>
+              {allCollapsed ? t('展开') : t('折叠')}
+            </Button>
+            <Button size="xs" variant="outline" disabled={pending || selected.size === 0}
+              onClick={() => runBatch('enable', accounts.filter(account => selected.has(account.id)))}>
+              {t('批量启用')}
+            </Button>
+            <Button size="xs" variant="outline" disabled={pending || selected.size === 0}
+              onClick={() => runBatch('disable', accounts.filter(account => selected.has(account.id)))}>
+              {t('批量停用')}
+            </Button>
+            <Button size="xs" variant="danger" disabled={pending || selected.size === 0}
+              onClick={() => confirmBatch()}>
+              {t('批量撤销')}
+            </Button>
+          </div>
+        </div>
+      )}
 
       {state.kind === 'loading' && (
         <div className="pa-loading"><Skeleton height={90} /><Skeleton height={90} /><Skeleton height={90} /></div>
@@ -314,59 +477,33 @@ export default function PluginAccountsPage() {
       )}
 
       {state.kind === 'ready' && (
-        <div className="pa-layout">
-          <aside className="pa-rail-col">
-            <ProviderAccountRail
-              groups={groups}
-              total={accounts.length}
-              active={provider}
-              onChange={setProvider}
-              busy={pending}
-            />
-          </aside>
-          <div className="pa-main">
-            <div className="pa-filters">
-              <label className="pa-search">
-                <Search size={14} aria-hidden />
-                <input
-                  value={query}
-                  placeholder={t('搜索渠道 / 租户 / 来源')}
-                  aria-label={t('搜索账号')}
-                  onChange={event => setQuery(event.target.value)}
-                />
-              </label>
-              <select className="pa-input pa-status-filter" aria-label={t('按状态筛选')}
-                value={status} onChange={event => setStatus(event.target.value)}>
-                <option value="">{t('全部状态')}</option>
-                <option value="active">{t('已授权')}</option>
-                <option value="pending_login">{t('待登录')}</option>
-                <option value="disabled">{t('已停用')}</option>
-                <option value="revoked">{t('已撤销')}</option>
-              </select>
-            </div>
-
-            {accounts.length === 0 ? (
-              <div className="pa-empty">
-                <p>{t('暂无插件上游账号。')}</p>
-                <Button size="sm" onClick={() => setAddOpen(true)}>{t('添加账号')}</Button>
-              </div>
-            ) : visible.length === 0 ? (
-              <p className="pa-empty" role="status">
-                {emptyReason ? t('没有匹配当前筛选的账号。') : t('暂无插件上游账号。')}
-              </p>
-            ) : (
-              <AccountTable
-                rows={rows}
-                counts={counts}
-                pending={pending}
-                locale={locale}
-                handlers={handlers}
-                loginPanelFor={loginPanelFor}
-                unsupported={state.unsupported}
-              />
+        accounts.length === 0 ? (
+          <div className="pa-empty">
+            <p>{t('暂无账号，请点击右上角「添加账号」')}</p>
+            <Button size="sm" onClick={() => setAddOpen(true)}>{t('添加账号')}</Button>
+          </div>
+        ) : visible.length === 0 ? (
+          <div className="pa-empty" role="status">
+            <p>{t('当前筛选条件下没有账号')}</p>
+            {filterActive && (
+              <Button size="sm" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setQuery(''); }}>
+                {t('清除筛选')}
+              </Button>
             )}
           </div>
-        </div>
+        ) : (
+          <AccountTable
+            rows={rows}
+            counts={counts}
+            pending={pending}
+            locale={locale}
+            handlers={handlers}
+            loginPanelFor={loginPanelFor}
+            unsupported={state.unsupported}
+            selected={selected}
+            collapsed={collapsed}
+          />
+        )
       )}
 
       <AddAccountDialog
@@ -377,6 +514,32 @@ export default function PluginAccountsPage() {
           setNotice(message);
           refresh();
         }}
+      />
+      <AccountSettingsDialog
+        account={settingsAccount}
+        pending={pending}
+        onClose={() => setSettingsFor(null)}
+        onSaveLabel={saveLabel}
+        onRevoke={account => confirmRevoke(account)}
+        onLinkCatalog={account => setConfirm({
+          title: t('创建并关联模型目录'),
+          message: (
+            <>
+              <p>{t('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')}</p>
+              <strong>{displayName(account)}</strong><br />
+              <strong>{account.channel_id} · {account.provider}</strong>
+            </>
+          ),
+          confirmText: t('创建并关联模型目录'),
+          onConfirm: () => {
+            setConfirm(null);
+            setSettingsFor(null);
+            void mutate(async signal => {
+              await linkPrivateCatalog(signal, account);
+              return t('已关联新的私有模型目录，未发布模型。');
+            });
+          },
+        })}
       />
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
     </section>
