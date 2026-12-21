@@ -68,15 +68,17 @@ test.describe('IA 整合 · 侧栏与路由', () => {
     await loginAsAdmin(page, { sessions: [] });
   });
 
-  test('侧栏已整合：A2A 五分组，无账号池旧入口，保留账号/用户管理/设置/模型管理', async ({ page, pageErrors }) => {
+  test('侧栏已整合：A2A 四分组，五个业务入口收进插件页六子 tab，保留用户管理/设置/模型管理/插件', async ({ page, pageErrors }) => {
     await page.goto('/');
     await expect(page.locator('.main-content')).toBeVisible();
 
     const nav = sidebar(page);
-    for (const gone of ['渠道与账号池', '账号池']) {
+    // 账号 / 签到中心 / 路由 / 定时任务 / 自动维护 / 兼容矩阵 / MCP & Skills
+    // 已归入插件页六子 tab 或运维工作区子导航，外层侧栏不再列出。
+    for (const gone of ['渠道与账号池', '账号池', '账号', '签到中心', '路由', '定时任务', '自动维护', '兼容矩阵', 'MCP & Skills']) {
       await expect(nav.getByRole('link', { name: gone, exact: true })).toHaveCount(0);
     }
-    for (const kept of ['账号', '用户管理', '设置', '模型管理', '签到中心', '定时任务', '自动维护']) {
+    for (const kept of ['用户管理', '设置', '模型管理', '插件', '网关 Key']) {
       await expect(nav).toContainText(kept);
     }
 
