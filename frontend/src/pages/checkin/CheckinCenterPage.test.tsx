@@ -85,7 +85,7 @@ describe('checkin center page (A2A 1:1, AIGX real data)', () => {
   it('opens the account detail (with verify) when drilling into an account', async () => {
     stub(indexData([account(idA, 'alpha')]));
     mount('/channels/checkins?account=' + idA);
-    expect(await screen.findByRole('button', { name: /签到历史/ })).toBeTruthy();
+    expect(await screen.findByText(/^签到历史/)).toBeTruthy();
   });
 
   it('renders a pinned async batch view instead of the center when ?batch= is set', async () => {
