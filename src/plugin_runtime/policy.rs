@@ -211,7 +211,11 @@ impl OriginRule {
                 "origin host is local, private or reserved",
             ));
         }
-        if is_wildcard_shared_suffix(&host) {
+        // Exact origins pin one concrete host, so registrable domains under a
+        // shared suffix (e.g. api.trae.com.cn) are safe; only the bare shared
+        // suffix itself stays rejected. Wildcard suffixes keep the strict
+        // `is_wildcard_shared_suffix` check below.
+        if SHARED_HOST_SUFFIXES.contains(&host.as_str()) {
             return Err(PolicyError::new(
                 "origin host is a shared multi-tenant suffix",
             ));
@@ -1171,6 +1175,13 @@ fn validate_provider_capabilities(requires: &[String]) -> Result<(), PolicyError
 
 /// Provider-id, capability and native-helper restrictions from the A2A
 /// v3.7.4 manifest contract (`wasm/manifest.rs`).
+fn desktop_credentials_helper_matches_provider(helper_provider: &str, provider_id: &str) -> bool {
+    helper_provider == provider_id
+        || provider_id
+            .strip_prefix(helper_provider)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
 fn validate_provider_helpers(
     provider_id: &str,
     requires: &[String],
@@ -1195,7 +1206,9 @@ fn validate_provider_helpers(
         }
         if let Some(rest) = helper.strip_prefix("desktop.credentials.") {
             let helper_provider = rest.strip_suffix(".v1").unwrap_or("");
-            if helper_provider.is_empty() || helper_provider != provider_id {
+            if helper_provider.is_empty()
+                || !desktop_credentials_helper_matches_provider(helper_provider, provider_id)
+            {
                 return Err(PolicyError::new(
                     "desktop.credentials helper does not match the provider",
                 ));
@@ -1237,14 +1250,21 @@ fn validate_provider_helpers(
         ));
     }
     if has("desktop.credentials.v1") {
-        let expected = super::desktop_credentials::helper_id(provider_id);
-        if expected.is_none()
-            || !helpers
-                .iter()
-                .any(|helper| expected == Some(helper.as_str()))
-        {
+        // Provider matching is checked for every declared helper above. The
+        // host only implements readers for a subset of providers; unsupported
+        // helpers stay declared (so the plugin can install and use non-desktop
+        // login methods) and fail closed at call time.
+        let matching = helpers.iter().any(|helper| {
+            helper
+                .strip_prefix("desktop.credentials.")
+                .and_then(|rest| rest.strip_suffix(".v1"))
+                .is_some_and(|helper_provider| {
+                    desktop_credentials_helper_matches_provider(helper_provider, provider_id)
+                })
+        });
+        if !matching {
             return Err(PolicyError::new(
-                "desktop.credentials.v1 requires a provider-matching native helper supported by this host",
+                "desktop.credentials.v1 requires a provider-matching desktop.credentials helper",
             ));
         }
     }
@@ -1561,6 +1581,12 @@ mod tests {
             assert!(OriginRule::parse(raw).is_err(), "should reject {raw}");
         }
         assert!(OriginRule::parse("https://*.example.com").is_ok());
+        // Official A2A manifests pin exact hosts under a shared suffix
+        // (e.g. api.trae.com.cn); exact origins stay allowed while wildcard
+        // suffixes and the bare suffix remain rejected.
+        assert!(OriginRule::parse("https://api.trae.com.cn").is_ok());
+        assert!(OriginRule::parse("https://*.trae.com.cn").is_err());
+        assert!(OriginRule::parse("https://com.cn").is_err());
     }
 
     #[test]
@@ -1849,7 +1875,30 @@ mod tests {
                 &["desktop.credentials.kiro.v1", "desktop.refresh.kiro.v1"]
             )
         )
-        .is_err()); // kiro desktop.credentials reader is not wired in this host yet
+        .is_ok());
+        // Providers without a host desktop credential reader keep installing;
+        // the helper fails closed at call time.
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("commandcode"),
+            &original_wasm(&refresh, &["desktop.credentials.commandcode.v1"])
+        )
+        .is_ok());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("cline-free"),
+            &original_wasm(
+                &refresh,
+                &[
+                    "desktop.credentials.cline.v1",
+                    "desktop.refresh.cline-free.v1"
+                ]
+            )
+        )
+        .is_ok());
+        assert!(PermissionPolicy::provider_from_manifests(
+            &original_pack("commandcode"),
+            &original_wasm(&refresh, &["desktop.credentials.other.v1"])
+        )
+        .is_err());
         assert!(PermissionPolicy::provider_from_manifests(
             &original_pack("autoclaw"),
             &original_wasm(&native, &["desktop.refresh.autoclaw.v1"])

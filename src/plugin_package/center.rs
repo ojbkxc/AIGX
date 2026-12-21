@@ -46,7 +46,8 @@ pub(crate) const DEFAULT_SOURCES: [(&str, &str); 2] = [
 ];
 const MAX_SOURCES: usize = 32;
 const MAX_TRUSTED_KEYS: usize = 8;
-const MAX_INSTALLS: usize = 64;
+// Enough room for the full A2A official catalog plus the community feed.
+const MAX_INSTALLS: usize = 128;
 const MAX_VERSIONS_PER_PLUGIN: usize = 16;
 const MAX_PREVIEWS: usize = 128;
 const MAX_AUDIT: usize = 256;
