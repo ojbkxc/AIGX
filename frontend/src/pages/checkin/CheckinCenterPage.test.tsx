@@ -72,6 +72,20 @@ describe('checkin center page', () => {
     expect(await screen.findByText('暂无已开启定时签到的账号')).toBeTruthy();
   });
 
+  it.each(['history', 'records'])('restores the records tab and plugin filter from a %s detail link', async tab => {
+    const fetch = stub(indexData([account(idA, 'alpha'), account(idB, 'beta')]));
+    mount(`/channels/checkins?tab=${tab}&plugin=alpha&account=${idA}`);
+    const heading = await screen.findByRole('heading', { name: new RegExp(idA) });
+    expect(document.activeElement).toBe(heading);
+    const back = screen.getByRole('link', { name: '返回签到记录' });
+    expect(back.getAttribute('href')).toBe('/channels/checkins?tab=records&plugin=alpha');
+    fireEvent.click(back);
+    expect(await screen.findByRole('region', { name: '跨账号签到历史' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /alpha/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(fetch.mock.calls.filter(([url]) => url === '/api/plugins/checkins')).toHaveLength(1);
+    expect(fetch.mock.calls.every(([, options]) => (options?.method ?? 'GET') === 'GET')).toBe(true);
+  });
+
   it('renders a pinned async batch view instead of the center when ?batch= is set', async () => {
     stub(indexData([account(idA, 'alpha')]));
     mount('/channels/checkins?batch=batch-1');

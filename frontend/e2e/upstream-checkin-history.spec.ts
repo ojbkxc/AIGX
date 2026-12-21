@@ -60,6 +60,7 @@ test('admin history keeps the full server cursor and labels retained records on 
   await expect(history.getByRole('link',{name:/history-fixture/})).toHaveCount(2);
   expect(pages).toBe(2);
   const second=history.getByRole('link',{name:/history-fixture/}).nth(1);
+  await expect(second).toHaveAttribute('href','/channels/checkins?tab=records&account='+account_id);
   await second.focus();
   await second.press('Enter');
   await expect(page.getByRole('heading',{name:new RegExp(account_id)})).toBeFocused();
