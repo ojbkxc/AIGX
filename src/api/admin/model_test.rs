@@ -43,9 +43,12 @@ const DEFAULT_PROMPT: &str = "你好";
 
 #[derive(Debug, Deserialize)]
 pub struct ModelTestRequest {
-    /// 统一模型管理视图里的 provider（渠道类型）
+    /// 统一模型管理视图里的 provider（渠道类型）；插件账号路径可省，
+    /// 给出时须与账号来源锁的插件 ID 一致。
+    #[serde(default)]
     pub provider: String,
-    /// 模型 id（视图行里的上游名）
+    /// 模型 id（视图行里的上游名）；插件账号路径可改用 `model_id`。
+    #[serde(default)]
     pub model: String,
     /// 钉住某个渠道（渠道来源）
     #[serde(default)]
