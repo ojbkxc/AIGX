@@ -45,7 +45,7 @@
 
 .plugin-center-row {
   padding: 0.5rem 0;
-  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border-bottom: 1px solid var(--border);
 }
 
 .plugin-center-row-main {
@@ -67,7 +67,7 @@
 .plugin-center-entry {
   margin: 0.4rem 0;
   padding: 0.4rem 0.6rem;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border: 1px solid var(--border);
   border-radius: 0.5rem;
 }
 
@@ -126,7 +126,7 @@
 .plugin-center-preview {
   margin-top: 1rem;
   padding: 0.75rem;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border: 1px solid var(--border);
   border-radius: 0.5rem;
 }
 
@@ -163,7 +163,7 @@
 
 .plugin-center-install {
   padding: 0.75rem;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border: 1px solid var(--border);
   border-radius: 0.5rem;
 }
 
@@ -174,7 +174,7 @@
   gap: 0.5rem 0.75rem;
   margin: 0.75rem 0;
   padding: 0.6rem 0.75rem;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border: 1px solid var(--border);
   border-radius: 0.5rem;
 }
 
@@ -187,7 +187,7 @@
 .plugin-center-batch-report {
   margin: 0.75rem 0;
   padding: 0.6rem 0.75rem;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border: 1px solid var(--border);
   border-radius: 0.5rem;
 }
 
