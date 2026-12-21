@@ -53,6 +53,9 @@ const apiMock = vi.hoisted(() => ({
   listRequestLogs: vi.fn(),
   // 画布「流动」的数据源（GET /api/logs/inflight）
   listInflightRequests: vi.fn(),
+  // 账号组（右列）：渠道列表 + 启停
+  listChannels: vi.fn(),
+  patchChannel: vi.fn(),
 }));
 vi.mock('../api', () => ({ api: apiMock }));
 vi.mock('../components/Toast', () => ({
@@ -167,6 +170,8 @@ describe('Routing 页冒烟', () => {
     apiMock.getRoutingErrors.mockResolvedValue({ success: true, data: { rules: [] } });
     apiMock.listRequestLogs.mockResolvedValue({ success: true, data: [] });
     apiMock.listInflightRequests.mockResolvedValue({ success: true, total: 0, data: [] });
+    apiMock.listChannels.mockResolvedValue({ success: true, data: [] });
+    apiMock.patchChannel.mockResolvedValue({ success: true, data: {} });
   });
   afterEach(() => cleanup());
 
@@ -445,8 +450,8 @@ describe('Routing 页冒烟', () => {
     const railHead = container.querySelector('.rt-rail-head');
     expect(railHead).toBeTruthy();
     expect(railHead?.textContent).toContain('路由配置');
-    // 2 个默认规则项 + 特殊三项 + 1 个模型档案 + 1 个路由组 = 7
-    expect(railHead?.querySelector('.rt-count')?.textContent).toBe('7');
+    // 3 个默认规则项（全局默认/错误处理/并发请求）+ 特殊三项 + 1 个模型档案 + 1 个路由组 = 8
+    expect(railHead?.querySelector('.rt-count')?.textContent).toBe('8');
     expect(railHead?.querySelector('button')?.getAttribute('aria-label')).toBe('新增路由配置');
 
     // 路由组条目显示组名（不是组 id），id 留在 title 里供定位
@@ -474,7 +479,7 @@ describe('Routing 页冒烟', () => {
     // 与档案表单，故用 getAllByText 防多命中）
     await waitFor(() => expect(screen.getAllByText('路由策略').length).toBeGreaterThanOrEqual(1));
     expect(container.textContent).toContain('只覆盖此模型需要调整的规则，其余沿用全局默认。');
-    expect(container.querySelectorAll('.rt-seg').length).toBeGreaterThanOrEqual(6);
+    expect(container.querySelectorAll('.rt-seg').length).toBeGreaterThanOrEqual(5);
 
     const clearBtns = Array.from(container.querySelectorAll('.rt-seg button')).filter(
       (b) => b.textContent === '清空',
@@ -540,18 +545,18 @@ describe('Routing 页冒烟', () => {
     fireEvent.click(railButton(container, 'gpt-4o'));
     const clears = () => within(container.querySelector('.rt-workspace-editor') as HTMLElement).getAllByRole('radio', { name: '清空' });
     fireEvent.click(clears()[0]);
-    fireEvent.click(screen.getByRole('button', { name: '保存档案' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存路由' }));
     await waitFor(() => expect(apiMock.saveRoutingProfiles).toHaveBeenCalledTimes(1));
     const submitted = apiMock.saveRoutingProfiles.mock.calls[0][0];
     fireEvent.click(clears()[1]);
     expect(apiMock.saveRoutingProfiles.mock.calls[0][1]).toBe('r1');
     await act(async () => complete({ success: true, data: { profiles: submitted, revision: 'r2', enabled: true } }));
     expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存档案' }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存路由' }).disabled).toBe(false);
     apiMock.saveRoutingProfiles.mockImplementationOnce(async (profiles: unknown) => ({
       success: true, data: { profiles, revision: 'r3', enabled: true },
     }));
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: '保存档案' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '保存路由' })));
     expect(apiMock.saveRoutingProfiles.mock.calls[1][0]).not.toEqual(submitted);
     expect(apiMock.saveRoutingProfiles.mock.calls[1][1]).toBe('r2');
   });
@@ -563,7 +568,7 @@ describe('Routing 页冒烟', () => {
     fireEvent.click(railButton(container, 'gpt-4o'));
     const editor = within(container.querySelector('.rt-workspace-editor') as HTMLElement);
     fireEvent.click(editor.getAllByRole('radio', { name: '清空' })[0]);
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存档案' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存路由' }).disabled).toBe(true);
     expect(apiMock.saveRoutingProfiles).not.toHaveBeenCalled();
   });
 
@@ -575,7 +580,7 @@ describe('Routing 页冒烟', () => {
     const editor = within(container.querySelector('.rt-workspace-editor') as HTMLElement);
     const clear = editor.getAllByRole('radio', { name: '清空' })[0];
     fireEvent.click(clear);
-    const save = screen.getByRole<HTMLButtonElement>('button', { name: '保存档案' });
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: '保存路由' });
     fireEvent.click(save);
     await screen.findByText(/本页草稿仍保留/);
     expect(clear.getAttribute('aria-checked')).toBe('true');
@@ -714,7 +719,7 @@ describe('Routing 页冒烟', () => {
     // 制造未保存草稿：点进模型级层，清空一个三态字段
     const modelEntries = screen.getAllByText('gpt-4o');
     fireEvent.click(modelEntries[0]);
-    await waitFor(() => expect(container.querySelectorAll('.rt-seg').length).toBeGreaterThanOrEqual(6));
+    await waitFor(() => expect(container.querySelectorAll('.rt-seg').length).toBeGreaterThanOrEqual(5));
     const clearBtns = Array.from(container.querySelectorAll('.rt-seg button')).filter(
       (b) => b.textContent === '清空',
     );
@@ -729,7 +734,7 @@ describe('Routing 页冒烟', () => {
     await waitFor(() => expect(container.textContent).toContain('未启用'));
     // 关键断言：本地草稿仍在（dirty 未消失）
     expect(container.textContent).toContain('有未保存的修改');
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存档案' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存路由' }).disabled).toBe(true);
   });
 
   it('回放模式：进入拉最近请求列表；空态提示 + 选中请求后不回退空态', async () => {
@@ -999,43 +1004,53 @@ describe('Routing 页冒烟', () => {
    * 3. 没有在途数据时**不画流动**（不许静态线冒充实时线）
    * 4. 特殊请求路由走 plain：去点阵、不挂连线层、不显示图例
    */
-  it('画布外壳：点阵 + 连线层 + 三句图例，连线的 data 判据落在 DOM 上', async () => {
+  it('画布外壳：点阵 + 连线层 + 三句图例，右列账号组卡片落在 DOM 上', async () => {
+    apiMock.listChannels.mockResolvedValue({
+      success: true,
+      data: [
+        { id: 'c1', name: '账号一', channel_type: 'openai', status: 'enabled' },
+        { id: 'c2', name: '账号二', channel_type: 'openai', status: 'disabled' },
+        { id: 'c3', name: '账号三', channel_type: 'anthropic', status: 'disabled' },
+      ],
+    });
     const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
+    await waitFor(() => expect(container.querySelectorAll('[data-route-node]').length).toBe(2));
 
-    expect(container.querySelector('.routing-canvas-edges')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
-
-    // ① 外壳与画布布局
+    // 默认显示关系图（右列账号组常驻）：外壳非 plain + 连线层已挂
     const shell = container.querySelector('.routing-config-shell');
     expect(shell).toBeTruthy();
     expect(shell?.classList.contains('is-plain')).toBe(false);
-    const canvas = container.querySelector('.routing-canvas');
-    expect(canvas).toBeTruthy();
-    // 点阵只挂在 shell 上（A2A 点径 .8px / 间距 20px 在 CSS 里，这里钉结构归属）
+    expect(container.querySelector('.routing-canvas')).toBeTruthy();
     expect(shell?.querySelector('.routing-canvas-edges')).toBeTruthy();
+    // 「路由关系图」按钮可关掉画布（只留中列配置卡）
+    fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
+    expect(container.querySelector('.routing-canvas-edges')).toBeNull();
+    expect(container.querySelectorAll('[data-route-node]').length).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
+    expect(shell?.querySelector('.routing-canvas-edges')).toBeTruthy();
+    // 账号组列重新挂载后重新读取渠道
+    await waitFor(() => expect(container.querySelectorAll('[data-route-node]').length).toBe(2));
 
-    // ② 三句图例：连线表示参与本路由 / 流动：有请求在途 / 连线只展示已配置或正在编辑的成员。
+    // ② 三句图例
     const legend = container.querySelector('.routing-canvas-legend');
     expect(legend).toBeTruthy();
     expect(legend?.textContent).toContain('实线：配置中参与，不代表实时命中');
-    expect(legend?.textContent).toContain('对话请求在途：暂无数据');
+    expect(legend?.textContent).toContain('对话请求在途');
     expect(legend?.textContent).toContain('连线只展示已配置或正在编辑的成员。');
     expect(legend?.querySelector('i')).toBeTruthy();
 
-    // ③ 源卡 = 左列配置（连线的起点），组节点列 = 右列
+    // ③ 源卡 = 中列配置（连线起点），节点 = 右列账号组卡片（一个供应商一张）
     expect(container.querySelector('[data-route-source]')).toBeTruthy();
     const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-route-node]'));
-    expect(nodes.map((n) => n.dataset.routeNode)).toEqual(['g1']);
-    // 全局层没有 default_group → 组不连通；成员槽位行也标了 data-route-account
-    expect(nodes[0].hasAttribute('data-route-connected')).toBe(false);
-    expect(nodes[0].hasAttribute('data-route-expanded')).toBe(true);
+    expect(nodes.map((n) => n.dataset.routeNode)).toEqual(['openai', 'anthropic']);
+    // openai 组有启用账号 → 连通；anthropic 全禁用 → 不连通
+    expect(nodes[0].hasAttribute('data-route-connected')).toBe(true);
+    expect(nodes[1].hasAttribute('data-route-connected')).toBe(false);
     expect(
-      Array.from(nodes[0].querySelectorAll<HTMLElement>('[data-route-account]')).map(
-        (a) => a.dataset.routeAccount,
-      ),
-    ).toEqual(['g1:0']);
-    // 作用域条目（rail 上被选中的层）带 data-active，连线起点靠它
+      Array.from(nodes[0].querySelectorAll<HTMLElement>('[data-route-account]')).map((a) => a.dataset.routeAccount),
+    ).toEqual(['c1', 'c2']);
+    expect(nodes[0].textContent).toContain('个账号启用');
     const scope = container.querySelector('[data-route-scope][data-active]');
     expect(scope?.getAttribute('data-route-scope')).toBe('global');
 
@@ -1043,26 +1058,22 @@ describe('Routing 页冒烟', () => {
     expect(container.querySelector('.routing-canvas-edges .is-running')).toBeNull();
   });
 
-  it('画布连通判据：模型级层引用了 g1（default_group）→ 组节点与成员槽位连通', async () => {
+  it('账号组启停：开关走真实 PATCH /api/channels/:id，改后刷新列表', async () => {
+    apiMock.listChannels.mockResolvedValue({
+      success: true,
+      data: [
+        { id: 'c1', name: '账号一', channel_type: 'openai', status: 'enabled' },
+        { id: 'c2', name: '账号二', channel_type: 'openai', status: 'disabled' },
+      ],
+    });
     const { container } = renderRouting();
-    await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
-
-    // 切到模型级 gpt-4o（它的 default_group = g1）
-    fireEvent.click(railButton(container, 'gpt-4o'));
-    await waitFor(() =>
-      expect(container.querySelector('[data-route-scope][data-active]')?.getAttribute('data-route-scope')).toBe('m:gpt-4o'),
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
-    const node = container.querySelector<HTMLElement>('[data-route-node="g1"]');
-    expect(node).toBeTruthy();
-    expect(node?.hasAttribute('data-route-connected')).toBe(true);
-    // 成员槽位 included=true → 槽位行也连通
-    expect(
-      container.querySelector('[data-route-account="g1:0"]')?.hasAttribute('data-route-connected'),
-    ).toBe(true);
-    // 仍然没有在途 → 静态线
-    expect(container.querySelector('.routing-canvas-edges .is-running')).toBeNull();
+    await waitFor(() => expect(container.querySelector('[data-route-account="c2"]')).toBeTruthy(), { timeout: 3000 });
+    const row = container.querySelector<HTMLElement>('[data-route-account="c2"]') as HTMLElement;
+    const sw = row.querySelector<HTMLElement>('[role="switch"]') as HTMLElement;
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(sw);
+    await waitFor(() => expect(apiMock.patchChannel).toHaveBeenCalledWith('c2', { status: 'enabled' }));
+    await waitFor(() => expect(apiMock.listChannels.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
 
   it('画布只统计实际登记的正式请求，不用同名模型推断组或成员命中', async () => {
@@ -1077,9 +1088,8 @@ describe('Routing 页冒烟', () => {
     const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
     fireEvent.click(railButton(container, 'gpt-4o'));
-    fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
     await waitFor(() => expect(container.querySelector('.routing-canvas-traffic')?.getAttribute('data-inflight-count')).toBe('1'));
-    expect(container.querySelector('[data-route-node="g1"]')?.hasAttribute('data-route-connected')).toBe(true);
+    // 在途只统计总数，不把请求归因到某张卡片或某行 → 没有任何 data-route-running
     expect(container.querySelector('[data-route-running]')).toBeNull();
     expect(container.querySelector('.routing-canvas-edges .is-running')).toBeNull();
   });
