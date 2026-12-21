@@ -100,6 +100,7 @@ const PluginCompatibilityMatrix = lazyPage(() => import('./pages/PluginCompatibi
 // 新入口统一为 A2A「插件」单页（pages/plugins）。
 const PluginsPage = lazyPage(() => import('./pages/plugins'));
 const Maintenance = lazyPage(() => import('./pages/Maintenance'));
+const PluginAccountsPage = lazyPage(() => import('./pages/accounts/PluginAccountsPage'));
 const PluginSystemCompatibility = lazyPage(() => import('./pages/PluginSystemCompatibility'));
 
 /** 旧 /plugin-workspace[/:rail] → /plugins（:rail 透传为 ?rail=，便于直达对应视图） */
@@ -111,12 +112,14 @@ function PluginWorkspaceRedirect(): JSX.Element {
 
 /**
  * 「插件工作台」六子 tab 壳的 /channels 入口：账号 tab = `?tab=provider-accounts`。
+ * 账号页是插件工作台自己的页面（A2A accounts 菜单 1:1），与 AIGX 供应渠道页
+ * 无关——不再经 Gateways 渲染（那样会带出「供应渠道」页头与页签）。
  * 其它 tab（providers / health / plugin-accounts）是供应渠道页自身，不套该壳。
  */
 function ChannelsWorkspaceShell(): JSX.Element {
   const [params] = useSearchParams();
   if (params.get('tab') !== 'provider-accounts') return <Gateways />;
-  return <PluginWorkspaceLayout><Gateways /></PluginWorkspaceLayout>;
+  return <PluginWorkspaceLayout><PluginAccountsPage /></PluginWorkspaceLayout>;
 }
 
 /**

@@ -11,10 +11,12 @@ import './Gateways.css';
 // 显示的，避免首次进入多一次 chunk 往返。
 const Diagnostics = lazy(() => import('./Diagnostics'));
 const PluginAccountPreEnrollments = lazy(() => import('./PluginAccountPreEnrollments'));
-const PluginAccountsPage = lazy(() => import('./accounts/PluginAccountsPage'));
 
 /**
- * 供应渠道 —— 供应渠道 / 健康与熔断 / 插件账号预登记 / 插件账号。
+ * 供应渠道 —— 供应渠道 / 健康与熔断 / 插件账号预登记。
+ * 插件账号页不在这里：它是插件工作台自己的菜单（/channels?tab=provider-accounts，
+ * 由 App.tsx 的 ChannelsWorkspaceShell 直接渲染 PluginAccountsPage），
+ * 和供应渠道页没有从属关系。
  *
  * Tab 清单（合并史）：
  * - 供应渠道：上游渠道统一列表（API Key 型供应商保存 Key / 模型映射 / 成本价）。
@@ -29,7 +31,7 @@ const PluginAccountsPage = lazy(() => import('./accounts/PluginAccountsPage'));
  * 首次访问只挂载当前 Tab，切过去才挂载另一个（之后保留在 DOM 里，
  * 切回不重新拉数据、不丢筛选状态）。
  */
-type GatewayTab = 'providers' | 'health' | 'plugin-accounts' | 'provider-accounts';
+type GatewayTab = 'providers' | 'health' | 'plugin-accounts';
 
 /** 旧 Tab 名兼容：upstream / gateway / accounts / checkin → providers（书签与外链不 404） */
 const TAB_ALIASES: Record<string, GatewayTab> = {
@@ -62,7 +64,6 @@ export default function Gateways(): JSX.Element {
           { key: 'providers', label: t('供应渠道') },
           { key: 'health', label: t('健康与熔断') },
           { key: 'plugin-accounts', label: t('模型审核') },
-          { key: 'provider-accounts', label: t('账号') },
         ]}
         panels={{
           providers: (
@@ -81,11 +82,6 @@ export default function Gateways(): JSX.Element {
           'plugin-accounts': (
             <Suspense fallback={<SkeletonList rows={4} />}>
               <PluginAccountPreEnrollments />
-            </Suspense>
-          ),
-          'provider-accounts': (
-            <Suspense fallback={<SkeletonList rows={4} />}>
-              <PluginAccountsPage />
             </Suspense>
           ),
         }}
