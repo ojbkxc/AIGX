@@ -53,6 +53,8 @@ test('回滚先展示差异，然后带两个版本提交', async ({ page }) => 
     return route.fulfill({ json: { enabled: true, profiles: previous, revision: 'r3' } });
   });
   await page.goto('/routing');
+  // 回滚入口在「档案工具」折叠区里。
+  await page.getByText('档案工具', { exact: true }).click();
   await page.getByRole('button', { name: '查看上一版档案' }).click();
   const dialog = page.getByRole('dialog', { name: '回滚到上一版档案？' });
   await expect(dialog).toContainText('组内轮询');

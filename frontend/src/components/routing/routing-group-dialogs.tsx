@@ -11,6 +11,7 @@
  */
 import type React from 'react';
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import type { RoutingMember } from '../../types/routing-profile';
@@ -34,7 +35,9 @@ function RoutingDialog({ title, width, onClose, footer, children }: {
   children: React.ReactNode;
 }): JSX.Element {
   const { t } = useTranslation();
-  return (
+  // 挂到 body：画布列（.routing-config-column）带 z-index:1 自成层叠上下文，
+  // 留在列内的 fixed 遮罩会被右列账号组压住，弹窗底部按钮点不到。
+  return createPortal(
     <div
       className="modal-overlay"
       role="dialog"
@@ -54,7 +57,8 @@ function RoutingDialog({ title, width, onClose, footer, children }: {
         <div className="modal-body">{children}</div>
         <div className="modal-footer">{footer}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
