@@ -1,6 +1,6 @@
 import { accountErrorKey } from '../lib/accountErrors';
 import QuotaAmount from '../components/QuotaAmount';
-import { memo, useCallback, useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { useQuotaRate } from '../lib/quotaRate';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Copy, ScrollText, UserRound, Wallet } from 'lucide-react';
@@ -15,7 +15,7 @@ import AccountCheckinCard from '../components/AccountCheckinCard';
 import { formatCurrency, formatDateTime } from '../lib/format';
 import { getString, remove } from '../lib/storage';
 import { STORAGE_KEYS } from '../lib/storage-keys';
-import QRCode from 'react-qr-code';
+import { lazy, Suspense } from 'react';
 import {
   fetchOauthAvailabilitySafe,
   isOauthProviderEnabled,
@@ -26,7 +26,8 @@ import './Profile.css';
 
 const { AUTH } = STORAGE_KEYS;
 // Editing the confirmation code should not regenerate the QR matrix.
-const SetupQRCode = memo(QRCode);
+// 二维码只在两步验证设置流程里渲染；按需加载，不进入个人资料首屏。
+const SetupQRCode = lazy(() => import('react-qr-code'));
 
 interface Me {
   id?: string;
@@ -449,6 +450,7 @@ export default function Profile(): JSX.Element {
                 <div className="form-group">
                   <label>{t('扫码录入')}</label>
                   <div className="profile-qr">
+                    <Suspense fallback={<span className="form-hint">{t('生成二维码…')}</span>}>
                     <SetupQRCode
                       value={totpSetup.otpauth_uri}
                       size={176}
@@ -457,6 +459,7 @@ export default function Profile(): JSX.Element {
                       level="M"
                       aria-label={t('两步验证二维码')}
                     />
+                    </Suspense>
                   </div>
                   <span className="form-hint">
                     {t('用认证器扫码录入（5 分钟内有效），或手动输入上方密钥')}

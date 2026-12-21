@@ -11528,5 +11528,6 @@
   "按供应商分组": "Group by provider",
   "显示方式": "View mode",
   "未标注分组": "Unassigned group",
-  "{{n}} 个渠道 · {{enabled}} 个启用": "{{n}} channels · {{enabled}} enabled"
+  "{{n}} 个渠道 · {{enabled}} 个启用": "{{n}} channels · {{enabled}} enabled",
+  "生成二维码…": "Generating QR code…"
 }
