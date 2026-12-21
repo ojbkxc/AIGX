@@ -66,4 +66,4 @@
 
 - Rust：`cargo fmt --all --check` 通过；新增单测 `proxy_id_is_accepted_only_empty`、`inline_patch_accepts_enabled_or_empty_proxy_without_unknown_fields`（`#[cfg(all(test, feature="sqlite-kv"))]`，编译/运行走 CI）。
 - 前端：`tsc --noEmit` 0 错；eslint（新文件 + App.tsx）0 warning；`vitest` 新测 scheduledUtils(11)、ScheduledTasksPage(8)、taskPlugins.parity(4)、ScheduledPane(4) 全绿；相关回归 36 files / 237 tests 全绿。
-- i18n：只写 `t('中文')` 字面量，未改 `src/i18n/*.json`（新增键由 lead 统一 i18n-fill 生成）。
+- i18n：已用 `scripts/i18n-fill-missing.ts` 补齐 zh/en 23 个新 key（zh=中文原文，en 人工翻译，无 `[TODO en]`），并用 `--write-hant-baseline` 刷新 zh-Hant 缺失基线；`--check`、`--check-todo`、`i18n-interpolation-check.ts` 均 PASS。
