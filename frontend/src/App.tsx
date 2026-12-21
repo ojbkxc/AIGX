@@ -56,7 +56,7 @@ const Settings = lazyPage(() => import('./pages/Settings'));
 const Profile = lazyPage(() => import('./pages/Profile'));
 const Logs = lazyPage(() => import('./pages/Logs'));
 const Products = lazyPage(() => import('./pages/Products'));
-const UpstreamCheckins = lazyPage(() => import('./pages/UpstreamCheckins'));
+const CheckinCenterPage = lazyPage(() => import('./pages/checkin/CheckinCenterPage'));
 const Gateways = lazyPage(() => import('./pages/Gateways'));
 const Chat = lazyPage(() => import('./pages/Chat'));
 const ImageStudio = lazyPage(() => import('./pages/ImageStudio'));
@@ -248,7 +248,7 @@ export default function App(): JSX.Element {
           <Route path="/privacy" element={<LegalPage key="privacy" kind="privacy" />} />
           <Route path="/" element={<ProtectedLayout><Dashboard /></ProtectedLayout>} />
           {/* 供应商页：统一列表（providers）+ 健康子 Tab */}
-          <Route path="/channels/checkins" element={<AdminRoute><UpstreamCheckins batchMonitor={checkinBatchMonitor} /></AdminRoute>} />
+          <Route path="/channels/checkins" element={<AdminRoute><CheckinCenterPage batchMonitor={checkinBatchMonitor} /></AdminRoute>} />
           <Route path="/channels" element={<AdminRoute><Gateways /></AdminRoute>} />
           {/* 账号池已下线：旧书签落到供应商列表（不再有 accounts 子 Tab） */}
           <Route path="/accounts" element={<Navigate to="/channels" replace />} />
