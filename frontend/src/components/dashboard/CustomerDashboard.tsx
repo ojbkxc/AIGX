@@ -17,7 +17,8 @@ import RangeSwitcher, { rangeLabel, readCustomRange, windowOf, type RangeKey } f
 // 趋势面板（含图表）只在用户展开「查看用量趋势」时才需要；单独分包，
 // 首页首屏不加载图表库代码。
 const ConsumptionPanel = lazy(() => import('./TrendPanels').then((mod) => ({ default: mod.ConsumptionPanel })));
-import CustomerKeyCopy from './CustomerKeyCopy';
+import CustomerKeyCopy, { useCopyableKeys } from './CustomerKeyCopy';
+import GettingStartedCard from './GettingStartedCard';
 import DashboardInvitationCard from './DashboardInvitationCard';
 import { currentCustomerPlans } from './customer-plan-summary';
 import { readLogLinkFilters } from '../../lib/log-filter-link';
@@ -108,6 +109,11 @@ export default function CustomerDashboard(): JSX.Element {
   });
 
   const owner = account.isSuccess ? account.data.owner : '';
+  const copyableKeys = useCopyableKeys(owner);
+  const hasRequests = usage.isSuccess
+    ? (typeof usage.data.total_requests === 'number' && usage.data.total_requests > 0)
+    : undefined;
+  const hasUsableKey = owner && copyableKeys.isSuccess ? copyableKeys.data.length > 0 : undefined;
   const subscriptions = useQuery({
     queryKey: [...dataSource, 'subscriptions', owner],
     enabled: Boolean(owner),
@@ -172,6 +178,7 @@ export default function CustomerDashboard(): JSX.Element {
         actions={<Button size="sm" variant="outline" onClick={() => window.dispatchEvent(new Event(OPEN_ONBOARDING_EVENT))}>{t('新手引导')}</Button>}
       />
       <div className="customer-home-start">
+        <GettingStartedCard hasUsableKey={hasUsableKey} hasRequests={hasRequests} />
         <section className="customer-home-card customer-wallet" aria-labelledby="customer-balance-heading">
           <h2 id="customer-balance-heading"><Wallet size={18} aria-hidden="true" />{t('钱包可用额度')}</h2>
           <p className="customer-home-balance">{balanceDisplay}</p>

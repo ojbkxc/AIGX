@@ -29,6 +29,25 @@ export function ownCopyTargets(rows: TokenItem[], owner: string, now = Math.floo
   });
 }
 
+/**
+ * 当前用户可用密钥的共享查询：首页的密钥复制与「新手任务」卡片共用同一个
+ * queryKey，并发挂载时 TanStack Query 会合并成一次 listTokens 请求。
+ */
+export function useCopyableKeys(owner: string) {
+  return useQuery({
+    queryKey: ['dashboard', 'copyable-keys', owner],
+    queryFn: async () => {
+      const session = getToken();
+      const res = await api.listTokens(false);
+      if (!session || session !== getToken() || res.success !== true || !Array.isArray(res.data)) throw new Error();
+      return ownCopyTargets(res.data, owner);
+    },
+    gcTime: 0,
+    enabled: Boolean(owner),
+    retry: false,
+  });
+}
+
 export default function CustomerKeyCopy({ owner }: { owner: string }): JSX.Element {
   const { t } = useTranslation();
   const [chosen, setChosen] = useState('');
@@ -41,18 +60,7 @@ export default function CustomerKeyCopy({ owner }: { owner: string }): JSX.Eleme
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const keys = useQuery({
-    queryKey: ['dashboard', 'copyable-keys', owner],
-    queryFn: async () => {
-      const session = getToken();
-      const res = await api.listTokens(false);
-      if (!session || session !== getToken() || res.success !== true || !Array.isArray(res.data)) throw new Error();
-      return ownCopyTargets(res.data, owner);
-    },
-    gcTime: 0,
-    enabled: Boolean(owner),
-    retry: false,
-  });
+  const keys = useCopyableKeys(owner);
   const choices = keys.isSuccess ? keys.data : [];
   const current = choices.length === 1 ? choices[0] : choices.find((row) => row.id === chosen);
 
