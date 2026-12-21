@@ -49,15 +49,6 @@ export default function AccessLayout({ title, children, compactOnShortDesktop }:
         </header>
         {children}
       </section>
-      <aside className="access-hero" aria-label={t('平台能力')}>
-        <p className="access-hero-eyebrow">{name}</p>
-        <h2>{t('一个 API Key，调用所有可用模型')}</h2>
-        <ul>
-          <li>{t('统一接入多家模型供应商')}</li>
-          <li>{t('用量与计费透明可查')}</li>
-          <li>{t('密钥按需授权，安全可控')}</li>
-        </ul>
-      </aside>
       <footer className="access-footer">
         {showTerms && <a href="/terms" target="_blank" rel="noopener noreferrer">{t('使用条款')}</a>}
         {showTerms && showPrivacy && <span aria-hidden="true">·</span>}
