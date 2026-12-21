@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { MAINTENANCE_SETTINGS_PATH, resolveSettingsLocation, SETTINGS_TABS } from './settings-navigation';
+import { resolveSettingsLocation, SETTINGS_TABS } from './settings-navigation';
 import { searchSettings, SETTINGS_SECTIONS } from './settings-search';
 
 const resolve = (query: string) => resolveSettingsLocation(new URLSearchParams(query));
@@ -26,7 +26,7 @@ it('directs former placeholder categories to their actual pages', () => {
   expect(resolve('tab=account').destination).toBe('/profile');
   expect(resolve('tab=providers').destination).toBe('/channels');
   expect(resolve('tab=proxy-pool').destination).toBe('/routing?tab=proxy');
-  expect(resolve('tab=scheduled').destination).toBe(MAINTENANCE_SETTINGS_PATH);
+  expect(resolve('tab=scheduled').destination).toBe('/scheduled-tasks');
   expect(resolve('tab=toString').normalize).toBe(true);
 });
 
