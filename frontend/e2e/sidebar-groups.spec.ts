@@ -57,7 +57,7 @@ test.describe('侧栏菜单隐藏', () => {
 
     const side = page.locator('.sidebar-aside').filter({ visible: true }).first();
     await expectPrimaryMenuOrder(side);
-    const names = ['概览', '网关与路由', '分发与商业化', '交互、调试与系统'];
+    const names = ['概览', '分发与商业化', '转发链路', '诊断', '系统'];
     const groups = desktopSide.locator('.sidebar-nav-group');
     await expect(groups).toHaveCount(names.length);
     for (const [index, name] of names.entries()) {
@@ -75,7 +75,7 @@ test.describe('侧栏菜单隐藏', () => {
 
     // 页面刷新后仍保持四个分组。
     await page.reload();
-    await expect(desktopSide.locator('.sidebar-nav-group')).toHaveCount(4);
+    await expect(desktopSide.locator('.sidebar-nav-group')).toHaveCount(names.length);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
@@ -169,7 +169,7 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(side.locator('.nav-item[href="/ghost-menu"]')).toHaveCount(0);
     await expect(side.locator('.sidebar-restore-groups')).toHaveCount(0);
     // 老 groups 字段完全不参与渲染：分组数量只由 SIDEBAR_GROUPS 决定（管理员 4 组）
-    await expect(page.locator('.sidebar-desktop .sidebar-nav-group')).toHaveCount(4);
+    await expect(page.locator('.sidebar-desktop .sidebar-nav-group')).toHaveCount(5);
     //（normalizeHidden 读时规整、不回写 localStorage：ghost 只在渲染层被丢弃，
     //  存储里的原始值不动，故这里只断言渲染行为）
 
@@ -249,7 +249,7 @@ test('menu labels and desktop rows stay compact without shrinking mobile touch t
     : Math.min(228, Math.max(196, viewportWidth * 0.15));
   const rail = isMobile ? page.locator('.mobile-drawer') : side;
   expect(Math.abs(((await rail.boundingBox())?.width ?? 0) - expectedRailWidth)).toBeLessThan(1);
-  const dashboard = side.getByRole('link', { name: '仪表盘', exact: true });
+  const dashboard = side.getByRole('link', { name: '报表', exact: true });
   await expect(dashboard).toHaveCSS('font-size', isMobile ? '13px' : '12px');
   const search = side.getByRole('button', { name: '搜索页面与配置项', exact: true });
   await expect(search).toHaveCSS('font-size', isMobile ? '13px' : '12px');
