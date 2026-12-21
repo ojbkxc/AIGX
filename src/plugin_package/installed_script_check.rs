@@ -198,7 +198,6 @@ mod bridge_tests {
         pair: &ring::signature::Ed25519KeyPair,
     ) -> serde_json::Value {
         use base64::Engine as _;
-        use ring::signature::KeyPair as _;
         use sha2::Digest as _;
         let digest = hex::encode(sha2::Sha256::digest(script));
         let message = format!("task-script-v1\n{id}\n{version}\n{digest}");
@@ -241,7 +240,7 @@ mod bridge_tests {
     fn installed_script_flows_through_bridge_as_real_outcome_row() {
         use crate::plugin_package::center::{
             ApproveInput, RefreshInput, Registry, SourceInput, SourceSignatureFormat,
-            TrustedKeyInput, VerifyInput,
+            TrustedKeyInput, VerifyInput, VersionActionInput,
         };
         use ring::signature::KeyPair as _;
         use sha2::Digest as _;
@@ -344,6 +343,17 @@ mod bridge_tests {
             )
             .unwrap();
         assert_eq!(install.plugin_id, id);
+        let enabled = registry
+            .enable(
+                id.to_owned(),
+                VersionActionInput {
+                    version: version.to_owned(),
+                    expected_revision: install.revision,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+        assert_eq!(enabled.active_version.as_deref(), Some(version));
 
         // 经真实维护接缝读取：有已安装脚本 → 逐条 outcome。
         let rows =
