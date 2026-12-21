@@ -57,7 +57,7 @@ test.describe('侧栏菜单隐藏', () => {
 
     const side = page.locator('.sidebar-aside').filter({ visible: true }).first();
     await expectPrimaryMenuOrder(side);
-    const names = ['概览', '分发与商业化', '转发链路', '诊断', '系统'];
+    const names = ['概览', '分发与商业化', '转发链路', '系统'];
     const groups = desktopSide.locator('.sidebar-nav-group');
     await expect(groups).toHaveCount(names.length);
     for (const [index, name] of names.entries()) {
@@ -72,6 +72,10 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(desktopSide.locator('.nav-item[href="/users"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/wallet"]')).toHaveCount(0);
     await expect(desktopSide.locator('.nav-item[href="/settings"]')).toHaveCount(1);
+    // 已归入插件页 / 运维工作区子导航的七个入口不再占外层侧栏
+    for (const href of ['/channels', '/channels/checkins', '/routing', '/scheduled-tasks', '/maintenance', '/tools', '/plugin-compatibility']) {
+      await expect(desktopSide.locator(`.nav-item[href="${href}"]`)).toHaveCount(0);
+    }
 
     // 页面刷新后仍保持四个分组。
     await page.reload();
@@ -185,7 +189,7 @@ test.describe('侧栏菜单隐藏', () => {
       localStorage.setItem('username', 'user');
       localStorage.setItem('role', 'user');
       localStorage.setItem('i18n_lang', 'zh');
-      localStorage.setItem(k, JSON.stringify({ hidden: ['/channels'] }));
+      localStorage.setItem(k, JSON.stringify({ hidden: ['/model-manage'] }));
     }, LAYOUT_KEY);
     await page.goto('/');
     await openSidebar(page);
@@ -193,7 +197,7 @@ test.describe('侧栏菜单隐藏', () => {
     const side = page.locator('.sidebar-aside').filter({ visible: true }).first();
     // 管理项本来就不可见，因此「已隐藏 N 项」不该冒出来（否则是个点不动的计数）
     await expect(side.locator('.sidebar-restore-groups')).toHaveCount(0);
-    await expect(side.locator('.nav-item[href="/channels"]')).toHaveCount(0);
+    await expect(side.locator('.nav-item[href="/model-manage"]')).toHaveCount(0);
     // 普通用户能看到的项仍在
     await expectPrimaryMenuOrder(side);
 
