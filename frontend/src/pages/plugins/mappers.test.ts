@@ -8,6 +8,8 @@ import {
   ecosystemOf,
   emptyRowCounts,
   installStatusOf,
+  isProviderRow,
+  snapshotEntries,
   tierOf,
 } from './mappers';
 
@@ -114,13 +116,15 @@ describe('buildPluginRows(installs present)', () => {
     expect(rows[0].updatable).toBe(true);
   });
 
-  it('filters out non-provider families', () => {
+  it('keeps all families tagged, not just providers (rail does the filtering)', () => {
     const rows = buildPluginRows(
-      [source('s1', 'official', [entry('pkg', 'scheduled_task'), entry('prov', 'provider')])],
+      [source('s1', 'official', [entry('pkg', 'scheduled_task'), entry('prov', 'provider'), entry('col', 'local_collector')])],
       [],
       [],
     );
-    expect(rows.map((r) => r.name)).toEqual(['prov']);
+    expect(rows.map((r) => r.name)).toEqual(['pkg', 'prov', 'col']);
+    expect(rows.map((r) => r.family)).toEqual(['scheduled_task', 'provider', 'local_collector']);
+    expect(rows.filter(isProviderRow).map((r) => r.name)).toEqual(['prov']);
   });
 
   it('marks missing when install index is known but plugin is absent', () => {
@@ -179,5 +183,99 @@ describe('ecosystemOf / tierOf / installStatusOf', () => {
     expect(installStatusOf(installed[0])).toBe('installed');
     expect(installStatusOf(missing[0])).toBe('missing');
     expect(installStatusOf(unknown[0])).toBe('unknown');
+  });
+});
+
+// ---- 生产形状回归：entries=[] + upstream_discovery.packages ----
+// 复刻生产默认 A2A 源：a2a-official(51: agent35/web5/local_collector8/scheduled_task3)
+// + a2a-community(19: agent) = 70 原生包；installs 67 条 enabled（59 provider + 8 collector）。
+function discoveryPackage(id: string, family: string, opts: { prerelease?: boolean; enabled?: boolean } = {}) {
+  return {
+    id, name: id, family, enabled: opts.enabled ?? true, status: 'listed_only',
+    releases: [{ release_ref: `${id}@1.0.0`, prerelease: opts.prerelease ?? false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'a'.repeat(64), size: 1024 } }],
+  };
+}
+function prodSource(id: string, feedKind: string, packages: unknown[]): PluginSource {
+  return {
+    id, url: `https://example.test/${id}.json`, revision: 1, trusted_keys: [],
+    snapshot: {
+      revision: 1, source_revision: 1, catalog_sha256: 'x', fetched_at_utc_ms: 0, schema_version: 2,
+      entries: [], omitted_entries: 0,
+      upstream_discovery: { feed_kind: feedKind, packages },
+    },
+  };
+}
+function prodInstalls(ids: string[]): PluginInstall[] {
+  return ids.map((id) => install(id));
+}
+
+describe('生产形状：upstream_discovery.packages 转条目 + family 聚合', () => {
+  const official = prodSource('a2a-official', 'official', [
+    ...Array.from({ length: 35 }, (_, i) => discoveryPackage(`agent-${i}`, 'agent')),
+    ...Array.from({ length: 5 }, (_, i) => discoveryPackage(`web-${i}`, 'web')),
+    ...Array.from({ length: 8 }, (_, i) => discoveryPackage(`collector-${i}`, 'local_collector')),
+    ...Array.from({ length: 3 }, (_, i) => discoveryPackage(`sched-${i}`, 'scheduled_task')),
+  ]);
+  const community = prodSource('a2a-community', 'community_native_v2', [
+    ...Array.from({ length: 19 }, (_, i) => discoveryPackage(`community-${i}`, 'agent')),
+  ]);
+  // 59 provider（35 agent + 5 web + 19 community）+ 8 collector = 67 enabled。
+  const installedIds = [
+    ...Array.from({ length: 35 }, (_, i) => `agent-${i}`),
+    ...Array.from({ length: 5 }, (_, i) => `web-${i}`),
+    ...Array.from({ length: 19 }, (_, i) => `community-${i}`),
+    ...Array.from({ length: 8 }, (_, i) => `collector-${i}`),
+  ];
+
+  it('snapshotEntries normalizes packages (id/name/family/enabled/releases) from discovery', () => {
+    const entries = snapshotEntries(official.snapshot!);
+    expect(entries).toHaveLength(51);
+    const collector = entries.find((e) => e.id === 'collector-0');
+    expect(collector?.family).toBe('local_collector');
+    expect(collector?.releases[0].version).toBe('1.0.0');
+    // prerelease 包 release 不可安装
+    const pre = prodSource('s', 'official', [discoveryPackage('p', 'agent', { prerelease: true })]);
+    expect(snapshotEntries(pre.snapshot!)[0].releases[0].enabled).toBe(false);
+  });
+
+  it('builds 70 native rows; providers=59, installed=67 (59 provider + 8 collector)', () => {
+    const rows = buildPluginRows([official, community], prodInstalls(installedIds), []);
+    expect(rows).toHaveLength(70);
+    expect(rows.filter(isProviderRow)).toHaveLength(59);
+    const counts = countRows(rows);
+    expect(counts.installed).toBe(67);
+    expect(rows.filter((r) => r.family === 'local_collector' && r.installed === true)).toHaveLength(8);
+    // scheduled 列表未安装 → 0
+    expect(rows.filter((r) => r.family === 'scheduled_task' && r.installed === true)).toHaveLength(0);
+  });
+});
+
+describe('生产形状：59 provider + 659 magpie 计数分段', () => {
+  const magpieEntries: MagpieCatalogEntry[] = Array.from({ length: 659 }, (_, i) => magpie(`m-${i}`, 'community'));
+  const official = prodSource('a2a-official', 'official', [
+    ...Array.from({ length: 35 }, (_, i) => discoveryPackage(`agent-${i}`, 'agent')),
+    ...Array.from({ length: 5 }, (_, i) => discoveryPackage(`web-${i}`, 'web')),
+    ...Array.from({ length: 8 }, (_, i) => discoveryPackage(`collector-${i}`, 'local_collector')),
+    ...Array.from({ length: 3 }, (_, i) => discoveryPackage(`sched-${i}`, 'scheduled_task')),
+  ]);
+  const community = prodSource('a2a-community', 'community_native_v2', [
+    ...Array.from({ length: 19 }, (_, i) => discoveryPackage(`community-${i}`, 'agent')),
+  ]);
+  const installedIds = [
+    ...Array.from({ length: 35 }, (_, i) => `agent-${i}`),
+    ...Array.from({ length: 5 }, (_, i) => `web-${i}`),
+    ...Array.from({ length: 19 }, (_, i) => `community-${i}`),
+    ...Array.from({ length: 8 }, (_, i) => `collector-${i}`),
+  ];
+
+  it('providers count = 59 native + 659 magpie = 718; installed overview splits 67/59/0/8', () => {
+    const rows = buildPluginRows([official, community], prodInstalls(installedIds), magpieEntries);
+    expect(rows.filter(isProviderRow)).toHaveLength(718);
+    const installed = rows.filter((r) => r.installed === true);
+    expect(installed).toHaveLength(67);
+    const provider = installed.filter((r) => r.family === 'agent' || r.family === 'web' || r.family === 'provider').length;
+    const scheduled = installed.filter((r) => r.family === 'scheduled_task').length;
+    const collector = installed.filter((r) => r.family === 'local_collector').length;
+    expect([installed.length, provider, scheduled, collector]).toEqual([67, 59, 0, 8]);
   });
 });

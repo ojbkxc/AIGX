@@ -35,20 +35,20 @@ function SegButton({ pressed, onClick, children }: { pressed: boolean; onClick: 
 /** 概览（installed / updatable rail）的类型分段。 */
 export function OverviewFilterBar({
   value, onChange, counts,
-}: { value: OverviewType; onChange: (v: OverviewType) => void; counts: { all: number; provider: number } }) {
+}: { value: OverviewType; onChange: (v: OverviewType) => void; counts: { all: number; provider: number; scheduled: number; collector: number } }) {
   const { t } = useTranslation();
-  const items: Array<[OverviewType, string, number | null]> = [
+  const items: Array<[OverviewType, string, number]> = [
     ['all', t('全部'), counts.all],
     ['provider', t('提供商'), counts.provider],
-    ['scheduled', t('定时任务'), null],
-    ['collector', t('用量采集'), null],
+    ['scheduled', t('定时任务'), counts.scheduled],
+    ['collector', t('用量采集'), counts.collector],
   ];
   return (
     <div role="group" aria-label={t('按类型筛选')} className="plugins-seg-group">
       {items.map(([key, label, count]) => (
         <SegButton key={key} pressed={value === key} onClick={() => onChange(key)}>
           {label}
-          {count !== null && <span aria-hidden="true" className="plugins-seg-count">{count}</span>}
+          <span aria-hidden="true" className="plugins-seg-count">{count}</span>
         </SegButton>
       ))}
     </div>
