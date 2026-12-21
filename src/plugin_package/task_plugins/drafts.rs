@@ -316,7 +316,7 @@ impl TaskDraftStore {
                                 .then_with(|| a.version.cmp(&b.version))
                         })
                         .map(|entry| entry.version.clone())
-                        .ok_or_else(|| DraftError::Corrupt)?;
+                        .ok_or(DraftError::Corrupt)?;
                     record.active_version = next;
                 }
                 record.revision += 1;
