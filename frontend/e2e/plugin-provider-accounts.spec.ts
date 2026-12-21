@@ -226,10 +226,13 @@ test('account cards show unlinked state and link a catalog from the row action',
   await expect(unlinkedRow.getByText('未关联')).toBeVisible();
   // 新页不做目录摘要的预读：首屏只读列表本身。
   expect(catalogRequests).toEqual([]);
-  await unlinkedRow.getByRole('button', { name: '创建模型目录' }).click();
+  // 新页：目录关联入口在「设置」弹窗内（表格操作列只保留登录/设置/详情/撤销）。
+  await unlinkedRow.getByRole('button', { name: '设置', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('heading', { name: '创建并关联模型目录' })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: /账号设置/ })).toBeVisible();
   await dialog.getByRole('button', { name: '创建并关联模型目录' }).click();
+  const confirm = page.getByRole('dialog').filter({ hasText: '为此账号创建新的私有模型目录' });
+  await confirm.getByRole('button', { name: '创建并关联模型目录' }).click();
   await expect(page.getByText('已关联新的私有模型目录，未发布模型。')).toBeVisible();
 
   const linkedRow = page.locator(`.pa-row[data-account-id="${linkedAccountId}"]`);
