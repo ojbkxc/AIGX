@@ -1,0 +1,169 @@
+/**
+ * 卡片（照 A2A plugins-cards.tsx）。
+ *
+ * 每张卡片展示真实字段；Magpie 行安装/启用禁用 + 原因（AIGX 无脚本宿主）；
+ * 原生行提供「查看详情」（= 校验并安装入口，按 AIGX 审批流）与「打开管理页」。
+ * 指标缺失显示「未知」而不是 0。
+ */
+import { useTranslation } from 'react-i18next';
+import {
+  Boxes,
+  Download,
+  ExternalLink,
+  ShieldAlert,
+  ShieldCheck,
+  Star,
+  type LucideIcon,
+} from 'lucide-react';
+import { Badge, Button } from '../../components/ui';
+import { ecosystemOf, tierOf, type PluginRow } from './mappers';
+
+function Metric({ icon: Icon, value, label }: { icon: LucideIcon; value: number | null; label: string }) {
+  const { t } = useTranslation();
+  return (
+    <span className="plugins-metric" title={label}>
+      <Icon size={13} aria-hidden="true" />
+      {value === null ? <span className="plugins-metric-unknown">{t('未知')}</span> : value.toLocaleString()}
+    </span>
+  );
+}
+
+function InstallBadge({ row }: { row: PluginRow }): JSX.Element {
+  const { t } = useTranslation();
+  if (row.installed === true) {
+    return (
+      <span className="plugins-badges">
+        <Badge tone="success">{t('已安装')}</Badge>
+        {row.updatable && <Badge tone="warning">{t('可更新')}</Badge>}
+      </span>
+    );
+  }
+  if (row.installed === false) return <Badge tone="neutral">{t('未安装')}</Badge>;
+  return <Badge tone="neutral">{t('安装状态未确认')}</Badge>;
+}
+
+function detailHref(row: PluginRow): string {
+  const eco = ecosystemOf(row);
+  return `/plugin-installations?ecosystem=${encodeURIComponent(eco)}&source=${encodeURIComponent(row.sourceName ?? '')}&entry=${encodeURIComponent(row.key)}`;
+}
+
+export function PluginCard({ row, onOpenDetail }: { row: PluginRow; onOpenDetail: (row: PluginRow) => void }): JSX.Element {
+  const { t } = useTranslation();
+  const eco = ecosystemOf(row);
+  const tier = tierOf(row);
+  const isMagpie = row.kind === 'magpie-catalog';
+  return (
+    <li className="plugins-card" data-kind={row.kind}>
+      <div className="plugins-card-head">
+        <div className="plugins-card-icon" aria-hidden="true"><Boxes size={18} /></div>
+        <div className="plugins-card-title">
+          <span className="plugins-card-name" title={row.name}>{row.name}</span>
+          <span className="plugins-card-sub">
+            {row.sourceName && <span>{row.sourceName}</span>}
+            {row.version && <span>v{row.version}</span>}
+          </span>
+        </div>
+        <InstallBadge row={row} />
+      </div>
+
+      <div className="plugins-card-tags">
+        <Badge tone={eco === 'magpie' ? 'agent2api' : eco === 'a2a' ? 'info' : 'neutral'}>
+          {eco === 'magpie' ? 'Magpie' : eco === 'a2a' ? 'Agent2API' : t('自定义源')}
+        </Badge>
+        <Badge tone={tier === 'official' ? 'success' : tier === 'recommended' ? 'info' : 'neutral'}>
+          {tier === 'official' ? t('官方') : tier === 'recommended' ? t('推荐') : t('社区')}
+        </Badge>
+        {row.trust === 'verified' ? (
+          <span className="plugins-trust" title={t('来源已核验')}><ShieldCheck size={13} aria-hidden="true" /></span>
+        ) : (
+          <span className="plugins-trust plugins-trust--warn" title={t('来源未核验')}><ShieldAlert size={13} aria-hidden="true" /></span>
+        )}
+      </div>
+
+      <div className="plugins-card-metrics">
+        <Metric icon={Star} value={row.stars} label={t('Star 数')} />
+        <Metric icon={Download} value={row.downloads} label={t('下载量')} />
+      </div>
+
+      {isMagpie && !row.aigxInstallSupported && (
+        <p className="plugins-card-reason" role="note">
+          {row.unavailableReason ?? t('AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选')}
+        </p>
+      )}
+
+      <div className="plugins-card-actions">
+        {isMagpie ? (
+          <>
+            <Button size="xs" variant="outline" disabled title={row.unavailableReason ?? t('AIGX 当前无 Magpie 脚本宿主')}>
+              {t('安装')}
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
+          </>
+        ) : row.aigxInstallSupported ? (
+          <a className="btn btn-primary btn-xs" href={detailHref(row)}>
+            {row.installed === true ? t('管理') : t('校验并安装')}
+          </a>
+        ) : (
+          <Button size="xs" variant="outline" disabled title={row.unavailableReason ?? t('没有可安装版本')}>{t('不可安装')}</Button>
+        )}
+        {!isMagpie && (
+          <a className="btn btn-outline btn-xs" href={row.detailPath ?? '/plugin-installations'}>
+            {t('详情')}
+            <ExternalLink size={12} aria-hidden="true" />
+          </a>
+        )}
+      </div>
+    </li>
+  );
+}
+
+export function PluginCards({
+  rows, onOpenDetail,
+}: { rows: readonly PluginRow[]; onOpenDetail: (row: PluginRow) => void }): JSX.Element {
+  return (
+    <ul className="plugins-grid">
+      {rows.map((row) => <PluginCard key={row.key} row={row} onOpenDetail={onOpenDetail} />)}
+    </ul>
+  );
+}
+
+/** 列表（行）视图：紧凑表格，保留关键列。 */
+export function PluginRows({
+  rows, onOpenDetail,
+}: { rows: readonly PluginRow[]; onOpenDetail: (row: PluginRow) => void }): JSX.Element {
+  const { t } = useTranslation();
+  return (
+    <div className="plugins-table-wrap">
+      <table className="plugins-table">
+        <thead>
+          <tr>
+            <th scope="col">{t('名称')}</th>
+            <th scope="col">{t('来源')}</th>
+            <th scope="col">{t('分级')}</th>
+            <th scope="col">{t('状态')}</th>
+            <th scope="col">{t('版本')}</th>
+            <th scope="col"><span className="plugins-visually-hidden">{t('操作')}</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const eco = ecosystemOf(row);
+            const tier = tierOf(row);
+            return (
+              <tr key={row.key} data-kind={row.kind}>
+                <td className="plugins-cell-name">{row.name}</td>
+                <td>{eco === 'magpie' ? 'Magpie' : eco === 'a2a' ? 'Agent2API' : (row.sourceName || t('自定义源'))}</td>
+                <td>{tier === 'official' ? t('官方') : tier === 'recommended' ? t('推荐') : t('社区')}</td>
+                <td><InstallBadge row={row} /></td>
+                <td>{row.version ? `v${row.version}` : '—'}</td>
+                <td className="plugins-cell-actions">
+                  <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
