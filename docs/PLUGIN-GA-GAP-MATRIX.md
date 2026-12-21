@@ -122,7 +122,7 @@
 | `GET/POST /api/plugins/package/source-locks` | 首次匹配到的来源/摘要/字节数固定记录（≤128 条，事务存储） | **离线证据** |
 | `GET /api/plugins/previews/codearts/evidence` | 固定 CodeArts 是否已有唯一来源固定 + 匹配回执；即使齐全也报 `evidence_verified_runner_unavailable` | **离线证据** |
 | `POST /api/plugins/tasks/calendar/preview` | 有界 Cron/时区日历预览（2000–2100，最多 14 天/8 项） | **仅预览**（无挂钟、无调度、无执行） |
-| `GET/POST /api/plugins/accounts/pre-enrollments`、`/:id/catalog`、`/:id/revoke` | 本地账号**元数据**预登记、手动模型草稿/审核/撤回；仅单实例 SQLite 且 `AIGX_PLUGIN_ACCOUNT_REGISTRY=local_metadata_single_instance` 时开放；`runtime_authorized` 恒 false；拒绝凭据字段 | **仅预登记/草稿** |
+| `GET/POST /api/plugins/accounts/pre-enrollments`、`/:id/catalog`、`/:id/revoke` | 本地账号**元数据**预登记、手动模型草稿/审核/撤回；支持插件元数据的后端（SQLite/单实例 PostgreSQL）默认开启，`AIGX_PLUGIN_ACCOUNT_REGISTRY=disabled` 可关闭；`runtime_authorized` 恒 false；拒绝凭据字段 | **仅预登记/草稿** |
 | `POST /api/plugins/trials/builtin`、`/grant` | 仅 Linux `experimental-plugin-trial` 构建 + `AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL=1` 的管理员一次性自检 worker（不接受脚本/密钥/任意路径） | **合成自检**（非第三方运行器） |
 
 离线 CLI：`aigx --offline-import-plugin-original` / `--offline-check-plugin-original`（`src/plugin_package/source_match/offline_import.rs`），只在独立 UID、指定保管目录读写原包字节，不连网关、不执行。
@@ -135,7 +135,7 @@
 | 提供商 ZIP/任务/采集器检查 | 仅预览 | 单测 + `tests/e2e/plugin-preview.mjs`（回环真后端，合成 ZIP） | 不解析模块行为、不运行、不授予权限 |
 | 来源匹配/固定/回执 | 离线证据 | `bridge_gateway_tests.rs` 相关用例 + Playwright spec | 不验证发布者签名；连接可信摘要需外部确认 |
 | 原包离线保管 CLI | 离线 CLI | `verify_offline_original_cli.py` 隔离 Linux 命名空间 CI | 无 HTTP、无安装/运行、未线上导入 |
-| 账号预登记 | 仅预登记 | Rust `account_registry` 测试；真后端 e2e 段（两测试账号、并发撤销、拒绝凭据）；Playwright mock spec | 仅本地单实例 SQLite + 开关；无凭据、无登录、无渠道绑定；**e2e-browser 当前红** |
+| 账号预登记 | 仅预登记 | Rust `account_registry` 测试；真后端 e2e 段（两测试账号、并发撤销、拒绝凭据）；Playwright mock spec | 本地单实例 SQLite/PostgreSQL 元数据 + 默认开（可 disabled）；无凭据、无登录、无渠道绑定；**e2e-browser 当前红** |
 | 手动模型草稿/审核/撤回 | 仅草稿/审核 | Rust 测试；真后端 e2e 段（逐账号隔离、并发、撤回）；`PluginAccountPreEnrollments.test.tsx` | 无同步（仅手动录入模型 ID）；`publish` 恒 409；无别名/绑定/过期标记 |
 | 逐模型路由预演 | 仅静态说明 | `route_preflight` 字段（`route_eligible` 恒 false；原因 `review_revoked` / `model_not_approved` / `publication_blocked`）；Rust 单测；e2e 断言新增于 `52f5623c0` | 未接统一资格规则；前端未展示；**e2e-browser 自 52f5623c0 起失败** |
 | 签到日历预览 | 仅预览 | 单测 + 真后端 e2e 段 | 无挂钟/无租约/无任务存储/无执行 |
