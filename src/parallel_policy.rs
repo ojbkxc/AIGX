@@ -4,9 +4,11 @@
 //! `GET/PUT /api/routing/parallel` 读写，持久化在 `AppConfig.parallel_policy`
 //! （`[parallel_policy]` 段）。
 //!
-//! ⚠ 范围说明（诚实标注）：AIGX 数据面目前**尚未接入**并发多路发车执行；
-//! 本配置可保存、可版本校验，但不会改变实际请求行为。数据面执行是独立的
-//! 后续工作项（流式合并 / 计费 / 熔断归属都需要单独设计）。
+//! 数据面（#28）：流式 chat completions 已接入——`src/api/openai/chat.rs`
+//! 在顺序 failover 前按 [`EffectiveParallel`] 做一轮有界并发发车
+//! （`src/api/openai/parallel_exec.rs`）：首个有效输出胜出且只记一次账，
+//! 其余分支取消；稳定单 Key 渠道（request_only）与 A2A 专线（upstream_managed）
+//! 不参与并发。非流式 / anthropic / responses 端点暂未接入并发发车。
 //!
 //! 字段名与值域逐项对齐 A2A：
 //!   - `concurrency` 2..=10，`refillAttempts` <= 20，`refillIntervalSeconds` <= 30，

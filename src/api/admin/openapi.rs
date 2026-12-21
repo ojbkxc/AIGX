@@ -1279,8 +1279,8 @@ fn paths_settings_ops() -> Value {
             "get": op("路由", "查询路由策略默认值（恢复默认用）")
         },
         "/api/routing/parallel": {
-            "get": op("路由", "查询并发请求配置（当前设置 + 默认值 + 版本摘要 + 候选目标）"),
-            "put": op_body("路由", "更新并发请求配置（CAS revision；数据面尚未接入并发多路发车）", "settings/revision")
+            "get": op("路由", "查询并发请求配置（当前设置 + 默认值 + 版本摘要 + 候选目标；executionWired=true 表示流式 chat 已按此调度）"),
+            "put": op_body("路由", "更新并发请求配置（CAS revision；流式 chat completions 数据面已接入并发多路发车）", "settings/revision")
         },
         // #38 粘滞会话管理面（对照 Agent2API routing_workspace 的 get_sticky/clear_sticky）
         "/api/routing/sticky": {
