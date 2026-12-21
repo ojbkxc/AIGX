@@ -1293,10 +1293,10 @@ fn paths_settings_ops() -> Value {
             "post": op_body("路由", "解除粘滞（只删内存亲和记录，不写策略快照；下次该会话选路自然重走 HRW）", "id（单条，GET 返回的 id）| model（按模型清）| all:true（全清）；单条可带 expectedVersion 做 CAS（版本已变 409）")
         },
         "/api/routing/sticky/candidates": {
-            "get": op_params("路由", "会话粘滞可改绑候选（按原请求租户/模型/渠道资格判定；返回当前绑定版本）", &[query_param("id", "string", "会话粘滞列表返回的完整 id（session␟model）")])
+            "get": op_params("路由", "会话粘滞可改绑候选（按原请求租户/模型/渠道资格判定，含插件账号来源；返回当前绑定版本）", &[query_param("id", "string", "会话粘滞列表返回的完整 id（session␟model）")])
         },
         "/api/routing/sticky/rebind": {
-            "post": op_body("路由", "强制改绑会话粘滞（校验原请求租户、模型权限、目标渠道资格与当前绑定版本 CAS；不符 409/400）", "id/candidateId/expectedVersion/expectedTenant?")
+            "post": op_body("路由", "强制改绑会话粘滞（校验原请求租户、模型权限、目标渠道/插件账号资格与当前绑定版本 CAS；不符 409/400）", "id/candidateId/expectedVersion/expectedTenant?")
         },
         // #40 多规则档案 + 候选队列 + 判定预演（契约 §5）
         "/api/routing/queue": {
