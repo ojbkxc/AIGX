@@ -64,8 +64,9 @@ const INITIAL_QUERY: Query = { taskId: '', source: '', status: '', keyword: '', 
 function taskLabel(t: (s: string) => string, id: string): string {
   if (id === 'modelRefresh') return t('模型目录更新');
   if (id === 'updateCheck') return t('软件检查更新');
-  if (id === 'pluginCatalogCheck') return t('插件目录检查');
-  if (id === 'magpiePluginCheck') return t('Magpie 插件检查');
+  if (id === 'pluginCatalogCheck') return t('原生目录检查');
+  if (id === 'magpiePluginCheck') return t('喜鹊清单刷新');
+  if (id === 'installedScriptCheck') return t('已安装脚本更新检查');
   return id;
 }
 
@@ -78,8 +79,9 @@ function taskLabel(t: (s: string) => string, id: string): string {
 function taskDescription(t: (s: string) => string, id: string): string {
   if (id === 'modelRefresh') return t('逐个提供商更新模型目录，模型基础信息单独列出结果');
   if (id === 'updateCheck') return t('定期向官网检查软件新版本；与「更新设置」同步');
-  if (id === 'pluginCatalogCheck') return t('刷新原生插件目录源快照并检查已安装插件更新；只报告可更新，不自动升级');
-  if (id === 'magpiePluginCheck') return t('刷新 Magpie 官方聚合清单并报告条目数量；AIGX 无脚本宿主，不安装脚本插件');
+  if (id === 'pluginCatalogCheck') return t('刷新原生插件目录源快照并检查已安装原生插件更新；只报告可更新，不自动升级');
+  if (id === 'magpiePluginCheck') return t('刷新喜鹊（Magpie）官方聚合清单并报告条目数量；只同步清单，不安装或运行脚本插件');
+  if (id === 'installedScriptCheck') return t('对照喜鹊清单检查已安装脚本插件是否有新版本；只报告可更新，不自动升级。安装清单由插件中心运行时提供');
   return '';
 }
 
@@ -150,7 +152,8 @@ function RunCounts({ run, t }: { run: MaintenanceRunView; t: (s: string) => stri
 /** 明细表「对象」列标题：不同任务的检查对象不同。 */
 function targetColumnTitle(t: (s: string) => string, id: string | undefined): string {
   if (id === 'updateCheck') return t('检查对象');
-  if (id === 'pluginCatalogCheck') return t('插件');
+  if (id === 'pluginCatalogCheck' || id === 'installedScriptCheck') return t('插件');
+  if (id === 'magpiePluginCheck') return t('插件 / 清单');
   return t('提供商');
 }
 
@@ -158,6 +161,7 @@ function targetColumnTitle(t: (s: string) => string, id: string | undefined): st
 function scopeColumnTitle(t: (s: string) => string, id: string | undefined): string {
   if (id === 'updateCheck') return t('更新通道');
   if (id === 'pluginCatalogCheck') return t('当前版本');
+  if (id === 'magpiePluginCheck' || id === 'installedScriptCheck') return t('版本 / 来源');
   return t('提供商');
 }
 
@@ -180,6 +184,9 @@ function changeLabelText(t: (s: string, o?: Record<string, string | number>) => 
     case '已切换通道': return t('已切换通道');
     case '已关闭': return t('已关闭');
     case '已跳过': return t('已跳过');
+    case '未接入': return t('未接入');
+    case '无已安装脚本': return t('无已安装脚本');
+    case '仓库不可访问': return t('仓库不可访问');
     case '目录已刷新': return t('目录已刷新');
     case '目录无变化': return t('目录无变化');
     case '目录刷新失败': return t('目录刷新失败');
@@ -279,7 +286,9 @@ function describeItem(t: (s: string) => string, item: MaintenanceItemView, taskI
   if (item.status === 'refreshed') {
     if (taskId === 'modelRefresh') return t('已获取最新模型目录');
     if (taskId === 'updateCheck') return t('已完成版本检查');
-    if (taskId === 'pluginCatalogCheck') return t('已完成插件目录检查');
+    if (taskId === 'pluginCatalogCheck') return t('已完成原生目录检查');
+    if (taskId === 'magpiePluginCheck') return t('已完成喜鹊清单刷新');
+    if (taskId === 'installedScriptCheck') return t('已完成已安装脚本更新检查');
     return t('已刷新');
   }
   if (item.status === 'skipped') return t('本次无需更新，沿用现有状态');
@@ -1004,7 +1013,9 @@ function MaintenanceDetailDialog({
                     {shown.map((item) => {
                       const s = itemStatus(t, item.status);
                       const scope =
-                        detail.taskId === 'updateCheck' || detail.taskId === 'pluginCatalogCheck'
+                        detail.taskId === 'updateCheck'
+                          || detail.taskId === 'pluginCatalogCheck'
+                          || detail.taskId === 'installedScriptCheck'
                           ? (item.currentVersion || '—')
                           : '—';
                       const change = itemChange(t, item, detail.taskId);
@@ -1114,7 +1125,9 @@ function ItemSnapshotDialog({
 }: ItemSnapshotDialogProps): JSX.Element {
   const { t } = useTranslation();
   const model = detail.taskId === 'modelRefresh';
-  const versioned = detail.taskId === 'updateCheck' || detail.taskId === 'pluginCatalogCheck';
+  const versioned = detail.taskId === 'updateCheck'
+    || detail.taskId === 'pluginCatalogCheck'
+    || detail.taskId === 'installedScriptCheck';
   const status = itemStatus(t, item.status);
 
   const scopeLabel = scopeColumnTitle(t, detail.taskId);

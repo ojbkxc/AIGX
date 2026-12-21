@@ -2,16 +2,18 @@ import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 
 const scopes = {
-  nativeDirectory: 'A2A 原生插件目录检查',
-  magpieCatalog: 'Magpie 插件目录刷新',
-  magpieInstalled: 'Magpie 已安装版本检查',
+  nativeDirectory: '原生目录检查',
+  magpieCatalog: '喜鹊清单刷新',
+  magpieInstalled: '已安装脚本更新检查',
 } as const;
 
 export type MaintenanceScope = keyof typeof scopes;
 type Preference = { enabled: boolean; schedule: string; nextAt?: string };
-type Result =
-  | { outcome: 'success'; at: string }
-  | { outcome: 'failure'; at: string; reason?: 'timeout' | 'unavailable' };
+type Result = {
+  outcome: 'success' | 'failure' | 'skipped' | 'running' | 'interrupted' | 'partial';
+  at: string;
+  reason?: 'timeout' | 'unavailable';
+};
 
 export type MaintenanceControlsProps = {
   magpiePlan?: { enabled: boolean; intervalMinutes: number; nextAt?: string;
@@ -55,7 +57,13 @@ export function PluginMaintenanceControls({ preferences, results, actions, magpi
             onClick={() => setEnabled(!preference.enabled)}>{t(preference.enabled ? '停用自动执行' : '启用自动执行')}</button>}
         </> : <p>{t('当前部署不提供该项自动维护')}</p>}
         {result && <>
-          <p>{t('最近执行结果')}：{t(result.outcome === 'success' ? '成功' : '失败')} · <time dateTime={result.at}>{result.at}</time></p>
+          <p>{t('最近执行结果')}：{t(
+            result.outcome === 'success' ? '成功'
+              : result.outcome === 'failure' ? '失败'
+                : result.outcome === 'skipped' ? '全部跳过'
+                  : result.outcome === 'running' ? '执行中…'
+                    : result.outcome === 'interrupted' ? '执行中断' : '部分失败',
+          )} · <time dateTime={result.at}>{result.at}</time></p>
           {result.outcome === 'failure' && result.reason && <p>{t(result.reason === 'timeout' ? '请求超时' : '服务暂不可用')}</p>}
           {result.outcome === 'failure' && action?.retry && <button type="button" className="rounded border px-2 py-1"
             disabled={action.pending} onClick={action.retry}>{t('重试')}</button>}

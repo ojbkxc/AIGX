@@ -15,7 +15,9 @@ import { api } from '../../api';
 import type {
   MaintenanceDetailView, MaintenanceOverviewView, MaintenanceQueryParams, MaintenanceRunView,
 } from '../../types/a2a';
-import { hasFailures, maintenanceMessage, type T } from './format';
+import {
+  hasFailures, maintenanceMessage, runOutcomeMessage, runOutcomeTone, stamp, type T,
+} from './format';
 import MaintenanceRecords from './MaintenanceRecords';
 import MaintenanceSettingsDialog from './MaintenanceSettingsDialog';
 import MaintenanceSummary from './MaintenanceSummary';
@@ -49,6 +51,9 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
   const [detailLoading, setDetailLoading] = useState('');
   const [detailError, setDetailError] = useState<Record<string, string>>({});
   const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 700px)').matches);
+  /** 最近一次成功读取总览的时间（刷新失败时保留并标为历史，不拿旧状态冒充最新）。 */
+  const [lastOkAt, setLastOkAt] = useState<number | null>(null);
+  const [stale, setStale] = useState(false);
 
   const seq = useRef(0);
   const mounted = useRef(true);
@@ -89,17 +94,20 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
       });
       if (!mounted.current || ticket !== seq.current) return;
       const data = res?.data;
-      setOverview(
-        data && Array.isArray(data.tasks) && data.records && Array.isArray(data.records.items)
-          ? data
-          : null,
-      );
+      if (!data || !Array.isArray(data.tasks) || !data.records || !Array.isArray(data.records.items)) {
+        throw new Error('维护接口返回的数据格式无效');
+      }
+      setOverview(data);
       setError('');
+      setStale(false);
+      setLastOkAt(Date.now());
     } catch (failure) {
       if (!mounted.current || ticket !== seq.current) return;
       const raw = failure instanceof Error ? failure.message : String(failure);
       const message = maintenanceMessage(t, raw);
       if (overviewRef.current) {
+        // 保留上次成功读取的数据并标为历史（界面显示上次时间），不冒充最新。
+        setStale(true);
         if (!quiet) notify(message, 'error');
       } else {
         setError(message);
@@ -199,12 +207,8 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
       queryRef.current = nextQuery;
       setSearch('');
       notify(
-        detail.status === 'running'
-          ? t('维护已开始，结果会自动更新，可离开此页')
-          : hasFailures(detail)
-            ? t('维护已结束，有失败项，请查看明细')
-            : t('维护已完成，结果已保存'),
-        hasFailures(detail) ? 'error' : 'success',
+        runOutcomeMessage(t, detail.status, hasFailures(detail)),
+        runOutcomeTone(detail.status, hasFailures(detail)),
       );
       await load(true);
     } catch (failure) {
@@ -267,6 +271,12 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
         <div className="mm-alert" role="alert">
           <span>{error}</span>
           <Button size="xs" variant="ghost" onClick={() => { setError(''); void load(); }}>{t('重试')}</Button>
+        </div>
+      ) : null}
+      {overview && stale ? (
+        <div className="mm-alert mm-alert-warn" role="status">
+          <span>{t('无法刷新维护记录，显示的是 {{time}} 的历史数据', { time: stamp(lastOkAt) })}</span>
+          <Button size="xs" variant="ghost" disabled={loading} onClick={() => void load()}>{t('重试')}</Button>
         </div>
       ) : null}
       {!overview && loading ? (

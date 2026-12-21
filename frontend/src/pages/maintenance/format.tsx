@@ -12,22 +12,27 @@ export type T = (key: string, opts?: Record<string, string | number>) => string;
 export function taskLabel(t: T, id: string): string {
   if (id === 'modelRefresh') return t('模型目录更新');
   if (id === 'updateCheck') return t('软件检查更新');
-  if (id === 'pluginCatalogCheck') return t('插件目录检查');
-  if (id === 'magpiePluginCheck') return t('Magpie 插件检查');
+  // 三类插件检查各自独立命名（不与任务插件 / 任务实例 / 签到计划混叫）
+  if (id === 'pluginCatalogCheck') return t('原生目录检查');
+  if (id === 'magpiePluginCheck') return t('喜鹊清单刷新');
+  if (id === 'installedScriptCheck') return t('已安装脚本更新检查');
   return id;
 }
 
 export function taskDescription(t: T, id: string): string {
   if (id === 'modelRefresh') return t('逐个提供商更新模型目录，模型基础信息单独列出结果');
   if (id === 'updateCheck') return t('定期向官网检查软件新版本；与「更新设置」同步');
-  if (id === 'pluginCatalogCheck') return t('刷新原生插件目录源快照并检查已安装插件更新；只报告可更新，不自动升级');
-  if (id === 'magpiePluginCheck') return t('刷新 Magpie 官方聚合清单并报告条目数量；AIGX 无脚本宿主，不安装脚本插件');
+  if (id === 'pluginCatalogCheck') return t('刷新原生插件目录源快照并检查已安装原生插件更新；只报告可更新，不自动升级');
+  if (id === 'magpiePluginCheck') return t('刷新喜鹊（Magpie）官方聚合清单并报告条目数量；只同步清单，不安装或运行脚本插件');
+  if (id === 'installedScriptCheck') return t('对照喜鹊清单检查已安装脚本插件是否有新版本；只报告可更新，不自动升级。安装清单由插件中心运行时提供');
   return '';
 }
 
-/** 概览条主按钮文案（A2A `maintenanceActionLabel`：只有模型目录叫「立即更新」）。 */
+/** 概览条主按钮文案（A2A `maintenanceActionLabel`：只有模型目录叫「立即更新」，喜鹊叫「立即刷新」）。 */
 export function actionLabel(t: T, id: string): string {
-  return id === 'modelRefresh' ? t('立即更新') : t('立即检查');
+  if (id === 'modelRefresh') return t('立即更新');
+  if (id === 'magpiePluginCheck') return t('立即刷新');
+  return t('立即检查');
 }
 
 export function sourceLabel(t: T, source: string): string {
@@ -102,6 +107,25 @@ export function hasFailures(run: MaintenanceRunView): boolean {
   return run.failed > 0 || run.metadata?.status === 'failed';
 }
 
+/**
+ * 一次执行结束后的提示文案（对齐「运行中 / 全部跳过 / 中断不能显示成功」）。
+ * 即使 `failed` 计数为 0，`skipped` / `interrupted` / `running` 也不能说「已完成」。
+ */
+export function runOutcomeMessage(t: T, status: string, failures: boolean): string {
+  if (status === 'running') return t('维护已开始，结果会自动更新，可离开此页');
+  if (status === 'interrupted') return t('维护已中断，结果可能已部分生效，请查看明细');
+  if (status === 'skipped') return t('维护已结束，本次全部跳过');
+  if (failures) return t('维护已结束，有失败项，请查看明细');
+  return t('维护已完成，结果已保存');
+}
+
+/** 提示色调：运行中=neutral(success toast 视作 started) / 跳过与中断=warning / 有失败=error。 */
+export function runOutcomeTone(status: string, failures: boolean): 'success' | 'warning' | 'error' {
+  if (status === 'running') return 'success';
+  if (status === 'interrupted' || status === 'skipped') return 'warning';
+  return failures ? 'error' : 'success';
+}
+
 /** 已知后端维护文案 → 本地化（对齐 A2A `maintenanceMessage` 的已知集合子集）。 */
 export function maintenanceMessage(t: T, message: string): string {
   const known: Record<string, string> = {
@@ -122,8 +146,9 @@ export function itemMessage(t: T, item: MaintenanceItemView, taskId?: string): s
   if (item.status === 'refreshed') {
     if (taskId === 'modelRefresh') return t('已获取最新模型目录');
     if (taskId === 'updateCheck') return t('已完成版本检查');
-    if (taskId === 'pluginCatalogCheck') return t('已完成插件目录检查');
-    if (taskId === 'magpiePluginCheck') return t('已完成 Magpie 插件检查');
+    if (taskId === 'pluginCatalogCheck') return t('已完成原生目录检查');
+    if (taskId === 'magpiePluginCheck') return t('已完成喜鹊清单刷新');
+    if (taskId === 'installedScriptCheck') return t('已完成已安装脚本更新检查');
     return t('已刷新');
   }
   if (item.status === 'skipped') return t('本次无需更新，沿用现有状态');
@@ -143,6 +168,9 @@ export function changeLabelText(t: T, label: string): string {
     case '已切换通道': return t('已切换通道');
     case '已关闭': return t('已关闭');
     case '已跳过': return t('已跳过');
+    case '未接入': return t('未接入');
+    case '无已安装脚本': return t('无已安装脚本');
+    case '仓库不可访问': return t('仓库不可访问');
     case '目录已刷新': return t('目录已刷新');
     case '目录无变化': return t('目录无变化');
     case '目录刷新失败': return t('目录刷新失败');
@@ -186,7 +214,7 @@ export function itemChange(t: T, item: MaintenanceItemView, taskId: string | und
 
 export function targetColumnTitle(t: T, id: MaintenanceTaskId | string | undefined): string {
   if (id === 'updateCheck') return t('检查对象');
-  if (id === 'pluginCatalogCheck') return t('插件');
+  if (id === 'pluginCatalogCheck' || id === 'installedScriptCheck') return t('插件');
   if (id === 'magpiePluginCheck') return t('插件 / 清单');
   return t('提供商');
 }
@@ -195,6 +223,7 @@ export function scopeColumnTitle(t: T, id: MaintenanceTaskId | string | undefine
   if (id === 'updateCheck') return t('更新通道');
   if (id === 'pluginCatalogCheck') return t('当前版本');
   if (id === 'magpiePluginCheck') return t('版本 / 来源');
+  if (id === 'installedScriptCheck') return t('版本 / 来源');
   return t('账号');
 }
 

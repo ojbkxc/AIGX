@@ -11941,5 +11941,22 @@
   "账号信息已保存。": "Account info saved.",
   "重查": "Re-query",
   "重新读取该账号的服务端状态，不改写": "Re-read this account's server-side state without modifying it",
-  "自定义分组（可选，仅用于账号页筛选与展示）": "Custom group (optional; used only for filtering and display on the accounts page)"
+  "自定义分组（可选，仅用于账号页筛选与展示）": "Custom group (optional; used only for filtering and display on the accounts page)",
+  "仓库不可访问": "Repository unreachable",
+  "对照喜鹊清单检查已安装脚本插件是否有新版本；只报告可更新，不自动升级。安装清单由插件中心运行时提供": "Check installed script plugins for newer versions against the Magpie catalog; report updates only, never auto-upgrade. The install manifest is provided by the plugin center runtime",
+  "刷新喜鹊（Magpie）官方聚合清单并报告条目数量；只同步清单，不安装或运行脚本插件": "Refresh the official Magpie aggregated catalog and report the entry count; this only syncs the catalog and never installs or runs script plugins",
+  "刷新原生插件目录源快照并检查已安装原生插件更新；只报告可更新，不自动升级": "Refresh native plugin catalog source snapshots and check installed native plugins for updates; report updates only, never auto-upgrade",
+  "维护已结束，本次全部跳过": "Maintenance finished; everything was skipped this run",
+  "维护已中断，结果可能已部分生效，请查看明细": "Maintenance was interrupted; some changes may have taken effect, check the details",
+  "无法刷新维护记录，显示的是 {{time}} 的历史数据": "Could not refresh maintenance records; showing historical data from {{time}}",
+  "无已安装脚本": "No installed scripts",
+  "喜鹊清单": "Magpie catalog",
+  "喜鹊清单刷新": "Magpie catalog refresh",
+  "已安装脚本插件": "Installed script plugins",
+  "已安装脚本更新检查": "Installed script update check",
+  "已完成喜鹊清单刷新": "Magpie catalog refresh completed",
+  "已完成已安装脚本更新检查": "Installed script update check completed",
+  "已完成原生目录检查": "Native catalog check completed",
+  "原生目录检查": "Native catalog check",
+  "原生目录检查、喜鹊清单刷新、已安装脚本更新检查是三项独立的自动维护任务，可在自动维护页查看每次执行结果；插件兼容性页只展示历史证据。": "Native catalog check, Magpie catalog refresh, and installed script update check are three separate automatic maintenance tasks; see the maintenance page for each run's results. The plugin compatibility page only shows historical evidence."
 }

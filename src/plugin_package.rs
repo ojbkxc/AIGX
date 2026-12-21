@@ -24,6 +24,7 @@ pub(crate) mod checkin_platform;
 pub(crate) mod checkin_runtime;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod codearts_preview;
+pub(crate) mod installed_script_check;
 mod local_collector;
 #[cfg(all(test, feature = "sqlite-kv"))]
 mod login_attempt_fixture;
