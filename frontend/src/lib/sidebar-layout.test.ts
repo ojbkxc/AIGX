@@ -27,17 +27,19 @@ describe('平铺布局：hidden 字段规整', () => {
   it('已删旧页面的历史 key（/plugin-workspace 等）被剔除', () => {
     // 老存盘里可能躺着插件管理 / 旧工作区壳 / 账号池 / 签到 / 独立诊断页的 key
     const layout = normalizeHidden({
-      hidden: ['/plugin-workspace', '/chat', '/accounts', '/account-sessions', '/checkin', '/diagnostics', '/maintenance', '/keys'],
+      hidden: ['/plugin-workspace', '/chat', '/accounts', '/account-sessions', '/checkin', '/diagnostics', '/keys'],
     });
     expect(layout.hidden).toEqual(['/chat', '/keys']);
     expect(LEGACY_MENU_KEYS).toContain('/plugin-workspace');
-    expect(LEGACY_MENU_KEYS).toContain('/maintenance');
     expect(SIDEBAR_MENUS.some(({ key }) => key === '/plugin-workspace')).toBe(false);
     // 正控：合法 key 一个不少（每个历史 key 单独规整都落空）
     for (const legacy of LEGACY_MENU_KEYS) expect(normalizeHidden({ hidden: [legacy] }).hidden).toEqual([]);
     // 正控：/plugins 现在是真实一级菜单，不应再被当作历史 key 剔除
     expect(LEGACY_MENU_KEYS).not.toContain('/plugins');
     expect(SIDEBAR_MENUS.some(({ key }) => key === '/plugins')).toBe(true);
+    // 正控：/maintenance 现在是真实一级菜单（#8），同样可被隐藏（不在 LEGACY 里）
+    expect(LEGACY_MENU_KEYS).not.toContain('/maintenance');
+    expect(normalizeHidden({ hidden: ['/maintenance'] }).hidden).toEqual(['/maintenance']);
   });
 
   it('固定项（/settings）不可隐藏，normalize 时被剔除', () => {

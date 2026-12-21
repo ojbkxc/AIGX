@@ -185,7 +185,6 @@ export const LEGACY_MENU_KEYS: readonly string[] = [
   '/account-sessions',
   '/checkin',
   '/diagnostics',
-  '/maintenance',
   // 旧「插件工作区」壳已废弃：入口统一为「插件」(/plugins)，rail 壳菜单不再存在
   '/plugin-workspace',
 ];
