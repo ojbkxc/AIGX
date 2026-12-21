@@ -19,6 +19,8 @@ pub(crate) mod center;
 pub(crate) mod checkin;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod checkin_batch;
+#[cfg(feature = "sqlite-kv")]
+pub(crate) mod checkin_platform;
 pub(crate) mod checkin_runtime;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod codearts_preview;

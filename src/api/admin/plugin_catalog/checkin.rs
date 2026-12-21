@@ -330,6 +330,66 @@ pub(crate) async fn verify(
     }
 }
 
+pub(crate) async fn platform_schedules(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::platform_schedules(&state)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    Err(unavailable())
+}
+
+pub(crate) async fn platform_schedule_create(
+    State(state): State<AppState>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::platform_schedule_create(state, request, actor).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, request, actor);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn platform_schedule_update(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::platform_schedule_update(state, id, request, actor).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id, request, actor);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn platform_schedule_results(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::platform_schedule_results(&state, &id)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id);
+        Err(unavailable())
+    }
+}
+
 #[cfg(feature = "sqlite-kv")]
 mod enabled {
     use super::*;
@@ -343,6 +403,7 @@ mod enabled {
         BatchJobManager, BatchReceipt, BatchRow, BatchStartError, BatchStep, BatchStepResult,
         BatchStopError, MANUAL_BATCH_BUDGET,
     };
+    use crate::plugin_package::checkin_platform;
     use crate::storage::FileStore;
     use serde::de::DeserializeOwned;
 
@@ -384,6 +445,26 @@ mod enabled {
     struct StopBody {
         id: String,
         expected_revision: u64,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PlatformScheduleBody {
+        plugin_id: String,
+        cron: String,
+        timezone: String,
+        /// Auto check-in is administrator-enabled only and defaults to off.
+        #[serde(default)]
+        enabled: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PlatformScheduleUpdateBody {
+        expected_revision: u64,
+        cron: String,
+        timezone: String,
+        enabled: bool,
     }
 
     async fn read_json<T: DeserializeOwned>(
@@ -1062,6 +1143,285 @@ mod enabled {
         .await
         .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!(result)))
+    }
+
+    fn refusal_code(error: &anyhow::Error) -> &'static str {
+        match error.downcast_ref::<Refusal>() {
+            Some(Refusal::Input) => "invalid_input",
+            Some(Refusal::NotFound) => "not_found",
+            Some(Refusal::Conflict) => "conflict",
+            Some(Refusal::Unsupported) => "unsupported",
+            Some(Refusal::Corrupt) => "corrupt",
+            Some(Refusal::Storage) => "storage",
+            None => "unknown",
+        }
+    }
+
+    /// Fans one platform plan out to every account of its plugin through the
+    /// existing per-account guarded `set_schedule` path. Account-level
+    /// capability / activity / calendar-window / plan-revision checks stay in
+    /// force, and per-account refusals are reported as partial results.
+    fn apply_platform_plan(
+        state: &AppState,
+        plugin_id: &str,
+        cron: &str,
+        timezone: &str,
+        enabled: bool,
+        actor: &str,
+        now_ms: i64,
+    ) -> Vec<Value> {
+        let store = state.alert_store.as_ref();
+        let Ok(registry) = Registry::new(store) else {
+            return Vec::new();
+        };
+        let Ok(accounts) = registry.list() else {
+            return Vec::new();
+        };
+        let mut results = Vec::new();
+        for account in accounts {
+            let authority = account_authority(state, &account, now_ms);
+            if authority.plugin_id != plugin_id {
+                continue;
+            }
+            let account_id = authority.account_id.clone();
+            let current = match checkin::account_view(store, &authority) {
+                Ok(view) => view,
+                Err(error) => {
+                    results.push(serde_json::json!({
+                        "account_id": account_id,
+                        "plugin_id": plugin_id,
+                        "ok": false,
+                        "outcome": refusal_code(&error),
+                    }));
+                    continue;
+                }
+            };
+            match checkin::set_schedule(
+                store,
+                &authority,
+                ScheduleInput {
+                    expected_plan_revision: current.plan.revision,
+                    cron: cron.to_owned(),
+                    timezone: timezone.to_owned(),
+                    auto_enabled: enabled,
+                },
+                Some(actor.to_owned()),
+                now_ms,
+            ) {
+                Ok(view) => {
+                    let auto_enabled = view.plan.auto_enabled;
+                    results.push(serde_json::json!({
+                        "account_id": account_id,
+                        "plugin_id": plugin_id,
+                        "ok": true,
+                        "outcome": if auto_enabled { "enabled" } else { "disabled" },
+                        "plan": view.plan,
+                    }));
+                }
+                Err(error) => results.push(serde_json::json!({
+                    "account_id": account_id,
+                    "plugin_id": plugin_id,
+                    "ok": false,
+                    "outcome": refusal_code(&error),
+                })),
+            }
+        }
+        results
+    }
+
+    /// Derived result summary for one plugin's accounts (never fabricated).
+    fn platform_summary(state: &AppState, plugin_id: &str, now_ms: i64) -> Value {
+        let store = state.alert_store.as_ref();
+        let mut total = 0usize;
+        let mut enabled = 0usize;
+        let mut done = 0usize;
+        let mut failed = 0usize;
+        let mut manual = 0usize;
+        let mut pending = 0usize;
+        let mut latest_ms: Option<i64> = None;
+        if let Ok(registry) = Registry::new(store) {
+            if let Ok(accounts) = registry.list() {
+                for account in accounts {
+                    let authority = account_authority(state, &account, now_ms);
+                    if authority.plugin_id != plugin_id {
+                        continue;
+                    }
+                    let Ok(view) = checkin::account_view(store, &authority) else {
+                        continue;
+                    };
+                    total += 1;
+                    if view.plan.auto_enabled {
+                        enabled += 1;
+                    }
+                    match &view.latest {
+                        None => pending += 1,
+                        Some(occurrence) => {
+                            let at = occurrence
+                                .finished_utc_ms
+                                .unwrap_or(occurrence.claimed_utc_ms);
+                            latest_ms = Some(latest_ms.map_or(at, |prior| prior.max(at)));
+                            let verified_ok =
+                                occurrence
+                                    .verification
+                                    .as_ref()
+                                    .is_some_and(|verification| {
+                                        verification.outcome
+                                            == checkin::VerificationOutcome::CheckedIn
+                                    });
+                            if occurrence.status == checkin::OccStatus::Confirmed || verified_ok {
+                                done += 1;
+                            } else if occurrence.status == checkin::OccStatus::Rejected {
+                                failed += 1;
+                            } else {
+                                manual += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        serde_json::json!({
+            "accounts_total": total,
+            "accounts_enabled": enabled,
+            "done_today": done,
+            "failed_today": failed,
+            "manual_today": manual,
+            "pending_today": pending,
+            "last_activity_utc_ms": latest_ms,
+        })
+    }
+
+    fn schedule_row(
+        state: &AppState,
+        schedule: &checkin_platform::PlatformSchedule,
+        now_ms: i64,
+    ) -> Value {
+        let mut row = serde_json::to_value(schedule).unwrap_or(Value::Null);
+        if let Some(object) = row.as_object_mut() {
+            object.insert(
+                "summary".to_owned(),
+                platform_summary(state, &schedule.plugin_id, now_ms),
+            );
+        }
+        row
+    }
+
+    pub(super) fn platform_schedules(state: &AppState) -> Reply {
+        let store = state.alert_store.as_ref();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let schedules = checkin_platform::list(store).map_err(|error| map_error(&error))?;
+        let rows: Vec<Value> = schedules
+            .iter()
+            .map(|schedule| schedule_row(state, schedule, now_ms))
+            .collect();
+        Ok(no_store(serde_json::json!({
+            "mode": "admin_upstream_checkin_platform_schedules",
+            "customer_checkin_separate": true,
+            "schedules": rows,
+        })))
+    }
+
+    pub(super) async fn platform_schedule_create(
+        state: AppState,
+        request: Request,
+        actor: String,
+    ) -> Reply {
+        let input: PlatformScheduleBody = read_json(request, 4 * 1024).await?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let schedule = checkin_platform::create(
+            state.alert_store.as_ref(),
+            &input.plugin_id,
+            &input.cron,
+            &input.timezone,
+            input.enabled,
+            now_ms,
+        )
+        .map_err(|error| map_error(&error))?;
+        let results = apply_platform_plan(
+            &state,
+            &schedule.plugin_id,
+            &schedule.cron,
+            &schedule.timezone,
+            schedule.enabled,
+            &actor,
+            now_ms,
+        );
+        Ok(no_store(serde_json::json!({
+            "schedule": schedule_row(&state, &schedule, now_ms),
+            "results": results,
+        })))
+    }
+
+    pub(super) async fn platform_schedule_update(
+        state: AppState,
+        plugin_id: String,
+        request: Request,
+        actor: String,
+    ) -> Reply {
+        let input: PlatformScheduleUpdateBody = read_json(request, 4 * 1024).await?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let schedule = checkin_platform::update(
+            state.alert_store.as_ref(),
+            &plugin_id,
+            input.expected_revision,
+            &input.cron,
+            &input.timezone,
+            input.enabled,
+            now_ms,
+        )
+        .map_err(|error| map_error(&error))?;
+        let results = apply_platform_plan(
+            &state,
+            &schedule.plugin_id,
+            &schedule.cron,
+            &schedule.timezone,
+            schedule.enabled,
+            &actor,
+            now_ms,
+        );
+        Ok(no_store(serde_json::json!({
+            "schedule": schedule_row(&state, &schedule, now_ms),
+            "results": results,
+        })))
+    }
+
+    pub(super) fn platform_schedule_results(state: &AppState, plugin_id: &str) -> Reply {
+        let store = state.alert_store.as_ref();
+        let schedule = checkin_platform::get(store, plugin_id)
+            .map_err(|error| map_error(&error))?
+            .ok_or_else(|| map_error(&anyhow::Error::new(Refusal::NotFound)))?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let accounts = Registry::new(store)
+            .map_err(|error| map_error(&error))?
+            .list()
+            .map_err(|error| map_error(&error))?;
+        let mut results = Vec::new();
+        for account in accounts {
+            let authority = account_authority(state, &account, now_ms);
+            if authority.plugin_id != schedule.plugin_id {
+                continue;
+            }
+            let view =
+                checkin::account_view(store, &authority).map_err(|error| map_error(&error))?;
+            let latest = view
+                .latest
+                .as_ref()
+                .and_then(|occurrence| serde_json::to_value(occurrence).ok());
+            results.push(serde_json::json!({
+                "account_id": authority.account_id,
+                "plugin_id": authority.plugin_id,
+                "account_active": view.account_active,
+                "plan": view.plan,
+                "latest": latest,
+                "history_count": view.history_count,
+            }));
+        }
+        Ok(no_store(serde_json::json!({
+            "mode": "admin_upstream_checkin_platform_schedule_results",
+            "customer_checkin_separate": true,
+            "schedule": schedule,
+            "results": results,
+        })))
     }
 
     #[cfg(test)]

@@ -6,8 +6,8 @@ import { emptyMagpieCatalog, emptyPluginState, installPluginMock } from './plugi
 const workspaces = [
   ['插件安装管理', '/plugin-installations'],
   ['插件定时任务', '/plugin-tasks'],
-  ['插件账号', '/channels?tab=provider-accounts'],
-  ['插件账号预登记与模型审核', '/model-manage?tab=review'],
+  ['账号', '/channels?tab=provider-accounts'],
+  ['账号预登记与模型审核', '/model-manage?tab=review'],
   ['模型管理', '/model-manage'],
   ['路由网络', '/routing?tab=plugins'],
   ['上游签到', '/channels/checkins'],

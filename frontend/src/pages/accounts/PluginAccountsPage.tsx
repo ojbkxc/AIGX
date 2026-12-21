@@ -5,13 +5,13 @@ import Button from '../../components/ui/Button';
 import Skeleton from '../../components/ui/Skeleton';
 import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog';
 import {
-  batchAccounts, cancelSession, failureBlockers, failureStatus, discoverLoginMethods, importCredential,
-  linkPrivateCatalog, listProviderAccounts, reorderAccounts, runAccountAction, startLogin,
-  stepSession, updateAccountLabel,
+  batchAccounts, cancelSession, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
+  importCredential, linkPrivateCatalog, listProviderAccounts, queryProviderUsage, reorderAccounts,
+  runAccountAction, startLogin, stepSession, updateAccountMeta,
 } from './api';
 import { isLoginMethod, readAccountList, type Account, type BatchActionKind } from './types';
 import {
-  displayName, groupByProvider, matchesAccount, moveWithinProviderGroup,
+  customGroups, displayName, groupByProvider, hiddenSelectionIds, matchesAccount, moveWithinProviderGroup,
   rowsByProvider, selectionSummary, statusCounts,
 } from './mappers';
 import AccountTable, { type RowActionHandlers } from './AccountTable';
@@ -25,6 +25,26 @@ type LoadState =
   | { kind: 'disabled' }
   | { kind: 'error' }
   | { kind: 'ready'; accounts: Account[]; unsupported: Set<string> };
+
+type UsageState =
+  | { kind: 'idle' }
+  | { kind: 'loading' }
+  | { kind: 'unsupported'; reason: string }
+  | { kind: 'supported'; results: unknown[] }
+  | { kind: 'error' };
+
+type BatchOutcomeSummary = {
+  action: BatchActionKind;
+  total: number;
+  ok: number;
+  conflict: number;
+  failed: number;
+  /** 被当前筛选隐藏、因此未提交给后端的已选账号数。 */
+  untouched: number;
+  /** 目标里仍待登录/待人工处理的账号数。 */
+  manual: number;
+  failedNames: string[];
+};
 
 function loginMethodIndex(method: { method_index?: number }): number {
   return typeof method.method_index === 'number' ? method.method_index : 0;
@@ -51,8 +71,11 @@ export default function PluginAccountsPage() {
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [provider, setProvider] = useState('');
   const [status, setStatus] = useState('');
+  const [groupFilter, setGroupFilter] = useState('');
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState(false);
+  const [usage, setUsage] = useState<UsageState>({ kind: 'idle' });
+  const [lastBatch, setLastBatch] = useState<BatchOutcomeSummary | null>(null);
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
@@ -124,11 +147,14 @@ export default function PluginAccountsPage() {
 
   const accounts = useMemo(() => (state.kind === 'ready' ? state.accounts : []), [state]);
   const groups = useMemo(() => groupByProvider(accounts), [accounts]);
+  const savedGroups = useMemo(() => customGroups(accounts), [accounts]);
   const visible = useMemo(() => accounts.filter(account =>
-    matchesAccount(account, { provider: provider || undefined, status, query })), [accounts, provider, status, query]);
+    matchesAccount(account, { provider: provider || undefined, status, query, group: groupFilter || undefined })),
+    [accounts, provider, status, query, groupFilter]);
   const rows = useMemo(() => rowsByProvider(visible), [visible]);
   const counts = useMemo(() => statusCounts(visible), [visible]);
   const selection = useMemo(() => selectionSummary(visible, selected), [visible, selected]);
+  const hiddenSelected = useMemo(() => hiddenSelectionIds(visible, selected), [visible, selected]);
   const settingsAccount = useMemo(
     () => accounts.find(account => account.id === settingsFor) ?? null,
     [accounts, settingsFor],
@@ -187,27 +213,40 @@ export default function PluginAccountsPage() {
     },
   });
 
-  const confirmBatch = () => {
-    const items = accounts.filter(account => selected.has(account.id));
-    if (!items.length) return;
+  /**
+   * 批量操作预览：列出将受影响的具体账号与数量；被当前筛选隐藏的已选账号
+   * 绝不静默执行，而是在预览里明确说明并排除。
+   */
+  const requestBatch = (action: BatchActionKind) => {
+    const visibleIds = new Set(visible.map(account => account.id));
+    const targets = accounts.filter(account => selected.has(account.id) && visibleIds.has(account.id));
+    if (!targets.length) return;
+    const hidden = hiddenSelectionIds(visible, selected);
+    const label = action === 'revoke' ? t('批量撤销') : action === 'disable' ? t('批量停用') : t('批量启用');
+    const first = action === 'revoke' ? t('将撤销 {{n}} 个账号：服务端凭据被销毁、取消新派发资格，且不可恢复。', { n: targets.length })
+      : action === 'disable' ? t('将停用 {{n}} 个账号：立即取消新派发资格。', { n: targets.length })
+        : t('将启用 {{n}} 个账号：恢复已停用账号的派发资格。', { n: targets.length });
     setConfirm({
-      title: t('批量撤销'),
+      title: label,
       message: (
         <>
-          <p>{t('将撤销 {{n}} 个账号：服务端凭据被销毁、取消新派发资格，且不可恢复。', { n: items.length })}</p>
-          <code>{items.map(account => displayName(account)).join('、')}</code>
+          <p>{first}</p>
+          <code>{targets.map(account => displayName(account)).join('、')}</code>
+          {hidden.length > 0 && (
+            <p role="status">{t('当前筛选隐藏了 {{n}} 个已选账号，它们不会参与本次批量操作。', { n: hidden.length })}</p>
+          )}
         </>
       ),
-      confirmText: t('批量撤销'),
-      danger: true,
+      confirmText: label,
+      danger: action === 'revoke',
       onConfirm: () => {
         setConfirm(null);
-        runBatch('revoke', items);
+        runBatch(action, targets, hidden.length);
       },
     });
   };
 
-  const runBatch = (action: BatchActionKind, items: Account[]) => {
+  const runBatch = (action: BatchActionKind, items: Account[], hiddenCount = 0) => {
     void mutate(async signal => {
       const outcomes = await batchAccounts(
         signal,
@@ -215,9 +254,17 @@ export default function PluginAccountsPage() {
         items.map(item => ({ id: item.id, expectedRevision: item.revision })),
       );
       const ok = outcomes.filter(row => row.ok).length;
-      const failed = outcomes.length - ok;
+      const conflict = outcomes.filter(row => !row.ok && row.error === 'conflict').length;
+      const failed = outcomes.length - ok - conflict;
       const failedNames = outcomes.filter(row => !row.ok).map(row => row.id);
-      if (failed === 0) {
+      const outcomeById = new Map(outcomes.map(row => [row.id, row]));
+      const manual = items.filter(item => {
+        const outcome = outcomeById.get(item.id);
+        const current = outcome && outcome.ok && outcome.account ? outcome.account : item;
+        return current.login_session?.phase === 'pending' || current.status === 'pending_login';
+      }).length;
+      setLastBatch({ action, total: items.length, ok, conflict, failed, untouched: hiddenCount, manual, failedNames });
+      if (failed === 0 && conflict === 0 && hiddenCount === 0) {
         clearSelection();
         return t('批量操作完成：{{n}} 个账号已处理。', { n: ok });
       }
@@ -225,11 +272,43 @@ export default function PluginAccountsPage() {
     });
   };
 
-  const saveLabel = (account: Account, label: string) => {
+  const clearHiddenSelection = () => {
+    setSelected(previous => {
+      const visibleIds = new Set(visible.map(account => account.id));
+      return new Set([...previous].filter(id => visibleIds.has(id)));
+    });
+  };
+
+  const runUsageQuery = () => {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted || usage.kind === 'loading') return;
+    setUsage({ kind: 'loading' });
+    void queryProviderUsage(signal).then(
+      result => { if (!signal.aborted) setUsage(result.kind === 'unsupported' ? result : { kind: 'supported', results: result.results }); },
+      () => { if (!signal.aborted) setUsage({ kind: 'error' }); },
+    );
+  };
+
+  const requeryAccount = (account: Account) => {
     void mutate(async signal => {
-      await updateAccountLabel(signal, account, label.trim() === '' ? null : label.trim());
+      const fresh = await getProviderAccount(signal, account.id);
+      if (!signal.aborted) {
+        setState(current => current.kind === 'ready'
+          ? { ...current, accounts: current.accounts.map(row => row.id === fresh.id ? fresh : row) }
+          : current);
+      }
+      return t('已重新读取该账号的服务端状态。');
+    });
+  };
+
+  const saveMeta = (account: Account, label: string, group: string) => {
+    void mutate(async signal => {
+      await updateAccountMeta(signal, account, {
+        label: label.trim() === '' ? null : label.trim(),
+        group: group.trim() === '' ? null : group.trim(),
+      });
       setSettingsFor(null);
-      return t('备注名已保存。');
+      return t('账号信息已保存。');
     });
   };
 
@@ -358,6 +437,7 @@ export default function PluginAccountsPage() {
     onSettings: account => setSettingsFor(account.id),
     onTogglePick: togglePick,
     onMove: move,
+    onRequery: requeryAccount,
     onToggleGroup: target => {
       setCollapsed(previous => {
         const nextSet = new Set(previous);
@@ -370,16 +450,21 @@ export default function PluginAccountsPage() {
 
   const allCollapsed = rows.length > 0 && rows.every(row => collapsed.has(row.provider));
   const locale = i18n.language || 'zh';
-  const filterActive = provider !== '' || status !== '' || query.trim() !== '';
+  const filterActive = provider !== '' || status !== '' || groupFilter !== '' || query.trim() !== '';
 
   return (
-    <section className="pa-page" aria-label={t('插件账号')}>
+    <section className="pa-page" aria-label={t('账号')}>
       <header className="pa-toolbar">
         <div className="pa-toolbar-title">
-          <h2>{t('插件账号')}</h2>
+          <h2>{t('账号')}</h2>
           <p>{t('上游供应商账号绑定到已安装插件，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。')}</p>
         </div>
         <div className="pa-toolbar-actions">
+          <Button variant="outline" size="sm" disabled={pending || state.kind === 'loading' || usage.kind === 'loading'}
+            title={t('查询全部账号的余额与用量（后端不支持时明确提示，不显示假 0）')}
+            onClick={runUsageQuery}>
+            {usage.kind === 'loading' ? t('查询中…') : t('查询余额')}
+          </Button>
           <Button variant="outline" size="sm" disabled={pending || state.kind === 'loading'} onClick={refresh}>
             <RefreshCw size={14} aria-hidden /> {t('刷新')}
           </Button>
@@ -398,6 +483,12 @@ export default function PluginAccountsPage() {
               {group.provider}（{group.total}）
             </option>
           ))}
+        </select>
+        <select className="pa-input pa-group-filter" aria-label={t('按分组筛选')}
+          value={groupFilter} onChange={event => setGroupFilter(event.target.value)}>
+          <option value="">{t('全部分组')}</option>
+          {savedGroups.map(name => <option key={name} value={name}>{name}</option>)}
+          {groupFilter !== '' && !savedGroups.includes(groupFilter) && <option value={groupFilter}>{groupFilter}</option>}
         </select>
         <label className="pa-search">
           <Search size={14} aria-hidden />
@@ -422,6 +513,31 @@ export default function PluginAccountsPage() {
       </div>
 
       <div role="status" aria-live="polite" className="pa-notice">{notice}</div>
+      {usage.kind === 'unsupported' && (
+        <p role="status" className="pa-usage-note">
+          {t('当前部署不支持查询账号余额 / 用量（后端返回 supported=false），不显示为 0。')}
+          <code>{usage.reason}</code>
+        </p>
+      )}
+      {usage.kind === 'error' && (
+        <p role="alert" className="pa-usage-note">
+          {t('余额 / 用量查询失败。')}
+          <Button size="xs" variant="outline" onClick={runUsageQuery}>{t('重查')}</Button>
+        </p>
+      )}
+      {usage.kind === 'supported' && (
+        <p role="status" className="pa-usage-note">{t('已查询到 {{n}} 个账号的余额 / 用量。', { n: usage.results.length })}</p>
+      )}
+      {lastBatch && (
+        <dl className="pa-batch-result" role="status" aria-live="polite">
+          <div><dt>{t('批量结果 · 成功')}</dt><dd>{lastBatch.ok} / {lastBatch.total}</dd></div>
+          <div><dt>{t('冲突')}</dt><dd>{lastBatch.conflict}</dd></div>
+          <div><dt>{t('失败')}</dt><dd>{lastBatch.failed}</dd></div>
+          <div><dt>{t('未处理（筛选隐藏）')}</dt><dd>{lastBatch.untouched}</dd></div>
+          <div><dt>{t('待人工')}</dt><dd>{lastBatch.manual}</dd></div>
+          {lastBatch.failedNames.length > 0 && <div><dt>{t('失败账号')}</dt><dd><code>{lastBatch.failedNames.join('、')}</code></dd></div>}
+        </dl>
+      )}
 
       {state.kind === 'ready' && (selection.somePicked || selected.size > 0) && (
         <div className="pa-batch" role="group" aria-label={t('批量操作')}>
@@ -437,8 +553,16 @@ export default function PluginAccountsPage() {
             <span>{t('已选 {{n}} / 共 {{total}} 个', { n: selected.size, total: accounts.length })}</span>
           </label>
           <Button size="xs" variant="ghost" disabled={pending} onClick={clearSelection}>{t('取消选择')}</Button>
+          {hiddenSelected.length > 0 && (
+            <>
+              <span className="pa-hidden-warning" role="status">
+                {t('另有 {{n}} 个已选账号被当前筛选隐藏，不会参与批量操作。', { n: hiddenSelected.length })}
+              </span>
+              <Button size="xs" variant="ghost" onClick={clearHiddenSelection}>{t('清空隐藏选择')}</Button>
+            </>
+          )}
           {filterActive && (
-            <Button size="xs" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setQuery(''); }}>
+            <Button size="xs" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); }}>
               {t('清除筛选')}
             </Button>
           )}
@@ -449,16 +573,16 @@ export default function PluginAccountsPage() {
               onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(rows.map(row => row.provider)))}>
               {allCollapsed ? t('展开') : t('折叠')}
             </Button>
-            <Button size="xs" variant="outline" disabled={pending || selected.size === 0}
-              onClick={() => runBatch('enable', accounts.filter(account => selected.has(account.id)))}>
+            <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
+              onClick={() => requestBatch('enable')}>
               {t('批量启用')}
             </Button>
-            <Button size="xs" variant="outline" disabled={pending || selected.size === 0}
-              onClick={() => runBatch('disable', accounts.filter(account => selected.has(account.id)))}>
+            <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
+              onClick={() => requestBatch('disable')}>
               {t('批量停用')}
             </Button>
-            <Button size="xs" variant="danger" disabled={pending || selected.size === 0}
-              onClick={() => confirmBatch()}>
+            <Button size="xs" variant="danger" disabled={pending || visible.every(a => !selected.has(a.id))}
+              onClick={() => requestBatch('revoke')}>
               {t('批量撤销')}
             </Button>
           </div>
@@ -468,10 +592,10 @@ export default function PluginAccountsPage() {
       {state.kind === 'loading' && (
         <div className="pa-loading"><Skeleton height={90} /><Skeleton height={90} /><Skeleton height={90} /></div>
       )}
-      {state.kind === 'disabled' && <p className="pa-empty">{t('当前部署未启用本地插件账号保管。')}</p>}
+      {state.kind === 'disabled' && <p className="pa-empty">{t('当前部署未启用本地账号保管。')}</p>}
       {state.kind === 'error' && (
         <div className="pa-empty">
-          <p role="alert">{t('无法读取插件账号。')}</p>
+          <p role="alert">{t('无法读取账号。')}</p>
           <Button size="sm" variant="outline" onClick={refresh}>{t('重试')}</Button>
         </div>
       )}
@@ -486,7 +610,7 @@ export default function PluginAccountsPage() {
           <div className="pa-empty" role="status">
             <p>{t('当前筛选条件下没有账号')}</p>
             {filterActive && (
-              <Button size="sm" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setQuery(''); }}>
+              <Button size="sm" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); }}>
                 {t('清除筛选')}
               </Button>
             )}
@@ -518,8 +642,9 @@ export default function PluginAccountsPage() {
       <AccountSettingsDialog
         account={settingsAccount}
         pending={pending}
+        groups={savedGroups}
         onClose={() => setSettingsFor(null)}
-        onSaveLabel={saveLabel}
+        onSaveMeta={saveMeta}
         onRevoke={account => confirmRevoke(account)}
         onLinkCatalog={account => setConfirm({
           title: t('创建并关联模型目录'),

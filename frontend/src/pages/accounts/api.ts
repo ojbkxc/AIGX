@@ -218,18 +218,56 @@ export async function runAccountAction(
   return data.account;
 }
 
+/** 读取单个账号的当前状态（失败重查：只重新读取服务端状态，不改写）。 */
+export async function getProviderAccount(
+  signal: AbortSignal,
+  accountId: string,
+): Promise<Account> {
+  const { account } = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}`);
+  if (!isAccount(account) || account.id !== accountId) throw new Error('Invalid account receipt');
+  return account;
+}
+
+/** 设置/清空管理员备注名与自定义分组（PATCH /:id；空串与 null 等价于清空）。 */
+export async function updateAccountMeta(
+  signal: AbortSignal,
+  account: Pick<Account, 'id' | 'revision'>,
+  patch: { label?: string | null; group?: string | null },
+): Promise<Account> {
+  const body: Record<string, unknown> = { expected_revision: account.revision };
+  if (patch.label !== undefined) body.label = patch.label;
+  if (patch.group !== undefined) body.group = patch.group;
+  const { account: result } = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}`, body, 'PATCH');
+  if (!isAccount(result) || result.id !== account.id) throw new Error('Invalid label receipt');
+  return result;
+}
+
 /** 设置/清空管理员备注名（PATCH /:id；空串与 null 等价于清空）。 */
 export async function updateAccountLabel(
   signal: AbortSignal,
   account: Pick<Account, 'id' | 'revision'>,
   label: string | null,
 ): Promise<Account> {
-  const { account: result } = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}`, {
-    expected_revision: account.revision,
-    label,
-  }, 'PATCH');
-  if (!isAccount(result) || result.id !== account.id) throw new Error('Invalid label receipt');
-  return result;
+  return updateAccountMeta(signal, account, { label });
+}
+
+export type ProviderUsageQuery =
+  | { kind: 'unsupported'; reason: string }
+  | { kind: 'supported'; results: unknown[] };
+
+/** 查询全部账号的余额/用量；后端不支持时返回明确的 unsupported，不填假 0。 */
+export async function queryProviderUsage(signal: AbortSignal): Promise<ProviderUsageQuery> {
+  const data = await call(signal, `${ACCOUNT_PATH}/usage`);
+  if (data.supported === false) {
+    return {
+      kind: 'unsupported',
+      reason: typeof data.reason === 'string' && data.reason ? data.reason : 'provider_usage_query_unsupported',
+    };
+  }
+  if (data.supported === true && Array.isArray(data.results)) {
+    return { kind: 'supported', results: data.results };
+  }
+  throw new Error('Invalid provider usage response');
 }
 
 /** 整队重排（queue 必须是当前全部账号 id 的排列）；返回重排后的完整列表。 */

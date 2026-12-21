@@ -1,6 +1,6 @@
 import { test, expect, loginAsAdmin } from './fixtures';
 
-test('插件账号目录：声明只读，远端刷新与旧版同步由管理员分别确认', async ({page, pageErrors}) => {
+test('账号目录：声明只读，远端刷新与旧版同步由管理员分别确认', async ({page, pageErrors}) => {
   await loginAsAdmin(page);
   const source = {id:'fixture-account-catalog',version:'1.0.0',target:'wasm32-unknown-unknown',
     catalog_sha256:'a'.repeat(64),archive_sha256:'b'.repeat(64),archive_bytes:100};

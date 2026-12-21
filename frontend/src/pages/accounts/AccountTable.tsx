@@ -41,6 +41,8 @@ export type RowActionHandlers = {
   onTogglePick: (accountId: string, next: boolean) => void;
   onMove: (accountId: string, delta: -1 | 1) => void;
   onToggleGroup: (provider: string) => void;
+  /** 失败重查：重新读取该账号的服务端状态（不改写）。 */
+  onRequery: (account: Account) => void;
 };
 
 function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpiryState): string {
@@ -104,6 +106,7 @@ function AccountTableRow({
             <strong className="pa-acct-name">{displayName(account)}</strong>
             {account.label ? <span className="pa-acct-sub">{sourceLabel(account.source_lock)}</span> : null}
             <span className="pa-acct-sub">{[account.channel_id, account.provider].filter(Boolean).join(' · ')} · {t('租户')} {account.tenant_id}</span>
+            {account.group && <Badge tone="neutral">{t('分组')}：{account.group}</Badge>}
             <code className="pa-row-id">{account.id}</code>
           </div>
         </td>
@@ -154,6 +157,8 @@ function AccountTableRow({
               <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onRenew(account)}>{t('续期')}</Button>
             )}
             <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onSettings(account)}>{t('设置')}</Button>
+            <Button size="xs" variant="ghost" disabled={pending} title={t('重新读取该账号的服务端状态，不改写')}
+              onClick={() => on.onRequery(account)}>{t('重查')}</Button>
             <PluginDetailLink lock={account.source_lock} />
             <Button size="xs" variant="ghost" onClick={() => setExpanded(value => !value)} aria-expanded={expanded}>
               {expanded ? t('收起详情') : t('详情')}

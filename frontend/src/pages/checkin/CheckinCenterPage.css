@@ -325,3 +325,89 @@
     width: 100%;
   }
 }
+
+/* 平台级签到计划（定时签到 tab） */
+.ck-platform-form {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 10px;
+}
+
+.ck-platform-form h3 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.ck-platform-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.ck-platform-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ck-platform-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ck-platform-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 10px;
+}
+
+.ck-platform-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ck-platform-head code {
+  font-family: ui-monospace, monospace;
+}
+
+.ck-platform-summary {
+  font-size: 0.8rem;
+  color: var(--text-secondary, #6b7280);
+  font-variant-numeric: tabular-nums;
+}
+
+.ck-platform-detail {
+  border-top: 1px solid var(--border-color, #e5e7eb);
+  padding-top: 8px;
+}
+
+.ck-platform-apply {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--accent-soft, #eff6ff);
+  font-size: 0.8rem;
+}
+
+.ck-platform-apply ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.ck-schedule-sep {
+  border: 0;
+  border-top: 1px solid var(--border-color, #e5e7eb);
+  margin: 4px 0;
+}

@@ -25,7 +25,7 @@ const base = (over: Partial<Account>): Account => ({
 const handlers = (): RowActionHandlers => ({
   onLogin: vi.fn(), onRenew: vi.fn(), onRevoke: vi.fn(), onCancelLogin: vi.fn(),
   onToggleStatus: vi.fn(), onSettings: vi.fn(), onTogglePick: vi.fn(),
-  onMove: vi.fn(), onToggleGroup: vi.fn(),
+  onMove: vi.fn(), onToggleGroup: vi.fn(), onRequery: vi.fn(),
 });
 
 const counts = { all: 2, active: 1, pending_login: 0, disabled: 1, revoked: 0 };

@@ -13,7 +13,7 @@ const EXTERNAL_GROUPS: readonly WorkspaceExternalPageGroup[] = ['pages', 'relate
  * 工作区子导航（三组，减少重复入口与视觉噪音）：
  *   1. 工作区面板：首页 / 插件源 / 文件与离线检查 / 运行与设置 / 发布说明
  *   2. 插件页面：总览 / 安装管理 / 定时任务 / 兼容矩阵（核心四页）
- *   3. 关联配置：插件账号 / 预登记与模型审核 / 签到 / 路由 / 模型管理 / 目录维护
+ *   3. 关联配置：账号 / 预登记与模型审核 / 签到 / 路由 / 模型管理 / 目录维护
  * 全部是真实可达路由；不存在的入口不放在这里（见 PluginWorkspaceUnavailable）。
  */
 export default function PluginWorkspaceSubnav(): JSX.Element {

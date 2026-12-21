@@ -301,7 +301,7 @@ describe('plugin provider accounts', () => {
       account(pendingId, 'tenant-a', { login_session: sessionWith('__proto__', 'Reserved secret label') }),
     ] })));
     render(<PluginProviderAccounts />);
-    expect(await screen.findByText('无法读取插件账号。')).toBeTruthy();
+    expect(await screen.findByText('无法读取账号。')).toBeTruthy();
     expect(screen.queryByText('Reserved secret label')).toBeNull();
   });
 
@@ -321,7 +321,7 @@ describe('plugin provider accounts', () => {
       await screen.findByText('正在查看指定账号。');
       expect(!!screen.queryByText(activeId)).toBe(valid);
       expect(screen.queryByText(pendingId)).toBeNull();
-      expect(!!screen.queryByText('无法唯一确认关联的插件账号。')).toBe(!valid);
+      expect(!!screen.queryByText('无法唯一确认关联的账号。')).toBe(!valid);
     } finally { window.history.replaceState({}, '', url); }
   });
 
@@ -442,7 +442,7 @@ describe('plugin provider accounts', () => {
     vi.stubGlobal('fetch', fetch);
     render(<PluginProviderAccounts />);
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
-    expect(screen.getByText('无法读取插件账号。')).toBeTruthy();
+    expect(screen.getByText('无法读取账号。')).toBeTruthy();
   });
 
   it('drives server-side login form submit, poll and authorized outcomes', async () => {

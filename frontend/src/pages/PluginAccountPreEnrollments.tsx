@@ -945,7 +945,7 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
 
   return (
     <Card className="plugin-account-pre-enrollments">
-      <h2 ref={title} tabIndex={-1}>{t('插件账号预登记')}</h2>
+      <h2 ref={title} tabIndex={-1}>{t('账号预登记')}</h2>
       <p>{t('这里管理账号预登记（不验证发布者签名、不保存凭据）、模型草稿审核发布与路由网络；预登记本身不会运行插件或接入路由。')}</p>
       <div role="status" aria-live="polite">{notice}</div>
       {state.kind === 'loading' && <SkeletonList rows={3} />}
@@ -963,7 +963,7 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
             {state.accounts.filter(account => requestedAccount === null || account.id === focusedAccount).map(account => <li key={account.id}>
               <div className="plugin-account-summary"><strong>{account.source_lock.id} · {account.source_lock.version}</strong><br /><code>{account.id}</code></div>
               {(origin === null || (requestedAccount === account.id && params.getAll('fromProvider').length === 1 && UUID.test(origin))) &&
-                <a href={`/channels?tab=provider-accounts&catalogAccount=${encodeURIComponent(account.id)}${origin === null ? '' : '&providerAccount=' + encodeURIComponent(origin)}`}>{t('查看关联的插件账号')}</a>}
+                <a href={`/channels?tab=provider-accounts&catalogAccount=${encodeURIComponent(account.id)}${origin === null ? '' : '&providerAccount=' + encodeURIComponent(origin)}`}>{t('查看关联的账号')}</a>}
               <PluginDetailLink lock={account.source_lock} />
               <span>{account.status === 'revoked' ? t('已撤销') : t('已预登记 · 未启用')}</span>
               <details className="basis-full">

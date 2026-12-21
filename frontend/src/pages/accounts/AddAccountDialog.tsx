@@ -129,7 +129,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
     <Modal
       open={open}
       onClose={onClose}
-      title={picked ? `${t('添加插件账号')} · ${pickedName}` : t('添加插件账号')}
+      title={picked ? `${t('添加账号')} · ${pickedName}` : t('添加账号')}
       size="lg"
       disabledClose={pending}
       footer={

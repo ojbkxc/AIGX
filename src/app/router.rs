@@ -754,6 +754,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::create_options),
         )
         .route(
+            "/api/plugins/provider-accounts/usage",
+            get(api::admin::plugin_catalog::provider_accounts::usage),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id",
             get(api::admin::plugin_catalog::provider_accounts::get)
                 .patch(api::admin::plugin_catalog::provider_accounts::update),
@@ -783,6 +787,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::provider_accounts::import_credential),
         )
         .route(
+            "/api/plugins/provider-accounts/:id/usage",
+            get(api::admin::plugin_catalog::provider_accounts::account_usage),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id/renew",
             post(api::admin::plugin_catalog::provider_accounts::renew),
         )
@@ -809,6 +817,19 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/checkins",
             get(api::admin::plugin_catalog::checkin::list),
+        )
+        .route(
+            "/api/plugins/checkins/schedules",
+            get(api::admin::plugin_catalog::checkin::platform_schedules)
+                .post(api::admin::plugin_catalog::checkin::platform_schedule_create),
+        )
+        .route(
+            "/api/plugins/checkins/schedules/:id",
+            put(api::admin::plugin_catalog::checkin::platform_schedule_update),
+        )
+        .route(
+            "/api/plugins/checkins/schedules/:id/results",
+            get(api::admin::plugin_catalog::checkin::platform_schedule_results),
         )
         .route(
             "/api/plugins/checkins/batch/preview",

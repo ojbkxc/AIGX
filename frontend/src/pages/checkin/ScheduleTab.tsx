@@ -1,10 +1,15 @@
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Badge, EmptyState } from '../../components/ui';
+import { Badge, Button, EmptyState, Input, Select, Switch } from '../../components/ui';
 import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
-import { checkinCapabilityStateLabel } from '../../lib/pluginStatus';
+import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
+import {
+  createPlatformSchedule, getPlatformScheduleResults, listPlatformSchedules, updatePlatformSchedule,
+  type PlatformApplyResult, type PlatformSchedule, type PlatformScheduleResultRow,
+} from '../../api/checkinPlatform';
 import type { CheckinAccount, CheckinIndex } from './types';
-import { formatTime } from './shared';
+import { formatShort, formatTime } from './shared';
 
 type ScheduleState = ReturnType<typeof readCheckinSchedule>;
 
@@ -44,20 +49,240 @@ function ScheduleLine({ row }: { row: CheckinAccount }) {
   </li>;
 }
 
-/** 「定时签到」tab：已开启计划的账号列表（照 A2A schedule 档的「今日主签到」区，按 AIGX 计划口径）。 */
-export default function ScheduleTab({ index, scoped }: { index: CheckinIndex; scoped: CheckinAccount[] }) {
+type Draft = { plugin_id: string; cron: string; timezone: string; enabled: boolean; revision: number | null };
+type PlatformState =
+  | { kind: 'loading' }
+  | { kind: 'ready'; schedules: PlatformSchedule[] }
+  | { kind: 'error' };
+type DetailState =
+  | { kind: 'loading'; plugin_id: string }
+  | { kind: 'ready'; plugin_id: string; rows: PlatformScheduleResultRow[] }
+  | { kind: 'error'; plugin_id: string };
+
+function statusOf(error: unknown): number | undefined {
+  const value = error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+  return typeof value === 'number' ? value : undefined;
+}
+
+/** 「定时签到」tab：平台级（按 provider 插件）签到计划 + 账号级计划。 */
+export default function ScheduleTab({ index, scoped, onChanged }: {
+  index: CheckinIndex;
+  scoped: CheckinAccount[];
+  onChanged?: () => void;
+}) {
   const { t } = useTranslation();
+  const [platform, setPlatform] = useState<PlatformState>({ kind: 'loading' });
+  const [reloadToken, setReloadToken] = useState(0);
+  const [editing, setEditing] = useState<Draft | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [applyResults, setApplyResults] = useState<PlatformApplyResult[] | null>(null);
+  const [detail, setDetail] = useState<DetailState | null>(null);
+  const lock = useRef(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    listPlatformSchedules(controller.signal).then(
+      rows => { if (!controller.signal.aborted) setPlatform({ kind: 'ready', schedules: rows }); },
+      () => { if (!controller.signal.aborted) setPlatform({ kind: 'error' }); },
+    );
+    return () => controller.abort();
+  }, [reloadToken]);
+
+  const describeError = (error: unknown): string => {
+    const status = statusOf(error);
+    if (status === 401 || status === 403) return t('权限不足：仅管理员可以管理平台级签到计划。');
+    if (status === 404) return t('未找到该平台级签到计划。');
+    if (status === 409) return t('冲突：计划或账号状态已变化，请刷新后重试。');
+    if (status === 400) return t('输入无效：请检查 cron 与时区。');
+    return t('操作失败，请刷新后核对。');
+  };
+
+  const runAction = async (fn: (signal: AbortSignal) => Promise<void>) => {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setNotice('');
+    const controller = new AbortController();
+    try {
+      await fn(controller.signal);
+    } catch (error) {
+      setNotice(describeError(error));
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
+
+  const applyOutcomeText = (outcome: string): string => {
+    switch (outcome) {
+      case 'enabled': return t('已启用');
+      case 'disabled': return t('已关闭');
+      case 'conflict': return t('冲突');
+      case 'unsupported': return t('不支持签到');
+      case 'invalid_input': return t('输入无效');
+      case 'not_found': return t('账号不存在');
+      default: return t('未应用');
+    }
+  };
+
+  const saveDraft = () => {
+    if (!editing) return;
+    const draft = editing;
+    void runAction(async signal => {
+      const payload = { cron: draft.cron, timezone: draft.timezone, enabled: draft.enabled };
+      const result = draft.revision === null
+        ? await createPlatformSchedule(signal, { plugin_id: draft.plugin_id, ...payload })
+        : await updatePlatformSchedule(signal, draft.plugin_id, { expected_revision: draft.revision, ...payload });
+      setApplyResults(result.results);
+      setEditing(null);
+      setReloadToken(value => value + 1);
+      onChanged?.();
+    });
+  };
+
+  const toggle = (schedule: PlatformSchedule) => {
+    void runAction(async signal => {
+      const result = await updatePlatformSchedule(signal, schedule.plugin_id, {
+        expected_revision: schedule.revision,
+        cron: schedule.cron,
+        timezone: schedule.timezone,
+        enabled: !schedule.enabled,
+      });
+      setApplyResults(result.results);
+      setReloadToken(value => value + 1);
+      onChanged?.();
+    });
+  };
+
+  const openResults = (pluginId: string) => {
+    setDetail({ kind: 'loading', plugin_id: pluginId });
+    const controller = new AbortController();
+    getPlatformScheduleResults(controller.signal, pluginId).then(
+      rows => setDetail(current => current?.plugin_id === pluginId ? { kind: 'ready', plugin_id: pluginId, rows } : current),
+      () => setDetail(current => current?.plugin_id === pluginId ? { kind: 'error', plugin_id: pluginId } : current),
+    );
+  };
+
+  const schedulePlugins = platform.kind === 'ready' ? platform.schedules.map(row => row.plugin_id) : [];
+  const accountPlugins = [...new Set(index.accounts.map(row => row.plugin_id))].sort();
+  const pluginOptions = [...new Set([...accountPlugins, ...schedulePlugins])].sort();
+  const availableForNew = accountPlugins.filter(id => !schedulePlugins.includes(id));
+
   const enabled = scoped.filter(row => ENABLED_STATES.includes(readCheckinSchedule(row).state));
   const rest = scoped.filter(row => !ENABLED_STATES.includes(readCheckinSchedule(row).state));
+
   return <section className="ck-task-panel" aria-label={t('定时签到')}>
     <header className="ck-task-head">
       <div>
         <h2>{t('定时签到')}</h2>
-        <span className="ck-task-summary">{t('{{n}} 个账号已开启 · 各账号按计划独立执行', { n: enabled.length })}</span>
+        <span className="ck-task-summary">{t('平台级计划 {{plans}} 个 · 账号级已开启 {{n}} 个', { plans: schedulePlugins.length, n: enabled.length })}</span>
       </div>
+      <Button size="sm" disabled={busy || availableForNew.length === 0}
+        onClick={() => setEditing({ plugin_id: availableForNew[0] ?? '', cron: '0 8 * * *', timezone: 'Asia/Shanghai', enabled: false, revision: null })}>
+        {t('新建平台级计划')}
+      </Button>
     </header>
-    <p className="ck-task-lead">{t('定时签到由管理员为已确认支持签到的账号单独开启，默认关闭。点账号可编辑计划。')}</p>
+    <p className="ck-task-lead">{t('平台级计划按 provider 插件统一设置 cron、时区与启停，应用到该插件的账号；账号级时区、日期与版本校验保留，自动签到默认关闭。')}</p>
     {!index.hostAvailable && <p role="status" className="ck-warn">{t('运行器未就绪：不会执行签到')}</p>}
+    {notice && <p role="alert" className="ck-warn">{notice}</p>}
+
+    {editing && (
+      <form className="ck-platform-form" onSubmit={event => { event.preventDefault(); saveDraft(); }}>
+        <h3>{editing.revision === null ? t('新建平台级计划') : t('编辑平台级计划')}</h3>
+        <Select label={t('平台（provider 插件）')} value={editing.plugin_id} disabled={busy || editing.revision !== null}
+          onChange={event => setEditing({ ...editing, plugin_id: event.target.value })}>
+          {(editing.revision === null ? availableForNew : pluginOptions).map(id => <option key={id} value={id}>{id}</option>)}
+        </Select>
+        <Input label={t('签到计划（Cron）')} value={editing.cron} disabled={busy} spellCheck={false}
+          onChange={event => setEditing({ ...editing, cron: event.target.value })} />
+        <Input label={t('计划时区')} value={editing.timezone} disabled={busy} spellCheck={false}
+          onChange={event => setEditing({ ...editing, timezone: event.target.value })} />
+        <label className="ck-platform-toggle">
+          <Switch checked={editing.enabled} onChange={value => setEditing({ ...editing, enabled: value })} ariaLabel={t('启用平台级计划')} />
+          <span>{t('启用自动签到')}</span>
+        </label>
+        <div className="ck-platform-actions">
+          <Button size="sm" loading={busy} disabled={busy || !editing.plugin_id} type="submit">{t('保存')}</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>{t('取消')}</Button>
+        </div>
+      </form>
+    )}
+
+    {platform.kind === 'loading' && <p role="status">{t('加载中…')}</p>}
+    {platform.kind === 'error' && (
+      <p role="alert">{t('无法读取平台级签到计划。')}
+        <Button size="xs" variant="outline" onClick={() => setReloadToken(value => value + 1)}>{t('重试')}</Button>
+      </p>
+    )}
+    {platform.kind === 'ready' && (platform.schedules.length === 0
+      ? <EmptyState message={t('暂无平台级签到计划。')} />
+      : <ul className="ck-platform-list">{platform.schedules.map(schedule => <li key={schedule.plugin_id} className="ck-platform-card">
+        <div className="ck-platform-head">
+          <strong>{schedule.plugin_id}</strong>
+          <Badge tone={schedule.enabled ? 'success' : 'neutral'}>{schedule.enabled ? t('已启用') : t('已关闭')}</Badge>
+          <code>{schedule.cron}</code>
+          <span>{schedule.timezone}</span>
+          <span className="ck-schedule-updated">{t('更新于 {{time}}', { time: formatTime(schedule.updated_utc_ms) })} · rev {schedule.revision}</span>
+        </div>
+        <p className="ck-platform-summary">
+          {t('账号 {{total}} 个 · 已开启 {{enabled}} · 今日已签 {{done}} · 待人工 {{manual}} · 失败 {{failed}} · 待签 {{pending}}', {
+            total: schedule.summary.accounts_total,
+            enabled: schedule.summary.accounts_enabled,
+            done: schedule.summary.done_today,
+            manual: schedule.summary.manual_today,
+            failed: schedule.summary.failed_today,
+            pending: schedule.summary.pending_today,
+          })}
+        </p>
+        <div className="ck-platform-actions">
+          <Switch checked={schedule.enabled} disabled={busy} ariaLabel={t('启停平台级计划 {{name}}', { name: schedule.plugin_id })}
+            onChange={() => toggle(schedule)} />
+          <Button size="xs" variant="outline" disabled={busy}
+            onClick={() => setEditing({ plugin_id: schedule.plugin_id, cron: schedule.cron, timezone: schedule.timezone, enabled: schedule.enabled, revision: schedule.revision })}>
+            {t('编辑')}
+          </Button>
+          <Button size="xs" variant="ghost" disabled={busy} onClick={() => openResults(schedule.plugin_id)}>{t('结果明细')}</Button>
+        </div>
+        {detail?.plugin_id === schedule.plugin_id && (
+          <div className="ck-platform-detail">
+            {detail.kind === 'loading' && <p role="status">{t('加载中…')}</p>}
+            {detail.kind === 'error' && <p role="alert">{t('无法读取结果明细。')}</p>}
+            {detail.kind === 'ready' && (detail.rows.length === 0
+              ? <p>{t('该平台暂无账号。')}</p>
+              : <ul className="ck-schedule-list">{detail.rows.map(row => <li key={row.account_id} className="ck-schedule-line">
+                <span className="ck-schedule-name break-all"><code>{row.account_id}</code></span>
+                <Badge tone={row.plan.auto_enabled ? 'success' : 'neutral'}>{row.plan.auto_enabled ? t('已启用') : t('已关闭')}</Badge>
+                {!row.account_active && <Badge>{t('已撤销')}</Badge>}
+                {row.latest
+                  ? <>
+                    <Badge tone={row.latest.status === 'confirmed' ? 'success' : row.latest.status === 'rejected' ? 'danger' : 'warning'}>
+                      {checkinOccurrenceLabel(row.latest.status, t)}
+                    </Badge>
+                    <span className="ck-account-time">{row.latest.occurrence_day} · {formatShort(row.latest.claimed_utc_ms)}</span>
+                    {row.latest.verification && <span className="ck-account-time">{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}
+                  </>
+                  : <span className="ck-account-time">{t('暂无签到记录')}</span>}
+                <span className="ck-account-time">{t('历史 {{n}} 条', { n: row.history_count })}</span>
+              </li>)}</ul>)}
+          </div>
+        )}
+      </li>)}</ul>)}
+
+    {applyResults && (
+      <div className="ck-platform-apply" role="status">
+        <strong>{t('应用结果：{{ok}} / {{total}} 个账号成功', { ok: applyResults.filter(row => row.ok).length, total: applyResults.length })}</strong>
+        {applyResults.some(row => !row.ok) && (
+          <ul>{applyResults.filter(row => !row.ok).map(row => <li key={row.account_id}>
+            <code>{row.account_id}</code> · {applyOutcomeText(row.outcome)}
+          </li>)}</ul>
+        )}
+      </div>
+    )}
+
+    <hr className="ck-schedule-sep" />
+    <h3>{t('账号级计划')}</h3>
+    <p className="ck-task-lead">{t('定时签到由管理员为已确认支持签到的账号单独开启，默认关闭。点账号可编辑计划。')}</p>
     {enabled.length === 0
       ? <EmptyState message={t('暂无已开启定时签到的账号')} />
       : <ul className="ck-schedule-list">{enabled.map(row => <ScheduleLine key={row.account_id} row={row} />)}</ul>}

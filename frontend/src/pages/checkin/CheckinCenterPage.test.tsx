@@ -24,6 +24,7 @@ const stub = (data: unknown) => {
     const path = args[0];
     if (path === '/api/plugins/checkins') return reply(data);
     if (path === '/api/plugins/checkins/history') return reply({ events: [], next_cursor: null, retained_per_account: 50 });
+    if (path === '/api/plugins/checkins/schedules') return reply({ mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true, schedules: [] });
     if (path.startsWith('/api/plugins/checkins/accounts/')) return reply({ account: account(idA, 'fixture'), history: [] });
     throw new Error('unexpected ' + path);
   });

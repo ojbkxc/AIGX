@@ -7,7 +7,7 @@ import { emptyPluginState, installPluginMock } from './pluginFixtures';
  * 完整插件管理页面流（stateful mock）。
  *
  * 本分支（feat/plugin-ga-ui）已有页面：插件文件检查（离线来源固定）、插件总览
- * （/plugin-center，统一状态与下一步）、插件账号预登记（真实预登记/撤销/草稿）。
+ * （/plugin-center，统一状态与下一步）、账号预登记（真实预登记/撤销/草稿）。
  * 其余步骤的 UI 位于同事分支（PluginCenter / PluginProviderAccounts /
  * PluginAccountCheckin / models-routing 扩展），尚未合入本分支；因此这些步骤
  * 通过同源 fetch 调用同一套 stateful mock 端点推进，再由真实页面状态断言每一
@@ -115,7 +115,7 @@ test('admin flow: source evidence → approve → account auth → check-in/sync
   const accountRow = page.getByTestId(`overview-account-${accountId}`);
   await expect(accountRow).toContainText('待登录');
   await expect(accountRow).toContainText('尚未完成登录，不能参与派发');
-  await expect(accountRow.getByRole('link', { name: '前往插件账号 →' }))
+  await expect(accountRow.getByRole('link', { name: '前往账号 →' }))
     .toHaveAttribute('href', '/channels?tab=provider-accounts');
 
   await adminFetch(page, `/api/plugins/provider-accounts/${accountId}/login`, 'POST', {
@@ -128,7 +128,7 @@ test('admin flow: source evidence → approve → account auth → check-in/sync
   // 3b) 真实预登记页面：读取已记录来源 → 保存预登记；并展开既有模型草稿
   await page.goto('/model-manage?tab=review');
   await page.locator('details.mr-legacy > summary').click();
-  await expect(page.getByRole('heading', { name: '插件账号预登记' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '账号预登记' })).toBeVisible();
   await page.getByRole('button', { name: '读取已记录的来源' }).click();
   await page.getByRole('combobox', { name: '来源记录' }).selectOption('0');
   await page.getByRole('button', { name: '保存预登记' }).click();

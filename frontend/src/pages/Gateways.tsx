@@ -13,7 +13,7 @@ const Diagnostics = lazy(() => import('./Diagnostics'));
 
 /**
  * 供应渠道 —— 供应渠道 / 健康与熔断。
- * 插件账号页不在这里：它是插件工作台自己的菜单（/channels?tab=provider-accounts，
+ * 账号页不在这里：它是插件工作台自己的菜单（/channels?tab=provider-accounts，
  * 由 App.tsx 的 ChannelsWorkspaceShell 直接渲染 PluginAccountsPage），
  * 和供应渠道页没有从属关系。
  *
@@ -24,7 +24,7 @@ const Diagnostics = lazy(() => import('./Diagnostics'));
  *   网关运行参数改为列表页顶部单行 Status Bar 胶囊栏（只读）。
  * - 健康与熔断：2026-11-07 原独立「系统诊断」页并入（07 E.3）——诊断三件套
  *   （体检摘要/批量测活/熔断器）全部以渠道为粒度，看到问题就在旁边修。
- * - 模型审核（原「插件账号预登记」Tab）：已并入 /model-manage?tab=review；
+ * - 模型审核（原「账号预登记」Tab）：已并入 /model-manage?tab=review；
  *   App.tsx 在进入本页前把旧 `?tab=plugin-accounts` 深链重定向过去并保留
  *   account/model/fromProvider 参数；TAB_ALIASES 里的同名项只作兜底。
  *
