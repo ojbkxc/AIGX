@@ -1424,9 +1424,13 @@ pub(crate) fn plugin_route_eligible_model(state: &AppState, model: &str) -> bool
     let Some(registry) = plugin_registry(state) else {
         return false;
     };
-    registry
-        .published_bindings_for(model)
-        .is_ok_and(|bindings| !bindings.is_empty())
+    let targets = selection_targets(&state.model_mapper, model);
+    let names = plugin_route_names_for(model, &targets);
+    names.iter().any(|name| {
+        registry
+            .published_bindings_for(name)
+            .is_ok_and(|bindings| !bindings.is_empty())
+    })
 }
 
 #[cfg(not(feature = "sqlite-kv"))]
@@ -1446,18 +1450,56 @@ pub(crate) fn plugin_route_channel_id(
     )
 }
 
+/// Public alias names a customer request can resolve to: the requested name
+/// itself plus every resolved mapping target (chain-terminal, deduped
+/// case-insensitively). Normal-channel candidates are selected per target, so
+/// plugin public aliases bound to any of those targets are candidates for the
+/// same AIGX public alias.
+#[cfg(feature = "sqlite-kv")]
+fn plugin_route_names_for(model: &str, targets: &[String]) -> Vec<String> {
+    let mut names = vec![model.to_string()];
+    for target in targets {
+        if !names.iter().any(|name| name.eq_ignore_ascii_case(target)) {
+            names.push(target.clone());
+        }
+    }
+    names
+}
+
+/// Fetch published bindings for every candidate name and dedupe by
+/// `(account_id, model_id)` so one account route is attempted once even when
+/// its public alias is reachable through several names.
+#[cfg(feature = "sqlite-kv")]
+fn select_plugin_bindings(
+    names: &[String],
+    mut fetch: impl FnMut(&str) -> Vec<crate::bridge::plugin::PluginRouteBinding>,
+) -> Vec<crate::bridge::plugin::PluginRouteBinding> {
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for name in names {
+        for binding in fetch(name) {
+            if seen.insert((binding.account_id.clone(), binding.model_id.clone())) {
+                out.push(binding);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(feature = "sqlite-kv")]
 fn build_plugin_candidates(
     state: &AppState,
     model: &str,
+    targets: &[String],
     allowed_providers: Option<&[String]>,
 ) -> Vec<BridgeCandidate> {
     let Some(registry) = plugin_registry(state) else {
         return Vec::new();
     };
-    let Ok(bindings) = registry.published_bindings_for(model) else {
-        return Vec::new();
-    };
+    let names = plugin_route_names_for(model, targets);
+    let bindings = select_plugin_bindings(&names, |name| {
+        registry.published_bindings_for(name).unwrap_or_default()
+    });
     bindings
         .into_iter()
         .filter_map(|binding| {
@@ -1727,7 +1769,12 @@ fn resolve_scoped_bridges(
     // fallback; their binding carries the exact account/model/plugin/route version.
     #[cfg(feature = "sqlite-kv")]
     if provider.is_none() {
-        result.extend(build_plugin_candidates(state, model, allowed_providers));
+        result.extend(build_plugin_candidates(
+            state,
+            model,
+            &targets,
+            allowed_providers,
+        ));
     }
 
     if result.is_empty() {
@@ -4641,5 +4688,58 @@ mod tests {
 
         // 组不存在 → None（回放快照不伪造成员）
         assert!(super::route_member_snapshots(&policy, "nope", "m", "m", &rules).is_none());
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    #[test]
+    fn plugin_route_names_include_request_and_mapping_targets_once() {
+        let names = super::plugin_route_names_for(
+            "Alias-X",
+            &[
+                "target-1".to_string(),
+                "ALIAS-x".to_string(),
+                "target-2".to_string(),
+                "TARGET-1".to_string(),
+            ],
+        );
+        assert_eq!(names, vec!["Alias-X", "target-1", "target-2"]);
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    #[test]
+    fn select_plugin_bindings_matches_any_name_and_dedups_account_model() {
+        use crate::bridge::plugin::{PluginRouteBinding, PluginRouteMode, PluginRouteRole};
+        let binding = |public_model: &str, model_id: &str, account_id: &str| PluginRouteBinding {
+            public_model: public_model.to_string(),
+            model_id: model_id.to_string(),
+            account_id: account_id.to_string(),
+            plugin_id: "plugin-a".to_string(),
+            plugin_version: "1.0.0".to_string(),
+            target: "wasm32-unknown-unknown".to_string(),
+            catalog_revision: 1,
+            route_version: 1,
+            channel_id: "channel-a".to_string(),
+            channel_name: "Channel A".to_string(),
+            mode: PluginRouteMode::Ordinary,
+            role: PluginRouteRole::Primary,
+            priority: 0,
+            weight: 1,
+        };
+        let bindings =
+            super::select_plugin_bindings(&["x".to_string(), "t".to_string()], |name| match name {
+                "x" => vec![binding("x", "m1", "acc-1")],
+                "t" => vec![
+                    // Same account/model reachable through two names is one route.
+                    binding("t", "m1", "acc-1"),
+                    binding("t", "m2", "acc-2"),
+                ],
+                _ => Vec::new(),
+            });
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings[0].public_model, "x");
+        assert_eq!(bindings[0].account_id, "acc-1");
+        assert_eq!(bindings[1].public_model, "t");
+        assert_eq!(bindings[1].account_id, "acc-2");
+        assert_eq!(bindings[1].model_id, "m2");
     }
 }

@@ -1548,3 +1548,236 @@ fn request_route_book_io_baseline_across_restart_and_rapid_updates() {
         );
     }
 }
+
+fn catalog_account_row<'a>(
+    view: &'a UnifiedAccountCatalogView,
+    id: &str,
+) -> &'a AccountCatalogAccountView {
+    view.accounts
+        .iter()
+        .find(|row| row.account_id == id)
+        .unwrap()
+}
+
+#[test]
+fn unified_catalog_view_separates_audit_publication_and_route_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let a = enroll(&store);
+    let b = enroll(&store);
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    stage(&registry, &a.id, 0, &["shared"]);
+    stage(&registry, &b.id, 0, &["shared"]);
+
+    // Staged, not yet approved: the catalog row exists but nothing is audited,
+    // published or routable, and no public alias is projected.
+    let staged = registry.unified_catalog_view().unwrap();
+    assert_eq!(staged.accounts.len(), 2);
+    assert!(staged.aliases.is_empty());
+    for account in &staged.accounts {
+        assert_eq!(account.catalog_state, "draft");
+        assert!(!account.route_available);
+        assert!(!account.published);
+        assert!(account.published_models.is_empty());
+        assert_eq!(account.source.kind, "plugin_account");
+        assert_eq!(account.source.account_id, account.account_id);
+        assert_eq!(account.source.provider, PLUGIN_ID);
+        assert_eq!(account.source.plugin_version, PLUGIN_VERSION);
+        assert_eq!(account.source.target, "wasm32-unknown-unknown");
+        let model = &account.models[0];
+        assert_eq!(model.model_key, format!("{}:shared", account.account_id));
+        assert_eq!(model.model_id, "shared");
+        assert!(!model.audited);
+        assert!(!model.published);
+        assert!(!model.route_available);
+        assert_eq!(model.reason_code, "model_not_approved");
+        assert!(model.aliases.is_empty());
+        assert!(model.published_aliases.is_empty());
+    }
+
+    // Approved but unpublished: audited=true, published=false, route=false.
+    shared_approval(&registry, &a.id, 1);
+    shared_approval(&registry, &b.id, 1);
+    let approved = registry.unified_catalog_view().unwrap();
+    assert_eq!(approved.aliases.len(), 1);
+    let alias = &approved.aliases[0];
+    assert_eq!(alias.alias_key, "shared-public");
+    assert_eq!(alias.public_model, "shared-public");
+    assert!(alias.conflict);
+    assert!(!alias.route_available);
+    assert_eq!(alias.sources.len(), 2);
+    assert!(alias.sources.iter().all(|source| {
+        source.audited
+            && !source.published
+            && !source.route_available
+            && source.reason_code == "publication_blocked"
+    }));
+    for account in &approved.accounts {
+        let model = &account.models[0];
+        assert!(model.audited);
+        assert!(!model.published);
+        assert!(!model.route_available);
+        assert_eq!(model.reason_code, "publication_blocked");
+        assert_eq!(model.aliases, vec!["shared-public".to_string()]);
+        assert!(model.published_aliases.is_empty());
+    }
+
+    // Publish a only: the shared public alias has one routable source even
+    // though its other source (b) is still an unpublished draft.
+    configure_channel(
+        &registry,
+        "route-main",
+        0,
+        PluginRouteMode::Ordinary,
+        vec![
+            route_account(&a.id, PluginRouteRole::Primary, 10, 2, true),
+            route_account(&b.id, PluginRouteRole::Backup, 1, 1, true),
+        ],
+    )
+    .unwrap();
+    validate_catalog(&registry, &a.id, 2);
+    validate_catalog(&registry, &b.id, 2);
+    let published_a = change(&registry, &a.id, 2, "publish", json!({})).unwrap();
+    assert!(published_a.published);
+
+    let published = registry.unified_catalog_view().unwrap();
+    assert_eq!(published.route_version, published_a.route_version);
+    assert!(published.runner_ready);
+    let alias = &published.aliases[0];
+    assert!(alias.conflict && alias.route_available);
+    // Routable sources sort first; both sources carry their own state.
+    assert_eq!(alias.sources[0].account_id, a.id);
+    assert!(
+        alias.sources[0].audited && alias.sources[0].published && alias.sources[0].route_available
+    );
+    assert_eq!(alias.sources[0].reason_code, "eligible");
+    assert_eq!(alias.sources[1].account_id, b.id);
+    assert!(alias.sources[1].audited);
+    assert!(!alias.sources[1].published && !alias.sources[1].route_available);
+    assert_eq!(alias.sources[1].reason_code, "publication_blocked");
+
+    let row_a = catalog_account_row(&published, &a.id);
+    assert!(row_a.published && row_a.route_available);
+    assert_eq!(row_a.published_models.len(), 1);
+    assert_eq!(row_a.published_models[0].public_model, "shared-public");
+    assert!(row_a.models[0].published && row_a.models[0].route_available);
+    assert_eq!(row_a.models[0].reason_code, "eligible");
+    assert_eq!(
+        row_a.models[0].published_aliases,
+        vec!["shared-public".to_string()]
+    );
+    let row_b = catalog_account_row(&published, &b.id);
+    assert!(!row_b.published && !row_b.route_available);
+    assert!(row_b.models[0].audited);
+    assert!(!row_b.models[0].published && !row_b.models[0].route_available);
+    assert_eq!(row_b.models[0].reason_code, "publication_blocked");
+    assert!(row_b.models[0].published_aliases.is_empty());
+    // Listing must agree with the real route network snapshot.
+    let network = registry.route_network().unwrap();
+    assert_eq!(network.route_version, published.route_version);
+    assert_eq!(network.models.len(), 1);
+    let candidate_a = network.models[0]
+        .candidates
+        .iter()
+        .find(|candidate| candidate.account_id == a.id)
+        .unwrap();
+    assert!(candidate_a.eligible);
+    assert_eq!(candidate_a.reason, "eligible");
+    let candidate_b = network.models[0]
+        .candidates
+        .iter()
+        .find(|candidate| candidate.account_id == b.id)
+        .unwrap();
+    assert!(!candidate_b.eligible);
+    assert_eq!(candidate_b.reason, "publication_blocked");
+
+    // Publish b as well, then disable a's channel membership: a stays
+    // published but is no longer routable (`channel_account_disabled`), while
+    // the alias remains routable through b.
+    change(&registry, &b.id, 2, "publish", json!({})).unwrap();
+    configure_channel(
+        &registry,
+        "route-main",
+        1,
+        PluginRouteMode::Ordinary,
+        vec![
+            route_account(&a.id, PluginRouteRole::Primary, 10, 2, false),
+            route_account(&b.id, PluginRouteRole::Backup, 1, 1, true),
+        ],
+    )
+    .unwrap();
+    let disabled = registry.unified_catalog_view().unwrap();
+    let alias = &disabled.aliases[0];
+    assert!(alias.conflict && alias.route_available);
+    let source_a = alias
+        .sources
+        .iter()
+        .find(|source| source.account_id == a.id)
+        .unwrap();
+    assert!(source_a.published);
+    assert!(!source_a.route_available);
+    assert_eq!(source_a.reason_code, "channel_account_disabled");
+    let source_b = alias
+        .sources
+        .iter()
+        .find(|source| source.account_id == b.id)
+        .unwrap();
+    assert!(source_b.route_available);
+    assert_eq!(source_b.reason_code, "eligible");
+    let row_a = catalog_account_row(&disabled, &a.id);
+    assert!(row_a.published && !row_a.route_available);
+    assert_eq!(row_a.models[0].reason_code, "channel_account_disabled");
+    let network = registry.route_network().unwrap();
+    let candidate_a = network.models[0]
+        .candidates
+        .iter()
+        .find(|candidate| candidate.account_id == a.id)
+        .unwrap();
+    assert!(!candidate_a.eligible);
+    assert_eq!(candidate_a.reason, "channel_account_disabled");
+
+    // Unpublish b: published=false and the alias source falls back to
+    // publication_blocked; a is still disabled by its channel membership.
+    let unpublished = change(&registry, &b.id, 3, "unpublish", json!({})).unwrap();
+    assert!(!unpublished.published);
+    let down = registry.unified_catalog_view().unwrap();
+    let alias = &down.aliases[0];
+    assert!(!alias.route_available);
+    let source_b = alias
+        .sources
+        .iter()
+        .find(|source| source.account_id == b.id)
+        .unwrap();
+    assert!(!source_b.published && !source_b.route_available);
+    assert_eq!(source_b.reason_code, "publication_blocked");
+    let row_b = catalog_account_row(&down, &b.id);
+    assert!(!row_b.published && row_b.published_models.is_empty());
+    assert!(!row_b.models[0].published);
+    assert!(row_b.models[0].published_aliases.is_empty());
+    assert_eq!(row_b.models[0].reason_code, "publication_blocked");
+
+    // Revoking an account is reflected as account_revoked on its alias source
+    // and drops its publication/routability.
+    registry
+        .revoke(
+            a.id.clone(),
+            RevokeInput {
+                expected_revision: 1,
+            },
+            ACTOR.into(),
+        )
+        .unwrap();
+    let revoked = registry.unified_catalog_view().unwrap();
+    let row_a = catalog_account_row(&revoked, &a.id);
+    assert_eq!(row_a.account_status, "revoked");
+    assert!(!row_a.published && !row_a.route_available);
+    assert!(row_a.published_models.is_empty());
+    assert_eq!(row_a.models[0].reason_code, "account_revoked");
+    let source_a = revoked.aliases[0]
+        .sources
+        .iter()
+        .find(|source| source.account_id == a.id)
+        .unwrap();
+    assert!(!source_a.published && !source_a.route_available);
+    assert_eq!(source_a.reason_code, "account_revoked");
+}
