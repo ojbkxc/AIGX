@@ -1,23 +1,22 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Badge, Input, Select, StatCard } from '../../components/ui';
+import { Badge, EmptyState, Input, Select } from '../../components/ui';
 import FilterDisclosure from '../../components/ui/FilterDisclosure';
 import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import CheckinBatch from '../../components/CheckinBatch';
 import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
 import type { BatchMonitor } from '../../api/checkinBatch';
+import { checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
-import {
-  CHECKIN_ACCOUNT_STATUSES, checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus,
-} from '../../lib/checkinAccountStatus';
-import type { CheckinAccount, CheckinIndex } from './CheckinCenterPage';
+import type { CheckinAccount, CheckinIndex } from './types';
+import { accountIsDone, accountStatusTone, formatShort, byStatus, type StatusFilter } from './shared';
 
 const OCCURRENCES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected', 'captcha'] as const;
 
-function accountLink(accountId: string, plugin: string): string {
+function accountHref(accountId: string, plugin: string): string {
   const query = new URLSearchParams();
-  if (plugin !== 'all') query.set('plugin', plugin);
+  if (plugin) query.set('plugin', plugin);
   query.set('account', accountId);
   return '/channels/checkins?' + query.toString();
 }
@@ -36,6 +35,28 @@ function ScheduleBadge({ row }: { row: CheckinAccount }) {
   return <Badge>{labels[schedule.state]}</Badge>;
 }
 
+function AccountLine({ row, plugin }: { row: CheckinAccount; plugin: string }) {
+  const { t } = useTranslation();
+  const derived = deriveCheckinAccountStatus(row);
+  const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
+  const tone = accountStatusTone(derived);
+  return <li className="ck-account-line">
+    <Link to={accountHref(row.account_id, plugin)} className="ck-account-name break-all underline">
+      {row.plugin_id} · <code>{row.account_id}</code>
+    </Link>
+    <span className="ck-account-hint">{checkinAccountStatusHint(derived, t)}</span>
+    <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
+    {!row.account_active && <Badge>{t('已撤销')}</Badge>}
+    <ScheduleBadge row={row} />
+    {rawVisible && row.latest && <span className="ck-account-time">{formatShort(row.latest.claimed_utc_ms)} · {checkinOccurrenceLabel(row.latest.status, t)}</span>}
+    {rawVisible && row.latest?.verification && <span className="ck-account-time">{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}
+    <Badge tone={tone === 'success' ? 'success' : tone === 'destructive' ? 'danger' : tone === 'warning' ? 'warning' : 'neutral'}>
+      {checkinAccountStatusLabel(derived, t)}
+    </Badge>
+  </li>;
+}
+
+/** 「签到中心 → 每日签到」右栏主体（照 A2A daily 档：状态筛选 + 账号列表 + 全部签到批量）。 */
 export default function CenterTab({ index, scoped, filter, monitor }: {
   index: CheckinIndex;
   scoped: CheckinAccount[];
@@ -46,64 +67,49 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
   const [mobile] = useState(() => !!window.matchMedia?.('(max-width: 767px)').matches);
   const [query, setQuery] = useState('');
   const [outcome, setOutcome] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [status, setStatus] = useState<StatusFilter>('all');
 
+  const total = scoped.length;
+  const done = scoped.filter(accountIsDone).length;
   const filterText = query.trim().toLowerCase();
-  const visible = scoped.filter(row =>
+  const searched = scoped.filter(row =>
     (!filterText || [row.account_id, row.plugin_id].some(value => value.toLowerCase().includes(filterText))) &&
-    (outcome === 'all' || (row.latest?.status ?? 'none') === outcome) &&
-    (statusFilter === 'all' || deriveCheckinAccountStatus(row) === statusFilter)
+    (outcome === 'all' || (row.latest?.status ?? 'none') === outcome)
   );
-
-  const counts = {
-    total: scoped.length,
-    done: scoped.filter(row => deriveCheckinAccountStatus(row) === 'done').length,
-    pending: scoped.filter(row => deriveCheckinAccountStatus(row) === 'pending').length,
-    manual: scoped.filter(row => deriveCheckinAccountStatus(row) === 'manual').length,
-  };
+  const visible = byStatus(searched, status, accountIsDone);
 
   const searchField = <Input type="search" label={t('按账号或插件搜索')} value={query}
     onChange={event => setQuery(event.target.value)} />;
-  const advanced = <div className="checkin-filters">
+  const advanced = <div className="ck-filters">
     <Select label={t('最近一次签到状态')} value={outcome} onChange={event => setOutcome(event.target.value)}>
       <option value="all">{t('全部状态')}</option>
       <option value="none">{t('暂无签到历史。')}</option>
-      {OCCURRENCES.map(status => <option key={status} value={status}>{checkinOccurrenceLabel(status, t)}</option>)}
-    </Select>
-    <Select label={t('签到处理状态')} value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
-      <option value="all">{t('全部状态')}</option>
-      {CHECKIN_ACCOUNT_STATUSES.map(status => <option key={status} value={status}>{checkinAccountStatusLabel(status, t)}</option>)}
+      {OCCURRENCES.map(value => <option key={value} value={value}>{checkinOccurrenceLabel(value, t)}</option>)}
     </Select>
   </div>;
 
-  return <div className="checkin-center-tab space-y-4">
-    {!index.hostAvailable && <p role="status" className="checkin-center-warn">{t('运行器未就绪：不会执行签到')}</p>}
-    <div className="checkin-stats">
-      <StatCard title={t('账号总数')} value={counts.total} />
-      <StatCard title={t('已签')} value={counts.done} />
-      <StatCard title={t('待签')} value={counts.pending} />
-      <StatCard title={t('待人工处理')} value={counts.manual} />
-    </div>
+  return <section className="ck-task-panel" aria-label={t('每日签到')}>
+    <header className="ck-task-head">
+      <div>
+        <h2>{t('每日签到')}</h2>
+        <span className="ck-task-summary">{total > 0 ? t('{{done}} / {{total}} 个账号已签', { done, total }) : t('今天没有需要签到的账号')}</span>
+      </div>
+      <div className="ck-segmented" role="group" aria-label={t('按签到状态筛选')}>
+        {(['all', 'done', 'pending'] as const).map(value => <button key={value} type="button"
+          aria-pressed={status === value} onClick={() => setStatus(value)}>
+          {value === 'all' ? `${t('全部')} ${total}` : value === 'done' ? `${t('已签到')} ${done}` : `${t('未签到')} ${total - done}`}
+        </button>)}
+      </div>
+    </header>
+    {!index.hostAvailable && <p role="status" className="ck-warn">{t('运行器未就绪：不会执行签到')}</p>}
     <AsyncCheckinProgress monitor={monitor} />
     {mobile ? <FilterDisclosure primary={searchField}
-      activeCount={[outcome !== 'all', statusFilter !== 'all'].filter(Boolean).length}
-      onResetAdvanced={() => { setOutcome('all'); setStatusFilter('all'); }}>{advanced}</FilterDisclosure>
-      : <div className="checkin-search-row">{searchField}{advanced}</div>}
-    {visible.length === 0 ? <p role="status">{t('没有匹配的上游账号。')}</p>
-      : <CheckinBatch accounts={scoped} visible={visible} monitor={monitor}>{row => {
-        const derived = deriveCheckinAccountStatus(row);
-        const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
-        return <>
-          <Link to={accountLink(row.account_id, filter)} className="break-all underline">
-            {row.plugin_id} · <code>{row.account_id}</code></Link>
-          <Badge>{checkinAccountStatusLabel(derived, t)}</Badge>
-          <span>{checkinAccountStatusHint(derived, t)}</span>
-          <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
-          {!row.account_active && <Badge>{t('已撤销')}</Badge>}
-          <ScheduleBadge row={row} />
-          {rawVisible && row.latest && <span>{row.latest.occurrence_day} · {checkinOccurrenceLabel(row.latest.status, t)}</span>}
-          {rawVisible && row.latest?.verification && <span>{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}
-        </>;
-      }}</CheckinBatch>}
-  </div>;
+      activeCount={outcome !== 'all' ? 1 : 0}
+      onResetAdvanced={() => setOutcome('all')}>{advanced}</FilterDisclosure>
+      : <div className="ck-search-row">{searchField}{advanced}</div>}
+    {visible.length === 0
+      ? <EmptyState message={status === 'done' ? t('今天还没有账号签到，切到「全部」看看哪些还没签。') : t('没有匹配的上游账号。')} />
+      : <CheckinBatch accounts={scoped} visible={visible} monitor={monitor}>{row => <AccountLine row={row} plugin={filter} />}</CheckinBatch>}
+    <footer className="ck-task-foot">{t('单账号签到不受范围限制')}</footer>
+  </section>;
 }

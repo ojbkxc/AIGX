@@ -1,0 +1,49 @@
+import { useEffect, useState } from 'react';
+import type { BatchMonitor } from '../../api/checkinBatch';
+import { fetchCheckinIndex } from '../../components/PluginAccountCheckin';
+
+export type CheckinIndex = Awaited<ReturnType<typeof fetchCheckinIndex>>;
+export type CheckinAccount = CheckinIndex['accounts'][number];
+
+export type CheckinTabKey = 'center' | 'schedule' | 'makeup' | 'records';
+export const CHECKIN_TABS: readonly CheckinTabKey[] = ['center', 'schedule', 'makeup', 'records'];
+
+export type ProviderGroup = { id: string; label: string; accounts: CheckinAccount[]; doneCount: number; totalCount: number };
+
+/** 按插件（provider）分组，照 A2A daily.providers 口径；空组排在最后。 */
+export function groupAccounts(accounts: readonly CheckinAccount[]): ProviderGroup[] {
+  const map = new Map<string, CheckinAccount[]>();
+  for (const row of accounts) {
+    const list = map.get(row.plugin_id);
+    if (list) list.push(row);
+    else map.set(row.plugin_id, [row]);
+  }
+  return [...map.entries()]
+    .map(([id, rows]) => ({
+      id,
+      label: id,
+      accounts: rows,
+      doneCount: rows.filter(row => row.latest?.status === 'confirmed' || row.latest?.verification?.outcome === 'checked_in').length,
+      totalCount: rows.length,
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label))
+    .sort((a, b) => Number(a.totalCount === 0) - Number(b.totalCount === 0));
+}
+
+/** 拉签到中心索引（一次拉全，四 tab 共用；照 A2A 聚合快照取向）。 */
+export function useCheckinIndex() {
+  const [index, setIndex] = useState<CheckinIndex | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setFailed(false);
+    fetchCheckinIndex(controller.signal).then(value => {
+      if (!controller.signal.aborted) setIndex(value);
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [generation]);
+  return { index, failed, reload: () => setGeneration(n => n + 1), generation };
+}
+
+export type { BatchMonitor };
