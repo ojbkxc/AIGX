@@ -88,7 +88,12 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
         limit: LIMIT,
       });
       if (!mounted.current || ticket !== seq.current) return;
-      setOverview(res?.data ?? null);
+      const data = res?.data;
+      setOverview(
+        data && Array.isArray(data.tasks) && data.records && Array.isArray(data.records.items)
+          ? data
+          : null,
+      );
       setError('');
     } catch (failure) {
       if (!mounted.current || ticket !== seq.current) return;
@@ -117,8 +122,8 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
   }, [query, load]);
 
   const hasRunning = Boolean(
-    overview?.tasks.some((task) => task?.running)
-    || overview?.records.items.some((run) => run.status === 'running')
+    overview?.tasks?.some((task) => task?.running)
+    || overview?.records?.items?.some((run) => run.status === 'running')
     || (openId && details[openId]?.status === 'running'),
   );
   useEffect(() => {
@@ -157,7 +162,7 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
 
   useEffect(() => {
     if (!openId) return;
-    const run = overview?.records.items.find((item) => item.id === openId);
+    const run = overview?.records?.items?.find((item) => item.id === openId);
     if (details[openId]?.status === 'running' && run && run.status !== 'running') void fetchDetail(openId);
   }, [overview, openId, details, fetchDetail]);
 
@@ -226,7 +231,7 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
     void fetchDetail(latest.id);
   };
 
-  const total = overview?.records.total ?? 0;
+  const total = overview?.records?.total ?? 0;
   useEffect(() => {
     if (!overview || loading) return;
     const lastOffset = Math.max(0, (Math.ceil(total / LIMIT) - 1) * LIMIT);
@@ -241,7 +246,7 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
   );
   const page = Math.floor((query.offset ?? 0) / LIMIT) + 1;
   const pages = Math.max(1, Math.ceil(total / LIMIT));
-  const runs: MaintenanceRunView[] = overview?.records.items ?? [];
+  const runs: MaintenanceRunView[] = overview?.records?.items ?? [];
 
   return (
     <div className="mm-page">

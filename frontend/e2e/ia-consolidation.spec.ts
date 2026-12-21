@@ -115,17 +115,29 @@ test.describe('IA 整合 · 供应商页', () => {
     await loginAsAdmin(page, { sessions: [] });
   });
 
-  test('/channels h1 为供应渠道，恰好 4 个 Tab 且无「网关」', async ({ page, pageErrors }) => {
+  test('/channels h1 为供应渠道，恰好 3 个 Tab 且无「网关」', async ({ page, pageErrors }) => {
     await page.goto('/channels');
     await expect(gwTitle(page)).toHaveText('供应渠道');
 
-    await expect(page.getByRole('tab')).toHaveCount(4);
-    for (const name of ['供应渠道', '健康与熔断', '模型审核', '账号']) {
+    await expect(page.getByRole('tab')).toHaveCount(3);
+    for (const name of ['供应渠道', '健康与熔断', '模型审核']) {
       await expect(page.getByRole('tab', { name, exact: true })).toHaveCount(1);
     }
+    await expect(page.getByRole('tab', { name: '账号', exact: true })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '网关' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '账号池' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '签到' })).toHaveCount(0);
+
+    // 插件账号是插件工作台自己的菜单：?tab=provider-accounts 直接渲染账号页，
+    // 不经过供应渠道页壳（无「供应渠道」页头/页签）。
+    await page.route(/\/api\/plugins\/provider-accounts(\?.*)?$/, (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      return route.fulfill({ json: { success: true, data: [], total: 0, page: 1, size: 20 } });
+    });
+    await page.goto('/channels?tab=provider-accounts');
+    await expect(gwTitle(page)).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: '插件账号', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '供应渠道', exact: true })).toHaveCount(0);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
@@ -171,9 +183,9 @@ test.describe('IA 整合 · 供应商页', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('供应商页无横向溢出（含 4 Tab）', async ({ page }) => {
+  test('供应商页无横向溢出（含 3 Tab）', async ({ page }) => {
     await page.goto('/channels');
-    await expect(page.getByRole('tab')).toHaveCount(4);
+    await expect(page.getByRole('tab')).toHaveCount(3);
     const overflow = await page.evaluate(() => {
       const de = document.documentElement;
       return de.scrollWidth - de.clientWidth;

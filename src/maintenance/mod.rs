@@ -38,7 +38,7 @@ pub const MODEL: &str = crate::scheduled_tasks::TASK_MODEL_REFRESH;
 pub const UPDATE_CHECK: &str = crate::scheduled_tasks::TASK_UPDATE_CHECK;
 pub const PLUGIN_CATALOG_CHECK: &str = crate::scheduled_tasks::TASK_PLUGIN_CATALOG_CHECK;
 /// Magpie 社区插件清单检查（只刷新清单并报告数量；AIGX 无脚本宿主，不安装/升级）。
-pub const MAGPIE_PLUGIN_CHECK: &str = "magpiePluginCheck";
+pub const MAGPIE_PLUGIN_CHECK: &str = crate::scheduled_tasks::TASK_MAGPIE_PLUGIN_CHECK;
 
 /// 所有维护任务 id（`storage::latest()` / 维护总览遍历用）。
 pub const ALL_TASKS: [&str; 4] = [
@@ -894,7 +894,8 @@ mod tests {
         assert_eq!(MODEL, "modelRefresh");
         assert_eq!(UPDATE_CHECK, "updateCheck");
         assert_eq!(PLUGIN_CATALOG_CHECK, "pluginCatalogCheck");
-        assert_eq!(ALL_TASKS.len(), 3);
+        assert_eq!(MAGPIE_PLUGIN_CHECK, "magpiePluginCheck");
+        assert_eq!(ALL_TASKS.len(), 4);
         for task in ALL_TASKS {
             assert!(is_maintenance_task(task), "{task} 应属维护任务");
         }

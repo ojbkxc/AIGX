@@ -620,6 +620,8 @@ const KNOWN_GAPS: &[(&str, &[&str])] = &[
                 "/api/routing/trace",
                 "/api/routing/trace/request",
                 "/api/routing/replays",
+                // 并行请求策略配置：改写全局并发/排队开关，待出路由工具时一并论证
+                "/api/routing/parallel",
             ],
         ),
         (
