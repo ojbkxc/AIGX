@@ -194,18 +194,22 @@ export interface ToolInstallInfo {
 
 // 2026-12 瘦身：账号凭证维护（credentialMaintenance）随账号池下线；
 // 社区插件检查任务以 `pluginCatalogCheck` 回归：刷新原生插件目录快照并检查更新，
-// 只检查不自动升级。
+// 只检查不自动升级。2026-12 A2A v3.7.4 parity：新增 Magpie 清单检查（只同步清单，不安装脚本）。
 export type MaintenanceTaskId =
   | 'modelRefresh'
   | 'updateCheck'
-  | 'pluginCatalogCheck';
+  | 'pluginCatalogCheck'
+  | 'magpiePluginCheck';
 export type MaintenanceRunStatus = 'running' | 'completed' | 'partial' | 'failed' | 'skipped' | 'interrupted';
+/** 插件目录检查的检查模式（对齐 A2A checkMode）。 */
+export type MaintenanceCheckMode = 'follow' | 'custom';
 
 /** 维护任务清单（概览条按顺序渲染）；与后端 maintenance 任务集合一致。 */
 export const MAINTENANCE_TASKS: readonly MaintenanceTaskId[] = [
   'modelRefresh',
   'updateCheck',
   'pluginCatalogCheck',
+  'magpiePluginCheck',
 ];
 
 export interface MaintenanceTaskView {
@@ -220,10 +224,20 @@ export interface MaintenanceTaskView {
   lastError?: string | null;
   nextRunAt?: number | null;
   retryAt?: number | null;
+  /** 插件目录检查：检查模式（跟随软件版本检查 / 自定义）。 */
+  checkMode?: MaintenanceCheckMode;
   /** 插件目录检查：自动升级当前未实现，后端恒返回 false（仅检查不升级）。 */
   autoUpdate?: boolean;
   /** 改配置时后端是否已写盘（PATCH 响应携带；GET 概览没有该字段）。 */
   saved?: boolean;
+}
+
+/** 维护任务配置补丁（PATCH /api/scheduled-tasks/{id}）。 */
+export interface MaintenanceTaskPatch {
+  enabled?: boolean;
+  interval?: number;
+  checkMode?: MaintenanceCheckMode;
+  autoUpdate?: boolean;
 }
 
 /** 单条账号级结果（明细表一行） */

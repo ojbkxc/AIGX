@@ -1,0 +1,204 @@
+/**
+ * 自动维护页文案与格式化（对齐 A2A v3.7.4 `ui-shared/maintenance-format.ts`）。
+ *
+ * 放 .tsx 是为了让 i18n 扫描器（只扫 .tsx）登记这些 `t('中文')` 字面量。
+ * 所有函数首参接 `t`，保证调用方与语言切换一致。
+ */
+import type { BadgeTone } from '../../components/ui/Badge';
+import type { MaintenanceItemView, MaintenanceRunStatus, MaintenanceRunView, MaintenanceTaskId } from '../../types/a2a';
+
+export type T = (key: string, opts?: Record<string, string | number>) => string;
+
+export function taskLabel(t: T, id: string): string {
+  if (id === 'modelRefresh') return t('模型目录更新');
+  if (id === 'updateCheck') return t('软件检查更新');
+  if (id === 'pluginCatalogCheck') return t('插件目录检查');
+  if (id === 'magpiePluginCheck') return t('Magpie 插件检查');
+  return id;
+}
+
+export function taskDescription(t: T, id: string): string {
+  if (id === 'modelRefresh') return t('逐个提供商更新模型目录，模型基础信息单独列出结果');
+  if (id === 'updateCheck') return t('定期向官网检查软件新版本；与「更新设置」同步');
+  if (id === 'pluginCatalogCheck') return t('刷新原生插件目录源快照并检查已安装插件更新；只报告可更新，不自动升级');
+  if (id === 'magpiePluginCheck') return t('刷新 Magpie 官方聚合清单并报告条目数量；AIGX 无脚本宿主，不安装脚本插件');
+  return '';
+}
+
+/** 概览条主按钮文案（A2A `maintenanceActionLabel`：只有模型目录叫「立即更新」）。 */
+export function actionLabel(t: T, id: string): string {
+  return id === 'modelRefresh' ? t('立即更新') : t('立即检查');
+}
+
+export function sourceLabel(t: T, source: string): string {
+  if (source === 'manual') return t('手动触发');
+  if (source === 'passive') return t('客户端触发');
+  return t('自动触发');
+}
+
+export function statusLabel(t: T, status: MaintenanceRunStatus): string {
+  switch (status) {
+    case 'running': return t('执行中…');
+    case 'completed': return t('已完成');
+    case 'partial': return t('部分失败');
+    case 'failed': return t('失败');
+    case 'skipped': return t('全部跳过');
+    case 'interrupted': return t('执行中断');
+    default: return status;
+  }
+}
+
+export function runTone(status: string): BadgeTone {
+  if (status === 'completed') return 'success';
+  if (status === 'failed') return 'danger';
+  if (status === 'partial' || status === 'interrupted') return 'warning';
+  if (status === 'running') return 'info';
+  return 'neutral';
+}
+
+export function resultLabel(t: T, status: string): string {
+  if (status === 'refreshed') return t('成功');
+  if (status === 'skipped') return t('跳过');
+  return t('失败');
+}
+
+export function itemTone(status: string): BadgeTone {
+  if (status === 'refreshed') return 'success';
+  if (status === 'skipped') return 'neutral';
+  return 'danger';
+}
+
+export function stamp(value: number | null | undefined): string {
+  if (!value || !Number.isFinite(value)) return '—';
+  try {
+    return new Date(value).toLocaleString();
+  } catch {
+    return '—';
+  }
+}
+
+export function shortStamp(value: number | null | undefined): string {
+  if (!value || !Number.isFinite(value)) return '—';
+  const date = new Date(value);
+  const now = new Date();
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const hhmm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (
+    date.getFullYear() === now.getFullYear()
+    && date.getMonth() === now.getMonth()
+    && date.getDate() === now.getDate()
+  ) {
+    return hhmm;
+  }
+  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${hhmm}`;
+}
+
+export function duration(t: T, ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return '—';
+  return t('{{n}} 秒', { n: Number((ms / 1000).toFixed(1)) });
+}
+
+export function hasFailures(run: MaintenanceRunView): boolean {
+  return run.failed > 0 || run.metadata?.status === 'failed';
+}
+
+/** 已知后端维护文案 → 本地化（对齐 A2A `maintenanceMessage` 的已知集合子集）。 */
+export function maintenanceMessage(t: T, message: string): string {
+  const known: Record<string, string> = {
+    '任务正在执行中，请稍候': t('任务正在执行中，请稍候'),
+    '刚刚已执行，请稍后重试': t('刚刚已执行，请稍后重试'),
+    '已经是最新版本': t('已经是最新版本'),
+    '维护记录不存在或已清理': t('维护记录不存在或已清理'),
+    '未知的维护任务': t('未知的维护任务'),
+  };
+  if (Object.prototype.hasOwnProperty.call(known, message)) return known[message];
+  if (message.startsWith('请求处于冷却期')) return message;
+  return message;
+}
+
+export function itemMessage(t: T, item: MaintenanceItemView, taskId?: string): string {
+  if (item.fixed) return t('该提供商使用固定模型清单');
+  if (item.message) return maintenanceMessage(t, item.message);
+  if (item.status === 'refreshed') {
+    if (taskId === 'modelRefresh') return t('已获取最新模型目录');
+    if (taskId === 'updateCheck') return t('已完成版本检查');
+    if (taskId === 'pluginCatalogCheck') return t('已完成插件目录检查');
+    if (taskId === 'magpiePluginCheck') return t('已完成 Magpie 插件检查');
+    return t('已刷新');
+  }
+  if (item.status === 'skipped') return t('本次无需更新，沿用现有状态');
+  return t('未返回失败原因');
+}
+
+/** 思考/版本检查的结论短标签 → 本地化文案（识别失败时回退原文）。 */
+export function changeLabelText(t: T, label: string): string {
+  switch (label) {
+    case '已是最新': return t('已是最新');
+    case '检查失败': return t('检查失败');
+    case '拉取失败': return t('拉取失败');
+    case '自动更新失败': return t('自动更新失败');
+    case '已停止支持': return t('已停止支持');
+    case '信息异常': return t('信息异常');
+    case '未在目录中': return t('未在目录中');
+    case '已切换通道': return t('已切换通道');
+    case '已关闭': return t('已关闭');
+    case '已跳过': return t('已跳过');
+    case '目录已刷新': return t('目录已刷新');
+    case '目录无变化': return t('目录无变化');
+    case '目录刷新失败': return t('目录刷新失败');
+    case '检查完成': return t('检查完成');
+    case '未配置插件源': return t('未配置插件源');
+    case '无已安装插件': return t('无已安装插件');
+    case '未启用': return t('未启用');
+    case '待核验': return t('待核验');
+    case '来源不可信': return t('来源不可信');
+    case '缺少快照': return t('缺少快照');
+    case '快照过期': return t('快照过期');
+    case '身份不匹配': return t('身份不匹配');
+    case '需复核': return t('需复核');
+    case '无法判定': return t('无法判定');
+  }
+  const found = /^发现 (.+)$/.exec(label);
+  if (found) return t('发现 {{version}}', { version: found[1] });
+  const upgraded = /^已升至 (.+)$/.exec(label);
+  if (upgraded) return t('已升至 {{version}}', { version: upgraded[1] });
+  const updatable = /^可更新 (.+)$/.exec(label);
+  if (updatable) return t('可更新 {{version}}', { version: updatable[1] });
+  const total = /^共 (\d+) 个$/.exec(label);
+  if (total) return t('共 {{n}} 个', { n: total[1] });
+  return label;
+}
+
+export function itemChange(t: T, item: MaintenanceItemView, taskId: string | undefined): string {
+  if (taskId === 'modelRefresh') {
+    if (item.status !== 'refreshed') return t('未变更');
+    return item.count == null ? '—' : t('{{n}} 个模型', { n: item.count });
+  }
+  const label = item.changeLabel;
+  if (!label) return item.status === 'refreshed' ? t('已完成') : t('未变更');
+  if (label === '发现新版本') {
+    return item.latestVersion
+      ? t('发现新版本 {{version}}', { version: item.latestVersion })
+      : t('发现新版本');
+  }
+  return changeLabelText(t, label);
+}
+
+export function targetColumnTitle(t: T, id: MaintenanceTaskId | string | undefined): string {
+  if (id === 'updateCheck') return t('检查对象');
+  if (id === 'pluginCatalogCheck') return t('插件');
+  if (id === 'magpiePluginCheck') return t('插件 / 清单');
+  return t('提供商');
+}
+
+export function scopeColumnTitle(t: T, id: MaintenanceTaskId | string | undefined): string {
+  if (id === 'updateCheck') return t('更新通道');
+  if (id === 'pluginCatalogCheck') return t('当前版本');
+  if (id === 'magpiePluginCheck') return t('版本 / 来源');
+  return t('账号');
+}
+
+export function changeColumnTitle(t: T, id: MaintenanceTaskId | string | undefined): string {
+  if (id === 'modelRefresh') return t('模型目录');
+  return t('检查结果');
+}
