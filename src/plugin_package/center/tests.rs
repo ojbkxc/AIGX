@@ -808,6 +808,132 @@ fn approval_permission_change_and_lifecycle_rollback_are_revision_protected() {
 }
 
 #[test]
+fn same_version_from_other_source_or_changed_bytes_never_inherits_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let approved_zip = perform_zip("fixture", "1.0.0", &["clock.v1"], &[]);
+    // Same plugin id/version string, different package bytes (extra origin).
+    let altered_zip = perform_zip(
+        "fixture",
+        "1.0.0",
+        &["clock.v1"],
+        &["https://api.example.test"],
+    );
+    let bytes = catalog(json!([{
+        "id": "fixture",
+        "category": "agent",
+        "releases": [release("1.0.0", &approved_zip, Some(&module_sha256()), None)]
+    }]));
+    install_source(&store, "custom", vec![], &bytes);
+    let preview = verify_release(&registry, "custom", "fixture", "1.0.0", &approved_zip).unwrap();
+    let approved = registry
+        .approve(
+            "fixture".to_owned(),
+            approve_input("1.0.0", &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let approved_digest = approved.versions["1.0.0"].archive_sha256.clone();
+    let enabled = registry
+        .enable(
+            "fixture".to_owned(),
+            VersionActionInput {
+                version: "1.0.0".to_owned(),
+                expected_revision: approved.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(enabled.revision, 2);
+
+    // The exact same package bytes offered by another source are still a
+    // different source: the recorded approval must not be inherited silently.
+    install_source(&store, "other", vec![], &bytes);
+    let other_preview =
+        verify_release(&registry, "other", "fixture", "1.0.0", &approved_zip).unwrap();
+    assert_eq!(
+        other_preview.archive_sha256.as_deref(),
+        Some(approved_digest.as_str())
+    );
+    let mut other_input = approve_input("1.0.0", &other_preview);
+    other_input.expected_install_revision = 2;
+    assert!(matches!(
+        registry
+            .approve("fixture".to_owned(), other_input, "admin-b".to_owned())
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::VersionEvidenceConflict)
+    ));
+
+    // The same source re-publishing the same version with changed bytes (and
+    // therefore a changed permissions digest) conflicts instead of replacing
+    // the approved identity in place.
+    let source = registry
+        .list_sources()
+        .unwrap()
+        .into_iter()
+        .find(|source| source.id == "custom")
+        .unwrap();
+    let target = registry
+        .prepare_refresh(
+            "custom",
+            RefreshInput {
+                expected_revision: source.revision,
+            },
+        )
+        .unwrap();
+    let altered = catalog(json!([{
+        "id": "fixture",
+        "category": "agent",
+        "releases": [release("1.0.0", &altered_zip, Some(&module_sha256()), None)]
+    }]));
+    registry
+        .record_refresh(target, &altered, "admin-a".to_owned())
+        .unwrap();
+    let altered_preview =
+        verify_release(&registry, "custom", "fixture", "1.0.0", &altered_zip).unwrap();
+    assert_ne!(
+        altered_preview.archive_sha256.as_deref(),
+        Some(approved_digest.as_str())
+    );
+    assert_ne!(
+        altered_preview.permissions_digest.as_deref(),
+        preview.permissions_digest.as_deref()
+    );
+    let mut altered_input = approve_input("1.0.0", &altered_preview);
+    altered_input.expected_install_revision = 2;
+    altered_input.confirm_permission_change = true;
+    assert!(matches!(
+        registry
+            .approve("fixture".to_owned(), altered_input, "admin-b".to_owned())
+            .unwrap_err()
+            .downcast::<Refusal>(),
+        Ok(Refusal::VersionEvidenceConflict)
+    ));
+
+    // The active record keeps the original approved source and package digest.
+    let installs = registry.list_installs().unwrap();
+    let record = installs
+        .iter()
+        .find(|install| install.plugin_id == "fixture")
+        .unwrap();
+    assert_eq!(record.revision, 2);
+    assert_eq!(record.state, PluginState::Enabled);
+    assert_eq!(record.active_version.as_deref(), Some("1.0.0"));
+    assert_eq!(record.versions.len(), 1);
+    assert_eq!(record.versions["1.0.0"].source_id, "custom");
+    assert_eq!(record.versions["1.0.0"].archive_sha256, approved_digest);
+    let approvals = registry
+        .audit()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.action == "install_approved")
+        .count();
+    assert_eq!(approvals, 1);
+}
+
+#[test]
 fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::open(dir.path().to_owned()).unwrap();

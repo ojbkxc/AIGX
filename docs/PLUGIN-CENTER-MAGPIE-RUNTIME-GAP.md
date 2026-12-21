@@ -65,7 +65,11 @@ A2A 的 Magpie 插件是 **由 Bun 宿主执行的 JavaScript/TypeScript 提供�
   - `installed_script_update_check(&FileStore, manual: bool) -> Result<Vec<ScriptUpdateOutcome>>`
   - 口径：只收 `package_kind == "scheduled_task"` 且已安装的激活版本；`available = updatable && update.is_some()`；`snapshot_stale/untrusted_source/identity_mismatch/...` 等未决状态写入该条 `error`，不冒充「已是最新」；空 registry 返回空表。
 - `Registry::read_only`（`center.rs`）：供无需 artifact 文件的只读调用方使用（生产路径，非 `#[cfg(test)]`）。
-- 单元测试：脚本/非脚本过滤、候选版本与逐项错误、空 registry。
+- 只读影响面与脚本 HTTP 面：
+  - `GET /api/plugins/installs/:plugin_id/impact`（`account_registry.rs`）返回绑定账号/公开别名/相关路由，只读；前端 `PluginCenter` 停用/卸载确认框（单条与批量）展示该影响面，读取失败只提示不阻断操作。
+  - `GET /api/plugins/scripts/installed`、`POST /api/plugins/scripts/update-check`（`api/admin/plugin_catalog/scripts.rs`）：`script_inventory` 的管理员 HTTP 面，仅在 `sqlite-kv` 特性下提供。
+- 身份与权限复核加固：`Registry::approve` 对已存在版本仅在 `source_id` + 归档/模块摘要 + 权限摘要 + 签名/验证状态全部一致且审批有效时视为幂等；同版本换来源或换字节返回 `VersionEvidenceConflict`，不继承原审批。
+- 单元测试：脚本/非脚本过滤、候选版本与逐项错误、空 registry、同版本换来源/换字节不继承审批（`same_version_from_other_source_or_changed_bytes_never_inherits_approval`）；前端 `PluginCenter.test.tsx` / `pluginCenter.test.ts` 覆盖影响面渲染、校验、失败不阻断与刷新失败提示。
 
 ## 5. 仍未支持（明确报出）
 
