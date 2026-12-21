@@ -19,6 +19,7 @@ use crate::{
 pub(crate) mod account_registry;
 pub(crate) mod center;
 pub(crate) mod checkin;
+pub(crate) mod magpie_catalog;
 pub(crate) mod provider_accounts;
 mod script_manifest;
 pub(crate) mod task_jobs;
