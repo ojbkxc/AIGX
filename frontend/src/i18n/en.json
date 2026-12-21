@@ -11823,5 +11823,17 @@
   "暂不关联模型目录": "Do not link a model catalog now",
   "暂无已安装的提供商插件。": "No provider plugins are installed yet.",
   "账号绑定到已安装插件，凭据只保存在服务端。创建后仍需在本页完成授权登录。": "Accounts are bound to installed plugins; credentials are stored server-side only. After creation, finish authorization login on this page.",
-  "账号名 / 租户 / 来源": "Account name / tenant / source"
+  "账号名 / 租户 / 来源": "Account name / tenant / source",
+  "{{name}}（{{count}} 个账号）": "{{name}} ({{count}} accounts)",
+  "绑定账号 {{total}} 个（当前可调度 {{eligible}} 个）": "{{total}} bound accounts ({{eligible}} currently dispatchable)",
+  "公开别名：{{names}}": "Public aliases: {{names}}",
+  "将停用该插件；不影响原生请求和其他插件。请先核对受影响账号与路由：": "Disabling this plugin does not affect native requests or other plugins. Review the affected accounts and routes first:",
+  "确认停用": "Confirm disable",
+  "停用插件": "Disable plugin",
+  "停用与卸载影响": "Disable and uninstall impact",
+  "未发现绑定账号、公开别名或相关路由。": "No bound accounts, public aliases, or related routes found.",
+  "无法读取影响面；仍可继续操作，请先核对账号与路由。": "Could not read the impact preview; you can still continue, but verify accounts and routes first.",
+  "相关路由：{{routes}}": "Related routes: {{routes}}",
+  "以下为服务器只读影响评估；停用或卸载不影响原生请求和其他插件。": "The server's read-only impact assessment; disabling or uninstalling does not affect native requests or other plugins.",
+  "正在读取账号与路由影响…": "Loading account and route impact…"
 }

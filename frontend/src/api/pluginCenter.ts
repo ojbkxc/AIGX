@@ -591,6 +591,51 @@ export async function pluginInstallAction(
   return data.install;
 }
 
+export type InstallImpactRoute = {
+  channel_id: string;
+  name: string;
+  account_count: number;
+};
+
+export type PluginInstallImpact = {
+  plugin_id: string;
+  accounts: { total: number; eligible: number; ids: string[] };
+  public_aliases: string[];
+  routes: InstallImpactRoute[];
+};
+
+function isInstallImpact(value: unknown, pluginId: string): value is PluginInstallImpact {
+  const row = objectOf(value);
+  if (!row || row.plugin_id !== pluginId) return false;
+  const accounts = objectOf(row.accounts);
+  if (!accounts || !nonNegativeInt(accounts.total) || !nonNegativeInt(accounts.eligible)
+      || accounts.eligible > accounts.total || !Array.isArray(accounts.ids)
+      || accounts.ids.length > 128 || accounts.ids.length !== accounts.total
+      || !accounts.ids.every(id => typeof id === 'string' && id.length <= 64)) return false;
+  if (!stringArray(row.public_aliases, 1024)) return false;
+  if (!Array.isArray(row.routes) || row.routes.length > 128) return false;
+  return row.routes.every(route => {
+    const item = objectOf(route);
+    return !!item && typeof item.channel_id === 'string' && item.channel_id.length <= 64
+      && typeof item.name === 'string' && item.name.length <= 128
+      && nonNegativeInt(item.account_count);
+  });
+}
+
+/**
+ * Read-only impact preview for disabling or uninstalling one plugin: the
+ * accounts bound to it and the public aliases/routes that reference it.
+ * Never writes; the lifecycle action itself stays revision-protected.
+ */
+export async function pluginInstallImpact(pluginId: string, signal: AbortSignal): Promise<PluginInstallImpact> {
+  if (!SLUG.test(pluginId)) throw new Error('Invalid plugin install impact input');
+  const data = await request(`${INSTALLS_PATH}/${encodeURIComponent(pluginId)}/impact`, {
+    method: 'GET', headers: authHeaders(), signal,
+  });
+  if (!isInstallImpact(data, pluginId)) throw new Error('Invalid plugin install impact response');
+  return data;
+}
+
 export async function listPluginAudit(signal: AbortSignal): Promise<PluginAuditEvent[]> {
   const data = await request(`${INSTALLS_PATH}/audit`, { method: 'GET', headers: authHeaders(), signal });
   if (data.mode !== 'plugin_center_audit' || !Array.isArray(data.events)

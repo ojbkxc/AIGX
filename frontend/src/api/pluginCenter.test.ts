@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   approvePluginInstall, listPluginAudit, listPluginInstalls, listPluginSources,
-  permissionChangeRequired, pluginInstallAction, pluginPreviewInstallable, pluginRequestCode,
+  permissionChangeRequired, pluginInstallAction, pluginInstallImpact, pluginPreviewInstallable, pluginRequestCode,
   refreshPluginSource, savePluginSource, verifyPluginRelease,
   type PluginInstall, type PluginPreview,
 } from './pluginCenter';
@@ -400,4 +400,31 @@ it('accepts up to 128 install records and rejects 129', async () => {
   const signal = new AbortController().signal;
   await expect(listPluginInstalls(signal)).resolves.toHaveLength(128);
   await expect(listPluginInstalls(signal)).rejects.toThrow('Invalid plugin install list');
+});
+
+it('reads a read-only plugin install impact and rejects malformed or drifted envelopes', async () => {
+  localStorage.setItem('token', 'fixture-token');
+  const impact = {
+    plugin_id: 'fixture',
+    accounts: { total: 2, eligible: 1, ids: ['acc-1', 'acc-2'] },
+    public_aliases: ['gpt-public'],
+    routes: [{ channel_id: 'ch-1', name: 'Main', account_count: 2 }],
+  };
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(envelope(impact))
+    .mockResolvedValueOnce(envelope({ ...impact, plugin_id: 'other' }))
+    .mockResolvedValueOnce(envelope({ ...impact, accounts: { total: 2, eligible: 3, ids: ['acc-1', 'acc-2'] } }))
+    .mockResolvedValueOnce(envelope({ ...impact, accounts: { total: 2, eligible: 1, ids: ['acc-1'] } }))
+    .mockResolvedValueOnce(envelope({ ...impact, routes: [{ channel_id: 'ch-1', name: 'Main', account_count: -1 }] }));
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+  await expect(pluginInstallImpact('fixture', signal)).resolves.toEqual(impact);
+  expect(fetch.mock.calls[0][0]).toBe('/api/plugins/installs/fixture/impact');
+  expect(fetch.mock.calls[0][1]?.method).toBe('GET');
+  await expect(pluginInstallImpact('fixture', signal)).rejects.toThrow('Invalid plugin install impact response');
+  await expect(pluginInstallImpact('fixture', signal)).rejects.toThrow('Invalid plugin install impact response');
+  await expect(pluginInstallImpact('fixture', signal)).rejects.toThrow('Invalid plugin install impact response');
+  await expect(pluginInstallImpact('fixture', signal)).rejects.toThrow('Invalid plugin install impact response');
+  await expect(pluginInstallImpact('Bad Id', signal)).rejects.toThrow('Invalid plugin install impact input');
+  expect(fetch).toHaveBeenCalledTimes(5);
 });
