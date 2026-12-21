@@ -113,3 +113,48 @@ export function formatDateTime(ms: number, locale: string): string {
 export function sourceLabel(source: Pick<Account['source_lock'], 'id' | 'version'>): string {
   return `${source.id} · ${source.version}`;
 }
+
+/** 行首名称：管理员备注名优先，缺省回落来源标识。 */
+export function displayName(account: Pick<Account, 'label' | 'source_lock'>): string {
+  const label = (account.label ?? '').trim();
+  return label !== '' ? label : sourceLabel(account.source_lock);
+}
+
+/**
+ * 把后端返回的列表当作当前展示顺序（列表已按服务端 order 排好），
+ * 交换同一 provider 分组内相邻两项后得到新的整队 queue。
+ * `delta` 为 -1（上移）/ +1（下移）；已在边缘时返回 null（按钮不可用）。
+ */
+export function moveWithinProviderGroup(
+  accounts: readonly Pick<Account, 'id' | 'provider'>[],
+  accountId: string,
+  delta: -1 | 1,
+): string[] | null {
+  const queue = accounts.map(account => account.id);
+  const index = queue.indexOf(accountId);
+  if (index < 0) return null;
+  const provider = accounts.find(account => account.id === accountId)?.provider;
+  if (!provider) return null;
+  const sameGroup = queue
+    .map((id, position) => ({ id, position }))
+    .filter(entry => accounts.find(account => account.id === entry.id)?.provider === provider)
+    .map(entry => entry.position);
+  const row = sameGroup.indexOf(index);
+  const targetRow = row + delta;
+  if (targetRow < 0 || targetRow >= sameGroup.length) return null;
+  const target = sameGroup[targetRow];
+  [queue[index], queue[target]] = [queue[target], queue[index]];
+  return queue;
+}
+
+/** 批量选择的全选语义：当前可见集合全部已选 → 全选态。 */
+export function selectionSummary(visible: readonly Pick<Account, 'id'>[], selected: ReadonlySet<string>): {
+  allPicked: boolean;
+  somePicked: boolean;
+} {
+  const pickedVisible = visible.filter(account => selected.has(account.id)).length;
+  return {
+    allPicked: visible.length > 0 && pickedVisible === visible.length,
+    somePicked: pickedVisible > 0 && pickedVisible < visible.length,
+  };
+}

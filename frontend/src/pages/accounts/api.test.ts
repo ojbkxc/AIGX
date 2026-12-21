@@ -9,7 +9,7 @@ vi.mock('../../api/pluginPreview', async importOriginal => ({
   listPluginSourceLocks: vi.fn(),
 }));
 
-import { failureStatus, listProviderAccounts, runAccountAction, stepSession } from './api';
+import { batchAccounts, failureStatus, listProviderAccounts, reorderAccounts, runAccountAction, stepSession, updateAccountLabel } from './api';
 
 const ok = (data: unknown) => Promise.resolve(new Response(JSON.stringify({ success: true, data }), { status: 200 }));
 const sha = 'a'.repeat(64);
@@ -50,5 +50,38 @@ describe('provider account api', () => {
     await stepSession(signal, { id: receipt.id, revision: 3 }, { id: 's' }, 'callback', {}, 'https://cb');
     const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body);
     expect(body).toEqual({ expected_revision: 3, action: 'callback', callback_url: 'https://cb' });
+  });
+});
+
+describe('label / reorder / batch api', () => {
+  it('updateAccountLabel PATCHes with expected_revision and validates the receipt', async () => {
+    const fetchMock = vi.fn(() => ok({ account: receipt }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    await updateAccountLabel(signal, receipt, '主力账号');
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string; body: string }];
+    expect(path.endsWith(`/api/plugins/provider-accounts/${receipt.id}`)).toBe(true);
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body)).toEqual({ expected_revision: receipt.revision, label: '主力账号' });
+  });
+
+  it('reorderAccounts posts the queue and returns the ordered accounts', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => ok({ accounts: [receipt] })));
+    const signal = new AbortController().signal;
+    await expect(reorderAccounts(signal, [receipt.id])).resolves.toEqual([receipt]);
+  });
+
+  it('batchAccounts maps per-item outcomes without throwing on partial failure', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => ok({
+      results: [
+        { id: receipt.id, ok: true, account: receipt },
+        { id: '00000000-0000-4000-8000-000000000002', ok: false, error: 'conflict' },
+      ],
+    })));
+    const signal = new AbortController().signal;
+    const outcomes = await batchAccounts(signal, 'disable', [{ id: receipt.id, expectedRevision: 3 }]);
+    expect(outcomes).toHaveLength(2);
+    expect(outcomes[0]).toMatchObject({ ok: true });
+    expect(outcomes[1]).toEqual({ id: '00000000-0000-4000-8000-000000000002', ok: false, error: 'conflict' });
   });
 });

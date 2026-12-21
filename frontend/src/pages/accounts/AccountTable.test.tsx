@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import AccountTable, { type RowActionHandlers } from './AccountTable';
+import AccountTable, { ACCOUNT_TABLE_COLUMNS, type RowActionHandlers } from './AccountTable';
 import type { Account } from './types';
 
 vi.mock('react-i18next', () => ({
@@ -11,9 +11,10 @@ vi.mock('react-i18next', () => ({
 vi.mock('../../components/plugins/PluginDetailLink', () => ({ default: () => null }));
 
 const sha = 'a'.repeat(64);
+const lock = { id: 'agent2api-wasm-codearts', version: '0.1.0', target: 'wasm32-unknown-unknown', catalog_sha256: sha, archive_sha256: sha, archive_bytes: 1024 };
 const base = (over: Partial<Account>): Account => ({
   id: over.id!, tenant_id: 'default', channel_id: 'codearts-cn', provider: 'CodeArts',
-  source_lock: { id: 'agent2api-wasm-codearts', version: '0.1.0', target: 'wasm32-wasip1', catalog_sha256: sha, archive_sha256: sha, archive_bytes: 1024 },
+  source_lock: lock,
   revision: 2, generation: 1, status: 'active',
   credential: { present: true, version: 2, updated_at_ms: 1_700_000_000_000, expires_at_ms: null },
   dispatch: { eligible: true, reason: 'eligible', tenant_id: 'default', account_id: over.id!, channel_id: 'codearts-cn', provider: 'CodeArts', generation: 1 },
@@ -22,17 +23,21 @@ const base = (over: Partial<Account>): Account => ({
 });
 
 const handlers = (): RowActionHandlers => ({
-  onLogin: vi.fn(), onRenew: vi.fn(), onDisable: vi.fn(), onEnable: vi.fn(),
-  onRevoke: vi.fn(), onCancelLogin: vi.fn(), onLinkCatalog: vi.fn(),
+  onLogin: vi.fn(), onRenew: vi.fn(), onRevoke: vi.fn(), onCancelLogin: vi.fn(),
+  onToggleStatus: vi.fn(), onSettings: vi.fn(), onTogglePick: vi.fn(),
+  onMove: vi.fn(), onToggleGroup: vi.fn(),
 });
 
 const counts = { all: 2, active: 1, pending_login: 0, disabled: 1, revoked: 0 };
 
 describe('AccountTable', () => {
-  it('renders grouped rows with status actions appropriate to state', () => {
+  it('renders the A2A-style column set, group band and per-state row actions', () => {
     const on = handlers();
     const active = base({ id: 'a1', status: 'active' });
-    const disabled = base({ id: 'a2', status: 'disabled', pre_enroll_account_id: 'p1', dispatch: { eligible: false, reason: 'account_disabled', tenant_id: 'default', account_id: 'a2', channel_id: 'codearts-cn', provider: 'CodeArts', generation: 1 } });
+    const disabled = base({
+      id: 'a2', status: 'disabled', pre_enroll_account_id: 'p1',
+      dispatch: { eligible: false, reason: 'account_disabled', tenant_id: 'default', account_id: 'a2', channel_id: 'codearts-cn', provider: 'CodeArts', generation: 1 },
+    });
     render(
       <AccountTable
         rows={[{ provider: 'CodeArts', accounts: [active, disabled] }]}
@@ -42,37 +47,101 @@ describe('AccountTable', () => {
         handlers={on}
         loginPanelFor={() => null}
         unsupported={new Set()}
+        selected={new Set(['a1'])}
+        collapsed={new Set()}
       />,
     );
-    expect(screen.getByRole('heading', { name: /CodeArts/ })).toBeTruthy();
-    // active row: 续期/停用/登录; disabled row: 启用 + no 模型目录 CTA (already linked)
+    // 表头列与 A2A 对齐（AIGX 无数据的列不渲染）
+    for (const column of ACCOUNT_TABLE_COLUMNS) {
+      expect(screen.getByRole('columnheader', { name: column.label })).toBeTruthy();
+    }
+    // 分组带：provider 名 + 数量 + 折叠开关
+    const band = screen.getByRole('button', { name: '折叠 CodeArts' });
+    expect(band.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(band);
+    expect(on.onToggleGroup).toHaveBeenCalledWith('CodeArts');
+    // 行首名称 = 来源标识（无备注名）；勾选列已选
+    expect(screen.getAllByText('agent2api-wasm-codearts · 0.1.0').length).toBeGreaterThan(0);
+    const pickBoxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+    expect(pickBoxes[0].checked).toBe(true);
+    // 状态开关：active → 停用；disabled → 启用
+    fireEvent.click(screen.getByRole('switch', { name: '停用 agent2api-wasm-codearts · 0.1.0' }));
+    expect(on.onToggleStatus).toHaveBeenCalledWith(active, false);
+    fireEvent.click(screen.getByRole('switch', { name: '启用 agent2api-wasm-codearts · 0.1.0' }));
+    expect(on.onToggleStatus).toHaveBeenCalledWith(disabled, true);
+    // 操作列：登录 / 续期 / 设置 / 撤销
+    expect(screen.getAllByRole('button', { name: '登录' })).toHaveLength(2);
     fireEvent.click(screen.getAllByRole('button', { name: '续期' })[0]);
     expect(on.onRenew).toHaveBeenCalledWith(active);
-    fireEvent.click(screen.getByRole('button', { name: '启用' }));
-    expect(on.onEnable).toHaveBeenCalledWith(disabled);
-    // 登录 omitted for the disabled row? it is shown (status !== revoked). Two login buttons total.
-    expect(screen.getAllByRole('button', { name: '登录' })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0]);
+    expect(on.onSettings).toHaveBeenCalledWith(active);
+    fireEvent.click(screen.getAllByRole('button', { name: '撤销' })[0]);
+    expect(on.onRevoke).toHaveBeenCalledWith(active);
+    // 顺序列：组内序号 + 上移/下移
+    fireEvent.click(screen.getAllByRole('button', { name: /^下移 / })[0]);
+    expect(on.onMove).toHaveBeenCalledWith('a1', 1);
+    // 已关联模型目录显示链接
+    expect(screen.getByRole('link', { name: '查看审核模型' }).getAttribute('href'))
+      .toBe('/channels?tab=plugin-accounts&account=p1&fromProvider=a2');
   });
 
-  it('shows the 创建模型目录 CTA only for unlinked, revocable accounts', () => {
+  it('collapsing a group keeps only its band row', () => {
     const on = handlers();
-    const unlinked = base({ id: 'a3', status: 'pending_login', pre_enroll_account_id: null, dispatch: { eligible: false, reason: 'login_pending', tenant_id: 'default', account_id: 'a3', channel_id: 'codearts-cn', provider: 'CodeArts', generation: 1 } });
     render(
-      <AccountTable rows={[{ provider: 'CodeArts', accounts: [unlinked] }]} counts={{ ...counts, all: 1, active: 0, pending_login: 1 }} pending={false} locale="zh" handlers={on} loginPanelFor={() => null} unsupported={new Set(['a3'])} />,
+      <AccountTable
+        rows={[{ provider: 'CodeArts', accounts: [base({ id: 'a1', label: '主力账号' })] }]}
+        counts={{ ...counts, all: 1, active: 1, disabled: 0 }}
+        pending={false}
+        locale="zh"
+        handlers={on}
+        loginPanelFor={() => null}
+        unsupported={new Set()}
+        selected={new Set()}
+        collapsed={new Set(['CodeArts'])}
+      />,
     );
-    fireEvent.click(screen.getByRole('button', { name: '创建模型目录' }));
-    expect(on.onLinkCatalog).toHaveBeenCalledWith(unlinked);
+    expect(screen.getByRole('button', { name: '展开 CodeArts' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '设置' })).toBeNull();
+  });
+
+  it('shows the label as display name and the source lock underneath', () => {
+    const on = handlers();
+    render(
+      <AccountTable
+        rows={[{ provider: 'CodeArts', accounts: [base({ id: 'a3', label: '主力账号' })] }]}
+        counts={{ ...counts, all: 1, active: 1, disabled: 0 }}
+        pending={false}
+        locale="zh"
+        handlers={on}
+        loginPanelFor={() => null}
+        unsupported={new Set(['a3'])}
+        selected={new Set()}
+        collapsed={new Set()}
+      />,
+    );
+    expect(screen.getByText('主力账号')).toBeTruthy();
+    expect(screen.getAllByText('agent2api-wasm-codearts · 0.1.0').length).toBeGreaterThan(0);
     expect(screen.getByText('部分账号的登录方式当前页面不支持，其他账号不受影响。')).toBeTruthy();
   });
 
   it('shows a pending-login cancel action instead of 登录 and renders the login panel slot', () => {
     const on = handlers();
     const pending = base({
-      id: 'a4', status: 'pending_login',
+      id: 'a4', status: 'pending_login', credential: { present: false, version: null, updated_at_ms: null, expires_at_ms: null },
       login_session: { id: 's1', kind: 'login', phase: 'pending', expected_revision: 2, expected_generation: 1, created_at_ms: 1, expires_at_ms: 2, failure_code: null, challenge: { kind: 'form', instructions: 'x', fields: [{ name: 'k', label: 'K', secret: false, required: true }] } },
     });
     render(
-      <AccountTable rows={[{ provider: 'CodeArts', accounts: [pending] }]} counts={{ ...counts, all: 1, active: 0, pending_login: 1 }} pending={false} locale="zh" handlers={on} loginPanelFor={() => <p>登录面板</p>} unsupported={new Set()} />,
+      <AccountTable
+        rows={[{ provider: 'CodeArts', accounts: [pending] }]}
+        counts={{ ...counts, all: 1, active: 0, pending_login: 1, disabled: 0 }}
+        pending={false}
+        locale="zh"
+        handlers={on}
+        loginPanelFor={() => <p>登录面板</p>}
+        unsupported={new Set()}
+        selected={new Set()}
+        collapsed={new Set()}
+      />,
     );
     expect(screen.queryByRole('button', { name: '登录' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '取消登录' }));

@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useState } from 'react';
+import { Search } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import Select from '../../components/ui/Select';
@@ -13,9 +14,10 @@ import './accounts.css';
 type Options = { kind: 'loading' | 'error' } | { kind: 'ready'; value: CreateOptions };
 
 /**
- * 「添加账号」弹窗 —— 照 A2A accounts 页的添加账号向导，但只暴露 AIGX 真有的路径：
- * 选插件供应渠道 → 选已记录的原包来源 → 选完全匹配的模型目录预登记 → 可选租户。
- * 保存只创建一条「待登录」账号，随后在账号行点「登录」完成授权。
+ * 「添加账号」弹窗 —— 照 A2A add-account 向导的两步形态：
+ * 第一步选提供商（卡片 + 搜索，显示现有账号数），第二步选渠道 / 原包来源 /
+ * 完全匹配的模型目录预登记 / 可选租户。保存只创建一条「待登录」账号，
+ * 随后在账号行点「登录」完成授权。
  */
 export default function AddAccountDialog({ open, accounts, onClose, onCreated }: {
   open: boolean;
@@ -25,6 +27,8 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
 }) {
   const { t } = useTranslation();
   const [options, setOptions] = useState<Options>({ kind: 'loading' });
+  const [provider, setProvider] = useState<string | null>(null);
+  const [providerQuery, setProviderQuery] = useState('');
   const [channelIndex, setChannelIndex] = useState('');
   const [lockIndex, setLockIndex] = useState('');
   const [preEnrollId, setPreEnrollId] = useState('');
@@ -36,6 +40,8 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
     if (!open) return;
     const controller = new AbortController();
     setOptions({ kind: 'loading' });
+    setProvider(null);
+    setProviderQuery('');
     setChannelIndex('');
     setLockIndex('');
     setPreEnrollId('');
@@ -49,7 +55,34 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
   }, [open]);
 
   const ready = options.kind === 'ready' ? options.value : null;
-  const channel = ready && channelIndex !== '' ? ready.channels[Number(channelIndex)] : undefined;
+  const providerCards = useMemo(() => {
+    if (!ready) return [];
+    const existing = new Map<string, number>();
+    for (const account of accounts) {
+      existing.set(account.provider, (existing.get(account.provider) ?? 0) + 1);
+    }
+    const byProvider = new Map<string, { id: string; provider: string }[]>();
+    for (const channel of ready.channels) {
+      const list = byProvider.get(channel.provider);
+      if (list) list.push(channel);
+      else byProvider.set(channel.provider, [channel]);
+    }
+    const providers = new Set([...byProvider.keys()]);
+    const query = providerQuery.trim().toLowerCase();
+    return [...providers]
+      .sort((a, b) => a.localeCompare(b))
+      .filter(name => query === '' || name.toLowerCase().includes(query))
+      .map(name => ({
+        provider: name,
+        channels: byProvider.get(name) ?? [],
+        accountCount: existing.get(name) ?? 0,
+      }));
+  }, [ready, accounts, providerQuery]);
+
+  const channelsOfProvider = ready && provider !== null
+    ? ready.channels.filter(channel => channel.provider === provider)
+    : [];
+  const channel = ready && channelIndex !== '' ? channelsOfProvider[Number(channelIndex)] : undefined;
   const lock = ready && lockIndex !== '' ? ready.locks[Number(lockIndex)] : undefined;
   const used = useMemo(() => new Set(accounts.map(account => account.pre_enroll_account_id)), [accounts]);
   const eligible: PreEnrollment[] = ready && lock
@@ -80,24 +113,59 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
     <Modal
       open={open}
       onClose={onClose}
-      title={t('添加插件账号')}
+      title={provider === null ? t('添加插件账号') : `${t('添加插件账号')} · ${provider}`}
       size="lg"
       disabledClose={pending}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={pending}>{t('取消')}</Button>
-          <Button onClick={() => void submit()} loading={pending} disabled={!channel || !lock || !preEnrollment}>
-            {t('创建账号')}
-          </Button>
-        </>
+        provider === null ? undefined : (
+          <>
+            <Button variant="ghost" disabled={pending} onClick={() => { setProvider(null); setChannelIndex(''); setLockIndex(''); setPreEnrollId(''); }}>
+              {t('返回选择提供商')}
+            </Button>
+            <Button variant="ghost" onClick={onClose} disabled={pending}>{t('取消')}</Button>
+            <Button onClick={() => void submit()} loading={pending} disabled={!channel || !lock || !preEnrollment}>
+              {t('创建账号')}
+            </Button>
+          </>
+        )
       }
     >
-      <p>{t('账号绑定到插件供应渠道，凭据只保存在服务端。创建后仍需在本页完成授权登录。')}</p>
       {options.kind === 'loading' && <Skeleton />}
       {options.kind === 'error' && (
         <p role="alert">{t('无法读取可绑定的渠道、来源或模型目录预登记。')}</p>
       )}
-      {ready && (
+      {ready && provider === null && (
+        <div className="pa-pick">
+          <label className="pa-search">
+            <Search size={14} aria-hidden />
+            <input
+              value={providerQuery}
+              placeholder={t('搜索提供商…')}
+              aria-label={t('搜索提供商')}
+              onChange={event => setProviderQuery(event.target.value)}
+            />
+          </label>
+          {providerCards.length === 0
+            ? <p>{ready.channels.length === 0 ? t('当前没有插件类型的供应渠道，请先创建渠道。') : t('没有匹配的提供商')}</p>
+            : (
+              <ul className="pa-cards">
+                {providerCards.map(card => (
+                  <li key={card.provider}>
+                    <button type="button" className="pa-card"
+                      onClick={() => { setProvider(card.provider); setChannelIndex(''); }}>
+                      <strong>{card.provider}</strong>
+                      <small>
+                        {t('{{n}} 个渠道', { n: card.channels.length })}
+                        {card.accountCount > 0 ? ` · ${t('{{n}} 个账号', { n: card.accountCount })}` : ''}
+                      </small>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+        </div>
+      )}
+      {ready && provider !== null && (
         <div className="pa-add-form">
           <Select
             label={t('插件供应渠道')}
@@ -106,11 +174,11 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
             onChange={event => { setChannelIndex(event.target.value); setPreEnrollId(''); }}
           >
             <option value="">{t('选择插件供应渠道')}</option>
-            {ready.channels.map((item, index) => (
+            {channelsOfProvider.map((item, index) => (
               <option key={item.id} value={String(index)}>{item.id} · {item.provider}</option>
             ))}
           </Select>
-          {ready.channels.length === 0 && <p>{t('当前没有插件类型的供应渠道，请先创建渠道。')}</p>}
+          {channelsOfProvider.length === 0 && <p>{t('当前没有插件类型的供应渠道，请先创建渠道。')}</p>}
 
           <Select
             label={t('已记录的原包来源')}

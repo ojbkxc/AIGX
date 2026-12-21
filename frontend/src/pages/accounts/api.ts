@@ -10,7 +10,7 @@ import { listPluginSourceLocks, type PluginSourceMatch } from '../../api/pluginP
 import {
   ACCOUNT_PATH, PRE_ENROLLMENTS_PATH, PROVIDER_ID, SLUG, UUID,
   isAccount, isPreEnrollment, isSession, object,
-  type Account, type CreateOptions, type PreEnrollment, type Session,
+  type Account, type BatchActionKind, type BatchItemOutcome, type CreateOptions, type PreEnrollment, type Session,
 } from './types';
 
 export type ApiFailure = Error & { status?: number; blockers?: string[] };
@@ -25,9 +25,9 @@ export function failureBlockers(error: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 }
 
-async function call(signal: AbortSignal, path: string, body?: object): Promise<Record<string, unknown>> {
+async function call(signal: AbortSignal, path: string, body?: object, method?: string): Promise<Record<string, unknown>> {
   const response = await fetch(path, {
-    method: body ? 'POST' : 'GET',
+    method: method ?? (body ? 'POST' : 'GET'),
     body: body && JSON.stringify(body),
     headers: body ? { ...authHeaders(), 'Content-Type': 'application/json' } : authHeaders(),
     signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
@@ -169,6 +169,51 @@ export async function runAccountAction(
   });
   if (!isAccount(data.account) || data.account.id !== account.id) throw new Error('Invalid account action receipt');
   return data.account;
+}
+
+/** 设置/清空管理员备注名（PATCH /:id；空串与 null 等价于清空）。 */
+export async function updateAccountLabel(
+  signal: AbortSignal,
+  account: Pick<Account, 'id' | 'revision'>,
+  label: string | null,
+): Promise<Account> {
+  const { account: result } = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}`, {
+    expected_revision: account.revision,
+    label,
+  }, 'PATCH');
+  if (!isAccount(result) || result.id !== account.id) throw new Error('Invalid label receipt');
+  return result;
+}
+
+/** 整队重排（queue 必须是当前全部账号 id 的排列）；返回重排后的完整列表。 */
+export async function reorderAccounts(signal: AbortSignal, queue: string[]): Promise<Account[]> {
+  const { accounts } = await call(signal, `${ACCOUNT_PATH}/reorder`, { queue });
+  if (!Array.isArray(accounts) || !accounts.every(isAccount) || accounts.length === 0 && queue.length > 0) {
+    throw new Error('Invalid reorder receipt');
+  }
+  return accounts as Account[];
+}
+
+/** 批量启用/停用/撤销；逐项以 expected_revision 栅栏，失败逐项返回 error 码。 */
+export async function batchAccounts(
+  signal: AbortSignal,
+  action: BatchActionKind,
+  items: { id: string; expectedRevision: number }[],
+): Promise<BatchItemOutcome[]> {
+  const { results } = await call(signal, `${ACCOUNT_PATH}/batch`, {
+    action,
+    items: items.map(item => ({ id: item.id, expected_revision: item.expectedRevision })),
+  });
+  if (!Array.isArray(results)) throw new Error('Invalid batch receipt');
+  return results.map(row => {
+    const entry = object(row);
+    if (!entry || typeof entry.id !== 'string') throw new Error('Invalid batch receipt');
+    if (entry.ok === true) {
+      if (!isAccount(entry.account)) throw new Error('Invalid batch receipt');
+      return { id: entry.id, ok: true, account: entry.account };
+    }
+    return { id: entry.id, ok: false, error: typeof entry.error === 'string' ? entry.error : 'unknown' };
+  });
 }
 
 export async function linkPrivateCatalog(
