@@ -237,12 +237,12 @@ describe('PluginOverview unified states', () => {
     expect(within(model).getByText('模型尚未审核通过')).toBeTruthy();
     expect(within(model).getByText('模型同步已过期，请重新同步或手工暂存')).toBeTruthy();
     expect(within(model).getAllByText('前往模型审核 →').every(link =>
-      link.getAttribute('href') === '/channels?tab=plugin-accounts')).toBe(true);
+      link.getAttribute('href') === '/model-manage?tab=review')).toBe(true);
 
     const preflight = screen.getByTestId(`overview-preflight-${accountId}-Claude/Model`);
     expect(within(preflight).getByText('模型未审核通过')).toBeTruthy();
     expect(within(preflight).getByText('前往模型审核 →').getAttribute('href'))
-      .toBe('/channels?tab=plugin-accounts');
+      .toBe('/model-manage?tab=review');
 
     const route = screen.getByTestId(`overview-route-${accountId}-Claude/Model`);
     expect(within(route).getByText('模型未审核通过')).toBeTruthy();
@@ -404,7 +404,7 @@ describe('PluginOverview unified states', () => {
     renderPage();
     const route = await screen.findByTestId(`overview-route-${accountId}-needs-validation`);
     expect(within(route).getByText('缺少原包运行验收')).toBeTruthy();
-    expect(within(route).getByRole('link').getAttribute('href')).toBe('/channels?tab=plugin-accounts');
+    expect(within(route).getByRole('link').getAttribute('href')).toBe('/model-manage?tab=review');
     const channel = screen.getByTestId(`overview-route-${accountId}-needs-channel`);
     expect(within(channel).getByText('尚未配置可用路由渠道')).toBeTruthy();
     expect(within(channel).getByRole('link').getAttribute('href')).toBe('/routing?tab=plugins');
@@ -415,7 +415,7 @@ describe('PluginOverview unified states', () => {
       '缺少原包运行验收 前往模型审核 →',
       '尚未配置可用路由渠道 查看路由网络 →',
     ]);
-    expect(within(blockerItems[0]).getByRole('link').getAttribute('href')).toBe('/channels?tab=plugin-accounts');
+    expect(within(blockerItems[0]).getByRole('link').getAttribute('href')).toBe('/model-manage?tab=review');
     expect(within(blockerItems[1]).getByRole('link').getAttribute('href')).toBe('/routing?tab=plugins');
     expect(within(model).queryByText('共享授权存储尚未接入')).toBeNull();
   });

@@ -7,7 +7,7 @@ const workspaces = [
   ['插件安装管理', '/plugin-installations'],
   ['插件定时任务', '/plugin-tasks'],
   ['插件账号', '/channels?tab=provider-accounts'],
-  ['插件账号预登记与模型审核', '/channels?tab=plugin-accounts'],
+  ['插件账号预登记与模型审核', '/model-manage?tab=review'],
   ['模型管理', '/model-manage'],
   ['路由网络', '/routing?tab=plugins'],
   ['上游签到', '/channels/checkins'],
@@ -66,7 +66,7 @@ test('customer direct links to plugin management never load private plugin data'
     if (path.startsWith('/api/plugins/') || path.startsWith('/api/task-')) privateRequests.push(path);
   });
   for (const path of ['/plugin-center', '/plugin-installations', '/magpie-plugins', '/plugin-tasks', '/channels?tab=provider-accounts',
-    '/channels?tab=plugin-accounts', '/routing?tab=plugins', '/channels/checkins?account=fixture-account']) {
+    '/model-manage?tab=review', '/routing?tab=plugins', '/channels/checkins?account=fixture-account']) {
     await page.goto(path);
     await expect(page.getByRole('heading', { name: '无权访问' })).toBeVisible();
   }

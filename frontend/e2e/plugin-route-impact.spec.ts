@@ -25,7 +25,8 @@ test('插件渠道：键盘预演仅草稿、最后线路警告、冲突后不�
     expect(r.request().method()).toBe('PUT'); writes.push(r.request().postDataJSON()); routeVersion=4;
     return r.fulfill({status:409,json:{success:false}});
   });
-  await page.goto('/channels?tab=plugin-accounts&model=alpha&account='+id);
+  await page.goto('/model-manage?tab=review&model=alpha&account='+id);
+  await page.locator('details.mr-legacy > summary').click();
   await page.getByRole('button',{name:'路由网络',exact:true}).click();
   await page.getByRole('link',{name:'编辑该渠道',exact:true}).click();
   await expect(page).toHaveURL(new RegExp('/routing.*account='+id+'.*model=alpha.*channel=ab'));

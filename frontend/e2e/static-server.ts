@@ -1880,6 +1880,12 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, p: string, 
       });
     }
 
+    // 账号模型目录投影（/model-manage?tab=review 首屏）：空投影而非列表兜底，
+    // 否则前端严格解析会把数组当成非法载荷报「读取失败」。
+    if (p === '/api/plugins/account-catalog' && req.method === 'GET') {
+      return sendJson(res, { success: true, data: { route_version: 0, runner_ready: false, accounts: [], aliases: [] } });
+    }
+
     return sendJson(res, EMPTY_LIST);
   }
 

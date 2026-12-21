@@ -5,7 +5,7 @@ import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Button, Card, Select, SkeletonList, Textarea } from '../components/ui';
 import { object, request, PUBLICATION_BLOCKER_TEXT, ROUTE_REASON_TEXT, MODE_TEXT, readNetwork, routeReasonText, type RouteNetwork, type PublicationBlocker, type RouteReason } from '../api/pluginRouteNetwork';
 export { routeReasonText } from '../api/pluginRouteNetwork';
-import { CATALOG_STATE_TEXT, readPublicationBlockers, type CatalogState } from '../api/pluginAccountCatalog';
+import { CATALOG_STATE_TEXT, SYNC_STATE_TEXT, readPublicationBlockers, type CatalogState, type SyncState } from '../api/pluginAccountCatalog';
 export { readPublicationBlockers } from '../api/pluginAccountCatalog';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../api/pluginPreview';
 import { syncErrorLabel } from '../lib/pluginStatus';
@@ -23,7 +23,7 @@ export const CATALOG_LIMITS = {
   revision: 4096,
 } as const;
 
-type Account = {
+export type Account = {
   id: string;
   instance_id: string;
   revision: 1 | 2;
@@ -48,17 +48,10 @@ function status(error: unknown): number | undefined {
   return typeof value === 'number' ? value : undefined;
 }
 
-const SYNC_STATE_TEXT = {
-  manual: '手工暂存',
-  fresh: '同步最新',
-  stale: '同步已过期',
-} as const;
-type SyncState = keyof typeof SYNC_STATE_TEXT;
-
 type AliasBinding = { alias: string; model_id: string };
 type Preflight = { model_id: string; route_eligible: boolean; reason: RouteReason };
 type PublishedModel = { public_model: string; model_id: string; account_id: string };
-type Catalog = {
+export type Catalog = {
   revision: number;
   ids: string[];
   state: CatalogState;
@@ -208,11 +201,11 @@ function readCatalog(data: Record<string, unknown>, account: Account): Catalog {
   };
 }
 
-function AccountCatalogEditor({ account, disabled, onGone, requestedAlias }: {
-  account: Account; disabled: boolean; onGone: () => void; requestedAlias: string | null;
+export function AccountCatalogEditor({ account, disabled, onGone, requestedAlias, initialOpen = false }: {
+  account: Account; disabled: boolean; onGone: () => void; requestedAlias: string | null; initialOpen?: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(requestedAlias !== null);
+  const [open, setOpen] = useState(requestedAlias !== null || initialOpen);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Catalog | null>(null);
   const [operation, setOperation] = useState<'refresh' | 'sync'>('refresh');
@@ -324,6 +317,15 @@ function AccountCatalogEditor({ account, disabled, onGone, requestedAlias }: {
     setOpen(true);
     run(load);
   };
+
+  // initialOpen（模型审核抽屉点开某行）：默认展开即自动读取一次草稿，无需再点一次「模型草稿」。
+  const initialOpenOnce = useRef(initialOpen);
+  useEffect(() => {
+    if (!initialOpenOnce.current) return;
+    initialOpenOnce.current = false;
+    run(load);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在挂载时自动加载一次；load/run 每次渲染重建
+  }, []);
 
   const ids = input === '' ? [] : input.split('\n');
   const valid = validIds(ids);
@@ -954,7 +956,7 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
         {rawAlias !== null && (requestedAlias === null || !state.accounts.some(account => account.id === focusedAccount &&
           account.status === 'pre_enrolled')) &&
           <p role="status">{t('无法定位链接指定的账号或模型。')}</p>}
-        {requestedAccount !== null && <p>{t('正在查看指定账号。')} <a className="underline" href="/channels?tab=plugin-accounts">{t('查看所有账号')}</a></p>}
+        {requestedAccount !== null && <p>{t('正在查看指定账号。')} <a className="underline" href="/model-manage?tab=review">{t('查看所有账号')}</a></p>}
         {state.accounts.length === 0 ? <p>{t('暂无账号预登记。')}</p> : (
           <ul className="plugin-account-rows">
             {requestedAccount !== null && !state.accounts.some(account => account.id === focusedAccount) && <li>{t('未找到指定账号的预登记记录。')}</li>}

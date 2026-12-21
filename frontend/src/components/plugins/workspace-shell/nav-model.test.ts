@@ -102,7 +102,7 @@ describe('插件工作区导航模型', () => {
     expect(paths).toContain('/plugin-tasks');
     expect(paths).toContain('/plugin-compatibility');
     expect(paths).toContain('/channels?tab=provider-accounts');
-    expect(paths).toContain('/channels?tab=plugin-accounts');
+    expect(paths).toContain('/model-manage?tab=review');
     expect(paths).toContain('/channels/checkins');
     expect(paths).toContain('/routing?tab=plugins');
     expect(paths).toContain('/model-manage');

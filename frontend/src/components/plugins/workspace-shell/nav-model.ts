@@ -175,7 +175,7 @@ export const WORKSPACE_EXTERNAL_PAGES: readonly WorkspaceExternalPage[] = [
     group: 'related',
   },
   {
-    path: '/channels?tab=plugin-accounts',
+    path: '/model-manage?tab=review',
     labelKey: '插件账号预登记与模型审核',
     hintKey: '离线预登记、模型目录同步与审核发布。',
     group: 'related',

@@ -151,11 +151,11 @@ test('shows one real status with actionable next steps and never shows approved 
   await expect(model).toContainText('模型同步已过期，请重新同步或手工暂存');
   await expect(model).toContainText('模型同步失败：上游未刷新模型目录，已保留旧草稿并标记过期');
   await expect(model.getByRole('link', { name: '前往模型审核 →' }).first())
-    .toHaveAttribute('href', '/channels?tab=plugin-accounts');
+    .toHaveAttribute('href', '/model-manage?tab=review');
   const preflight = page.getByTestId(`overview-preflight-${accountId}-Claude/Model`);
   await expect(preflight).toContainText('模型未审核通过');
   await expect(preflight.getByRole('link', { name: '前往模型审核 →' }))
-    .toHaveAttribute('href', '/channels?tab=plugin-accounts');
+    .toHaveAttribute('href', '/model-manage?tab=review');
 
   const route = page.getByTestId(`overview-route-${accountId}-Claude/Model`);
   await expect(route).toContainText('模型未审核通过');

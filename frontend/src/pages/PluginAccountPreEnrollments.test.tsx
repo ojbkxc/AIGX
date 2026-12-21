@@ -335,10 +335,10 @@ describe('account model aliases and publication overview', () => {
       const alias = 'vendor/Shared+Beta';
       const other = { ...account, id: '00000000-0000-4000-8000-00000000000a' };
       const params = new URLSearchParams({
-        tab: 'plugin-accounts', account: account.id, model: scenario === 'wrong-case' ? alias.toLowerCase() : alias,
+        tab: 'review', account: account.id, model: scenario === 'wrong-case' ? alias.toLowerCase() : alias,
       });
       if (scenario === 'duplicate-query') params.append('model', alias);
-      window.history.replaceState({}, '', '/channels?' + params);
+      window.history.replaceState({}, '', '/model-manage?' + params);
       const model = { public_model: alias, model_id: 'm1', account_id: account.id };
       const published = scenario === 'ambiguous' ? [model, { ...model, model_id: 'm2' }] : [model];
       const path = '/api/plugins/accounts/pre-enrollments';

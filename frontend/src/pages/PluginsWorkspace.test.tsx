@@ -89,7 +89,7 @@ describe('PluginsWorkspace 菜单壳', () => {
       ['/plugin-tasks', '/plugin-tasks'],
       ['/plugin-compatibility', '/plugin-compatibility'],
       ['/channels?tab=provider-accounts', '/channels?tab=provider-accounts'],
-      ['/channels?tab=plugin-accounts', '/channels?tab=plugin-accounts'],
+      ['/model-manage?tab=review', '/model-manage?tab=review'],
       ['/channels/checkins', '/channels/checkins'],
       ['/routing?tab=plugins', '/routing?tab=plugins'],
       ['/model-manage', '/model-manage'],

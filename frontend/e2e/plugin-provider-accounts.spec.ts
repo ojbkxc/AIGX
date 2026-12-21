@@ -237,6 +237,6 @@ test('account cards show unlinked state and link a catalog from the row action',
 
   const linkedRow = page.locator(`.pa-row[data-account-id="${linkedAccountId}"]`);
   await expect(linkedRow.getByRole('link', { name: '查看审核模型' })).toHaveAttribute(
-    'href', `/channels?tab=plugin-accounts&account=${catalogId}&fromProvider=${linkedAccountId}`);
+    'href', `/model-manage?tab=review&account=${catalogId}&fromProvider=${linkedAccountId}`);
   expect(catalogRequests).toEqual([]);
 });
