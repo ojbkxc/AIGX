@@ -1,0 +1,74 @@
+/* 管理首页「异常提醒」：只列当前窗口内真实命中的异常渠道 */
+
+.anomaly-alerts {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--warning-color) 45%, var(--border-color));
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--warning-color) 8%, var(--surface-3));
+}
+
+.anomaly-alerts-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.anomaly-alerts-title svg {
+  color: var(--warning-text);
+  flex: none;
+}
+
+.anomaly-alerts-count {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.anomaly-alerts-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.anomaly-alerts-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.anomaly-alerts-name {
+  font-weight: 600;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.anomaly-alerts-reason {
+  color: var(--warning-text);
+  overflow-wrap: anywhere;
+}
+
+.anomaly-alerts-link {
+  display: inline-block;
+  margin-top: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-color);
+}
+
+.anomaly-alerts p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}

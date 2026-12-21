@@ -21,6 +21,7 @@ import TopClients from './TopClients';
 import UserRanking from './UserRanking';
 import ChannelHealth from './ChannelHealth';
 import LiveCards from './LiveCards';
+import AnomalyAlerts from './AnomalyAlerts';
 import GatewaySetup from './GatewaySetup';
 import DashboardSection from './DashboardSection';
 import {
@@ -329,6 +330,14 @@ export default function AdminDashboard(): JSX.Element {
       </section>
 
       <GatewaySetup />
+
+      {/* 异常提醒：只列当前窗口内真实命中的渠道异常（复用已加载的健康数据） */}
+      <AnomalyAlerts
+        rows={healthQ.data}
+        pending={healthQ.isPending}
+        error={healthQ.isError}
+        onRetry={() => void healthQ.refetch()}
+      />
 
       {/* 7) 用量趋势（指标 × 形态切换）+ Token 趋势 */}
       <DashboardSection title={t('用量与趋势')}>
