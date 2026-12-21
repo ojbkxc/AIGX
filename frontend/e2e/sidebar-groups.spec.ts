@@ -173,7 +173,7 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(side.locator('.nav-item[href="/ghost-menu"]')).toHaveCount(0);
     await expect(side.locator('.sidebar-restore-groups')).toHaveCount(0);
     // 老 groups 字段完全不参与渲染：分组数量只由 SIDEBAR_GROUPS 决定（管理员 4 组）
-    await expect(page.locator('.sidebar-desktop .sidebar-nav-group')).toHaveCount(5);
+    await expect(page.locator('.sidebar-desktop .sidebar-nav-group')).toHaveCount(4);
     //（normalizeHidden 读时规整、不回写 localStorage：ghost 只在渲染层被丢弃，
     //  存储里的原始值不动，故这里只断言渲染行为）
 
