@@ -154,6 +154,27 @@ async fn fetch_snapshot() -> Result<catalog_feed::Snapshot, ReplyError> {
     catalog_feed::parse_feed(&bytes, now_utc_ms()).map_err(parse_error)
 }
 
+/// 供维护任务复用的同步刷新：抓取最新 feed 并落盘，返回刷新后的快照。
+///
+/// 复用同一 `REFRESH_FLIGHT` 单飞闸，与手动刷新互斥（并发时返回「正在刷新」）；
+/// 网络 / 解析失败会保留既有快照不动，并把可读原因回给调用方。
+pub(crate) async fn refresh_snapshot_now(
+    store: &crate::storage::FileStore,
+) -> Result<catalog_feed::Snapshot, String> {
+    let Some(permit) = claim_refresh(&REFRESH_FLIGHT) else {
+        return Err("Magpie 清单正在刷新（另有刷新在进行），稍后将自动重试".to_string());
+    };
+    let snapshot = fetch_snapshot().await.map_err(|(_, Json(body))| {
+        body.get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Magpie 清单拉取失败")
+            .to_string()
+    })?;
+    catalog_feed::save(store, &snapshot).map_err(|_| "Magpie 清单快照保存失败".to_string())?;
+    drop(permit);
+    Ok(snapshot)
+}
+
 fn snapshot_to_value(snapshot: &catalog_feed::Snapshot) -> Result<Value, ReplyError> {
     serde_json::to_value(snapshot).map_err(|_| {
         error_response(

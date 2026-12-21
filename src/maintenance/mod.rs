@@ -37,9 +37,16 @@ use self::types::{Detail, Item};
 pub const MODEL: &str = crate::scheduled_tasks::TASK_MODEL_REFRESH;
 pub const UPDATE_CHECK: &str = crate::scheduled_tasks::TASK_UPDATE_CHECK;
 pub const PLUGIN_CATALOG_CHECK: &str = crate::scheduled_tasks::TASK_PLUGIN_CATALOG_CHECK;
+/// Magpie 社区插件清单检查（只刷新清单并报告数量；AIGX 无脚本宿主，不安装/升级）。
+pub const MAGPIE_PLUGIN_CHECK: &str = "magpiePluginCheck";
 
 /// 所有维护任务 id（`storage::latest()` / 维护总览遍历用）。
-pub const ALL_TASKS: [&str; 3] = [MODEL, UPDATE_CHECK, PLUGIN_CATALOG_CHECK];
+pub const ALL_TASKS: [&str; 4] = [
+    MODEL,
+    UPDATE_CHECK,
+    PLUGIN_CATALOG_CHECK,
+    MAGPIE_PLUGIN_CHECK,
+];
 
 /// 维护任务运行时句柄（执行记录/排期状态存储）。
 pub struct Maintenance {
@@ -89,7 +96,10 @@ impl Request {
 }
 
 pub fn is_maintenance_task(task_id: &str) -> bool {
-    matches!(task_id, MODEL | UPDATE_CHECK | PLUGIN_CATALOG_CHECK)
+    matches!(
+        task_id,
+        MODEL | UPDATE_CHECK | PLUGIN_CATALOG_CHECK | MAGPIE_PLUGIN_CHECK
+    )
 }
 
 pub fn summary(detail: &Detail) -> String {
@@ -681,6 +691,77 @@ async fn complete_plugin_catalog_check(
     Ok(detail)
 }
 
+/// Magpie 社区插件清单检查：同步刷新官网清单快照并报告数量。
+///
+/// AIGX 无 Magpie 脚本宿主（不安装 / 不启用 / 不升级脚本插件），因此本任务
+/// **只刷新官方与推荐清单**并把结果记一条明细；清单拉取/解析失败会保留既有
+/// 快照并标记失败。与 A2A `magpiePluginCheck` 同名同语义（差异见降级口径）。
+async fn complete_magpie_plugin_check(
+    state: &AppState,
+    guard: crate::scheduled_tasks::task_state::RunGuard,
+    recorder: storage::Recorder,
+    interval: i64,
+) -> Result<Detail, String> {
+    let started = std::time::Instant::now();
+    let outcome =
+        crate::api::admin::plugin_catalog::magpie_catalog::refresh_snapshot_now(&state.alert_store)
+            .await;
+    let elapsed_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let (status, change_label, message, count) = match &outcome {
+        Ok(snapshot) => {
+            let total = snapshot.counts.total;
+            (
+                "refreshed",
+                format!("共 {total} 个"),
+                format!(
+                    "官方 {} 个，推荐 {} 个，社区 {} 个（AIGX 仅同步清单，不安装脚本插件）",
+                    snapshot.counts.official,
+                    snapshot.counts.recommended,
+                    snapshot.counts.community
+                ),
+                Some(total),
+            )
+        }
+        Err(error) => ("failed", "拉取失败".to_string(), error.clone(), None),
+    };
+    let mut row = json!({
+        "provider": "magpieCatalog",
+        "providerLabel": "Magpie 插件清单",
+        "accountName": "官网聚合清单",
+        "status": status,
+        "changeLabel": change_label,
+        "message": message,
+        "durationMs": elapsed_ms,
+    });
+    if let Some(total) = count {
+        row["count"] = json!(total);
+    }
+    let items = vec![types::item(&row, 0)];
+    let metadata = Some(types::item(&row, 0));
+    let (refreshed, _, hard_failed) = types::summary(&items);
+    let success = hard_failed == 0 || refreshed > 0;
+    let detail_result = recorder.finish(items, metadata);
+    let note = match &detail_result {
+        Ok(detail) => summary(detail),
+        Err(error) => error.clone(),
+    };
+    let run_value = detail_result
+        .as_ref()
+        .ok()
+        .map(|detail| json!({ "runId": detail.run.id }));
+    let schedule = guard.finish(success, note.clone(), run_value, 0, interval);
+    if detail_result.is_err() {
+        tracing::error!("[Maintenance] Magpie 插件检查：{note}");
+    } else {
+        tracing::info!("[Maintenance] Magpie 插件检查：{note}");
+    }
+    let detail = detail_result?;
+    if let Err(error) = schedule {
+        return Err(format!("维护结果已保存，但排期更新失败：{error}"));
+    }
+    Ok(detail)
+}
+
 async fn complete_prepared(
     state: &AppState,
     request: Request,
@@ -694,6 +775,13 @@ async fn complete_prepared(
     // 软件版本检查：排期由更新管理器负责（它已 claim / finish 同一个键）。
     if request.task_id == UPDATE_CHECK {
         return complete_update_check(state, request, recorder).await;
+    }
+    // Magpie 社区插件清单检查：只刷新清单快照并报告数量（AIGX 无脚本宿主，不安装/升级）。
+    if request.task_id == MAGPIE_PLUGIN_CHECK {
+        let Some(guard) = guard else {
+            return Err("Magpie 插件检查缺少维护租约".to_string());
+        };
+        return complete_magpie_plugin_check(state, guard, recorder, interval).await;
     }
     // 插件目录检查：刷新目录快照 + 复用 updatable 判定，只检查不升级。
     if request.task_id == PLUGIN_CATALOG_CHECK {

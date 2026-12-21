@@ -43,12 +43,13 @@ pub mod types;
 
 use self::task_state::TaskState;
 use self::types::{
-    IntervalTask, IntervalTaskPatch, ScheduledSettings, DEFAULT_LOGS_AUTO_REFRESH_SECONDS,
+    IntervalTask, IntervalTaskPatch, ScheduledSettings, CHECK_MODE_CUSTOM, CHECK_MODE_FOLLOW,
+    DEFAULT_LOGS_AUTO_REFRESH_SECONDS, DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES,
     DEFAULT_MODEL_REFRESH_MINUTES, DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES,
     DEFAULT_REPORT_AUTO_REFRESH_SECONDS, DEFAULT_REQUESTS_AUTO_REFRESH_SECONDS,
     DEFAULT_UPDATE_CHECK_MINUTES, INTERVAL_MAX_MINUTES, INTERVAL_MAX_SECONDS, INTERVAL_MIN_MINUTES,
-    INTERVAL_MIN_SECONDS, KEY_LOGS_AUTO_REFRESH, KEY_MODEL_REFRESH, KEY_PLUGIN_CATALOG_CHECK,
-    KEY_REPORT_AUTO_REFRESH, KEY_REQUESTS_AUTO_REFRESH, KEY_UPDATE_CHECK,
+    INTERVAL_MIN_SECONDS, KEY_LOGS_AUTO_REFRESH, KEY_MAGPIE_PLUGIN_CHECK, KEY_MODEL_REFRESH,
+    KEY_PLUGIN_CATALOG_CHECK, KEY_REPORT_AUTO_REFRESH, KEY_REQUESTS_AUTO_REFRESH, KEY_UPDATE_CHECK,
 };
 
 /// 调度循环的判定间隔。
@@ -78,11 +79,12 @@ pub struct TaskDef {
 pub const TASK_MODEL_REFRESH: &str = KEY_MODEL_REFRESH;
 pub const TASK_UPDATE_CHECK: &str = KEY_UPDATE_CHECK;
 pub const TASK_PLUGIN_CATALOG_CHECK: &str = KEY_PLUGIN_CATALOG_CHECK;
+pub const TASK_MAGPIE_PLUGIN_CHECK: &str = KEY_MAGPIE_PLUGIN_CHECK;
 pub const TASK_LOGS_AUTO_REFRESH: &str = KEY_LOGS_AUTO_REFRESH;
 pub const TASK_REQUESTS_AUTO_REFRESH: &str = KEY_REQUESTS_AUTO_REFRESH;
 pub const TASK_REPORT_AUTO_REFRESH: &str = KEY_REPORT_AUTO_REFRESH;
 
-pub const TASKS: [TaskDef; 6] = [
+pub const TASKS: [TaskDef; 7] = [
     TaskDef {
         id: TASK_MODEL_REFRESH,
         label: "模型目录刷新",
@@ -112,6 +114,16 @@ pub const TASKS: [TaskDef; 6] = [
         min: INTERVAL_MIN_MINUTES,
         max: INTERVAL_MAX_MINUTES,
         default_interval: DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES,
+    },
+    TaskDef {
+        id: TASK_MAGPIE_PLUGIN_CHECK,
+        label: "Magpie 插件检查",
+        description: "定期刷新 Magpie 官网聚合清单（官方 / 推荐 / 社区条目数量）。AIGX 当前无 Magpie 脚本宿主，仅同步与展示清单元数据，不安装、不启用、不升级脚本插件。",
+        unit: "minutes",
+        runner: Runner::Backend,
+        min: INTERVAL_MIN_MINUTES,
+        max: INTERVAL_MAX_MINUTES,
+        default_interval: DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES,
     },
     TaskDef {
         id: TASK_LOGS_AUTO_REFRESH,
@@ -154,15 +166,28 @@ fn settings_of(settings: &ScheduledSettings, id: &str) -> IntervalTask {
     match id {
         TASK_MODEL_REFRESH => settings.model_refresh,
         TASK_UPDATE_CHECK => settings.update_check,
-        TASK_PLUGIN_CATALOG_CHECK => settings.plugin_catalog_check,
+        // `follow` 模式跟随「软件版本检查」计划（A2A v3.7.4 checkMode 语义）。
+        TASK_PLUGIN_CATALOG_CHECK => {
+            if plugin_catalog_follows(settings) {
+                settings.update_check
+            } else {
+                settings.plugin_catalog_check
+            }
+        }
         TASK_LOGS_AUTO_REFRESH => settings.logs_auto_refresh,
         TASK_REQUESTS_AUTO_REFRESH => settings.requests_auto_refresh,
         TASK_REPORT_AUTO_REFRESH => settings.report_auto_refresh,
+        TASK_MAGPIE_PLUGIN_CHECK => settings.magpie_plugin_check,
         _ => IntervalTask {
             enabled: false,
             interval: 0,
         },
     }
+}
+
+/// 插件目录检查是否跟随「软件版本检查」计划。
+fn plugin_catalog_follows(settings: &ScheduledSettings) -> bool {
+    settings.plugin_catalog_check_mode == CHECK_MODE_FOLLOW
 }
 
 fn interval_ms(task: &TaskDef, settings: &ScheduledSettings) -> i64 {
@@ -221,6 +246,12 @@ fn task_json(
         "canRun": backend,
     });
     if task.id == TASK_PLUGIN_CATALOG_CHECK {
+        // 检查模式：跟随软件计划或自定义（对齐 A2A v3.7.4）。
+        item["checkMode"] = json!(if plugin_catalog_follows(settings) {
+            CHECK_MODE_FOLLOW
+        } else {
+            CHECK_MODE_CUSTOM
+        });
         // 当前版本只检查并报告可更新项；自动升级未实现，明确对外声明关闭，
         // 不暴露不可用的「自动更新」开关。
         item["autoUpdate"] = json!(false);
@@ -265,8 +296,8 @@ pub async fn task_by_id(state: &AppState, id: &str) -> Value {
 
 /// 把 patch 落到 `settings` 的对应字段（按 id 选中那一条）。
 ///
-/// 只处理 `enabled` / `interval`；`checkMode` 不属于任何任务，
-/// `autoUpdate` 仅支持显式关闭（自动升级未实现）。
+/// 只处理 `enabled` / `interval`；`checkMode` 在 `configure` 里单独落盘
+/// （仅插件目录检查支持）；`autoUpdate` 仅支持显式关闭（自动升级未实现）。
 fn apply_patch(settings: &mut ScheduledSettings, id: &str, patch: &IntervalTaskPatch) {
     let target = match id {
         TASK_MODEL_REFRESH => &mut settings.model_refresh,
@@ -275,6 +306,7 @@ fn apply_patch(settings: &mut ScheduledSettings, id: &str, patch: &IntervalTaskP
         TASK_LOGS_AUTO_REFRESH => &mut settings.logs_auto_refresh,
         TASK_REQUESTS_AUTO_REFRESH => &mut settings.requests_auto_refresh,
         TASK_REPORT_AUTO_REFRESH => &mut settings.report_auto_refresh,
+        TASK_MAGPIE_PLUGIN_CHECK => &mut settings.magpie_plugin_check,
         _ => return,
     };
     if let Some(enabled) = patch.enabled {
@@ -327,13 +359,21 @@ pub async fn configure(
     {
         return Err("没有需要更新的字段".to_string());
     }
-    // 检查模式不属于本模块的开关/间隔契约；自动升级当前未实现（默认且明确关闭），
-    // 请求显式开启时明确拒绝，避免「保存成功但从未升级」的假开关。
-    if patch.check_mode.is_some() {
-        return Err(format!(
-            "「{}」不支持 checkMode（请使用 enabled / interval）",
-            task.label
-        ));
+    // checkMode 只属于「插件目录检查」（follow = 跟随软件版本检查计划 / custom = 自定义）；
+    // 自动升级当前未实现（默认且明确关闭），请求显式开启时明确拒绝，避免假开关。
+    if let Some(mode) = patch.check_mode.as_deref() {
+        if id != TASK_PLUGIN_CATALOG_CHECK {
+            return Err(format!(
+                "「{}」不支持 checkMode（请使用 enabled / interval）",
+                task.label
+            ));
+        }
+        if mode != CHECK_MODE_FOLLOW && mode != CHECK_MODE_CUSTOM {
+            return Err(format!(
+                "「{}」的 checkMode 只能是 follow 或 custom",
+                task.label
+            ));
+        }
     }
     if patch.auto_update == Some(true) {
         return Err(format!(
@@ -341,8 +381,10 @@ pub async fn configure(
             task.label
         ));
     }
+    // follow 模式下间隔由软件检查计划接管，不校验也不写入本任务的 interval。
+    let request_follow = patch.check_mode.as_deref() == Some(CHECK_MODE_FOLLOW);
     if let Some(interval) = patch.interval {
-        if !(task.min..=task.max).contains(&interval) {
+        if !request_follow && !(task.min..=task.max).contains(&interval) {
             let unit = if task.unit == "seconds" {
                 "秒"
             } else {
@@ -356,7 +398,14 @@ pub async fn configure(
     }
     let mut config = state.config_manager.get().await;
     let before = settings_of(&config.scheduled_tasks, id);
-    apply_patch(&mut config.scheduled_tasks, id, &patch);
+    if request_follow {
+        config.scheduled_tasks.plugin_catalog_check_mode = CHECK_MODE_FOLLOW.to_string();
+    } else if patch.check_mode.as_deref() == Some(CHECK_MODE_CUSTOM) {
+        config.scheduled_tasks.plugin_catalog_check_mode = CHECK_MODE_CUSTOM.to_string();
+        apply_patch(&mut config.scheduled_tasks, id, &patch);
+    } else {
+        apply_patch(&mut config.scheduled_tasks, id, &patch);
+    }
     let after = settings_of(&config.scheduled_tasks, id);
     state
         .config_manager
@@ -417,7 +466,10 @@ async fn run_backend(state: &AppState, task: &TaskDef, manual: bool) -> Result<S
     // 本函数只把结果摘要回给调用方（scheduled_tasks 仍只负责「何时做」）。
     if matches!(
         task.id,
-        TASK_MODEL_REFRESH | TASK_UPDATE_CHECK | TASK_PLUGIN_CATALOG_CHECK
+        TASK_MODEL_REFRESH
+            | TASK_UPDATE_CHECK
+            | TASK_PLUGIN_CATALOG_CHECK
+            | TASK_MAGPIE_PLUGIN_CHECK
     ) {
         let detail =
             crate::maintenance::execute(state, crate::maintenance::Request::full(task.id, manual))
@@ -981,5 +1033,34 @@ mod tests {
         let item = crate::maintenance::types::item(&raw, 0);
         assert_eq!(item.status, "failed");
         assert_eq!(item.message.as_deref(), Some("HTTP 401 Unauthorized"));
+    }
+
+    /// 插件目录检查的 checkMode：custom 用自身开关/间隔；follow 跟随软件检查计划。
+    #[test]
+    fn plugin_catalog_check_mode_follows_software_schedule() {
+        let mut settings = ScheduledSettings::default();
+        assert_eq!(
+            settings.plugin_catalog_check_mode,
+            crate::scheduled_tasks::types::CHECK_MODE_CUSTOM
+        );
+        // custom：用自己的设置
+        settings.plugin_catalog_check.enabled = true;
+        settings.plugin_catalog_check.interval = 360;
+        settings.update_check.enabled = false;
+        settings.update_check.interval = 20;
+        let custom = settings_of(&settings, TASK_PLUGIN_CATALOG_CHECK);
+        assert!(custom.enabled);
+        assert_eq!(custom.interval, 360);
+        // follow：等效于软件检查计划（开关与间隔都跟随）
+        settings.plugin_catalog_check_mode =
+            crate::scheduled_tasks::types::CHECK_MODE_FOLLOW.to_string();
+        let follow = settings_of(&settings, TASK_PLUGIN_CATALOG_CHECK);
+        assert!(!follow.enabled, "跟随软件检查：软件关闭则插件检查也关闭");
+        assert_eq!(follow.interval, 20);
+        // follow 时排期间隔与软件检查一致
+        assert_eq!(
+            task_interval_ms(&settings, TASK_PLUGIN_CATALOG_CHECK),
+            task_interval_ms(&settings, TASK_UPDATE_CHECK)
+        );
     }
 }

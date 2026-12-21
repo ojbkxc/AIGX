@@ -43,6 +43,15 @@ pub struct Item {
     /// 变化摘要（如「发现新版本 v1.2.3」「已是最新」「可更新 v2.0」）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_label: Option<String>,
+    /// 预热分组（账号预热任务；AIGX 用 provider 维度承载，恒缺省）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_group: Option<String>,
+    /// 预热模型（同上，恒缺省）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_model: Option<String>,
+    /// 预热提示词（同上，恒缺省）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_prompt: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -124,6 +133,9 @@ pub fn item(raw: &Value, index: usize) -> Item {
         current_version: text(raw, "currentVersion"),
         latest_version: text(raw, "latestVersion"),
         change_label: text(raw, "changeLabel"),
+        warmup_group: text(raw, "warmupGroup"),
+        warmup_model: text(raw, "warmupModel"),
+        warmup_prompt: text(raw, "warmupPrompt"),
     }
 }
 
@@ -266,6 +278,9 @@ mod tests {
                 current_version: None,
                 latest_version: None,
                 change_label: None,
+                warmup_group: None,
+                warmup_model: None,
+                warmup_prompt: None,
             },
             Item {
                 id: "1".into(),
@@ -291,6 +306,9 @@ mod tests {
                     current_version: None,
                     latest_version: None,
                     change_label: None,
+                    warmup_group: None,
+                    warmup_model: None,
+                    warmup_prompt: None,
                 }
             },
         ];

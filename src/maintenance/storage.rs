@@ -479,6 +479,9 @@ mod tests {
             current_version: None,
             latest_version: None,
             change_label: None,
+            warmup_group: None,
+            warmup_model: None,
+            warmup_prompt: None,
         }
     }
 
