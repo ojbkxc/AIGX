@@ -188,6 +188,7 @@ import {
   type RankSortKey,
   type TokenUnit,
 } from '../lib/model-square';
+import { vendorMark } from '../lib/vendor-mark';
 import './ModelPricePage.css';
 
 // 纯函数 / 口径从 lib/model-square 搬出后仍从本模块 re-export（既有测试与调用方路径不变）。
@@ -452,9 +453,18 @@ function renderModelCell(
   language = 'zh',
   displayRow: PublicPricingModel = row,
 ): ReactNode {
+  const mark = vendorMark(row.vendor, row.model_name);
   return (
     <div className="mpg-model-cell">
       {compare}
+      <span
+        className="mpg-model-mark"
+        aria-hidden="true"
+        title={mark.key ? `${mark.key} · ${row.model_name}` : row.model_name}
+        style={{ background: mark.bg, color: mark.fg }}
+      >
+        {mark.letter}
+      </span>
       <button
         type="button"
         className="mpg-model-toggle"
