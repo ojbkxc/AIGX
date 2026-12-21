@@ -15,8 +15,8 @@ use crate::api::openai::AppState;
 use crate::channel::ChannelType;
 #[cfg(feature = "sqlite-kv")]
 use crate::plugin_package::provider_accounts::{
-    self, ActionInput, FlowError, FlowOptions, ImportSource, LoginAction, LoginFlowResult,
-    LoginStartOptions, ProviderAccounts, StepInput, FLOW_DRIVER_TIMEOUT,
+    self, ActionInput, BatchAction, FlowError, FlowOptions, ImportSource, LabelInput, LoginAction,
+    LoginFlowResult, LoginStartOptions, ProviderAccounts, StepInput, FLOW_DRIVER_TIMEOUT,
 };
 
 type Reply =
@@ -26,6 +26,39 @@ type Reply =
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RevisionRequest {
+    expected_revision: u64,
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateRequest {
+    expected_revision: u64,
+    /// `null` (or a blank trimmed value) clears the admin display label.
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReorderRequest {
+    queue: Vec<String>,
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchRequest {
+    action: BatchAction,
+    items: Vec<BatchItemRequest>,
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchItemRequest {
+    id: String,
     expected_revision: u64,
 }
 
@@ -735,6 +768,122 @@ pub(crate) async fn enable(
     }
 }
 
+pub(crate) async fn update(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: UpdateRequest = read_json(request, 4 * 1024).await?;
+        run(state, move |accounts| {
+            let tenant = accounts.tenant_of(&id)?;
+            let account = accounts.set_label(
+                &tenant,
+                &id,
+                LabelInput {
+                    expected_revision: input.expected_revision,
+                    actor,
+                    label: input.label,
+                },
+                now_ms(),
+            )?;
+            Ok(serde_json::json!({ "account": account }))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn reorder(State(state): State<AppState>, request: Request) -> Reply {
+    let _ = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: ReorderRequest = read_json(request, 16 * 1024).await?;
+        let queue = input.queue;
+        run(state, move |accounts| {
+            Ok(serde_json::json!({ "accounts": accounts.reorder(queue, now_ms())? }))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = request;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn batch(State(state): State<AppState>, request: Request) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::provider_accounts::{cancel_account_inflight, BatchItemResult};
+        let input: BatchRequest = read_json(request, 32 * 1024).await?;
+        let action = input.action;
+        let items: Vec<(String, u64)> = input
+            .items
+            .iter()
+            .map(|item| (item.id.clone(), item.expected_revision))
+            .collect();
+        let value = run_value(state, move |accounts| {
+            let results = accounts.apply_batch(action, items, actor, now_ms())?;
+            let rows: Vec<Value> = results
+                .into_iter()
+                .map(|BatchItemResult { account_id, result }| match result {
+                    Ok(account) => serde_json::json!({
+                        "id": account_id,
+                        "ok": true,
+                        "account": account,
+                    }),
+                    Err(refusal) => serde_json::json!({
+                        "id": account_id,
+                        "ok": false,
+                        "error": batch_error_code(refusal),
+                    }),
+                })
+                .collect();
+            Ok(serde_json::json!({ "results": rows }))
+        })
+        .await?;
+        if matches!(action, BatchAction::Disable | BatchAction::Revoke) {
+            if let Some(rows) = value.get("results").and_then(Value::as_array) {
+                for row in rows {
+                    if row.get("ok").and_then(Value::as_bool) == Some(true) {
+                        if let Some(id) = row.get("id").and_then(Value::as_str) {
+                            cancel_account_inflight(id);
+                        }
+                    }
+                }
+            }
+        }
+        ok_data(value)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, request);
+        Err(unavailable())
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn batch_error_code(refusal: crate::plugin_package::provider_accounts::Refusal) -> &'static str {
+    use crate::plugin_package::provider_accounts::Refusal;
+    match refusal {
+        Refusal::Storage => "storage",
+        Refusal::Input => "input",
+        Refusal::EvidenceMissing => "evidence_missing",
+        Refusal::NotFound => "not_found",
+        Refusal::Conflict => "conflict",
+        Refusal::Capacity => "capacity",
+        Refusal::Corrupt => "corrupt",
+    }
+}
+
 #[cfg(feature = "sqlite-kv")]
 async fn read_json<T: serde::de::DeserializeOwned>(
     request: Request,
@@ -772,6 +921,15 @@ async fn run(
     state: AppState,
     operation: impl FnOnce(ProviderAccounts<'_>) -> anyhow::Result<Value> + Send + 'static,
 ) -> Reply {
+    let value = run_value(state, operation).await?;
+    ok_data(value)
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn run_value(
+    state: AppState,
+    operation: impl FnOnce(ProviderAccounts<'_>) -> anyhow::Result<Value> + Send + 'static,
+) -> Result<Value, (StatusCode, Json<Value>)> {
     static WORK: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4)));
     let permit = WORK.clone().try_acquire_owned().map_err(|_| {
@@ -789,8 +947,7 @@ async fn run(
     })
     .await
     .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?;
-    let value = result.map_err(|error| registry_error(&error))?;
-    ok_data(value)
+    result.map_err(|error| registry_error(&error))
 }
 
 #[cfg(feature = "sqlite-kv")]

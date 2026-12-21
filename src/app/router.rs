@@ -741,7 +741,16 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         )
         .route(
             "/api/plugins/provider-accounts/:id",
-            get(api::admin::plugin_catalog::provider_accounts::get),
+            get(api::admin::plugin_catalog::provider_accounts::get)
+                .patch(api::admin::plugin_catalog::provider_accounts::update),
+        )
+        .route(
+            "/api/plugins/provider-accounts/reorder",
+            post(api::admin::plugin_catalog::provider_accounts::reorder),
+        )
+        .route(
+            "/api/plugins/provider-accounts/batch",
+            post(api::admin::plugin_catalog::provider_accounts::batch),
         )
         .route(
             "/api/plugins/provider-accounts/:id/catalog/link",

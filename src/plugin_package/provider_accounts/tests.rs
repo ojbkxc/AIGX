@@ -3646,3 +3646,203 @@ fn private_catalog_link_refuses_live_session_but_scrubs_expired_session() {
     assert_eq!(expired.phase, SessionPhase::Expired);
     assert!(expired.context_envelope.is_empty());
 }
+
+#[test]
+fn label_reorder_and_batch_keep_cas_and_permission_semantics() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let b = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-b",
+        "provider-b",
+        1_010,
+    );
+    let login_a = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    let active_a = complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &login_a.id,
+        "m-a",
+        None,
+        1_200,
+    )
+    .unwrap();
+    let login_b = begin(&registry, "tenant-a", &b.id, 1, 1_100);
+    let active_b = complete(
+        &registry,
+        "tenant-a",
+        &b.id,
+        &login_b.id,
+        "m-b",
+        None,
+        1_200,
+    )
+    .unwrap();
+
+    // Admin label: trimmed, revision-fenced, never accepts control/oversized text.
+    let labeled = registry
+        .set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: active_a.revision,
+                actor: ACTOR.into(),
+                label: Some("  主力账号  ".into()),
+            },
+            1_300,
+        )
+        .unwrap();
+    assert_eq!(labeled.label.as_deref(), Some("主力账号"));
+    assert_eq!(labeled.revision, active_a.revision + 1);
+    assert_eq!(labeled.credential.version, active_a.credential.version);
+    refusal(
+        registry.set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: active_a.revision,
+                actor: ACTOR.into(),
+                label: Some("stale".into()),
+            },
+            1_301,
+        ),
+        is_conflict,
+    );
+    refusal(
+        registry.set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: labeled.revision,
+                actor: ACTOR.into(),
+                label: Some("x".repeat(65)),
+            },
+            1_302,
+        ),
+        is_input,
+    );
+    refusal(
+        registry.set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: labeled.revision,
+                actor: ACTOR.into(),
+                label: Some("bad\nlabel".into()),
+            },
+            1_303,
+        ),
+        is_input,
+    );
+    let cleared = registry
+        .set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: labeled.revision,
+                actor: ACTOR.into(),
+                label: Some("   ".into()),
+            },
+            1_304,
+        )
+        .unwrap();
+    assert_eq!(cleared.label, None);
+
+    // Display order: list follows `order`; reorder requires an exact permutation.
+    let ids: Vec<String> = registry
+        .list(1_400)
+        .unwrap()
+        .into_iter()
+        .map(|view| view.id)
+        .collect();
+    assert_eq!(ids, vec![a.id.clone(), b.id.clone()]);
+    refusal(
+        registry.reorder(vec![a.id.clone()], 1_400).map(|_| ()),
+        is_conflict,
+    );
+    refusal(
+        registry
+            .reorder(vec![a.id.clone(), a.id.clone()], 1_400)
+            .map(|_| ()),
+        is_input,
+    );
+    refusal(
+        registry
+            .reorder(vec!["not-a-uuid".into(), b.id.clone()], 1_400)
+            .map(|_| ()),
+        is_input,
+    );
+    let reordered: Vec<String> = registry
+        .reorder(vec![b.id.clone(), a.id.clone()], 1_400)
+        .unwrap()
+        .into_iter()
+        .map(|view| view.id)
+        .collect();
+    assert_eq!(reordered, vec![b.id.clone(), a.id.clone()]);
+    let listed: Vec<String> = registry
+        .list(1_401)
+        .unwrap()
+        .into_iter()
+        .map(|view| view.id)
+        .collect();
+    assert_eq!(listed, vec![b.id.clone(), a.id.clone()]);
+
+    // Batch: per-item CAS fence; one stale item fails without aborting the rest.
+    refusal(
+        registry
+            .apply_batch(BatchAction::Disable, vec![], ACTOR.into(), 1_500)
+            .map(|_| ()),
+        is_input,
+    );
+    let results = registry
+        .apply_batch(
+            BatchAction::Disable,
+            vec![(a.id.clone(), cleared.revision), (b.id.clone(), 1)],
+            ACTOR.into(),
+            1_500,
+        )
+        .unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].account_id, a.id);
+    let disabled = results[0].result.as_ref().unwrap();
+    assert_eq!(disabled.status, Status::Disabled);
+    assert_eq!(disabled.revision, cleared.revision + 1);
+    assert_eq!(results[1].account_id, b.id);
+    assert!(matches!(results[1].result.as_ref(), Err(Refusal::Conflict)));
+    let after = registry.get(&b.id, 1_501).unwrap();
+    assert_eq!(after.status, Status::Active);
+    assert_eq!(after.revision, active_b.revision);
+    // Disabled account can be batch-enabled back with the new revision.
+    let results = registry
+        .apply_batch(
+            BatchAction::Enable,
+            vec![(a.id.clone(), disabled.revision)],
+            ACTOR.into(),
+            1_600,
+        )
+        .unwrap();
+    assert_eq!(results[0].result.as_ref().unwrap().status, Status::Active);
+    // Revoke through the batch path frees the generation like a single revoke.
+    let results = registry
+        .apply_batch(
+            BatchAction::Revoke,
+            vec![(b.id.clone(), active_b.revision)],
+            ACTOR.into(),
+            1_700,
+        )
+        .unwrap();
+    let revoked = results[0].result.as_ref().unwrap();
+    assert_eq!(revoked.status, Status::Revoked);
+    assert!(!revoked.credential.present);
+    registry.read_book().unwrap().validate().unwrap();
+}

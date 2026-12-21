@@ -259,6 +259,16 @@ fn plugin_provider_account_action_op(summary: &str) -> Value {
     endpoint
 }
 
+fn plugin_provider_account_update_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "设置或清空上游供应账号的管理员备注名（label；null 或空串清空，≤64 字符），不触碰凭据与派发资格",
+        "expected_revision: integer, label?: string | null",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint
+}
+
 fn plugin_provider_account_session_op() -> Value {
     let mut endpoint = op_body(
         "插件",
@@ -1594,7 +1604,14 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "把管理员管理的上游账号绑定到插件供应渠道，仅保存来源证据和加密凭据引用", "channel_id, source_lock, optional tenant_id; optional pre_enroll_account_id with expected_pre_enroll_revision")
         },
         "/api/plugins/provider-accounts/{id}": {
-            "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")])
+            "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")]),
+            "patch": plugin_provider_account_update_op()
+        },
+        "/api/plugins/provider-accounts/reorder": {
+            "post": op_body("插件", "按完整账号 id 排列整队显示顺序（queue 必须是当前全部账号 id 的排列）", "queue: [account_id, ...]")
+        },
+        "/api/plugins/provider-accounts/batch": {
+            "post": op_body("插件", "批量启用/停用/撤销上游账号；逐项以 expected_revision 栅栏并逐项返回成功或错误码", "action: enable|disable|revoke, items: [{id, expected_revision}]")
         },
         "/api/plugins/provider-accounts/{id}/login": {
             "post": plugin_provider_account_action_op("开始授权登录（可选 method_index/inputs/mode/locale）；运行器未就绪时返回 runner_unavailable 阻塞")
@@ -2283,7 +2300,9 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/provider-accounts", &["get", "post"]);
-        add("/api/plugins/provider-accounts/{id}", &["get"]);
+        add("/api/plugins/provider-accounts/{id}", &["get", "patch"]);
+        add("/api/plugins/provider-accounts/reorder", &["post"]);
+        add("/api/plugins/provider-accounts/batch", &["post"]);
         add("/api/plugins/provider-accounts/{id}/login", &["post"]);
         add(
             "/api/plugins/provider-accounts/{id}/catalog/link",
