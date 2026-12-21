@@ -11524,5 +11524,9 @@
   "显示方式": "View mode",
   "未标注分组": "Unassigned group",
   "{{n}} 个渠道 · {{enabled}} 个启用": "{{n}} channels · {{enabled}} enabled",
-  "生成二维码…": "Generating QR code…"
+  "生成二维码…": "Generating QR code…",
+  "安装状态未确认": "Install state unknown",
+  "按 A2A 插件页的六类视图组织：已安装、可更新、启动异常、提供商、定时任务与用量采集。后端未提供的能力会明确标注不可用，不伪造数据或操作。": "Organized into the six A2A plugin views: installed, updatable, start failures, providers, scheduled tasks and usage collection. Capabilities the backend does not provide are marked unavailable; no data or actions are fabricated.",
+  "插件数据暂时不可用，请稍后重试。": "Plugin data is temporarily unavailable. Please try again later.",
+  "当前分类下没有插件。": "No plugins in this category."
 }
