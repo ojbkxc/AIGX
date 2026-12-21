@@ -129,7 +129,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
     <Modal
       open={open}
       onClose={onClose}
-      title={picked ? `${t('添加插件账号')} · ${pickedName}` : t('添加插件账号')}
+      title={picked ? `${t('添加账号')} · ${pickedName}` : t('添加账号')}
       size="lg"
       disabledClose={pending}
       footer={
@@ -248,7 +248,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
           {lock && eligible.length === 0 && (
             <p role="status">
               {t('该插件没有未关联且与选定原包完全匹配的预登记，可先创建账号再关联。')}{' '}
-              <a href="/channels?tab=plugin-accounts">{t('前往模型审核')}</a>
+              <a href="/model-manage?tab=review">{t('前往模型审核')}</a>
             </p>
           )}
 

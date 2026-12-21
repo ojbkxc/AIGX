@@ -112,7 +112,10 @@ test('published model drawer prefills only the exact direct request ID without r
   await page.getByRole('button', { name: 'Scope/Direct-Model', exact: true }).click();
   await drawer.getByRole('link', { name: '路由预演' }).click();
   await expect(page).toHaveURL(/\/routing$/);
-  await expect(page.getByRole('region', { name: '已保存配置的候选预演' })
-    .getByRole('textbox', { name: '输入模型名（请求名），如 gpt-4o' })).toHaveValue('scope/direct-model');
+  // 预演区块默认折叠：展开后仍保留目标模型名，且未自动发预演请求。
+  const forecast = page.getByRole('region', { name: '已保存配置的候选预演' });
+  await forecast.locator('summary').click();
+  await expect(forecast.getByRole('textbox', { name: '输入模型名（请求名），如 gpt-4o' }))
+    .toHaveValue('scope/direct-model');
   expect(premature).toEqual([]);
 });

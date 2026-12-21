@@ -2,7 +2,12 @@ import { useTranslation } from 'react-i18next';
 import CheckinRetainedHistory from '../../components/CheckinRetainedHistory';
 
 /** 「签到记录」tab：跨账号保留历史 + 筛选（照 A2A records 档，复用 AIGX 保留历史接口）。 */
-export default function RecordsTab({ plugins, visible = true }: { plugins: string[]; visible?: boolean }) {
+export default function RecordsTab({ plugins, visible = true, pluginContext = '' }: {
+  plugins: string[];
+  visible?: boolean;
+  /** 页面级供应商筛选（`?plugin=`）：下钻账号详情时带进链接，返回时恢复。 */
+  pluginContext?: string;
+}) {
   const { t } = useTranslation();
   return <section hidden={!visible} className="ck-task-panel" aria-label={t('签到记录')}>
     <header className="ck-task-head">
@@ -12,6 +17,6 @@ export default function RecordsTab({ plugins, visible = true }: { plugins: strin
       </div>
     </header>
     <p className="ck-task-lead">{t('跨账号签到记录（受保留策略限制，可按插件、来源、结果和时间范围筛选）。结果待核对不会自动补签。')}</p>
-    <CheckinRetainedHistory key={plugins.join('|')} plugins={plugins} visible={visible} />
+    <CheckinRetainedHistory key={plugins.join('|')} plugins={plugins} visible={visible} pluginContext={pluginContext} />
   </section>;
 }

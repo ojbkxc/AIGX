@@ -6,6 +6,8 @@ import type {
   TaskJob,
   TaskJobRun,
   TaskPlugin,
+  TaskPluginDraft,
+  TaskPluginInstallState,
   TaskPluginsPayload,
 } from '../api/taskPlugins';
 
@@ -23,6 +25,16 @@ const mocks = vi.hoisted(() => ({
   deleteTaskJob: vi.fn(),
   clearTaskJobRuns: vi.fn(),
   triggerTaskJobAction: vi.fn(),
+  parseTaskPluginScript: vi.fn(),
+  importTaskPluginDraft: vi.fn(),
+  updateTaskPluginDraft: vi.fn(),
+  getTaskPluginDraft: vi.fn(),
+  deleteTaskPluginDraft: vi.fn(),
+  exportTaskPlugin: vi.fn(),
+  activateTaskPluginDraftVersion: vi.fn(),
+  deleteTaskPluginDraftVersion: vi.fn(),
+  exportTaskJobTemplate: vi.fn(),
+  validateTaskJobTemplate: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -104,12 +116,86 @@ const run = (overrides: Partial<TaskJobRun> & { id: number }): TaskJobRun => ({
   ...overrides,
 });
 
-const payload = (plugins: TaskPlugin[]): TaskPluginsPayload => ({
+const draft = (overrides: Partial<TaskPluginDraft> & { id: string }): TaskPluginDraft => ({
+  name: overrides.id,
+  description: '',
+  version: '0.1.0',
+  icon: '',
+  defaultCron: '0 9 * * *',
+  defaultTimezone: 'Asia/Shanghai',
+  defaultTimeout: 60,
+  domains: [],
+  declaresNotify: false,
+  declaresCaptcha: false,
+  fields: [],
+  actions: [],
+  statusFields: [],
+  enabled: false,
+  notifyAllowed: false,
+  captchaAllowed: false,
+  source: 'draft',
+  draft: true,
+  approved: false,
+  runnable: false,
+  approvalRequired: true,
+  revision: 1,
+  activeVersion: '0.1.0',
+  versions: [{
+    version: '0.1.0', revision: 1, active: true, sha256: 'abcdef0123456789', createdAt: 1, updatedAt: 2, updatedBy: 'admin',
+  }],
+  createdAt: 1,
+  updatedAt: 2,
+  updatedBy: 'admin',
+  ...overrides,
+});
+
+const installState = (
+  overrides: Partial<TaskPluginInstallState> & { pluginId: string },
+): TaskPluginInstallState => ({
+  state: 'enabled',
+  disabled: false,
+  activeVersion: '1.0.0',
+  installedVersions: ['1.0.0'],
+  ...overrides,
+});
+
+const payload = (
+  plugins: TaskPlugin[],
+  drafts: TaskPluginDraft[] = [],
+  installs: TaskPluginInstallState[] = [],
+): TaskPluginsPayload => ({
   plugins,
+  drafts,
+  installs,
   store: [],
   updates: [],
   proxySupported: false,
 });
+
+const TEMPLATE_VALIDATION = {
+  valid: true,
+  template: {
+    schema: 1, kind: 'aigx-schedule-template', pluginId: 'signin', pluginVersion: '1.0.0',
+    cronExpression: '0 8 * * *', timezone: 'UTC', timeoutSeconds: 90,
+  },
+  plugin: {
+    pluginId: 'signin', available: true, state: 'ready' as const, runtimeReady: true, version: '1.0.0',
+  },
+  versionMismatch: false,
+  draft: {
+    pluginId: 'signin', cronExpression: '0 8 * * *', timezone: 'UTC', timeoutSeconds: 90,
+    enabled: false as const,
+  },
+};
+
+const TEMPLATE_EXPORT = {
+  filename: 'schedule-template-signin.json',
+  content: JSON.stringify({ pluginId: 'signin', cronExpression: '0 9 * * *' }, null, 2),
+  template: {
+    schema: 1, kind: 'aigx-schedule-template', pluginId: 'signin', pluginVersion: '1.0.0',
+    cronExpression: '0 9 * * *', timezone: 'Asia/Shanghai', timeoutSeconds: 60,
+  },
+};
 
 const outcome = (overrides: Partial<TaskExecutionOutcome> = {}): TaskExecutionOutcome => ({
   success: true,
@@ -155,6 +241,27 @@ beforeEach(() => {
   mocks.deleteTaskJob.mockResolvedValue(undefined);
   mocks.clearTaskJobRuns.mockResolvedValue(undefined);
   mocks.triggerTaskJobAction.mockResolvedValue({ outcome: outcome(), job: job({ id: 'j1' }) });
+  mocks.parseTaskPluginScript.mockResolvedValue({
+    plugin: plugin({ id: 'draft-a', name: '草稿 A' }),
+    rawScript: '/* @agent2api-task-plugin */',
+  });
+  mocks.importTaskPluginDraft.mockResolvedValue(draft({ id: 'draft-a', name: '草稿 A' }));
+  mocks.updateTaskPluginDraft.mockResolvedValue(draft({ id: 'draft-a', revision: 2 }));
+  mocks.getTaskPluginDraft.mockResolvedValue({ ...draft({ id: 'draft-a' }), rawScript: 'old-script' });
+  mocks.deleteTaskPluginDraft.mockResolvedValue(undefined);
+  mocks.exportTaskPlugin.mockResolvedValue({
+    filename: 'draft-a-0.1.0.task-plugin.js',
+    content: '/* script body */',
+    sha256: 'abcdef0123456789',
+    version: '0.1.0',
+    draft: true,
+    approvalRequired: true,
+    runnable: false,
+  });
+  mocks.activateTaskPluginDraftVersion.mockResolvedValue(draft({ id: 'draft-a' }));
+  mocks.deleteTaskPluginDraftVersion.mockResolvedValue(draft({ id: 'draft-a' }));
+  mocks.exportTaskJobTemplate.mockResolvedValue(TEMPLATE_EXPORT);
+  mocks.validateTaskJobTemplate.mockResolvedValue(TEMPLATE_VALIDATION);
 });
 
 afterEach(cleanup);
@@ -204,10 +311,14 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     await waitFor(() => expect(screen.getByTestId('scheduled-plugins-tab')).toBeTruthy());
     expect(screen.getByTestId('location').textContent).toBe('/scheduled-tasks?tab=plugins');
     expect(screen.getByTestId('scheduled-plugin-card')).toBeTruthy();
-    // 编写脚本任务：禁用 + 原因
-    const scriptButton = screen.getByRole('button', { name: '编写脚本任务' });
-    expect((scriptButton as HTMLButtonElement).disabled).toBe(true);
-    expect(scriptButton.getAttribute('title')).toContain('不支持在线编写脚本任务');
+    // 导入任务脚本：可用（导入后只生成停用草稿，不安装、不审批、不运行）
+    const importButton = screen.getByRole('button', { name: '导入任务脚本' });
+    expect((importButton as HTMLButtonElement).disabled).toBe(false);
+    expect(importButton.getAttribute('title')).toContain('停用草稿');
+    // 已审批启用的插件不可直接编辑，原因写在 title
+    const editButton = screen.getByRole('button', { name: '编辑' });
+    expect((editButton as HTMLButtonElement).disabled).toBe(true);
+    expect(editButton.getAttribute('title')).toContain('已审批启用的任务插件不可直接编辑');
     // 官方商店：AIGX 无远端商店，诚实空态
     fireEvent.click(screen.getByRole('button', { name: /官方商店/ }));
     expect(screen.getByText('官方商店暂无可用任务插件')).toBeTruthy();
@@ -322,5 +433,270 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     mocks.getTaskJobsPayload.mockRejectedValue(new Error('当前部署未启用定时任务接口（503）'));
     renderPage();
     expect((await screen.findByRole('alert')).textContent).toBe('当前部署未启用定时任务接口（503）');
+  });
+
+  it('imports a single-file script as a disabled draft and never offers 新建任务 on drafts', async () => {
+    mocks.getTaskPluginsPayload
+      .mockResolvedValueOnce(payload([plugin({ id: 'signin', name: '每日签到' })]))
+      .mockResolvedValue(payload(
+        [plugin({ id: 'signin', name: '每日签到' })],
+        [draft({ id: 'draft-a', name: '草稿 A' })],
+      ));
+    renderPage('/scheduled-tasks?tab=plugins');
+    await screen.findByTestId('scheduled-plugins-tab');
+
+    fireEvent.click(screen.getAllByRole('button', { name: '导入任务脚本' })[0]);
+    const textarea = await screen.findByLabelText('任务脚本');
+    fireEvent.change(textarea, { target: { value: '/* @agent2api-task-plugin */ export async function onSchedule() {}' } });
+    await waitFor(
+      () => expect(mocks.parseTaskPluginScript).toHaveBeenCalledWith('/* @agent2api-task-plugin */ export async function onSchedule() {}'),
+      { timeout: 2000 },
+    );
+    expect(await screen.findByText(/默认 Cron：/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存为停用草稿' }));
+    await waitFor(() => expect(mocks.importTaskPluginDraft).toHaveBeenCalledWith(
+      '/* @agent2api-task-plugin */ export async function onSchedule() {}',
+    ));
+
+    const card = await screen.findByTestId('scheduled-draft-card');
+    expect(within(card).getByText('草稿 · 未批准')).toBeTruthy();
+    expect(within(card).getByText('不可运行')).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: '新建任务' })).toBeNull();
+    expect(within(card).getByRole('button', { name: '编辑' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: '版本管理' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: '导出' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: '删除草稿' })).toBeTruthy();
+  });
+
+  it('edits a draft with expectedRevision and refreshes on a 409 conflict', async () => {
+    mocks.getTaskPluginsPayload.mockResolvedValue(payload(
+      [plugin({ id: 'signin', name: '每日签到' })],
+      [draft({ id: 'draft-a', name: '草稿 A', revision: 3 })],
+    ));
+    mocks.updateTaskPluginDraft.mockRejectedValueOnce(
+      Object.assign(new Error('草稿版本已变化，请刷新后重试'), { status: 409 }),
+    );
+    mocks.getTaskPluginDraft
+      .mockResolvedValueOnce({ ...draft({ id: 'draft-a', revision: 3 }), rawScript: 'old-script' })
+      .mockResolvedValue({ ...draft({ id: 'draft-a', revision: 4 }), rawScript: 'new-script' });
+    renderPage('/scheduled-tasks?tab=plugins');
+
+    const card = await screen.findByTestId('scheduled-draft-card');
+    fireEvent.click(within(card).getByRole('button', { name: '编辑' }));
+    const textarea = await screen.findByLabelText('任务脚本');
+    expect((textarea as HTMLTextAreaElement).value).toBe('old-script');
+    fireEvent.change(textarea, { target: { value: 'new-script' } });
+    await waitFor(() => expect(mocks.parseTaskPluginScript).toHaveBeenCalledWith('new-script'), { timeout: 2000 });
+    await waitFor(
+      () => expect((screen.getByRole('button', { name: '保存为停用草稿' }) as HTMLButtonElement).disabled).toBe(false),
+      { timeout: 2000 },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '保存为停用草稿' }));
+    await waitFor(() => expect(mocks.updateTaskPluginDraft).toHaveBeenCalledWith('draft-a', 'new-script', 3));
+    // 409：重新读取草稿拿到最新修订号，保留编辑器里的脚本
+    await waitFor(() => expect(mocks.getTaskPluginDraft).toHaveBeenCalledTimes(2));
+    expect((screen.getByLabelText('任务脚本') as HTMLTextAreaElement).value).toBe('new-script');
+  });
+
+  it('manages draft versions: activate, export, delete and last-version guard', async () => {
+    mocks.getTaskPluginsPayload.mockResolvedValue(payload(
+      [plugin({ id: 'signin', name: '每日签到' })],
+      [draft({
+        id: 'draft-a',
+        revision: 2,
+        activeVersion: '0.2.0',
+        versions: [
+          { version: '0.1.0', revision: 1, active: false, sha256: '111111111111', createdAt: 1, updatedAt: 2, updatedBy: 'admin' },
+          { version: '0.2.0', revision: 2, active: true, sha256: '222222222222', createdAt: 3, updatedAt: 4, updatedBy: 'admin' },
+        ],
+      })],
+    ));
+    renderPage('/scheduled-tasks?tab=plugins');
+    const card = await screen.findByTestId('scheduled-draft-card');
+    fireEvent.click(within(card).getByRole('button', { name: '版本管理' }));
+    expect(await screen.findByText(/版本管理 ·/)).toBeTruthy();
+    const rows = screen.getAllByTestId('scheduled-draft-version');
+    expect(rows).toHaveLength(2);
+    expect((within(rows[1]).getByRole('button', { name: '设为当前' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(within(rows[0]).getByRole('button', { name: '导出' }));
+    await waitFor(() => expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('draft-a', '0.1.0'));
+    expect(await screen.findByTestId('scheduled-export-content')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: '关闭' }).slice(-1)[0]);
+
+    fireEvent.click(within(rows[0]).getByRole('button', { name: '设为当前' }));
+    await waitFor(() => expect(mocks.activateTaskPluginDraftVersion).toHaveBeenCalledWith('draft-a', '0.1.0'));
+    fireEvent.click(within(rows[0]).getByRole('button', { name: '删除版本' }));
+    await waitFor(() => expect(mocks.deleteTaskPluginDraftVersion).toHaveBeenCalledWith('draft-a', '0.1.0'));
+
+    cleanup();
+    mocks.getTaskPluginsPayload.mockResolvedValue(payload(
+      [plugin({ id: 'signin', name: '每日签到' })],
+      [draft({ id: 'draft-a' })],
+    ));
+    renderPage('/scheduled-tasks?tab=plugins');
+    const single = await screen.findByTestId('scheduled-draft-card');
+    fireEvent.click(within(single).getByRole('button', { name: '版本管理' }));
+    const row = await screen.findByTestId('scheduled-draft-version');
+    const deleteButton = within(row).getByRole('button', { name: '删除版本' }) as HTMLButtonElement;
+    expect(deleteButton.disabled).toBe(true);
+    expect(deleteButton.getAttribute('title')).toContain('不能删除草稿的最后一个版本');
+  });
+
+  it('exports a draft and deletes it after confirmation', async () => {
+    mocks.getTaskPluginsPayload
+      .mockResolvedValueOnce(payload(
+        [plugin({ id: 'signin', name: '每日签到' })],
+        [draft({ id: 'draft-a', name: '草稿 A' })],
+      ))
+      .mockResolvedValue(payload([plugin({ id: 'signin', name: '每日签到' })]));
+    renderPage('/scheduled-tasks?tab=plugins');
+    const card = await screen.findByTestId('scheduled-draft-card');
+
+    fireEvent.click(within(card).getByRole('button', { name: '导出' }));
+    await waitFor(() => expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('draft-a'));
+    expect((await screen.findByTestId('scheduled-export-content')).textContent).toBe('/* script body */');
+    expect(screen.getByText(/仅导出草稿脚本头部与脚本体/)).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: '关闭' }).slice(-1)[0]);
+
+    fireEvent.click(within(card).getByRole('button', { name: '删除草稿' }));
+    expect(await screen.findByText('删除脚本草稿')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(mocks.deleteTaskPluginDraft).toHaveBeenCalledWith('draft-a'));
+  });
+
+  it('separates 失败 / 已停止 / 结果未知 / 执行中 in the job table and history', async () => {
+    mocks.getTaskJobsPayload.mockResolvedValue({
+      jobs: [
+        job({ id: 'j1', name: '成功任务', lastStatus: 'success' }),
+        job({ id: 'j2', name: '失败任务', lastStatus: 'failed', lastError: 'boom' }),
+        job({ id: 'j3', name: '停止任务', lastStatus: 'uncertain', lastFailureCode: 'cancelled', lastError: '用户已停止任务' }),
+        job({ id: 'j4', name: '未知任务', lastStatus: 'uncertain', lastFailureCode: 'interrupted', lastError: '进程中断' }),
+        job({ id: 'j5', name: '运行任务', lastStatus: 'running' }),
+      ],
+      proxies: [],
+      proxySupported: false,
+    });
+    renderPage();
+    await screen.findByText('停止任务');
+    expect(screen.getByText('成功')).toBeTruthy();
+    expect(screen.getByText('失败')).toBeTruthy();
+    expect(screen.getByText('已停止')).toBeTruthy();
+    expect(screen.getByText('结果未知')).toBeTruthy();
+    expect(screen.getByText('运行中')).toBeTruthy();
+    expect(screen.getByText('结果未知').closest('[title]')?.getAttribute('title')).toBe('进程中断');
+  });
+
+  it('shows 已停止 / 结果未知 badges in run history', async () => {
+    mocks.getTaskJobsPayload.mockResolvedValue({
+      jobs: [job({ id: 'j1', name: '早间签到' })],
+      proxies: [],
+      proxySupported: false,
+    });
+    mocks.listTaskJobRuns.mockResolvedValue([
+      run({ id: 1, status: 'uncertain', failureCode: 'cancelled', error: '用户已停止任务' }),
+      run({ id: 2, status: 'uncertain', failureCode: 'interrupted', error: '进程中断' }),
+    ]);
+    renderPage();
+    await screen.findByText('早间签到');
+    fireEvent.click(screen.getByRole('button', { name: '记录' }));
+    await screen.findByText(/运行记录 · 早间签到/);
+    expect(await screen.findByText('已停止')).toBeTruthy();
+    expect(screen.getByText('结果未知').closest('[title]')?.getAttribute('title')).toContain('不会自动重跑');
+  });
+
+  it('classifies unavailable job plugins as 未安装 / 已停用 / 运行器未就绪', async () => {
+    mocks.getTaskPluginsPayload.mockResolvedValue(payload(
+      [plugin({ id: 'signin', name: '每日签到' })],
+      [],
+      [
+        installState({ pluginId: 'gone', state: 'disabled', disabled: true }),
+        installState({ pluginId: 'broken', state: 'enabled' }),
+      ],
+    ));
+    mocks.getTaskJobsPayload.mockResolvedValue({
+      jobs: [
+        job({ id: 'j1', name: '停用插件任务', pluginId: 'gone' }),
+        job({ id: 'j2', name: '未安装插件任务', pluginId: 'nope' }),
+        job({ id: 'j3', name: '运行器任务', pluginId: 'broken' }),
+      ],
+      proxies: [],
+      proxySupported: false,
+    });
+    renderPage();
+    await screen.findByText('停用插件任务');
+    expect(screen.getByText('插件已停用')).toBeTruthy();
+    expect(screen.getByText('插件未安装')).toBeTruthy();
+    expect(screen.getByText('运行器未就绪')).toBeTruthy();
+
+    const row = screen.getByText('停用插件任务').closest('tr') as HTMLElement;
+    const runButton = within(row).getByRole('button', { name: '运行' }) as HTMLButtonElement;
+    expect(runButton.disabled).toBe(true);
+    expect(runButton.getAttribute('title')).toBe('插件已停用');
+  });
+
+  it('exports a schedule template without job values or secrets', async () => {
+    mocks.getTaskJobsPayload.mockResolvedValue({
+      jobs: [job({ id: 'j1', name: '早间签到' })],
+      proxies: [],
+      proxySupported: false,
+    });
+    renderPage();
+    await screen.findByText('早间签到');
+    fireEvent.click(screen.getByRole('button', { name: '模板' }));
+    await waitFor(() => expect(mocks.exportTaskJobTemplate).toHaveBeenCalledWith('j1'));
+    expect((await screen.findByTestId('scheduled-export-content')).textContent).toBe(TEMPLATE_EXPORT.content);
+    expect(screen.getByText(/调度模板只包含 Cron、时区、超时与插件身份/)).toBeTruthy();
+  });
+
+  it('imports a schedule template into a disabled draft prefill', async () => {
+    renderPage();
+    await screen.findByText('还没有定时任务');
+    const input = screen.getByLabelText('导入调度模板文件');
+    const file = new File(
+      [JSON.stringify({ pluginId: 'signin', cronExpression: '0 8 * * *', timezone: 'UTC', timeoutSeconds: 90 })],
+      'template.json',
+      { type: 'application/json' },
+    );
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(mocks.validateTaskJobTemplate).toHaveBeenCalledWith({
+      pluginId: 'signin', cronExpression: '0 8 * * *', timezone: 'UTC', timeoutSeconds: 90,
+    }));
+    expect(await screen.findByText('新建定时任务')).toBeTruthy();
+    expect((screen.getByLabelText('任务名称') as HTMLInputElement).value).toBe('每日签到');
+    expect((screen.getByLabelText('定时规则（Cron）') as HTMLInputElement).value).toBe('0 8 * * *');
+    expect((screen.getByLabelText('超时（秒）') as HTMLInputElement).value).toBe('90');
+
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => expect(mocks.createTaskJob).toHaveBeenCalledWith(expect.objectContaining({
+      pluginId: 'signin',
+      cronExpression: '0 8 * * *',
+      timezone: 'UTC',
+      timeoutSeconds: 90,
+      enabled: false,
+    })));
+  });
+
+  it('shows honest availability when a template targets an unavailable plugin', async () => {
+    mocks.validateTaskJobTemplate.mockResolvedValue({
+      ...TEMPLATE_VALIDATION,
+      plugin: { pluginId: 'gone', available: false, state: 'disabled', runtimeReady: false, version: '1.0.0' },
+      draft: { ...TEMPLATE_VALIDATION.draft, pluginId: 'gone', enabled: false },
+    });
+    renderPage();
+    await screen.findByText('还没有定时任务');
+    const input = screen.getByLabelText('导入调度模板文件');
+    const file = new File(
+      [JSON.stringify({ pluginId: 'gone', cronExpression: '0 8 * * *' })],
+      'template.json',
+      { type: 'application/json' },
+    );
+    fireEvent.change(input, { target: { files: [file] } });
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('插件已停用');
+    // 插件不可用时只预填、不能保存（能存停用草稿不等于能运行）
+    expect((screen.getByRole('button', { name: '保存配置' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

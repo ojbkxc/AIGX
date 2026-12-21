@@ -4,18 +4,28 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../../api';
 import { listPluginSources, type PluginSource } from '../../api/pluginCenter';
 import { PLUGIN_PAGES } from '../../lib/pluginStatus';
-import type { MaintenanceRunView, MaintenanceTaskView } from '../../types';
+import type { MaintenanceRunView, MaintenanceTaskId, MaintenanceTaskView } from '../../types';
 import { Button, Card, SkeletonList } from '../ui';
-import { PluginMaintenanceControls } from './PluginMaintenanceControls';
+import { PluginMaintenanceControls, type MaintenanceScope } from './PluginMaintenanceControls';
 
 type ReadState = { kind: 'idle' | 'loading' | 'unavailable' | 'error' } | { kind: 'ready'; sources: PluginSource[] };
 type MaintenanceRead =
   | { kind: 'loading' }
   | { kind: 'unavailable' }
   | { kind: 'error' }
-  | { kind: 'ready'; task: MaintenanceTaskView | null; latest: MaintenanceRunView | null };
+  | {
+      kind: 'ready';
+      tasks: Partial<Record<MaintenanceTaskId, MaintenanceTaskView>>;
+      latest: Partial<Record<MaintenanceTaskId, MaintenanceRunView>>;
+    };
 
 const PLUGIN_TASK_ID = 'pluginCatalogCheck' as const;
+/** 三类插件检查各自是独立的自动维护任务（互不混入口或历史）。 */
+const SCOPES: ReadonlyArray<readonly [MaintenanceScope, MaintenanceTaskId]> = [
+  ['nativeDirectory', 'pluginCatalogCheck'],
+  ['magpieCatalog', 'magpiePluginCheck'],
+  ['magpieInstalled', 'installedScriptCheck'],
+];
 
 const FEED_NAMES = {
   official: 'A2A 官方目录',
@@ -76,11 +86,18 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
       const res = await api.getMaintenanceOverview({ limit: 1 });
       if (!mounted.current) return;
       const data = res?.data;
-      const task = (data?.tasks ?? []).find(
-        (row): row is MaintenanceTaskView => !!row && row.id === PLUGIN_TASK_ID,
-      ) ?? null;
-      const latest = data?.latest?.[PLUGIN_TASK_ID] ?? null;
-      setMaintenance({ kind: 'ready', task, latest });
+      const tasks: Partial<Record<MaintenanceTaskId, MaintenanceTaskView>> = {};
+      for (const row of data?.tasks ?? []) {
+        if (row && (row.id === 'pluginCatalogCheck' || row.id === 'magpiePluginCheck' || row.id === 'installedScriptCheck')) {
+          tasks[row.id] = row;
+        }
+      }
+      const latest: Partial<Record<MaintenanceTaskId, MaintenanceRunView>> = {};
+      for (const [, taskId] of SCOPES) {
+        const run = data?.latest?.[taskId];
+        if (run) latest[taskId] = run;
+      }
+      setMaintenance({ kind: 'ready', tasks, latest });
     } catch (error) {
       if (!mounted.current) return;
       const status = error && typeof error === 'object' && 'status' in error
@@ -96,7 +113,8 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
   // 检查执行中时轻量轮询，跑完后自动转为最新结果（页面不可见时不请求）。
   useEffect(() => {
     if (maintenance.kind !== 'ready') return;
-    const running = maintenance.task?.running || maintenance.latest?.status === 'running';
+    const running = SCOPES.some(([, taskId]) =>
+      maintenance.tasks[taskId]?.running || maintenance.latest[taskId]?.status === 'running');
     if (!running) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void loadMaintenance();
@@ -121,8 +139,42 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
   }
 
   const ready = maintenance.kind === 'ready' ? maintenance : null;
-  const task = ready?.task ?? null;
-  const latest = ready?.latest ?? null;
+  const task = ready?.tasks[PLUGIN_TASK_ID] ?? null;
+  const latest = ready?.latest[PLUGIN_TASK_ID] ?? null;
+  const outcomeOf = (status: string, failed: number): 'success' | 'failure' | 'partial' | 'skipped' | 'interrupted' | 'running' => {
+    if (status === 'completed') return failed > 0 ? 'failure' : 'success';
+    if (status === 'partial') return 'partial';
+    if (status === 'failed') return 'failure';
+    if (status === 'skipped') return 'skipped';
+    if (status === 'interrupted') return 'interrupted';
+    return 'running';
+  };
+  const preferences: Partial<Record<MaintenanceScope, { enabled: boolean; schedule: string; nextAt?: string }>> = {};
+  const results: Partial<Record<MaintenanceScope, { outcome: 'success' | 'failure' | 'partial' | 'skipped' | 'interrupted' | 'running'; at: string }>> = {};
+  const actions: Partial<Record<MaintenanceScope, { setEnabled: (enabled: boolean) => void; pending: boolean }>> = {};
+  if (ready) {
+    for (const [scope, taskId] of SCOPES) {
+      const scopeTask = ready.tasks[taskId];
+      const run = ready.latest[taskId];
+      if (scopeTask) {
+        preferences[scope] = {
+          enabled: scopeTask.enabled,
+          schedule: t('每 {{n}} 分钟', { n: scopeTask.interval }),
+          nextAt: isoOrUndefined(scopeTask.nextRunAt),
+        };
+        actions[scope] = {
+          setEnabled: (enabled: boolean) => { void setAutoEnabled(taskId, enabled); },
+          pending: actionBusy || scopeTask.running,
+        };
+      }
+      if (run) {
+        results[scope] = {
+          outcome: outcomeOf(run.status, run.failed),
+          at: new Date(run.startedAt).toISOString(),
+        };
+      }
+    }
+  }
 
   async function runCheck() {
     if (actionBusy) return;
@@ -144,12 +196,12 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
     }
   }
 
-  async function setAutoEnabled(enabled: boolean) {
+  async function setAutoEnabled(taskId: MaintenanceTaskId, enabled: boolean) {
     if (actionBusy) return;
     setActionBusy(true);
     setActionError('');
     try {
-      await api.patchScheduledTask(PLUGIN_TASK_ID, { enabled });
+      await api.patchScheduledTask(taskId, { enabled });
       if (mounted.current) await loadMaintenance();
     } catch (error) {
       if (mounted.current) setActionError(error instanceof Error ? error.message : String(error));
@@ -240,27 +292,11 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
         {actionNotice && <p role="status">{actionNotice}</p>}
         {actionError && <p role="alert">{actionError}</p>}
         <PluginMaintenanceControls
-          preferences={task ? {
-            nativeDirectory: {
-              enabled: task.enabled,
-              schedule: t('每 {{n}} 分钟', { n: task.interval }),
-              nextAt: isoOrUndefined(task.nextRunAt),
-            },
-          } : undefined}
-          results={latest ? {
-            nativeDirectory: {
-              outcome: latest.failed > 0 ? 'failure' : 'success',
-              at: new Date(latest.startedAt).toISOString(),
-            },
-          } : undefined}
-          actions={task ? {
-            nativeDirectory: {
-              setEnabled: (enabled: boolean) => { void setAutoEnabled(enabled); },
-              pending: actionBusy || task.running,
-            },
-          } : undefined}
+          preferences={ready ? preferences : undefined}
+          results={ready ? results : undefined}
+          actions={ready ? actions : undefined}
         />
-        <p>{t('Magpie 插件目录与已安装版本检查不在自动维护范围内；相关证据可在插件兼容性页查看。')}</p>
+        <p>{t('原生目录检查、喜鹊清单刷新、已安装脚本更新检查是三项独立的自动维护任务，可在自动维护页查看每次执行结果；插件兼容性页只展示历史证据。')}</p>
         <Link to={PLUGIN_PAGES.compatibility + '?ecosystem=magpie'}>{t('查看喜鹊插件证据')}</Link>
       </div>
     </section>

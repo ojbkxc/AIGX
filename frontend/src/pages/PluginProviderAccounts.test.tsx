@@ -135,7 +135,7 @@ describe('plugin provider accounts', () => {
     if (match) {
       const row = (await screen.findByText(newId)).closest('li')!;
       expect(within(row).getByRole('link', { name: '查看此账号的模型' }).getAttribute('href'))
-        .toBe(`/channels?tab=plugin-accounts&account=${pendingId}&fromProvider=${newId}`);
+        .toBe(`/model-manage?tab=review&account=${pendingId}&fromProvider=${newId}`);
     } else {
       expect(screen.queryByText('账号已关联模型目录，尚未完成授权登录。')).toBeNull();
     }
@@ -183,7 +183,7 @@ describe('plugin provider accounts', () => {
     const updatedRow = within((await screen.findByText(activeId)).closest('li')!);
     if (outcome === 'ok') {
       expect(updatedRow.getByRole('link', { name: '查看此账号的模型' }).getAttribute('href'))
-        .toBe(`/channels?tab=plugin-accounts&account=${targetId}&fromProvider=${activeId}`);
+        .toBe(`/model-manage?tab=review&account=${targetId}&fromProvider=${activeId}`);
       expect(updatedRow.queryByRole('button', { name: action })).toBeNull();
     } else {
       expect(updatedRow.queryByRole('link', { name: '查看此账号的模型' })).toBeNull();
@@ -276,7 +276,7 @@ describe('plugin provider accounts', () => {
     expect(within(row).getByText(/当前页面不支持此登录方式/)).toBeTruthy();
     expect(screen.queryByText('secret-unsupported-payload')).toBeNull();
     expect(screen.getByRole('link', { name: '查看此账号的模型' }).getAttribute('href'))
-      .toBe('/channels?tab=plugin-accounts&account=' + disabledId + '&fromProvider=' + activeId);
+      .toBe('/model-manage?tab=review&account=' + disabledId + '&fromProvider=' + activeId);
     expect(screen.getByRole('button', { name: '续期' })).toBeTruthy();
   });
 
@@ -301,7 +301,7 @@ describe('plugin provider accounts', () => {
       account(pendingId, 'tenant-a', { login_session: sessionWith('__proto__', 'Reserved secret label') }),
     ] })));
     render(<PluginProviderAccounts />);
-    expect(await screen.findByText('无法读取插件账号。')).toBeTruthy();
+    expect(await screen.findByText('无法读取账号。')).toBeTruthy();
     expect(screen.queryByText('Reserved secret label')).toBeNull();
   });
 
@@ -321,7 +321,7 @@ describe('plugin provider accounts', () => {
       await screen.findByText('正在查看指定账号。');
       expect(!!screen.queryByText(activeId)).toBe(valid);
       expect(screen.queryByText(pendingId)).toBeNull();
-      expect(!!screen.queryByText('无法唯一确认关联的插件账号。')).toBe(!valid);
+      expect(!!screen.queryByText('无法唯一确认关联的账号。')).toBe(!valid);
     } finally { window.history.replaceState({}, '', url); }
   });
 
@@ -442,7 +442,7 @@ describe('plugin provider accounts', () => {
     vi.stubGlobal('fetch', fetch);
     render(<PluginProviderAccounts />);
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
-    expect(screen.getByText('无法读取插件账号。')).toBeTruthy();
+    expect(screen.getByText('无法读取账号。')).toBeTruthy();
   });
 
   it('drives server-side login form submit, poll and authorized outcomes', async () => {

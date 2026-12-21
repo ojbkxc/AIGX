@@ -16,37 +16,55 @@ import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import { useToast } from '../components/Toast';
-import { Button } from '../components/ui';
+import { Button, Modal } from '../components/ui';
 import { submittedValues } from '../components/plugins/taskFormValues';
 import {
+  activateTaskPluginDraftVersion,
   clearTaskJobRuns,
   createTaskJob,
   deleteTaskJob,
+  deleteTaskPluginDraft,
+  deleteTaskPluginDraftVersion,
   duplicateTaskJob,
+  exportTaskJobTemplate,
+  exportTaskPlugin,
   getTaskJobsPayload,
+  getTaskPluginDraft,
   getTaskPluginsPayload,
+  importTaskPluginDraft,
   listTaskJobRuns,
+  parseTaskPluginScript,
   patchTaskJob,
   previewTaskCron,
   runTaskJob,
   stopTaskJob,
   triggerTaskJobAction,
   updateTaskJob,
+  updateTaskPluginDraft,
+  validateTaskJobTemplate,
   type TaskExecutionOutcome,
   type TaskJob,
   type TaskJobRun,
+  type TaskJobTemplate,
   type TaskPlugin,
   type TaskPluginAction,
+  type TaskPluginDraft,
+  type TaskPluginInstallState,
   type TaskPluginsPayload,
 } from '../api/taskPlugins';
+import ScheduledDraftVersionsDialog from './scheduled/ScheduledDraftVersionsDialog';
+import ScheduledExportDialog, { type ExportDialogState } from './scheduled/ScheduledExportDialog';
 import ScheduledJobConfigDialog, { type CronPreviewState } from './scheduled/ScheduledJobConfigDialog';
 import ScheduledJobDeleteDialog from './scheduled/ScheduledJobDeleteDialog';
 import ScheduledJobHistoryDialog from './scheduled/ScheduledJobHistoryDialog';
 import ScheduledJobsTable from './scheduled/ScheduledJobsTable';
 import ScheduledPluginsTab from './scheduled/ScheduledPluginsTab';
+import ScheduledScriptDialog, { type ScriptEditorState } from './scheduled/ScheduledScriptDialog';
 import {
+  availabilityReason,
   createDraftFromJob,
   createDraftFromPlugin,
+  createDraftFromTemplate,
   errorMessageOf,
   filterScheduledJobs,
   formatTaskDateTime,
@@ -61,6 +79,18 @@ import './scheduled/scheduledPage.css';
 
 const EMPTY_PLUGINS: TaskPlugin[] = [];
 const EMPTY_JOBS: TaskJob[] = [];
+const EMPTY_DRAFTS: TaskPluginDraft[] = [];
+const EMPTY_INSTALLS: TaskPluginInstallState[] = [];
+
+function readFileText(file: File): Promise<string> {
+  if (typeof file.text === 'function') return file.text();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read file'));
+    reader.readAsText(file);
+  });
+}
 
 function failedOutcome(message: string): TaskExecutionOutcome {
   return {
@@ -114,6 +144,21 @@ export function ScheduledTasksPage(): JSX.Element {
   const [runsLoading, setRunsLoading] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<TaskJob | null>(null);
 
+  // 任务插件草稿：导入/编辑脚本、版本管理、导出、删除
+  const [scriptEditor, setScriptEditor] = useState<ScriptEditorState | null>(null);
+  const [scriptParsing, setScriptParsing] = useState(false);
+  const [scriptParseError, setScriptParseError] = useState<string | null>(null);
+  const [scriptParsed, setScriptParsed] = useState<TaskPlugin | null>(null);
+  const [scriptSaving, setScriptSaving] = useState(false);
+  const [versionsDraftId, setVersionsDraftId] = useState<string | null>(null);
+  const [versionsBusy, setVersionsBusy] = useState(false);
+  const [exportDialog, setExportDialog] = useState<ExportDialogState | null>(null);
+  const [draftDeleteTarget, setDraftDeleteTarget] = useState<TaskPluginDraft | null>(null);
+  const [busyDraftId, setBusyDraftId] = useState('');
+  const [templateBusy, setTemplateBusy] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
+  const templateInputRef = useRef<HTMLInputElement | null>(null);
+
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -147,6 +192,12 @@ export function ScheduledTasksPage(): JSX.Element {
   }, [load]);
 
   const pluginList = payload?.plugins ?? EMPTY_PLUGINS;
+  const draftList = payload?.drafts ?? EMPTY_DRAFTS;
+  const installList = payload?.installs ?? EMPTY_INSTALLS;
+  const versionsDraft = useMemo(
+    () => (versionsDraftId ? draftList.find((item) => item.id === versionsDraftId) ?? null : null),
+    [draftList, versionsDraftId],
+  );
 
   const pluginMap = useMemo(() => new Map(pluginList.map((item) => [item.id, item] as const)), [pluginList]);
   const enabledPlugins = useMemo(
@@ -223,6 +274,35 @@ export function ScheduledTasksPage(): JSX.Element {
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [draft, draftCron, draftTimezone, t, lang]);
 
+  // 脚本编辑器打开时 300ms 防抖调用只读 `/api/task-plugins/parse` 预览头部校验。
+  const editorScript = scriptEditor?.script ?? '';
+  useEffect(() => {
+    if (!scriptEditor) return undefined;
+    if (!editorScript.trim()) {
+      setScriptParsed(null);
+      setScriptParseError(null);
+      setScriptParsing(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setScriptParsing(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await parseTaskPluginScript(editorScript);
+        if (cancelled) return;
+        setScriptParsed(res.plugin);
+        setScriptParseError(null);
+      } catch (cause) {
+        if (cancelled) return;
+        setScriptParsed(null);
+        setScriptParseError(errorMessageOf(cause));
+      } finally {
+        if (!cancelled) setScriptParsing(false);
+      }
+    }, 300);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [scriptEditor, editorScript]);
+
   const openNewJob = () => {
     if (enabledPlugins.length === 0) {
       toast(t('请先在「任务插件」中安装或启用定时任务插件'), 'warning');
@@ -230,19 +310,237 @@ export function ScheduledTasksPage(): JSX.Element {
       return;
     }
     setActionOutcome(null);
+    setTemplateNotice(null);
     setDraft(createDraftFromPlugin(enabledPlugins[0]));
   };
 
   const openConfigure = (job: TaskJob) => {
     setActionOutcome(null);
+    setTemplateNotice(null);
     setDraft(createDraftFromJob(job, pluginMap.get(job.pluginId)));
   };
 
   const openCreateForPlugin = (plugin: TaskPlugin) => {
     setActiveTab('jobs');
     setActionOutcome(null);
+    setTemplateNotice(null);
     setDraft(createDraftFromPlugin(plugin));
   };
+
+  // --- 停用草稿：导入 / 编辑 / 版本 / 导出 / 删除 ---
+  const openImportScript = () => {
+    setScriptParsed(null);
+    setScriptParseError(null);
+    setScriptParsing(false);
+    setScriptEditor({ mode: 'import', id: null, revision: null, script: '' });
+  };
+
+  const openEditDraft = (draft: TaskPluginDraft) => void (async () => {
+    setBusyDraftId(draft.id);
+    try {
+      const detail = await getTaskPluginDraft(draft.id);
+      setScriptParsed(null);
+      setScriptParseError(null);
+      setScriptParsing(false);
+      setScriptEditor({
+        mode: 'edit',
+        id: detail.id,
+        revision: detail.revision,
+        script: detail.rawScript ?? '',
+      });
+    } catch (cause) {
+      toast(errorMessageOf(cause), 'error');
+    } finally {
+      setBusyDraftId('');
+    }
+  })();
+
+  const handlePickScriptFile = (file: File) => {
+    void readFileText(file).then((text) => {
+      setScriptEditor((prev) => (prev ? { ...prev, script: text } : prev));
+    }).catch((cause) => toast(errorMessageOf(cause), 'error'));
+  };
+
+  const handleSaveScript = () => void (async () => {
+    if (!scriptEditor) return;
+    const current = scriptEditor;
+    setScriptSaving(true);
+    try {
+      if (current.mode === 'edit' && current.id) {
+        await updateTaskPluginDraft(current.id, current.script, current.revision ?? undefined);
+        toast(t('草稿已保存；未经插件中心审批不会运行'), 'success');
+      } else {
+        await importTaskPluginDraft(current.script);
+        toast(t('已保存为停用草稿；未经插件中心审批不会运行'), 'success');
+      }
+      setScriptEditor(null);
+      await load();
+    } catch (cause) {
+      toast(errorMessageOf(cause), 'error');
+      const status = typeof cause === 'object' && cause !== null && 'status' in cause
+        ? (cause as { status?: unknown }).status
+        : undefined;
+      if (status === 409 && current.mode === 'edit' && current.id) {
+        // 版本冲突：刷新草稿修订号，保留编辑器里的脚本内容
+        try {
+          const fresh = await getTaskPluginDraft(current.id);
+          setScriptEditor((prev) => (prev ? { ...prev, revision: fresh.revision } : prev));
+        } catch {
+          // 草稿可能已被删除；下面的 load 会刷新列表
+        }
+        await load();
+      }
+    } finally {
+      setScriptSaving(false);
+    }
+  })();
+
+  const handleActivateVersion = (draft: TaskPluginDraft, version: string) => {
+    if (versionsBusy) return;
+    setVersionsBusy(true);
+    void (async () => {
+      try {
+        await activateTaskPluginDraftVersion(draft.id, version);
+        toast(t('已切换草稿当前版本为 v{{version}}', { version }), 'success');
+        await load();
+      } catch (cause) {
+        toast(errorMessageOf(cause), 'error');
+      } finally {
+        setVersionsBusy(false);
+      }
+    })();
+  };
+
+  const handleDeleteVersion = (draft: TaskPluginDraft, version: string) => {
+    if (versionsBusy) return;
+    setVersionsBusy(true);
+    void (async () => {
+      try {
+        await deleteTaskPluginDraftVersion(draft.id, version);
+        toast(t('已删除草稿版本 v{{version}}', { version }), 'success');
+        await load();
+      } catch (cause) {
+        toast(errorMessageOf(cause), 'error');
+      } finally {
+        setVersionsBusy(false);
+      }
+    })();
+  };
+
+  const handleExportDraft = (draft: TaskPluginDraft, version?: string) => void (async () => {
+    setBusyDraftId(draft.id);
+    try {
+      const res = version === undefined
+        ? await exportTaskPlugin(draft.id)
+        : await exportTaskPlugin(draft.id, version);
+      setExportDialog({
+        title: t('导出任务脚本'),
+        filename: res.filename,
+        content: res.content,
+        meta: `v${res.version} · sha256 ${res.sha256.slice(0, 16)}${res.draft ? ` · ${t('停用草稿')}` : ''}`,
+        notice: res.draft
+          ? t('仅导出草稿脚本头部与脚本体；不含任务参数、密钥与运行结果。草稿未经审批不会运行。')
+          : t('仅导出脚本头部与脚本体；不含任务参数、密钥与运行结果。'),
+      });
+    } catch (cause) {
+      toast(errorMessageOf(cause), 'error');
+    } finally {
+      setBusyDraftId('');
+    }
+  })();
+
+  const handleExportPlugin = (plugin: TaskPlugin) => void (async () => {
+    try {
+      const res = await exportTaskPlugin(plugin.id);
+      setExportDialog({
+        title: t('导出任务脚本'),
+        filename: res.filename,
+        content: res.content,
+        meta: `v${res.version} · sha256 ${res.sha256.slice(0, 16)}`,
+        notice: t('仅导出脚本头部与脚本体；不含任务参数、密钥与运行结果。'),
+      });
+    } catch (cause) {
+      toast(errorMessageOf(cause), 'error');
+    }
+  })();
+
+  const confirmDeleteDraft = () => {
+    if (!draftDeleteTarget) return;
+    const target = draftDeleteTarget;
+    setDraftDeleteTarget(null);
+    void (async () => {
+      setBusyDraftId(target.id);
+      try {
+        await deleteTaskPluginDraft(target.id);
+        toast(t('已删除草稿「{{name}}」', { name: target.name || target.id }), 'success');
+        await load();
+      } catch (cause) {
+        toast(errorMessageOf(cause), 'error');
+      } finally {
+        setBusyDraftId('');
+      }
+    })();
+  };
+
+  // --- 调度模板：导出 / 导入预填停用草稿 ---
+  const handleExportTemplate = (job: TaskJob) => void (async () => {
+    setBusyJobId(job.id);
+    try {
+      const res = await exportTaskJobTemplate(job.id);
+      setExportDialog({
+        title: t('导出调度模板'),
+        filename: res.filename,
+        content: res.content,
+        meta: t('调度模板 schema {{schema}}', { schema: res.template.schema ?? 1 }),
+        notice: t('调度模板只包含 Cron、时区、超时与插件身份；不含任务参数、密钥、运行结果或历史。'),
+      });
+    } catch (cause) {
+      toast(errorMessageOf(cause), 'error');
+    } finally {
+      setBusyJobId('');
+    }
+  })();
+
+  const handleTemplateFile = (file: File) => void (async () => {
+    setTemplateBusy(true);
+    try {
+      const text = await readFileText(file);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error(t('调度模板不是有效的 JSON 文件'));
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        throw new Error(t('调度模板必须是 JSON 对象'));
+      }
+      const res = await validateTaskJobTemplate(parsed as TaskJobTemplate);
+      const plugin = pluginMap.get(res.draft.pluginId);
+      let notice: string | null = null;
+      if (res.plugin.state !== 'ready') {
+        // 直接采用后端判定的可用性状态（未安装 / 已停用 / 运行器未就绪）
+        notice = t('模板指向的任务插件当前不可用：{{state}}。已预填停用草稿；插件可用且经插件中心审批前不能保存或运行。', {
+          state: t(availabilityReason(res.plugin.state)),
+        });
+        toast(notice, 'warning');
+      } else if (res.versionMismatch) {
+        notice = t('模板记录的插件版本 {{expected}} 与当前启用版本 {{actual}} 不一致；已按当前可用插件预填停用草稿。', {
+          expected: res.template.pluginVersion || '—',
+          actual: res.plugin.version || '—',
+        });
+        toast(notice, 'warning');
+      }
+      setActiveTab('jobs');
+      setActionOutcome(null);
+      setTemplateNotice(notice);
+      // 模板导入只预填停用草稿（enabled:false），不会直接创建或运行任务
+      setDraft(createDraftFromTemplate(res.draft, plugin));
+    } catch (cause) {
+      toast(errorMessageOf(cause), 'error');
+    } finally {
+      setTemplateBusy(false);
+    }
+  })();
 
   const persistDraft = async (current: TaskJobDraft): Promise<TaskJob> => {
     const plugin = pluginMap.get(current.pluginId);
@@ -455,6 +753,27 @@ export function ScheduledTasksPage(): JSX.Element {
                   ))}
                 </select>
               ) : null}
+              <input
+                ref={templateInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="scheduled-file-input"
+                aria-label={t('导入调度模板文件')}
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = '';
+                  if (file) handleTemplateFile(file);
+                }}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                loading={templateBusy}
+                title={t('导入调度模板只预填停用草稿，不执行脚本')}
+                onClick={() => templateInputRef.current?.click()}
+              >
+                {t('导入模板')}
+              </Button>
               <Button size="sm" onClick={openNewJob}>{t('新建任务')}</Button>
             </>
           ) : (
@@ -470,10 +789,10 @@ export function ScheduledTasksPage(): JSX.Element {
               <Link className="btn btn-outline btn-sm" to="/plugins?rail=scheduled">{t('安装任务插件')}</Link>
               <Button
                 size="sm"
-                disabled
-                title={t('AIGX 不支持在线编写脚本任务；任务插件需经插件中心审批安装')}
+                title={t('导入单文件任务脚本为停用草稿；不会安装、审批或运行')}
+                onClick={openImportScript}
               >
-                {t('编写脚本任务')}
+                {t('导入任务脚本')}
               </Button>
             </>
           )}
@@ -518,6 +837,7 @@ export function ScheduledTasksPage(): JSX.Element {
           <ScheduledJobsTable
             jobs={filteredJobs}
             pluginMap={pluginMap}
+            installs={installList}
             proxySupported={proxySupported}
             busyJobId={busyJobId}
             onToggle={handleToggle}
@@ -527,12 +847,14 @@ export function ScheduledTasksPage(): JSX.Element {
             onHistory={(job) => void openHistory(job)}
             onDuplicate={handleDuplicate}
             onDelete={setDeleteTarget}
+            onExportTemplate={handleExportTemplate}
             onProxyChange={handleProxyChange}
           />
         )
       ) : (
         <ScheduledPluginsTab
           plugins={pluginList}
+          drafts={draftList}
           payload={payload}
           status={pluginStatus}
           onStatusChange={setPluginStatus}
@@ -540,6 +862,13 @@ export function ScheduledTasksPage(): JSX.Element {
           jobCounts={jobCounts}
           onCreateJob={openCreateForPlugin}
           onRefresh={() => void load()}
+          onImportScript={openImportScript}
+          onEditDraft={openEditDraft}
+          onManageVersions={(draft) => setVersionsDraftId(draft.id)}
+          onExportDraft={(draft) => handleExportDraft(draft)}
+          onDeleteDraft={setDraftDeleteTarget}
+          onExportPlugin={handleExportPlugin}
+          busyDraftId={busyDraftId}
         />
       )}
 
@@ -547,6 +876,7 @@ export function ScheduledTasksPage(): JSX.Element {
         draft={draft}
         draftPlugin={draftPlugin}
         enabledPlugins={enabledPlugins}
+        templateNotice={templateNotice}
         proxySupported={proxySupported}
         cronPreview={cronPreview}
         saving={saving}
@@ -557,12 +887,13 @@ export function ScheduledTasksPage(): JSX.Element {
           const next = pluginMap.get(pluginId);
           if (next) {
             setActionOutcome(null);
+            setTemplateNotice(null);
             setDraft(createDraftFromPlugin(next));
           }
         }}
         onTriggerAction={handleTriggerAction}
         onSave={() => void handleSaveDraft()}
-        onClose={() => setDraft(null)}
+        onClose={() => { setDraft(null); setTemplateNotice(null); }}
       />
 
       <ScheduledJobHistoryDialog
@@ -579,6 +910,58 @@ export function ScheduledTasksPage(): JSX.Element {
         onClose={() => setDeleteTarget(null)}
         onConfirm={confirmDelete}
       />
+
+      <ScheduledScriptDialog
+        editor={scriptEditor}
+        parsing={scriptParsing}
+        parseError={scriptParseError}
+        parsed={scriptParsed}
+        saving={scriptSaving}
+        onChangeScript={(script) => setScriptEditor((prev) => (prev ? { ...prev, script } : prev))}
+        onPickFile={handlePickScriptFile}
+        onSave={handleSaveScript}
+        onClose={() => { if (!scriptSaving) setScriptEditor(null); }}
+      />
+
+      <ScheduledDraftVersionsDialog
+        draft={versionsDraft}
+        busy={versionsBusy}
+        onActivate={handleActivateVersion}
+        onDelete={handleDeleteVersion}
+        onExport={(draft, version) => void handleExportDraft(draft, version)}
+        onClose={() => { if (!versionsBusy) setVersionsDraftId(null); }}
+      />
+
+      <ScheduledExportDialog
+        state={exportDialog}
+        onClose={() => setExportDialog(null)}
+      />
+
+      <Modal
+        open={draftDeleteTarget !== null}
+        onClose={() => setDraftDeleteTarget(null)}
+        title={t('删除脚本草稿')}
+        size="sm"
+        footer={(
+          <>
+            <Button variant="outline" onClick={() => setDraftDeleteTarget(null)}>{t('取消')}</Button>
+            <Button variant="danger" onClick={confirmDeleteDraft}>{t('确认删除')}</Button>
+          </>
+        )}
+      >
+        {draftDeleteTarget ? (
+          <div className="scheduled-delete-body">
+            <p style={{ margin: 0, fontSize: '0.85rem', lineHeight: 1.6 }}>
+              {t('将删除草稿「{{name}}」及其全部版本，此操作不可撤销。', {
+                name: draftDeleteTarget.name || draftDeleteTarget.id,
+              })}
+            </p>
+            <p className="scheduled-hint">
+              {t('删除草稿不会影响插件中心已审批启用的插件，也不会删除已创建的任务实例。')}
+            </p>
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }

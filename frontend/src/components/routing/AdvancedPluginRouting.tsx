@@ -30,7 +30,7 @@ function Controls({adapter}:{adapter:AdvancedAdapter}) {
     catch {setMessage('提交未确认。请重新读取，不会自动重试。');}
     finally {lock.current=false;setBusy(false);}
   }
-  return <fieldset disabled={busy}><legend>{t('插件账号池与粘滞绑定')}</legend>
+  return <fieldset disabled={busy}><legend>{t('账号池与粘滞绑定')}</legend>
     <p>{t('时区')}：{state.timezone}</p>
     {state.pools.map(p=><section key={p.id}><h5>{p.name}</h5><p>{p.provider} · {t('可用时段')}：{p.period}</p>
       <label><input type="checkbox" checked={draft?.kind==='pool' && draft.id===p.id?draft.autoInclude:p.autoInclude} onChange={e=>setDraft({kind:'pool',id:p.id,autoInclude:e.target.checked,fallback:draft?.kind==='pool' && draft.id===p.id?draft.fallback:p.fallback})}/>{t('按提供商自动纳入')}</label>

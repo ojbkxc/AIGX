@@ -38,6 +38,9 @@ struct UpdateRequest {
     /// `null` (or a blank trimmed value) clears the admin display label.
     #[serde(default)]
     label: Option<String>,
+    /// Omitted leaves the admin custom group untouched; `null`/blank clears it.
+    #[serde(default)]
+    group: Option<String>,
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -533,6 +536,56 @@ pub(crate) async fn get(
     {
         run(state, move |accounts| {
             Ok(serde_json::json!({"account": accounts.get(&id, now_ms())?}))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = id;
+        Err(unavailable())
+    }
+}
+
+/// Provider-account balance/usage query (batch form).
+///
+/// AIGX provider plugins do not expose a usage/balance RPC yet, so the
+/// contract is an explicit `supported: false` answer — never a fabricated 0.
+pub(crate) async fn usage(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        run(state, |accounts| {
+            let rows = accounts.list(now_ms())?;
+            Ok(serde_json::json!({
+                "supported": false,
+                "reason": "provider_usage_query_unsupported",
+                "account_count": rows.len(),
+                "results": [],
+            }))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    Err(unavailable())
+}
+
+/// Per-account balance/usage query; explicit `supported: false` while the
+/// provider plugin runtime exposes no usage RPC.
+pub(crate) async fn account_usage(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        run(state, move |accounts| {
+            let account = accounts.get(&id, now_ms())?;
+            Ok(serde_json::json!({
+                "account_id": account.id(),
+                "supported": false,
+                "reason": "provider_usage_query_unsupported",
+            }))
         })
         .await
     }
@@ -1130,6 +1183,7 @@ pub(crate) async fn update(
                     expected_revision: input.expected_revision,
                     actor,
                     label: input.label,
+                    group: input.group,
                 },
                 now_ms(),
             )?;

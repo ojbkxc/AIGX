@@ -1,15 +1,18 @@
 import { useTranslation } from 'react-i18next';
-import type { TaskJob, TaskPlugin } from '../../api/taskPlugins';
+import type { TaskJob, TaskPlugin, TaskPluginInstallState } from '../../api/taskPlugins';
 import { Badge, Button, Select, Switch } from '../../components/ui';
 import {
+  availabilityReason,
   formatTaskDateTime,
   formatTaskDuration,
   jobStatusKind,
+  pluginAvailabilityOf,
 } from './scheduledUtils';
 
 export type ScheduledJobsTableProps = {
   jobs: readonly TaskJob[];
   pluginMap: ReadonlyMap<string, TaskPlugin>;
+  installs: readonly TaskPluginInstallState[];
   proxySupported: boolean;
   busyJobId: string;
   onToggle: (job: TaskJob, enabled: boolean) => void;
@@ -19,6 +22,7 @@ export type ScheduledJobsTableProps = {
   onHistory: (job: TaskJob) => void;
   onDuplicate: (job: TaskJob) => void;
   onDelete: (job: TaskJob) => void;
+  onExportTemplate: (job: TaskJob) => void;
   /** Only used when the deployment reports `proxy_supported=true` (never on AIGX today). */
   onProxyChange?: (job: TaskJob, proxyId: string) => void;
 };
@@ -30,6 +34,7 @@ export type ScheduledJobsTableProps = {
 export default function ScheduledJobsTable({
   jobs,
   pluginMap,
+  installs,
   proxySupported,
   busyJobId,
   onToggle,
@@ -39,6 +44,7 @@ export default function ScheduledJobsTable({
   onHistory,
   onDuplicate,
   onDelete,
+  onExportTemplate,
   onProxyChange,
 }: ScheduledJobsTableProps): JSX.Element {
   const { t, i18n } = useTranslation();
@@ -68,8 +74,12 @@ export default function ScheduledJobsTable({
         <tbody>
           {jobs.map((job) => {
             const plugin = pluginMap.get(job.pluginId);
-            const pluginAvailable = Boolean(plugin && plugin.enabled !== false);
-            const kind = jobStatusKind(job.lastStatus);
+            const availability = pluginAvailabilityOf(job.pluginId, pluginMap, installs);
+            const pluginAvailable = availability === 'ready';
+            const unavailableReason = availability === 'ready'
+              ? ''
+              : t(availabilityReason(availability));
+            const kind = jobStatusKind(job.lastStatus, job.lastFailureCode);
             const running = kind === 'running';
             const busy = busyJobId === job.id;
             const summaryEntries = Object.entries(job.statusSummary || {});
@@ -80,11 +90,13 @@ export default function ScheduledJobsTable({
                     <div className="scheduled-job-head">
                       <span className="scheduled-job-name">{job.name}</span>
                       <Badge tone="neutral">{plugin?.name || job.pluginId}</Badge>
-                      {!plugin ? (
-                        <Badge tone="warning">{t('插件未安装')}</Badge>
-                      ) : plugin.enabled === false ? (
-                        <Badge tone="neutral">{t('插件已停用')}</Badge>
-                      ) : null}
+                      {availability === 'ready' ? null : (
+                        <span title={unavailableReason}>
+                          <Badge tone={availability === 'not_installed' ? 'warning' : 'neutral'}>
+                            {unavailableReason}
+                          </Badge>
+                        </span>
+                      )}
                     </div>
                     {summaryEntries.length > 0 ? (
                       <div className="scheduled-summary">
@@ -156,6 +168,14 @@ export default function ScheduledJobsTable({
                         <span className="scheduled-failed-badge" title={job.lastError || ''}>
                           <Badge tone="danger">{t('失败')}</Badge>
                         </span>
+                      ) : kind === 'stopped' ? (
+                        <span title={job.lastError || t('任务被用户停止，不会自动重跑')}>
+                          <Badge tone="neutral">{t('已停止')}</Badge>
+                        </span>
+                      ) : kind === 'uncertain' ? (
+                        <span title={job.lastError || t('结果未知：执行被中断或无法确认结果，不会自动重跑')}>
+                          <Badge tone="warning">{t('结果未知')}</Badge>
+                        </span>
                       ) : (
                         <span className="scheduled-meta">{t('尚未运行')}</span>
                       )}
@@ -166,7 +186,7 @@ export default function ScheduledJobsTable({
                     {job.lastRunAt ? (
                       <span className="scheduled-meta">{formatTaskDateTime(job.lastRunAt, lang)}</span>
                     ) : null}
-                    {kind === 'failed' && job.lastError ? (
+                    {(kind === 'failed' || kind === 'uncertain' || kind === 'stopped') && job.lastError ? (
                       <span className="scheduled-error" title={job.lastError}>{job.lastError}</span>
                     ) : null}
                   </div>
@@ -187,6 +207,7 @@ export default function ScheduledJobsTable({
                       size="xs"
                       variant={running ? 'danger' : 'outline'}
                       disabled={busy || (!running && !pluginAvailable)}
+                      title={!running && !pluginAvailable ? unavailableReason : undefined}
                       onClick={() => (running ? onStop(job) : onRun(job))}
                     >
                       {running ? t('停止') : t('运行')}
@@ -195,7 +216,7 @@ export default function ScheduledJobsTable({
                       size="xs"
                       variant="outline"
                       disabled={!plugin}
-                      title={!plugin ? t('该任务关联的插件未安装') : undefined}
+                      title={!plugin ? unavailableReason : undefined}
                       onClick={() => onConfigure(job)}
                     >
                       {t('配置')}
@@ -205,9 +226,13 @@ export default function ScheduledJobsTable({
                       size="xs"
                       variant="ghost"
                       disabled={busy || !pluginAvailable}
+                      title={!pluginAvailable ? unavailableReason : undefined}
                       onClick={() => onDuplicate(job)}
                     >
                       {t('复制')}
+                    </Button>
+                    <Button size="xs" variant="ghost" disabled={busy} onClick={() => onExportTemplate(job)}>
+                      {t('模板')}
                     </Button>
                     <Button size="xs" variant="ghost" disabled={busy} onClick={() => onDelete(job)}>
                       {t('删除')}

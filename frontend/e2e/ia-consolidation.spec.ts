@@ -106,6 +106,14 @@ test.describe('IA 整合 · 侧栏与路由', () => {
     await page.goto('/model-manage?tab=meta');
     await expect(page).toHaveURL(/\/model-manage\?tab=catalog/);
 
+    // 模型审核并入 /model-manage?tab=review：旧 /channels?tab=plugin-accounts 深链
+    // 保留 account/model/fromProvider 参数并明确提示定位失败（不落到第一条）。
+    await page.goto('/channels?tab=plugin-accounts&account=00000000-0000-4000-8000-000000000001&model=pub');
+    await expect(page).toHaveURL(/\/model-manage\?tab=review/);
+    await expect(page).toHaveURL(/account=00000000-0000-4000-8000-000000000001/);
+    await expect(page).toHaveURL(/model=pub/);
+    await expect(page.getByTestId('model-review-page')).toBeVisible();
+
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });
@@ -115,20 +123,22 @@ test.describe('IA 整合 · 供应商页', () => {
     await loginAsAdmin(page, { sessions: [] });
   });
 
-  test('/channels h1 为供应渠道，恰好 3 个 Tab 且无「网关」', async ({ page, pageErrors }) => {
+  test('/channels h1 为供应渠道，恰好 2 个 Tab 且无「网关」/「模型审核」', async ({ page, pageErrors }) => {
     await page.goto('/channels');
     await expect(gwTitle(page)).toHaveText('供应渠道');
 
-    await expect(page.getByRole('tab')).toHaveCount(3);
-    for (const name of ['供应渠道', '健康与熔断', '模型审核']) {
+    await expect(page.getByRole('tab')).toHaveCount(2);
+    for (const name of ['供应渠道', '健康与熔断']) {
       await expect(page.getByRole('tab', { name, exact: true })).toHaveCount(1);
     }
+    // 模型审核已并入 /model-manage?tab=review，不再是供应渠道页的 Tab。
+    await expect(page.getByRole('tab', { name: '模型审核', exact: true })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '账号', exact: true })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '网关' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '账号池' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '签到' })).toHaveCount(0);
 
-    // 插件账号是插件工作台自己的菜单：?tab=provider-accounts 直接渲染账号页，
+    // 账号是插件工作台自己的菜单：?tab=provider-accounts 直接渲染账号页，
     // 不经过供应渠道页壳（无「供应渠道」页头/页签）。
     await page.route(/\/api\/plugins\/provider-accounts(\?.*)?$/, (route) => {
       if (route.request().method() !== 'GET') return route.fallback();
@@ -136,7 +146,7 @@ test.describe('IA 整合 · 供应商页', () => {
     });
     await page.goto('/channels?tab=provider-accounts');
     await expect(gwTitle(page)).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: '插件账号', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '账号', exact: true })).toBeVisible();
     await expect(page.getByRole('tab', { name: '供应渠道', exact: true })).toHaveCount(0);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
@@ -183,9 +193,9 @@ test.describe('IA 整合 · 供应商页', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('供应商页无横向溢出（含 3 Tab）', async ({ page }) => {
+  test('供应商页无横向溢出（含 2 Tab）', async ({ page }) => {
     await page.goto('/channels');
-    await expect(page.getByRole('tab')).toHaveCount(3);
+    await expect(page.getByRole('tab')).toHaveCount(2);
     const overflow = await page.evaluate(() => {
       const de = document.documentElement;
       return de.scrollWidth - de.clientWidth;
@@ -248,11 +258,17 @@ test.describe('IA 整合 · 用户管理 / 系统设置 / 模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('模型管理仅显示目录；?tab=meta 回落目录；「覆盖管理」入口可开弹窗', async ({ page, pageErrors }) => {
+  test('模型管理仅显示目录；?tab=meta 回落目录；「覆盖管理」入口可开弹窗；分区可切到模型审核', async ({ page, pageErrors }) => {
     await page.goto('/model-manage');
     await expect(page.locator('.mm-layout')).toBeVisible();
     await expect(page.getByRole('tab', { name: '定价倍率' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '元信息覆盖' })).toHaveCount(0);
+
+    // 分区切换（普通 Link，不占用 role=tab）：模型目录 / 模型审核。
+    await expect(page.getByRole('link', { name: '模型目录', exact: true }))
+      .toHaveAttribute('href', '/model-manage?tab=catalog');
+    await expect(page.getByRole('link', { name: '模型审核', exact: true }))
+      .toHaveAttribute('href', '/model-manage?tab=review');
 
     // 旧 ?tab=meta 回落目录
     await page.goto('/model-manage?tab=meta');
@@ -262,6 +278,16 @@ test.describe('IA 整合 · 用户管理 / 系统设置 / 模型管理', () => {
     // 「覆盖管理」入口存在且能打开弹窗（弹窗已迁 ui/Modal，用对话框语义定位）
     await page.getByRole('button', { name: '覆盖管理' }).click();
     await expect(page.getByRole('dialog').filter({ hasText: '元信息覆盖' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog').filter({ hasText: '元信息覆盖' })).toHaveCount(0);
+
+    // 切到模型审核：账号级审核视图（静态服务器给空投影 → 明确空态而非错误）。
+    await page.getByRole('link', { name: '模型审核', exact: true }).click();
+    await expect(page).toHaveURL(/\/model-manage\?tab=review/);
+    await expect(page.getByTestId('model-review-pane')).toBeVisible();
+    await expect(page.getByText('当前筛选下没有账号模型行。')).toBeVisible();
+    // 旧版预登记/路由网络面板默认折叠，不抢首屏、也不提前拉注册表。
+    expect(await page.locator('details.mr-legacy').evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });

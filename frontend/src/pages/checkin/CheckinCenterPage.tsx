@@ -73,6 +73,14 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
 
   const selectTab = (next: CheckinTabKey) => update({ tab: next === 'center' ? null : next, account: null });
   const selectPlugin = (id: string) => update({ plugin: id || null, account: null });
+  /** 返回列表时保留当前供应商筛选（`?plugin=`），不丢筛选条件。 */
+  const listHref = (tabKey: CheckinTabKey): string => {
+    const query = new URLSearchParams();
+    if (tabKey !== 'center') query.set('tab', tabKey);
+    if (pluginParam) query.set('plugin', pluginParam);
+    const suffix = query.toString();
+    return suffix ? `/channels/checkins?${suffix}` : '/channels/checkins';
+  };
 
   const accounts = index?.accounts ?? [];
   const selected = accountId ? accounts.find(row => row.account_id === accountId) : undefined;
@@ -135,7 +143,7 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
             <div className="ck-panel-stack">
               {selected && <Card className="ck-task-panel">
                 <nav aria-label={t('返回')} className="ck-detail-back">
-                  <Link to={tab === 'center' ? '/channels/checkins' : `/channels/checkins?tab=${tab}`}>
+                  <Link to={listHref(tab)}>
                     {tab === 'records' ? t('返回签到记录') : t('返回签到中心')}
                   </Link>
                 </nav>
@@ -146,7 +154,8 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
               {/* 各 tab 恒挂载、hidden 切换：记录下钻不清掉筛选、已加载页与键盘焦点。 */}
               <div hidden={tab !== 'records' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
-                  <RecordsTab plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} visible={!selected} />
+                  <RecordsTab plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} visible={!selected}
+                    pluginContext={activePlugin} />
                 </Card>
               </div>
               <div hidden={tab !== 'center' || Boolean(selected)}>
@@ -156,7 +165,7 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
               </div>
               <div hidden={tab !== 'schedule' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
-                  <ScheduleTab index={index} scoped={scoped} />
+                  <ScheduleTab index={index} scoped={scoped} onChanged={reload} />
                 </Card>
               </div>
               <div hidden={tab !== 'makeup' || Boolean(selected)}>

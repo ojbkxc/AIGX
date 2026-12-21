@@ -59,6 +59,11 @@ test('real async batch progress shows manual handoff, filters derived status and
     if (pathname === base + '/accounts/' + manualId) {
       return route.fulfill({ json: { success: true, data: { account: manual, history: [] } } });
     }
+    if (pathname === base + '/schedules') {
+      return route.fulfill({ json: { success: true, data: {
+        mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true, schedules: [],
+      } } });
+    }
     return route.fulfill({ status: 404, json: { success: false, error: 'not found' } });
   });
 
@@ -170,6 +175,11 @@ test('explicit async start, double-confirmed stop and leaving the page never sto
           ? receipt({ id: jobId, revision: 1, total: 1, done: 0, remainingSeconds: 45 })
           : receipt({ id: jobId, revision: 3, phase: 'cancelled', total: 1, done: 0, remainingSeconds: 0 });
       return route.fulfill({ json: { success: true, data: { receipt: current } } });
+    }
+    if (request.method() === 'GET' && pathname === base + '/schedules') {
+      return route.fulfill({ json: { success: true, data: {
+        mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true, schedules: [],
+      } } });
     }
     return route.fulfill({ status: 404, json: { success: false, error: 'not found' } });
   });

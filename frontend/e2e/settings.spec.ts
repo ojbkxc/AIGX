@@ -9,10 +9,7 @@ async function openRoutingErrors(page: Page): Promise<void> {
   await expect(rail).toBeVisible();
   const expand = rail.getByRole('button', { name: '展开路由菜单' });
   if (await expand.isVisible()) await expand.click();
-  const advanced = rail.locator('details.rt-rail-advanced');
-  await expect(advanced.locator('summary')).toBeVisible();
-  if ((await advanced.getAttribute('open')) === null) await advanced.getByText('高级规则', { exact: true }).click();
-  await advanced.getByRole('button', { name: '错误处理', exact: true }).click();
+  await rail.getByRole('button', { name: '错误处理', exact: true }).click();
 }
 
 test.describe('系统设置 · 常用入口和高级分组', () => {

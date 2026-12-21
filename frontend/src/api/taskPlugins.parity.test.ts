@@ -1,11 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  activateTaskPluginDraftVersion,
+  deleteTaskPluginDraft,
+  deleteTaskPluginDraftVersion,
   duplicateTaskJob,
+  exportTaskJobTemplate,
+  exportTaskPlugin,
   getTaskJobsPayload,
+  getTaskPluginDraft,
   getTaskPluginsPayload,
+  importTaskPluginDraft,
+  parseTaskPluginScript,
   patchTaskJob,
   previewTaskCron,
   stopTaskJob,
+  updateTaskPluginDraft,
+  validateTaskJobTemplate,
 } from './taskPlugins';
 
 afterEach(() => {
@@ -41,6 +51,8 @@ describe('taskPlugins A2A parity API', () => {
     vi.stubGlobal('fetch', fetch);
     const parsed = await getTaskPluginsPayload();
     expect(parsed.plugins[0]).toMatchObject({ id: 'signin', enabled: true, notifyAllowed: false });
+    expect(parsed.drafts).toEqual([]);
+    expect(parsed.installs).toEqual([]);
     expect(parsed.store).toEqual([]);
     expect(parsed.updates).toEqual([]);
     expect(parsed.proxySupported).toBe(false);
@@ -89,5 +101,146 @@ describe('taskPlugins A2A parity API', () => {
     expect(fetch.mock.calls[0][1]).toMatchObject({ method: 'PATCH', body: JSON.stringify({ enabled: false }) });
     expect(fetch.mock.calls[1][1]).toMatchObject({ method: 'POST' });
     expect(fetch.mock.calls[2][1]).toMatchObject({ method: 'POST' });
+  });
+});
+
+const draftRow = {
+  id: 'draft-a', name: '草稿 A', description: '', version: '0.1.0', icon: '',
+  defaultCron: '0 9 * * *', defaultTimezone: 'Asia/Shanghai', defaultTimeout: 60,
+  domains: [], declaresNotify: false, declaresCaptcha: false, fields: [], actions: [],
+  statusFields: [], enabled: false, notifyAllowed: false, captchaAllowed: false,
+  source: 'draft', draft: true, approved: false, runnable: false, approvalRequired: true,
+  revision: 1, activeVersion: '0.1.0',
+  versions: [{ version: '0.1.0', revision: 1, active: true, sha256: 'ab', createdAt: 1, updatedAt: 2, updatedBy: 'admin' }],
+  createdAt: 1, updatedAt: 2, updatedBy: 'admin',
+};
+
+const exportRow = {
+  filename: 'draft-a-0.1.0.task-plugin.js', content: '/* script */', sha256: 'ab',
+  version: '0.1.0', draft: true, approvalRequired: true, runnable: false,
+};
+
+const templateRow = {
+  schema: 1, kind: 'aigx-schedule-template', pluginId: 'signin', pluginVersion: '1.0.0',
+  cronExpression: '0 9 * * *', timezone: 'Asia/Shanghai', timeoutSeconds: 60,
+};
+
+describe('task plugin drafts and schedule template API', () => {
+  it('parses task plugins through the read-only parse endpoint', async () => {
+    const fetch = vi.fn().mockResolvedValue(envelope({ plugin: pluginRow, rawScript: '/* normalized */' }));
+    vi.stubGlobal('fetch', fetch);
+    const parsed = await parseTaskPluginScript('/* raw */');
+    expect(parsed.plugin.id).toBe('signin');
+    expect(parsed.rawScript).toBe('/* normalized */');
+    expect(fetch).toHaveBeenCalledWith('/api/task-plugins/parse', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ rawScript: '/* raw */' }),
+    }));
+  });
+
+  it('imports, edits, activates and deletes drafts through draft endpoints', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(envelope({ plugin: draftRow, draft: true, approvalRequired: true, runnable: false }))
+      .mockResolvedValueOnce(envelope({ plugin: { ...draftRow, revision: 2 }, draft: true, approvalRequired: true, runnable: false }))
+      .mockResolvedValueOnce(envelope({ draft: { ...draftRow, rawScript: '/* raw */' } }))
+      .mockResolvedValueOnce(envelope({ plugin: draftRow, draft: true, approvalRequired: true, runnable: false }))
+      .mockResolvedValueOnce(envelope({ deleted: 'draft-a', draft: true }));
+    vi.stubGlobal('fetch', fetch);
+
+    const imported = await importTaskPluginDraft('/* raw */');
+    expect(imported.draft).toBe(true);
+    const updated = await updateTaskPluginDraft('draft-a', '/* raw 2 */', 1);
+    expect(updated.revision).toBe(2);
+    const detail = await getTaskPluginDraft('draft-a');
+    expect(detail.rawScript).toBe('/* raw */');
+    const activated = await activateTaskPluginDraftVersion('draft-a', '0.1.0');
+    expect(activated.approved).toBe(false);
+    await deleteTaskPluginDraft('draft-a');
+
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/api/task-plugins/import',
+      '/api/task-plugins/draft-a',
+      '/api/task-plugins/draft-a/draft',
+      '/api/task-plugins/draft-a/versions/0.1.0/activate',
+      '/api/task-plugins/draft-a',
+    ]);
+    expect(fetch.mock.calls[1][1]).toMatchObject({
+      method: 'PUT', body: JSON.stringify({ rawScript: '/* raw 2 */', expectedRevision: 1 }),
+    });
+  });
+
+  it('surfaces 409 conflicts from draft edits with the backend message', async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json(
+      { success: false, error: '草稿版本已变化，请刷新后重试' },
+      { status: 409 },
+    ));
+    vi.stubGlobal('fetch', fetch);
+    await expect(updateTaskPluginDraft('draft-a', '/* raw */', 1)).rejects.toMatchObject({
+      message: '草稿版本已变化，请刷新后重试',
+      status: 409,
+    });
+  });
+
+  it('exports a draft version and deletes a single version', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(envelope(exportRow))
+      .mockResolvedValueOnce(envelope({ plugin: draftRow, draft: true, approvalRequired: true, runnable: false }));
+    vi.stubGlobal('fetch', fetch);
+    const exported = await exportTaskPlugin('draft-a', '0.1.0');
+    expect(exported).toMatchObject({ filename: 'draft-a-0.1.0.task-plugin.js', draft: true, runnable: false });
+    await deleteTaskPluginDraftVersion('draft-a', '0.1.0');
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/api/task-plugins/draft-a/export?version=0.1.0',
+      '/api/task-plugins/draft-a/versions/0.1.0',
+    ]);
+    expect(fetch.mock.calls[1][1]).toMatchObject({ method: 'DELETE' });
+  });
+
+  it('reads the plugins payload drafts and installs', async () => {
+    const fetch = vi.fn().mockResolvedValue(envelope({
+      plugins: [pluginRow],
+      drafts: [draftRow],
+      installs: [{
+        pluginId: 'signin', state: 'disabled', disabled: true, activeVersion: '1.0.0', installedVersions: ['1.0.0'],
+      }],
+      store: [], updates: [], proxy_supported: false,
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const parsed = await getTaskPluginsPayload();
+    expect(parsed.drafts[0]).toMatchObject({ id: 'draft-a', draft: true, runnable: false });
+    expect(parsed.installs[0]).toMatchObject({ pluginId: 'signin', state: 'disabled' });
+  });
+
+  it('rejects drafts that claim to be runnable', async () => {
+    const fetch = vi.fn().mockResolvedValue(envelope({
+      plugins: [], drafts: [{ ...draftRow, runnable: true }], installs: [], store: [], updates: [],
+    }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(getTaskPluginsPayload()).rejects.toThrow('Invalid task plugin drafts');
+  });
+
+  it('exports and validates schedule templates through job endpoints', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(envelope({ filename: 'schedule-template-signin.json', content: '{}', template: templateRow }))
+      .mockResolvedValueOnce(envelope({
+        valid: true,
+        template: templateRow,
+        plugin: { pluginId: 'signin', available: true, state: 'ready', runtimeReady: true, version: '1.0.0' },
+        versionMismatch: false,
+        draft: { pluginId: 'signin', cronExpression: '0 9 * * *', timezone: 'Asia/Shanghai', timeoutSeconds: 60, enabled: false },
+      }));
+    vi.stubGlobal('fetch', fetch);
+    const exported = await exportTaskJobTemplate('job-1');
+    expect(exported.filename).toBe('schedule-template-signin.json');
+    const validated = await validateTaskJobTemplate({ pluginId: 'signin', cronExpression: '0 9 * * *' });
+    expect(validated).toMatchObject({
+      valid: true,
+      versionMismatch: false,
+      plugin: { state: 'ready', available: true },
+    });
+    expect(validated.draft.enabled).toBe(false);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/api/task-jobs/job-1/template',
+      '/api/task-jobs/template/validate',
+    ]);
   });
 });

@@ -31,7 +31,9 @@ test('default suppliers do not load the optional registry or sources; disabled i
   await page.goto('/channels?tab=accounts', { waitUntil: 'networkidle' });
   await expect(page.getByRole('tab', { name: '供应渠道', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(requested).toEqual([]);
-  await page.getByRole('tab', { name: '模型审核' }).click();
+  // 旧版预登记面板现在折叠在 /model-manage?tab=review 底部，展开后才加载注册表。
+  await page.goto('/model-manage?tab=review');
+  await page.locator('details.mr-legacy > summary').click();
   await expect(page.getByText('当前部署未启用本地账号预登记。')).toBeVisible();
   await expect(page.getByText('暂无账号预登记。')).toHaveCount(0);
   expect(requested).toEqual(['accounts']);
@@ -62,7 +64,8 @@ test('sends only selected source evidence and reloads a stale revoke without cla
     rows = [{ ...enrolled, revision: 2, status: 'revoked' }];
     return route.fulfill({ status: 409, json: { success: false } });
   });
-  await page.goto('/channels?tab=plugin-accounts');
+  await page.goto('/model-manage?tab=review');
+  await page.locator('details.mr-legacy > summary').click();
   await expect(page.getByText('暂无账号预登记。')).toBeVisible();
   expect(sourceReads).toBe(0);
   await page.getByRole('button', { name: '读取已记录的来源' }).click();
@@ -123,7 +126,8 @@ test('loads the manual draft only on demand, preserves IDs, and reconciles confl
     return route.fulfill({ status: 409, json: { success: false } });
   });
 
-  await page.goto('/channels?tab=plugin-accounts');
+  await page.goto('/model-manage?tab=review');
+  await page.locator('details.mr-legacy > summary').click();
   await expect(page.getByText('已预登记 · 未启用')).toBeVisible();
   expect(reads).toBe(0);
   await page.getByRole('button', { name: '模型草稿', exact: true }).click();
@@ -175,7 +179,8 @@ test('published alias opens its route with the source account, without modifying
     route_version: 5, runner_ready: false, channels: [],
     models: [{ public_model: alias, candidates: [candidate] }],
   } } } }));
-  await page.goto('/channels?tab=plugin-accounts&account=' + enrolled.id);
+  await page.goto('/model-manage?tab=review&account=' + enrolled.id);
+  await page.locator('details.mr-legacy > summary').click();
   await page.getByRole('button', { name: '模型草稿', exact: true }).click();
   await page.getByRole('link', { name: alias, exact: true }).click();
   await expect(page).toHaveURL(url => url.pathname === '/routing' && url.searchParams.get('model') === alias
@@ -186,7 +191,9 @@ test('published alias opens its route with the source account, without modifying
   await expect(view.getByRole('listitem').filter({ hasText: upstream })).toContainText(alias);
   await expect(view.getByRole('heading', { name: '已排除 (1)' })).toBeVisible();
   await view.getByRole('link', { name: '返回来源账号的模型' }).click();
-  await expect(page).toHaveURL(url => url.pathname === '/channels' && url.searchParams.get('account') === enrolled.id);
+  await expect(page).toHaveURL(url => url.pathname === '/model-manage' && url.searchParams.get('tab') === 'review'
+    && url.searchParams.get('account') === enrolled.id);
+  await page.locator('details.mr-legacy > summary').click();
   await expect(page.locator('.plugin-account-summary').getByText(enrolled.id, { exact: true })).toBeVisible();
   await expect(page.getByText(other.id, { exact: true })).toHaveCount(0);
   const summary = page.getByRole('table', { name: '模型审核与发布总览' });
@@ -218,7 +225,8 @@ test('shows grouped aliases, merged preflight/publication table and holds up on 
     publication_blockers: [], published: true, route_eligible: true, route_version: 4,
     published_models: [{ public_model: alias, model_id: 'm1', account_id: enrolled.id }],
   } } } }));
-  await page.goto('/channels?tab=plugin-accounts&account=' + enrolled.id);
+  await page.goto('/model-manage?tab=review&account=' + enrolled.id);
+  await page.locator('details.mr-legacy > summary').click();
   await expect(page.getByText(/这里管理账号预登记（不验证发布者签名、不保存凭据）、模型草稿审核发布与路由网络/)).toBeVisible();
   await page.getByRole('button', { name: '模型草稿', exact: true }).click();
   const panel = page.getByRole('region', { name: '模型草稿', exact: true });

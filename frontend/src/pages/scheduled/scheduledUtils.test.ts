@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { TaskJob, TaskPlugin } from '../../api/taskPlugins';
+import type { TaskJob, TaskPlugin, TaskPluginDraft, TaskPluginInstallState } from '../../api/taskPlugins';
 import {
   TASK_CRON_PRESETS,
   TASK_TIMEZONES,
+  availabilityReason,
   createDraftFromJob,
   createDraftFromPlugin,
+  createDraftFromTemplate,
+  filterDraftsByQuery,
+  pluginAvailabilityOf,
   errorMessageOf,
   filterPluginsByQuery,
   filterPluginsByStatus,
@@ -94,15 +98,19 @@ describe('format helpers', () => {
     expect(formatTaskDuration(1500)).toBe('1.5s');
   });
 
-  it('maps job and run status kinds', () => {
+  it('maps job and run status kinds, separating stopped from uncertain', () => {
     expect(jobStatusKind('running')).toBe('running');
     expect(jobStatusKind('success')).toBe('success');
     expect(jobStatusKind('succeeded')).toBe('success');
-    expect(jobStatusKind('uncertain')).toBe('failed');
+    expect(jobStatusKind('uncertain')).toBe('uncertain');
+    expect(jobStatusKind('uncertain', 'interrupted')).toBe('uncertain');
+    expect(jobStatusKind('uncertain', 'cancelled')).toBe('stopped');
     expect(jobStatusKind('error')).toBe('failed');
     expect(jobStatusKind(null)).toBe('none');
     expect(runStatusKind('running')).toBe('running');
-    expect(runStatusKind('uncertain')).toBe('failed');
+    expect(runStatusKind('uncertain')).toBe('uncertain');
+    expect(runStatusKind('uncertain', 'cancelled')).toBe('stopped');
+    expect(runStatusKind('failed')).toBe('failed');
     expect(runTriggerLabel('schedule', '定时')).toBe('定时触发');
     expect(runTriggerLabel('manual', '手动')).toBe('手动运行');
     expect(runTriggerLabel('action', '按钮 · Echo')).toBe('按钮 · Echo');
@@ -229,5 +237,112 @@ describe('filters and counts', () => {
     expect(errorMessageOf(new Error('boom'))).toBe('boom');
     expect(errorMessageOf({ message: '  ' })).toBe('操作失败，请稍后重试。');
     expect(errorMessageOf('nope')).toBe('操作失败，请稍后重试。');
+  });
+});
+
+const draft = (overrides: Partial<TaskPluginDraft> & { id: string }): TaskPluginDraft => ({
+  name: overrides.id,
+  description: '',
+  version: '0.1.0',
+  icon: '',
+  defaultCron: '0 9 * * *',
+  defaultTimezone: 'Asia/Shanghai',
+  defaultTimeout: 60,
+  domains: [],
+  declaresNotify: false,
+  declaresCaptcha: false,
+  fields: [],
+  actions: [],
+  statusFields: [],
+  enabled: false,
+  notifyAllowed: false,
+  captchaAllowed: false,
+  source: 'draft',
+  draft: true,
+  approved: false,
+  runnable: false,
+  approvalRequired: true,
+  revision: 1,
+  activeVersion: '0.1.0',
+  versions: [{
+    version: '0.1.0', revision: 1, active: true, sha256: 'ab', createdAt: 1, updatedAt: 2, updatedBy: 'admin',
+  }],
+  createdAt: 1,
+  updatedAt: 2,
+  updatedBy: 'admin',
+  ...overrides,
+});
+
+const install = (overrides: Partial<TaskPluginInstallState> & { pluginId: string }): TaskPluginInstallState => ({
+  state: 'enabled',
+  disabled: false,
+  activeVersion: '1.0.0',
+  installedVersions: ['1.0.0'],
+  ...overrides,
+});
+
+describe('plugin availability and schedule templates', () => {
+  it('distinguishes not_installed / disabled / runner_not_ready / ready without heuristics', () => {
+    const readyPlugin = plugin({ id: 'ready', runtimeReady: true });
+    const notReadyPlugin = plugin({ id: 'slow', runtimeReady: false });
+    const map = new Map([readyPlugin, notReadyPlugin].map((item) => [item.id, item] as const));
+    const installs = [
+      install({ pluginId: 'stopped', state: 'disabled', disabled: true }),
+      install({ pluginId: 'approved-only', state: 'approved' }),
+      install({ pluginId: 'enabled-broken', state: 'enabled' }),
+      install({ pluginId: 'removed', state: 'uninstalled' }),
+    ];
+    expect(pluginAvailabilityOf('ready', map, installs)).toBe('ready');
+    expect(pluginAvailabilityOf('slow', map, installs)).toBe('runner_not_ready');
+    expect(pluginAvailabilityOf('stopped', map, installs)).toBe('disabled');
+    expect(pluginAvailabilityOf('approved-only', map, installs)).toBe('disabled');
+    expect(pluginAvailabilityOf('enabled-broken', map, installs)).toBe('runner_not_ready');
+    expect(pluginAvailabilityOf('removed', map, installs)).toBe('not_installed');
+    expect(pluginAvailabilityOf('unknown', map, installs)).toBe('not_installed');
+    expect(availabilityReason('not_installed')).toBe('插件未安装');
+    expect(availabilityReason('disabled')).toBe('插件已停用');
+    expect(availabilityReason('runner_not_ready')).toBe('运行器未就绪');
+  });
+
+  it('prefills a disabled draft from a schedule template and never enables it', () => {
+    const target = plugin({
+      id: 'signin',
+      name: '每日签到',
+      defaultCron: '0 9 * * *',
+      defaultTimezone: 'Asia/Shanghai',
+      defaultTimeout: 60,
+      fields: [field({ key: 'account', type: 'text', defaultValue: 'alice' })],
+    });
+    const withPlugin = createDraftFromTemplate(
+      { pluginId: 'signin', cronExpression: '0 8 * * *', timezone: 'UTC', timeoutSeconds: 90 },
+      target,
+    );
+    expect(withPlugin.id).toBeNull();
+    expect(withPlugin.pluginId).toBe('signin');
+    expect(withPlugin.name).toBe('每日签到');
+    expect(withPlugin.cronExpression).toBe('0 8 * * *');
+    expect(withPlugin.timezone).toBe('UTC');
+    expect(withPlugin.timeoutSeconds).toBe(90);
+    expect(withPlugin.enabled).toBe(false);
+    expect(withPlugin.values).toEqual({ account: 'alice' });
+
+    const withoutPlugin = createDraftFromTemplate(
+      { pluginId: 'gone', cronExpression: '5 0 * * *', timezone: 'Asia/Tokyo', timeoutSeconds: 30 },
+      undefined,
+    );
+    expect(withoutPlugin.pluginId).toBe('gone');
+    expect(withoutPlugin.name).toBe('gone');
+    expect(withoutPlugin.enabled).toBe(false);
+    expect(withoutPlugin.values).toEqual({});
+  });
+
+  it('filters disabled drafts by name/id/description', () => {
+    const drafts = [
+      draft({ id: 'draft-a', name: '签到草稿' }),
+      draft({ id: 'draft-b', name: '监控草稿', description: '页面巡检' }),
+    ];
+    expect(filterDraftsByQuery(drafts, '').map((item) => item.id)).toEqual(['draft-a', 'draft-b']);
+    expect(filterDraftsByQuery(drafts, '巡检').map((item) => item.id)).toEqual(['draft-b']);
+    expect(filterDraftsByQuery(drafts, 'draft-a').map((item) => item.id)).toEqual(['draft-a']);
   });
 });

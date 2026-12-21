@@ -173,6 +173,7 @@ export type TaskJobMock = {
   cronExpression: string;
   timezone: string;
   timeoutSeconds: number;
+  proxyId?: string;
   enabled: boolean;
   values: Record<string, unknown>;
   savedSecrets: Record<string, boolean>;
@@ -182,6 +183,7 @@ export type TaskJobMock = {
   lastStatus: string | null;
   lastDurationMs: number | null;
   lastError: string | null;
+  lastFailureCode?: string | null;
   createdAt: number;
   updatedAt: number;
 };
@@ -639,6 +641,41 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
       if (!history) return fail(route, 404, 'route history not found');
       return ok(route, { history });
     }
+    const impactMatch = path.match(/^\/api\/plugins\/installs\/([^/]+)\/impact$/);
+    if (impactMatch && method === 'GET') {
+      const pluginId = decodeURIComponent(impactMatch[1]);
+      const bound = state.accounts.filter(account => account.provider === pluginId);
+      const aliases = new Set<string>();
+      const routes = new Map<string, { channel_id: string; name: string; accounts: Set<string> }>();
+      const models = Array.isArray(state.routeNetwork?.models) ? state.routeNetwork.models as Json[] : [];
+      for (const model of models) {
+        const publicModel = typeof model.public_model === 'string' ? model.public_model : '';
+        const candidates = Array.isArray(model.candidates) ? model.candidates as Json[] : [];
+        for (const candidate of candidates) {
+          if (candidate.plugin_id !== pluginId) continue;
+          if (publicModel) aliases.add(publicModel);
+          const channelId = typeof candidate.channel_id === 'string' ? candidate.channel_id : '';
+          const channelName = typeof candidate.channel_name === 'string' ? candidate.channel_name : '';
+          const accountId = typeof candidate.account_id === 'string' ? candidate.account_id : '';
+          if (!channelId || !channelName) continue;
+          const entry = routes.get(channelId) ?? { channel_id: channelId, name: channelName, accounts: new Set<string>() };
+          if (accountId) entry.accounts.add(accountId);
+          routes.set(channelId, entry);
+        }
+      }
+      return ok(route, {
+        plugin_id: pluginId,
+        accounts: {
+          total: bound.length,
+          eligible: bound.filter(account => account.dispatch.eligible).length,
+          ids: bound.map(account => account.id),
+        },
+        public_aliases: [...aliases].sort(),
+        routes: [...routes.values()]
+          .sort((left, right) => left.channel_id.localeCompare(right.channel_id))
+          .map(item => ({ channel_id: item.channel_id, name: item.name, account_count: item.accounts.size })),
+      });
+    }
     const installMatch = path.match(/^\/api\/plugins\/installs\/([^/]+)\/(approve|enable|disable|upgrade|rollback|uninstall)$/);
     if (installMatch && method === 'POST') {
       const pluginId = decodeURIComponent(installMatch[1]);
@@ -851,6 +888,12 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
         };
         return ok(route, { account: row });
       }
+    }
+
+    /* ── 账号模型目录投影（/model-manage?tab=review）──
+       这里是 mock 的固定空投影：真实投影由组 2 的 /api/plugins/account-catalog 提供。 */
+    if (path === '/api/plugins/account-catalog' && method === 'GET') {
+      return ok(route, { route_version: 0, runner_ready: false, accounts: [], aliases: [] });
     }
 
     /* ── 账号预登记与模型草稿/审核/发布 ── */

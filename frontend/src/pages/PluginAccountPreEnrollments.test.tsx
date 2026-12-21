@@ -126,7 +126,7 @@ describe('plugin account lifecycle', () => {
     render(<PluginAccountPreEnrollments />);
     const row = (await screen.findByText(first.id)).closest('li')!;
     const revokedRow = screen.getByText(second.id).closest('li')!;
-    expect(within(row).getByRole('link', { name: '查看关联的插件账号' }).getAttribute('href')).toBe('/channels?tab=provider-accounts&catalogAccount=' + first.id);
+    expect(within(row).getByRole('link', { name: '查看关联的账号' }).getAttribute('href')).toBe('/channels?tab=provider-accounts&catalogAccount=' + first.id);
     fireEvent.click(within(row).getByText('账号详情'));
     fireEvent.click(within(revokedRow).getByText('账号详情'));
     expect(within(row).getByText(source.archive_sha256)).toBeTruthy();
@@ -335,10 +335,10 @@ describe('account model aliases and publication overview', () => {
       const alias = 'vendor/Shared+Beta';
       const other = { ...account, id: '00000000-0000-4000-8000-00000000000a' };
       const params = new URLSearchParams({
-        tab: 'plugin-accounts', account: account.id, model: scenario === 'wrong-case' ? alias.toLowerCase() : alias,
+        tab: 'review', account: account.id, model: scenario === 'wrong-case' ? alias.toLowerCase() : alias,
       });
       if (scenario === 'duplicate-query') params.append('model', alias);
-      window.history.replaceState({}, '', '/channels?' + params);
+      window.history.replaceState({}, '', '/model-manage?' + params);
       const model = { public_model: alias, model_id: 'm1', account_id: account.id };
       const published = scenario === 'ambiguous' ? [model, { ...model, model_id: 'm2' }] : [model];
       const path = '/api/plugins/accounts/pre-enrollments';

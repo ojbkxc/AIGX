@@ -279,3 +279,59 @@
   .scheduled-dialog-grid { grid-template-columns: 1fr; }
   .scheduled-dialog-col-left { border-right: 0; border-bottom: 1px solid var(--border-color, rgba(127, 127, 127, 0.2)); }
 }
+
+/* 任务插件草稿、脚本编辑器、导出与版本管理弹窗 */
+.scheduled-plugins-filter-actions { display: flex; align-items: center; gap: 6px; }
+.scheduled-drafts-section { display: flex; flex-direction: column; gap: 8px; }
+.scheduled-drafts-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.scheduled-drafts-title { font-weight: 600; font-size: 0.85rem; }
+.scheduled-plugin-card-draft { border-style: dashed; }
+.scheduled-file-input { display: none; }
+.scheduled-file-label { cursor: pointer; }
+.scheduled-script-dialog { display: flex; flex-direction: column; gap: 10px; }
+.scheduled-script-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.scheduled-script-area {
+  width: 100%;
+  min-height: 240px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  padding: 10px;
+  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.3));
+  border-radius: 8px;
+  background: var(--bg-input, transparent);
+  color: inherit;
+}
+.scheduled-script-preview { min-height: 24px; display: flex; align-items: center; }
+.scheduled-script-parsed { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.scheduled-export-dialog { display: flex; flex-direction: column; gap: 8px; }
+.scheduled-export-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.scheduled-export-content {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.25));
+  border-radius: 8px;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.scheduled-versions { display: flex; flex-direction: column; gap: 10px; }
+.scheduled-versions-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.scheduled-versions-list { display: flex; flex-direction: column; gap: 8px; }
+.scheduled-version-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.25));
+  border-radius: 8px;
+}
+.scheduled-version-info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.scheduled-version-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.scheduled-delete-body { display: flex; flex-direction: column; gap: 8px; }

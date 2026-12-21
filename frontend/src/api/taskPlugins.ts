@@ -83,13 +83,131 @@ export type TaskJob = {
   lastStatus: string | null;
   lastDurationMs: number | null;
   lastError: string | null;
+  /** Failure classification of the latest run (`cancelled` = 已停止, others = 结果未知). */
+  lastFailureCode?: string | null;
   createdAt: number;
   updatedAt: number;
+};
+
+/** A2A-shaped **disabled draft** task plugin (never approved, never runnable). */
+export type TaskPluginDraftVersion = {
+  version: string;
+  revision: number;
+  active: boolean;
+  sha256: string;
+  createdAt: number;
+  updatedAt: number;
+  updatedBy: string;
+};
+
+export type TaskPluginDraft = {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  icon: string;
+  defaultCron: string;
+  defaultTimezone: string;
+  defaultTimeout: number;
+  domains: string[];
+  declaresNotify: boolean;
+  declaresCaptcha: boolean;
+  fields: TaskPluginField[];
+  actions: TaskPluginAction[];
+  statusFields: { key: string; label: string }[];
+  enabled: false;
+  notifyAllowed: false;
+  captchaAllowed: false;
+  source: string;
+  draft: true;
+  approved: false;
+  runnable: false;
+  approvalRequired: true;
+  revision: number;
+  activeVersion: string;
+  versions: TaskPluginDraftVersion[];
+  createdAt: number;
+  updatedAt: number;
+  updatedBy: string;
+  /** Present only on the single-draft detail endpoint. Never includes job values/secrets. */
+  rawScript?: string;
+};
+
+/** Scheduled-task install record regardless of enabled state (for availability classification). */
+export type TaskPluginInstallState = {
+  pluginId: string;
+  state: string;
+  disabled: boolean;
+  activeVersion: string | null;
+  installedVersions: string[];
+};
+
+/** Exported single-file task script (header + body only, no secrets/results). */
+export type TaskPluginExport = {
+  filename: string;
+  content: string;
+  sha256: string;
+  version: string;
+  draft: boolean;
+  approvalRequired: boolean;
+  runnable: boolean;
+};
+
+/** Schedule template: cron/timezone/timeout + plugin identity only. */
+export type TaskJobTemplate = {
+  schema?: number;
+  kind?: string;
+  pluginId: string;
+  pluginVersion?: string | null;
+  cronExpression: string;
+  timezone?: string;
+  timeoutSeconds?: number;
+};
+
+export type TaskPluginAvailabilityState =
+  | 'ready'
+  | 'runner_not_ready'
+  | 'disabled'
+  | 'not_installed';
+
+export type TaskJobTemplateValidation = {
+  valid: boolean;
+  template: TaskJobTemplate;
+  plugin: {
+    pluginId: string;
+    available: boolean;
+    state: TaskPluginAvailabilityState;
+    runtimeReady: boolean;
+    version?: string | null;
+  };
+  versionMismatch: boolean;
+  draft: {
+    pluginId: string;
+    cronExpression: string;
+    timezone: string;
+    timeoutSeconds: number;
+    enabled: false;
+  };
+};
+
+export type TaskJobTemplateExport = {
+  filename: string;
+  content: string;
+  template: TaskJobTemplate;
+};
+
+export type TaskScriptParseResult = {
+  plugin: TaskPlugin;
+  rawScript: string;
 };
 
 /** `GET /api/task-plugins` payload, keeping A2A's `{plugins, store, updates}` shape. */
 export type TaskPluginsPayload = {
   plugins: TaskPlugin[];
+  /** Disabled drafts (import/edit/export only; never runnable). */
+  drafts: TaskPluginDraft[];
+  /** Scheduled-task install states (enabled/disabled/uninstalled) for availability badges. */
+  installs: TaskPluginInstallState[];
   store: { id?: string; name?: string; installed?: boolean }[];
   updates: { id?: string; latest?: string }[];
   /** True only when the deployment supports task proxy selection (AIGX: false). */
@@ -241,6 +359,68 @@ function isPlugin(value: unknown): value is TaskPlugin {
     && typeof row.captchaChannel === 'string';
 }
 
+function isDraftVersion(value: unknown): boolean {
+  const row = objectOf(value);
+  return !!row
+    && typeof row.version === 'string'
+    && isFiniteNumber(row.revision)
+    && typeof row.active === 'boolean'
+    && typeof row.sha256 === 'string'
+    && isFiniteNumber(row.createdAt)
+    && isFiniteNumber(row.updatedAt)
+    && typeof row.updatedBy === 'string';
+}
+
+function isDraft(value: unknown): value is TaskPluginDraft {
+  const row = objectOf(value);
+  return !!row
+    && typeof row.id === 'string' && row.id.length > 0
+    && typeof row.name === 'string'
+    && typeof row.version === 'string'
+    && typeof row.defaultCron === 'string'
+    && typeof row.defaultTimezone === 'string'
+    && isFiniteNumber(row.defaultTimeout)
+    && Array.isArray(row.domains) && row.domains.every(item => typeof item === 'string')
+    && typeof row.declaresNotify === 'boolean'
+    && typeof row.declaresCaptcha === 'boolean'
+    && Array.isArray(row.fields) && row.fields.every(isField)
+    && Array.isArray(row.actions) && row.actions.every(isAction)
+    && Array.isArray(row.statusFields)
+    && row.draft === true
+    && row.approved === false
+    && row.runnable === false
+    && row.approvalRequired === true
+    && isFiniteNumber(row.revision)
+    && typeof row.activeVersion === 'string'
+    && Array.isArray(row.versions) && row.versions.every(isDraftVersion)
+    && isFiniteNumber(row.createdAt)
+    && isFiniteNumber(row.updatedAt)
+    && (row.rawScript === undefined || typeof row.rawScript === 'string');
+}
+
+function isInstallState(value: unknown): value is TaskPluginInstallState {
+  const row = objectOf(value);
+  return !!row
+    && typeof row.pluginId === 'string'
+    && typeof row.state === 'string'
+    && typeof row.disabled === 'boolean'
+    && (row.activeVersion === null || row.activeVersion === undefined || typeof row.activeVersion === 'string')
+    && Array.isArray(row.installedVersions)
+    && row.installedVersions.every(item => typeof item === 'string');
+}
+
+function isExport(value: unknown): value is TaskPluginExport {
+  const row = objectOf(value);
+  return !!row
+    && typeof row.filename === 'string'
+    && typeof row.content === 'string'
+    && typeof row.sha256 === 'string'
+    && typeof row.version === 'string'
+    && typeof row.draft === 'boolean'
+    && typeof row.approvalRequired === 'boolean'
+    && typeof row.runnable === 'boolean';
+}
+
 function isStringOrNull(value: unknown): value is string | null {
   return value === null || typeof value === 'string';
 }
@@ -283,6 +463,7 @@ function isJob(value: unknown): value is TaskJob {
     && (row.lastStatus === null || typeof row.lastStatus === 'string')
     && isNullableNumber(row.lastDurationMs)
     && (row.lastError === null || typeof row.lastError === 'string')
+    && (row.lastFailureCode === undefined || row.lastFailureCode === null || typeof row.lastFailureCode === 'string')
     && isFiniteNumber(row.createdAt)
     && isFiniteNumber(row.updatedAt);
 }
@@ -353,10 +534,18 @@ export async function getTaskPluginsPayload(signal?: AbortSignal): Promise<TaskP
   if (!Array.isArray(data.plugins) || !data.plugins.every(isPlugin)) {
     throw new Error('Invalid task plugin list');
   }
+  if (data.drafts !== undefined && (!Array.isArray(data.drafts) || !data.drafts.every(isDraft))) {
+    throw new Error('Invalid task plugin drafts');
+  }
+  if (data.installs !== undefined && (!Array.isArray(data.installs) || !data.installs.every(isInstallState))) {
+    throw new Error('Invalid task plugin install states');
+  }
   const store = Array.isArray(data.store) ? data.store.filter(objectOf) : [];
   const updates = Array.isArray(data.updates) ? data.updates.filter(objectOf) : [];
   return {
     plugins: data.plugins,
+    drafts: Array.isArray(data.drafts) ? data.drafts : [],
+    installs: Array.isArray(data.installs) ? data.installs : [],
     store,
     updates,
     proxySupported: data.proxy_supported === true,
@@ -481,4 +670,116 @@ export async function triggerTaskJobAction(
 
 export async function clearTaskJobRuns(id: string): Promise<void> {
   await requestData(`${JOBS_PATH}/${encodeURIComponent(id)}/runs`, jsonInit('DELETE'));
+}
+
+/** `POST /api/task-plugins/parse`: read-only header parse + normalization. */
+export async function parseTaskPluginScript(rawScript: string, signal?: AbortSignal): Promise<TaskScriptParseResult> {
+  const data = await requestData(`${PLUGINS_PATH}/parse`, jsonInit('POST', { rawScript }), signal);
+  if (!isPlugin(data.plugin) || typeof data.rawScript !== 'string') {
+    throw new Error('Invalid task plugin parse response');
+  }
+  return { plugin: data.plugin, rawScript: data.rawScript };
+}
+
+function parseDraftPayload(data: Record<string, unknown>, key: 'plugin' | 'draft'): TaskPluginDraft {
+  const value = data[key];
+  if (!isDraft(value)) throw new Error('Invalid task plugin draft response');
+  return value;
+}
+
+/** `POST /api/task-plugins/import`: store a single-file script as a disabled draft. */
+export async function importTaskPluginDraft(rawScript: string): Promise<TaskPluginDraft> {
+  const data = await requestData(`${PLUGINS_PATH}/import`, jsonInit('POST', { rawScript }));
+  return parseDraftPayload(data, 'plugin');
+}
+
+/** `PUT /api/task-plugins/:id`: edit a disabled draft; stale expectedRevision → 409. */
+export async function updateTaskPluginDraft(
+  id: string,
+  rawScript: string,
+  expectedRevision?: number,
+): Promise<TaskPluginDraft> {
+  const body: Record<string, unknown> = { rawScript };
+  if (expectedRevision !== undefined) body.expectedRevision = expectedRevision;
+  const data = await requestData(`${PLUGINS_PATH}/${encodeURIComponent(id)}`, jsonInit('PUT', body));
+  return parseDraftPayload(data, 'plugin');
+}
+
+/** `GET /api/task-plugins/:id/draft`: draft detail including the active version raw script. */
+export async function getTaskPluginDraft(id: string, signal?: AbortSignal): Promise<TaskPluginDraft> {
+  const data = await requestData(
+    `${PLUGINS_PATH}/${encodeURIComponent(id)}/draft`,
+    { method: 'GET', headers: authHeaders() },
+    signal,
+  );
+  const draft = parseDraftPayload(data, 'draft');
+  if (typeof draft.rawScript !== 'string') throw new Error('Invalid task plugin draft detail');
+  return draft;
+}
+
+/** `DELETE /api/task-plugins/:id`: delete a disabled draft only. */
+export async function deleteTaskPluginDraft(id: string): Promise<void> {
+  await requestData(`${PLUGINS_PATH}/${encodeURIComponent(id)}`, jsonInit('DELETE'));
+}
+
+/** `GET /api/task-plugins/:id/export`: script header + body only (no secrets/results). */
+export async function exportTaskPlugin(id: string, version?: string): Promise<TaskPluginExport> {
+  const query = version ? `?version=${encodeURIComponent(version)}` : '';
+  const data = await requestData(
+    `${PLUGINS_PATH}/${encodeURIComponent(id)}/export${query}`,
+    { method: 'GET', headers: authHeaders() },
+  );
+  if (!isExport(data)) throw new Error('Invalid task plugin export response');
+  return data;
+}
+
+/** `POST /api/task-plugins/:id/versions/:version/activate`: set the active draft version. */
+export async function activateTaskPluginDraftVersion(id: string, version: string): Promise<TaskPluginDraft> {
+  const data = await requestData(
+    `${PLUGINS_PATH}/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/activate`,
+    jsonInit('POST', {}),
+  );
+  return parseDraftPayload(data, 'plugin');
+}
+
+/** `DELETE /api/task-plugins/:id/versions/:version`: drop a draft version (last one → 409). */
+export async function deleteTaskPluginDraftVersion(id: string, version: string): Promise<TaskPluginDraft> {
+  const data = await requestData(
+    `${PLUGINS_PATH}/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`,
+    jsonInit('DELETE'),
+  );
+  return parseDraftPayload(data, 'plugin');
+}
+
+/** `GET /api/task-jobs/:id/template`: schedule template without values/secrets/results. */
+export async function exportTaskJobTemplate(jobId: string): Promise<TaskJobTemplateExport> {
+  const data = await requestData(
+    `${JOBS_PATH}/${encodeURIComponent(jobId)}/template`,
+    { method: 'GET', headers: authHeaders() },
+  );
+  if (typeof data.filename !== 'string' || typeof data.content !== 'string' || !objectOf(data.template)) {
+    throw new Error('Invalid task job template export response');
+  }
+  return { filename: data.filename, content: data.content, template: data.template as TaskJobTemplate };
+}
+
+/** `POST /api/task-jobs/template/validate`: validate an imported template + plugin availability. */
+export async function validateTaskJobTemplate(template: TaskJobTemplate): Promise<TaskJobTemplateValidation> {
+  const data = await requestData(`${JOBS_PATH}/template/validate`, jsonInit('POST', template));
+  const plugin = objectOf(data.plugin);
+  const draft = objectOf(data.draft);
+  if (data.valid !== true || !objectOf(data.template) || !plugin || !draft
+      || typeof plugin.pluginId !== 'string' || typeof plugin.state !== 'string'
+      || typeof plugin.available !== 'boolean' || typeof plugin.runtimeReady !== 'boolean'
+      || typeof draft.pluginId !== 'string' || typeof draft.cronExpression !== 'string'
+      || typeof draft.timezone !== 'string' || !isFiniteNumber(draft.timeoutSeconds)) {
+    throw new Error('Invalid task job template validation response');
+  }
+  return {
+    valid: true,
+    template: data.template as TaskJobTemplate,
+    plugin: plugin as TaskJobTemplateValidation['plugin'],
+    versionMismatch: data.versionMismatch === true,
+    draft: draft as TaskJobTemplateValidation['draft'],
+  };
 }

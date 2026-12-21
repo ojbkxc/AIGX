@@ -39,6 +39,7 @@ import { useMagpieCatalog } from '../components/plugins/useMagpieCatalog';
 import PluginSourceDiscovery, { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
 import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory, PluginSearch, type CatalogFilter } from '../components/plugins/PluginCatalogControls';
 import RuntimeCapacityPanel from '../components/plugins/RuntimeCapacityPanel';
+import InstallImpactNotice from '../components/plugins/InstallImpactNotice';
 import { formatDateTime } from '../lib/format';
 import './PluginCenter.css';
 
@@ -459,12 +460,15 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
         confirm_permission_change: confirmPermission,
       }, signal);
       if (signal.aborted) return;
-      await reloadAfter(signal);
-      if (signal.aborted) return;
       setPreview(null);
       setAckUnsigned(false);
       setConfirmPermission(false);
       setNotice(t('已批准安装（尚未启用）。'));
+      try {
+        await reloadAfter(signal);
+      } catch {
+        if (!signal.aborted) setError(t('插件操作已完成，但列表刷新失败，请重新加载。'));
+      }
     });
   };
 
@@ -476,10 +480,32 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
         ...(version ? { version } : {}),
       }, signal);
       if (signal.aborted) return;
-      await reloadAfter(signal);
-      if (signal.aborted) return;
       if (action === 'uninstall' && preview?.preview.plugin_id === pluginId) setPreview(null);
       setNotice(t('已更新插件状态。'));
+      try {
+        await reloadAfter(signal);
+      } catch {
+        // The lifecycle action already succeeded server-side; report the
+        // stale list explicitly instead of a generic "operation failed".
+        if (!signal.aborted) setError(t('插件操作已完成，但列表刷新失败，请重新加载。'));
+      }
+    });
+  };
+
+  const confirmDisable = (install: PluginInstall): void => {
+    const pluginId = install.plugin_id;
+    const expectedRevision = install.revision;
+    setConfirm({
+      title: t('停用插件'),
+      message: (
+        <>
+          <p>{t('将停用该插件；不影响原生请求和其他插件。请先核对受影响账号与路由：')}</p>
+          <strong>{pluginId}</strong>
+          <InstallImpactNotice pluginIds={[pluginId]} />
+        </>
+      ),
+      confirmText: t('确认停用'),
+      onConfirm: () => runLifecycle(pluginId, 'disable', expectedRevision),
     });
   };
 
@@ -492,6 +518,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
         <>
           <p>{t('将卸载该插件并清除其已批准版本；不影响原生请求和其他插件。')}</p>
           <strong>{pluginId}</strong>
+          <InstallImpactNotice pluginIds={[pluginId]} />
         </>
       ),
       confirmText: t('确认卸载'),
@@ -588,6 +615,9 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
           </ol>
           {action === 'uninstall' && <p>{t('卸载将清除已批准版本；不影响原生请求和其他插件。')}</p>}
           {action === 'rollback' && <p>{t('回滚会切换到最近激活的其他已安装版本。')}</p>}
+          {(action === 'disable' || action === 'uninstall') && (
+            <InstallImpactNotice pluginIds={plan.map(item => item.pluginId)} />
+          )}
         </>
       ),
       confirmText: batchConfirmText(action),
@@ -1269,7 +1299,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
                             {install.state === 'enabled' && (
                               <Button variant="outline" size="sm" disabled={pending}
                                 loading={busy === `disable:${install.plugin_id}:`}
-                                onClick={() => void runLifecycle(install.plugin_id, 'disable', install.revision)}>
+                                onClick={() => confirmDisable(install)}>
                                 {t('禁用插件')}
                               </Button>
                             )}
@@ -1379,7 +1409,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
                       {modalInstall.state === 'enabled' && (
                         <Button variant="outline" size="sm" disabled={pending}
                           loading={busy === `disable:${modalInstall.plugin_id}:`}
-                          onClick={() => void runLifecycle(modalInstall.plugin_id, 'disable', modalInstall.revision)}>
+                          onClick={() => confirmDisable(modalInstall)}>
                           {t('禁用插件')}
                         </Button>
                       )}

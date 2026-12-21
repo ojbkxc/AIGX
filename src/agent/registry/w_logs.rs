@@ -185,6 +185,10 @@ pub(super) fn tools() -> Vec<ToolDef> {
                                 // Agent 走这条通道时也能按模型清，不必自己数 id。
                                 model: a.get("model").and_then(|v| v.as_str()).map(str::to_string),
                                 all: a.get("all").and_then(|v| v.as_bool()),
+                                expected_version: a
+                                    .get("expectedVersion")
+                                    .or_else(|| a.get("expected_version"))
+                                    .and_then(|v| v.as_u64()),
                             };
                             out(admin::handle_clear_route_sticky(
                                 State(s.clone()),

@@ -1273,12 +1273,12 @@ export default function PluginProviderAccounts(): JSX.Element {
 
   return (
     <Card bodyClassName="plugin-accounts-body">
-      <h2 className="mb-1 text-base font-semibold">{t('插件账号')}</h2>
+      <h2 className="mb-1 text-base font-semibold">{t('账号')}</h2>
       <p>{t('仅管理员管理的上游供应账号：账号绑定到插件供应渠道，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。')}</p>
       <div role="status" aria-live="polite">{notice}</div>
       {state.kind === 'loading' && <SkeletonList rows={3} />}
-      {state.kind === 'disabled' && <p>{t('当前部署未启用本地插件账号保管。')}</p>}
-      {state.kind === 'error' && <p role="alert">{t('无法读取插件账号。')}</p>}
+      {state.kind === 'disabled' && <p>{t('当前部署未启用本地账号保管。')}</p>}
+      {state.kind === 'error' && <p role="alert">{t('无法读取账号。')}</p>}
       {state.kind !== 'loading' && (
         <Button variant="outline" size="sm" disabled={pending} onClick={() => {
           const signal = controller.current?.signal;
@@ -1287,7 +1287,7 @@ export default function PluginProviderAccounts(): JSX.Element {
       )}
       {state.kind === 'ready' && <>
         {focused && <p>{t('正在查看指定账号。')} <a href="/channels?tab=provider-accounts">{t('查看所有账号')}</a></p>}
-        {visible.length === 0 ? <p>{focused ? t('无法唯一确认关联的插件账号。') : t('暂无插件上游账号。')}</p> : (
+        {visible.length === 0 ? <p>{focused ? t('无法唯一确认关联的账号。') : t('暂无插件上游账号。')}</p> : (
           <PluginProviderAccountExplorer key={JSON.stringify([focused, catalog, origin])} accounts={visible}>
             {account => (
               <li key={account.id} className="flex flex-wrap items-center gap-2 border-b pb-3">
@@ -1315,7 +1315,7 @@ export default function PluginProviderAccounts(): JSX.Element {
                 </details>
                 {account.pre_enroll_account_id
                   ? <>
-                      <a href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看此账号的模型')}</a>
+                      <a href={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看此账号的模型')}</a>
                       <CatalogSummaryBox
                         catalogId={account.pre_enroll_account_id}
                         state={catalogSummaries[account.pre_enroll_account_id]}
@@ -1427,7 +1427,7 @@ export default function PluginProviderAccounts(): JSX.Element {
             {boundChannel && boundLock && state.kind === 'ready' && !eligiblePreEnrollments.length && (
               <p className="basis-full" role="status">
                 {t('没有未关联且与选定原包完全匹配的预登记。')}{' '}
-                <a href="/channels?tab=plugin-accounts">{t('前往模型审核')}</a>
+                <a href="/model-manage?tab=review">{t('前往模型审核')}</a>
               </p>
             )}
             <label className="grid gap-1">

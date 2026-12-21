@@ -1,5 +1,5 @@
 //! Non-runnable supplier plugin metadata for an explicitly local instance.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -248,6 +248,19 @@ pub(crate) struct RouteNetworkView {
 }
 
 #[derive(Serialize)]
+pub(crate) struct PluginRouteImpactRoute {
+    pub(crate) channel_id: String,
+    pub(crate) name: String,
+    pub(crate) account_count: usize,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PluginRouteImpact {
+    pub(crate) public_aliases: Vec<String>,
+    pub(crate) routes: Vec<PluginRouteImpactRoute>,
+}
+
+#[derive(Serialize)]
 pub(crate) struct RouteDispatchPlanView {
     route_version: u64,
     runner_ready: bool,
@@ -376,8 +389,8 @@ struct ModelRoutePreflight {
     reason: &'static str,
 }
 
-#[derive(Debug, Serialize)]
-struct PublishedModelView {
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PublishedModelView {
     public_model: String,
     model_id: String,
     account_id: String,
@@ -497,6 +510,134 @@ impl Catalog {
             published_models,
         }
     }
+}
+
+/// Source descriptor shared by unified account-catalog rows.
+#[derive(Clone, Serialize)]
+pub(crate) struct AccountCatalogSourceView {
+    pub(crate) kind: &'static str,
+    pub(crate) account_id: String,
+    pub(crate) provider: String,
+    pub(crate) plugin_version: String,
+    pub(crate) target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source_label: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct AccountCatalogModelView {
+    pub(crate) model_key: String,
+    pub(crate) account_id: String,
+    pub(crate) provider: String,
+    pub(crate) model_id: String,
+    pub(crate) catalog_revision: u16,
+    pub(crate) origin: &'static str,
+    pub(crate) audited: bool,
+    pub(crate) aliases: Vec<String>,
+    pub(crate) published: bool,
+    pub(crate) published_aliases: Vec<String>,
+    pub(crate) route_available: bool,
+    pub(crate) reason_code: &'static str,
+    pub(crate) publication_blockers: Vec<&'static str>,
+    pub(crate) source: AccountCatalogSourceView,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct AccountCatalogAliasSourceView {
+    pub(crate) account_id: String,
+    pub(crate) provider: String,
+    pub(crate) model_id: String,
+    pub(crate) alias: String,
+    pub(crate) audited: bool,
+    pub(crate) published: bool,
+    pub(crate) route_available: bool,
+    pub(crate) reason_code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) customer_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) customer_reason_code: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct AccountCatalogAliasView {
+    pub(crate) alias_key: String,
+    pub(crate) public_model: String,
+    pub(crate) route_available: bool,
+    pub(crate) conflict: bool,
+    pub(crate) sources: Vec<AccountCatalogAliasSourceView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) customer_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) customer_reason_code: Option<&'static str>,
+}
+
+/// Live publication snapshot version: the exact account/catalog/route
+/// revisions dispatch binds for this account.
+#[derive(Clone, Serialize)]
+pub(crate) struct AccountCatalogPublishedSnapshot {
+    pub(crate) account_revision: u64,
+    pub(crate) catalog_revision: u16,
+    pub(crate) route_version: u64,
+    pub(crate) model_ids: Vec<String>,
+    pub(crate) aliases: Vec<AliasBinding>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct AccountCatalogAccountView {
+    pub(crate) account_id: String,
+    pub(crate) instance_id: String,
+    pub(crate) provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_label: Option<String>,
+    pub(crate) plugin_version: String,
+    pub(crate) target: String,
+    pub(crate) source_lock: Lock,
+    pub(crate) account_revision: u64,
+    pub(crate) account_status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_account_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) account_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tenant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) dispatch_eligible: Option<bool>,
+    pub(crate) catalog_revision: u16,
+    pub(crate) catalog_state: &'static str,
+    pub(crate) origin: &'static str,
+    pub(crate) sync_state: &'static str,
+    pub(crate) sync_error: Option<String>,
+    pub(crate) staged_models: Vec<String>,
+    pub(crate) audited_model_ids: Vec<String>,
+    pub(crate) approved_aliases: Vec<AliasBinding>,
+    pub(crate) published: bool,
+    /// Exact live publication snapshot (what dispatch currently binds);
+    /// absent when the account has no live publication.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) published_snapshot: Option<AccountCatalogPublishedSnapshot>,
+    pub(crate) published_models: Vec<PublishedModelView>,
+    pub(crate) publication_blockers: Vec<&'static str>,
+    pub(crate) route_available: bool,
+    pub(crate) models: Vec<AccountCatalogModelView>,
+    pub(crate) source: AccountCatalogSourceView,
+}
+
+/// Unified account-level catalog + publication/route projection for model
+/// management. Every row is keyed by server identity (`account_id` is the
+/// pre-enrollment route account; `model_key` is `<account_id>:<model_id>`).
+/// Status fields are independent: `audited`, `published`, `route_available`.
+/// Customer availability is layered by the API handler (pricing/hidden/group/
+/// key gates) using the same predicates as the data plane.
+#[derive(Serialize)]
+pub(crate) struct UnifiedAccountCatalogView {
+    pub(crate) route_version: u64,
+    pub(crate) runner_ready: bool,
+    pub(crate) accounts: Vec<AccountCatalogAccountView>,
+    pub(crate) aliases: Vec<AccountCatalogAliasView>,
 }
 
 fn next_catalog_revision(current: u16) -> anyhow::Result<u16> {
@@ -1471,6 +1612,227 @@ impl<'a> Registry<'a> {
         Ok(Catalog::from_book(book, account, self.runtime_ready))
     }
 
+    /// Account-level catalog projection for unified model management. Uses the
+    /// exact same route predicate (`Book::route_eligibility`) as the dispatch
+    /// resolver and route network, so listed `route_available`/`reason_code`
+    /// always match the real routing decision.
+    pub(crate) fn unified_catalog_view(&self) -> anyhow::Result<UnifiedAccountCatalogView> {
+        let Some(book) = self.cached_book()? else {
+            return Ok(UnifiedAccountCatalogView {
+                route_version: 0,
+                runner_ready: self.runtime_ready,
+                accounts: Vec::new(),
+                aliases: Vec::new(),
+            });
+        };
+        let book = book.as_ref();
+        let runtime_ready = self.runtime_ready;
+        let mut accounts = Vec::new();
+        let mut alias_map: BTreeMap<String, (String, Vec<AccountCatalogAliasSourceView>)> =
+            BTreeMap::new();
+        for account in &book.accounts {
+            let catalog = Catalog::from_book(book, account, runtime_ready);
+            let provider = account.source_lock.id().to_string();
+            let plugin_version = account.source_lock.version().to_string();
+            let target = account.source_lock.target().to_string();
+            let source = AccountCatalogSourceView {
+                kind: "plugin_account",
+                account_id: account.id.clone(),
+                provider: provider.clone(),
+                plugin_version: plugin_version.clone(),
+                target: target.clone(),
+                source_id: None,
+                source_label: None,
+            };
+            let mut models = Vec::with_capacity(catalog.model_ids.len());
+            for model_id in &catalog.model_ids {
+                let model_aliases: Vec<AliasBinding> = catalog
+                    .approved_aliases
+                    .iter()
+                    .filter(|binding| binding.model_id == *model_id)
+                    .cloned()
+                    .collect();
+                let mut route_ok = false;
+                let mut alias_error: Option<&'static str> = None;
+                for binding in &model_aliases {
+                    match book.route_eligibility(
+                        &account.id,
+                        model_id,
+                        &binding.alias,
+                        runtime_ready,
+                    ) {
+                        Ok(_) => {
+                            route_ok = true;
+                            break;
+                        }
+                        Err(reason) => {
+                            if alias_error.is_none() {
+                                alias_error = Some(reason);
+                            }
+                        }
+                    }
+                }
+                let preflight_reason = catalog
+                    .route_preflight
+                    .iter()
+                    .find(|row| row.model_id == *model_id)
+                    .map(|row| row.reason);
+                let reason_code = if route_ok {
+                    "eligible"
+                } else {
+                    preflight_reason
+                        .or(alias_error)
+                        .unwrap_or("model_not_approved")
+                };
+                let published_aliases: Vec<String> = catalog
+                    .published_models
+                    .iter()
+                    .filter(|row| row.model_id == *model_id)
+                    .map(|row| row.public_model.clone())
+                    .collect();
+                let published = catalog.published && !published_aliases.is_empty();
+                models.push(AccountCatalogModelView {
+                    model_key: format!("{}:{}", account.id, model_id),
+                    account_id: account.id.clone(),
+                    provider: provider.clone(),
+                    model_id: model_id.clone(),
+                    catalog_revision: catalog.catalog_revision,
+                    origin: catalog.origin,
+                    audited: catalog
+                        .approved_model_ids
+                        .iter()
+                        .any(|approved| approved == model_id),
+                    aliases: model_aliases
+                        .iter()
+                        .map(|binding| binding.alias.clone())
+                        .collect(),
+                    published,
+                    published_aliases,
+                    route_available: route_ok,
+                    reason_code,
+                    publication_blockers: catalog.publication_blockers.clone(),
+                    source: source.clone(),
+                });
+            }
+            for binding in &catalog.approved_aliases {
+                let (route_available, reason_code) = match book.route_eligibility(
+                    &account.id,
+                    &binding.model_id,
+                    &binding.alias,
+                    runtime_ready,
+                ) {
+                    Ok(_) => (true, "eligible"),
+                    Err(reason) => (false, reason),
+                };
+                let published = catalog.published
+                    && catalog.published_models.iter().any(|row| {
+                        row.model_id == binding.model_id
+                            && row.public_model.eq_ignore_ascii_case(&binding.alias)
+                    });
+                let audited = catalog
+                    .approved_model_ids
+                    .iter()
+                    .any(|approved| approved == &binding.model_id);
+                alias_map
+                    .entry(binding.alias.to_ascii_lowercase())
+                    .or_insert_with(|| (binding.alias.clone(), Vec::new()))
+                    .1
+                    .push(AccountCatalogAliasSourceView {
+                        account_id: account.id.clone(),
+                        provider: provider.clone(),
+                        model_id: binding.model_id.clone(),
+                        alias: binding.alias.clone(),
+                        audited,
+                        published,
+                        route_available,
+                        reason_code,
+                        customer_available: None,
+                        customer_reason_code: None,
+                    });
+            }
+            let account_status = match account.status {
+                Status::PreEnrolled => "pre_enrolled",
+                Status::Revoked => "revoked",
+            };
+            let published_snapshot = book.publication_live(&account.id).map(|published| {
+                AccountCatalogPublishedSnapshot {
+                    account_revision: published.account_revision,
+                    catalog_revision: published.catalog_revision,
+                    route_version: published.route_version,
+                    model_ids: published.model_ids.clone(),
+                    aliases: published.aliases.clone(),
+                }
+            });
+            accounts.push(AccountCatalogAccountView {
+                account_id: account.id.clone(),
+                instance_id: account.instance_id.clone(),
+                provider,
+                provider_label: None,
+                plugin_version,
+                target,
+                source_lock: account.source_lock.clone(),
+                account_revision: account.revision,
+                account_status,
+                provider_account_id: None,
+                provider_account_status: None,
+                account_label: None,
+                tenant_id: None,
+                dispatch_eligible: None,
+                catalog_revision: catalog.catalog_revision,
+                catalog_state: catalog.state,
+                origin: catalog.origin,
+                sync_state: catalog.sync_state,
+                sync_error: catalog.sync_error.clone(),
+                staged_models: catalog.model_ids.clone(),
+                audited_model_ids: catalog.approved_model_ids.clone(),
+                approved_aliases: catalog.approved_aliases.clone(),
+                published: catalog.published,
+                published_snapshot,
+                published_models: catalog.published_models.clone(),
+                publication_blockers: catalog.publication_blockers.clone(),
+                route_available: catalog.route_eligible,
+                models,
+                source,
+            });
+        }
+        let aliases = alias_map
+            .into_iter()
+            .map(|(alias_key, (public_model, mut sources))| {
+                sources.sort_by(|left, right| {
+                    (
+                        !left.route_available,
+                        left.account_id.as_str(),
+                        left.model_id.as_str(),
+                        left.alias.as_str(),
+                    )
+                        .cmp(&(
+                            !right.route_available,
+                            right.account_id.as_str(),
+                            right.model_id.as_str(),
+                            right.alias.as_str(),
+                        ))
+                });
+                let route_available = sources.iter().any(|source| source.route_available);
+                let conflict = sources.len() > 1;
+                AccountCatalogAliasView {
+                    alias_key,
+                    public_model,
+                    route_available,
+                    conflict,
+                    sources,
+                    customer_available: None,
+                    customer_reason_code: None,
+                }
+            })
+            .collect();
+        Ok(UnifiedAccountCatalogView {
+            route_version: book.routes.version,
+            runner_ready: runtime_ready,
+            accounts,
+            aliases,
+        })
+    }
+
     pub(crate) fn stage_catalog(
         &self,
         account_id: String,
@@ -2095,6 +2457,49 @@ impl<'a> Registry<'a> {
             });
         };
         Ok(route_network_from_book(book.as_ref(), self.runtime_ready))
+    }
+
+    /// Read-only impact of disabling or uninstalling one plugin on the route
+    /// network: which public aliases and routes still reference its candidates.
+    /// Never mutates state and never grants or revokes anything.
+    pub(crate) fn plugin_route_impact(&self, plugin_id: &str) -> anyhow::Result<PluginRouteImpact> {
+        anyhow::ensure!(
+            (1..=64).contains(&plugin_id.len())
+                && plugin_id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+            Refusal::Input
+        );
+        let network = self.route_network()?;
+        let mut aliases = BTreeSet::new();
+        let mut routes: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
+        for model in &network.models {
+            for candidate in &model.candidates {
+                if candidate.plugin_id != plugin_id {
+                    continue;
+                }
+                aliases.insert(model.public_model.clone());
+                if let (Some(channel_id), Some(channel_name)) =
+                    (candidate.channel_id.clone(), candidate.channel_name.clone())
+                {
+                    let entry = routes
+                        .entry(channel_id)
+                        .or_insert_with(|| (channel_name, BTreeSet::new()));
+                    entry.1.insert(candidate.account_id.clone());
+                }
+            }
+        }
+        Ok(PluginRouteImpact {
+            public_aliases: aliases.into_iter().collect(),
+            routes: routes
+                .into_iter()
+                .map(|(channel_id, (name, accounts))| PluginRouteImpactRoute {
+                    channel_id,
+                    name,
+                    account_count: accounts.len(),
+                })
+                .collect(),
+        })
     }
 
     pub(crate) fn route_dispatch_plan(

@@ -6,6 +6,9 @@
 //! - [`store`]: FileStore-backed job/run persistence, AES-256-GCM encrypted
 //!   secret fields and `ctx.storage` snapshots, atomic due-job claim, run
 //!   history pruning and startup recovery;
+//! - [`drafts`]: FileStore-backed **disabled draft** versions for imported or
+//!   edited single-file task scripts (never approved, never executable);
+//!
 //! - [`resolve`]: resolves enabled, approved plugin-center `scheduled_task`
 //!   installs and verifies their content-addressed script artifact;
 //! - [`driver`]: pinned QuickJS runner invocation, capture-state envelope,
@@ -22,6 +25,7 @@
 //! - no real upstream task plugin package is bundled or executed by tests
 //!   without the runtime and an explicitly installed, signed/approved package.
 
+pub(crate) mod drafts;
 pub(crate) mod driver;
 pub(crate) mod resolve;
 pub(crate) mod scheduler;

@@ -520,6 +520,14 @@ describe('plugin center lifecycle UI', () => {
       if (url === '/api/plugins/sources') return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [sourceTwo] });
       if (url === '/api/plugins/installs') return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [install] });
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/installs/fixture/impact' && method === 'GET') {
+        return envelope({
+          plugin_id: 'fixture',
+          accounts: { total: 2, eligible: 1, ids: ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'] },
+          public_aliases: ['gpt-public'],
+          routes: [{ channel_id: 'ch-1', name: '主渠道', account_count: 2 }],
+        });
+      }
       if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (url === '/api/plugins/installs/fixture/upgrade' && method === 'POST') {
         expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 2, version: '1.0.1' });
@@ -579,10 +587,18 @@ describe('plugin center lifecycle UI', () => {
     await waitFor(() => expect(within(installed).getByText('当前启用版本：1.0.0')).toBeTruthy());
 
     fireEvent.click(within(installed).getByText('禁用插件'));
+    expect(screen.getByText('将停用该插件；不影响原生请求和其他插件。请先核对受影响账号与路由：')).toBeTruthy();
+    const disableImpact = await screen.findByRole('region', { name: '停用与卸载影响' });
+    await waitFor(() => expect(disableImpact.textContent).toContain('绑定账号 2 个（当前可调度 1 个）'));
+    expect(disableImpact.textContent).toContain('公开别名：gpt-public');
+    expect(disableImpact.textContent).toContain('相关路由：主渠道（2 个账号）');
+    fireEvent.click(screen.getByRole('button', { name: '确认停用' }));
     await waitFor(() => expect(within(installed).getByText('已禁用')).toBeTruthy());
 
     fireEvent.click(within(installed).getByText('卸载插件'));
     expect(screen.getByText('将卸载该插件并清除其已批准版本；不影响原生请求和其他插件。')).toBeTruthy();
+    const uninstallImpact = await screen.findByRole('region', { name: '停用与卸载影响' });
+    await waitFor(() => expect(uninstallImpact.textContent).toContain('绑定账号 2 个（当前可调度 1 个）'));
     fireEvent.click(screen.getByRole('button', { name: '确认卸载' }));
     await waitFor(() => expect(within(installed).getByText('此插件已卸载。')).toBeTruthy());
   });
@@ -627,6 +643,9 @@ describe('plugin center lifecycle UI', () => {
         return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [baseInstall] });
       }
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/installs/fixture/impact' && method === 'GET') {
+        return envelope({ plugin_id: 'fixture', accounts: { total: 0, eligible: 0, ids: [] }, public_aliases: [], routes: [] });
+      }
       if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (url === '/api/plugins/installs/fixture/upgrade' && method === 'POST') {
         return Response.json({ success: false }, { status: 403 });
@@ -644,8 +663,78 @@ describe('plugin center lifecycle UI', () => {
     await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toBe('权限不足，只有管理员可以管理插件。'));
     expect(installsGetCount).toBe(1);
     fireEvent.click(within(dialog).getByRole('button', { name: '禁用插件' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认停用' }));
     await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toBe('修订号或预览已变化，或需要重新确认权限变更。'));
     expect(installsGetCount).toBe(2);
+  });
+
+  it('keeps disable possible when the read-only impact preview is unavailable', async () => {
+    let installs = [enabledInstall];
+    const posts: string[] = [];
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/plugins/sources') return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
+      if (url === '/api/plugins/installs') return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs });
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
+      if (url === '/api/plugins/installs/fixture/impact' && method === 'GET') {
+        return Response.json({ success: false }, { status: 503 });
+      }
+      if (url === '/api/plugins/installs/fixture/disable' && method === 'POST') {
+        posts.push(url);
+        installs = [{ ...enabledInstall, revision: 3, state: 'disabled' }];
+        return envelope({ mode: 'plugin_install_lifecycle', runner_attached: false, runtime_authorized: false, install: installs[0] });
+      }
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixture' }));
+    const dialog = await screen.findByRole('dialog');
+    const installed = within(dialog).getByRole('region', { name: '已安装状态' });
+    fireEvent.click(within(installed).getByRole('button', { name: '禁用插件' }));
+    const impact = await screen.findByRole('region', { name: '停用与卸载影响' });
+    await waitFor(() => expect(impact.textContent).toContain('无法读取影响面；仍可继续操作，请先核对账号与路由。'));
+    const confirm = screen.getByRole('button', { name: '确认停用' });
+    expect(confirm.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(within(installed).getByText('已禁用')).toBeTruthy());
+    expect(posts).toEqual(['/api/plugins/installs/fixture/disable']);
+  });
+
+  it('reports a successful disable even when the follow-up list refresh fails', async () => {
+    let disableDone = false;
+    let installs = [enabledInstall];
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/plugins/sources') return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
+      if (url === '/api/plugins/installs') {
+        if (disableDone) return Response.json({ success: false }, { status: 503 });
+        return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs });
+      }
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
+      if (url === '/api/plugins/installs/fixture/impact' && method === 'GET') {
+        return envelope({ plugin_id: 'fixture', accounts: { total: 0, eligible: 0, ids: [] }, public_aliases: [], routes: [] });
+      }
+      if (url === '/api/plugins/installs/fixture/disable' && method === 'POST') {
+        disableDone = true;
+        installs = [{ ...enabledInstall, revision: 3, state: 'disabled' }];
+        return envelope({ mode: 'plugin_install_lifecycle', runner_attached: false, runtime_authorized: false, install: installs[0] });
+      }
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Fixture' }));
+    const dialog = await screen.findByRole('dialog');
+    const installed = within(dialog).getByRole('region', { name: '已安装状态' });
+    fireEvent.click(within(installed).getByRole('button', { name: '禁用插件' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认停用' }));
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toBe('插件操作已完成，但列表刷新失败，请重新加载。'));
+    expect(within(dialog).getByText('已更新插件状态。')).toBeTruthy();
   });
 
   it('lists actual batch targets in order, confirms before writing and reports per-plugin results', async () => {
@@ -688,6 +777,10 @@ describe('plugin center lifecycle UI', () => {
       if (url === '/api/plugins/installs') return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs });
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
       if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
+      const impact = url.match(/^\/api\/plugins\/installs\/([^/]+)\/impact$/);
+      if (impact && method === 'GET') {
+        return envelope({ plugin_id: impact[1], accounts: { total: 0, eligible: 0, ids: [] }, public_aliases: [], routes: [] });
+      }
       if (method === 'POST') {
         const body = JSON.parse(String(init?.body));
         posts.push({ url, body });
@@ -714,7 +807,7 @@ describe('plugin center lifecycle UI', () => {
     fireEvent.click(within(batch).getByRole('button', { name: '批量停用' }));
     expect(screen.getByText('将按以下顺序逐个执行 2 个插件操作：')).toBeTruthy();
     const confirmDialog = screen.getByRole('dialog');
-    const confirmItems = within(within(confirmDialog).getByRole('list')).getAllByRole('listitem').map(item => item.textContent);
+    const confirmItems = within(confirmDialog.querySelector('ol') as HTMLElement).getAllByRole('listitem').map(item => item.textContent);
     expect(confirmItems[0]).toContain('alpha');
     expect(confirmItems[0]).toContain('停用');
     expect(confirmItems[1]).toContain('beta');
@@ -753,6 +846,7 @@ describe('plugin center lifecycle UI', () => {
 
     fireEvent.click(within(batch).getByRole('button', { name: '批量卸载' }));
     expect(screen.getByText('卸载将清除已批准版本；不影响原生请求和其他插件。')).toBeTruthy();
+    expect(screen.getByRole('region', { name: '停用与卸载影响' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '确认批量卸载' })).toBeTruthy();
   });
 });

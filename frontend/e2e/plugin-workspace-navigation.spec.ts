@@ -6,8 +6,8 @@ import { emptyMagpieCatalog, emptyPluginState, installPluginMock } from './plugi
 const workspaces = [
   ['插件安装管理', '/plugin-installations'],
   ['插件定时任务', '/plugin-tasks'],
-  ['插件账号', '/channels?tab=provider-accounts'],
-  ['插件账号预登记与模型审核', '/channels?tab=plugin-accounts'],
+  ['账号', '/channels?tab=provider-accounts'],
+  ['账号预登记与模型审核', '/model-manage?tab=review'],
   ['模型管理', '/model-manage'],
   ['路由网络', '/routing?tab=plugins'],
   ['上游签到', '/channels/checkins'],
@@ -37,15 +37,18 @@ test('admin can traverse all plugin workspaces without submitting changes or inv
     await expect(link).toHaveAttribute('href', url);
     await link.click();
     await expect(page).toHaveURL(current => current.pathname + current.search === url);
-    await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
+    // Pages use h1 (PageHeader) or h2 (e.g. accounts pane); either way a visible
+    // main heading proves the workspace rendered instead of a blank route.
+    await expect(page.locator('main h1, main h2').first()).toBeVisible();
     if (url === '/routing?tab=plugins') {
       await expect(page.getByRole('tab', { name: '插件路由', exact: true })).toHaveAttribute('aria-selected', 'true');
     }
     if (url === '/plugin-tasks') {
-      const instances = page.getByRole('region', { name: '任务实例' });
-      await expect(instances.getByText('没有已启用的定时任务插件。')).toBeVisible();
-      await expect(instances.getByText('暂无记录')).toBeVisible();
-      await expect(page.getByRole('link', { name: '浏览定时插件目录' })).toHaveAttribute('href', '/plugin-installations?kind=scheduled_task');
+      // /plugin-tasks now serves the A2A aligned scheduled page (same as /scheduled-tasks).
+      await expect(page.getByRole('heading', { level: 1, name: '定时任务' })).toBeVisible();
+      await expect(page.getByText('还没有定时任务')).toBeVisible();
+      await expect(page.getByRole('link', { name: '安装任务插件' })).toHaveAttribute('href', '/plugins?rail=scheduled');
+      await expect(page.getByTestId('scheduled-job-row')).toHaveCount(0);
     }
     if (url === '/channels/checkins') {
       const row = page.getByRole('link', { name: 'fixture-provider · fixture-account' });
@@ -66,7 +69,7 @@ test('customer direct links to plugin management never load private plugin data'
     if (path.startsWith('/api/plugins/') || path.startsWith('/api/task-')) privateRequests.push(path);
   });
   for (const path of ['/plugin-center', '/plugin-installations', '/magpie-plugins', '/plugin-tasks', '/channels?tab=provider-accounts',
-    '/channels?tab=plugin-accounts', '/routing?tab=plugins', '/channels/checkins?account=fixture-account']) {
+    '/model-manage?tab=review', '/routing?tab=plugins', '/channels/checkins?account=fixture-account']) {
     await page.goto(path);
     await expect(page.getByRole('heading', { name: '无权访问' })).toBeVisible();
   }

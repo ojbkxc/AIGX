@@ -541,12 +541,15 @@ pub async fn handle_get_route_sticky(
         .snapshot(ROUTE_STICKY_MAX_SNAPSHOT);
     // id → 渠道名映射：Arc 快照读（load_full 原子指针拷贝，读侧无锁），
     // 让管理面显示渠道名而不是裸 id（前端 channel_name 优先、缺省回落 #id）。
-    let channel_names: std::collections::HashMap<String, String> = state
+    let mut channel_names: std::collections::HashMap<String, String> = state
         .channel_store
         .snapshot()
         .iter()
         .map(|c| (c.id.clone(), c.name.clone()))
         .collect();
+    // #37：插件账号合成渠道（plugin-route:<route_version>:<account_id>）不在
+    // channel_store 快照里，用 eligible_bindings 投影的渠道名补齐。
+    channel_names.extend(super::routing_sticky_rebind::plugin_channel_names(&state));
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -578,6 +581,9 @@ pub async fn handle_get_route_sticky(
                 "updated_at": now_unix - e.age_secs as i64,
                 "sticky_remaining_secs": e.sticky_remaining_secs,
                 "hard_remaining_secs": e.hard_remaining_secs,
+                // 原请求租户（网关 Key id；空串 = 未记录）与绑定版本（改绑/清除 CAS）
+                "tenant": e.tenant,
+                "version": e.version,
             })
         })
         .collect();
@@ -617,6 +623,15 @@ pub struct RouteStickyClearRequest {
     pub id: Option<String>,
     pub model: Option<String>,
     pub all: Option<bool>,
+    /// 单条清除的 CAS 令牌（取 GET 返回的 `version`）。旧页面拿着过期版本
+    /// 清除时会 409，避免把别的请求刚写好的新绑定删掉；缺省 = 兼容旧客户端
+    /// 的无条件清除。
+    #[serde(
+        rename = "expectedVersion",
+        alias = "expected_version",
+        alias = "version"
+    )]
+    pub expected_version: Option<u64>,
 }
 
 /// POST /api/routing/sticky/clear — 解除粘滞（admin）。
@@ -634,6 +649,21 @@ pub async fn handle_clear_route_sticky(
         let mut parts = id.split(ROUTE_STICKY_ID_SEP);
         match (parts.next(), parts.next()) {
             (Some(sid), Some(model)) if !sid.is_empty() && !model.is_empty() => {
+                // 旧页面不能清除/覆盖新绑定：带 expectedVersion 时必须与当前
+                // 绑定版本一致；条目已不在（过期/已清）则按幂等清除处理。
+                if let Some(expected) = body.expected_version {
+                    if let Some(binding) = cache.lookup_binding(sid, model) {
+                        if binding.version != expected {
+                            return Err(super::common::error_response(
+                                &format!(
+                                    "粘滞绑定版本已变化（当前版本 {}），请刷新后再操作",
+                                    binding.version
+                                ),
+                                axum::http::StatusCode::CONFLICT,
+                            ));
+                        }
+                    }
+                }
                 usize::from(cache.evict_session(sid, model))
             }
             // 非法 / 过期 id：不 500，回 0 条（幂等清除）

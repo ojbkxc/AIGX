@@ -105,6 +105,9 @@ struct Account {
     /// Admin-assigned display name; never part of routing or credential material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    /// Admin-assigned custom group; never part of routing or credential material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
     source_lock: Lock,
     revision: u64,
     generation: u64,
@@ -527,7 +530,8 @@ impl Book {
                             && pre_enroll_ids.insert(pre_enroll_id))
                     && account.revision >= 1
                     && account.generation >= 1
-                    && account.label.as_deref().is_none_or(valid_account_label),
+                    && account.label.as_deref().is_none_or(valid_account_label)
+                    && account.group.as_deref().is_none_or(valid_account_label),
                 Refusal::Corrupt
             );
             match (&account.status, &account.credential) {
@@ -735,6 +739,7 @@ pub(crate) struct AccountView {
     provider: String,
     pre_enroll_account_id: Option<String>,
     label: Option<String>,
+    group: Option<String>,
     source_lock: Lock,
     revision: u64,
     generation: u64,
@@ -822,6 +827,7 @@ impl AccountView {
             provider: account.provider.clone(),
             pre_enroll_account_id: account.pre_enroll_account_id.clone(),
             label: account.label.clone(),
+            group: account.group.clone(),
             source_lock: account.source_lock.clone(),
             revision: account.revision,
             generation: account.generation,
@@ -872,6 +878,8 @@ pub(crate) struct LabelInput {
     pub(crate) expected_revision: u64,
     pub(crate) actor: String,
     pub(crate) label: Option<String>,
+    /// `None` leaves the stored custom group untouched; `Some("")` clears it.
+    pub(crate) group: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1119,6 +1127,7 @@ impl<'a> ProviderAccounts<'a> {
             provider: input.provider,
             pre_enroll_account_id: input.pre_enroll_account_id,
             label: None,
+            group: None,
             source_lock: input.source_lock,
             revision: 1,
             generation: 1,
@@ -1863,6 +1872,18 @@ impl<'a> ProviderAccounts<'a> {
             }
             None => None,
         };
+        let normalized_group = match input.group {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Some(None)
+                } else {
+                    anyhow::ensure!(valid_account_label(trimmed), Refusal::Input);
+                    Some(Some(trimmed.to_owned()))
+                }
+            }
+            None => None,
+        };
         anyhow::ensure!(
             valid_tenant(tenant_id)
                 && canonical_uuid(account_id)
@@ -1891,6 +1912,9 @@ impl<'a> ProviderAccounts<'a> {
                     Refusal::Conflict
                 );
                 account.label = normalized;
+                if let Some(group) = normalized_group {
+                    account.group = group;
+                }
                 account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
                 account.updated_at_ms = now_ms;
                 let (audit_key, event) = audit_event(account, &input.actor, "labeled", json!({}));

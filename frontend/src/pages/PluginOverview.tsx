@@ -619,10 +619,10 @@ function AccountsSection({ accounts }: { accounts: Loaded<ProviderAccountRow[]> 
     <section className="plugin-overview-section" aria-labelledby="plugin-overview-accounts-title" data-testid="overview-accounts">
       <div className="plugin-overview-section-head">
         <h2 id="plugin-overview-accounts-title">{t('供应渠道账号')}</h2>
-        <NextLink step={{ path: PLUGIN_PAGES.accounts, labelKey: '前往插件账号' }} />
+        <NextLink step={{ path: PLUGIN_PAGES.accounts, labelKey: '前往账号' }} />
       </div>
       <p className="plugin-overview-hint">
-        {t('仅管理员管理的上游供应账号；凭据只留在服务端，页面不显示、不保存凭据。授权登录、续期、停用与撤销在插件账号页操作。')}
+        {t('仅管理员管理的上游供应账号；凭据只留在服务端，页面不显示、不保存凭据。授权登录、续期、停用与撤销在账号页操作。')}
       </p>
       {accounts.kind === 'loading' && <LoadingLine label={t('加载中…')} />}
       {(accounts.kind === 'disabled' || accounts.kind === 'not_integrated' || accounts.kind === 'error') && (
@@ -1172,7 +1172,7 @@ export default function PluginOverview(): JSX.Element {
         <ul>
           <EndpointRow testId="overview-endpoint-sources" label={t('插件源')} path={ENDPOINTS.sources} state={sources} />
           <EndpointRow testId="overview-endpoint-installs" label={t('安装记录')} path={ENDPOINTS.installs} state={installs} />
-          <EndpointRow testId="overview-endpoint-accounts" label={t('插件账号')} path={ENDPOINTS.accounts} state={accounts} />
+          <EndpointRow testId="overview-endpoint-accounts" label={t('账号')} path={ENDPOINTS.accounts} state={accounts} />
           <EndpointRow testId="overview-endpoint-checkins" label={t('上游签到')} path={ENDPOINTS.checkins} state={checkins} />
           <EndpointRow testId="overview-endpoint-pre-enrollments" label={t('账号预登记')} path={ENDPOINTS.preEnrollments} state={pre} />
           <EndpointRow testId="overview-endpoint-catalogs" label={t('模型草稿')} path="/api/plugins/accounts/pre-enrollments/:id/catalog" state={catalogSummary} />

@@ -16,6 +16,8 @@ export type ScheduledJobConfigDialogProps = {
   draft: TaskJobDraft | null;
   draftPlugin?: TaskPlugin;
   enabledPlugins: readonly TaskPlugin[];
+  /** 调度模板导入时的可用性/版本提示（不可用时仍可预填但不可保存）。 */
+  templateNotice?: string | null;
   /** AIGX `proxy_supported`（false → 网络代理控件禁用并说明原因）。 */
   proxySupported: boolean;
   cronPreview: CronPreviewState;
@@ -38,6 +40,7 @@ export default function ScheduledJobConfigDialog({
   draft,
   draftPlugin,
   enabledPlugins,
+  templateNotice,
   proxySupported,
   cronPreview,
   saving,
@@ -85,6 +88,7 @@ export default function ScheduledJobConfigDialog({
       {draft ? (
         <div className="scheduled-dialog-grid">
           <div className="scheduled-dialog-col scheduled-dialog-col-left">
+            {templateNotice ? <div className="scheduled-alert" role="alert">{templateNotice}</div> : null}
             <div className="scheduled-dialog-section-title">{t('通用与调度设置')}</div>
             <div className="scheduled-field">
               <span className="scheduled-label">{t('任务插件')}</span>
@@ -98,6 +102,9 @@ export default function ScheduledJobConfigDialog({
                   value={draft.pluginId}
                   onChange={(event) => { if (event.target.value) onSelectPlugin(event.target.value); }}
                 >
+                  {!draftPlugin ? (
+                    <option value={draft.pluginId}>{draft.pluginId}</option>
+                  ) : null}
                   {enabledPlugins.map((item) => (
                     <option key={item.id} value={item.id}>{item.name}</option>
                   ))}

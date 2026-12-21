@@ -279,3 +279,29 @@
   .pa-status-filter { flex: 1 1 100%; }
   .pa-batch-actions { margin-inline-start: 0; }
 }
+
+.pa-usage-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+.pa-hidden-warning {
+  font-size: 0.78rem;
+  color: var(--warning-strong, #92400e);
+}
+.pa-batch-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color, rgb(0 0 0 / 10%));
+  border-radius: var(--r-lg);
+  font-size: 0.8rem;
+}
+.pa-batch-result div { display: flex; gap: 6px; align-items: baseline; }
+.pa-batch-result dt { color: var(--text-muted); }
+.pa-batch-result dd { margin: 0; font-variant-numeric: tabular-nums; }

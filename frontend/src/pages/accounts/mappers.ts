@@ -55,15 +55,35 @@ export function statusCounts<A extends Pick<Account, 'status'>>(accounts: readon
 }
 
 export function matchesAccount(
-  account: Pick<Account, 'provider' | 'status' | 'channel_id' | 'source_lock' | 'tenant_id' | 'label'>,
-  filter: { provider?: string; status?: string; query?: string },
+  account: Pick<Account, 'provider' | 'status' | 'channel_id' | 'source_lock' | 'tenant_id' | 'label' | 'group'>,
+  filter: { provider?: string; status?: string; query?: string; group?: string },
 ): boolean {
   if (filter.provider && account.provider !== filter.provider) return false;
   if (filter.status && account.status !== filter.status) return false;
+  if (filter.group && (account.group ?? '') !== filter.group) return false;
   const query = (filter.query ?? '').trim().toLowerCase();
   if (!query) return true;
-  return [account.label, account.channel_id, account.provider, account.tenant_id, account.source_lock.id, account.status]
+  return [account.label, account.group, account.channel_id, account.provider, account.tenant_id, account.source_lock.id, account.status]
     .some(value => typeof value === 'string' && value.toLowerCase().includes(query));
+}
+
+/** 已保存自定义分组的去重清单（按名称排序；不含空值）。 */
+export function customGroups(accounts: readonly Pick<Account, 'group'>[]): string[] {
+  const groups = new Set<string>();
+  for (const account of accounts) {
+    const group = account.group?.trim();
+    if (group) groups.add(group);
+  }
+  return [...groups].sort((a, b) => a.localeCompare(b));
+}
+
+/** 已选但在当前筛选下不可见的账号 id（批量操作绝不能静默执行它们）。 */
+export function hiddenSelectionIds(
+  visible: readonly Pick<Account, 'id'>[],
+  selected: ReadonlySet<string>,
+): string[] {
+  const visibleIds = new Set(visible.map(account => account.id));
+  return [...selected].filter(id => !visibleIds.has(id));
 }
 
 /** 相对到期（毫秒时间戳）：返回结构化结果，由调用方用 i18n 渲染。 */

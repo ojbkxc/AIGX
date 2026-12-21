@@ -168,7 +168,13 @@ export default function MaintenanceDetailDialog({
             </div>
             {detail.metadata ? (
               <div className="mm-metadata">
-                <span>{detail.taskId === 'pluginCatalogCheck' ? t('原生插件目录') : detail.taskId === 'magpiePluginCheck' ? t('Magpie 清单') : `${t('模型基础信息')} · models.dev`}</span>
+                <span>{detail.taskId === 'pluginCatalogCheck'
+                  ? t('原生插件目录')
+                  : detail.taskId === 'magpiePluginCheck'
+                    ? t('喜鹊清单')
+                    : detail.taskId === 'installedScriptCheck'
+                      ? t('已安装脚本插件')
+                      : `${t('模型基础信息')} · models.dev`}</span>
                 <ItemStatus t={t} item={detail.metadata} />
                 <span>{detail.taskId === 'modelRefresh' && detail.metadata.status === 'refreshed'
                   ? t('已更新 {{n}} 条', { n: detail.metadata.count ?? 0 })

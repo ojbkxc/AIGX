@@ -48,24 +48,24 @@ describe('plugin unified status dictionary', () => {
 
   it('maps every excluded reason to an actionable page', () => {
     expect(nextStepForReason('credential_expired')).toEqual({
-      path: '/channels?tab=provider-accounts', labelKey: '前往插件账号',
+      path: '/channels?tab=provider-accounts', labelKey: '前往账号',
     });
     expect(nextStepForReason('login_pending')).toEqual({
-      path: '/channels?tab=provider-accounts', labelKey: '前往插件账号',
+      path: '/channels?tab=provider-accounts', labelKey: '前往账号',
     });
     expect(nextStepForReason('model_not_approved')).toEqual({
-      path: '/channels?tab=plugin-accounts', labelKey: '前往模型审核',
+      path: '/model-manage?tab=review', labelKey: '前往模型审核',
     });
     expect(nextStepForReason('alias_binding_missing')).toEqual({
-      path: '/channels?tab=plugin-accounts', labelKey: '前往模型审核',
+      path: '/model-manage?tab=review', labelKey: '前往模型审核',
     });
     expect(nextStepForReason('publication_blocked')).toEqual({
-      path: '/channels?tab=plugin-accounts', labelKey: '前往模型审核',
+      path: '/model-manage?tab=review', labelKey: '前往模型审核',
     });
     // Runtime validation and route-channel configuration are not performed on
     // the install management page; link to where the administrator can fix them.
     expect(nextStepForReason('validation_missing')).toEqual({
-      path: '/channels?tab=plugin-accounts', labelKey: '前往模型审核',
+      path: '/model-manage?tab=review', labelKey: '前往模型审核',
     });
     expect(nextStepForReason('shared_authority_unavailable')).toEqual({
       path: '/routing?tab=plugins', labelKey: '查看路由网络',
@@ -117,7 +117,7 @@ describe('plugin unified status dictionary', () => {
       '未知状态：{{state}}',
       '未知原因：{{reason}}',
       '前往安装管理',
-      '前往插件账号',
+      '前往账号',
       '前往模型审核',
       '查看路由网络',
       '返回插件总览',

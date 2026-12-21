@@ -170,13 +170,13 @@ export const WORKSPACE_EXTERNAL_PAGES: readonly WorkspaceExternalPage[] = [
   },
   {
     path: '/channels?tab=provider-accounts',
-    labelKey: '插件账号',
+    labelKey: '账号',
     hintKey: '插件提供商账号的登录、续期、停用与撤销。',
     group: 'related',
   },
   {
-    path: '/channels?tab=plugin-accounts',
-    labelKey: '插件账号预登记与模型审核',
+    path: '/model-manage?tab=review',
+    labelKey: '账号预登记与模型审核',
     hintKey: '离线预登记、模型目录同步与审核发布。',
     group: 'related',
   },

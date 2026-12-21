@@ -702,16 +702,19 @@ pub(crate) async fn handle_responses(
             Ok(r) => {
                 // 阶段2：成功——记入断路器/健康追踪/亲和性
                 if let Some(c) = &cid {
-                    state.channel_store.record_channel_success_with_sticky(
-                        c,
-                        Some(&upstream),
-                        Some(&affinity_model),
-                        attempt_start.elapsed().as_millis() as u64,
-                        session_id.as_deref(),
-                        crate::channel::routing_policy::StickyMode::sticky_enabled_from(
-                            &state.routing_policy.snapshot(),
-                        ),
-                    );
+                    state
+                        .channel_store
+                        .record_channel_success_with_sticky_tenant(
+                            c,
+                            Some(&upstream),
+                            Some(&affinity_model),
+                            attempt_start.elapsed().as_millis() as u64,
+                            session_id.as_deref(),
+                            crate::channel::routing_policy::StickyMode::sticky_enabled_from(
+                                &state.routing_policy.snapshot(),
+                            ),
+                            Some(api_key.id.as_str()),
+                        );
                 }
                 result_opt = Some(r);
                 used_channel_id = cid;

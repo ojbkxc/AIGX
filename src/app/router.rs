@@ -391,6 +391,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route("/api/models/state", post(api::admin::handle_set_state))
         // 模型测试（模型管理页「测试」按钮：钉 provider+model 走真实链路）
         .route("/api/models/test", post(api::admin::handle_model_test))
+        .route(
+            "/api/models/test/batch",
+            post(api::admin::handle_model_test_batch),
+        )
         // 模型行为指纹（参考库/探针/本地评分/结果持久化，对齐 Agent2API v3.7.4）
         .route(
             "/api/models/fingerprint/status",
@@ -750,6 +754,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::create_options),
         )
         .route(
+            "/api/plugins/provider-accounts/usage",
+            get(api::admin::plugin_catalog::provider_accounts::usage),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id",
             get(api::admin::plugin_catalog::provider_accounts::get)
                 .patch(api::admin::plugin_catalog::provider_accounts::update),
@@ -779,6 +787,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::provider_accounts::import_credential),
         )
         .route(
+            "/api/plugins/provider-accounts/:id/usage",
+            get(api::admin::plugin_catalog::provider_accounts::account_usage),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id/renew",
             post(api::admin::plugin_catalog::provider_accounts::renew),
         )
@@ -805,6 +817,19 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/checkins",
             get(api::admin::plugin_catalog::checkin::list),
+        )
+        .route(
+            "/api/plugins/checkins/schedules",
+            get(api::admin::plugin_catalog::checkin::platform_schedules)
+                .post(api::admin::plugin_catalog::checkin::platform_schedule_create),
+        )
+        .route(
+            "/api/plugins/checkins/schedules/:id",
+            put(api::admin::plugin_catalog::checkin::platform_schedule_update),
+        )
+        .route(
+            "/api/plugins/checkins/schedules/:id/results",
+            get(api::admin::plugin_catalog::checkin::platform_schedule_results),
         )
         .route(
             "/api/plugins/checkins/batch/preview",
@@ -869,11 +894,37 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         )
         .route(
             "/api/task-plugins",
-            get(api::admin::plugin_catalog::task_jobs::list_plugins),
+            get(api::admin::plugin_catalog::task_jobs::list_plugins)
+                .post(api::admin::plugin_catalog::task_jobs::import_task_plugin),
         )
         .route(
             "/api/task-plugins/parse",
             post(api::admin::plugin_catalog::task_jobs::parse_script),
+        )
+        .route(
+            "/api/task-plugins/import",
+            post(api::admin::plugin_catalog::task_jobs::import_task_plugin),
+        )
+        .route(
+            "/api/task-plugins/:id",
+            put(api::admin::plugin_catalog::task_jobs::update_task_plugin)
+                .delete(api::admin::plugin_catalog::task_jobs::delete_task_plugin),
+        )
+        .route(
+            "/api/task-plugins/:id/draft",
+            get(api::admin::plugin_catalog::task_jobs::get_task_plugin_draft),
+        )
+        .route(
+            "/api/task-plugins/:id/export",
+            get(api::admin::plugin_catalog::task_jobs::export_task_plugin),
+        )
+        .route(
+            "/api/task-plugins/:id/versions/:version/activate",
+            post(api::admin::plugin_catalog::task_jobs::activate_task_plugin_version),
+        )
+        .route(
+            "/api/task-plugins/:id/versions/:version",
+            delete(api::admin::plugin_catalog::task_jobs::delete_task_plugin_version),
         )
         .route(
             "/api/task-jobs",
@@ -887,6 +938,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/task-jobs/cron-preview",
             post(api::admin::plugin_catalog::task_jobs::cron_preview),
+        )
+        .route(
+            "/api/task-jobs/template/validate",
+            post(api::admin::plugin_catalog::task_jobs::validate_job_template),
         )
         .route(
             "/api/task-jobs/:id",
@@ -915,6 +970,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/task-jobs/:id/runs",
             get(api::admin::plugin_catalog::task_jobs::list_runs)
                 .delete(api::admin::plugin_catalog::task_jobs::clear_runs),
+        )
+        .route(
+            "/api/plugins/account-catalog",
+            get(api::admin::plugin_catalog::account_registry::unified_catalog),
+        )
+        .route(
+            "/api/task-jobs/:id/template",
+            get(api::admin::plugin_catalog::task_jobs::export_job_template),
         )
         .route(
             "/api/plugins/route-network",
@@ -1069,6 +1132,18 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/plugins/installs/:plugin_id/uninstall",
             post(api::admin::plugin_catalog::center::uninstall_plugin),
         )
+        .route(
+            "/api/plugins/installs/:plugin_id/impact",
+            get(api::admin::plugin_catalog::account_registry::install_impact),
+        )
+        .route(
+            "/api/plugins/scripts/installed",
+            get(api::admin::plugin_catalog::scripts::installed),
+        )
+        .route(
+            "/api/plugins/scripts/update-check",
+            post(api::admin::plugin_catalog::scripts::update_check),
+        )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(
             "/api/web-tool-emulation",
@@ -1164,6 +1239,15 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/routing/sticky/clear",
             post(api::admin::handle_clear_route_sticky),
+        )
+        // 会话粘滞改绑管理面（对照 Agent2API v3.7.4 sticky/candidates + sticky/rebind）
+        .route(
+            "/api/routing/sticky/candidates",
+            get(api::admin::handle_get_route_sticky_candidates),
+        )
+        .route(
+            "/api/routing/sticky/rebind",
+            post(api::admin::handle_rebind_route_sticky),
         )
         // 排队设置（对照 Agent2API「设置 → 排队」：queueMaxWaits / queueWaitSeconds）
         .route(

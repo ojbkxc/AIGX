@@ -262,8 +262,8 @@ fn plugin_provider_account_action_op(summary: &str) -> Value {
 fn plugin_provider_account_update_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "设置或清空上游供应账号的管理员备注名（label；null 或空串清空，≤64 字符），不触碰凭据与派发资格",
-        "expected_revision: integer, label?: string | null",
+        "设置或清空上游供应账号的管理员备注名与自定义分组（label/group；null 或空串清空，≤64 字符；省略 group 则保持原分组），不触碰凭据与派发资格",
+        "expected_revision: integer, label?: string | null, group?: string | null",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint
@@ -716,6 +716,9 @@ fn paths_model_manage() -> Value {
         "/api/models/test": {
             "post": op_body("模型管理", "模型测试：钉 provider+model（可选 account_id/channel_id）走真实链路发最小对话，返回用时/首字/用量/回复/错误；protocol 选 chat_completions/responses/anthropic，proxy/node 临时指定出口，timeout_secs 10..=600 缺省 180；非对话协议返回可识别 400", "provider/model: string, account_id?/channel_id?/prompt?/system_prompt?/reasoning_effort?/stream?/protocol?/proxy?/node?/timeout_secs?")
         },
+        "/api/models/test/batch": {
+            "post": op_body("模型管理", "按选中插件账号批量连通性测试（≤64 项，逐项独立走真实插件链路；每项报告 http_status/error_code/aborted，失败不自动禁用模型）", "items: [{account_id, model_id?, model?, public_model?, provider?}], prompt?, system_prompt?, stream?, timeout_secs?")
+        },
         "/api/models/fingerprint/status": {
             "get": op("模型管理", "模型行为指纹：查询本地参考库状态、基准模型列表与示例探针")
         },
@@ -890,10 +893,10 @@ fn paths_tools_maintenance() -> Value {
         "/api/tools/mcp-bridge/image-generation.cjs": {
             "get": op("工具服务", "图片生成 MCP 桥接脚本（供客户端 MCP 配置引用；纯文本 JS）")
         },
-        // ── 维护任务：模型目录刷新 / 软件版本检查 / 插件目录检查（3 类）──
+        // ── 维护任务：模型目录刷新 / 软件版本检查 / 原生目录检查 / 喜鹊清单刷新 / 已安装脚本更新检查 ──
         "/api/maintenance": {
             "get": op_params("维护", "维护任务总览 + 执行记录（可按任务/来源/状态/关键词筛选、分页）", &[
-                query_param("taskId", "string", "modelRefresh | updateCheck | pluginCatalogCheck"),
+                query_param("taskId", "string", "modelRefresh | updateCheck | pluginCatalogCheck | magpiePluginCheck | installedScriptCheck"),
                 query_param("source", "string", "manual | automatic"),
                 query_param("status", "string", "执行状态过滤"),
                 query_param("keyword", "string", "关键词"),
@@ -905,7 +908,7 @@ fn paths_tools_maintenance() -> Value {
             "get": op("维护", "单次执行明细：逐账号/逐项结果 + 耗时 + 错误")
         },
         "/api/maintenance/run/{task}": {
-            "post": op("维护", "立即执行一次维护任务（modelRefresh | updateCheck | pluginCatalogCheck；插件目录检查只检查不自动升级）")
+            "post": op("维护", "立即执行一次维护任务（modelRefresh | updateCheck | pluginCatalogCheck | magpiePluginCheck | installedScriptCheck；插件检查只检查/刷新，不自动升级）")
         },
         "/api/maintenance/records/{id}/retry": {
             "post": op_body("维护", "重试一次执行（可只重试单条账号）", "{ itemId?: string }")
@@ -1279,15 +1282,21 @@ fn paths_settings_ops() -> Value {
             "get": op("路由", "查询路由策略默认值（恢复默认用）")
         },
         "/api/routing/parallel": {
-            "get": op("路由", "查询并发请求配置（当前设置 + 默认值 + 版本摘要 + 候选目标）"),
-            "put": op_body("路由", "更新并发请求配置（CAS revision；数据面尚未接入并发多路发车）", "settings/revision")
+            "get": op("路由", "查询并发请求配置（当前设置 + 默认值 + 版本摘要 + 候选目标；executionWired=true 表示流式 chat 已按此调度）"),
+            "put": op_body("路由", "更新并发请求配置（CAS revision；流式 chat completions 数据面已接入并发多路发车）", "settings/revision")
         },
         // #38 粘滞会话管理面（对照 Agent2API routing_workspace 的 get_sticky/clear_sticky）
         "/api/routing/sticky": {
             "get": op_params("路由", "当前粘滞条目快照（session+model 亲和；条目含渠道名映射与双 TTL 剩余秒；total/truncated 有界 500）", &[query_param("query", "string", "可选：对 session_id/model/channel_id/渠道名的小写包含过滤")])
         },
         "/api/routing/sticky/clear": {
-            "post": op_body("路由", "解除粘滞（只删内存亲和记录，不写策略快照；下次该会话选路自然重走 HRW）", "id（单条，GET 返回的 id）| all:true（全清）；两者皆缺 400")
+            "post": op_body("路由", "解除粘滞（只删内存亲和记录，不写策略快照；下次该会话选路自然重走 HRW）", "id（单条，GET 返回的 id）| model（按模型清）| all:true（全清）；单条可带 expectedVersion 做 CAS（版本已变 409）")
+        },
+        "/api/routing/sticky/candidates": {
+            "get": op_params("路由", "会话粘滞可改绑候选（按原请求租户/模型/渠道资格判定，含插件账号来源；返回当前绑定版本）", &[query_param("id", "string", "会话粘滞列表返回的完整 id（session␟model）")])
+        },
+        "/api/routing/sticky/rebind": {
+            "post": op_body("路由", "强制改绑会话粘滞（校验原请求租户、模型权限、目标渠道/插件账号资格与当前绑定版本 CAS；不符 409/400）", "id/candidateId/expectedVersion/expectedTenant?")
         },
         // #40 多规则档案 + 候选队列 + 判定预演（契约 §5）
         "/api/routing/queue": {
@@ -1610,6 +1619,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/create-options": {
             "get": op("插件", "列出已安装的 provider 插件（来源固定证据由安装记录派生并与本地 KV 锁去重合并、同源预登记与现有账号数），供添加账号向导选择")
         },
+        "/api/plugins/provider-accounts/usage": {
+            "get": op("插件", "查询全部上游账号的余额/用量；当前 provider 运行时未提供用量查询能力时明确返回 supported=false（不返回假 0）")
+        },
         "/api/plugins/provider-accounts/{id}": {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")]),
             "patch": plugin_provider_account_update_op()
@@ -1628,6 +1640,9 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/provider-accounts/{id}/login-methods": {
             "get": plugin_provider_account_login_methods_op()
+        },
+        "/api/plugins/provider-accounts/{id}/usage": {
+            "get": op_params("插件", "查询单个上游账号的余额/用量；当前 provider 运行时未提供用量查询能力时明确返回 supported=false（不返回假 0）", &[path_param("id")])
         },
         "/api/plugins/provider-accounts/{id}/import": {
             "post": plugin_provider_account_import_op()
@@ -1652,6 +1667,16 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/checkins": {
             "get": op("插件", "列出管理员管理上游账号的签到状态与能力（与客户钱包签到分离）")
+        },
+        "/api/plugins/checkins/schedules": {
+            "get": op("插件", "列出平台级（按 provider 插件）签到计划及其账号结果摘要（与客户钱包签到分离）"),
+            "post": op_body("插件", "为某个 provider 插件创建平台级签到计划并把 cron/时区/启停应用到其账号（默认关闭；账号级时区/能力/版本校验保留，逐账号返回结果）", "{plugin_id, cron, timezone, enabled?: boolean}")
+        },
+        "/api/plugins/checkins/schedules/{id}": {
+            "put": op_body("插件", "修改/启停平台级签到计划（按 expected_revision 栅栏），并把新计划应用到该插件的账号（逐账号返回结果）", "{expected_revision, cron, timezone, enabled}")
+        },
+        "/api/plugins/checkins/schedules/{id}/results": {
+            "get": op_params("插件", "读取平台级签到计划下各账号的最近签到结果与历史计数", &[path_param("id")])
         },
         "/api/plugins/checkins/batch/preview": {
             "post": op_body("插件", "预检明确选择的上游账号；不签到、不修改计划，不写入历史。每批 1 至 16 个不重复账号", "{accounts:[{account_id,excluded}]}")
@@ -1705,10 +1730,30 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "读取上游账号签到历史（最新在前，最多 200 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限")])
         },
         "/api/task-plugins": {
-            "get": op("插件", "列出已启用且审批有效的定时任务插件元数据（从已批准脚本头部解析，只读）")
+            "get": op("插件", "列出已启用且审批有效的定时任务插件、停用草稿与任务插件安装状态（只读；草稿永不可运行）"),
+            "post": op_body("插件", "导入单文件任务脚本为停用草稿（仅 rawScript；不安装、不审批、不执行，不接受任务参数或密钥）", "{rawScript}")
         },
         "/api/task-plugins/parse": {
             "post": op_body("插件", "解析单文件 QuickJS 任务脚本头部声明并归一化；只读，不安装、不执行", "{rawScript}")
+        },
+        "/api/task-plugins/import": {
+            "post": op_body("插件", "导入单文件任务脚本为停用草稿（与 POST /api/task-plugins 等价；仅 rawScript，不泄密钥）", "{rawScript}")
+        },
+        "/api/task-plugins/{id}": {
+            "put": op_body("插件", "编辑停用草稿（rawScript 头部 id 必须一致；expectedRevision 过期返回 409；已审批启用插件不可直接编辑）", "{rawScript, expectedRevision?}"),
+            "delete": op_params("插件", "删除停用草稿；已启用任务插件请走插件中心停用/卸载", &[path_param("id")])
+        },
+        "/api/task-plugins/{id}/draft": {
+            "get": op_params("插件", "读取停用草稿详情（含当前活动版本 rawScript 与版本列表；不含任务参数/密钥）", &[path_param("id")])
+        },
+        "/api/task-plugins/{id}/export": {
+            "get": op_params("插件", "导出单文件任务脚本（仅头部声明与脚本体，不含任务参数、密钥、运行结果）", &[path_param("id"), query_param("version", "string", "草稿版本；省略时用活动版本")])
+        },
+        "/api/task-plugins/{id}/versions/{version}/activate": {
+            "post": op_params("插件", "把草稿的指定版本设为当前版本（草稿仍不可运行）", &[path_param("id"), path_param("version")])
+        },
+        "/api/task-plugins/{id}/versions/{version}": {
+            "delete": op_params("插件", "删除草稿的指定版本（最后一个版本返回 409，请删除整个草稿）", &[path_param("id"), path_param("version")])
         },
         "/api/task-jobs": {
             "get": op("插件", "列出定时任务实例与运行状态（不含加密凭据）"),
@@ -1741,6 +1786,18 @@ fn paths_settings_ops() -> Value {
         "/api/task-jobs/{id}/runs": {
             "get": op_params("插件", "按新到旧读取任务运行记录（每个任务最多保留 50 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限，默认 30，最多 100")]),
             "delete": op_params("插件", "清空任务运行记录", &[path_param("id")])
+        },
+        "/api/plugins/account-catalog": {
+            "get": op_params("插件", "统一账号级模型目录与发布/路由状态投影（含映射的供应商账号、插件来源元数据；可选 key_id/group 计算对当前测试 Key 的客户可用性）", &[
+                query_param("key_id", "string", "API Key 内部 id；给出时计算该 Key 的 customer_available / customer_reason_code"),
+                query_param("group", "string", "分组名；缺省用 Key 的 group（无 Key 时为 default）"),
+            ])
+        },
+        "/api/task-jobs/template/validate": {
+            "post": op_body("插件", "校验导入的调度模板并返回停用草稿预填与插件可用性（未安装/已停用/运行器未就绪）；模板仅含 cron/时区/超时/插件身份", "{schema?, kind?, pluginId, pluginVersion?, cronExpression, timezone?, timeoutSeconds?}")
+        },
+        "/api/task-jobs/{id}/template": {
+            "get": op_params("插件", "导出调度模板（仅 Cron、时区、超时与插件身份；不含任务参数、密钥、运行结果）", &[path_param("id")])
         },
         "/api/plugins/route-network": {
             "get": op("插件", "读取插件路由渠道配置、账号主备/优先级/权重/可用状态与逐模型排除原因")
@@ -1852,6 +1909,15 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/installs/{plugin_id}/uninstall": {
             "post": op_body("插件", "卸载插件并清除其已批准版本（不影响其他插件与原生请求）", "expected_revision")
+        },
+        "/api/plugins/installs/{plugin_id}/impact": {
+            "get": op_params("插件", "只读预览停用/卸载该插件的影响：绑定账号、公开别名与引用其路由候选的路线；不修改任何状态", &[path_param("plugin_id")])
+        },
+        "/api/plugins/scripts/installed": {
+            "get": op("插件", "列出已安装的 QuickJS 任务脚本（真实安装清单；无脚本返回空表）")
+        },
+        "/api/plugins/scripts/update-check": {
+            "post": op("插件", "对已安装脚本做一次更新评估（按目录快照；未决状态写入逐项 error）")
         },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
@@ -2308,6 +2374,7 @@ mod tests {
         );
         add("/api/plugins/provider-accounts", &["get", "post"]);
         add("/api/plugins/provider-accounts/create-options", &["get"]);
+        add("/api/plugins/provider-accounts/usage", &["get"]);
         add("/api/plugins/provider-accounts/{id}", &["get", "patch"]);
         add("/api/plugins/provider-accounts/reorder", &["post"]);
         add("/api/plugins/provider-accounts/batch", &["post"]);
@@ -2320,6 +2387,7 @@ mod tests {
             "/api/plugins/provider-accounts/{id}/login-methods",
             &["get"],
         );
+        add("/api/plugins/provider-accounts/{id}/usage", &["get"]);
         add("/api/plugins/provider-accounts/{id}/import", &["post"]);
         add("/api/plugins/provider-accounts/{id}/renew", &["post"]);
         add("/api/plugins/provider-accounts/{id}/revoke", &["post"]);
@@ -2334,6 +2402,9 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/checkins", &["get"]);
+        add("/api/plugins/checkins/schedules", &["get", "post"]);
+        add("/api/plugins/checkins/schedules/{id}", &["put"]);
+        add("/api/plugins/checkins/schedules/{id}/results", &["get"]);
         add("/api/plugins/checkins/batch/preview", &["post"]);
         add("/api/plugins/checkins/batch/run", &["post"]);
         add("/api/plugins/checkins/batch/start", &["post"]);
@@ -2355,8 +2426,17 @@ mod tests {
         add("/api/plugins/checkins/accounts/{id}/verify", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/history", &["get"]);
         add("/api/plugins/checkins/history", &["get"]);
-        add("/api/task-plugins", &["get"]);
+        add("/api/task-plugins", &["get", "post"]);
         add("/api/task-plugins/parse", &["post"]);
+        add("/api/task-plugins/import", &["post"]);
+        add("/api/task-plugins/{id}", &["put", "delete"]);
+        add("/api/task-plugins/{id}/draft", &["get"]);
+        add("/api/task-plugins/{id}/export", &["get"]);
+        add(
+            "/api/task-plugins/{id}/versions/{version}/activate",
+            &["post"],
+        );
+        add("/api/task-plugins/{id}/versions/{version}", &["delete"]);
         add("/api/task-jobs", &["get", "post"]);
         add("/api/task-jobs/validate-cron", &["post"]);
         add("/api/task-jobs/cron-preview", &["post"]);
@@ -2366,6 +2446,9 @@ mod tests {
         add("/api/task-jobs/{id}/action", &["post"]);
         add("/api/task-jobs/{id}/duplicate", &["post"]);
         add("/api/task-jobs/{id}/runs", &["get", "delete"]);
+        add("/api/plugins/account-catalog", &["get"]);
+        add("/api/task-jobs/template/validate", &["post"]);
+        add("/api/task-jobs/{id}/template", &["get"]);
         add("/api/plugins/route-network", &["get"]);
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);
@@ -2415,6 +2498,9 @@ mod tests {
         add("/api/plugins/installs/{plugin_id}/upgrade", &["post"]);
         add("/api/plugins/installs/{plugin_id}/rollback", &["post"]);
         add("/api/plugins/installs/{plugin_id}/uninstall", &["post"]);
+        add("/api/plugins/installs/{plugin_id}/impact", &["get"]);
+        add("/api/plugins/scripts/installed", &["get"]);
+        add("/api/plugins/scripts/update-check", &["post"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);
@@ -2637,6 +2723,8 @@ mod tests {
         // 「真实 ⊆ 文档∪豁免」+「文档 ⊆ 真实」，越界即红（见 tests::EXEMPT）。
         add("/api/routing/sticky", &["get"]);
         add("/api/routing/sticky/clear", &["post"]);
+        add("/api/routing/sticky/candidates", &["get"]);
+        add("/api/routing/sticky/rebind", &["post"]);
         add("/api/routing/replay/{request_id}", &["get"]);
         // 路由工作台（对照 Agent2API v3.5.0-beta.1 workspace/flow/trace/replays）
         add("/api/routing/workspace", &["get"]);
@@ -2719,6 +2807,7 @@ mod tests {
         add("/api/models/price/remove", &["post"]);
         add("/api/models/state", &["post"]);
         add("/api/models/test", &["post"]);
+        add("/api/models/test/batch", &["post"]);
         add("/api/models/fingerprint/status", &["get"]);
         add("/api/models/fingerprint/refresh", &["post"]);
         add("/api/models/fingerprint/challenges", &["post"]);
