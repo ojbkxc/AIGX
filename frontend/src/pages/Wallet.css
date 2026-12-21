@@ -296,17 +296,46 @@
 
 .plan-card.wallet-plan-card {
   border: 1px solid var(--border-color, #e5e7eb);
-  border-radius: 12px;
-  padding: 14px;
-  background: var(--bg-color, #f7f8fa);
+  border-radius: var(--r-lg, 12px);
+  padding: 16px;
+  background: var(--card-bg, var(--bg-color, #f7f8fa));
+  /* 卡片内的说明行很多，用 flex 纵向排布 + 12px 间距，价格块与购买按钮
+     才不会被说明文字挤成一片（此前所有说明行零间距堆在按钮上方）。 */
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* 说明行：统一小号次要色 + 行首圆点，避免多段“政策说明”连成一段长文 */
+.plan-card.wallet-plan-card .wallet-plan-policy {
+  position: relative;
+  margin: 0;
+  padding-left: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.plan-card.wallet-plan-card .wallet-plan-policy::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 7px;
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--text-3);
 }
 
 /* head 与 Plans.css 的 .plan-card-head 同名元素共存：用双类提高特异性，
    保证 margin-bottom 恒为原内联的 8px（Plans.css 为 10px，且懒加载顺序不定）。 */
 .wallet-plan-card .wallet-plan-card-head {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 8px;
+  gap: 10px;
+  min-width: 0;
 }
 
 .wallet-plan-name {
@@ -321,9 +350,10 @@
 .wallet-plan-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   font-size: 12.5px;
-  margin-bottom: 10px;
+  padding-block: 10px;
+  border-block: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
 }
 
 .wallet-plan-meta {
@@ -350,8 +380,8 @@
 .wallet-plan-desc {
   font-size: 12px;
   color: var(--text-2);
-  margin: 0 0 10px;
-  line-height: 1.5;
+  margin: 0;
+  line-height: 1.55;
 }
 
 .wallet-plan-buy {
