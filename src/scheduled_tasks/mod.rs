@@ -24,7 +24,7 @@
 //!
 //! ── 与 `cron.rs` 的分工（页面模型只列本模块）──────────────────
 //! `cron.rs` 承载**用户不可配**的运维基础设施任务（会话清扫、预留解冻等），
-//! 不出现在设置页；本模块承载页面上的六条可配任务。新增后台任务先判断
+//! 不出现在设置页；本模块承载页面上的八条可配任务。新增后台任务先判断
 //! 「用户该不该配它」：不该 → `cron.rs`，该 → 本模块 `TASKS`（并同步页面）。
 //!
 //! ── 「软件版本检查」的状态键是特例 ────────────────────────────
@@ -44,12 +44,13 @@ pub mod types;
 use self::task_state::TaskState;
 use self::types::{
     IntervalTask, IntervalTaskPatch, ScheduledSettings, CHECK_MODE_CUSTOM, CHECK_MODE_FOLLOW,
-    DEFAULT_LOGS_AUTO_REFRESH_SECONDS, DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES,
-    DEFAULT_MODEL_REFRESH_MINUTES, DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES,
-    DEFAULT_REPORT_AUTO_REFRESH_SECONDS, DEFAULT_REQUESTS_AUTO_REFRESH_SECONDS,
-    DEFAULT_UPDATE_CHECK_MINUTES, INTERVAL_MAX_MINUTES, INTERVAL_MAX_SECONDS, INTERVAL_MIN_MINUTES,
-    INTERVAL_MIN_SECONDS, KEY_LOGS_AUTO_REFRESH, KEY_MAGPIE_PLUGIN_CHECK, KEY_MODEL_REFRESH,
-    KEY_PLUGIN_CATALOG_CHECK, KEY_REPORT_AUTO_REFRESH, KEY_REQUESTS_AUTO_REFRESH, KEY_UPDATE_CHECK,
+    DEFAULT_INSTALLED_SCRIPT_CHECK_MINUTES, DEFAULT_LOGS_AUTO_REFRESH_SECONDS,
+    DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES, DEFAULT_MODEL_REFRESH_MINUTES,
+    DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES, DEFAULT_REPORT_AUTO_REFRESH_SECONDS,
+    DEFAULT_REQUESTS_AUTO_REFRESH_SECONDS, DEFAULT_UPDATE_CHECK_MINUTES, INTERVAL_MAX_MINUTES,
+    INTERVAL_MAX_SECONDS, INTERVAL_MIN_MINUTES, INTERVAL_MIN_SECONDS, KEY_INSTALLED_SCRIPT_CHECK,
+    KEY_LOGS_AUTO_REFRESH, KEY_MAGPIE_PLUGIN_CHECK, KEY_MODEL_REFRESH, KEY_PLUGIN_CATALOG_CHECK,
+    KEY_REPORT_AUTO_REFRESH, KEY_REQUESTS_AUTO_REFRESH, KEY_UPDATE_CHECK,
 };
 
 /// 调度循环的判定间隔。
@@ -80,11 +81,12 @@ pub const TASK_MODEL_REFRESH: &str = KEY_MODEL_REFRESH;
 pub const TASK_UPDATE_CHECK: &str = KEY_UPDATE_CHECK;
 pub const TASK_PLUGIN_CATALOG_CHECK: &str = KEY_PLUGIN_CATALOG_CHECK;
 pub const TASK_MAGPIE_PLUGIN_CHECK: &str = KEY_MAGPIE_PLUGIN_CHECK;
+pub const TASK_INSTALLED_SCRIPT_CHECK: &str = KEY_INSTALLED_SCRIPT_CHECK;
 pub const TASK_LOGS_AUTO_REFRESH: &str = KEY_LOGS_AUTO_REFRESH;
 pub const TASK_REQUESTS_AUTO_REFRESH: &str = KEY_REQUESTS_AUTO_REFRESH;
 pub const TASK_REPORT_AUTO_REFRESH: &str = KEY_REPORT_AUTO_REFRESH;
 
-pub const TASKS: [TaskDef; 7] = [
+pub const TASKS: [TaskDef; 8] = [
     TaskDef {
         id: TASK_MODEL_REFRESH,
         label: "模型目录刷新",
@@ -107,8 +109,8 @@ pub const TASKS: [TaskDef; 7] = [
     },
     TaskDef {
         id: TASK_PLUGIN_CATALOG_CHECK,
-        label: "插件目录检查",
-        description: "定期刷新原生插件目录源快照，并按可信来源、身份匹配与已核验候选检查已安装插件是否有更新。只检查并报告可更新项，不自动升级插件；关闭不影响在安装管理手动刷新。",
+        label: "原生目录检查",
+        description: "定期刷新原生插件目录源快照，并按可信来源、身份匹配与已核验候选检查已安装原生插件是否有更新。只检查并报告可更新项，不自动升级插件；关闭不影响在安装管理手动刷新。",
         unit: "minutes",
         runner: Runner::Backend,
         min: INTERVAL_MIN_MINUTES,
@@ -117,13 +119,23 @@ pub const TASKS: [TaskDef; 7] = [
     },
     TaskDef {
         id: TASK_MAGPIE_PLUGIN_CHECK,
-        label: "Magpie 插件检查",
-        description: "定期刷新 Magpie 官网聚合清单（官方 / 推荐 / 社区条目数量）。AIGX 当前无 Magpie 脚本宿主，仅同步与展示清单元数据，不安装、不启用、不升级脚本插件。",
+        label: "喜鹊清单刷新",
+        description: "定期刷新喜鹊（Magpie）官网聚合清单并报告条目数量（官方 / 推荐 / 社区）。只同步清单元数据，不安装、不启用、不运行脚本插件。",
         unit: "minutes",
         runner: Runner::Backend,
         min: INTERVAL_MIN_MINUTES,
         max: INTERVAL_MAX_MINUTES,
         default_interval: DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES,
+    },
+    TaskDef {
+        id: TASK_INSTALLED_SCRIPT_CHECK,
+        label: "已安装脚本更新检查",
+        description: "对照喜鹊清单检查已安装脚本插件是否有新版本（只报告可更新，不自动升级）。安装清单由插件中心运行时提供；尚未接入时如实显示「未接入」。",
+        unit: "minutes",
+        runner: Runner::Backend,
+        min: INTERVAL_MIN_MINUTES,
+        max: INTERVAL_MAX_MINUTES,
+        default_interval: DEFAULT_INSTALLED_SCRIPT_CHECK_MINUTES,
     },
     TaskDef {
         id: TASK_LOGS_AUTO_REFRESH,
@@ -178,6 +190,7 @@ fn settings_of(settings: &ScheduledSettings, id: &str) -> IntervalTask {
         TASK_REQUESTS_AUTO_REFRESH => settings.requests_auto_refresh,
         TASK_REPORT_AUTO_REFRESH => settings.report_auto_refresh,
         TASK_MAGPIE_PLUGIN_CHECK => settings.magpie_plugin_check,
+        TASK_INSTALLED_SCRIPT_CHECK => settings.installed_script_check,
         _ => IntervalTask {
             enabled: false,
             interval: 0,
@@ -307,6 +320,7 @@ fn apply_patch(settings: &mut ScheduledSettings, id: &str, patch: &IntervalTaskP
         TASK_REQUESTS_AUTO_REFRESH => &mut settings.requests_auto_refresh,
         TASK_REPORT_AUTO_REFRESH => &mut settings.report_auto_refresh,
         TASK_MAGPIE_PLUGIN_CHECK => &mut settings.magpie_plugin_check,
+        TASK_INSTALLED_SCRIPT_CHECK => &mut settings.installed_script_check,
         _ => return,
     };
     if let Some(enabled) = patch.enabled {
@@ -470,6 +484,7 @@ async fn run_backend(state: &AppState, task: &TaskDef, manual: bool) -> Result<S
             | TASK_UPDATE_CHECK
             | TASK_PLUGIN_CATALOG_CHECK
             | TASK_MAGPIE_PLUGIN_CHECK
+            | TASK_INSTALLED_SCRIPT_CHECK
     ) {
         let detail =
             crate::maintenance::execute(state, crate::maintenance::Request::full(task.id, manual))

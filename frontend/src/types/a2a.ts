@@ -194,12 +194,17 @@ export interface ToolInstallInfo {
 
 // 2026-12 瘦身：账号凭证维护（credentialMaintenance）随账号池下线；
 // 社区插件检查任务以 `pluginCatalogCheck` 回归：刷新原生插件目录快照并检查更新，
-// 只检查不自动升级。2026-12 A2A v3.7.4 parity：新增 Magpie 清单检查（只同步清单，不安装脚本）。
+// 只检查不自动升级。A2A v3.7.4 parity 起三类插件检查各自独立成任务：
+//   · pluginCatalogCheck  原生目录检查（原生目录源快照 + 已安装原生插件更新）
+//   · magpiePluginCheck   喜鹊清单刷新（只刷新 Magpie 聚合清单）
+//   · installedScriptCheck 已安装脚本更新检查（依赖插件中心运行时真实安装清单；
+//                          未接入时后端如实返回「未接入」，不伪造条目）
 export type MaintenanceTaskId =
   | 'modelRefresh'
   | 'updateCheck'
   | 'pluginCatalogCheck'
-  | 'magpiePluginCheck';
+  | 'magpiePluginCheck'
+  | 'installedScriptCheck';
 export type MaintenanceRunStatus = 'running' | 'completed' | 'partial' | 'failed' | 'skipped' | 'interrupted';
 export type MaintenanceResultStatus = 'refreshed' | 'skipped' | 'failed';
 /** 插件目录检查的检查模式（对齐 A2A checkMode）。 */
@@ -211,6 +216,7 @@ export const MAINTENANCE_TASKS: readonly MaintenanceTaskId[] = [
   'updateCheck',
   'pluginCatalogCheck',
   'magpiePluginCheck',
+  'installedScriptCheck',
 ];
 
 export interface MaintenanceTaskView {

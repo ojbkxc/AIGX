@@ -1,6 +1,7 @@
 // Ported from Agent2API v3.5.0-beta.1 (AGPL-3.0, Copyright (c) 2026 aimod-cc)
 //
-//! 维护（模型目录刷新 / 软件版本检查 / 插件目录检查）执行记录与排期。
+//! 维护（模型目录刷新 / 软件版本检查 / 原生目录检查 / 喜鹊清单刷新 / 已安装脚本更新检查）
+//! 执行记录与排期。
 //!
 //! ── 分工 ────────────────────────────────────────────────────
 //! `scheduled_tasks` 只决定「何时做」；本模块负责「做一次并留下完整记录」：
@@ -8,9 +9,17 @@
 //!     渠道清单 + 目录对账），逐启用渠道一条明细（成功 / 跳过 / 失败 + 条数），
 //!     models.dev 汇总另记在 `run.metadata` 一条；
 //!   · 软件版本检查：动作与排期都委托更新管理器，本模块只把结果写成一条记录；
-//!   · 插件目录检查：刷新原生插件目录源快照，并复用插件中心的
-//!     `Registry::plugin_update_assessments()` 判定已安装插件更新。**只检查并报告**，
-//!     不自动升级；未签名/未启用/未核验/来源不可信一律不报可更新。
+//!   · 原生目录检查（`pluginCatalogCheck`）：刷新原生插件目录源快照，并复用插件中心的
+//!     `Registry::plugin_update_assessments()` 判定已安装原生插件更新。**只检查并报告**，
+//!     不自动升级；未签名/未启用/未核验/来源不可信一律不报可更新；
+//!   · 喜鹊清单刷新（`magpiePluginCheck`）：只刷新喜鹊（Magpie）官网聚合清单并报告
+//!     条目数量（官方 / 推荐 / 社区），不安装或运行脚本插件；
+//!   · 已安装脚本更新检查（`installedScriptCheck`）：对照真实安装清单检查已安装脚本
+//!     插件是否有新版本（只报告，不自动升级）。安装清单由插件中心运行时提供
+//!     （见 `plugin_package::installed_script_check`），尚未接入时如实记「未接入」。
+//!
+//! 三类插件检查彼此独立成任务：各自的开关/间隔、任务行、筛选与执行历史；
+//! 不与任务插件（scheduled task plugins）、任务实例（task jobs）或签到计划混用。
 //!
 //! 排期状态仍委托 `scheduled_tasks::task_state`（租约 / 所有者 / 心跳 /
 //! 失败退避）；执行记录落在 [`storage`]（FileStore KV，有界保留）。
@@ -37,15 +46,22 @@ use self::types::{Detail, Item};
 pub const MODEL: &str = crate::scheduled_tasks::TASK_MODEL_REFRESH;
 pub const UPDATE_CHECK: &str = crate::scheduled_tasks::TASK_UPDATE_CHECK;
 pub const PLUGIN_CATALOG_CHECK: &str = crate::scheduled_tasks::TASK_PLUGIN_CATALOG_CHECK;
-/// Magpie 社区插件清单检查（只刷新清单并报告数量；AIGX 无脚本宿主，不安装/升级）。
+/// 喜鹊（Magpie）社区插件清单刷新（只刷新清单并报告数量）。
 pub const MAGPIE_PLUGIN_CHECK: &str = crate::scheduled_tasks::TASK_MAGPIE_PLUGIN_CHECK;
+/// 已安装脚本插件更新检查（依赖插件中心运行时的真实安装清单；未接入时如实报未接入）。
+pub const INSTALLED_SCRIPT_CHECK: &str = crate::scheduled_tasks::TASK_INSTALLED_SCRIPT_CHECK;
 
 /// 所有维护任务 id（`storage::latest()` / 维护总览遍历用）。
-pub const ALL_TASKS: [&str; 4] = [
+///
+/// 三类插件检查彼此独立：`pluginCatalogCheck`（原生目录检查）/
+/// `magpiePluginCheck`（喜鹊清单刷新）/ `installedScriptCheck`（已安装脚本更新检查），
+/// 各有自己的任务行、开关、排期与执行历史，不与任务插件 / 任务实例 / 签到计划混用。
+pub const ALL_TASKS: [&str; 5] = [
     MODEL,
     UPDATE_CHECK,
     PLUGIN_CATALOG_CHECK,
     MAGPIE_PLUGIN_CHECK,
+    INSTALLED_SCRIPT_CHECK,
 ];
 
 /// 维护任务运行时句柄（执行记录/排期状态存储）。
@@ -98,7 +114,7 @@ impl Request {
 pub fn is_maintenance_task(task_id: &str) -> bool {
     matches!(
         task_id,
-        MODEL | UPDATE_CHECK | PLUGIN_CATALOG_CHECK | MAGPIE_PLUGIN_CHECK
+        MODEL | UPDATE_CHECK | PLUGIN_CATALOG_CHECK | MAGPIE_PLUGIN_CHECK | INSTALLED_SCRIPT_CHECK
     )
 }
 
@@ -691,11 +707,11 @@ async fn complete_plugin_catalog_check(
     Ok(detail)
 }
 
-/// Magpie 社区插件清单检查：同步刷新官网清单快照并报告数量。
+/// 喜鹊（Magpie）清单刷新：同步刷新官网聚合清单快照并报告数量。
 ///
-/// AIGX 无 Magpie 脚本宿主（不安装 / 不启用 / 不升级脚本插件），因此本任务
-/// **只刷新官方与推荐清单**并把结果记一条明细；清单拉取/解析失败会保留既有
-/// 快照并标记失败。与 A2A `magpiePluginCheck` 同名同语义（差异见降级口径）。
+/// 只刷新清单（官方 / 推荐 / 社区条目与数量），不安装、不启用、不运行脚本插件；
+/// 清单拉取/解析失败会保留既有快照并标记失败。已安装脚本的版本检查已拆分到独立的
+/// `installedScriptCheck` 任务，二者各自成行、各有排期与历史。
 async fn complete_magpie_plugin_check(
     state: &AppState,
     guard: crate::scheduled_tasks::task_state::RunGuard,
@@ -737,7 +753,8 @@ async fn complete_magpie_plugin_check(
         row["count"] = json!(total);
     }
     let items = vec![types::item(&row, 0)];
-    let metadata = Some(types::item(&row, 0));
+    // 与 A2A `complete_magpie_plugin` 同形：清单刷新只记一条明细，不带 metadata 块。
+    let metadata = None;
     let (refreshed, _, hard_failed) = types::summary(&items);
     let success = hard_failed == 0 || refreshed > 0;
     let detail_result = recorder.finish(items, metadata);
@@ -751,9 +768,150 @@ async fn complete_magpie_plugin_check(
         .map(|detail| json!({ "runId": detail.run.id }));
     let schedule = guard.finish(success, note.clone(), run_value, 0, interval);
     if detail_result.is_err() {
-        tracing::error!("[Maintenance] Magpie 插件检查：{note}");
+        tracing::error!("[Maintenance] 喜鹊清单刷新：{note}");
     } else {
-        tracing::info!("[Maintenance] Magpie 插件检查：{note}");
+        tracing::info!("[Maintenance] 喜鹊清单刷新：{note}");
+    }
+    let detail = detail_result?;
+    if let Err(error) = schedule {
+        return Err(format!("维护结果已保存，但排期更新失败：{error}"));
+    }
+    Ok(detail)
+}
+
+/// 已安装脚本更新检查的明细行（纯函数：便于单测未接入/空/成功/失败各态）。
+///
+/// - `NotConnected` → 一条 skipped 明细（「未接入」），不伪造条目；
+/// - `Ready([])` → 一条 skipped 明细（「无已安装脚本」）；
+/// - `Ready(outcomes)` → 每个已安装脚本一条（可更新 = skipped + 可更新 x.y.z，
+///   检查失败 = failed + 原因，已是最新 = skipped + 已是最新）；
+/// - `Err` → 一条 failed 明细（「检查失败」）。
+fn installed_script_rows(
+    outcome: Result<crate::plugin_package::installed_script_check::ScriptCheckAvailability, String>,
+    elapsed_ms: i64,
+) -> Vec<Item> {
+    use crate::plugin_package::installed_script_check::ScriptCheckAvailability;
+    let skipped_row = |change_label: &str, message: &str| {
+        json!({
+            "provider": "installedScripts",
+            "providerLabel": "已安装脚本插件",
+            "accountName": "脚本注册表",
+            "status": "skipped",
+            "changeLabel": change_label,
+            "message": message,
+            "durationMs": elapsed_ms,
+        })
+    };
+    match outcome {
+        Ok(ScriptCheckAvailability::NotConnected) => vec![types::item(
+            &skipped_row(
+                "未接入",
+                "尚未接入脚本安装清单（等待插件中心运行时提供真实安装数据）",
+            ),
+            0,
+        )],
+        Ok(ScriptCheckAvailability::Ready(outcomes)) => {
+            if outcomes.is_empty() {
+                return vec![types::item(
+                    &skipped_row("无已安装脚本", "当前没有已安装的脚本插件"),
+                    0,
+                )];
+            }
+            outcomes
+                .iter()
+                .enumerate()
+                .map(|(index, outcome)| {
+                    types::item(&script_outcome_row(outcome, elapsed_ms), index)
+                })
+                .collect()
+        }
+        Err(error) => vec![types::item(
+            &json!({
+                "provider": "installedScripts",
+                "providerLabel": "已安装脚本插件",
+                "accountName": "脚本注册表",
+                "status": "failed",
+                "changeLabel": "检查失败",
+                "message": error,
+                "durationMs": elapsed_ms,
+            }),
+            0,
+        )],
+    }
+}
+
+/// 单个已安装脚本插件的明细行（对齐 A2A `complete_magpie_plugin` 的 outcome 映射）。
+fn script_outcome_row(
+    outcome: &crate::plugin_package::installed_script_check::ScriptUpdateOutcome,
+    elapsed_ms: i64,
+) -> Value {
+    let (status, change_label, message) = if let Some(error) = &outcome.error {
+        let label = if error.starts_with("GitHub 仓库不存在")
+            || error.starts_with("GitHub 仓库或对应分支不存在")
+            || error.contains("已隐藏或不存在")
+        {
+            "仓库不可访问"
+        } else {
+            "检查失败"
+        };
+        ("failed", label.to_string(), error.clone())
+    } else if outcome.available {
+        (
+            "skipped",
+            format!("可更新 {}", outcome.latest),
+            format!("发现新版本 {}（可前往插件页更新）", outcome.latest),
+        )
+    } else {
+        (
+            "skipped",
+            "已是最新".to_string(),
+            "已经是最新版本".to_string(),
+        )
+    };
+    json!({
+        "provider": outcome.id,
+        "providerLabel": outcome.name,
+        "accountName": format!("{} · {}", outcome.current, outcome.source_label),
+        "status": status,
+        "currentVersion": outcome.current,
+        "latestVersion": (!outcome.latest.is_empty()).then_some(outcome.latest.as_str()),
+        "changeLabel": change_label,
+        "message": message,
+        "durationMs": elapsed_ms,
+    })
+}
+
+/// 已安装脚本更新检查：对照真实安装清单检查脚本插件新版本（只报告，不自动升级）。
+///
+/// 真实安装清单由插件中心运行时提供（见 `plugin_package::installed_script_check`）；
+/// 尚未接入时记一条「未接入」的 skipped 明细，绝不伪造条目或版本。
+async fn complete_installed_script_check(
+    state: &AppState,
+    guard: crate::scheduled_tasks::task_state::RunGuard,
+    recorder: storage::Recorder,
+    interval: i64,
+) -> Result<Detail, String> {
+    let started = std::time::Instant::now();
+    let outcome =
+        crate::plugin_package::installed_script_check::check_installed_scripts(state).await;
+    let elapsed_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let items = installed_script_rows(outcome, elapsed_ms);
+    let (refreshed, _, hard_failed) = types::summary(&items);
+    let success = hard_failed == 0 || refreshed > 0;
+    let detail_result = recorder.finish(items, None);
+    let note = match &detail_result {
+        Ok(detail) => summary(detail),
+        Err(error) => error.clone(),
+    };
+    let run_value = detail_result
+        .as_ref()
+        .ok()
+        .map(|detail| json!({ "runId": detail.run.id }));
+    let schedule = guard.finish(success, note.clone(), run_value, 0, interval);
+    if detail_result.is_err() {
+        tracing::error!("[Maintenance] 已安装脚本更新检查：{note}");
+    } else {
+        tracing::info!("[Maintenance] 已安装脚本更新检查：{note}");
     }
     let detail = detail_result?;
     if let Err(error) = schedule {
@@ -776,14 +934,21 @@ async fn complete_prepared(
     if request.task_id == UPDATE_CHECK {
         return complete_update_check(state, request, recorder).await;
     }
-    // Magpie 社区插件清单检查：只刷新清单快照并报告数量（AIGX 无脚本宿主，不安装/升级）。
+    // 喜鹊清单刷新：只刷新清单快照并报告数量（不安装 / 不运行脚本插件）。
     if request.task_id == MAGPIE_PLUGIN_CHECK {
         let Some(guard) = guard else {
-            return Err("Magpie 插件检查缺少维护租约".to_string());
+            return Err("喜鹊清单刷新缺少维护租约".to_string());
         };
         return complete_magpie_plugin_check(state, guard, recorder, interval).await;
     }
-    // 插件目录检查：刷新目录快照 + 复用 updatable 判定，只检查不升级。
+    // 已安装脚本更新检查：依赖插件中心运行时的真实安装清单，未接入时如实报未接入。
+    if request.task_id == INSTALLED_SCRIPT_CHECK {
+        let Some(guard) = guard else {
+            return Err("已安装脚本更新检查缺少维护租约".to_string());
+        };
+        return complete_installed_script_check(state, guard, recorder, interval).await;
+    }
+    // 原生目录检查：刷新目录快照 + 复用 updatable 判定，只检查不升级。
     if request.task_id == PLUGIN_CATALOG_CHECK {
         let Some(guard) = guard else {
             return Err("插件检查缺少维护租约".to_string());
@@ -895,13 +1060,80 @@ mod tests {
         assert_eq!(UPDATE_CHECK, "updateCheck");
         assert_eq!(PLUGIN_CATALOG_CHECK, "pluginCatalogCheck");
         assert_eq!(MAGPIE_PLUGIN_CHECK, "magpiePluginCheck");
-        assert_eq!(ALL_TASKS.len(), 4);
+        assert_eq!(INSTALLED_SCRIPT_CHECK, "installedScriptCheck");
+        assert_eq!(ALL_TASKS.len(), 5);
+        // 三类插件检查各自独立成任务（原生目录 / 喜鹊清单刷新 / 已安装脚本更新）
+        assert_eq!(
+            &ALL_TASKS[2..],
+            &[
+                PLUGIN_CATALOG_CHECK,
+                MAGPIE_PLUGIN_CHECK,
+                INSTALLED_SCRIPT_CHECK
+            ]
+        );
         for task in ALL_TASKS {
             assert!(is_maintenance_task(task), "{task} 应属维护任务");
         }
         assert!(!is_maintenance_task("logsAutoRefresh"));
         assert!(!is_maintenance_task("pluginCatalog"));
         assert!(!is_maintenance_task("unknown"));
+    }
+
+    /// 未接入脚本安装清单：明确报「未接入」的 skipped 明细，不伪造条目。
+    #[test]
+    fn installed_script_check_not_connected_is_skipped_not_fabricated() {
+        use crate::plugin_package::installed_script_check::ScriptCheckAvailability;
+        let items = installed_script_rows(Ok(ScriptCheckAvailability::NotConnected), 12);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, "skipped");
+        assert_eq!(items[0].change_label.as_deref(), Some("未接入"));
+        assert_eq!(items[0].count, None);
+        assert!(items[0].message.is_some());
+        assert_eq!(types::status(0, 0, None), "skipped");
+    }
+
+    #[test]
+    fn installed_script_rows_map_update_and_failure_outcomes() {
+        use crate::plugin_package::installed_script_check::{
+            ScriptCheckAvailability, ScriptUpdateOutcome,
+        };
+        let outcome =
+            |id: &str, available: bool, error: Option<&str>, latest: &str| ScriptUpdateOutcome {
+                id: id.into(),
+                name: id.into(),
+                current: "1.0.0".into(),
+                latest: latest.into(),
+                source_label: "官网".into(),
+                available,
+                error: error.map(str::to_string),
+            };
+        let items = installed_script_rows(
+            Ok(ScriptCheckAvailability::Ready(vec![
+                outcome("up", true, None, "2.0.0"),
+                outcome("ok", false, None, ""),
+                outcome("err", false, Some("HTTP 500"), ""),
+            ])),
+            34,
+        );
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].status, "skipped");
+        assert_eq!(items[0].change_label.as_deref(), Some("可更新 2.0.0"));
+        assert_eq!(items[0].latest_version.as_deref(), Some("2.0.0"));
+        assert_eq!(items[1].status, "skipped");
+        assert_eq!(items[1].change_label.as_deref(), Some("已是最新"));
+        assert_eq!(items[2].status, "failed");
+        assert_eq!(items[2].change_label.as_deref(), Some("检查失败"));
+        // 有一条失败、无成功 → 整轮 failed（不是 completed）
+        assert_eq!(types::status(0, 1, None), "failed");
+        // 已接入但确实没有安装脚本 → skipped（不是 completed）
+        let empty = installed_script_rows(Ok(ScriptCheckAvailability::Ready(vec![])), 5);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].status, "skipped");
+        assert_eq!(empty[0].change_label.as_deref(), Some("无已安装脚本"));
+        // 清单读取失败 → failed
+        let failed = installed_script_rows(Err("清单读取失败".to_string()), 5);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].status, "failed");
     }
 
     #[cfg(feature = "sqlite-kv")]
