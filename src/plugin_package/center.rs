@@ -964,6 +964,27 @@ impl<'a> Registry<'a> {
             .collect())
     }
 
+    /// Catalog display names keyed by plugin id, across every source snapshot.
+    /// Missing/blank names are omitted so callers can fall back to the id.
+    pub(crate) fn catalog_names(&self) -> anyhow::Result<BTreeMap<String, String>> {
+        let Some(book) = self.load_book()? else {
+            return Ok(BTreeMap::new());
+        };
+        let mut names = BTreeMap::new();
+        for snapshot in book.snapshots.values() {
+            for entry in &snapshot.entries {
+                if let Some(name) = entry.name.as_deref().map(str::trim) {
+                    if !name.is_empty() {
+                        names
+                            .entry(entry.id.clone())
+                            .or_insert_with(|| name.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(names)
+    }
+
     pub(crate) fn save_source(
         &self,
         id: String,

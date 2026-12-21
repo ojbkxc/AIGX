@@ -142,7 +142,7 @@ fn acquire(
 }
 
 #[cfg(feature = "sqlite-kv")]
-async fn call_registry<T: Send + 'static>(
+pub(super) async fn call_registry<T: Send + 'static>(
     state: &AppState,
     held: Option<tokio::sync::OwnedSemaphorePermit>,
     operation: impl FnOnce(crate::plugin_package::center::Registry<'_>) -> anyhow::Result<T>
@@ -455,7 +455,7 @@ async fn restore_after_runner_sync_failure(
 }
 
 #[cfg(feature = "sqlite-kv")]
-fn runner_flags(plugin_id: &str) -> (bool, bool) {
+pub(super) fn runner_flags(plugin_id: &str) -> (bool, bool) {
     let status = crate::plugin_package::runner_install::runner_status(
         crate::plugin_runtime::global_registry(),
         plugin_id,

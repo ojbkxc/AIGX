@@ -3846,3 +3846,70 @@ fn label_reorder_and_batch_keep_cas_and_permission_semantics() {
     assert!(!revoked.credential.present);
     registry.read_book().unwrap().validate().unwrap();
 }
+
+#[test]
+fn provider_bound_accounts_omit_legacy_channel_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let source_lock = serde_json::to_value(lock()).unwrap();
+
+    // New request shape: bind to an installed provider plugin, no channel_id.
+    let request: CreateRequest = serde_json::from_value(json!({
+        "provider": "agent2api-wasm-atomcode",
+        "source_lock": source_lock,
+    }))
+    .unwrap();
+    assert!(request.channel_id.is_none());
+    assert_eq!(request.provider.as_deref(), Some("agent2api-wasm-atomcode"));
+    // Legacy request shape still deserializes.
+    let legacy_request: CreateRequest = serde_json::from_value(json!({
+        "channel_id": "channel-a",
+        "source_lock": source_lock,
+    }))
+    .unwrap();
+    assert_eq!(legacy_request.channel_id.as_deref(), Some("channel-a"));
+    assert!(legacy_request.provider.is_none());
+
+    let created = create(&registry, None, "", "agent2api-wasm-atomcode", 1_000);
+    assert_eq!(created.channel_id, "");
+    assert_eq!(created.provider, "agent2api-wasm-atomcode");
+    let value = serde_json::to_value(&created).unwrap();
+    assert!(value.get("channel_id").is_none());
+    assert!(value["dispatch"].get("channel_id").is_none());
+    assert_eq!(value["provider"], "agent2api-wasm-atomcode");
+
+    // The plugin-bound account survives a reload and still authorizes logins.
+    let reloaded = accounts(&store, dir.path());
+    let fetched = reloaded.get(&created.id, 1_050).unwrap();
+    assert_eq!(fetched.channel_id, "");
+    let session = begin(&reloaded, DEFAULT_TENANT, &created.id, 1, 1_100);
+    let active = complete(
+        &reloaded,
+        DEFAULT_TENANT,
+        &created.id,
+        &session.id,
+        "credential",
+        None,
+        1_200,
+    )
+    .unwrap();
+    assert_eq!(active.status, Status::Active);
+    assert!(active.dispatch.eligible);
+    // Channel-scoped dispatch never matches channel-less accounts.
+    let direct = reloaded
+        .channel_dispatch_accounts(
+            DEFAULT_TENANT,
+            "channel-a",
+            "agent2api-wasm-atomcode",
+            1_300,
+        )
+        .unwrap();
+    assert!(direct.is_empty());
+
+    // Legacy channel bindings keep serializing their channel id.
+    let legacy = create(&registry, None, "channel-a", "provider-a", 1_400);
+    let legacy_value = serde_json::to_value(&legacy).unwrap();
+    assert_eq!(legacy_value["channel_id"], "channel-a");
+    assert_eq!(legacy_value["dispatch"]["channel_id"], "channel-a");
+}

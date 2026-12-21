@@ -518,7 +518,7 @@ impl Book {
                 canonical_uuid(&account.id)
                     && ids.insert(account.id.as_str())
                     && valid_tenant(&account.tenant_id)
-                    && valid_channel(&account.channel_id)
+                    && (account.channel_id.is_empty() || valid_channel(&account.channel_id))
                     && valid_provider(&account.provider)
                     && account
                         .pre_enroll_account_id
@@ -689,6 +689,7 @@ pub(crate) struct DispatchEligibility {
     pub(crate) reason: &'static str,
     pub(crate) tenant_id: String,
     pub(crate) account_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) channel_id: String,
     pub(crate) provider: String,
     pub(crate) generation: u64,
@@ -727,6 +728,9 @@ impl SessionView {
 pub(crate) struct AccountView {
     id: String,
     tenant_id: String,
+    /// Legacy channel binding; empty (and omitted from JSON) when the account
+    /// binds directly to an installed provider plugin.
+    #[serde(skip_serializing_if = "String::is_empty")]
     channel_id: String,
     provider: String,
     pre_enroll_account_id: Option<String>,
@@ -837,7 +841,13 @@ impl AccountView {
 pub(crate) struct CreateRequest {
     #[serde(default)]
     pub(crate) tenant_id: Option<String>,
-    pub(crate) channel_id: String,
+    /// Legacy plugin-supply-channel binding. Empty/absent selects the direct
+    /// installed-provider-plugin path via `provider`.
+    #[serde(default)]
+    pub(crate) channel_id: Option<String>,
+    /// Installed provider plugin id; required when `channel_id` is absent.
+    #[serde(default)]
+    pub(crate) provider: Option<String>,
     pub(crate) source_lock: Lock,
     #[serde(default)]
     pub(crate) pre_enroll_account_id: Option<String>,
@@ -1061,7 +1071,7 @@ impl<'a> ProviderAccounts<'a> {
         let tenant_id = input.tenant_id.unwrap_or_else(|| DEFAULT_TENANT.to_owned());
         anyhow::ensure!(
             valid_tenant(&tenant_id)
-                && valid_channel(&input.channel_id)
+                && (input.channel_id.is_empty() || valid_channel(&input.channel_id))
                 && valid_provider(&input.provider)
                 && actor_valid(&actor)
                 && input
