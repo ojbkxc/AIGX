@@ -100,7 +100,9 @@ test('administrators keep their separate mobile drawer without customer shortcut
   await page.getByRole('button', { name: '打开菜单' }).click();
   const drawer = page.getByRole('dialog', { name: '导航菜单' });
   await expect(drawer).toBeVisible();
-  await expect(drawer.getByRole('link', { name: '账号', exact: true })).toBeVisible();
+  await expect(drawer.getByRole('link', { name: '模型管理', exact: true })).toBeVisible();
+  // 账号 / 签到中心 / 路由 / 定时任务 / 自动维护 已收进插件页六子 tab，不再占外层侧栏。
+  await expect(drawer.getByRole('link', { name: '账号', exact: true })).toHaveCount(0);
   await drawer.getByRole('button', { name: '更多', exact: true }).click();
   await expect(drawer.getByRole('link', { name: '用户管理' })).toBeVisible();
 });
