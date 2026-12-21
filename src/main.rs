@@ -83,6 +83,7 @@ mod monitor;
 mod net_guard;
 mod notify;
 mod oauth;
+mod parallel_policy;
 mod payment;
 mod plan;
 mod plugin_catalog;

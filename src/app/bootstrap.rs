@@ -94,6 +94,10 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     crate::error_policy::install_snapshot(std::sync::Arc::new(
         crate::error_policy::build_snapshot(&config),
     ));
+    // 路由并发请求策略快照（GET/PUT /api/routing/parallel；数据面执行尚未接入）
+    crate::parallel_policy::install_snapshot(std::sync::Arc::new(
+        crate::parallel_policy::build_snapshot(&config),
+    ));
     // 运行容量设置快照（数据面准入中间件读取）
     crate::runtime_capacity::install_settings(config.runtime_capacity.clone());
     // 网页工具调用模拟开关快照（缺省开启）
