@@ -44,6 +44,22 @@ static SOURCE_FETCH: LazyLock<Arc<tokio::sync::Semaphore>> =
 #[cfg(feature = "sqlite-kv")]
 static PACKAGE_VERIFY: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
+/// Source ids with a default-source bootstrap refresh already spawned in this
+/// process, so repeated `list_sources` calls collapse to one background fetch.
+#[cfg(feature = "sqlite-kv")]
+static DEFAULT_SOURCE_REFRESH: LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+/// Built-in A2A default source seeding + bootstrap refresh are on by default.
+/// Set `AIGX_PLUGIN_CENTER_DEFAULT_SOURCES=0` for isolated fixtures/e2e runs
+/// that assert an empty source registry and must never contact the public CDN.
+#[cfg(feature = "sqlite-kv")]
+fn default_sources_enabled() -> bool {
+    !matches!(
+        std::env::var("AIGX_PLUGIN_CENTER_DEFAULT_SOURCES").as_deref(),
+        Ok("0") | Ok("false")
+    )
+}
 
 fn available(state: &AppState, config: &crate::config::AppConfig) -> bool {
     #[cfg(feature = "sqlite-kv")]
@@ -615,7 +631,16 @@ pub(crate) async fn list_sources(State(state): State<AppState>, headers: HeaderM
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let sources = call_registry(&state, None, |registry| registry.list_sources()).await?;
+        let sources = call_registry(&state, None, |registry| {
+            if default_sources_enabled() {
+                registry.ensure_default_sources()?;
+            }
+            registry.list_sources()
+        })
+        .await?;
+        if default_sources_enabled() {
+            schedule_default_source_refresh(&state, &sources);
+        }
         let (_, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
             "mode": "plugin_source_configuration",
@@ -627,6 +652,56 @@ pub(crate) async fn list_sources(State(state): State<AppState>, headers: HeaderM
     #[cfg(not(feature = "sqlite-kv"))]
     {
         Err(unavailable())
+    }
+}
+
+/// Best-effort, non-blocking snapshot capture for default sources that were
+/// just seeded (or whose snapshot is still absent). Failures are logged only:
+/// no placeholder snapshot is ever written and administrators can refresh
+/// manually. Each refresh still goes through `refresh_source_now`, which keeps
+/// the HTTPS/size/timeout guards and the single-flight permit.
+#[cfg(feature = "sqlite-kv")]
+fn schedule_default_source_refresh(
+    state: &AppState,
+    sources: &[crate::plugin_package::center::SourceView],
+) {
+    for source in sources {
+        if !crate::plugin_package::center::default_source_needs_refresh(source) {
+            continue;
+        }
+        let Ok(mut in_flight) = DEFAULT_SOURCE_REFRESH.lock() else {
+            continue;
+        };
+        if !in_flight.insert(source.id.clone()) {
+            continue;
+        }
+        drop(in_flight);
+        let state = state.clone();
+        let id = source.id.clone();
+        let expected_revision = source.revision;
+        tokio::spawn(async move {
+            let outcome = refresh_source_now(
+                &state,
+                id.clone(),
+                crate::plugin_package::center::RefreshInput { expected_revision },
+                crate::plugin_package::center::DEFAULT_SOURCE_ACTOR.to_owned(),
+            )
+            .await;
+            if let Ok(mut in_flight) = DEFAULT_SOURCE_REFRESH.lock() {
+                in_flight.remove(&id);
+            }
+            if let Err((status, Json(body))) = outcome {
+                tracing::warn!(
+                    source_id = %id,
+                    status = status.as_u16(),
+                    error = body
+                        .get("error")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("unknown"),
+                    "default plugin source bootstrap refresh failed"
+                );
+            }
+        });
     }
 }
 

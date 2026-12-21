@@ -219,6 +219,9 @@ suite: try {
   const aigxEnv = { ...process.env };
   // Explicitly local and non-runnable; never inherit a configured database URL.
   delete aigxEnv.AIGX_DATABASE__URL;
+  // e2e fixtures assert a fresh/empty plugin source registry and must never
+  // contact the public A2A CDN, so disable default source seeding + bootstrap.
+  aigxEnv.AIGX_PLUGIN_CENTER_DEFAULT_SOURCES = '0';
   aigxEnv.AIGX_PLUGIN_ACCOUNT_REGISTRY = 'local_metadata_single_instance';
   delete aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL;
   if (!nativeDiscoveryOnly && process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') {

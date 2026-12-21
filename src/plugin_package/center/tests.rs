@@ -1932,6 +1932,33 @@ fn official_feed_payload(revision: u64, plugins: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({"schema": 1, "revision": revision, "plugins": plugins})).unwrap()
 }
 
+fn web_feed_zip(id: &str, version: &str) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("pack.json", options).unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({
+            "id": id,
+            "version": version,
+            "protocol": 1,
+            "provider_category": "web",
+            "providers": [{"id": "fixture"}],
+            "entry": {"wasm32-unknown-unknown": "fixture.wasm"}
+        }),
+    )
+    .unwrap();
+    zip.start_file("wasm.json", options).unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &json!({"abi": 1, "requires": ["clock.v1"], "origins": ["https://example.test"]}),
+    )
+    .unwrap();
+    zip.start_file("fixture.wasm", options).unwrap();
+    zip.write_all(MODULE).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
 fn official_feed_release(id: &str, version: &str, zip: &[u8], category: &str) -> Value {
     let tag = format!("v{version}");
     let target = if category == "scheduled_task" {
@@ -1999,6 +2026,416 @@ fn community_feed_plugin(id: &str, version: &str, zip: &[u8]) -> Value {
         "asset": asset.clone(),
         "releases": [{"version": version, "tag": tag, "prerelease": false, "asset": asset}]
     })
+}
+
+#[test]
+fn default_sources_seed_once_and_respect_admin_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+
+    assert!(registry.ensure_default_sources().unwrap());
+    let sources = registry.list_sources().unwrap();
+    let ids: Vec<&str> = sources.iter().map(|source| source.id.as_str()).collect();
+    assert_eq!(ids, vec!["a2a-community", "a2a-official"]);
+    let official = sources.iter().find(|s| s.id == "a2a-official").unwrap();
+    assert_eq!(official.url, OFFICIAL_FEED_URL);
+    assert_eq!(
+        official.signature_format,
+        SourceSignatureFormat::DetachedZipSha256
+    );
+    assert!(official.trusted_keys.is_empty());
+    assert!(official.snapshot.is_none());
+    assert!(default_source_needs_refresh(official));
+    let community = sources.iter().find(|s| s.id == "a2a-community").unwrap();
+    assert_eq!(community.url, COMMUNITY_V2_FEED_URL);
+    assert!(community.trusted_keys.is_empty());
+    assert!(store
+        .get::<super::DefaultSourcesMarker>(DEFAULT_SOURCES_MARKER_KEY)
+        .unwrap()
+        .is_some());
+
+    // Repeated calls and a fresh registry (process restart) never duplicate.
+    assert!(!registry.ensure_default_sources().unwrap());
+    let reopened = Registry::new(&store).unwrap();
+    assert!(!reopened.ensure_default_sources().unwrap());
+    assert_eq!(reopened.list_sources().unwrap().len(), 2);
+
+    // Deleting the defaults as an administrator is permanent.
+    for id in ["a2a-official", "a2a-community"] {
+        let view = reopened
+            .list_sources()
+            .unwrap()
+            .into_iter()
+            .find(|source| source.id == id)
+            .unwrap();
+        reopened
+            .remove_source(
+                id.to_owned(),
+                RevisionInput {
+                    expected_revision: view.revision,
+                },
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+    }
+    assert!(reopened.list_sources().unwrap().is_empty());
+    assert!(!reopened.ensure_default_sources().unwrap());
+    assert!(reopened.list_sources().unwrap().is_empty());
+}
+
+#[test]
+fn default_sources_supplement_without_overwriting_admin_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    registry
+        .save_source(
+            "custom".to_owned(),
+            SourceInput {
+                url: "https://plugins.example.test/custom.json".to_owned(),
+                trusted_keys: Vec::new(),
+                signature_format: None,
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert!(registry.ensure_default_sources().unwrap());
+    let ids: Vec<String> = registry
+        .list_sources()
+        .unwrap()
+        .into_iter()
+        .map(|source| source.id)
+        .collect();
+    assert_eq!(ids, vec!["a2a-community", "a2a-official", "custom"]);
+
+    // A default URL already configured under another id is not duplicated, and
+    // an existing source with a default id keeps the administrator's URL.
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    registry
+        .save_source(
+            "custom".to_owned(),
+            SourceInput {
+                url: OFFICIAL_FEED_URL.to_owned(),
+                trusted_keys: Vec::new(),
+                signature_format: None,
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    registry
+        .save_source(
+            "a2a-community".to_owned(),
+            SourceInput {
+                url: "https://plugins.example.test/other.json".to_owned(),
+                trusted_keys: Vec::new(),
+                signature_format: None,
+                expected_revision: 0,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert!(registry.ensure_default_sources().unwrap());
+    let sources = registry.list_sources().unwrap();
+    assert_eq!(sources.len(), 2);
+    assert!(sources.iter().all(|s| s.id != "a2a-official"));
+    let community = sources.iter().find(|s| s.id == "a2a-community").unwrap();
+    assert_eq!(community.url, "https://plugins.example.test/other.json");
+    assert_eq!(community.revision, 1);
+    assert!(!registry.ensure_default_sources().unwrap());
+}
+
+#[test]
+fn default_feed_sources_refresh_records_discovery_without_faking_failures() {
+    use super::upstream_catalog::{DiscoveryStatus, FeedKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    registry.ensure_default_sources().unwrap();
+
+    let official = registry
+        .list_sources()
+        .unwrap()
+        .into_iter()
+        .find(|source| source.id == "a2a-official")
+        .unwrap();
+    let official_target = registry
+        .prepare_refresh(
+            "a2a-official",
+            RefreshInput {
+                expected_revision: official.revision,
+            },
+        )
+        .unwrap();
+    // Default sources use detached SHA-256 signatures, never task custody.
+    assert!(!official_target.needs_official_task_transport());
+
+    // A malformed refresh fails and leaves no snapshot behind.
+    let err = registry
+        .record_refresh(official_target.clone(), b"not json", "admin-a".to_owned())
+        .unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<Refusal>(),
+        Some(Refusal::InvalidCatalog)
+    ));
+    let still_missing = registry
+        .list_sources()
+        .unwrap()
+        .into_iter()
+        .find(|source| source.id == "a2a-official")
+        .unwrap();
+    assert!(still_missing.snapshot.is_none());
+    assert!(default_source_needs_refresh(&still_missing));
+
+    let agent_zip = feed_zip(
+        "fixture-agent",
+        "1.0.0",
+        &["clock.v1"],
+        &["https://example.test"],
+        true,
+    );
+    let web_zip = web_feed_zip("fixture-web", "1.0.0");
+    let collector_zip = collector_zip("fixture-collector", "1.0.0", &["collector.fs.v1"], 1);
+    let task_bytes = b"task-fixture".to_vec();
+    let payload = official_feed_payload(
+        3173,
+        json!([
+            official_feed_plugin(
+                "fixture-agent",
+                "agent",
+                vec![official_feed_release(
+                    "fixture-agent",
+                    "1.0.0",
+                    &agent_zip,
+                    "agent"
+                )]
+            ),
+            official_feed_plugin(
+                "fixture-web",
+                "web",
+                vec![official_feed_release(
+                    "fixture-web",
+                    "1.0.0",
+                    &web_zip,
+                    "web"
+                )]
+            ),
+            official_feed_plugin(
+                "fixture-task",
+                "scheduled_task",
+                vec![official_feed_release(
+                    "fixture-task",
+                    "1.0.0",
+                    &task_bytes,
+                    "scheduled_task"
+                )]
+            ),
+            official_feed_plugin(
+                "fixture-collector",
+                "local_collector",
+                vec![official_feed_release(
+                    "fixture-collector",
+                    "1.0.0",
+                    &collector_zip,
+                    "local_collector"
+                )]
+            )
+        ]),
+    );
+    let refreshed = registry
+        .record_refresh(official_target, &payload, "admin-a".to_owned())
+        .unwrap();
+    assert!(!default_source_needs_refresh(&refreshed));
+    let snapshot = refreshed.snapshot.unwrap();
+    assert!(snapshot.entries.is_empty());
+    assert!(!snapshot.official_task_transport);
+    let discovery = snapshot.upstream_discovery.as_ref().unwrap();
+    assert_eq!(discovery.feed_kind, FeedKind::Official);
+    assert_eq!(discovery.reported_revision, Some(3173));
+    assert_eq!(discovery.packages.len(), 4);
+    let mut families: Vec<&str> = discovery
+        .packages
+        .iter()
+        .map(|package| package.family.as_str())
+        .collect();
+    families.sort_unstable();
+    assert_eq!(
+        families,
+        vec!["agent", "local_collector", "scheduled_task", "web"]
+    );
+    assert!(discovery
+        .packages
+        .iter()
+        .all(|package| package.status == DiscoveryStatus::ListedOnly));
+
+    let community = registry
+        .list_sources()
+        .unwrap()
+        .into_iter()
+        .find(|source| source.id == "a2a-community")
+        .unwrap();
+    let community_target = registry
+        .prepare_refresh(
+            "a2a-community",
+            RefreshInput {
+                expected_revision: community.revision,
+            },
+        )
+        .unwrap();
+    assert!(!community_target.needs_official_task_transport());
+    let community_zip = feed_zip("comm-fixture", "0.2.0", &["clock.v1"], &[], false);
+    let community_payload = community_feed_payload(
+        1_797_784_234_665,
+        json!([community_feed_plugin(
+            "comm-fixture",
+            "0.2.0",
+            &community_zip
+        )]),
+    );
+    let refreshed = registry
+        .record_refresh(community_target, &community_payload, "admin-a".to_owned())
+        .unwrap();
+    let snapshot = refreshed.snapshot.unwrap();
+    let discovery = snapshot.upstream_discovery.as_ref().unwrap();
+    assert_eq!(discovery.feed_kind, FeedKind::CommunityNativeV2);
+    assert_eq!(discovery.packages.len(), 1);
+    assert_eq!(discovery.packages[0].family, "agent");
+    assert_eq!(discovery.packages[0].status, DiscoveryStatus::ListedOnly);
+}
+
+#[test]
+fn official_feed_discovery_verifies_web_and_local_collector_and_refuses_task_custody() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    registry.ensure_default_sources().unwrap();
+    let official = registry
+        .list_sources()
+        .unwrap()
+        .into_iter()
+        .find(|source| source.id == "a2a-official")
+        .unwrap();
+
+    let web_zip = web_feed_zip("fixture-web", "1.0.0");
+    let collector_archive = collector_zip("fixture-collector", "1.0.0", &["collector.fs.v1"], 1);
+    let task_bytes = b"task-fixture".to_vec();
+    let payload = official_feed_payload(
+        3173,
+        json!([
+            official_feed_plugin(
+                "fixture-web",
+                "web",
+                vec![official_feed_release(
+                    "fixture-web",
+                    "1.0.0",
+                    &web_zip,
+                    "web"
+                )]
+            ),
+            official_feed_plugin(
+                "fixture-collector",
+                "local_collector",
+                vec![official_feed_release(
+                    "fixture-collector",
+                    "1.0.0",
+                    &collector_archive,
+                    "local_collector"
+                )]
+            ),
+            official_feed_plugin(
+                "fixture-task",
+                "scheduled_task",
+                vec![official_feed_release(
+                    "fixture-task",
+                    "1.0.0",
+                    &task_bytes,
+                    "scheduled_task"
+                )]
+            )
+        ]),
+    );
+    let target = registry
+        .prepare_refresh(
+            "a2a-official",
+            RefreshInput {
+                expected_revision: official.revision,
+            },
+        )
+        .unwrap();
+    let snapshot = registry
+        .record_refresh(target, &payload, "admin-a".to_owned())
+        .unwrap()
+        .snapshot
+        .unwrap();
+
+    for (plugin_id, version, archive, package_kind) in [
+        ("fixture-web", "1.0.0", &web_zip, "provider_wasm"),
+        (
+            "fixture-collector",
+            "1.0.0",
+            &collector_archive,
+            "local_collector",
+        ),
+    ] {
+        let target = registry
+            .prepare_verify(
+                "a2a-official".to_owned(),
+                VerifyInput {
+                    plugin_id: plugin_id.to_owned(),
+                    version: version.to_owned(),
+                    expected_source_revision: official.revision,
+                    expected_snapshot_revision: snapshot.revision,
+                },
+            )
+            .unwrap();
+        assert!(target.is_feed_candidate());
+        let preview = registry
+            .record_verify(target, archive, "admin-a".to_owned())
+            .unwrap();
+        assert_eq!(preview.package_kind, package_kind);
+        assert_eq!(preview.verification_state, VerificationState::Unsigned);
+        assert_eq!(preview.signature_state, SignatureState::Unsigned);
+        assert!(preview.installable());
+        let mut input = approve_input(version, &preview);
+        input.acknowledge_unsigned = false;
+        let err = registry
+            .approve(plugin_id.to_owned(), input, "admin-a".to_owned())
+            .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<Refusal>(),
+            Some(Refusal::UnsignedNotAcknowledged)
+        ));
+        let approved = registry
+            .approve(
+                plugin_id.to_owned(),
+                approve_input(version, &preview),
+                "admin-a".to_owned(),
+            )
+            .unwrap();
+        assert_eq!(approved.state, PluginState::Approved);
+    }
+
+    let err = registry
+        .prepare_verify(
+            "a2a-official".to_owned(),
+            VerifyInput {
+                plugin_id: "fixture-task".to_owned(),
+                version: "1.0.0".to_owned(),
+                expected_source_revision: official.revision,
+                expected_snapshot_revision: snapshot.revision,
+            },
+        )
+        .err()
+        .expect("scheduled task feed candidate must require custody");
+    assert!(matches!(
+        err.downcast_ref::<Refusal>(),
+        Some(Refusal::FeedCustodyRequired)
+    ));
 }
 
 #[test]
