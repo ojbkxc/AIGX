@@ -39,6 +39,7 @@ use super::super::openai::AppState;
 use super::common::{error_response, verify_admin};
 use super::routing_workspace::provider_label;
 use crate::api::auth::ApiKey;
+#[cfg(feature = "sqlite-kv")]
 use crate::bridge::plugin::{PluginRouteBinding, PLUGIN_ROUTE_CHANNEL_PREFIX};
 use crate::channel::affinity::{StickyBinding, StickyRebindError};
 use crate::channel::Channel;
@@ -49,6 +50,7 @@ const STICKY_ID_SEP: char = '\u{1f}';
 
 type ApiError = (StatusCode, Json<Value>);
 
+#[cfg(feature = "sqlite-kv")]
 fn plugin_registry(
     state: &AppState,
 ) -> Option<crate::plugin_package::account_registry::Registry<'_>> {
@@ -63,6 +65,7 @@ fn plugin_registry(
 }
 
 /// 插件账号绑定对应的合成渠道 id（与 `resolve.rs::plugin_route_channel_id` 同格式）。
+#[cfg(feature = "sqlite-kv")]
 pub(crate) fn plugin_channel_id(binding: &PluginRouteBinding) -> String {
     format!(
         "{PLUGIN_ROUTE_CHANNEL_PREFIX}{}:{}",
@@ -71,6 +74,7 @@ pub(crate) fn plugin_channel_id(binding: &PluginRouteBinding) -> String {
 }
 
 /// 原请求 Key 的提供商白名单对插件候选的判定（`None` = 不限制）。
+#[cfg(any(feature = "sqlite-kv", test))]
 fn plugin_provider_allowed(filter: Option<&[String]>, plugin_id: &str) -> bool {
     match filter {
         None => true,
@@ -79,6 +83,7 @@ fn plugin_provider_allowed(filter: Option<&[String]>, plugin_id: &str) -> bool {
 }
 
 /// 该租户 / 该模型下通过资格判定的插件账号候选（`eligible_bindings` 同源）。
+#[cfg(feature = "sqlite-kv")]
 fn plugin_candidates_for(state: &AppState, key: &ApiKey, model: &str) -> Vec<PluginRouteBinding> {
     let Some(registry) = plugin_registry(state) else {
         return Vec::new();
@@ -98,6 +103,13 @@ fn plugin_candidates_for(state: &AppState, key: &ApiKey, model: &str) -> Vec<Plu
 }
 
 /// 粘滞快照用：插件合成渠道 id → 渠道名（`GET /api/routing/sticky` 显示用）。
+/// 无 `sqlite-kv` 构建没有插件账号路由 → 空表（普通渠道名照旧）。
+#[cfg(not(feature = "sqlite-kv"))]
+pub(crate) fn plugin_channel_names(_state: &AppState) -> HashMap<String, String> {
+    HashMap::new()
+}
+
+#[cfg(feature = "sqlite-kv")]
 pub(crate) fn plugin_channel_names(state: &AppState) -> HashMap<String, String> {
     let mut map = HashMap::new();
     if let Some(registry) = plugin_registry(state) {
@@ -110,6 +122,7 @@ pub(crate) fn plugin_channel_names(state: &AppState) -> HashMap<String, String> 
     map
 }
 
+#[cfg(feature = "sqlite-kv")]
 fn plugin_candidate_json(pb: &PluginRouteBinding, current: bool) -> Value {
     let cid = plugin_channel_id(pb);
     json!({
@@ -128,6 +141,86 @@ fn plugin_candidate_json(pb: &PluginRouteBinding, current: bool) -> Value {
         "state": "usable",
         "reason": "",
     })
+}
+
+/// 该 candidateId 是否属于插件账号合成渠道（无 `sqlite-kv` 构建恒 false）。
+#[cfg(feature = "sqlite-kv")]
+fn plugin_candidate_route(candidate_id: &str) -> bool {
+    candidate_id.starts_with(PLUGIN_ROUTE_CHANNEL_PREFIX)
+}
+
+#[cfg(not(feature = "sqlite-kv"))]
+fn plugin_candidate_route(_candidate_id: &str) -> bool {
+    false
+}
+
+/// 解析并校验插件账号改绑目标：`eligible_bindings` 同源 + 原 Key 提供商白名单 +
+/// `recheck_route_channel` 复核账号资格与 `route_version`。
+#[cfg(feature = "sqlite-kv")]
+fn resolve_plugin_rebind_target(
+    state: &AppState,
+    key: &ApiKey,
+    model: &str,
+    candidate_id: &str,
+) -> Result<(String, String, String), ApiError> {
+    let Some(registry) = plugin_registry(state) else {
+        return Err(error_response(
+            "插件账号路由当前不可用",
+            StatusCode::CONFLICT,
+        ));
+    };
+    let Ok(bindings) = registry.eligible_bindings() else {
+        return Err(error_response(
+            "插件账号路由当前不可用",
+            StatusCode::CONFLICT,
+        ));
+    };
+    let filter = key.provider_filter();
+    let filter = filter.as_deref();
+    let Some(pb) = bindings.into_iter().find(|pb| {
+        plugin_channel_id(pb) == candidate_id && pb.public_model.eq_ignore_ascii_case(model)
+    }) else {
+        return Err(error_response(
+            "目标插件账号候选不存在、不可用或路由版本已变化，请重新读取候选",
+            StatusCode::BAD_REQUEST,
+        ));
+    };
+    if !plugin_provider_allowed(filter, &pb.plugin_id) {
+        return Err(error_response(
+            "目标插件账号不在原请求网关 Key 的提供商白名单内",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    match registry.recheck_route_channel(
+        &pb.account_id,
+        pb.route_version,
+        model,
+        &pb.model_id,
+        &pb.plugin_id,
+    ) {
+        Ok(checked) => Ok((
+            checked.channel_name,
+            "plugin".to_string(),
+            checked.plugin_id,
+        )),
+        Err(reason) => Err(error_response(
+            &format!("目标插件账号路由已变化（{reason}），请重新读取候选"),
+            StatusCode::CONFLICT,
+        )),
+    }
+}
+
+#[cfg(not(feature = "sqlite-kv"))]
+fn resolve_plugin_rebind_target(
+    _state: &AppState,
+    _key: &ApiKey,
+    _model: &str,
+    _candidate_id: &str,
+) -> Result<(String, String, String), ApiError> {
+    Err(error_response(
+        "当前构建不支持插件账号路由",
+        StatusCode::BAD_REQUEST,
+    ))
 }
 
 fn parse_sticky_id(id: &str) -> Option<(String, String)> {
@@ -306,6 +399,7 @@ fn build_candidates(state: &AppState, binding: &StickyBinding) -> Value {
             &reason,
         ));
     }
+    #[cfg(feature = "sqlite-kv")]
     for pb in plugin_candidates_for(state, key, &binding.model) {
         let current = plugin_channel_id(&pb) == binding.channel_id;
         candidates.push(plugin_candidate_json(&pb, current));
@@ -461,57 +555,8 @@ pub async fn handle_rebind_route_sticky(
     //    （`plugin-route:<route_version>:<account_id>`；`eligible_bindings` 已含
     //    审核/发布/账号/渠道/运行时资格，再叠加原 Key 提供商白名单，并用
     //    `recheck_route_channel` 复核 route_version）。
-    let (target_name, target_provider, target_label) = if candidate_id
-        .starts_with(PLUGIN_ROUTE_CHANNEL_PREFIX)
-    {
-        let Some(registry) = plugin_registry(&state) else {
-            return Err(error_response(
-                "插件账号路由当前不可用",
-                StatusCode::CONFLICT,
-            ));
-        };
-        let Ok(bindings) = registry.eligible_bindings() else {
-            return Err(error_response(
-                "插件账号路由当前不可用",
-                StatusCode::CONFLICT,
-            ));
-        };
-        let filter = key.provider_filter();
-        let filter = filter.as_deref();
-        let Some(pb) = bindings.into_iter().find(|pb| {
-            plugin_channel_id(pb) == candidate_id
-                && pb.public_model.eq_ignore_ascii_case(&binding.model)
-        }) else {
-            return Err(error_response(
-                "目标插件账号候选不存在、不可用或路由版本已变化，请重新读取候选",
-                StatusCode::BAD_REQUEST,
-            ));
-        };
-        if !plugin_provider_allowed(filter, &pb.plugin_id) {
-            return Err(error_response(
-                "目标插件账号不在原请求网关 Key 的提供商白名单内",
-                StatusCode::BAD_REQUEST,
-            ));
-        }
-        match registry.recheck_route_channel(
-            &pb.account_id,
-            pb.route_version,
-            &binding.model,
-            &pb.model_id,
-            &pb.plugin_id,
-        ) {
-            Ok(checked) => (
-                checked.channel_name,
-                "plugin".to_string(),
-                checked.plugin_id,
-            ),
-            Err(reason) => {
-                return Err(error_response(
-                    &format!("目标插件账号路由已变化（{reason}），请重新读取候选"),
-                    StatusCode::CONFLICT,
-                ))
-            }
-        }
+    let (target_name, target_provider, target_label) = if plugin_candidate_route(candidate_id) {
+        resolve_plugin_rebind_target(&state, &key, &binding.model, candidate_id)?
     } else {
         let channels = state.channel_store.snapshot();
         let Some(channel) = channels.iter().find(|ch| ch.id == candidate_id) else {
@@ -593,6 +638,7 @@ pub async fn handle_rebind_route_sticky(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "sqlite-kv")]
     fn pb(route_version: u64, account: &str, public_model: &str) -> PluginRouteBinding {
         PluginRouteBinding {
             public_model: public_model.to_string(),
@@ -612,6 +658,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sqlite-kv")]
     #[test]
     fn plugin_channel_id_encodes_route_version_and_account() {
         let b = pb(7, "acc-1", "alias-x");
@@ -632,6 +679,7 @@ mod tests {
         assert!(!plugin_provider_allowed(Some(&deny), "plugin-a"));
     }
 
+    #[cfg(feature = "sqlite-kv")]
     #[test]
     fn plugin_candidate_json_marks_source_and_current() {
         let b = pb(3, "acc-9", "alias-x");
