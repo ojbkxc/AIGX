@@ -17,7 +17,7 @@
  *   · 复制 / 编辑重发 / 重新生成 / 分叉 / 删除；
  *   · 错误态尾部内联 notice + 重试（缺口 23，复用 onRegenerate）。
  */
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Check, Pencil, Trash2, RefreshCw, GitFork, AlertTriangle } from 'lucide-react';
 import MessageViewer from '../MessageViewer';
@@ -296,9 +296,25 @@ export default function AsstMessages({
 }: AsstMessagesProps): JSX.Element {
   const { t } = useTranslation();
   const [visibleCount, setVisibleCount] = useState(MESSAGE_WINDOW);
+  const itemsRef = useRef<HTMLDivElement>(null);
   const lastIndex = messages.length - 1;
   const start = Math.max(0, messages.length - visibleCount);
   const hiddenCount = start;
+  // 展开更早消息时把被撑高的位移补回来：否则插入的几十条会把用户当前读的
+  // 那条猛地推到视野外（等效「跳到更早处」）。滚动容器由页面给出。
+  const revealEarlier = (): void => {
+    const box = itemsRef.current;
+    const anchor = box?.firstElementChild as HTMLElement | null;
+    const scroller = anchor?.closest('.asst-scroll, .chat-scroll, .main-content') as HTMLElement | null;
+    const before = anchor?.getBoundingClientRect().top ?? 0;
+    setVisibleCount((n) => n + WINDOW_STEP);
+    if (!scroller) return;
+    requestAnimationFrame(() => {
+      const after = itemsRef.current?.firstElementChild?.getBoundingClientRect().top ?? before;
+      const delta = after - before;
+      if (delta !== 0) scroller.scrollTop += delta;
+    });
+  };
   return (
     <>
       {hiddenCount > 0 && (
@@ -306,13 +322,14 @@ export default function AsstMessages({
           <button
             type="button"
             className="asst-msg-earlier-btn"
-            onClick={() => setVisibleCount((n) => n + WINDOW_STEP)}
+            onClick={revealEarlier}
           >
             {t('显示更早消息')}
           </button>
           <span>{t('还有 {{n}} 条更早的消息未显示', { n: hiddenCount })}</span>
         </div>
       )}
+      <div className="asst-msg-items" ref={itemsRef}>
       {messages.slice(start).map((message, offset) => {
         const index = start + offset;
         return (
@@ -334,6 +351,7 @@ export default function AsstMessages({
           />
         );
       })}
+      </div>
     </>
   );
 }
