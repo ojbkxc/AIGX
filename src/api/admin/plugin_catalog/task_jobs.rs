@@ -450,7 +450,7 @@ pub(crate) async fn validate_cron(State(state): State<AppState>, request: Reques
     let _actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        enabled::validate_cron(request).await
+        enabled::validate_cron_endpoint(request).await
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
@@ -919,7 +919,7 @@ mod enabled {
         Ok(json!({ "nextRuns": runs }))
     }
 
-    pub(super) async fn validate_cron(request: Request) -> Reply {
+    pub(super) async fn validate_cron_endpoint(request: Request) -> Reply {
         let body: ValidateCronBody = read_json(request, MAX_INLINE_BODY).await?;
         let after_ms = crate::clock::now_ms();
         let payload = validate_cron_payload(&body.cron_expression, &body.timezone, after_ms)

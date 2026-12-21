@@ -83,12 +83,6 @@ pub(crate) enum DraftError {
     Corrupt,
 }
 
-impl From<DraftError> for anyhow::Error {
-    fn from(value: DraftError) -> Self {
-        anyhow::Error::new(value)
-    }
-}
-
 impl From<TaskRefusal> for DraftError {
     fn from(value: TaskRefusal) -> Self {
         match value {
