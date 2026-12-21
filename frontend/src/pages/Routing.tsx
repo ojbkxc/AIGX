@@ -79,6 +79,8 @@ import SpecialHits from '../components/routing/special/SpecialHits';
 import ImageCompatPanel from '../components/ImageCompatPanel';
 import RoutingWorkspace from '../components/routing/RoutingWorkspace';
 import PluginRouting from '../components/routing/PluginRouting';
+// #7：插件路由只读一览（最近一次路由快照的逐别名候选 / 排除原因），编辑仍走 PluginRouting。
+import PluginsRoutingView from './routing/PluginsRoutingView';
 import ProxyPool from './ProxyPool';
 import { PreviewEmpty, PreviewExclusions } from '../components/routing/PreviewEvidence';
 import {
@@ -1862,12 +1864,16 @@ export default function Routing(): JSX.Element {
 
       {mode === 'config' && error ? <div className="error-message" role="alert">{error}</div> : null}
       <div id={`${workspaceId}-plugins`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-plugins`} hidden={mode !== 'plugins'}>
-        {(mode === 'plugins' || pluginVisited) && <PluginRouting model={params.get('model') ?? ''} onModel={model => {
-          const q = new URLSearchParams(location.search);
-          if (model) q.set('model', model); else q.delete('model');
-          q.delete('fromCatalog');
-          navigate({ pathname: location.pathname, search: q.toString(), hash: location.hash }, { replace: true });
-        }} />}
+        {(mode === 'plugins' || pluginVisited) && <>
+          {/* 只读一览（对齐 A2A 路由页「左栏别名 → 右看候选」的读法）：先给全貌，再把编辑交给下面的草稿工作台。 */}
+          <PluginsRoutingView />
+          <PluginRouting model={params.get('model') ?? ''} onModel={model => {
+            const q = new URLSearchParams(location.search);
+            if (model) q.set('model', model); else q.delete('model');
+            q.delete('fromCatalog');
+            navigate({ pathname: location.pathname, search: q.toString(), hash: location.hash }, { replace: true });
+          }} />
+        </>}
       </div>
       <div id={`${workspaceId}-proxy`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-proxy`} hidden={mode !== 'proxy'}>
         {mode === 'proxy' ? <ProxyPool /> : null}

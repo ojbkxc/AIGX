@@ -1324,6 +1324,18 @@
   gap: 6px;
 }
 
+.agent-scope-note {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+@media (max-width: 720px) {
+  .agent-scope-note { display: none; }
+}
+
 .agent-workspace-nav button {
   display: inline-flex;
   align-items: center;

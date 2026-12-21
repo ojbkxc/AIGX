@@ -378,7 +378,8 @@ describe('Routing 页冒烟', () => {
       fireEvent.change(screen.getByLabelText('统一模型别名'),{target:{value:'shared-alias'}});
       expect(await screen.findByRole('heading',{name:'可参与路由 (1)'})).toBeTruthy();
       expect(screen.getByRole('heading',{name:'已排除 (2)'})).toBeTruthy();
-      expect(screen.getByText('账号已撤销')).toBeTruthy();
+      // 插件路由一览（只读）与草稿工作台各显示一次同一原文；断言只关心「有且为两条」。
+      expect(screen.getAllByText('账号已撤销').length).toBe(2);
       expect(screen.getByText(/账号：workbuddy@1.2/)).toBeTruthy();
       expect(screen.getAllByRole('link', { name:'查看此账号的模型' }).map(link => link.getAttribute('href')))
         .toEqual(['/channels?tab=plugin-accounts&account=' + id, '/channels?tab=plugin-accounts&account=' + other]);
