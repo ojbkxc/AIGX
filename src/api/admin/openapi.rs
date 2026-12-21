@@ -1287,7 +1287,13 @@ fn paths_settings_ops() -> Value {
             "get": op_params("路由", "当前粘滞条目快照（session+model 亲和；条目含渠道名映射与双 TTL 剩余秒；total/truncated 有界 500）", &[query_param("query", "string", "可选：对 session_id/model/channel_id/渠道名的小写包含过滤")])
         },
         "/api/routing/sticky/clear": {
-            "post": op_body("路由", "解除粘滞（只删内存亲和记录，不写策略快照；下次该会话选路自然重走 HRW）", "id（单条，GET 返回的 id）| all:true（全清）；两者皆缺 400")
+            "post": op_body("路由", "解除粘滞（只删内存亲和记录，不写策略快照；下次该会话选路自然重走 HRW）", "id（单条，GET 返回的 id）| model（按模型清）| all:true（全清）；单条可带 expectedVersion 做 CAS（版本已变 409）")
+        },
+        "/api/routing/sticky/candidates": {
+            "get": op_params("路由", "会话粘滞可改绑候选（按原请求租户/模型/渠道资格判定；返回当前绑定版本）", &[query_param("id", "string", "会话粘滞列表返回的完整 id（session␟model）")])
+        },
+        "/api/routing/sticky/rebind": {
+            "post": op_body("路由", "强制改绑会话粘滞（校验原请求租户、模型权限、目标渠道资格与当前绑定版本 CAS；不符 409/400）", "id/candidateId/expectedVersion/expectedTenant?")
         },
         // #40 多规则档案 + 候选队列 + 判定预演（契约 §5）
         "/api/routing/queue": {
@@ -2637,6 +2643,8 @@ mod tests {
         // 「真实 ⊆ 文档∪豁免」+「文档 ⊆ 真实」，越界即红（见 tests::EXEMPT）。
         add("/api/routing/sticky", &["get"]);
         add("/api/routing/sticky/clear", &["post"]);
+        add("/api/routing/sticky/candidates", &["get"]);
+        add("/api/routing/sticky/rebind", &["post"]);
         add("/api/routing/replay/{request_id}", &["get"]);
         // 路由工作台（对照 Agent2API v3.5.0-beta.1 workspace/flow/trace/replays）
         add("/api/routing/workspace", &["get"]);

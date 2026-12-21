@@ -3022,6 +3022,31 @@ impl ChannelStore {
         session_id: Option<&str>,
         sticky: bool,
     ) {
+        self.record_channel_success_with_sticky_tenant(
+            channel_id,
+            model,
+            affinity_model,
+            latency_ms,
+            session_id,
+            sticky,
+            None,
+        );
+    }
+
+    /// [`Self::record_channel_success_with_sticky`] 的租户版本：写入亲和缓存时
+    /// 一并记录本次请求的网关 Key id（`tenant`），供管理面「强制改绑」核对
+    /// 「原请求租户」（见 `AffinityCache::rebind` / `routing_sticky_rebind`）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_channel_success_with_sticky_tenant(
+        &self,
+        channel_id: &str,
+        model: Option<&str>,
+        affinity_model: Option<&str>,
+        latency_ms: u64,
+        session_id: Option<&str>,
+        sticky: bool,
+        tenant: Option<&str>,
+    ) {
         self.circuit_breaker.record_success(channel_id);
         self.health_tracker
             .record_success(channel_id, model, latency_ms);
@@ -3035,7 +3060,12 @@ impl ChannelStore {
         self.aimd_on_success(channel_id, None);
         if let (Some(sid), Some(m)) = (session_id, affinity_model) {
             if sticky {
-                self.affinity_cache.insert(sid, m, channel_id);
+                match tenant.filter(|t| !t.is_empty()) {
+                    Some(t) => self
+                        .affinity_cache
+                        .insert_with_tenant(sid, m, channel_id, t),
+                    None => self.affinity_cache.insert(sid, m, channel_id),
+                }
             }
         }
     }
