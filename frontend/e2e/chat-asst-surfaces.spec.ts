@@ -55,7 +55,7 @@ async function pasteFiles(
   await page.locator('.asst-composer textarea').first().evaluate((el, payload) => {
     const dt = new DataTransfer();
     for (const f of payload) {
-      let bytes: Uint8Array;
+      let bytes: Uint8Array<ArrayBuffer>;
       if (f.base64) {
         const bin = atob(f.base64);
         bytes = new Uint8Array(bin.length);

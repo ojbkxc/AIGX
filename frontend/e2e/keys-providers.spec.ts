@@ -5,7 +5,7 @@ import type { Page, Request } from '@playwright/test';
  * API 密钥页 · 可用提供商白名单（`54d1f22d`）+ 密钥值长度下限（`8fe0581d`）
  * + 提供商列（同笔提交）。
  *
- * 为什么这四件事必须单独有 e2e：`static-server.mjs` 此前**没有 `/api/tokens` 桩**，
+ * 为什么这四件事必须单独有 e2e：`static-server.ts` 此前**没有 `/api/tokens` 桩**，
  * `/keys` 落到通用 EMPTY_LIST → 令牌表恒空。smoke 只证明「页面能渲染」，于是
  * 「提供商列渲染 / 白名单多选 / 勾了提供商后模型候选收窄 / 把白名单清空真的发
  * `[]` / 短密钥被拦」五条判据在 CI 里一条都没有。这一笔把桩补上，并按下述
@@ -32,7 +32,7 @@ function multiSelectByLabel(page: Page, label: RegExp) {
 }
 
 /** 往 MultiSelect 里选一个候选（点开 → 点候选按钮） */
-async function pickOption(page: Page, ms: ReturnType<typeof multiSelectByLabel>, option: string): Promise<void> {
+async function pickOption(ms: ReturnType<typeof multiSelectByLabel>, option: string): Promise<void> {
   await ms.locator('.ms-box').click();
   await ms.locator('.ms-item', { hasText: new RegExp(`^${option}$`) }).click();
 }
@@ -91,7 +91,7 @@ test.describe('API 密钥 · 提供商白名单', () => {
 
     // 勾 anthropic：候选必须收窄到 modelsByProvider.anthropic（claude-sonnet-4），
     // 且**不得**再出现未筛选时返回的任何 GLM 候选
-    await pickOption(page, providers, 'anthropic');
+    await pickOption(providers, 'anthropic');
     expect(await chipsOf(providers)).toEqual(['anthropic']);
     await expect(models.locator('.ms-box')).toBeVisible();
     await models.locator('.ms-box').click();

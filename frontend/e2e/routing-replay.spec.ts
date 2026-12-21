@@ -34,7 +34,7 @@ import { test, expect, loginAsAdmin } from './fixtures';
  * │   l.id 只作 React key 不进 DOM（:750），定位行须用可见字段（模型/渠道）。│
  * └─────────────────────────────────────────────────────────────────────────┘
  *
- * 新端点用 page.route 层 mock，不动 static-server.mjs（桩文件属 fe-lists-fix 域）。
+ * 新端点用 page.route 层 mock，不动 static-server.ts（桩文件属 fe-lists-fix 域）。
  */
 
 const FLAT_SNAP = {

@@ -19,7 +19,7 @@ import type { Page, Request } from '@playwright/test';
  * ── 桩的边界（R3：不许桩自证）─────────────────────────────────
  * 本 spec 断的是**页面对后端返回的处理**与**页面发出的请求体**，不断桩自己
  * 造的数字（`rows_deleted=3` / `backfill.scanned=128` 之类）。桩的形状依据见
- * `static-server.mjs` 顶部注释（settings.rs:626-637 / logs.rs:695-750）。
+ * `static-server.ts` 顶部注释（settings.rs:626-637 / logs.rs:695-750）。
  *
  * ── 顺序坑的真实契约（读后端实现，不猜）───────────────────────
  * `handle_agg_tz_migrate` 收 `offset_to`（缺省＝当前进程快照）与 `offset_from`
