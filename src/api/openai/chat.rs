@@ -90,6 +90,9 @@ struct PreparedParallelBranch {
     ch_ref: crate::channel::Channel,
     upstream: String,
     attempt_req: Arc<ChatFormat>,
+    /// 路由排除 / 插件绑定版本复核（dispatch 前 guard 用）
+    plan_model: String,
+    hit_target: Option<String>,
 }
 
 /// #28 并发多路发车结果，由既有顺序 failover 循环消费：
@@ -98,7 +101,9 @@ struct PreparedParallelBranch {
 /// （稳定单 Key / upstream_managed / 异源 fallback）仍按既有顺序 failover 兜底。
 struct ParallelRaceOutcome {
     racing_label: String,
-    raced_cids: std::collections::HashSet<String>,
+    /// (channel_id, hit_target)：插件账号候选的合成 Channel id 按
+    /// route_version 编码，同一账号不同 model_id 共享 channel_id → 需带 target 才唯一。
+    raced_keys: std::collections::HashSet<(String, Option<String>)>,
     winner_cid: Option<String>,
     winner_bridge: Option<Arc<dyn Bridge>>,
     winner_stream: Option<crate::bridge::ChatChunkStream>,
@@ -970,10 +975,10 @@ pub(crate) async fn handle_chat_completions(
                         {
                             continue;
                         }
-                        if racing_plan_idx
-                            .iter()
-                            .any(|&j| attempt_plan[j].1 .1.as_deref() == Some(c))
-                        {
+                        if racing_plan_idx.iter().any(|&j| {
+                            attempt_plan[j].1 .1.as_deref() == Some(c)
+                                && attempt_plan[j].1 .3.as_deref() == hit_target.as_deref()
+                        }) {
                             continue;
                         }
                         racing_plan_idx.push(i);
@@ -1059,6 +1064,8 @@ pub(crate) async fn handle_chat_completions(
                                     ch_ref: ch.clone(),
                                     upstream,
                                     attempt_req,
+                                    plan_model: label.to_string(),
+                                    hit_target: hit_target.clone(),
                                 });
                             }
                             let state_ref = &state;
@@ -1101,6 +1108,18 @@ pub(crate) async fn handle_chat_completions(
                                     }
                                     let key_budget =
                                         crate::api::failover::FailoverBudget::new();
+                                    // dispatch 前复核（与顺序循环同口径）：插件账号候选在此
+                                    // 走 formal_route_exclusion → plugin_route_exclusion →
+                                    // recheck_route_channel（route_version 失效即拒绝）。
+                                    let branch_guard = || {
+                                        super::resolve::formal_route_exclusion(
+                                            state_ref,
+                                            &branch.ch_ref,
+                                            &branch.plan_model,
+                                            branch.hit_target.as_deref(),
+                                            false,
+                                        )
+                                    };
                                     let result = loop {
                                         if key_pool.is_some() && current_key.is_none() {
                                             break Err(crate::bridge::BridgeError::Unsupported(
@@ -1116,7 +1135,7 @@ pub(crate) async fn handle_chat_completions(
                                                 &branch.attempt_req,
                                                 &branch.upstream,
                                                 ctx_ref,
-                                                None,
+                                                Some(&branch_guard),
                                             )
                                             .await;
                                         attempt_bridge = used_bridge;
@@ -1160,11 +1179,14 @@ pub(crate) async fn handle_chat_completions(
                                 }
                             })
                             .await;
-                            let mut raced_cids: std::collections::HashSet<String> =
-                                std::collections::HashSet::new();
+                            let mut raced_keys: std::collections::HashSet<(
+                                String,
+                                Option<String>,
+                            )> = std::collections::HashSet::new();
                             for &plan_i in &ordered {
                                 if let Some(branch) = &prepared[plan_i] {
-                                    raced_cids.insert(branch.cid.clone());
+                                    raced_keys
+                                        .insert((branch.cid.clone(), branch.hit_target.clone()));
                                 }
                             }
                             parallel_outcome = Some(match race_outcome {
@@ -1192,7 +1214,7 @@ pub(crate) async fn handle_chat_completions(
                                     );
                                     ParallelRaceOutcome {
                                         racing_label: model.clone(),
-                                        raced_cids,
+                                        raced_keys,
                                         winner_cid: Some(winner.cid),
                                         winner_bridge: Some(value.1),
                                         winner_stream: Some(value.0),
@@ -1215,7 +1237,7 @@ pub(crate) async fn handle_chat_completions(
                                     );
                                     ParallelRaceOutcome {
                                         racing_label: model.clone(),
-                                        raced_cids,
+                                        raced_keys,
                                         winner_cid: None,
                                         winner_bridge: None,
                                         winner_stream: None,
@@ -1237,7 +1259,10 @@ pub(crate) async fn handle_chat_completions(
             if let Some(pr) = parallel_outcome.as_mut() {
                 if plan_model == pr.racing_label.as_str() {
                     if let Some(cid_str) = cid.as_deref() {
-                        if pr.raced_cids.contains(cid_str) {
+                        if pr
+                            .raced_keys
+                            .contains(&(cid_str.to_string(), hit_target.clone()))
+                        {
                             if pr.winner_cid.as_deref() == Some(cid_str)
                                 && pr.winner_stream.is_some()
                             {
