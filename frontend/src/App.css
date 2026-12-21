@@ -1397,7 +1397,14 @@ code {
   .main-content,
   .sidebar-aside,
   .sub-tab,
-  .ui-bulk-bar {
+  .ui-bulk-bar,
+  .pg-switch span,
+  .pg-switch span::after,
+  .customer-home-card,
+  .getting-started-item,
+  .anomaly-alerts,
+  .sub-compare-body,
+  .mpg-model-mark {
     animation: none;
     transition: none;
   }
