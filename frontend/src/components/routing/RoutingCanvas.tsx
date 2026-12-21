@@ -51,17 +51,26 @@ export function RoutingCanvasLayout({
   groups,
   showGraph = true,
   inflightCount = null,
+  title,
 }: {
   note: string;
   children: React.ReactNode;
   groups: React.ReactNode;
   showGraph?: boolean;
   inflightCount?: number | null;
+  /** 列头「路由配置」后的作用域名（A2A `routing-canvas-layout.tsx` 的 title；缺省 = 不渲染列头） */
+  title?: string;
 }): JSX.Element {
   const { t } = useTranslation();
   return (
     <div className={`routing-canvas${showGraph ? '' : ' routing-canvas--simple'}`}>
       <section className="routing-config-column">
+        {title !== undefined ? (
+          <div className="routing-column-head">
+            <b>{t('路由配置')}</b>
+            <span>{title}</span>
+          </div>
+        ) : null}
         {children}
         <p className="routing-canvas-note">
           <Info size={13} aria-hidden="true" />
