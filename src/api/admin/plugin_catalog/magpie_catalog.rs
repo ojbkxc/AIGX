@@ -260,3 +260,55 @@ pub(crate) async fn refresh(State(state): State<AppState>, headers: HeaderMap) -
     drop(permit);
     Ok(reply(value))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_claim_is_single_flight_and_recovers_after_release() {
+        let semaphore = tokio::sync::Semaphore::new(1);
+        let first = claim_refresh(&semaphore).expect("first refresh claims the permit");
+        assert!(claim_refresh(&semaphore).is_none());
+        drop(first);
+        assert!(claim_refresh(&semaphore).is_some());
+    }
+
+    #[test]
+    fn empty_snapshot_reports_honest_runtime_boundary() {
+        let value = snapshot_to_value(&catalog_feed::empty_snapshot()).unwrap();
+        assert_eq!(value["schema"], 1);
+        assert_eq!(value["source"], json!(catalog_feed::FEED_URL));
+        assert_eq!(value["fetched_at_utc_ms"], 0);
+        assert_eq!(
+            value["counts"],
+            json!({"total":0,"official":0,"recommended":0,"community":0,"installable":0})
+        );
+        assert_eq!(value["entries"], json!([]));
+        assert_eq!(value["omitted"], 0);
+        assert_eq!(value["runtime"]["available"], false);
+        assert_eq!(value["runtime"]["reason"], "script_host_unavailable");
+        assert!(value["runtime"]["message"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()));
+    }
+
+    #[test]
+    fn parse_errors_map_to_clear_bad_gateway_errors() {
+        for error in [
+            catalog_feed::ParseError::InvalidJson,
+            catalog_feed::ParseError::NotObject,
+            catalog_feed::ParseError::UnsupportedSchema,
+            catalog_feed::ParseError::EntriesNotArray,
+            catalog_feed::ParseError::TooManyEntries,
+            catalog_feed::ParseError::SnapshotTooLarge,
+        ] {
+            let (status, Json(body)) = parse_error(error);
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            assert_eq!(body["success"], false);
+            assert!(body["error"]
+                .as_str()
+                .is_some_and(|message| !message.is_empty()));
+        }
+    }
+}

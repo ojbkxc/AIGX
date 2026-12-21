@@ -388,3 +388,341 @@ pub(crate) fn save(store: &crate::storage::FileStore, snapshot: &Snapshot) -> an
 pub(crate) fn load(store: &crate::storage::FileStore) -> anyhow::Result<Option<Snapshot>> {
     store.get(KV_KEY)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    const FETCHED_AT: u64 = 1_700_000_000_000;
+
+    fn sample_feed() -> Value {
+        let long_summary = "长".repeat(1500);
+        let big_icon = format!("data:image/png;base64,{}", "A".repeat(200_000));
+        json!({
+            "schemaVersion": 1,
+            "updatedAt": "2026-12-20T10:00:00Z",
+            "lastSyncedAt": "2026-12-21T01:02:03Z",
+            "policyRevision": 7,
+            "entries": [
+                {
+                    "name": "magpie-community-opencode-astudio-auth",
+                    "label": "OpenCode Astudio Auth",
+                    "version": "0.2.4",
+                    "providers": ["opencode-astudio"],
+                    "source": "magpie:@magpie-community/opencode-astudio-auth",
+                    "selector": "magpie:@magpie-community/opencode-astudio-auth",
+                    "publisher": "official",
+                    "summary": {"en": "Official provider", "zh": "官方插件"},
+                    "repository": "magpie-community/plugins",
+                    "repositoryUrl": "https://github.com/magpie-community/plugins",
+                    "stars": 120,
+                    "starsAt": "2026-12-20",
+                    "iconSources": [
+                        big_icon,
+                        "https://cdn.agent2api.dev/icons/astudio.png"
+                    ],
+                    "kind": "provider",
+                    "installable": true,
+                    "unavailableReason": null,
+                    "pushedAt": "2026-12-19T00:00:00Z",
+                    "manifestAt": "2026-12-19T00:00:00Z",
+                    "providerVerified": true,
+                    "downloads": 1500
+                },
+                {
+                    "name": "community-empty-providers",
+                    "label": "   ",
+                    "version": "1.0.0",
+                    "providers": [],
+                    "source": "github:owner/repo",
+                    "selector": "github:owner/repo#aabbcc",
+                    "publisher": "third-party",
+                    "summary": {
+                        "a": long_summary,
+                        "b": "b", "c": "c", "d": "d", "e": "e",
+                        "f": "f", "g": "g", "h": "h", "i": "i", "j": "j"
+                    },
+                    "repository": "owner/repo",
+                    "repositoryUrl": "https://github.com/owner/repo",
+                    "stars": null,
+                    "iconSources": ["data:image/png;base64,AAAA"],
+                    "kind": "provider",
+                    "installable": false,
+                    "unavailableReason": "manifest not found on default branch",
+                    "downloads": null
+                },
+                {
+                    "name": "recommended-npm-plugin",
+                    "label": "Recommended",
+                    "version": "0.1.0",
+                    "providers": ["p1", "p2"],
+                    "source": "npm:magpie-deepaicode",
+                    "selector": "magpie-deepaicode",
+                    "publisher": "recommended",
+                    "summary": {"en": "Recommended"},
+                    "iconSources": ["http://insecure.example/icon.png"],
+                    "kind": "provider",
+                    "installable": true
+                },
+                {
+                    "name": "future-publisher",
+                    "label": "Future",
+                    "version": "2.0.0",
+                    "providers": [],
+                    "source": "github:future/x",
+                    "publisher": "Partner",
+                    "kind": "provider",
+                    "installable": true
+                },
+                {
+                    "name": "",
+                    "version": "1.0.0",
+                    "publisher": "official",
+                    "source": "magpie:x"
+                },
+                {
+                    "name": "missing-version",
+                    "publisher": "official",
+                    "source": "magpie:y"
+                },
+                {
+                    "name": "magpie-community-opencode-astudio-auth",
+                    "version": "9.9.9",
+                    "publisher": "official",
+                    "source": "magpie:dup"
+                }
+            ]
+        })
+    }
+
+    fn parse_value(value: &Value) -> Snapshot {
+        parse_feed(&serde_json::to_vec(value).unwrap(), FETCHED_AT).unwrap()
+    }
+
+    #[test]
+    fn parses_real_shaped_feed_and_normalizes_entries() {
+        let snapshot = parse_value(&sample_feed());
+        assert_eq!(snapshot.schema, 1);
+        assert_eq!(snapshot.source, FEED_URL);
+        assert_eq!(snapshot.fetched_at_utc_ms, FETCHED_AT);
+        assert_eq!(snapshot.updated_at.as_deref(), Some("2026-12-20T10:00:00Z"));
+        assert_eq!(
+            snapshot.last_synced_at.as_deref(),
+            Some("2026-12-21T01:02:03Z")
+        );
+        assert_eq!(snapshot.policy_revision.as_deref(), Some("7"));
+        assert_eq!(snapshot.omitted, 3);
+        assert_eq!(
+            snapshot.counts,
+            Counts {
+                total: 4,
+                official: 1,
+                recommended: 1,
+                community: 2,
+                installable: 3,
+            }
+        );
+        assert_eq!(snapshot.runtime, RuntimeStatus::unavailable());
+        assert_eq!(snapshot.runtime.reason, "script_host_unavailable");
+        assert!(!snapshot.runtime.available);
+        assert_eq!(snapshot.entries.len(), 4);
+
+        let official = &snapshot.entries[0];
+        assert_eq!(official.id, official.name);
+        assert_eq!(official.name, "magpie-community-opencode-astudio-auth");
+        assert_eq!(official.publisher, "official");
+        assert_eq!(official.tier, Tier::Official);
+        assert_eq!(official.providers, ["opencode-astudio"]);
+        assert_eq!(
+            official.icon_url.as_deref(),
+            Some("https://cdn.agent2api.dev/icons/astudio.png")
+        );
+        assert_eq!(official.stars, Some(120));
+        assert_eq!(official.downloads, Some(1500));
+        assert_eq!(official.blocked_reason, "script_host_unavailable");
+        assert!(!official.aigx_install_supported);
+        assert_eq!(
+            official.summary.get("zh").map(String::as_str),
+            Some("官方插件")
+        );
+
+        let community = &snapshot.entries[1];
+        assert_eq!(community.tier, Tier::Community);
+        assert_eq!(community.publisher, "third-party");
+        assert_eq!(community.label, "community-empty-providers");
+        assert!(community.providers.is_empty());
+        assert_eq!(community.icon_url, None);
+        assert_eq!(community.stars, None);
+        assert_eq!(community.downloads, None);
+        assert_eq!(
+            community.unavailable_reason.as_deref(),
+            Some("manifest not found on default branch")
+        );
+        assert_eq!(community.blocked_reason, "script_host_unavailable");
+        assert!(!community.aigx_install_supported);
+        assert_eq!(community.summary.len(), MAX_SUMMARY_LANGS);
+        assert_eq!(
+            community.summary.get("a").unwrap(),
+            &"长".repeat(1365),
+            "summary value must be truncated on a UTF-8 boundary to <= 4096 bytes"
+        );
+        assert!(community.summary.get("a").unwrap().len() <= MAX_SUMMARY_VALUE_BYTES);
+        assert!(!community.summary.contains_key("i"));
+        assert!(!community.summary.contains_key("j"));
+
+        let recommended = &snapshot.entries[2];
+        assert_eq!(recommended.tier, Tier::Recommended);
+        assert_eq!(recommended.publisher, "recommended");
+        assert_eq!(recommended.icon_url, None);
+        assert_eq!(recommended.summary.len(), 1);
+
+        let normalized = &snapshot.entries[3];
+        assert_eq!(normalized.publisher, "third-party");
+        assert_eq!(normalized.tier, Tier::Community);
+        assert!(normalized.providers.is_empty());
+        assert_eq!(normalized.selector, None);
+        assert_eq!(normalized.kind, "provider");
+        assert_eq!(normalized.blocked_reason, "script_host_unavailable");
+        assert!(!normalized.aigx_install_supported);
+
+        let serialized = serde_json::to_string(&snapshot).unwrap();
+        assert!(!serialized.contains("data:image"));
+        assert!(serialized.len() <= MAX_SNAPSHOT_BYTES);
+        let value = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(value["entries"][0]["tier"], "official");
+        assert_eq!(value["entries"][0]["id"], value["entries"][0]["name"]);
+        assert_eq!(
+            value["entries"][0]["blocked_reason"],
+            "script_host_unavailable"
+        );
+        assert_eq!(value["entries"][0]["aigx_install_supported"], false);
+        assert_eq!(value["counts"]["community"], 2);
+        assert_eq!(value["omitted"], 3);
+    }
+
+    #[test]
+    fn rejects_invalid_feed_shapes_and_skips_bad_entries_without_panicking() {
+        assert_eq!(parse_feed(b"{", 0).unwrap_err(), ParseError::InvalidJson);
+        assert_eq!(parse_feed(b"[]", 0).unwrap_err(), ParseError::NotObject);
+        assert_eq!(
+            parse_feed(br#"{"schemaVersion":2,"entries":[]}"#, 0).unwrap_err(),
+            ParseError::UnsupportedSchema
+        );
+        assert_eq!(
+            parse_feed(br#"{"schemaVersion":"1","entries":[]}"#, 0).unwrap_err(),
+            ParseError::UnsupportedSchema
+        );
+        assert_eq!(
+            parse_feed(br#"{"entries":[]}"#, 0).unwrap_err(),
+            ParseError::UnsupportedSchema
+        );
+        assert_eq!(
+            parse_feed(br#"{"schemaVersion":1,"entries":{}}"#, 0).unwrap_err(),
+            ParseError::EntriesNotArray
+        );
+        assert_eq!(
+            parse_feed(br#"{"schemaVersion":1}"#, 0).unwrap_err(),
+            ParseError::EntriesNotArray
+        );
+
+        let weird = json!({
+            "schemaVersion": 1,
+            "entries": [
+                null,
+                3,
+                "text",
+                [],
+                {
+                    "name": "weird",
+                    "version": "1.0.0",
+                    "publisher": "official",
+                    "source": "magpie:w",
+                    "providers": "not-an-array",
+                    "summary": ["not", "an", "object"],
+                    "iconSources": [1, {"x": true}, "data:image/png;base64,AAAA"],
+                    "stars": -1,
+                    "downloads": 1.5,
+                    "installable": "yes",
+                    "selector": 42
+                }
+            ]
+        });
+        let snapshot = parse_value(&weird);
+        assert_eq!(snapshot.omitted, 4);
+        assert_eq!(snapshot.counts.total, 1);
+        let entry = &snapshot.entries[0];
+        assert!(entry.providers.is_empty());
+        assert!(entry.summary.is_empty());
+        assert_eq!(entry.icon_url, None);
+        assert_eq!(entry.stars, None);
+        assert_eq!(entry.downloads, None);
+        assert!(!entry.installable);
+        assert_eq!(entry.selector, None);
+        assert_eq!(entry.kind, "unknown");
+        assert_eq!(entry.label, "weird");
+        assert_eq!(entry.blocked_reason, "script_host_unavailable");
+        assert!(!entry.aigx_install_supported);
+    }
+
+    #[test]
+    fn rejects_feeds_over_the_entry_limit() {
+        let entries: Vec<Value> = (0..=MAX_ENTRIES)
+            .map(|index| {
+                json!({
+                    "name": format!("plugin-{index}"),
+                    "version": "1.0.0",
+                    "publisher": "third-party",
+                    "source": "github:owner/repo"
+                })
+            })
+            .collect();
+        let feed = json!({"schemaVersion": 1, "entries": entries});
+        assert_eq!(
+            parse_feed(&serde_json::to_vec(&feed).unwrap(), 0).unwrap_err(),
+            ParseError::TooManyEntries
+        );
+    }
+
+    #[test]
+    fn provider_list_is_bounded_and_invalid_elements_are_dropped() {
+        let mut providers: Vec<Value> = vec![
+            Value::Null,
+            json!(""),
+            json!("x".repeat(MAX_PROVIDER_BYTES + 1)),
+            json!("ok"),
+        ];
+        for index in 0..MAX_PROVIDERS + 4 {
+            providers.push(json!(format!("provider-{index}")));
+        }
+        let feed = json!({
+            "schemaVersion": 1,
+            "entries": [{
+                "name": "bounded",
+                "version": "1.0.0",
+                "publisher": "official",
+                "source": "magpie:bounded",
+                "providers": providers
+            }]
+        });
+        let snapshot = parse_value(&feed);
+        let providers = &snapshot.entries[0].providers;
+        assert_eq!(providers.len(), MAX_PROVIDERS);
+        assert_eq!(providers[0], "ok");
+        assert!(providers.iter().all(|id| id.len() <= MAX_PROVIDER_BYTES));
+    }
+
+    #[test]
+    fn snapshot_round_trips_through_file_store_kv() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::storage::FileStore::open(dir.path().to_path_buf()).unwrap();
+        assert!(load(&store).unwrap().is_none());
+
+        let snapshot = parse_value(&sample_feed());
+        save(&store, &snapshot).unwrap();
+        let loaded = load(&store).unwrap().expect("saved snapshot");
+        assert_eq!(loaded, snapshot);
+        assert_eq!(loaded.schema, 1);
+        assert_eq!(loaded.counts.total, 4);
+    }
+}
