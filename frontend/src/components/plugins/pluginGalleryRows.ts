@@ -1,9 +1,15 @@
 import type { PluginInstall, PluginSource } from '../../api/pluginCenter';
+import type { MagpieCatalog, MagpieCatalogEntry, MagpieCatalogTier } from '../../api/magpieCatalog';
 import { parsePluginDiscovery } from './PluginSourceDiscovery';
 import type { MagpieInventoryContract } from './MagpieInventory';
 import type { PluginProviderGalleryRow } from './PluginProviderGallery';
 
-export type GalleryRow = PluginProviderGalleryRow & { sourceId: string; entryId: string };
+export type GalleryRow = PluginProviderGalleryRow & {
+  sourceId: string;
+  entryId: string;
+  /** Present only for rows projected from GET /api/plugins/magpie/catalog. */
+  magpie?: MagpieCatalogEntry;
+};
 const OFFICIAL = 'https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json';
 
 type ReleaseIdentity = { version: string; sha256: string; size: number };
@@ -119,8 +125,42 @@ function magpieUpdatable(pkg: MagpiePackage): boolean {
     && comparePluginVersions(artifact.version, current.version) === 1);
 }
 
+export function magpieCatalogRows(catalog: MagpieCatalog, language?: string): GalleryRow[] {
+  const english = !!language?.startsWith('en');
+  return catalog.entries.map(entry => {
+    const tier: MagpieCatalogTier = entry.tier;
+    const summary = english
+      ? (entry.summary?.en ?? entry.summary?.zh)
+      : (entry.summary?.zh ?? entry.summary?.en);
+    const sourceId = entry.source || catalog.source;
+    const versions = entry.version ? [entry.version] : [];
+    return {
+      id: JSON.stringify(['magpie', sourceId, entry.id]),
+      sourceId,
+      entryId: entry.id,
+      name: entry.label || entry.name,
+      description: summary || undefined,
+      versions,
+      version: entry.version ?? undefined,
+      ecosystem: 'magpie',
+      sourceName: 'Magpie',
+      tier,
+      ...(tier === 'official' || tier === 'recommended' ? { trust: 'verified' as const } : {}),
+      searchTerms: [
+        entry.id, entry.name, entry.label, entry.repository ?? '', entry.repository_url ?? '',
+        entry.summary?.zh ?? '', entry.summary?.en ?? '', ...entry.providers,
+      ].filter(Boolean),
+      installed: false,
+      downloads: entry.downloads ?? undefined,
+      stars: entry.stars ?? undefined,
+      magpie: entry,
+    };
+  });
+}
+
 export function pluginGalleryRows(sources: readonly PluginSource[], installs: readonly PluginInstall[],
-  magpie?: MagpieInventoryContract, group: string = 'all'): GalleryRow[] {
+  magpie?: MagpieInventoryContract, group: string = 'all',
+  magpieCatalog?: MagpieCatalog, language?: string): GalleryRow[] {
   const providers = group === 'all';
   const accepts = (category: string) => providers ? category === 'agent' || category === 'web' : category === group;
   const rows: GalleryRow[] = [];
@@ -173,5 +213,6 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
       });
     }
   }
+  if (magpieCatalog && !magpie) rows.push(...magpieCatalogRows(magpieCatalog, language));
   return rows;
 }

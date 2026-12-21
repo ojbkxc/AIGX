@@ -128,7 +128,10 @@ export default function WorkspaceHomePanel({ rail, onRailChange }: WorkspacePane
             {t('按 A2A 插件菜单的六类视图汇总；数字只来自当前后端真实接口，未接入的能力会明确标注不可用。')}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>{t('刷新汇总')}</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <a className="btn btn-primary btn-sm" href="/plugin-installations">{t('安装 A2A 插件（插件目录）')}</a>
+          <Button variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>{t('刷新汇总')}</Button>
+        </div>
       </header>
 
       {loading && <SkeletonList rows={4} />}

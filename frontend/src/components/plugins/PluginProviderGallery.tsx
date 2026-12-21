@@ -23,7 +23,12 @@ export interface PluginProviderGalleryRow {
   /** Unknown is not equivalent to missing. */
   installed?: boolean
   updatable?: boolean
+  /** Real catalog metrics when provided (Magpie feed). */
+  downloads?: number
+  stars?: number
 }
+
+type TierCounts = Partial<Record<Exclude<Tier, 'all'>, number>>
 
 interface Props {
   categoryLabel?: string
@@ -36,6 +41,10 @@ interface Props {
   onManageCustomSources?: () => void
   onSelect?: (row: PluginProviderGalleryRow) => void
   searchSeed?: string
+  /** Authoritative per-ecosystem counts from backend catalogs (e.g. Magpie counts). */
+  ecosystemCounts?: Partial<Record<PluginProviderGalleryEcosystem, number>>
+  /** Authoritative tier counts per ecosystem scope (e.g. Magpie counts). */
+  tierCountsByScope?: Partial<Record<PluginProviderGalleryEcosystem, TierCounts>>
 }
 
 const segmentClass = 'plugin-segment rounded-md px-2.5 py-1.5 text-xs hover:bg-control aria-pressed:bg-control aria-pressed:font-semibold'
@@ -43,6 +52,7 @@ const segmentClass = 'plugin-segment rounded-md px-2.5 py-1.5 text-xs hover:bg-c
 export function PluginProviderGallery({
   categoryLabel, rows, ecosystem, initialEcosystem = 'all', onEcosystemChange,
   hasMagpieCapability, hasCustomSources, onManageCustomSources, onSelect, searchSeed,
+  ecosystemCounts, tierCountsByScope,
 }: Props) {
   const { t } = useTranslation()
   const [mobile] = useState(() => !!window.matchMedia?.('(max-width: 767px)').matches)
@@ -92,8 +102,25 @@ export function PluginProviderGallery({
       if (row.tier) tierCounts[row.tier]++
       return true
     })
+    for (const key of ['a2a', 'magpie', 'custom'] as const) {
+      const override = ecosystemCounts?.[key]
+      if (typeof override === 'number' && Number.isFinite(override) && override >= 0) sourceCounts[key] = override
+    }
+    sourceCounts.all = sourceCounts.a2a + sourceCounts.magpie + sourceCounts.custom
     return { scoped, sourceCounts, tierCounts }
-  }, [active, rows])
+  }, [active, rows, ecosystemCounts])
+  const displayTierCounts = useMemo(() => {
+    const override = tierCountsByScope?.[active]
+    if (!override) return tierCounts
+    return {
+      all: tierCounts.all,
+      official: override.official ?? tierCounts.official,
+      recommended: override.recommended ?? tierCounts.recommended,
+      community: override.community ?? tierCounts.community,
+    }
+  }, [active, tierCounts, tierCountsByScope])
+  const canSortDownloads = useMemo(() => scoped.some(row => typeof row.downloads === 'number'), [scoped])
+  const canSortStars = useMemo(() => scoped.some(row => typeof row.stars === 'number'), [scoped])
   const anyMissing = scoped.some(row => row.installed === false)
   const anyUnknown = scoped.some(row => row.installed === undefined)
   // Update state needs backend update-check data. Only offer the filter when at
@@ -121,6 +148,8 @@ export function PluginProviderGallery({
 
   if (order === 'name') visible.sort((a, b) => a.name.localeCompare(b.name))
   if (order === 'installed') visible.sort((a, b) => Number(b.installed === true) - Number(a.installed === true))
+  if (order === 'downloads') visible.sort((a, b) => (b.downloads ?? -1) - (a.downloads ?? -1))
+  if (order === 'stars') visible.sort((a, b) => (b.stars ?? -1) - (a.stars ?? -1))
 
   function changeScope(next: PluginProviderGalleryEcosystem) {
     setEcosystem(next)
@@ -141,7 +170,7 @@ export function PluginProviderGallery({
         <div role="group" aria-label={active === 'a2a' ? t('pluginGallery.a2aTiers', 'Agent2API 来源分级') : t('pluginGallery.magpieTiers', 'Magpie 来源分级')} className="flex flex-wrap rounded-lg border border-hairline p-0.5">
           {tiers.map(([value, label]) => (
             <button type="button" key={value} aria-pressed={tier === value} onClick={() => setTier(value)} className={segmentClass}>
-              {label}<span aria-hidden="true" className="ml-1 tabular-nums text-glass-muted">{tierCounts[value]}</span>
+              {label}<span aria-hidden="true" className="ml-1 tabular-nums text-glass-muted">{displayTierCounts[value]}</span>
             </button>
           ))}
         </div>
@@ -186,6 +215,8 @@ export function PluginProviderGallery({
           <option value="catalog">{t('目录顺序')}</option>
           <option value="name">{t('名称升序')}</option>
           <option value="installed">{t('已安装优先')}</option>
+          {canSortDownloads && <option value="downloads">{t('下载量降序')}</option>}
+          {canSortStars && <option value="stars">{t('Star 数降序')}</option>}
         </select>
         <div role="group" aria-label={t('pluginGallery.view', '显示方式')} className="flex rounded-lg border border-hairline p-0.5">
           <button type="button" className={segmentClass} aria-label={t('pluginGallery.cards', '卡片视图')} aria-pressed={view === 'cards'} onClick={() => changeView('cards')}><LayoutGrid size={16} aria-hidden="true" /></button>
