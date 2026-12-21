@@ -6,6 +6,7 @@ test('模型对比跨搜索保留选择，切换货币后可以返回原列表',
   page.on('request', (request) => {
     if (request.url().includes('/api/pricing/public')) requests.push(request.url());
   });
+  await page.addInitScript(() => localStorage.setItem('mpg:view', 'table'));
   await page.goto('/pricing');
   const search = page.getByRole('textbox', { name: '搜索模型' });
   const models = page.locator('.mpg-table .mpg-model');

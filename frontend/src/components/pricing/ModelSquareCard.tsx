@@ -1,5 +1,5 @@
 /**
- * ModelSquareCard —— 模型广场卡片视图（new-api ModelCard 对照）。
+ * ModelSquareCard —— 模型价格卡片视图（new-api ModelCard 对照）。
  *
  * 纯布局壳：价格单元格、徽标、能力标签与管理员操作全部由 `ModelPricePage`
  * 以节点传入，确保卡片与表格共用**同一套**计价换算 / 双计价 / 折扣徽标 /
@@ -13,6 +13,10 @@ import './ModelSquareCard.css';
 
 export interface ModelSquareCardProps {
   modelName: string;
+  onDetails: () => void;
+  volumeUnit: string;
+  countUnit: string;
+  endpoints?: ReactNode;
   compare?: ReactNode;
   /** 模型名旁徽标（免费 / 官方价折扣 / 未定价 / 已下架 / 仅定价目录等）。 */
   badges?: ReactNode;
@@ -36,7 +40,7 @@ export interface ModelSquareCardProps {
 }
 
 export default function ModelSquareCard({
-  modelName,
+  modelName, onDetails, volumeUnit, countUnit, endpoints,
   compare,
   badges,
   headerExtra,
@@ -59,27 +63,33 @@ export default function ModelSquareCard({
       data-picked={selected ? 'true' : undefined}
     >
       <header className="mpg-card-head">
-        {compare}
-        <span className="mpg-card-name" title={modelName}>{modelName}</span>
+        <span className="mpg-card-mark" aria-hidden="true">
+          {Array.from(vendor?.trim() || modelName)[0]?.toUpperCase()}
+        </span>
+        <div className="mpg-card-identity">
+          <button type="button" className="mpg-card-name" title={modelName}
+            onClick={onDetails} aria-haspopup="dialog">{modelName}</button>
+          {vendor && <span className="mpg-card-vendor" title={t('模型厂商')}>{vendor}</span>}
+        </div>
         {headerExtra}
       </header>
-      {badges && <div className="mpg-card-badges">{badges}</div>}
-      <div className="mpg-card-sub">
-        {typeBadge}
-        {vendor && <span className="mpg-card-vendor" title={t('模型厂商')}>{vendor}</span>}
-      </div>
-      <div className="mpg-card-prices">
-        <div className="mpg-card-price-block">
-          <span className="mpg-card-price-title">{t('按量价')}</span>
-          {volumePrice}
-        </div>
-        <div className="mpg-card-price-block">
-          <span className="mpg-card-price-title">{t('按次价')}</span>
-          {countPrice}
-        </div>
-      </div>
       {meta && <div className="mpg-card-meta mpg-market-tags">{meta}</div>}
-      {perf && <div className="mpg-card-perf">{perf}</div>}
+      <div className="mpg-card-sub">{typeBadge}{badges}</div>
+      {(volumePrice || countPrice) && <div className="mpg-card-prices">
+        {volumePrice && <div className="mpg-card-price-block">
+          <span className="mpg-card-price-title">{t('按量价')} · {volumeUnit}</span>
+          {volumePrice}
+        </div>}
+        {countPrice && <div className="mpg-card-price-block">
+          <span className="mpg-card-price-title">{t('按次价')} · {countUnit}</span>
+          {countPrice}
+        </div>}
+      </div>}
+      {endpoints && <div className="mpg-card-endpoints">{endpoints}</div>}
+      <div className="mpg-card-footline">
+        {perf && <div className="mpg-card-perf">{perf}</div>}
+        {compare}
+      </div>
       {footer && <footer className="mpg-card-foot mpg-market-actions">{footer}</footer>}
       {children}
     </article>

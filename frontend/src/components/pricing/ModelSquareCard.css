@@ -1,8 +1,8 @@
-/* ── 模型广场卡片视图（new-api ModelCard 对照） ─────────────────── */
+/* ── 模型价格卡片视图（new-api ModelCard 对照） ─────────────────── */
 
 .mpg-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 14px;
   padding: 4px 16px 18px;
 }
@@ -53,39 +53,52 @@
 .mpg-card-copy:hover { background: var(--hover-bg); color: var(--text-main); }
 .mpg-card-copy:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
 
-.mpg-card-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
+.mpg-card-mark {
+  flex: 0 0 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  background: var(--workspace-tint);
+  color: var(--workspace-ink);
+  font: 700 19px/1 ui-monospace, monospace;
 }
-
-.mpg-card-sub {
+.mpg-card-identity { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.mpg-card-name {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-main);
+  text-align: start;
+  cursor: pointer;
+}
+.mpg-card-name:hover { color: var(--workspace-ink); text-decoration: underline; }
+.mpg-card-vendor { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.mpg-card-sub, .mpg-card-endpoints, .mpg-card-footline {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
-.mpg-card-vendor {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--r-pill, 999px);
-  border: 1px solid var(--border-color);
-  background: var(--surface-bg);
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
+.mpg-card-sub { min-height: 22px; }
+.mpg-card-footline { margin-top: auto; justify-content: space-between; border-top: 1px solid var(--border-color); padding-top: 10px; }
+.mpg-card-footline .mpg-compare-target { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; }
+.mpg-card-footline .mpg-compare-label { white-space: nowrap; display: inline; font-size: 12px; }
 .mpg-card-prices {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  padding: 10px 12px;
+  padding: 12px;
   border-radius: 12px;
-  background: var(--surface-bg);
+  background: var(--surface-2);
 }
+.mpg-card-prices .mpg-price { font-family: ui-monospace, monospace; font-weight: 650; overflow-wrap: anywhere; }
+.mpg-card-prices .mpg-price-line { min-width: 0; }
+.mpg-card-prices .mpg-price-line .mpg-price-label { font-size: 12px; }
+.mpg-card-endpoints .mpg-card-chip { border: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; }
+.mpg-card-grid .mpg-market-card { overflow-wrap: anywhere; }
+.mpg-card-grid .mpg-market-card:has(.mpg-card-edit) { grid-column: 1 / -1; }
 .mpg-card-price-block {
   display: flex;
   flex-direction: column;
@@ -157,8 +170,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-color);
+  padding-top: 2px;
 }
 .mpg-card-foot .mpg-actions { margin-inline-start: auto; flex-wrap: wrap; }
 
@@ -166,6 +178,7 @@
 
 @media (max-width: 767px) {
   .mpg-card-grid { padding-inline: 0; grid-template-columns: 1fr; }
-  .mpg-card-prices { grid-template-columns: 1fr; }
+  .mpg-card-grid .mpg-card .mpg-card-head { flex-wrap: nowrap; }
+  .mpg-card-footline .mpg-compare-target { min-height: 44px; }
   .mpg-card-copy { width: 44px; height: 44px; }
 }

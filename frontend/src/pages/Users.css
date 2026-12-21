@@ -184,3 +184,10 @@
   .us-actions { flex-wrap: wrap; }
   .us-actions .us-icon-btn { min-width: 42px; min-height: 42px; }
 }
+
+.us-toolbar .us-scope { width: auto; max-width: 180px; min-width: 0; }
+.us-current-account { overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .us-current-account > div > div:first-child { flex-basis: 100%; }
+  .us-toolbar .us-scope { flex: 1 1 40%; max-width: 100%; min-height: 44px; }
+}

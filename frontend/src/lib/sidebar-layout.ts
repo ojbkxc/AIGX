@@ -88,7 +88,7 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   { key: '/', labelKey: '仪表盘', icon: LayoutDashboard, end: true, group: 'overview' },
   { key: '/chat', labelKey: '聊天', icon: MessageSquare, group: 'overview' },
   { key: '/dreamland', labelKey: '心动梦境', icon: Sparkles, group: 'overview' },
-  { key: '/pricing', labelKey: '模型广场', icon: Tag, group: 'overview' },
+  { key: '/pricing', labelKey: '模型价格', icon: Tag, group: 'overview' },
   // 网关与路由
   { key: '/channels', labelKey: '供应渠道', icon: Satellite, end: true, adminOnly: true, group: 'gateway' },
   { key: '/channels/checkins', labelKey: '上游签到', icon: CalendarCheck, adminOnly: true, group: 'gateway' },

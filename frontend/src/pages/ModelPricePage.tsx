@@ -1,8 +1,8 @@
 /**
- * ModelPricePage —— 「模型广场」页（路由 /pricing；登录可见；管理员可在此行内改价）。
- * 菜单与页面标题按 new-api「模型广场」对齐；Keys 页内嵌 tab 仍叫「模型价格」。
+ * ModelPricePage —— 「模型价格」页（路由 /pricing；登录可见；管理员可在此行内改价）。
+ * 菜单与页面标题按 new-api「模型价格」对齐；Keys 页内嵌 tab 仍叫「模型价格」。
  *
- * ## 数据来源（2026-12：后端 CNY / 百万 token + 双计价；模型广场附加字段可缺）
+ * ## 数据来源（2026-12：后端 CNY / 百万 token + 双计价；模型价格附加字段可缺）
  *
  * `GET /api/pricing/public`（`api.getPublicPricing()`，登录可见；契约见
  * `api/endpoints/pricing.ts` 头注）。后端 raw 价现为 **CNY 基准**：
@@ -23,11 +23,11 @@
  * **换算不触发重新请求**：整份快照一次拉取，显示货币是纯展示维度，
  * queryKey 固定 `['pricing', 'public']`，切换货币零网络开销。
  *
- * ## 布局（模型广场 new-api 对照）
+ * ## 布局（模型价格 new-api 对照）
  *
  * - 工具栏：搜索（名称 + 厂商 + 能力 + 标签 + 端点）+ 币种 + 排序 + 表格/卡片视图
  *   切换 + 「筛选」开合（默认收起，aria-expanded 同步）+ 「重置高级筛选」；
- *   管理员另有「模型广场排序」设置入口（弹窗内请求 `GET/PUT /api/pricing/model-square`，
+ *   管理员另有「模型价格排序」设置入口（弹窗内请求 `GET/PUT /api/pricing/model-square`，
  *   旧后端 404 时显式标「暂不可用」，不伪造设置）。
  * - 左侧筛选栏（`hidden` 切换；窄屏堆叠）：缓存价 / 能力 / 上下文长度 / 厂商 / 标签 /
  *   端点 —— 新字段旧后端缺失时整组不渲染（优雅降级）。
@@ -39,7 +39,7 @@
  * - **详情抽屉**（表格「详情」按钮 / 卡片「详情」按钮）：概览（价格明细 / 倍率与
  *   官方价）、能力与上下文（vendor / context / max_output_tokens / capabilities /
  *   tags / endpoints）、性能与可用性（`GET /api/pricing/perf-metrics?model=..&hours=24`
- *   真实统计；样本不足 / 不可用 / 失败一律明示「暂无数据」；模型广场可见性来自
+ *   真实统计；样本不足 / 不可用 / 失败一律明示「暂无数据」；模型价格可见性来自
  *   `square_state` / `listed` / `priced`）。
  * - 表格内联展开行与行内编辑、移动端 td 卡片化保持原行为。
  *
@@ -95,7 +95,7 @@
  *   含 `count_price` 与 `official_*` —— 官方价必须随请求回传，否则后端整条 upsert
  *   会把它清空、折扣徽标消失）成功后 `invalidateQueries(['pricing','public'])`。
  *   每行另有「上架/下架」按钮（调 `upsertModelPrice` 传 `listed` + 现有价格与
- *   `official_*`；语义即在模型广场「显示/隐藏」）；悬空定价行改为「删除定价」
+ *   `official_*`；语义即在模型价格「显示/隐藏」）；悬空定价行改为「删除定价」
  *   （`DELETE /api/pricing/:model`，二次确认）。
  *   下架行灰显 + 标「已下架」。数据源即公开定价本身：管理员视角下 `listed=false`
  *   的模型仍下发且带 `listed` 字段（普通用户视角已被后端过滤）。
@@ -886,7 +886,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [quoteComparison, setQuoteComparison] = useState<string | null>(null);
   const [minContext, setMinContext] = useState(0);
   const [capability, setCapability] = useState('');
-  // 模型广场（new-api 对照）新增筛选维度；对应字段旧后端缺失时选项为空、筛选控件不渲染。
+  // 模型价格（new-api 对照）新增筛选维度；对应字段旧后端缺失时选项为空、筛选控件不渲染。
   const [contextFilter, setContextFilter] = useState<ContextBucket>('all');
   const [vendorFilter, setVendorFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
@@ -896,14 +896,14 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [persistedDisplay] = useState(readPersistedDisplay);
   const [currency, setCurrency] = useState(persistedDisplay.currency);
   const unit: TokenUnit = '1m';
-  // 视图模式（卡片/表格）：独立持久化键 mpg:view（不改 mpg:display 的 JSON 形状），默认表格。
+  // 视图模式（卡片/表格）：独立持久化键 mpg:view（不改 mpg:display 的 JSON 形状），默认卡片。
   const [viewMode, setViewMode] = useState<ModelSquareView>(readPersistedView);
   // 左侧筛选栏开合：默认收起（与旧 FilterDisclosure 一致）；按钮在工具栏，aria-expanded 同步。
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filterToggleRef = useRef<HTMLButtonElement>(null);
   // 模型详情抽屉（右侧 Sheet）当前模型名；null = 关闭。
   const [drawerModel, setDrawerModel] = useState<string | null>(null);
-  // 管理员「模型广场排序」设置弹窗（仅打开时请求接口，旧后端不支持则显式标不可用）。
+  // 管理员「模型价格排序」设置弹窗（仅打开时请求接口，旧后端不支持则显式标不可用）。
   const [squareModalOpen, setSquareModalOpen] = useState(false);
   // 用户是否主动改过排序：未改过且后端下发 model_order.recommended 时默认「推荐排序」。
   const sortUserSet = useRef(false);
@@ -1259,7 +1259,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     [data],
   );
 
-  // 服务端模型广场排序（model_order，本波新增；旧后端缺失 → 空数组 → 选项不渲染）。
+  // 服务端模型价格排序（model_order，本波新增；旧后端缺失 → 空数组 → 选项不渲染）。
   const modelOrder = data?.data?.model_order;
   const recommendedOrder = useMemo(() => modelOrderList(modelOrder, 'recommended'), [modelOrder]);
   const requestsOrder = useMemo(() => modelOrderList(modelOrder, 'requests'), [modelOrder]);
@@ -2332,11 +2332,12 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     tags.filter(tag => !capabilities.includes(tag)).forEach((tag) => metaChips.push(
       <span key={`tag-${tag}`} className="mpg-card-chip">{tag}</span>,
     ));
-    endpoints.slice(0, 2).forEach((path) => metaChips.push(
+    const endpointChips: ReactNode[] = [];
+    endpoints.slice(0, 2).forEach((path) => endpointChips.push(
       <span key={`ep-${path}`} className="mpg-card-chip" title={path}><code>{path}</code></span>,
     ));
     if (endpoints.length > 2) {
-      metaChips.push(
+      endpointChips.push(
         <span key="ep-more" className="mpg-card-chip" title={endpoints.slice(2).join('\n')}>
           +{endpoints.length - 2}
         </span>,
@@ -2346,6 +2347,10 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       <ModelSquareCard
         key={row.model_name}
         modelName={row.model_name}
+        onDetails={() => setDrawerModel(row.model_name)}
+        volumeUnit={volumeUnit}
+        countUnit={countUnit}
+        endpoints={endpointChips.length ? endpointChips : undefined}
         selected={selected.has(row.model_name)}
         className={isDelisted(row) ? 'is-delisted' : ''}
         compare={compareBox(row.model_name)}
@@ -2365,13 +2370,13 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           </button>
         )}
         badges={renderModelBadges(row, displayRowOf(row), t, billingMode, groupRatio, i18n.language)}
-        typeBadge={<Badge tone={typeTone}>{typeLabel}</Badge>}
+        typeBadge={!unpriced && pt !== 'free' && <Badge tone={typeTone}>{typeLabel}</Badge>}
         vendor={typeof row.vendor === 'string' ? row.vendor : null}
-        volumePrice={(
+        volumePrice={(unpriced || (pt !== 'free' && (pt !== 'count' || isFreeModel(row)))) && (
           <VolumePriceCell row={row} fx={fx} unit={unit} currency={currency}
             groupRatio={groupRatio} groupName={groupName} billingMode={billingMode} t={t} />
         )}
-        countPrice={(
+        countPrice={(pt !== 'free' && (pt === 'count' || billingMode === 'count' || countPriceOf(row) != null)) && (
           <CountPriceCell row={row} fx={fx} currency={currency}
             groupRatio={groupRatio} billingMode={billingMode} t={t} />
         )}
@@ -2418,8 +2423,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                     onClick={() => void toggleListing(row)}
                     disabled={savingModel !== null || listingModel !== null || priceWriteBlocked(row.model_name) || !hasListingPrices(row)}
                     title={isDelisted(row)
-                      ? t('上架后模型重新出现在模型广场与客户清单、可被调用')
-                      : t('下架后模型从模型广场与客户清单移除，客户调用会被拒绝（403）')}
+                      ? t('上架后模型重新出现在模型价格与客户清单、可被调用')
+                      : t('下架后模型从模型价格与客户清单移除，客户调用会被拒绝（403）')}
                   >
                     {listingModel === row.model_name ? t('处理中...') : isDelisted(row) ? t('上架') : t('下架')}
                   </Button>
@@ -2440,7 +2445,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   return (
     <div className="mpg-page">
       <PageHeader
-        title={t('模型广场')}
+        title={t('模型价格')}
         hidden={embedded}
         subtitle={t('搜索和对比模型价格')}
         actions={refreshButton}
@@ -2623,7 +2628,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 onClick={() => switchView('card')}
               >
                 <LayoutGrid size={15} aria-hidden="true" />
-                {t('模型广场')}
+                {t('模型价格')}
               </button>
             </div>
             <button
@@ -2660,7 +2665,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 onClick={() => setSquareModalOpen(true)}
               >
                 <ArrowUpDown size={14} aria-hidden="true" />
-                {t('模型广场排序')}
+                {t('模型价格排序')}
               </button>
             )}
             {embedded && refreshButton}
@@ -2847,7 +2852,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 {SAVED_SOURCE_FILTERS.map(([value, label]) => <option value={value} key={value}>{t(label)}</option>)}
               </select>
             </label>
-            <p className="mpg-listing-hint">{t('「上架」即在模型广场展示；「下架」即从模型广场隐藏，客户调用会被拒绝（403）。')}</p>
+            <p className="mpg-listing-hint">{t('「上架」即在模型价格展示；「下架」即从模型价格隐藏，客户调用会被拒绝（403）。')}</p>
           </div>
         )}
 
@@ -3310,7 +3315,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         onQuote={!showAll ? (model) => { setDrawerModel(null); setQuoteModel(model); } : undefined}
       />
 
-      {/* 管理员：模型广场排序设置（旧后端不支持时弹窗内显式标不可用） */}
+      {/* 管理员：模型价格排序设置（旧后端不支持时弹窗内显式标不可用） */}
       {admin && (
         <ModelSquareOrderDialog
           open={squareModalOpen}
