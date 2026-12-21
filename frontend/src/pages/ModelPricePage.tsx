@@ -136,6 +136,7 @@ import { Badge, Button, EmptyState, Modal, SkeletonTable, Switch } from '../comp
 import PageHeader from '../components/PageHeader';
 import { supportsChatTrial } from './chat-model-trial';
 import AccountQuoteDialog from '../components/AccountQuoteDialog';
+import { TablePaginationFooter, type PageSize } from '../components/ui/TableShell';
 import PricingValueBatch, { indexRawModelRatios } from '../components/PricingValueBatch';
 import PricingListingBatch, { isCompleteListingRecord } from '../components/PricingListingBatch';
 import SalesPricingRelationships from '../components/SalesPricingRelationships';
@@ -1614,6 +1615,26 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     return ranked.map(item => item.row);
   }, [visibleRows, effectiveSort, groupRatio, billingMode, rankIndexes]);
 
+  // Page only the rendered rows. Search, counts, batch scope and comparisons use the full result.
+  const [pageSize, setPageSize] = useState<PageSize>(50);
+  const resultStart = useRef<HTMLDivElement>(null);
+  const resultKey = JSON.stringify([query, exactModel, priceType, cacheFilter, priceState,
+    showAll, savedSourceFilter, capability, minContext, contextFilter, vendorFilter,
+    tagFilter, endpointFilter, effectiveSort.key, effectiveSort.dir]);
+  const [position, setPosition] = useState({ key: resultKey, page: 1 });
+  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(filtered.length / pageSize));
+  const page = position.key === resultKey ? Math.min(position.page, totalPages) : 1;
+  if (!comparing && (position.key !== resultKey || position.page !== page)) {
+    setPosition({ key: resultKey, page });
+  }
+  const pageRows = comparing || pageSize === 'all' ? filtered
+    : filtered.slice((page - 1) * pageSize, page * pageSize);
+  const paginated = !comparing && filtered.length > 20;
+  const changePage = (next: number) => {
+    setPosition({ key: resultKey, page: next });
+    resultStart.current?.scrollIntoView?.({ block: 'start' });
+  };
+
   const isEmpty = !isLoading && !isError && data != null && filtered.length === 0;
 
   /** 当前结果里是否有模型倍率 ≠1 的行（用于顶部公式说明；组倍率提示已覆盖公式）。 */
@@ -2866,6 +2887,9 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         )}
 
         {admin && <div className="mpg-listing-toolbar">
+          {paginated && totalPages > 1 && batchRecords.length > 0 && (
+            <p className="form-hint">{t('批量操作包含所有分页中符合筛选条件的可操作模型')}</p>
+          )}
           <PricingListingBatch records={batchRecords}
             visible={showAll && !comparing && catalogQuery.data?.listing_cas_version === 1}
             disabled={!batchListingReady || batchBlockedByEdit}
@@ -2921,6 +2945,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           </section>
         )}
 
+        <div ref={resultStart} />
         {isLoading && !data || (admin && showAll && (priceState === 'catalog' || savedSourceFilter !== 'all' || Boolean(exactModel) || baseRowsEmpty) && !comparing && catalogQuery.isPending) ? (
           <div className="mpg-skeleton">
             <SkeletonTable columns={admin ? (showAll ? 5 : 4) : 3} rows={6} />
@@ -2932,7 +2957,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             action={emptyAction}
           />
         ) : viewMode === 'card' && !comparing ? (
-          <div className="mpg-card-grid">{filtered.map(renderSquareCard)}</div>
+          <div className="mpg-card-grid">{pageRows.map(renderSquareCard)}</div>
         ) : admin && showAll ? (
           <div className="mpg-table-wrap table-wrapper">
             <table className="mpg-table mpg-table-wide">
@@ -2955,7 +2980,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((row) => {
+                {pageRows.map((row) => {
                   if (row.price_conflict) return renderConflictRow(row, 5);
                   const isOpen = expanded === row.model_name;
                   const unpriced = isUnpriced(row);
@@ -3095,7 +3120,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((row) => {
+                {pageRows.map((row) => {
                   const isOpen = expanded === row.model_name;
                   const cols = admin ? 4 : 3;
                   if (row.price_conflict) return renderConflictRow(row, cols);
@@ -3174,6 +3199,10 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
               </tbody>
             </table>
           </div>
+        )}
+        {paginated && data && (
+          <TablePaginationFooter total={filtered.length} page={page} totalPages={totalPages}
+            size={pageSize} onSizeChange={setPageSize} onPageChange={changePage} />
         )}
           </div>
         </div>
