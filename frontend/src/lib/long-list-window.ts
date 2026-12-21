@@ -64,19 +64,38 @@ export interface UseLongListWindowOptions {
 export interface UseLongListWindowResult extends LongListWindow {
   /** 挂到滚动容器（`overflow: auto` 的那个元素）上 */
   scrollRef: React.RefCallback<HTMLDivElement>;
+  /** 窗口化是否真的生效（未生效时 `start/end` 是全量，调用方不必特殊处理） */
+  active: boolean;
+  /** 行高测量：把第一行的真实高度回填进来（0 = 还没测到） */
+  measureRef: React.RefCallback<HTMLTableRowElement>;
 }
+
+/** 未测量时的占位行高（只用于让窗口化先跑起来；真实高度测到后立刻替换）。 */
+const UNMEASURED_ROW_HEIGHT = 44;
 
 /**
  * 把滚动容器接到窗口计算上。窗口化未启用时 `scrollRef` 仍是稳定回调，
  * 调用方可以无条件挂载（不会改变非窗口化路径的 DOM 结构）。
+ *
+ * `rowHeight` 传 0 表示调用方还没测到行高：此时用 `UNMEASURED_ROW_HEIGHT`
+ * 先跑一个保守窗口，但**只有在行数超过阈值时才这样做**，小列表仍全量渲染。
  */
 export function useLongListWindow({ count, rowHeight, threshold = 200, overscan = 8 }: UseLongListWindowOptions): UseLongListWindowResult {
   const [el, setEl] = useState<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(0);
+  const [measured, setMeasured] = useState(0);
 
   const scrollRef = useCallback((node: HTMLDivElement | null) => {
     setEl(node);
+  }, []);
+
+  const measureRef = useCallback((node: HTMLTableRowElement | null) => {
+    if (!node) return;
+    const height = node.getBoundingClientRect().height;
+    if (Number.isFinite(height) && height > 0) {
+      setMeasured((prev) => (Math.abs(prev - height) < 0.5 ? prev : height));
+    }
   }, []);
 
   useEffect(() => {
@@ -101,10 +120,13 @@ export function useLongListWindow({ count, rowHeight, threshold = 200, overscan 
     };
   }, [el]);
 
-  const win = useMemo(
-    () => longListWindow(count, scrollTop, viewport, rowHeight, overscan, threshold),
-    [count, scrollTop, viewport, rowHeight, overscan, threshold],
-  );
+  const effectiveHeight = rowHeight > 0 ? rowHeight : measured > 0 ? measured : (count > threshold ? UNMEASURED_ROW_HEIGHT : 0);
 
-  return { ...win, scrollRef };
+  const win = useMemo(
+    () => longListWindow(count, scrollTop, viewport, effectiveHeight, overscan, threshold),
+    [count, scrollTop, viewport, effectiveHeight, overscan, threshold],
+  );
+  const active = win.end - win.start < count;
+
+  return { ...win, scrollRef, active, measureRef };
 }
