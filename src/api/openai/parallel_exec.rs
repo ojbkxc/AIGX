@@ -347,6 +347,70 @@ mod tests {
         );
     }
 
+    /// #37 跨来源（普通渠道 + A2A/插件账号）同别名竞速：插件来源先出首包，
+    /// 普通渠道分支被取消，只产生一个胜者结果（计费只对胜者发生）。
+    #[tokio::test]
+    async fn mixed_sources_first_valid_wins_once_and_cancels_other() {
+        let launches = Arc::new(AtomicUsize::new(0));
+        let outcome: RaceOutcome<(&'static str, usize), &'static str> = race_first_ok(
+            &[0, 1],
+            &eff(2, 2, TriggerMode::Immediate, 1000),
+            |index, _delay| {
+                let launches = Arc::clone(&launches);
+                async move {
+                    launches.fetch_add(1, Ordering::SeqCst);
+                    if index == 1 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        (index, Ok(("plugin_account", index)))
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        (index, Ok(("channel", index)))
+                    }
+                }
+            },
+        )
+        .await;
+        match outcome {
+            RaceOutcome::Won { index, value, .. } => {
+                assert_eq!(index, 1);
+                assert_eq!(value, ("plugin_account", 1));
+            }
+            RaceOutcome::AllFailed { .. } => panic!("expected plugin source to win"),
+        }
+        assert_eq!(launches.load(Ordering::SeqCst), 2);
+    }
+
+    /// #37 跨来源回退：插件来源真实失败（非取消）后按补位预算改走普通渠道并胜出，
+    /// 失败分支被记录、胜者唯一。
+    #[tokio::test]
+    async fn mixed_sources_failed_plugin_falls_back_to_channel() {
+        let outcome: RaceOutcome<&'static str, &'static str> = race_first_ok(
+            &[0, 1],
+            &eff(1, 1, TriggerMode::Immediate, 1000),
+            |index, _delay| async move {
+                if index == 0 {
+                    (index, Err("plugin_unavailable"))
+                } else {
+                    (index, Ok("channel"))
+                }
+            },
+        )
+        .await;
+        match outcome {
+            RaceOutcome::Won {
+                index,
+                value,
+                failures,
+            } => {
+                assert_eq!(index, 1);
+                assert_eq!(value, "channel");
+                assert_eq!(failures.len(), 1);
+                assert_eq!(failures[0].index, 0);
+            }
+            RaceOutcome::AllFailed { .. } => panic!("expected channel fallback"),
+        }
+    }
+
     #[tokio::test]
     async fn hedged_expands_when_first_is_slow() {
         let launches = Arc::new(AtomicUsize::new(0));

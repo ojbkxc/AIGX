@@ -18,10 +18,12 @@
 //!
 //! 「不能拿全局渠道清单随便改」：候选列表只包含通过 1–3 的渠道；改绑只接受这些渠道。
 //!
-//! ⚠ 范围（未完成项）：本管理面只遍历 `channel_store` 渠道快照。合并 #239 后插件
-//! 账号绑定写入的 `channel_id` 是合成 id（`plugin:<route_version>:<account_id>`），
-//! 不在 `channel_store` 中 —— 候选列表不列、不能作为改绑目标、粘滞快照也不显示
-//! 其渠道名。插件账号来源的候选/改绑列为合并后接入项（任务 #37），不得声称已完成。
+//! 插件账号来源（#37）：合并 #239 后，插件账号绑定的 `channel_id` 是合成 id
+//! `plugin-route:<route_version>:<account_id>`（不在 `channel_store` 中）。
+//! 候选列表在普通渠道之外追加插件账号候选（`eligible_bindings()` 已含审核/发布/
+//! 账号/渠道/运行时资格，再叠加原 Key 的提供商白名单）；改绑到插件候选时用
+//! `recheck_route_channel(account_id, route_version, public_model, model_id, plugin_id)`
+//! 复核账号资格与 `route_version`（失效 409）。粘滞快照同时显示插件渠道名。
 //!
 //! 版本语义见 `AffinityCache::insert_with_tenant`（每次写入/改绑都换新版本）。
 
@@ -37,6 +39,7 @@ use super::super::openai::AppState;
 use super::common::{error_response, verify_admin};
 use super::routing_workspace::provider_label;
 use crate::api::auth::ApiKey;
+use crate::bridge::plugin::{PluginRouteBinding, PLUGIN_ROUTE_CHANNEL_PREFIX};
 use crate::channel::affinity::{StickyBinding, StickyRebindError};
 use crate::channel::Channel;
 
@@ -45,6 +48,87 @@ use crate::channel::Channel;
 const STICKY_ID_SEP: char = '\u{1f}';
 
 type ApiError = (StatusCode, Json<Value>);
+
+fn plugin_registry(
+    state: &AppState,
+) -> Option<crate::plugin_package::account_registry::Registry<'_>> {
+    if !state.plugin_account_registry_local {
+        return None;
+    }
+    crate::plugin_package::account_registry::Registry::with_runtime(
+        &state.alert_store,
+        state.plugin_transport.ready(),
+    )
+    .ok()
+}
+
+/// 插件账号绑定对应的合成渠道 id（与 `resolve.rs::plugin_route_channel_id` 同格式）。
+pub(crate) fn plugin_channel_id(binding: &PluginRouteBinding) -> String {
+    format!(
+        "{PLUGIN_ROUTE_CHANNEL_PREFIX}{}:{}",
+        binding.route_version, binding.account_id
+    )
+}
+
+/// 原请求 Key 的提供商白名单对插件候选的判定（`None` = 不限制）。
+fn plugin_provider_allowed(filter: Option<&[String]>, plugin_id: &str) -> bool {
+    match filter {
+        None => true,
+        Some(allowed) => allowed.iter().any(|p| p == plugin_id),
+    }
+}
+
+/// 该租户 / 该模型下通过资格判定的插件账号候选（`eligible_bindings` 同源）。
+fn plugin_candidates_for(state: &AppState, key: &ApiKey, model: &str) -> Vec<PluginRouteBinding> {
+    let Some(registry) = plugin_registry(state) else {
+        return Vec::new();
+    };
+    let Ok(bindings) = registry.eligible_bindings() else {
+        return Vec::new();
+    };
+    let filter = key.provider_filter();
+    let filter = filter.as_deref();
+    let mut seen = std::collections::HashSet::new();
+    bindings
+        .into_iter()
+        .filter(|pb| pb.public_model.eq_ignore_ascii_case(model))
+        .filter(|pb| plugin_provider_allowed(filter, &pb.plugin_id))
+        .filter(|pb| seen.insert(plugin_channel_id(pb)))
+        .collect()
+}
+
+/// 粘滞快照用：插件合成渠道 id → 渠道名（`GET /api/routing/sticky` 显示用）。
+pub(crate) fn plugin_channel_names(state: &AppState) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Some(registry) = plugin_registry(state) {
+        if let Ok(bindings) = registry.eligible_bindings() {
+            for pb in bindings {
+                map.insert(plugin_channel_id(&pb), pb.channel_name.clone());
+            }
+        }
+    }
+    map
+}
+
+fn plugin_candidate_json(pb: &PluginRouteBinding, current: bool) -> Value {
+    let cid = plugin_channel_id(pb);
+    json!({
+        "candidateId": cid,
+        "channelId": cid,
+        "channelName": pb.channel_name,
+        "provider": "plugin",
+        "providerLabel": pb.plugin_id,
+        "source": "plugin_account",
+        "pluginId": pb.plugin_id,
+        "accountId": pb.account_id,
+        "modelId": pb.model_id,
+        "routeVersion": pb.route_version,
+        "current": current,
+        "selectable": true,
+        "state": "usable",
+        "reason": "",
+    })
+}
 
 fn parse_sticky_id(id: &str) -> Option<(String, String)> {
     let mut parts = id.split(STICKY_ID_SEP);
@@ -222,6 +306,10 @@ fn build_candidates(state: &AppState, binding: &StickyBinding) -> Value {
             &reason,
         ));
     }
+    for pb in plugin_candidates_for(state, key, &binding.model) {
+        let current = plugin_channel_id(&pb) == binding.channel_id;
+        candidates.push(plugin_candidate_json(&pb, current));
+    }
     json!({
         "id": format!("{}{STICKY_ID_SEP}{}", binding.session_id, binding.model),
         "model": binding.model,
@@ -369,25 +457,88 @@ pub async fn handle_rebind_route_sticky(
         ));
     }
 
-    // ③ 账号（渠道）资格
-    let channels = state.channel_store.snapshot();
-    let Some(channel) = channels.iter().find(|ch| ch.id == candidate_id) else {
-        return Err(error_response("目标渠道不存在", StatusCode::BAD_REQUEST));
-    };
-    if !channel.supports_model(&binding.model) {
-        return Err(error_response(
-            "目标渠道不支持该会话绑定的模型",
-            StatusCode::BAD_REQUEST,
-        ));
-    }
-    let (selectable, state_code, reason) = evaluate_channel(&state, &key, &binding.model, channel);
-    if !selectable {
-        let message = match state_code {
-            "provider-not-allowed" => "目标渠道不在原请求网关 Key 的提供商白名单内".to_string(),
-            _ => format!("目标渠道当前不可选择：{reason}"),
+    // ③ 账号（渠道）资格：普通渠道（channel_store 快照）或插件账号合成渠道
+    //    （`plugin-route:<route_version>:<account_id>`；`eligible_bindings` 已含
+    //    审核/发布/账号/渠道/运行时资格，再叠加原 Key 提供商白名单，并用
+    //    `recheck_route_channel` 复核 route_version）。
+    let (target_name, target_provider, target_label) = if candidate_id
+        .starts_with(PLUGIN_ROUTE_CHANNEL_PREFIX)
+    {
+        let Some(registry) = plugin_registry(&state) else {
+            return Err(error_response(
+                "插件账号路由当前不可用",
+                StatusCode::CONFLICT,
+            ));
         };
-        return Err(error_response(&message, StatusCode::BAD_REQUEST));
-    }
+        let Ok(bindings) = registry.eligible_bindings() else {
+            return Err(error_response(
+                "插件账号路由当前不可用",
+                StatusCode::CONFLICT,
+            ));
+        };
+        let filter = key.provider_filter();
+        let filter = filter.as_deref();
+        let Some(pb) = bindings.into_iter().find(|pb| {
+            plugin_channel_id(pb) == candidate_id
+                && pb.public_model.eq_ignore_ascii_case(&binding.model)
+        }) else {
+            return Err(error_response(
+                "目标插件账号候选不存在、不可用或路由版本已变化，请重新读取候选",
+                StatusCode::BAD_REQUEST,
+            ));
+        };
+        if !plugin_provider_allowed(filter, &pb.plugin_id) {
+            return Err(error_response(
+                "目标插件账号不在原请求网关 Key 的提供商白名单内",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        match registry.recheck_route_channel(
+            &pb.account_id,
+            pb.route_version,
+            &binding.model,
+            &pb.model_id,
+            &pb.plugin_id,
+        ) {
+            Ok(checked) => (
+                checked.channel_name,
+                "plugin".to_string(),
+                checked.plugin_id,
+            ),
+            Err(reason) => {
+                return Err(error_response(
+                    &format!("目标插件账号路由已变化（{reason}），请重新读取候选"),
+                    StatusCode::CONFLICT,
+                ))
+            }
+        }
+    } else {
+        let channels = state.channel_store.snapshot();
+        let Some(channel) = channels.iter().find(|ch| ch.id == candidate_id) else {
+            return Err(error_response("目标渠道不存在", StatusCode::BAD_REQUEST));
+        };
+        if !channel.supports_model(&binding.model) {
+            return Err(error_response(
+                "目标渠道不支持该会话绑定的模型",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let (selectable, state_code, reason) =
+            evaluate_channel(&state, &key, &binding.model, channel);
+        if !selectable {
+            let message = match state_code {
+                "provider-not-allowed" => "目标渠道不在原请求网关 Key 的提供商白名单内".to_string(),
+                _ => format!("目标渠道当前不可选择：{reason}"),
+            };
+            return Err(error_response(&message, StatusCode::BAD_REQUEST));
+        }
+        let provider = channel.channel_type.as_str();
+        (
+            channel.name.clone(),
+            provider.to_string(),
+            provider_label(provider),
+        )
+    };
 
     // ④ 当前绑定版本 CAS（rebind 内部再验一次租户与版本，防止并发窗口）
     let updated = match cache.rebind(
@@ -423,18 +574,75 @@ pub async fn handle_rebind_route_sticky(
             ))
         }
     };
-    let provider = channel.channel_type.as_str();
     Ok(Json(json!({
         "success": true,
         "data": {
             "id": id,
             "model": model,
             "channelId": updated.channel_id,
-            "channelName": channel.name,
-            "provider": provider,
-            "providerLabel": provider_label(provider),
+            "channelName": target_name,
+            "provider": target_provider,
+            "providerLabel": target_label,
             "version": updated.version,
             "same": updated.version == binding.version,
         }
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pb(route_version: u64, account: &str, public_model: &str) -> PluginRouteBinding {
+        PluginRouteBinding {
+            public_model: public_model.to_string(),
+            model_id: "up-1".to_string(),
+            account_id: account.to_string(),
+            plugin_id: "plugin-a".to_string(),
+            plugin_version: "1.0.0".to_string(),
+            target: "wasm32-unknown-unknown".to_string(),
+            catalog_revision: 1,
+            route_version,
+            channel_id: String::new(),
+            channel_name: "Acc A".to_string(),
+            mode: crate::bridge::plugin::PluginRouteMode::Ordinary,
+            role: crate::bridge::plugin::PluginRouteRole::Primary,
+            priority: 0,
+            weight: 1,
+        }
+    }
+
+    #[test]
+    fn plugin_channel_id_encodes_route_version_and_account() {
+        let b = pb(7, "acc-1", "alias-x");
+        assert_eq!(
+            plugin_channel_id(&b),
+            format!("{PLUGIN_ROUTE_CHANNEL_PREFIX}7:acc-1")
+        );
+        // 不会与普通渠道 id 混淆
+        assert!(!plugin_channel_id(&b).starts_with("ch-"));
+    }
+
+    #[test]
+    fn provider_filter_governs_plugin_candidates() {
+        assert!(plugin_provider_allowed(None, "plugin-a"));
+        let allow = vec!["plugin-a".to_string()];
+        let deny = vec!["openai".to_string()];
+        assert!(plugin_provider_allowed(Some(&allow), "plugin-a"));
+        assert!(!plugin_provider_allowed(Some(&deny), "plugin-a"));
+    }
+
+    #[test]
+    fn plugin_candidate_json_marks_source_and_current() {
+        let b = pb(3, "acc-9", "alias-x");
+        let v = plugin_candidate_json(&b, true);
+        assert_eq!(v["source"], "plugin_account");
+        assert_eq!(v["pluginId"], "plugin-a");
+        assert_eq!(v["accountId"], "acc-9");
+        assert_eq!(v["modelId"], "up-1");
+        assert_eq!(v["routeVersion"], 3);
+        assert_eq!(v["current"], true);
+        assert_eq!(v["selectable"], true);
+        assert_eq!(v["channelId"], plugin_channel_id(&b));
+    }
 }
