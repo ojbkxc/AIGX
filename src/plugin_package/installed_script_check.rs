@@ -158,9 +158,13 @@ mod bridge_tests {
         assert!(mapped.available && mapped.error.is_none());
         let stale = from_inventory(
             crate::plugin_package::script_inventory::ScriptUpdateOutcome {
+                id: "task-a".into(),
+                name: "task-a".into(),
+                current: "1.0.0".into(),
+                latest: "1.0.0".into(),
+                source_label: "official".into(),
                 available: false,
                 error: Some("snapshot_stale".into()),
-                ..mapped.clone()
             },
         );
         assert!(!stale.available);
