@@ -3802,8 +3802,7 @@ fn label_reorder_and_batch_keep_cas_and_permission_semantics() {
                 expected_revision: relabeled.revision,
                 actor: ACTOR.into(),
                 label: None,
-                group: Some("bad
-".into()),
+                group: Some("bad\n".into()),
             },
             1_307,
         ),
