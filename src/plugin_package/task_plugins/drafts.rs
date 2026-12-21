@@ -421,7 +421,12 @@ export async function onSchedule(ctx) {
         assert_eq!(record.versions.len(), 1);
         let entry = record.active_version_entry().unwrap();
         assert!(entry.raw_script.contains("@agent2api-task-plugin"));
-        assert!(!entry.raw_script.to_lowercase().contains("secret"));
+        // Drafts live in their own key space and never write task-job/secrets keys.
+        let keys = drafts.store.list("").unwrap();
+        assert!(!keys.is_empty());
+        assert!(keys
+            .iter()
+            .all(|key| key.starts_with("plugin_task_draft:v1:")));
         let listed = drafts.list().unwrap();
         assert_eq!(listed.len(), 1);
     }
