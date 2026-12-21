@@ -1765,8 +1765,9 @@ fn unified_catalog_view_separates_audit_publication_and_route_state() {
     assert!(row_b.models[0].published_aliases.is_empty());
     assert_eq!(row_b.models[0].reason_code, "publication_blocked");
 
-    // Revoking an account is reflected as account_revoked on its alias source
-    // and drops its publication/routability.
+    // Revoking an account drops its draft/published snapshot: the account
+    // stays listed as revoked, its catalog is empty, and it no longer
+    // contributes any source to the shared alias.
     registry
         .revoke(
             a.id.clone(),
@@ -1779,15 +1780,26 @@ fn unified_catalog_view_separates_audit_publication_and_route_state() {
     let revoked = registry.unified_catalog_view().unwrap();
     let row_a = catalog_account_row(&revoked, &a.id);
     assert_eq!(row_a.account_status, "revoked");
+    assert_eq!(row_a.catalog_state, "not_staged");
+    assert!(row_a.models.is_empty());
+    assert!(row_a.approved_aliases.is_empty());
     assert!(!row_a.published && !row_a.route_available);
     assert!(row_a.published_models.is_empty());
     assert!(row_a.published_snapshot.is_none());
-    assert_eq!(row_a.models[0].reason_code, "account_revoked");
-    let source_a = revoked.aliases[0]
+    assert_eq!(revoked.aliases.len(), 1);
+    assert_eq!(revoked.aliases[0].sources.len(), 1);
+    assert!(revoked.aliases[0]
         .sources
         .iter()
-        .find(|source| source.account_id == a.id)
+        .all(|source| source.account_id != a.id));
+    // The route network channel still names the revoked account with the
+    // account_revoked reason (the same reason dispatch would report).
+    let network = registry.route_network().unwrap();
+    let revoked_member = network.channels[0]
+        .accounts
+        .iter()
+        .find(|account| account.account_id == a.id)
         .unwrap();
-    assert!(!source_a.published && !source_a.route_available);
-    assert_eq!(source_a.reason_code, "account_revoked");
+    assert_eq!(revoked_member.account_status, "revoked");
+    assert_eq!(revoked_member.reason, Some("account_revoked"));
 }

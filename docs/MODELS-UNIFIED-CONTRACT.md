@@ -174,7 +174,7 @@ Query：`key_id`（API Key 内部 id，可选）→ 404 `"API key not found"`；
 | 草稿未发布 | `audited=true, published=false, route_available=false, reason_code=publication_blocked`；未审核为 `model_not_approved` | 同上 |
 | 发布但无路由（渠道成员禁用/运行时未就绪/验收缺失） | `published=true, route_available=false`，`reason_code` 与 `route_network`/`reason_code` 逐字一致 | 同上（`channel_account_disabled`） |
 | 下架（unpublish） | `published=false`、`published_models` 清空、`reason_code=publication_blocked` | 同上；`published_routes_...` |
-| 撤销账号 | `account_status=revoked`、来源 `reason_code=account_revoked` | 同上 |
+| 撤销账号 | `account_status=revoked`、`catalog_state=not_staged`、草稿/发布快照清空、不再贡献别名来源；`route_network` 渠道成员 `reason=account_revoked`（判定枚举保留 `account_revoked`） | 同上；`published_routes_...` |
 | 403（非管理员/非授权） | 既有 `authorized`/`verify_admin` 拒绝，不改状态 | 既有管理面鉴权测试 |
 | 409（revision 冲突/发布被阻断） | `409 Conflict` 或 `409` + `publication_blockers`，草稿不半提交 | 既有 `account_registry` 并发/冲突测试 |
 | 客户 Key/分组/定价门禁 | 独立 `customer_available/customer_reason_code`，不改变路由态 | `account_registry.rs` handler 测试 `customer_availability_keeps_route_and_customer_gates_separate` |
