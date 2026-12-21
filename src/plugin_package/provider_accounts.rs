@@ -374,7 +374,7 @@ struct Book {
     sessions: BTreeMap<String, Session>,
 }
 
-fn valid_label(value: &str) -> bool {
+fn valid_account_label(value: &str) -> bool {
     (1..=MAX_LABEL_CHARS).contains(&value.chars().count()) && !value.chars().any(char::is_control)
 }
 
@@ -527,7 +527,7 @@ impl Book {
                             && pre_enroll_ids.insert(pre_enroll_id))
                     && account.revision >= 1
                     && account.generation >= 1
-                    && account.label.as_deref().is_none_or(valid_label),
+                    && account.label.as_deref().is_none_or(valid_account_label),
                 Refusal::Corrupt
             );
             match (&account.status, &account.credential) {
@@ -1820,7 +1820,7 @@ impl<'a> ProviderAccounts<'a> {
                 if trimmed.is_empty() {
                     None
                 } else {
-                    anyhow::ensure!(valid_label(trimmed), Refusal::Input);
+                    anyhow::ensure!(valid_account_label(trimmed), Refusal::Input);
                     Some(trimmed.to_owned())
                 }
             }
