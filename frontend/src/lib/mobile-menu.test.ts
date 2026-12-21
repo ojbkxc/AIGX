@@ -14,12 +14,12 @@ test('ordinary mobile menu pins key customer actions and stays role filtered', (
 });
 
 test('admin sees dashboard, chat and dreamland in order without duplicating the active conversation', () => {
-  const adminRows = [...rows, ...['/agent', '/channels', '/routing', '/model-manage', '/settings'].map((key) => ({ key }))];
+  const adminRows = [...rows, ...['/agent', '/model-manage', '/settings'].map((key) => ({ key }))];
   const { primary, more } = mobileMenuOrder(adminRows, true, '/dreamland/conversation/1');
-  assert.deepEqual(keys(primary), ['/', '/chat', '/dreamland', '/channels', '/model-manage', '/routing', '/logs', '/agent']);
+  assert.deepEqual(keys(primary), ['/', '/chat', '/dreamland', '/model-manage', '/logs', '/agent']);
   assert.ok(!keys(more).includes('/dreamland'));
   assert.ok(keys(more).includes('/settings'));
-  assert.ok(!keys(mobileMenuOrder(adminRows.filter(({ key }) => key !== '/channels'), true, '/channels').primary).includes('/channels'));
+  assert.ok(!keys(mobileMenuOrder(adminRows.filter(({ key }) => key !== '/model-manage'), true, '/model-manage').primary).includes('/model-manage'));
 });
 
 test('hidden conversations stay hidden and the current nested page stays accessible', () => {

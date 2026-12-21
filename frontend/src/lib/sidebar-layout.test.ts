@@ -37,9 +37,17 @@ describe('平铺布局：hidden 字段规整', () => {
     // 正控：/plugins 现在是真实一级菜单，不应再被当作历史 key 剔除
     expect(LEGACY_MENU_KEYS).not.toContain('/plugins');
     expect(SIDEBAR_MENUS.some(({ key }) => key === '/plugins')).toBe(true);
-    // 正控：/maintenance 现在是真实一级菜单（#8），同样可被隐藏（不在 LEGACY 里）
-    expect(LEGACY_MENU_KEYS).not.toContain('/maintenance');
-    expect(normalizeHidden({ hidden: ['/maintenance'] }).hidden).toEqual(['/maintenance']);
+  });
+
+  it('已归入插件页 / 运维工作区子导航的七个外层菜单入口被当作历史 key 剔除', () => {
+    const embedded = ['/channels', '/channels/checkins', '/routing', '/scheduled-tasks', '/maintenance', '/tools', '/plugin-compatibility'];
+    for (const key of embedded) {
+      expect(LEGACY_MENU_KEYS).toContain(key);
+      expect(SIDEBAR_MENUS.some((m) => m.key === key)).toBe(false);
+      expect(normalizeHidden({ hidden: [key] }).hidden).toEqual([]);
+    }
+    // 正控：同级仍在用的菜单不受影响，仍可隐藏
+    expect(normalizeHidden({ hidden: ['/model-manage', '/agent'] }).hidden).toEqual(['/model-manage', '/agent']);
   });
 
   it('固定项（/settings）不可隐藏，normalize 时被剔除', () => {
@@ -58,10 +66,18 @@ describe('平铺布局：hidden 字段规整', () => {
   });
 });
 
-describe('侧栏分组：照 A2A v3.7.4（概览 / 分发与商业化 / 转发链路 / 诊断 / 系统）', () => {
-  it('路由显示 A2A 名称「路由」，且只对管理员可见', () => {
-    expect(roleFilter(SIDEBAR_MENUS, true).find((m) => m.key === '/routing')?.labelKey).toBe('路由');
-    expect(roleFilter(SIDEBAR_MENUS, false).some((m) => m.key === '/routing')).toBe(false);
+describe('侧栏分组：概览 / 分发与商业化 / 转发链路 / 系统（「诊断」组清空后移除）', () => {
+  it('账号 / 签到中心 / 路由 / 定时任务 / 自动维护 / MCP & Skills / 兼容矩阵 不再占外层侧栏', () => {
+    const keys = SIDEBAR_MENUS.map((m) => m.key);
+    for (const removed of ['/channels', '/channels/checkins', '/routing', '/scheduled-tasks', '/maintenance', '/tools', '/plugin-compatibility']) {
+      expect(keys).not.toContain(removed);
+    }
+    // 正控：仍有别的入口/路由在用的菜单保留
+    for (const kept of ['/model-manage', '/agent', '/plugins', '/settings', '/keys', '/logs']) {
+      expect(keys).toContain(kept);
+    }
+    expect(roleFilter(SIDEBAR_MENUS, true).find((m) => m.key === '/model-manage')?.labelKey).toBe('模型管理');
+    expect(roleFilter(SIDEBAR_MENUS, false).some((m) => m.key === '/model-manage')).toBe(false);
   });
 
   it('每个菜单都属于且只属于一个已注册分组，分组内非空（管理员视角）', () => {
@@ -75,27 +91,16 @@ describe('侧栏分组：照 A2A v3.7.4（概览 / 分发与商业化 / 转发�
     }
   });
 
-  it('五组分打字面量（概览 / 分发与商业化 / 转发链路 / 诊断 / 系统）', () => {
-    expect(SIDEBAR_GROUPS.map((g) => g.id)).toEqual(['overview', 'distribution', 'forward', 'diagnostics', 'system']);
-    expect(SIDEBAR_GROUPS.map((g) => g.labelKey)).toEqual(['概览', '分发与商业化', '转发链路', '诊断', '系统']);
+  it('四组分打字面量（概览 / 分发与商业化 / 转发链路 / 系统）', () => {
+    expect(SIDEBAR_GROUPS.map((g) => g.id)).toEqual(['overview', 'distribution', 'forward', 'system']);
+    expect(SIDEBAR_GROUPS.map((g) => g.labelKey)).toEqual(['概览', '分发与商业化', '转发链路', '系统']);
   });
 
-  it('A2A 核心菜单落在对应分组：账号/签到中心→概览、路由/模型/Agent/MCP→转发链路、定时/自动维护→诊断、插件/设置→系统', () => {
+  it('保留菜单落在对应分组：模型管理/Agent→转发链路、插件/设置→系统、密钥/日志→分发与商业化', () => {
     const byKey = new Map(SIDEBAR_MENUS.map((m) => [m.key, m]));
-    expect(byKey.get('/channels')?.labelKey).toBe('账号');
-    expect(byKey.get('/channels')?.group).toBe('overview');
-    expect(byKey.get('/channels/checkins')?.labelKey).toBe('签到中心');
-    expect(byKey.get('/channels/checkins')?.group).toBe('overview');
-    expect(byKey.get('/routing')?.group).toBe('forward');
     expect(byKey.get('/model-manage')?.group).toBe('forward');
     expect(byKey.get('/agent')?.labelKey).toBe('Agent 配置');
     expect(byKey.get('/agent')?.group).toBe('forward');
-    expect(byKey.get('/tools')?.labelKey).toBe('MCP & Skills');
-    expect(byKey.get('/tools')?.group).toBe('forward');
-    expect(byKey.get('/scheduled-tasks')?.labelKey).toBe('定时任务');
-    expect(byKey.get('/scheduled-tasks')?.group).toBe('diagnostics');
-    expect(byKey.get('/maintenance')?.labelKey).toBe('自动维护');
-    expect(byKey.get('/maintenance')?.group).toBe('diagnostics');
     expect(byKey.get('/plugins')?.labelKey).toBe('插件');
     expect(byKey.get('/plugins')?.group).toBe('system');
     expect(byKey.get('/keys')?.group).toBe('distribution');
@@ -135,14 +140,14 @@ describe('角色过滤：订单入口', () => {
   });
 });
 
-// 插件入口：用户反馈旧「插件工作区」rail 壳交互割裂，改为 A2A 单入口「插件」(/plugins)；
-// 兼容矩阵保留为独立诊断入口。
-describe('侧栏插件入口：A2A 单入口「插件」+ 兼容矩阵', () => {
+// 插件入口：用户反馈旧「插件工作区」rail 壳交互割裂，改为 A2A 单入口「插件」(/plugins)。
+// 兼容矩阵已归插件页子导航，不再占侧栏项。
+describe('侧栏插件入口：A2A 单入口「插件」', () => {
   const pluginMenus = SIDEBAR_MENUS.filter(m => m.key.startsWith('/plugin'));
 
-  it('侧栏插件菜单项为 /plugins（插件）与 /plugin-compatibility（兼容矩阵），均仅管理员可见并归入系统组', () => {
-    expect(pluginMenus.map(m => m.key)).toEqual(['/plugins', '/plugin-compatibility']);
-    expect(pluginMenus.map(m => m.labelKey)).toEqual(['插件', '兼容矩阵']);
+  it('侧栏插件菜单项只剩 /plugins（插件），仅管理员可见并归入系统组', () => {
+    expect(pluginMenus.map(m => m.key)).toEqual(['/plugins']);
+    expect(pluginMenus.map(m => m.labelKey)).toEqual(['插件']);
     for (const menu of pluginMenus) {
       expect(menu.adminOnly).toBe(true);
       expect(menu.group).toBe('system');
@@ -155,5 +160,6 @@ describe('侧栏插件入口：A2A 单入口「插件」+ 兼容矩阵', () => {
     expect(keys).not.toContain('/plugin-installations');
     expect(keys).not.toContain('/plugin-tasks');
     expect(keys).not.toContain('/plugin-center');
+    expect(keys).not.toContain('/plugin-compatibility');
   });
 });
