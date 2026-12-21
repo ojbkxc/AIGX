@@ -235,7 +235,7 @@ mod tests {
             |index, _delay| {
                 let cancelled = Arc::clone(&cancelled);
                 async move {
-                    let _guard = OnDrop(cancelled);
+                    let _guard = (index != 1).then(|| OnDrop(cancelled));
                     if index == 1 {
                         tokio::time::sleep(Duration::from_millis(5)).await;
                         (index, Ok("winner-1"))
@@ -254,9 +254,10 @@ mod tests {
             }
             RaceOutcome::AllFailed { .. } => panic!("expected a winner"),
         }
-        // 另一条 in-flight 分支被 drop（取消）；晚到的慢分支没有成为胜者
-        assert!(
-            cancelled.load(Ordering::SeqCst) >= 1,
+        // 另一条 in-flight 分支（index 0）被 drop（取消）；晚到的慢分支没有成为胜者
+        assert_eq!(
+            cancelled.load(Ordering::SeqCst),
+            1,
             "loser branch must be dropped when winner returns"
         );
     }
@@ -366,7 +367,9 @@ mod tests {
                 let launches = Arc::clone(&launches);
                 let cancelled = Arc::clone(&cancelled);
                 async move {
-                    let _guard = OnDrop(cancelled);
+                    // 只给败者（普通渠道 index 0）挂守卫：胜者正常返回不计数，
+                    // 断言才有区分力（未取消时 cancelled 保持 0）。
+                    let _guard = (index == 0).then(|| OnDrop(cancelled));
                     launches.fetch_add(1, Ordering::SeqCst);
                     if index == 1 {
                         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -388,8 +391,9 @@ mod tests {
         }
         assert_eq!(launches.load(Ordering::SeqCst), 2);
         // 败者（普通渠道分支）的 future 在胜者返回时被 drop → 取消（不记失败）。
-        assert!(
-            cancelled.load(Ordering::SeqCst) >= 1,
+        assert_eq!(
+            cancelled.load(Ordering::SeqCst),
+            1,
             "losing channel branch must be dropped/cancelled when plugin source wins"
         );
     }
