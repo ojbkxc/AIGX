@@ -33,7 +33,7 @@ export default function PluginInstallations(): JSX.Element {
           <p className="form-hint">{t('在这里管理插件来源和安装；账号、模型和路由仍在各自的页面配置。')}</p>
         </div>
         <nav className="flex flex-wrap gap-3" aria-label={t('插件页面导航')}>
-          <Link to={PLUGIN_PAGES.workspace}>{t('返回插件工作区')}</Link>
+          <Link to="/plugins">{t('返回插件页')}</Link>
           {scheduled && <Link to={PLUGIN_PAGES.scheduledTasks}>{t('插件定时任务')}</Link>}
         </nav>
       </header>

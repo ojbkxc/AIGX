@@ -227,6 +227,7 @@
 .plugins-detail-grid dt { font-size: 0.75rem; color: var(--text-muted); margin-bottom: 2px; }
 .plugins-detail-grid dd { margin: 0; font-weight: 500; }
 .plugins-detail-note { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: var(--warning-bg, var(--bg-hover)); color: var(--warning-text, inherit); font-size: 0.85rem; }
+.plugins-blocked-code { margin-left: 8px; font-size: 0.75rem; opacity: 0.65; word-break: break-all; }
 .plugins-detail-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .plugins-detail-actions a.btn { display: inline-flex; align-items: center; gap: 4px; }
 

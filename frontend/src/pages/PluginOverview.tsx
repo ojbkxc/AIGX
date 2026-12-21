@@ -1129,7 +1129,7 @@ export default function PluginOverview(): JSX.Element {
       <header className="plugin-overview-header">
         <div>
           <h1>{t('插件总览')}</h1>
-          <p>{t('只读状态总览与证据；安装、启停与升级在插件工作区完成。')}</p>
+          <p>{t('只读状态总览与证据；安装、启停与升级在插件页完成。')}</p>
         </div>
         <div className="plugin-overview-header-actions">
           <Button
@@ -1141,7 +1141,7 @@ export default function PluginOverview(): JSX.Element {
             {t('刷新状态')}
           </Button>
           <nav className="plugin-overview-nav" aria-label={t('插件页面导航')}>
-            <Link to={PLUGIN_PAGES.workspace}>{t('前往插件工作区')}</Link>
+            <Link to="/plugins">{t('前往插件页')}</Link>
           </nav>
         </div>
       </header>

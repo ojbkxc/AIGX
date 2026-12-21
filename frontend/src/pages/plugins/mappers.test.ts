@@ -67,6 +67,33 @@ describe('buildMagpieRows', () => {
   });
 });
 
+describe('blocked_reason → 中文主文案（不裸露原始码）', () => {
+  it('maps script_host_unavailable to the Chinese reason and keeps raw code secondary', () => {
+    const entry = { ...magpie('a', 'official'), blocked_reason: 'script_host_unavailable' };
+    const [row] = buildMagpieRows([entry]);
+    expect(row.unavailableReason).toBe('AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选');
+    expect(row.blockedReasonCode).toBe('script_host_unavailable');
+    expect(row.unavailableReason).not.toContain('script_host_unavailable');
+  });
+
+  it('falls back to catalog unavailable_reason for unknown codes (never shows the raw code)', () => {
+    const entry = {
+      ...magpie('b', 'community'),
+      blocked_reason: 'some_new_code',
+      unavailable_reason: '插件尚未声明有效版本，暂时无法安装',
+    };
+    const [row] = buildMagpieRows([entry]);
+    expect(row.unavailableReason).toBe('插件尚未声明有效版本，暂时无法安装');
+    expect(row.blockedReasonCode).toBe('some_new_code');
+  });
+
+  it('defaults to the Chinese reason when both code and catalog reason are absent', () => {
+    const [row] = buildMagpieRows([magpie('c', 'community')]);
+    expect(row.unavailableReason).toBe('AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选');
+    expect(row.blockedReasonCode).toBeNull();
+  });
+});
+
 describe('buildPluginRows(installs=null)', () => {
   it('marks native installed as unknown when install index is unavailable', () => {
     const rows = buildPluginRows([source('s1', 'official', [entry('pkg', 'provider')])], null, []);

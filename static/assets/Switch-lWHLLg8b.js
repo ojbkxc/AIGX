@@ -1,5 +1,0 @@
-<<<<<<<< HEAD:static/assets/Switch-Cfe8t0t6.js
-import{j as t}from"./vendor-react-D6FhBv60.js";import{ah as c}from"./index-DW_Ugt1t.js";function h({checked:s,onChange:i,disabled:a=!1,ariaLabel:o,title:r,className:l,id:n}){return t.jsx("button",{type:"button",id:n,role:"switch","aria-checked":s,"aria-label":o,"aria-disabled":a||void 0,title:r,disabled:a,className:c("glass-switch",s&&"glass-switch-on",l),onClick:()=>i(!s),children:t.jsx("span",{className:"glass-switch-thumb"})})}export{h as S};
-========
-import{j as t}from"./vendor-react-D6FhBv60.js";import{ah as c}from"./index-BRDcwkKo.js";function h({checked:s,onChange:i,disabled:a=!1,ariaLabel:o,title:r,className:l,id:n}){return t.jsx("button",{type:"button",id:n,role:"switch","aria-checked":s,"aria-label":o,"aria-disabled":a||void 0,title:r,disabled:a,className:c("glass-switch",s&&"glass-switch-on",l),onClick:()=>i(!s),children:t.jsx("span",{className:"glass-switch-thumb"})})}export{h as S};
->>>>>>>> 6e24d47b8 (feat(plugins): 集成 A2A 插件菜单六页 + 插件工作台六子 tab 壳 + i18n/static):static/assets/Switch-BJOdAXdp.js

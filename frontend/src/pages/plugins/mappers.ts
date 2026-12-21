@@ -64,6 +64,8 @@ export type PluginRow = {
   aigxInstallSupported: boolean;
   /** 禁用/不可用的可读原因（用于按钮禁用提示，不伪造可安装）。 */
   unavailableReason?: string;
+  /** 后端 blocked_reason 原始码（如 script_host_unavailable）——次要诊断信息，不直接当主文案。 */
+  blockedReasonCode?: string | null;
   /** 链回 AIGX 原有详情/管理页的路径（有则卡片提供“查看详情”）。 */
   detailPath?: string;
 };
@@ -190,12 +192,28 @@ function magpieBucket(entry: MagpieCatalogEntry): PluginRowBucket {
 }
 
 /**
+ * 后端 blocked_reason 码 → 中文主文案。
+ * 后端（src/plugin_package/magpie_catalog.rs:52）对 Magpie 目录条目固定给
+ * `script_host_unavailable`；不能把原始码直接显示给用户（蓝图 §4.3/§10 要求
+ * 中文原因），原码保留在 `blockedReasonCode` 作次要诊断信息。
+ */
+export const BLOCKED_REASON_TEXT: Record<string, string> = {
+  script_host_unavailable: 'AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选',
+};
+
+export function blockedReasonLabel(code: string | null | undefined): string | undefined {
+  if (!code) return undefined;
+  return BLOCKED_REASON_TEXT[code];
+}
+
+/**
  * Magpie 目录 → 行。`installed` 恒为 null（AIGX 无 Magpie 安装记录）——
  * 诚实表达“未知”，绝不能填 false 冒充“确定未安装”。
  */
 export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginRow[] {
   return entries.map((entry) => {
     const summary = entry.summary;
+    const blockedCode = entry.blocked_reason ?? null;
     return {
       kind: 'magpie-catalog' as const,
       bucket: magpieBucket(entry),
@@ -220,9 +238,11 @@ export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginR
       // 官方/推荐视为可信是上游名单口径；第三方不赋 verified（不按 tier 自封）。
       trust: entry.tier === 'official' || entry.tier === 'recommended' ? 'verified' : 'unverified',
       aigxInstallSupported: entry.aigx_install_supported,
+      blockedReasonCode: blockedCode,
+      // 已知码 → 中文主文案；未知码不直接裸露，回退目录原因 / 默认中文文案。
       unavailableReason: entry.aigx_install_supported
         ? undefined
-        : (entry.blocked_reason ?? entry.unavailable_reason ?? 'AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选'),
+        : (blockedReasonLabel(blockedCode) ?? entry.unavailable_reason ?? 'AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选'),
     };
   });
 }

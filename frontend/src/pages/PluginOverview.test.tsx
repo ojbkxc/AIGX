@@ -425,8 +425,8 @@ describe('PluginOverview unified states', () => {
     renderPage();
     expect(await screen.findByTestId('plugin-overview-page')).toBeTruthy();
 
-    // 职责：总览只做只读状态与证据，写操作统一去插件工作区 / 安装管理。
-    expect(screen.getByRole('link', { name: '前往插件工作区' }).getAttribute('href')).toBe('/plugin-workspace');
+    // 职责：总览只做只读状态与证据，写操作统一去插件页 / 安装管理。
+    expect(screen.getByRole('link', { name: '前往插件页' }).getAttribute('href')).toBe('/plugins');
     // 旧 view=… 插件 rail 已从总览移除（避免与工作区六类 rail 重复）。
     expect(document.querySelector('.plugin-rail')).toBeNull();
     // 下一步入口保留真实跳转（e2e 依赖这些链接名），但不再重复长说明。

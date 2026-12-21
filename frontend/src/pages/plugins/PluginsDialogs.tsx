@@ -60,6 +60,7 @@ function DetailDialog({ row, onClose }: { row: PluginRow; onClose: () => void })
       {isMagpie && (
         <p className="plugins-detail-note" role="note">
           {row.unavailableReason ?? t('AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选')}
+          {row.blockedReasonCode && <code className="plugins-blocked-code">{row.blockedReasonCode}</code>}
         </p>
       )}
 

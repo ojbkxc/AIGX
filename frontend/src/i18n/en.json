@@ -11649,5 +11649,8 @@
   "AIGX 没有采集运行接口，无法启动采集": "AIGX has no collector run endpoint; collection cannot be started",
   "AIGX 没有采集运行接口（/api/local-collectors 或 /api/client-collectors），只展示本地采集器目录条目与安装状态；无法启动采集、切换本地/远端 scope 或显示采集用量。": "AIGX has no collector run endpoint (/api/local-collectors or /api/client-collectors); only local collector catalog entries and install status are shown. Collection cannot be started, local/remote scope cannot be switched, and collector usage cannot be displayed.",
   "AIGX 暂不提供补签接口：签到结果待核对时不会自动补签，请在上游核对或手动签到。": "AIGX does not provide a makeup check-in endpoint yet: unverified check-in results are never auto-recovered. Verify upstream or check in manually.",
-  "Magpie 目录当前不可用": "The Magpie catalog is currently unavailable"
+  "Magpie 目录当前不可用": "The Magpie catalog is currently unavailable",
+  "返回插件页": "Back to Plugins",
+  "前往插件页": "Go to Plugins",
+  "只读状态总览与证据；安装、启停与升级在插件页完成。": "Read-only status overview and evidence; installing, enabling/disabling, and upgrading are done on the Plugins page."
 }
