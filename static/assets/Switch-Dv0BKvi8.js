@@ -1,5 +1,0 @@
-<<<<<<<< HEAD:static/assets/Switch-BkvEQ2T_.js
-import{j as t}from"./vendor-react-D6FhBv60.js";import{ah as c}from"./index-CbqjPQin.js";function h({checked:s,onChange:i,disabled:a=!1,ariaLabel:o,title:r,className:l,id:n}){return t.jsx("button",{type:"button",id:n,role:"switch","aria-checked":s,"aria-label":o,"aria-disabled":a||void 0,title:r,disabled:a,className:c("glass-switch",s&&"glass-switch-on",l),onClick:()=>i(!s),children:t.jsx("span",{className:"glass-switch-thumb"})})}export{h as S};
-========
-import{j as t}from"./vendor-react-D6FhBv60.js";import{ah as c}from"./index-DI2Qkxwa.js";function h({checked:s,onChange:i,disabled:a=!1,ariaLabel:o,title:r,className:l,id:n}){return t.jsx("button",{type:"button",id:n,role:"switch","aria-checked":s,"aria-label":o,"aria-disabled":a||void 0,title:r,disabled:a,className:c("glass-switch",s&&"glass-switch-on",l),onClick:()=>i(!s),children:t.jsx("span",{className:"glass-switch-thumb"})})}export{h as S};
->>>>>>>> origin/feat/a2a-maintenance-split:static/assets/Switch-Dv0BKvi8.js
