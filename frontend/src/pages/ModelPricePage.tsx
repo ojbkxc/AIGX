@@ -114,7 +114,7 @@
  * 混合计价类型视图下价格排序禁用（量纲不可比），退化为模型名升序；免费恒置顶。
  * 移动端（≤767px）表格卡片化靠 td 的 `data-col` 列名。
  */
-import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -141,7 +141,8 @@ import PricingValueBatch, { indexRawModelRatios } from '../components/PricingVal
 import PricingListingBatch, { isCompleteListingRecord } from '../components/PricingListingBatch';
 import SalesPricingRelationships from '../components/SalesPricingRelationships';
 import ModelSquareCard from '../components/pricing/ModelSquareCard';
-import ModelSquareDrawer from '../components/pricing/ModelSquareDrawer';
+// 模型详情抽屉只在用户点开某一行时才需要，按需加载。
+const ModelSquareDrawer = lazy(() => import('../components/pricing/ModelSquareDrawer'));
 import ModelSquareOrderDialog from '../components/pricing/ModelSquareOrderDialog';
 import { useToast } from '../components/Toast';
 import { formatPriceNumber } from '../lib/pricingUnits';
@@ -3327,31 +3328,36 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         )}
       </Modal>
 
-      {/* 模型详情抽屉（真实数据；性能统计无数据时明示暂无数据） */}
-      <ModelSquareDrawer
-        open={Boolean(drawerModel && drawerRow)}
-        row={drawerRow}
-        onClose={() => setDrawerModel(null)}
-        currency={currency}
-        fx={fx}
-        unit={unit}
-        groupRatio={groupRatio}
-        groupName={groupName}
-        billingMode={billingMode}
-        admin={admin}
-        managementView={admin && showAll}
-        catalogOnly={Boolean(drawerRow?.catalog_only)}
-        conflict={Boolean(drawerRow?.price_conflict)}
-        badges={drawerRow && !drawerRow.price_conflict ? (
-          <span className="mpg-model-cell">
-            {renderModelBadges(drawerRow, displayRowOf(drawerRow), t, billingMode, groupRatio, i18n.language)}
-          </span>
-        ) : undefined}
-        accessActions={drawerRow && !drawerRow.price_conflict && !showAll && isCustomerVisible(drawerRow) ? (
-          renderAccessActions(drawerRow)
-        ) : undefined}
-        onQuote={!showAll ? (model) => { setDrawerModel(null); setQuoteModel(model); } : undefined}
-      />
+      {/* 模型详情抽屉（真实数据；性能统计无数据时明示暂无数据）。
+          只在这一行真的被打开时才挂载：关闭后卸载，代码按需加载。 */}
+      {drawerModel && drawerRow && (
+        <Suspense fallback={null}>
+          <ModelSquareDrawer
+            open
+            row={drawerRow}
+            onClose={() => setDrawerModel(null)}
+            currency={currency}
+            fx={fx}
+            unit={unit}
+            groupRatio={groupRatio}
+            groupName={groupName}
+            billingMode={billingMode}
+            admin={admin}
+            managementView={admin && showAll}
+            catalogOnly={Boolean(drawerRow?.catalog_only)}
+            conflict={Boolean(drawerRow?.price_conflict)}
+            badges={!drawerRow.price_conflict ? (
+              <span className="mpg-model-cell">
+                {renderModelBadges(drawerRow, displayRowOf(drawerRow), t, billingMode, groupRatio, i18n.language)}
+              </span>
+            ) : undefined}
+            accessActions={!drawerRow.price_conflict && !showAll && isCustomerVisible(drawerRow) ? (
+              renderAccessActions(drawerRow)
+            ) : undefined}
+            onQuote={!showAll ? (model) => { setDrawerModel(null); setQuoteModel(model); } : undefined}
+          />
+        </Suspense>
+      )}
 
       {/* 管理员：模型价格排序设置（旧后端不支持时弹窗内显式标不可用） */}
       {admin && (
