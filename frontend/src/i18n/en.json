@@ -11516,5 +11516,12 @@
   "熔断半开": "Circuit breaker half-open",
   "错误率 {{rate}}%": "Error rate {{rate}}%",
   "连续 {{n}} 次空回复": "{{n}} empty replies in a row",
-  "渠道健康数据读取失败，无法生成异常提醒。": "Channel health data failed to load; alerts cannot be computed."
+  "渠道健康数据读取失败，无法生成异常提醒。": "Channel health data failed to load; alerts cannot be computed.",
+  "对比套餐": "Compare plans",
+  "收起对比": "Hide comparison",
+  "最多对比 {{n}} 个套餐，请先取消一个。": "You can compare up to {{n}} plans — uncheck one first.",
+  "选择要对比的套餐": "Choose plans to compare",
+  "请至少选择两个套餐进行对比。": "Pick at least two plans to compare.",
+  "对比项": "Feature",
+  "价格": "Price"
 }

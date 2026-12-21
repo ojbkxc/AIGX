@@ -1,6 +1,7 @@
 import { readCheckinView, type CheckinView } from '../lib/checkin-eligibility';
 import { readWalletQuota } from '../lib/wallet-quota';
 import QuotaAmount from '../components/QuotaAmount';
+import SubscriptionCompare, { type ComparePlan } from '../components/SubscriptionCompare';
 import { useState, useEffect, useMemo, type FormEvent, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
@@ -865,6 +866,21 @@ export default function Wallet(): JSX.Element {
     return period && Object.prototype.hasOwnProperty.call(map, period) ? map[period] : t('重置规则未明确');
   };
 
+  /** 「对比套餐」用的投影视图：字段全部来自真实套餐，缺失项渲染为「—」。 */
+  const comparePlans = useMemo<ComparePlan[]>(() => subPlans.map((p) => ({
+    id: p.id,
+    name: p.name,
+    price: p.price === undefined ? undefined : Number(p.price),
+    durationText: fmtSubDuration(p),
+    quotaText: p.total_amount
+      ? `${fmtQuotaUnit(p.total_amount)}（≈${fmtYuan(yuanOf(p.total_amount))}）`
+      : t('不限'),
+    resetText: fmtResetPeriod(p.quota_reset_period),
+    usageRatioText: usagePackRatioText(p.usage_pack_ratio),
+    upgradeGroup: p.upgrade_group,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅这些真实字段驱动
+  })), [subPlans, t, i18n.language]);
+
   const subStatusBadge = (s: MySubscription): { cls: string; text: string } => {
     const neutral = 'badge badge-neutral';
     if (s.status === 'cancelled') return { cls: neutral, text: t('已取消') };
@@ -1174,6 +1190,10 @@ export default function Wallet(): JSX.Element {
               </div>
             </div>
           )}
+          <SubscriptionCompare
+            plans={comparePlans}
+            priceOf={(p) => (p.price === undefined ? '—' : `${Number(p.price).toFixed(2)}`)}
+          />
           <div className={`plans-grid${mySubs.length ? ' wallet-plans-grid--spaced' : ''}`}>
             {subPlans.map((p) => {
               const usageRatio = usagePackRatioText(p.usage_pack_ratio);
