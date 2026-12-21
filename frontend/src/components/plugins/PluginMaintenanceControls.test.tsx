@@ -26,7 +26,7 @@ it('runs only explicit scoped actions and shows retry only for a supported failu
   expect(retry).not.toHaveBeenCalled();
   expect(screen.getAllByText(/下次执行/)).toHaveLength(1);
   expect(screen.getAllByRole('button', { name: '重试' })).toHaveLength(1);
-  const installed = within(screen.getByRole('region', { name: 'Magpie 已安装版本检查' }));
+  const installed = within(screen.getByRole('region', { name: '已安装脚本更新检查' }));
   expect((installed.getByRole('button') as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '停用自动执行' }));
   expect(setEnabled).toHaveBeenCalledWith(false);

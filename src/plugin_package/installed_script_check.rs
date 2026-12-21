@@ -6,8 +6,18 @@
 //! 本模块如实返回 [`ScriptCheckAvailability::NotConnected`]，由维护任务记一条
 //! 「未接入」的跳过明细 —— 绝不伪造条目、版本号或数量。
 //!
-//! ── 接入约定（对齐 Agent2API `script::refresh_update_outcomes` 的 outcome 形状）──
-//! 插件中心运行时落地后，只需把 [`check_installed_scripts`] 接到真实清单/注册表：
+//! ── 接入约定（与组 6 provider-plugins 约定的共享函数，无 HTTP 端点）──
+//! 组 6 在 `crate::plugin_package::script_inventory` 落地（复用
+//! `center::Registry::new(store)` 的真实安装记录 + 更新评估）：
+//!   * `installed_scripts(store: &FileStore) -> anyhow::Result<Vec<InstalledScript>>`
+//!   * `installed_script_update_check(store: &FileStore, manual: bool) -> anyhow::Result<Vec<ScriptUpdateOutcome>>`
+//!     （`manual = true` 先触发目录刷新评估再读；`false` 只读当前评估快照；
+//!      单条评估失败写进该条 `error`；registry 整体不可用 → `Err`；无脚本安装 → `Ok(vec![])`）
+//! 字段与下面的 [`ScriptUpdateOutcome`] 一致（id / name / current / latest /
+//! source_label / available / error）。组 6 分支落地后只需把
+//! [`check_installed_scripts`] 改调该函数并映射 `Ok` → `Ready`、`Err` → 失败。
+//!
+//! 其余字段口径（对齐 Agent2API `script::refresh_update_outcomes` 的 outcome 形状）：
 //!   * `id`：脚本插件包 id
 //!   * `name`：展示名
 //!   * `current`：已安装版本

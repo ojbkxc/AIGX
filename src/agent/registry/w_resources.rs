@@ -169,7 +169,7 @@ fn scheduled_task_manage_schema() -> Value {
             },
             "id": {
                 "type": "string",
-                "description": "任务 id：modelRefresh/updateCheck/pluginCatalogCheck（后端，可 run；pluginCatalogCheck 只检查不自动升级）；logsAutoRefresh/requestsAutoRefresh/reportAutoRefresh（前端，run 无效）"
+                "description": "任务 id：modelRefresh/updateCheck/pluginCatalogCheck/magpiePluginCheck/installedScriptCheck（后端，可 run；三类插件检查只检查/刷新，不自动升级）；logsAutoRefresh/requestsAutoRefresh/reportAutoRefresh（前端，run 无效）"
             },
             "enabled": { "type": "boolean", "description": "configure：是否启用（缺省=不改）" },
             "interval": { "type": "integer", "description": "configure：间隔（后端任务单位=分钟 1..1440；前端任务单位=秒 1..600；缺省=不改）" }

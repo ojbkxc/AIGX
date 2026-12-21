@@ -94,8 +94,9 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
       });
       if (!mounted.current || ticket !== seq.current) return;
       const data = res?.data;
-      const valid = Boolean(data && Array.isArray(data.tasks) && data.records && Array.isArray(data.records.items));
-      if (!valid) throw new Error('维护接口返回的数据格式无效');
+      if (!data || !Array.isArray(data.tasks) || !data.records || !Array.isArray(data.records.items)) {
+        throw new Error('维护接口返回的数据格式无效');
+      }
       setOverview(data);
       setError('');
       setStale(false);
