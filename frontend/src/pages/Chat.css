@@ -13,6 +13,19 @@
    聊天高度直接使用主内容区的内边距，包括移动导航栏与管理员状态行。
    ═══════════════════════════════════════════════════════════════ */
 
+/* /chat 专用 token（此前只在 var() 里引用、从未定义，所有引用点静默失效）：
+   侧栏/输入区一律走主题 token —— surface 系列与 --border-color 在明暗两套主题下都有值。 */
+.asst-layout {
+  --chat-sidebar-bg: var(--surface-2);
+  --chat-composer-bg: var(--card-bg);
+  --chat-composer-fade: var(--card-bg);
+  --chat-composer-border: var(--border-color);
+  --chat-composer-border-focus: var(--line-strong);
+  --chat-side-item-hover: var(--hover-bg);
+  --chat-side-item-active: var(--workspace-tint, var(--surface-3));
+  --chat-scroll-thumb: color-mix(in srgb, var(--text-3) 45%, transparent);
+}
+
 .asst-layout {
   position: relative;
   display: flex;
