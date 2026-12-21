@@ -1856,6 +1856,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/installs/{plugin_id}/impact": {
             "get": op_params("插件", "只读预览停用/卸载该插件的影响：绑定账号、公开别名与引用其路由候选的路线；不修改任何状态", &[path_param("plugin_id")])
         },
+        "/api/plugins/scripts/installed": {
+            "get": op("插件", "列出已安装的 QuickJS 任务脚本（真实安装清单；无脚本返回空表）")
+        },
+        "/api/plugins/scripts/update-check": {
+            "post": op("插件", "对已安装脚本做一次更新评估（按目录快照；未决状态写入逐项 error）")
+        },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
             "patch": op_body("插件", "更新运行容量设置（热生效）", "capacity 配置字段")
@@ -2419,6 +2425,8 @@ mod tests {
         add("/api/plugins/installs/{plugin_id}/rollback", &["post"]);
         add("/api/plugins/installs/{plugin_id}/uninstall", &["post"]);
         add("/api/plugins/installs/{plugin_id}/impact", &["get"]);
+        add("/api/plugins/scripts/installed", &["get"]);
+        add("/api/plugins/scripts/update-check", &["post"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);

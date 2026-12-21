@@ -10,6 +10,8 @@
 //! callers (e.g. the maintenance job) run them inside `spawn_blocking` and reuse
 //! the real install records and update assessment — no synthetic numbers.
 
+use serde::Serialize;
+
 use crate::plugin_package::center::updatable::InstallWithUpdate;
 use crate::plugin_package::center::{InstallRecord, VersionRecord};
 use crate::storage::FileStore;
@@ -17,7 +19,7 @@ use crate::storage::FileStore;
 /// Package kind recorded on the catalog metadata of script (QuickJS) installs.
 pub(crate) const SCRIPT_PACKAGE_KIND: &str = "scheduled_task";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct InstalledScript {
     pub id: String,
     pub name: String,
@@ -26,7 +28,7 @@ pub(crate) struct InstalledScript {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ScriptUpdateOutcome {
     pub id: String,
     pub name: String,
