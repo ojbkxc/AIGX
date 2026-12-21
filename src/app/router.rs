@@ -1240,6 +1240,15 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/routing/sticky/clear",
             post(api::admin::handle_clear_route_sticky),
         )
+        // 会话粘滞改绑管理面（对照 Agent2API v3.7.4 sticky/candidates + sticky/rebind）
+        .route(
+            "/api/routing/sticky/candidates",
+            get(api::admin::handle_get_route_sticky_candidates),
+        )
+        .route(
+            "/api/routing/sticky/rebind",
+            post(api::admin::handle_rebind_route_sticky),
+        )
         // 排队设置（对照 Agent2API「设置 → 排队」：queueMaxWaits / queueWaitSeconds）
         .route(
             "/api/queue",

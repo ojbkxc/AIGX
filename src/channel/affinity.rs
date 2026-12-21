@@ -12,6 +12,7 @@
 #![allow(dead_code)] // 亲和性哈希（预留）
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -26,11 +27,23 @@ const MAX_ENTRIES: usize = 100_000;
 /// 复合缓存键 `(session_id, model)` — 同 session 不同模型独立路由。
 type CacheKey = (String, String);
 
-/// 缓存条目：渠道 ID + 创建时间（用于 TTL 判断）。
+/// 绑定版本单调递增计数器：每次「新建 / 改绑」都取一个新值，供管理面
+/// 改绑时做 CAS（「当前绑定版本」不匹配 → 拒绝，避免并发把刚写的绑定覆盖）。
+static BINDING_VERSION: AtomicU64 = AtomicU64::new(1);
+
+fn next_binding_version() -> u64 {
+    BINDING_VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// 缓存条目：渠道 ID + 创建时间（TTL）+ 租户（API Key id）+ 绑定版本。
 #[derive(Debug, Clone)]
 struct CacheEntry {
     channel_id: String,
     created_at: Instant,
+    /// 写入这条绑定的租户标识（网关 Key id）。空串 = 旧条目/未记录租户。
+    tenant: String,
+    /// 绑定版本（CAS 令牌）：同一键每次写入/改绑都会换新值。
+    version: u64,
 }
 
 /// 管理面粘滞条目视图（`AffinityCache::snapshot` 产出的只读副本，
@@ -46,6 +59,36 @@ pub struct StickySnapshotEntry {
     pub sticky_remaining_secs: u64,
     /// 硬过期剩余秒数（到期后条目被 `lookup` 顺带清除）
     pub hard_remaining_secs: u64,
+    /// 写入该绑定的租户（网关 Key id；空串 = 未记录）
+    pub tenant: String,
+    /// 绑定版本（改绑 CAS 令牌）
+    pub version: u64,
+}
+
+/// 一条会话粘滞绑定的完整只读视图（含租户 / 版本 / TTL，管理面改绑用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StickyBinding {
+    pub session_id: String,
+    pub model: String,
+    pub channel_id: String,
+    pub tenant: String,
+    pub version: u64,
+    pub age_secs: u64,
+    pub sticky_remaining_secs: u64,
+    pub hard_remaining_secs: u64,
+}
+
+/// 改绑失败原因（管理面映射为 HTTP 状态码）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StickyRebindError {
+    /// 条目不存在或已过期
+    NotFound,
+    /// 原请求租户与当前上下文不一致（含未记录租户的旧条目）
+    TenantMismatch,
+    /// 绑定版本已变化（并发写入 / 别的窗口已改绑）——调用方应重新读取
+    VersionConflict { current_version: u64 },
+    /// 目标渠道为空
+    InvalidTarget,
 }
 
 /// 亲和性缓存 — DashMap 实现，双 TTL。
@@ -112,14 +155,138 @@ impl AffinityCache {
                 return; // 容量满且无过期可清 → 放弃缓存新条目
             }
         }
+        self.insert_with_tenant(session_id, model, channel_id, "");
+    }
+
+    /// 与 [`Self::insert`] 相同，但记录租户（网关 Key id）与新的绑定版本。
+    ///
+    /// 管理面「改绑」会校验：目标会话的绑定租户必须与改绑请求携带的当前
+    /// 上下文一致（`tenant`），且版本必须等于调用方读到的 `version`。
+    pub fn insert_with_tenant(
+        &self,
+        session_id: &str,
+        model: &str,
+        channel_id: &str,
+        tenant: &str,
+    ) {
+        if self.entries.len() >= MAX_ENTRIES
+            && !self
+                .entries
+                .contains_key(&(session_id.to_string(), model.to_string()))
+        {
+            self.purge_expired();
+            if self.entries.len() >= MAX_ENTRIES {
+                return; // 容量满且无过期可清 → 放弃缓存新条目
+            }
+        }
         let compound = (session_id.to_string(), model.to_string());
         self.entries.insert(
             compound,
             CacheEntry {
                 channel_id: channel_id.to_string(),
                 created_at: Instant::now(),
+                tenant: tenant.to_string(),
+                version: next_binding_version(),
             },
         );
+    }
+
+    /// 管理面只读：取得 `(session_id, model)` 的完整绑定（含租户 / 版本 / TTL）。
+    ///
+    /// 与 [`Self::lookup`] 不同，这里按**硬 TTL** 判定存在性（过了粘性窗口但
+    /// 未过硬 TTL 的条目仍可被管理面看到并改绑，口径同 [`Self::snapshot`]）。
+    /// 已过硬 TTL 的条目顺手清除并返回 `None`。
+    pub fn lookup_binding(&self, session_id: &str, model: &str) -> Option<StickyBinding> {
+        let compound = (session_id.to_string(), model.to_string());
+        let entry = self.entries.get(&compound)?;
+        let age = entry.created_at.elapsed();
+        let hard_ttl = *self.hard_ttl.read();
+        if age > hard_ttl {
+            drop(entry);
+            self.entries.remove(&compound);
+            return None;
+        }
+        let sticky_ttl = *self.sticky_ttl.read();
+        Some(StickyBinding {
+            session_id: session_id.to_string(),
+            model: model.to_string(),
+            channel_id: entry.channel_id.clone(),
+            tenant: entry.tenant.clone(),
+            version: entry.version,
+            age_secs: age.as_secs(),
+            sticky_remaining_secs: sticky_ttl.saturating_sub(age).as_secs(),
+            hard_remaining_secs: hard_ttl.saturating_sub(age).as_secs(),
+        })
+    }
+
+    /// 管理面：强制改绑会话粘滞（CAS）。
+    ///
+    /// 校验顺序（任一不满足都拒绝，绝不「拿全局渠道清单随便改」）：
+    ///   1. 条目存在且未过硬 TTL（否则 `NotFound`）；
+    ///   2. 租户一致：`entry.tenant` 必须等于 `expected_tenant`（`TenantMismatch`）；
+    ///      未记录租户的旧条目（空串）只有 `expected_tenant` 也为空时才允许 ——
+    ///      无法确认原请求租户时默认拒绝；
+    ///   3. 绑定版本一致：`entry.version == expected_version`（`VersionConflict`）；
+    ///   4. 目标渠道 ≠ 当前渠道：相同则幂等返回当前绑定（不刷新、不换版本）。
+    ///
+    /// 成功时写入新绑定（版本换新、重新计时）。
+    pub fn rebind(
+        &self,
+        session_id: &str,
+        model: &str,
+        expected_tenant: &str,
+        expected_version: u64,
+        new_channel_id: &str,
+    ) -> Result<StickyBinding, StickyRebindError> {
+        if new_channel_id.trim().is_empty() {
+            return Err(StickyRebindError::InvalidTarget);
+        }
+        let compound = (session_id.to_string(), model.to_string());
+        let hard_ttl = *self.hard_ttl.read();
+        let sticky_ttl = *self.sticky_ttl.read();
+        let mut entry = match self.entries.get_mut(&compound) {
+            Some(entry) => entry,
+            None => return Err(StickyRebindError::NotFound),
+        };
+        if entry.created_at.elapsed() > hard_ttl {
+            drop(entry);
+            self.entries.remove(&compound);
+            return Err(StickyRebindError::NotFound);
+        }
+        if entry.tenant != expected_tenant {
+            return Err(StickyRebindError::TenantMismatch);
+        }
+        if entry.version != expected_version {
+            return Err(StickyRebindError::VersionConflict {
+                current_version: entry.version,
+            });
+        }
+        if entry.channel_id == new_channel_id {
+            let age = entry.created_at.elapsed();
+            return Ok(StickyBinding {
+                session_id: session_id.to_string(),
+                model: model.to_string(),
+                channel_id: entry.channel_id.clone(),
+                tenant: entry.tenant.clone(),
+                version: entry.version,
+                age_secs: age.as_secs(),
+                sticky_remaining_secs: sticky_ttl.saturating_sub(age).as_secs(),
+                hard_remaining_secs: hard_ttl.saturating_sub(age).as_secs(),
+            });
+        }
+        entry.channel_id = new_channel_id.to_string();
+        entry.created_at = Instant::now();
+        entry.version = next_binding_version();
+        Ok(StickyBinding {
+            session_id: session_id.to_string(),
+            model: model.to_string(),
+            channel_id: entry.channel_id.clone(),
+            tenant: entry.tenant.clone(),
+            version: entry.version,
+            age_secs: 0,
+            sticky_remaining_secs: sticky_ttl.as_secs(),
+            hard_remaining_secs: hard_ttl.as_secs(),
+        })
     }
 
     /// 清扫全部过硬 TTL 的条目。
@@ -222,6 +389,8 @@ impl AffinityCache {
                     age_secs: age.as_secs(),
                     sticky_remaining_secs: sticky_ttl.saturating_sub(age).as_secs(),
                     hard_remaining_secs: hard_ttl.saturating_sub(age).as_secs(),
+                    tenant: entry.tenant.clone(),
+                    version: entry.version,
                 }
             })
             .collect();
@@ -413,5 +582,116 @@ mod tests {
         // 清扫发生在 insert 内部，不直接暴露 purge_expired；这里验证 insert 后总量有限
         cache.insert("u2", "m", "ch-1");
         assert!(cache.len() <= 2);
+    }
+
+    // ── 改绑版本保护（#28）：租户 + 版本 CAS ──────────────────────────
+
+    #[test]
+    fn insert_with_tenant_records_tenant_and_bumps_version() {
+        let cache = AffinityCache::default();
+        cache.insert_with_tenant("s", "m", "ch-1", "key-a");
+        let first = cache.lookup_binding("s", "m").expect("binding exists");
+        assert_eq!(first.tenant, "key-a");
+        assert_eq!(first.channel_id, "ch-1");
+        // 旧接口 insert 不记录租户，但同样换新版本
+        cache.insert("s", "m", "ch-2");
+        let second = cache.lookup_binding("s", "m").expect("binding exists");
+        assert_eq!(second.tenant, "");
+        assert_ne!(second.version, first.version, "每次写入都换新版本");
+    }
+
+    #[test]
+    fn rebind_requires_matching_tenant_and_version() {
+        let cache = AffinityCache::default();
+        cache.insert_with_tenant("s", "m", "ch-1", "key-a");
+        let before = cache.lookup_binding("s", "m").unwrap();
+
+        // 租户不符 → 拒绝，绑定不变
+        assert_eq!(
+            cache.rebind("s", "m", "key-b", before.version, "ch-2"),
+            Err(StickyRebindError::TenantMismatch)
+        );
+        // 未记录租户的旧条目：带非空租户的改绑一律拒绝（管理面入口还会先拒空租户）
+        cache.insert("s2", "m", "ch-1");
+        let old = cache.lookup_binding("s2", "m").unwrap();
+        assert_eq!(old.tenant, "");
+        assert_eq!(
+            cache.rebind("s2", "m", "key-a", old.version, "ch-2"),
+            Err(StickyRebindError::TenantMismatch)
+        );
+
+        // 版本不符 → 拒绝并回报当前版本
+        assert_eq!(
+            cache.rebind("s", "m", "key-a", before.version + 99, "ch-2"),
+            Err(StickyRebindError::VersionConflict {
+                current_version: before.version
+            })
+        );
+        assert_eq!(cache.lookup("s", "m").as_deref(), Some("ch-1"));
+
+        // 正常改绑：渠道变更、版本换新、重新计时
+        let updated = cache
+            .rebind("s", "m", "key-a", before.version, "ch-2")
+            .unwrap();
+        assert_eq!(updated.channel_id, "ch-2");
+        assert_eq!(updated.tenant, "key-a");
+        assert_ne!(updated.version, before.version);
+        assert_eq!(updated.age_secs, 0);
+        assert_eq!(cache.lookup("s", "m").as_deref(), Some("ch-2"));
+
+        // 旧版本再次改绑（并发窗口 / 旧页面）→ 409 语义
+        assert_eq!(
+            cache.rebind("s", "m", "key-a", before.version, "ch-3"),
+            Err(StickyRebindError::VersionConflict {
+                current_version: updated.version
+            })
+        );
+    }
+
+    #[test]
+    fn rebind_same_channel_is_idempotent() {
+        let cache = AffinityCache::default();
+        cache.insert_with_tenant("s", "m", "ch-1", "key-a");
+        let before = cache.lookup_binding("s", "m").unwrap();
+        let same = cache
+            .rebind("s", "m", "key-a", before.version, "ch-1")
+            .unwrap();
+        assert_eq!(same.channel_id, "ch-1");
+        assert_eq!(same.version, before.version, "同渠道幂等：不刷新、不换版本");
+        // 空目标 / 不存在的条目
+        assert_eq!(
+            cache.rebind("s", "m", "key-a", before.version, "  "),
+            Err(StickyRebindError::InvalidTarget)
+        );
+        assert_eq!(
+            cache.rebind("nope", "m", "key-a", 1, "ch-2"),
+            Err(StickyRebindError::NotFound)
+        );
+    }
+
+    #[test]
+    fn lookup_binding_survives_sticky_window_until_hard_ttl() {
+        let cache = AffinityCache::with_ttls(Duration::from_millis(10), Duration::from_secs(60));
+        cache.insert_with_tenant("u", "m", "ch-9", "key-a");
+        std::thread::sleep(Duration::from_millis(30));
+        // lookup 已过粘性窗口 → None；但管理面仍可在硬 TTL 内看到并改绑
+        assert_eq!(cache.lookup("u", "m"), None);
+        let binding = cache.lookup_binding("u", "m").expect("within hard ttl");
+        assert_eq!(binding.version, cache.snapshot(10).0[0].version);
+        let rebound = cache
+            .rebind("u", "m", "key-a", binding.version, "ch-10")
+            .unwrap();
+        assert_eq!(rebound.channel_id, "ch-10");
+    }
+
+    #[test]
+    fn snapshot_carries_tenant_and_version() {
+        let cache = AffinityCache::default();
+        cache.insert_with_tenant("s", "m", "ch-1", "key-a");
+        let binding = cache.lookup_binding("s", "m").unwrap();
+        let (entries, _) = cache.snapshot(10);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].tenant, "key-a");
+        assert_eq!(entries[0].version, binding.version);
     }
 }

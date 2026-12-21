@@ -303,6 +303,14 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
         ),
         ("/api/logs/requests/exact", "面向授权用户的单条支持回执，不额外开放给代理"),
         (
+            "/api/routing/sticky/candidates",
+            "会话粘滞改绑候选（#28 管理面只读诊断）：涉及原请求租户 Key 权限投影，仅管理员 UI 使用，暂不开放给运维代理",
+        ),
+        (
+            "/api/routing/sticky/rebind",
+            "会话粘滞强制改绑（#28 管理面写操作）：需原请求租户/版本 CAS 交互，仅管理员 UI 使用，暂不开放给运维代理",
+        ),
+        (
             "/api/diagnostics/subscription-hold-evidence",
             "订阅扣费 hold 单条证据回执：admin-only 人工诊断，不向运维代理暴露",
         ),

@@ -82,6 +82,51 @@ pub(crate) fn build_attempt_plan<'a>(
     plan
 }
 
+/// #28 并发多路发车：一路已备好的渠道路由分支（渠道 / 上游名 / 该渠道专用请求体）。
+#[derive(Clone)]
+struct PreparedParallelBranch {
+    bridge: Arc<dyn Bridge>,
+    cid: String,
+    ch_ref: crate::channel::Channel,
+    upstream: String,
+    attempt_req: Arc<ChatFormat>,
+    /// 路由排除 / 插件绑定版本复核（dispatch 前 guard 用）
+    plan_model: String,
+    hit_target: Option<String>,
+}
+
+/// #28 并发多路发车结果，由既有顺序 failover 循环消费：
+/// 胜者在到达它的那一轮复用已建好的流（计费/护栏/日志走既有成功路径一次），
+/// 竞速过的其他候选不再顺序重发（失败已记账，取消不记失败）；未竞速候选
+/// （稳定单 Key / upstream_managed / 异源 fallback）仍按既有顺序 failover 兜底。
+struct ParallelRaceOutcome {
+    racing_label: String,
+    /// (channel_id, hit_target)：插件账号候选的合成 Channel id 按
+    /// route_version 编码，同一账号不同 model_id 共享 channel_id → 需带 target 才唯一。
+    raced_keys: std::collections::HashSet<(String, Option<String>)>,
+    winner_cid: Option<String>,
+    winner_bridge: Option<Arc<dyn Bridge>>,
+    winner_stream: Option<crate::bridge::ChatChunkStream>,
+}
+
+/// 记一次真实失败分支的渠道失败（被取消的分支不会走到这里）。
+fn record_parallel_branch_failure(
+    state: &AppState,
+    branch: &PreparedParallelBranch,
+    error: &crate::bridge::BridgeError,
+    session_id: Option<&str>,
+) {
+    let reason = error.to_string();
+    let failure_type = ChannelStore::classify_bridge_error(error);
+    state.channel_store.record_channel_failure(
+        &branch.cid,
+        Some(&branch.upstream),
+        failure_type,
+        &reason,
+        session_id,
+    );
+}
+
 /// Bound the combined dispatch and planning reasons, rather than only each
 /// source independently, and keep the existing omitted-count semantics.
 fn cap_chat_filtered_channels(filtered: &mut Vec<crate::log::FilteredChannel>) -> usize {
@@ -862,9 +907,379 @@ pub(crate) async fn handle_chat_completions(
             body_needs,
             &purge_cfg,
         );
+        // #28 并发多路发车（对照 A2A v3.7.4 parallel_loop / parallel_exec）：
+        // 仅流式、无 provider 前缀（公开别名请求）、该目标在 /api/routing/parallel
+        // 启用、且未命中「粘滞旁路」时，在顺序 failover 之前先做一轮有界竞速：
+        //   - 只竞速「允许切换」的候选（failure_policy=Inherit 且单 Key、未进
+        //     request_only）：普通渠道，以及合并 #239 后带合成 Channel 的插件
+        //     Ordinary 账号候选（分支 dispatch 前经 formal_route_exclusion →
+        //     plugin_route_exclusion → recheck_route_channel 复核 route_version）；
+        //     稳定单 Key（RequestOnly）与 A2A 专线（UpstreamManaged，已有内层
+        //     恢复）不参与并发，留在顺序循环里有限重试；
+        //   - 每路都等首个有效输出（guard_chat_prelude：starts_response）才算成功，
+        //     心跳/元数据帧不算；胜者继续走既有计费/护栏/日志路径且只记一次账；
+        //   - 败者随 future drop 取消（不记失败、不产生预扣）；真实失败记渠道失败
+        //     并按 refillAttempts 补位，总发车数 ≤ concurrency + refillAttempts；
+        //   - 首个有效输出之后不再重放（胜者流直接进入下发路径）。
+        let mut parallel_outcome: Option<ParallelRaceOutcome> = None;
+        {
+            let parallel_snapshot = crate::parallel_policy::snapshot();
+            let profile_group = if pinned_provider.is_none() {
+                let policy = state.routing_policy.snapshot();
+                crate::channel::routing_policy::resolve_profile(
+                    &policy,
+                    &model,
+                    &state.model_mapper,
+                    None,
+                )
+                .default_group
+            } else {
+                None
+            };
+            let target_id = match profile_group.as_deref() {
+                Some(group_id) => crate::parallel_policy::group_target_id(group_id),
+                None => crate::parallel_policy::model_target_id(&affinity_model),
+            };
+            let effective = parallel_snapshot.settings.effective_for(&target_id);
+            if let Some(eff) = effective {
+                let sticky_bypass = eff.bypass_when_sticky_hit
+                    && affinity_hit_id.as_deref().is_some_and(|hit| {
+                        attempt_plan.iter().any(|(label, (_, cid, _, _))| {
+                            *label == model.as_str() && cid.as_deref() == Some(hit)
+                        })
+                    });
+                if pinned_provider.is_some() || guardrail.fake_reply_enabled() || sticky_bypass {
+                    parallel_outcome = None;
+                } else {
+                    // 可竞速候选（plan 下标）：普通渠道 = Inherit + 单 Key + 未 request_only。
+                    let mut racing_plan_idx: Vec<usize> = Vec::new();
+                    for (i, (label, (_, cid, ch_ref, hit_target))) in
+                        attempt_plan.iter().enumerate()
+                    {
+                        if *label != model.as_str() {
+                            continue;
+                        }
+                        let Some(c) = cid.as_deref() else { continue };
+                        let Some(ch) = ch_ref.as_ref() else { continue };
+                        if ch.failure_policy != crate::channel::ChannelFailurePolicy::Inherit
+                            || ch.api_keys.len() > 1
+                            || state.channel_store.request_only_failures(&ch.id)
+                        {
+                            continue;
+                        }
+                        if super::resolve::formal_route_exclusion(
+                            &state,
+                            ch,
+                            label,
+                            hit_target.as_deref(),
+                            false,
+                        )
+                        .is_some()
+                        {
+                            continue;
+                        }
+                        if racing_plan_idx.iter().any(|&j| {
+                            attempt_plan[j].1 .1.as_deref() == Some(c)
+                                && attempt_plan[j].1 .3.as_deref() == hit_target.as_deref()
+                        }) {
+                            continue;
+                        }
+                        racing_plan_idx.push(i);
+                    }
+                    if racing_plan_idx.len() >= 2 {
+                        let providers: Vec<Option<&str>> = racing_plan_idx
+                            .iter()
+                            .map(|&i| {
+                                attempt_plan[i]
+                                    .1
+                                     .2
+                                    .as_ref()
+                                    .map(|ch| ch.channel_type.as_str())
+                            })
+                            .collect();
+                        let launch_positions =
+                            super::parallel_exec::plan_launch_order(&providers, eff.spread_mode);
+                        if launch_positions.len() >= 2 {
+                            let ordered: Vec<usize> = launch_positions
+                                .iter()
+                                .map(|&p| racing_plan_idx[p])
+                                .collect();
+                            // 每分支请求体（与循环内构建同口径：上游名 + 提供商覆盖层
+                            // 重建 + 出站脱敏）。
+                            let mut prepared: Vec<Option<PreparedParallelBranch>> =
+                                vec![None; attempt_plan.len()];
+                            for &plan_i in &ordered {
+                                let (label, (bridge, cid, ch_ref, hit_target)) =
+                                    &attempt_plan[plan_i];
+                                let Some(c) = cid.as_deref() else { continue };
+                                let Some(ch) = ch_ref.as_ref() else { continue };
+                                let upstream = resolve_upstream_model_for(
+                                    label,
+                                    Some(ch),
+                                    &state.model_mapper,
+                                    hit_target.as_deref(),
+                                );
+                                let rebuilt = pre_purge_messages.as_ref().and_then(|pre_purge| {
+                                    let provider = sanitize_provider_id(&state, Some(ch));
+                                    crate::prompt::provider_prompt_rebuild(
+                                        &model,
+                                        &provider,
+                                        pre_purge,
+                                        &gateway_prompt,
+                                    )
+                                    .map(|mut rebuilt| {
+                                        crate::purge::apply_request_without_stats(
+                                            &mut rebuilt,
+                                            &purge_cfg,
+                                            &model,
+                                        );
+                                        rebuilt
+                                    })
+                                });
+                                let needs_owned =
+                                    rebuilt.is_some() || (sanitize_enabled && !sanitize_globally);
+                                let attempt_req: Arc<ChatFormat> = if needs_owned {
+                                    let mut owned = (*base_req).clone();
+                                    owned.model = upstream.clone();
+                                    if let Some(rebuilt) = rebuilt {
+                                        owned.messages = rebuilt;
+                                        if sanitize_globally {
+                                            crate::sanitize::sanitize_messages_for_provider(
+                                                "",
+                                                &mut owned.messages,
+                                            );
+                                        }
+                                    }
+                                    if !sanitize_globally {
+                                        sanitize_attempt_messages(
+                                            &state,
+                                            Some(ch),
+                                            &mut owned.messages,
+                                        );
+                                    }
+                                    Arc::new(owned)
+                                } else {
+                                    Arc::clone(&base_req)
+                                };
+                                prepared[plan_i] = Some(PreparedParallelBranch {
+                                    bridge: Arc::clone(bridge),
+                                    cid: c.to_string(),
+                                    ch_ref: ch.clone(),
+                                    upstream,
+                                    attempt_req,
+                                    plan_model: label.to_string(),
+                                    hit_target: hit_target.clone(),
+                                });
+                            }
+                            let state_ref = &state;
+                            let ctx_ref = &ctx;
+                            let prepared_ref = &prepared;
+                            let race_outcome = super::parallel_exec::race_first_ok::<
+                                (crate::bridge::ChatChunkStream, Arc<dyn Bridge>),
+                                crate::bridge::BridgeError,
+                                _,
+                                _,
+                            >(&ordered, &eff, |plan_i, delay_ms| {
+                                let branch = prepared_ref[plan_i]
+                                    .clone()
+                                    .expect("prepared parallel branch");
+                                async move {
+                                    if delay_ms > 0 {
+                                        tokio::time::sleep(std::time::Duration::from_millis(
+                                            delay_ms,
+                                        ))
+                                        .await;
+                                    }
+                                    if !state_ref.channel_store.try_dispatch_aimd(&branch.cid) {
+                                        return (
+                                            plan_i,
+                                            Err(crate::bridge::BridgeError::RateLimited),
+                                        );
+                                    }
+                                    state_ref.channel_store.mark_used(&branch.cid);
+                                    let mut attempt_bridge = Arc::clone(&branch.bridge);
+                                    let mut current_key = None;
+                                    let mut key_tried: Vec<String> = Vec::new();
+                                    let key_pool = (!branch.ch_ref.api_keys.is_empty())
+                                        .then_some(&branch.ch_ref);
+                                    if let Some((key, next_bridge)) =
+                                        key_pool.and_then(|ch| select_chat_key_bridge(state_ref, ch))
+                                    {
+                                        key_tried.push(key.id.clone());
+                                        current_key = Some(key);
+                                        attempt_bridge = next_bridge;
+                                    }
+                                    let key_budget =
+                                        crate::api::failover::FailoverBudget::new();
+                                    // dispatch 前复核（与顺序循环同口径）：插件账号候选在此
+                                    // 走 formal_route_exclusion → plugin_route_exclusion →
+                                    // recheck_route_channel（route_version 失效即拒绝）。
+                                    let branch_guard = || {
+                                        super::resolve::formal_route_exclusion(
+                                            state_ref,
+                                            &branch.ch_ref,
+                                            &branch.plan_model,
+                                            branch.hit_target.as_deref(),
+                                            false,
+                                        )
+                                    };
+                                    let result = loop {
+                                        if key_pool.is_some() && current_key.is_none() {
+                                            break Err(crate::bridge::BridgeError::Unsupported(
+                                                "No eligible channel credential".into(),
+                                            ));
+                                        }
+                                        let (res, used_bridge) =
+                                            chat_stream_with_backup_entries_guarded(
+                                                state_ref,
+                                                Some(&branch.ch_ref),
+                                                Arc::clone(&attempt_bridge),
+                                                current_key.as_ref(),
+                                                &branch.attempt_req,
+                                                &branch.upstream,
+                                                ctx_ref,
+                                                Some(&branch_guard),
+                                            )
+                                            .await;
+                                        attempt_bridge = used_bridge;
+                                        let res = match res {
+                                            Ok(s) => guard_chat_prelude(s).await,
+                                            Err(e) => Err(e),
+                                        };
+                                        match res {
+                                            Ok(s) => break Ok((s, attempt_bridge)),
+                                            Err(e) => {
+                                                // 同渠道多 Key：认证/额度失败才换下一把（有界）
+                                                if !is_key_auth_failure(&e) {
+                                                    break Err(e);
+                                                }
+                                                let Some(failed) = current_key.as_ref() else {
+                                                    break Err(e);
+                                                };
+                                                let Some((next_key, next)) = recover_rejected_key(
+                                                    state_ref,
+                                                    &branch.ch_ref,
+                                                    failed,
+                                                    &e,
+                                                    &key_tried,
+                                                    &key_budget,
+                                                ) else {
+                                                    break Err(e);
+                                                };
+                                                tracing::warn!(
+                                                    "parallel key failover: channel {} key {} rejected; trying key {}",
+                                                    branch.cid,
+                                                    failed.id,
+                                                    next_key.id
+                                                );
+                                                key_tried.push(next_key.id.clone());
+                                                current_key = Some(next_key);
+                                                attempt_bridge = next;
+                                            }
+                                        }
+                                    };
+                                    (plan_i, result)
+                                }
+                            })
+                            .await;
+                            let mut raced_keys: std::collections::HashSet<(
+                                String,
+                                Option<String>,
+                            )> = std::collections::HashSet::new();
+                            for &plan_i in &ordered {
+                                if let Some(branch) = &prepared[plan_i] {
+                                    raced_keys
+                                        .insert((branch.cid.clone(), branch.hit_target.clone()));
+                                }
+                            }
+                            parallel_outcome = Some(match race_outcome {
+                                super::parallel_exec::RaceOutcome::Won {
+                                    index,
+                                    value,
+                                    failures,
+                                } => {
+                                    for failure in &failures {
+                                        if let Some(branch) = &prepared[failure.index] {
+                                            record_parallel_branch_failure(
+                                                &state,
+                                                branch,
+                                                &failure.error,
+                                                session_id.as_deref(),
+                                            );
+                                        }
+                                    }
+                                    let winner =
+                                        prepared[index].clone().expect("winning parallel branch");
+                                    tracing::info!(
+                                        "parallel race won: channel {} ({} branch failures)",
+                                        winner.cid,
+                                        failures.len()
+                                    );
+                                    ParallelRaceOutcome {
+                                        racing_label: model.clone(),
+                                        raced_keys,
+                                        winner_cid: Some(winner.cid),
+                                        winner_bridge: Some(value.1),
+                                        winner_stream: Some(value.0),
+                                    }
+                                }
+                                super::parallel_exec::RaceOutcome::AllFailed { failures } => {
+                                    for failure in &failures {
+                                        if let Some(branch) = &prepared[failure.index] {
+                                            record_parallel_branch_failure(
+                                                &state,
+                                                branch,
+                                                &failure.error,
+                                                session_id.as_deref(),
+                                            );
+                                        }
+                                    }
+                                    tracing::warn!(
+                                        "parallel race exhausted after {} failed branches",
+                                        failures.len()
+                                    );
+                                    ParallelRaceOutcome {
+                                        racing_label: model.clone(),
+                                        raced_keys,
+                                        winner_cid: None,
+                                        winner_bridge: None,
+                                        winner_stream: None,
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }
         let mut route_recheck_skipped = 0usize;
         let mut remaining_plan = attempt_plan.into_iter();
         while let Some((plan_model, (bridge, cid, ch_ref, hit_target))) = remaining_plan.next() {
+            // #28 并发发车结果：竞速过的候选不再顺序重发；胜者在本轮直接复用
+            // 已建好的流（跳过预算内 dispatch），其余候选照旧顺序 failover。
+            let mut parallel_winner: Option<(Arc<dyn Bridge>, crate::bridge::ChatChunkStream)> =
+                None;
+            if let Some(pr) = parallel_outcome.as_mut() {
+                if plan_model == pr.racing_label.as_str() {
+                    if let Some(cid_str) = cid.as_deref() {
+                        if pr
+                            .raced_keys
+                            .contains(&(cid_str.to_string(), hit_target.clone()))
+                        {
+                            if pr.winner_cid.as_deref() == Some(cid_str)
+                                && pr.winner_stream.is_some()
+                            {
+                                parallel_winner = Some((
+                                    pr.winner_bridge.take().expect("winner bridge"),
+                                    pr.winner_stream.take().expect("winner stream"),
+                                ));
+                            } else {
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
             let route_exclusion = || {
                 ch_ref.as_ref().and_then(|ch| {
                     super::resolve::formal_route_exclusion(
@@ -892,7 +1307,7 @@ pub(crate) async fn handle_chat_completions(
             let request_only = ch_ref
                 .as_ref()
                 .is_some_and(|ch| state.channel_store.request_only_failures(&ch.id));
-            if !failover_budget.can_attempt() {
+            if parallel_winner.is_none() && !failover_budget.can_attempt() {
                 // 连接稳定性：预算耗尽（候选数或总时间达上限）停止 failover。
                 // **保留上一次真实错误**：用 Config(exhausted) 覆盖会把 5xx/
                 // 超时掩盖成 500 config_error（错误语义失真，审计 E3）。
@@ -908,18 +1323,20 @@ pub(crate) async fn handle_chat_completions(
             // 放在循环末尾，continue 会把它们跳过——候选表里连续多个被护栏
             // 拦下的渠道时 attempts 永远数不满，can_attempt() 的 5 次上限形同
             // 虚设，failover 失去收敛。口径与 anthropic.rs 的循环顶部记账一致。
-            if cid
-                .as_deref()
-                .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))
-            {
-                last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
-                continue;
-            }
-            if !failover_budget.try_start_candidate() {
-                break;
-            }
-            if let Some(c) = &cid {
-                state.channel_store.mark_used(c);
+            if parallel_winner.is_none() {
+                if cid
+                    .as_deref()
+                    .is_some_and(|id| !state.channel_store.try_dispatch_aimd(id))
+                {
+                    last_error.get_or_insert(crate::bridge::BridgeError::RateLimited);
+                    continue;
+                }
+                if !failover_budget.try_start_candidate() {
+                    break;
+                }
+                if let Some(c) = &cid {
+                    state.channel_store.mark_used(c);
+                }
             }
             // 渠道级模型映射最优先；否则用选路命中的 target 作上游真名
             //（§1 多 target：同一别名可对应多个 target，各候选各自命中）。
@@ -1015,7 +1432,12 @@ pub(crate) async fn handle_chat_completions(
             let mut current_key = None;
             let mut key_tried: Vec<String> = Vec::new();
             let planned_key_pool = ch_ref.as_ref().filter(|ch| !ch.api_keys.is_empty());
-            if let Some((key, next_bridge)) =
+            let mut parallel_winner_stream: Option<crate::bridge::ChatChunkStream> = None;
+            if let Some((winner_bridge, winner_stream)) = parallel_winner {
+                // 并发胜者：流已建好并已等到首个有效输出，跳过 key 选择与预算内 dispatch
+                attempt_bridge = winner_bridge;
+                parallel_winner_stream = Some(winner_stream);
+            } else if let Some((key, next_bridge)) =
                 planned_key_pool.and_then(|ch| select_chat_key_bridge(&state, ch))
             {
                 key_tried.push(key.id.clone());
@@ -1023,43 +1445,53 @@ pub(crate) async fn handle_chat_completions(
                 attempt_bridge = next_bridge;
             }
             let mut overload_retries: u32 = 0;
-            // One provider window covers backup endpoints, response headers, and
-            // useful startup output. Returning the stream releases this timer.
-            let provider_window = crate::api::failover::managed_gateway_window(
-                ch_ref.as_ref(),
-                true,
-                crate::bridge::first_event_deadline_for(attempt_bridge.name()),
-            );
-            let fast =
-                failover_budget.fast_window(cid.as_deref(), plan_model, provider_window, || {
-                    !request_only
-                        && plan_model == model.as_str()
-                        && !body_needs.tools
-                        && pinned_provider.is_none()
-                        && remaining_plan
-                            .as_slice()
-                            .iter()
-                            .all(|(name, _)| *name == plan_model)
-                        && remaining_plan.as_slice().iter().any(
-                            |(name, (_, _, candidate, target))| {
-                                *name == plan_model
-                                    && candidate.as_ref().is_some_and(|backup| {
-                                        Some(backup.id.as_str()) != cid.as_deref()
-                                            && super::resolve::formal_route_exclusion(
-                                                &state,
-                                                backup,
-                                                name,
-                                                target.as_deref(),
-                                                false,
-                                            )
-                                            .is_none()
-                                    })
-                            },
-                        )
-                });
-            let wait_sample =
-                crate::metrics::sample_gateway_phase(crate::metrics::GatewayPhase::UpstreamAttempt);
-            let budget_result = failover_budget
+            let (attempt, request_budget_exhausted, early_cutover) = if let Some(winner_stream) =
+                parallel_winner_stream
+            {
+                (Ok(winner_stream), false, false)
+            } else {
+                // One provider window covers backup endpoints, response headers, and
+                // useful startup output. Returning the stream releases this timer.
+                let provider_window = crate::api::failover::managed_gateway_window(
+                    ch_ref.as_ref(),
+                    true,
+                    crate::bridge::first_event_deadline_for(attempt_bridge.name()),
+                );
+                let fast = failover_budget.fast_window(
+                    cid.as_deref(),
+                    plan_model,
+                    provider_window,
+                    || {
+                        !request_only
+                            && plan_model == model.as_str()
+                            && !body_needs.tools
+                            && pinned_provider.is_none()
+                            && remaining_plan
+                                .as_slice()
+                                .iter()
+                                .all(|(name, _)| *name == plan_model)
+                            && remaining_plan.as_slice().iter().any(
+                                |(name, (_, _, candidate, target))| {
+                                    *name == plan_model
+                                        && candidate.as_ref().is_some_and(|backup| {
+                                            Some(backup.id.as_str()) != cid.as_deref()
+                                                && super::resolve::formal_route_exclusion(
+                                                    &state,
+                                                    backup,
+                                                    name,
+                                                    target.as_deref(),
+                                                    false,
+                                                )
+                                                .is_none()
+                                        })
+                                },
+                            )
+                    },
+                );
+                let wait_sample = crate::metrics::sample_gateway_phase(
+                    crate::metrics::GatewayPhase::UpstreamAttempt,
+                );
+                let budget_result = failover_budget
                 .run_stream_candidate(provider_window, fast, async {
                     loop {
                         if planned_key_pool.is_some() && current_key.is_none() {
@@ -1155,14 +1587,15 @@ pub(crate) async fn handle_chat_completions(
                     }
                 })
                 .await;
-            drop(wait_sample);
-            let (attempt, request_budget_exhausted, early_cutover) = match budget_result {
-                Ok(result) => (result, false, false),
-                Err(deadline) => {
-                    let exhausted = deadline.request_budget_exhausted;
-                    {
-                        let early = deadline.early_cutover;
-                        (Err(deadline.into_bridge_error()), exhausted, early)
+                drop(wait_sample);
+                match budget_result {
+                    Ok(result) => (result, false, false),
+                    Err(deadline) => {
+                        let exhausted = deadline.request_budget_exhausted;
+                        {
+                            let early = deadline.early_cutover;
+                            (Err(deadline.into_bridge_error()), exhausted, early)
+                        }
                     }
                 }
             };
@@ -1321,16 +1754,19 @@ pub(crate) async fn handle_chat_completions(
                     // 空响应计数清零、粘性路由建立）。流中途失败由计费守卫兜底，
                     // 此处只记"建流成功"。
                     if let Some(c) = &cid {
-                        state.channel_store.record_channel_success_with_sticky(
-                            c,
-                            Some(&upstream),
-                            Some(&affinity_model),
-                            attempt_start.elapsed().as_millis() as u64,
-                            session_id.as_deref(),
-                            crate::channel::routing_policy::StickyMode::sticky_enabled_from(
-                                &state.routing_policy.snapshot(),
-                            ),
-                        );
+                        state
+                            .channel_store
+                            .record_channel_success_with_sticky_tenant(
+                                c,
+                                Some(&upstream),
+                                Some(&affinity_model),
+                                attempt_start.elapsed().as_millis() as u64,
+                                session_id.as_deref(),
+                                crate::channel::routing_policy::StickyMode::sticky_enabled_from(
+                                    &state.routing_policy.snapshot(),
+                                ),
+                                Some(api_key.id.as_str()),
+                            );
                     }
                     stream_opt = Some(s);
                     used_channel_id = cid;
@@ -2653,16 +3089,19 @@ pub(crate) async fn handle_chat_completions(
                     }
                     // 阶段2：成功——记入断路器/健康追踪/亲和性/空响应计数
                     if let Some(c) = &cid {
-                        state.channel_store.record_channel_success_with_sticky(
-                            c,
-                            Some(&upstream),
-                            Some(&affinity_model),
-                            attempt_start.elapsed().as_millis() as u64,
-                            session_id.as_deref(),
-                            crate::channel::routing_policy::StickyMode::sticky_enabled_from(
-                                &state.routing_policy.snapshot(),
-                            ),
-                        );
+                        state
+                            .channel_store
+                            .record_channel_success_with_sticky_tenant(
+                                c,
+                                Some(&upstream),
+                                Some(&affinity_model),
+                                attempt_start.elapsed().as_millis() as u64,
+                                session_id.as_deref(),
+                                crate::channel::routing_policy::StickyMode::sticky_enabled_from(
+                                    &state.routing_policy.snapshot(),
+                                ),
+                                Some(api_key.id.as_str()),
+                            );
                     }
                     // #32 路由回放：非流式成功轮明细
                     if let Some(capture) = route_capture.as_mut() {

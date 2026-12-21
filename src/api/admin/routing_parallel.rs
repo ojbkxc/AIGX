@@ -6,8 +6,11 @@
 //! 存储：`AppConfig.parallel_policy`（`[parallel_policy]` 段），与 `[error_policy]`
 //! 同一套 `update_admin_config` + 进程快照机制。
 //!
-//! ⚠ 执行面：AIGX 数据面尚未接入并发多路发车；本端点只做配置的保存/校验/读取。
-//! 视图里的 `executionWired: false` 显式告知前端，避免 UI 假称已生效。
+//! 执行面（#28 已接通）：流式 chat completions（`src/api/openai/chat.rs`）在
+//! 目标命中本配置白名单时，会用 `src/api/openai/parallel_exec.rs` 在既有顺序
+//! failover 之前做一轮有界并发发车（首个有效输出胜出，其余取消；稳定单 Key /
+//! UpstreamManaged 专线不参与并发；`bypassWhenStickyHit` 命中粘滞时保持单路）。
+//! 视图里的 `executionWired: true` 表示配置已改变真实调度。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -138,7 +141,7 @@ fn view(state: &AppState, snapshot: &ParallelPolicySnapshot) -> Value {
         "revision": parallel_policy::revision(snapshot),
         "configured": snapshot.configured,
         "targets": targets,
-        "executionWired": false,
+        "executionWired": true,
     })
 }
 

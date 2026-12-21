@@ -44,6 +44,7 @@ pub mod redemptions;
 pub mod route_special; // 特殊路由设置面（压缩/标题，对照 Agent2API /api/models/*-routes）
 pub mod routing;
 pub mod routing_parallel;
+pub mod routing_sticky_rebind; // 粘滞改绑管理面（对照 A2A routing_workspace 的 get_sticky_candidates/rebind_sticky）
 pub mod routing_workspace; // 路由工作台（对照 Agent2API v3.5.0-beta.1 routing_workspace/flow/trace）
 pub mod scheduled_tasks;
 pub mod security;
@@ -298,8 +299,11 @@ pub use routing::{
     handle_routing_preview, handle_routing_queue, handle_update_routing,
 };
 
-// 路由并发请求配置（对照 Agent2API v3.7.4 GET/PUT /api/routing/parallel；仅配置，数据面未接执行）
+// 路由并发请求配置（对照 Agent2API v3.7.4 GET/PUT /api/routing/parallel）
 pub use routing_parallel::{handle_get_routing_parallel, handle_update_routing_parallel};
+
+// 粘滞改绑（对照 Agent2API v3.7.4 routing_workspace 的 sticky/candidates + sticky/rebind）
+pub use routing_sticky_rebind::{handle_get_route_sticky_candidates, handle_rebind_route_sticky};
 
 // 路由工作台（对照 Agent2API v3.5.0-beta.1 workspace/flow/trace/replays）
 pub use routing_workspace::{
