@@ -1,0 +1,223 @@
+/* 「账号」页（插件上游账号）—— A2A accounts 页布局：左 provider rail + 右账号列表。 */
+.pa-page { display: grid; gap: 14px; min-width: 0; }
+
+.pa-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pa-toolbar-title h2 { margin: 0 0 4px; font-size: 18px; font-weight: 650; }
+.pa-toolbar-title p { margin: 0; max-width: 720px; color: var(--text-muted); font-size: 13px; line-height: 1.5; }
+.pa-toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pa-toolbar-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+
+.pa-notice:empty { display: none; }
+.pa-notice {
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: 13px;
+}
+
+.pa-loading { display: grid; gap: 10px; }
+.pa-empty {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 28px 18px;
+  text-align: start;
+  color: var(--text-muted);
+  background: var(--card-bg);
+  border: 1px dashed var(--border-color, rgb(0 0 0 / 12%));
+  border-radius: var(--r-lg);
+}
+
+.pa-layout { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: 18px; align-items: start; }
+.pa-rail-col { position: sticky; top: 12px; }
+.pa-main { display: grid; gap: 12px; min-width: 0; }
+
+/* 左 rail：动态 provider 分组 */
+.pa-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  background: var(--surface-2);
+  border-radius: var(--r-lg);
+}
+.pa-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+.pa-rail-item svg { flex: none; }
+.pa-rail-item:hover:not(:disabled) { color: var(--text-main); background: var(--hover-bg); }
+.pa-rail-item[aria-current="true"] {
+  color: var(--text-main);
+  background: var(--card-bg);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+  font-weight: 600;
+}
+.pa-rail-item:disabled { opacity: .65; cursor: wait; }
+.pa-rail-label { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.pa-rail-label small { color: var(--text-muted); font-size: 11px; font-weight: 500; }
+.pa-rail-count {
+  margin-inline-start: auto;
+  padding: 1px 7px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 工具条筛选 */
+.pa-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pa-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border-color, rgb(0 0 0 / 14%));
+  border-radius: var(--r-md);
+  background: var(--card-bg);
+}
+.pa-search svg { flex: none; color: var(--text-muted); }
+.pa-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: 0;
+}
+.pa-input {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border-color, rgb(0 0 0 / 14%));
+  border-radius: var(--r-md);
+  background: var(--card-bg);
+  color: inherit;
+  font: inherit;
+}
+.pa-status-filter { flex: 0 0 auto; width: auto; min-width: 132px; }
+
+/* 账号列表 */
+.pa-table { display: grid; gap: 16px; min-width: 0; }
+.pa-counts { margin: 0; color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.pa-group { display: grid; gap: 8px; }
+.pa-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-color, rgb(0 0 0 / 8%));
+  font-size: 14px;
+  font-weight: 650;
+}
+.pa-group-title span {
+  padding: 1px 8px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.pa-group-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+
+.pa-row {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r-lg);
+  background: var(--card-bg);
+  border: 1px solid var(--border-color, rgb(0 0 0 / 8%));
+  min-width: 0;
+}
+.pa-row-main { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.pa-row-identity { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.pa-row-identity strong { font-size: 14px; }
+.pa-row-identity span { color: var(--text-muted); font-size: 12.5px; }
+.pa-row-id { color: var(--text-muted); font-size: 11.5px; }
+.pa-row-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pa-dispatch { font-size: 12px; }
+.pa-dispatch-ok { color: var(--success-color, #16a34a); }
+.pa-dispatch-blocked { color: var(--warning-color, #d97706); }
+
+.pa-row-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 18px;
+  margin: 0;
+}
+.pa-row-meta > div { display: grid; gap: 2px; min-width: 0; }
+.pa-row-meta dt { color: var(--text-muted); font-size: 11.5px; }
+.pa-row-meta dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.pa-row-meta dd small { color: var(--text-muted); }
+
+.pa-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color, rgb(0 0 0 / 8%));
+}
+
+.pa-row-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 6px 18px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.pa-row-detail dt { color: var(--text-muted); font-size: 11.5px; }
+.pa-row-detail dd { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.pa-row-detail code { font-size: 11.5px; overflow-wrap: anywhere; }
+
+.pa-row-notice { margin: 0; font-size: 12px; color: var(--text-muted); }
+
+/* 登录面板 */
+.pa-login-panel-inner {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border-color, rgb(0 0 0 / 8%));
+}
+.pa-login-panel-inner p { margin: 0; font-size: 13px; }
+.pa-login-hint { margin: 0; color: var(--text-muted); font-size: 12.5px; }
+.pa-field { display: grid; gap: 4px; font-size: 12.5px; }
+.pa-field-group { display: grid; gap: 8px; }
+.pa-login-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.pa-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 添加账号弹窗 */
+.pa-add-form { display: grid; gap: 12px; }
+.pa-add-tenant { display: grid; gap: 4px; font-size: 13px; }
+.pa-add-tenant span { font-weight: 500; }
+
+@media (max-width: 767px) {
+  .pa-layout { grid-template-columns: 1fr; }
+  .pa-rail-col { position: static; }
+  .pa-rail { flex-direction: row; overflow-x: auto; }
+  .pa-rail-item { width: auto; flex: 0 0 auto; }
+  .pa-rail-label small { display: none; }
+}
