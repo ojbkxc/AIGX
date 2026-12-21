@@ -26,7 +26,7 @@ import {
   type ProviderGroup,
   type RouteChannelRow,
 } from '../../components/routing/routeChannelGroups';
-import { RoutingProviderCard } from '../../components/routing/routing-provider-card';
+import { BALANCE_ORDER_FAMILIES, RoutingProviderCard } from '../../components/routing/routing-provider-card';
 import { RoutingActions } from '../../components/routing/routing-actions';
 
 export interface ProviderGroupsColumnProps {
@@ -41,6 +41,9 @@ export interface ProviderGroupsColumnProps {
   onModelFilterChange(model: string): void;
   /** 页面级锁定（保存中 / 冲突 / 加载中） */
   locked: boolean;
+  /** 家内轮询余额排序（档案 provider_balance_order）；缺省 = 不渲染下拉 */
+  balanceOrders?: Partial<Record<'openai_compatible' | 'zai', 'high' | 'low'>>;
+  onBalanceOrderChange?(family: 'openai_compatible' | 'zai', value: '' | 'high' | 'low'): void;
 }
 
 type Order = 'default' | 'name' | 'enabled';
@@ -52,6 +55,8 @@ export default function ProviderGroupsColumn({
   modelFilter,
   onModelFilterChange,
   locked,
+  balanceOrders,
+  onBalanceOrderChange,
 }: ProviderGroupsColumnProps): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
@@ -288,6 +293,12 @@ export default function ProviderGroupsColumn({
             onMove={(direction) => moveGroup(group.provider, direction)}
             onAccount={openChannel}
             onOpenChannels={() => navigate('/channels')}
+            balanceSort={onBalanceOrderChange && (BALANCE_ORDER_FAMILIES as readonly string[]).includes(group.provider)
+              ? (balanceOrders?.[group.provider as 'openai_compatible' | 'zai'] ?? '')
+              : undefined}
+            onBalanceSortChange={onBalanceOrderChange && (BALANCE_ORDER_FAMILIES as readonly string[]).includes(group.provider)
+              ? (value) => onBalanceOrderChange(group.provider as 'openai_compatible' | 'zai', value)
+              : undefined}
             onJoinScope={canJoinScope && !joinedProviders.includes(group.provider)
               ? () => onJoinScope(group.provider)
               : undefined}
