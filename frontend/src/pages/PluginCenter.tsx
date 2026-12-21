@@ -888,10 +888,15 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
                         {catalogEntries.map(entry => (
                           <details key={entry.id} className="plugin-center-entry" open={nativeTarget ? true : undefined}>
                             <summary>
-                              <strong>{entry.id}</strong>
-                              {entry.name && entry.name !== entry.id && <> · {entry.name}</>}
-                              {' '}<PluginCatalogCategory category={entry.category} />
-                              {!entry.enabled && <> <Badge tone="warning">{t('已禁用')}</Badge></>}
+                              <span className="plugin-center-entry-id">
+                                <strong>{entry.id}</strong>
+                                {entry.name && entry.name !== entry.id && <span className="plugin-center-entry-name"> · {entry.name}</span>}
+                              </span>
+                              <span className="plugin-center-entry-tags">
+                                <PluginCatalogCategory category={entry.category} />
+                                {!entry.enabled && <Badge tone="warning">{t('已禁用')}</Badge>}
+                                <span className="plugin-center-entry-count">{t('{{n}} 个版本', { n: entry.releases.length })}</span>
+                              </span>
                             </summary>
                             {!supportsCatalogCategory(entry.category) && <p className="form-hint">{t('此插件类别仅供查看，当前不能校验或安装。')}</p>}
                             {entry.omitted_releases > 0 && <p className="form-hint">{t('部分版本声明未通过目录校验，已省略。')}</p>}

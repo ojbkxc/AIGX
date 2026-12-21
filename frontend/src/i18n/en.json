@@ -11523,5 +11523,6 @@
   "选择要对比的套餐": "Choose plans to compare",
   "请至少选择两个套餐进行对比。": "Pick at least two plans to compare.",
   "对比项": "Feature",
-  "价格": "Price"
+  "价格": "Price",
+  "{{n}} 个版本": "{{n}} versions"
 }

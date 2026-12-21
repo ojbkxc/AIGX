@@ -73,6 +73,54 @@
 
 .plugin-center-entry > summary {
   cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 32px;
+  font-size: 13px;
+  color: var(--text-1);
+}
+
+.plugin-center-entry > summary:hover {
+  color: var(--text-1);
+}
+
+.plugin-center-entry-id {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plugin-center-entry-name {
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.plugin-center-entry-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.plugin-center-entry-count {
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .plugin-center-entry > summary {
+    min-height: 44px;
+  }
+
+  .plugin-center-entry-tags {
+    margin-left: 0;
+  }
 }
 
 .plugin-center-preview {
