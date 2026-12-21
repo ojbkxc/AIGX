@@ -16,7 +16,7 @@ vi.mock('./api', () => ({
   linkPrivateCatalog: vi.fn(),
   stepSession: vi.fn(),
   cancelSession: vi.fn(),
-  loadCreateOptions: vi.fn(() => new Promise(() => {})),
+  listCreateProviders: vi.fn(() => new Promise(() => {})),
   createProviderAccount: vi.fn(),
   updateAccountLabel: vi.fn(),
   reorderAccounts: vi.fn(),
@@ -106,6 +106,6 @@ describe('PluginAccountsPage', () => {
     expect(await screen.findByText('暂无账号，请点击右上角「添加账号」')).toBeTruthy();
     const buttons = screen.getAllByRole('button', { name: '添加账号' });
     fireEvent.click(buttons[buttons.length - 1]);
-    await waitFor(() => expect(api.loadCreateOptions).toHaveBeenCalled());
+    await waitFor(() => expect(api.listCreateProviders).toHaveBeenCalled());
   });
 });

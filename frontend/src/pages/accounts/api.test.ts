@@ -4,12 +4,22 @@ vi.mock('../../api/auth-session', () => ({
   authHeaders: () => ({}),
   handleUnauthorized: () => {},
 }));
+const pluginCenterMocks = vi.hoisted(() => ({
+  listPluginSources: vi.fn(),
+  listPluginInstalls: vi.fn(),
+}));
+vi.mock('../../api/pluginCenter', () => pluginCenterMocks);
+const pluginPreviewMocks = vi.hoisted(() => ({ listPluginSourceLocks: vi.fn() }));
 vi.mock('../../api/pluginPreview', async importOriginal => ({
   ...(await importOriginal<typeof import('../../api/pluginPreview')>()),
-  listPluginSourceLocks: vi.fn(),
+  listPluginSourceLocks: pluginPreviewMocks.listPluginSourceLocks,
 }));
 
-import { batchAccounts, failureStatus, listProviderAccounts, reorderAccounts, runAccountAction, stepSession, updateAccountLabel } from './api';
+import {
+  batchAccounts, createProviderAccount, failureStatus, listCreateProviders, listProviderAccounts,
+  reorderAccounts, runAccountAction, stepSession, updateAccountLabel,
+} from './api';
+import type { PreEnrollment } from './types';
 
 const ok = (data: unknown) => Promise.resolve(new Response(JSON.stringify({ success: true, data }), { status: 200 }));
 const sha = 'a'.repeat(64);
@@ -83,5 +93,78 @@ describe('label / reorder / batch api', () => {
     expect(outcomes).toHaveLength(2);
     expect(outcomes[0]).toMatchObject({ ok: true });
     expect(outcomes[1]).toEqual({ id: '00000000-0000-4000-8000-000000000002', ok: false, error: 'conflict' });
+  });
+});
+
+
+describe('installed-plugin create contract', () => {
+  const lock = receipt.source_lock;
+  const preEnrollment: PreEnrollment = {
+    id: '00000000-0000-4000-8000-000000000010', instance_id: '00000000-0000-4000-8000-000000000011',
+    revision: 1, status: 'pre_enrolled', source_lock: lock, runtime_authorized: false,
+  };
+
+  it('createProviderAccount posts provider + source_lock and never channel_id', async () => {
+    const receiptNoChannel = { ...receipt, channel_id: undefined, dispatch: { ...receipt.dispatch, channel_id: undefined } };
+    const fetchMock = vi.fn(() => ok({ account: receiptNoChannel }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    await createProviderAccount(signal, { provider: 'codearts', lock, preEnrollment, tenant: ' default ' });
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, { body: string }];
+    expect(path).toBe('/api/plugins/provider-accounts');
+    const body = JSON.parse(init.body);
+    expect(body).toEqual({
+      provider: 'codearts', source_lock: lock,
+      pre_enroll_account_id: preEnrollment.id, expected_pre_enroll_revision: 1, tenant_id: 'default',
+    });
+    expect(body.channel_id).toBeUndefined();
+  });
+
+  it('createProviderAccount omits pre-enrollment keys when none is chosen', async () => {
+    const fetchMock = vi.fn(() => ok({ account: receipt }));
+    vi.stubGlobal('fetch', fetchMock);
+    await createProviderAccount(new AbortController().signal, { provider: 'codearts', lock, tenant: '' });
+    const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body);
+    expect(body).toEqual({ provider: 'codearts', source_lock: lock });
+  });
+
+  it('listCreateProviders reads backend create-options first', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => ok({ providers: [{ provider: 'codearts', label: 'CodeArts', version: '1.0.0', family: 'agent', source_locks: [lock], pre_enrollments: [preEnrollment] }] })));
+    const providers = await listCreateProviders(new AbortController().signal);
+    expect(providers).toEqual([{
+      provider: 'codearts', label: 'CodeArts', version: '1.0.0', family: 'agent', runtimeAuthorized: false,
+      sourceLocks: [lock], preEnrollments: [preEnrollment],
+    }]);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+
+  it('listCreateProviders falls back to installed provider plugins on 404', async () => {
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/create-options')) return Promise.resolve(new Response(JSON.stringify({ error: 'not found' }), { status: 404 }));
+      return ok({ accounts: [preEnrollment] });
+    }));
+    pluginPreviewMocks.listPluginSourceLocks.mockResolvedValue([lock]);
+    pluginCenterMocks.listPluginSources.mockResolvedValue([{
+      id: 'fixture-source', url: 'https://example.test', revision: 1, trusted_keys: [],
+      snapshot: {
+        revision: 1, source_revision: 1, catalog_sha256: sha, fetched_at_utc_ms: 1, schema_version: 1,
+        omitted_entries: 0,
+        entries: [
+          { id: 'agent2api-wasm-codearts', name: 'CodeArts', category: 'agent', enabled: true, releases: [{ version: '0.1.0-beta.2', enabled: true, prerelease: false, target: 'wasm32-unknown-unknown', asset_url: 'https://example.test/a.zip', size: 1, sha256: sha, signature: { state: 'absent' } }], omitted_releases: 0 },
+          { id: 'not-installed', name: 'Not Installed', category: 'agent', enabled: true, releases: [], omitted_releases: 0 },
+          { id: 'collector', name: 'Collector', category: 'local_collector', enabled: true, releases: [], omitted_releases: 0 },
+        ],
+      },
+    }]);
+    pluginCenterMocks.listPluginInstalls.mockResolvedValue([
+      { plugin_id: 'agent2api-wasm-codearts', revision: 1, state: 'enabled', active_version: '0.1.0-beta.2', runtime_authorized: true, versions: { '0.1.0-beta.2': { installed: true } } },
+      { plugin_id: 'collector', revision: 1, state: 'enabled', active_version: '1.0.0', runtime_authorized: true, versions: { '1.0.0': { installed: true } } },
+    ]);
+    const providers = await listCreateProviders(new AbortController().signal);
+    expect(providers).toHaveLength(1);
+    expect(providers[0]).toMatchObject({
+      provider: 'agent2api-wasm-codearts', label: 'CodeArts', version: '0.1.0-beta.2', family: 'agent',
+      runtimeAuthorized: true, sourceLocks: [lock], preEnrollments: [preEnrollment],
+    });
   });
 });

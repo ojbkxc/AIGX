@@ -270,8 +270,10 @@
   text-align: start;
   cursor: pointer;
 }
-.pa-card:hover { border-color: var(--accent-color, var(--text-main)); }
+.pa-card:hover:not(:disabled) { border-color: var(--accent-color, var(--text-main)); }
+.pa-card:disabled { opacity: .55; cursor: not-allowed; }
 .pa-card small { color: var(--text-muted); }
+.pa-card-meta { font-variant-numeric: tabular-nums; }
 
 @media (max-width: 767px) {
   .pa-status-filter { flex: 1 1 100%; }

@@ -6,11 +6,13 @@
  * 请求 / 错误归一（带 status 与 blockers）提取出来，供账号页各组件共用。
  */
 import { authHeaders, handleUnauthorized } from '../../api/auth-session';
-import { listPluginSourceLocks, type PluginSourceMatch } from '../../api/pluginPreview';
+import { listPluginInstalls, listPluginSources } from '../../api/pluginCenter';
+import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../../api/pluginPreview';
+import { buildPluginRows, isProviderRow } from '../plugins/mappers';
 import {
-  ACCOUNT_PATH, PRE_ENROLLMENTS_PATH, PROVIDER_ID, SLUG, UUID,
+  ACCOUNT_PATH, PRE_ENROLLMENTS_PATH, PROVIDER_ID, UUID,
   isAccount, isPreEnrollment, isSession, object,
-  type Account, type BatchActionKind, type BatchItemOutcome, type CreateOptions, type PreEnrollment, type Session,
+  type Account, type BatchActionKind, type BatchItemOutcome, type PreEnrollment, type ProviderOption, type Session,
 } from './types';
 
 export type ApiFailure = Error & { status?: number; blockers?: string[] };
@@ -69,48 +71,93 @@ export async function listPreEnrollments(signal: AbortSignal): Promise<PreEnroll
   return accounts;
 }
 
-export async function listPluginChannels(signal: AbortSignal): Promise<{ id: string; provider: string }[]> {
-  const response = await fetch('/api/channels?channel_type=plugin', {
-    method: 'GET', signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: authHeaders(),
-  });
-  if (response.status === 401) handleUnauthorized();
-  if (!response.ok) throw Object.assign(new Error('Channel list failed'), { status: response.status });
-  const envelope = object(await response.json());
-  if (envelope?.success !== true || !Array.isArray(envelope.data) || envelope.data.length > 500) {
-    throw new Error('Invalid channel list');
-  }
-  const channels: { id: string; provider: string }[] = [];
-  for (const entry of envelope.data) {
+export const CREATE_OPTIONS_PATH = `${ACCOUNT_PATH}/create-options`;
+
+function readProviderOptions(value: unknown): ProviderOption[] | null {
+  if (!Array.isArray(value) || value.length > 256) return null;
+  const out: ProviderOption[] = [];
+  for (const entry of value) {
     const row = object(entry);
-    if (!row || typeof row.id !== 'string' || typeof row.channel_type !== 'string') continue;
-    if (row.channel_type !== 'plugin') continue;
-    if (typeof row.plugin_provider !== 'string' || row.plugin_provider.trim() === '') continue;
-    if (!SLUG.test(row.id) || !PROVIDER_ID.test(row.plugin_provider)) continue;
-    channels.push({ id: row.id, provider: row.plugin_provider });
-    if (channels.length > 128) break;
+    if (!row || typeof row.provider !== 'string' || !PROVIDER_ID.test(row.provider)) return null;
+    if (!Array.isArray(row.source_locks) || !row.source_locks.every(isSourceEvidence)) return null;
+    const preRaw = row.pre_enrollments === undefined ? [] : row.pre_enrollments;
+    if (!Array.isArray(preRaw) || !preRaw.every(isPreEnrollment)) return null;
+    out.push({
+      provider: row.provider,
+      label: typeof row.label === 'string' && row.label.length > 0 ? row.label : undefined,
+      version: typeof row.version === 'string' && row.version.length > 0 ? row.version : undefined,
+      family: typeof row.family === 'string' && row.family.length > 0 ? row.family : undefined,
+      runtimeAuthorized: row.runtime_authorized === true,
+      sourceLocks: row.source_locks,
+      preEnrollments: preRaw,
+    });
   }
-  return channels;
+  return out;
 }
 
-export async function loadCreateOptions(signal: AbortSignal): Promise<CreateOptions> {
-  const [locks, channels, preEnrollments] = await Promise.all([
+/**
+ * 降级拼装：与插件页同一数据源（/api/plugins/sources + /api/plugins/installs）取
+ * 「已安装的 provider 插件」；同源原包来源与预登记按 plugin_id 精确匹配。
+ */
+async function composeCreateProviders(signal: AbortSignal): Promise<ProviderOption[]> {
+  const [sources, installs, locks, preEnrollments] = await Promise.all([
+    listPluginSources(signal),
+    listPluginInstalls(signal),
     listPluginSourceLocks(signal),
-    listPluginChannels(signal),
     listPreEnrollments(signal),
   ]);
-  return { locks: locks as PluginSourceMatch[], channels, preEnrollments };
+  const installByPlugin = new Map(installs.map(item => [item.plugin_id, item]));
+  const rows = buildPluginRows(sources, installs, []);
+  const providers: ProviderOption[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!isProviderRow(row) || row.installed !== true || !row.entryId || seen.has(row.entryId)) continue;
+    seen.add(row.entryId);
+    const sourceLocks = locks.filter(lock => lock.id === row.entryId);
+    const install = installByPlugin.get(row.entryId);
+    providers.push({
+      provider: row.entryId,
+      label: row.name,
+      version: install?.active_version ?? row.version,
+      family: row.family,
+      runtimeAuthorized: install?.runtime_authorized === true,
+      sourceLocks,
+      preEnrollments: preEnrollments.filter(pre => pre.status === 'pre_enrolled' &&
+        sourceLocks.some(lock => sameEvidence(pre.source_lock, lock))),
+    });
+  }
+  return providers.sort((a, b) => (a.label ?? a.provider).localeCompare(b.label ?? b.provider));
+}
+
+/**
+ * 添加账号第 1 步的提供商列表：来自插件页已安装的 provider 插件（与供应渠道无关）。
+ * 优先读后端 create-options；后端未提供（404/405）时按插件页同一数据源降级拼装。
+ */
+export async function listCreateProviders(signal: AbortSignal): Promise<ProviderOption[]> {
+  try {
+    const data = await call(signal, CREATE_OPTIONS_PATH);
+    const providers = readProviderOptions(data.providers);
+    if (!providers) throw new Error('Invalid create options');
+    return providers;
+  } catch (error) {
+    const status = failureStatus(error);
+    if (status !== 404 && status !== 405) throw error;
+  }
+  return composeCreateProviders(signal);
 }
 
 export async function createProviderAccount(
   signal: AbortSignal,
-  input: { channelId: string; lock: PluginSourceMatch; preEnrollment: PreEnrollment; tenant: string },
+  input: { provider: string; lock: PluginSourceMatch; preEnrollment?: PreEnrollment; tenant: string },
 ): Promise<Account> {
   const payload: Record<string, unknown> = {
-    channel_id: input.channelId,
+    provider: input.provider,
     source_lock: input.lock,
-    pre_enroll_account_id: input.preEnrollment.id,
-    expected_pre_enroll_revision: input.preEnrollment.revision,
   };
+  if (input.preEnrollment) {
+    payload.pre_enroll_account_id = input.preEnrollment.id;
+    payload.expected_pre_enroll_revision = input.preEnrollment.revision;
+  }
   if (input.tenant.trim() !== '') payload.tenant_id = input.tenant.trim();
   const { account } = await call(signal, ACCOUNT_PATH, payload);
   if (!isAccount(account)) throw new Error('Invalid provider account receipt');

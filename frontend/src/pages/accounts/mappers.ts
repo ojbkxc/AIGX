@@ -55,15 +55,15 @@ export function statusCounts<A extends Pick<Account, 'status'>>(accounts: readon
 }
 
 export function matchesAccount(
-  account: Pick<Account, 'provider' | 'status' | 'channel_id' | 'source_lock' | 'tenant_id'>,
+  account: Pick<Account, 'provider' | 'status' | 'channel_id' | 'source_lock' | 'tenant_id' | 'label'>,
   filter: { provider?: string; status?: string; query?: string },
 ): boolean {
   if (filter.provider && account.provider !== filter.provider) return false;
   if (filter.status && account.status !== filter.status) return false;
   const query = (filter.query ?? '').trim().toLowerCase();
   if (!query) return true;
-  return [account.channel_id, account.provider, account.tenant_id, account.source_lock.id, account.status]
-    .some(value => value.toLowerCase().includes(query));
+  return [account.label, account.channel_id, account.provider, account.tenant_id, account.source_lock.id, account.status]
+    .some(value => typeof value === 'string' && value.toLowerCase().includes(query));
 }
 
 /** 相对到期（毫秒时间戳）：返回结构化结果，由调用方用 i18n 渲染。 */
