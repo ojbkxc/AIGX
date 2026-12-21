@@ -42,7 +42,13 @@ export interface RoutingProviderCardProps {
   onJoinScope?(): void;
   /** 打开渠道编辑页 */
   onOpenChannels?(): void;
+  /** 家内轮询余额排序（仅 openai_compatible / zai 家族有值；空串 = 不按余额排序） */
+  balanceSort?: '' | 'high' | 'low';
+  onBalanceSortChange?(value: '' | 'high' | 'low'): void;
 }
+
+/** 支持 `provider_balance_order` 的提供商家族（与后端 ProviderBalanceOrders 键一致） */
+export const BALANCE_ORDER_FAMILIES = ['openai_compatible', 'zai'] as const;
 
 const FAILURE_POLICY_LABELS = {
   inherit: '跟随全局',
@@ -73,6 +79,8 @@ export function RoutingProviderCard({
   onAccount,
   onJoinScope,
   onOpenChannels,
+  balanceSort,
+  onBalanceSortChange,
 }: RoutingProviderCardProps): JSX.Element {
   const { t } = useTranslation();
   const bodyId = `${useId().replace(/:/g, '')}-body`;
@@ -144,6 +152,19 @@ export function RoutingProviderCard({
       <div className="rt-consumption-order">
         <Settings2 size={13} aria-hidden="true" />
         <span>{t('消耗顺序')}</span>
+        {onBalanceSortChange && balanceSort !== undefined ? (
+          <select
+            className="form-input rt-consumption-select"
+            aria-label={t('{provider} 消耗顺序', { provider: name })}
+            value={balanceSort}
+            disabled={locked}
+            onChange={(e) => onBalanceSortChange(e.target.value as '' | 'high' | 'low')}
+          >
+            <option value="">{t('不按余额排序')}</option>
+            <option value="high">{t('余额高的优先')}</option>
+            <option value="low">{t('余额低的优先')}</option>
+          </select>
+        ) : null}
         <small>
           {group.balanceUnitConsistent
             ? t('余额排序对家内轮询生效（渠道有余额时）')

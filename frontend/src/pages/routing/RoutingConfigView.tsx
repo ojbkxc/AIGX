@@ -249,6 +249,13 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
             modelFilter={modelFilter}
             onModelFilterChange={setModelFilter}
             locked={locked || savingProfiles}
+            balanceOrders={providerBalanceOrder}
+            onBalanceOrderChange={(family, value) => {
+              const next = { ...(providerBalanceOrder ?? {}) };
+              if (value === 'high' || value === 'low') next[family] = value;
+              else delete next[family];
+              onProviderBalanceOrder(Object.keys(next).length ? next : undefined);
+            }}
           />
         }
       >
