@@ -109,6 +109,15 @@ export default function ScheduledPane({ query }: ScheduledPaneProps): JSX.Elemen
                   <Badge tone="neutral">{t('实例 {{count}}', { count: row.jobCount })}</Badge>
                 </div>
                 {row.domainsText && <p className="manage-row-meta">{t('适用域')}：{row.domainsText}</p>}
+                <div className="manage-row-actions">
+                  {/* A2A openCreateForPlugin 同口径：带插件 id 跳到定时任务页并预填新建草稿 */}
+                  <Link
+                    className="btn btn-outline btn-xs"
+                    to={`/scheduled-tasks?plugin=${encodeURIComponent(row.id)}`}
+                  >
+                    {t('新建任务')}
+                  </Link>
+                </div>
               </li>
             ))}
           </ul>

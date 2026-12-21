@@ -93,6 +93,12 @@ describe('ScheduledPane', () => {
     expect(screen.getByText('运行器已就绪 1')).toBeTruthy();
     expect(screen.getByText('任务实例 2')).toBeTruthy();
     expect(screen.getByText('已启用实例 1')).toBeTruthy();
+    // A2A openCreateForPlugin 同口径：插件行带 ?plugin= 跳定时任务页预填新建草稿
+    const createLinks = screen.getAllByRole('link', { name: '新建任务' });
+    expect(createLinks.map((link) => link.getAttribute('href'))).toEqual([
+      '/scheduled-tasks?plugin=signin',
+      '/scheduled-tasks?plugin=broken',
+    ]);
 
     const pluginRegion = () => screen.getByRole('region', { name: '任务插件' });
     expect(within(pluginRegion()).getByText('每日签到')).toBeTruthy();
