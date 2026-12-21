@@ -162,21 +162,22 @@ test.describe('全站冒烟', () => {
     await page.goto('/');
     await expect(page.locator('.main-content')).toBeVisible();
 
+    // 侧栏导航：模型管理是管理员稳定可见的一级菜单。
+    // （账号供应渠道入口已收进插件页六子 tab，不再占外层侧栏，深链由
+    //  plugin-workspace-navigation.spec 与 smoke 的 ADMIN_PAGES 直接 goto 覆盖。）
     const isMobile = (page.viewportSize()?.width ?? 1440) <= 768;
+    const navSidebar = isMobile
+      ? page.getByRole('dialog', { name: '导航菜单' })
+      : page.locator('.sidebar-desktop .sidebar-aside');
     if (isMobile) {
       // 移动端侧栏在抽屉里：先唤出。MobileDrawer 打开时会把焦点移进抽屉
       // （首个可聚焦元素），焦点转移会触发一次重渲染——必须等抽屉稳定后再点，
-      // 否则「展开分组」按钮在点击途中被 detach，actionability 永远等不到。
+      // 否则链接在点击途中被 detach，actionability 永远等不到。
       await page.locator('.mobile-menu-btn').click();
       await expect(page.locator('.mobile-drawer .sidebar-aside')).toBeVisible();
     }
-    // 平铺菜单：直接点「供应商」即可，不再有折叠前置。
-    // 移动端限定到抽屉内的那份侧栏，桌面端用可见的那份。
-    const sidebar = isMobile
-      ? page.locator('.mobile-drawer .sidebar-aside')
-      : page.locator('.sidebar-aside').filter({ visible: true }).first();
-    await sidebar.getByRole('link', { name: '供应渠道', exact: true }).click();
-    await expect(page).toHaveURL(/\/channels$/);
+    await navSidebar.getByRole('link', { name: '模型管理', exact: true }).click();
+    await expect(page).toHaveURL(/\/model-manage$/);
     await expectRendered(page);
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
