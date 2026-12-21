@@ -910,7 +910,10 @@ pub(crate) async fn handle_chat_completions(
         // #28 并发多路发车（对照 A2A v3.7.4 parallel_loop / parallel_exec）：
         // 仅流式、无 provider 前缀（公开别名请求）、该目标在 /api/routing/parallel
         // 启用、且未命中「粘滞旁路」时，在顺序 failover 之前先做一轮有界竞速：
-        //   - 只竞速「允许切换」的普通渠道（Inherit 且单 Key、未进 request_only）；
+        //   - 只竞速「允许切换」的候选（failure_policy=Inherit 且单 Key、未进
+        //     request_only）：普通渠道，以及合并 #239 后带合成 Channel 的插件
+        //     Ordinary 账号候选（分支 dispatch 前经 formal_route_exclusion →
+        //     plugin_route_exclusion → recheck_route_channel 复核 route_version）；
         //     稳定单 Key（RequestOnly）与 A2A 专线（UpstreamManaged，已有内层
         //     恢复）不参与并发，留在顺序循环里有限重试；
         //   - 每路都等首个有效输出（guard_chat_prelude：starts_response）才算成功，
@@ -1100,7 +1103,7 @@ pub(crate) async fn handle_chat_completions(
                                     let key_pool = (!branch.ch_ref.api_keys.is_empty())
                                         .then_some(&branch.ch_ref);
                                     if let Some((key, next_bridge)) =
-                                        key_pool.and_then(|ch| select_chat_key_bridge(&state_ref, ch))
+                                        key_pool.and_then(|ch| select_chat_key_bridge(state_ref, ch))
                                     {
                                         key_tried.push(key.id.clone());
                                         current_key = Some(key);

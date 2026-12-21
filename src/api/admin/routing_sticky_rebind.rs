@@ -18,6 +18,11 @@
 //!
 //! 「不能拿全局渠道清单随便改」：候选列表只包含通过 1–3 的渠道；改绑只接受这些渠道。
 //!
+//! ⚠ 范围（未完成项）：本管理面只遍历 `channel_store` 渠道快照。合并 #239 后插件
+//! 账号绑定写入的 `channel_id` 是合成 id（`plugin:<route_version>:<account_id>`），
+//! 不在 `channel_store` 中 —— 候选列表不列、不能作为改绑目标、粘滞快照也不显示
+//! 其渠道名。插件账号来源的候选/改绑列为合并后接入项（任务 #37），不得声称已完成。
+//!
 //! 版本语义见 `AffinityCache::insert_with_tenant`（每次写入/改绑都换新版本）。
 
 use std::collections::HashMap;
@@ -53,7 +58,8 @@ fn parse_sticky_id(id: &str) -> Option<(String, String)> {
 
 /// 原请求租户（绑定记录的网关 Key）的解析结果。
 enum TenantLookup {
-    Active(ApiKey),
+    // Box：ApiKey 较大（362B），避免枚举每处搬运；管理面低频路径零成本顾虑。
+    Active(Box<ApiKey>),
     /// 绑定未记录租户（旧条目 / `insert` 旧接口写入）—— 无法校验，拒绝改绑
     Unrecorded,
     /// Key 已删除
@@ -74,7 +80,7 @@ fn resolve_tenant(state: &AppState, binding: &StickyBinding) -> TenantLookup {
     {
         None => TenantLookup::Missing,
         Some(key) if !key.is_enabled() || key.is_expired() => TenantLookup::Disabled,
-        Some(key) => TenantLookup::Active(key),
+        Some(key) => TenantLookup::Active(Box::new(key)),
     }
 }
 
