@@ -209,9 +209,22 @@ suite: try {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(aigxDir, { recursive: true });
   const cfgDataDir = dataDir.replace(/\\/g, '/');
+  // 原生目录验收直接向隔离 SQLite 写入合成快照，且必须不接触公网 CDN；首个调度
+  // tick 会把「从未跑过」的后端维护任务立即执行一次，pluginCatalogCheck 会按真实
+  // URL 刷新测试源并覆盖合成快照（51 条覆盖 2 条）。隔离该 e2e 时关闭全部后端维护
+  // 任务（与业务代码无关，只改夹具配置）。
+  const maintenanceOff = nativeDiscoveryOnly
+    ? [
+        '[scheduled_tasks.modelRefresh]', 'enabled = false', 'interval = 1440',
+        '[scheduled_tasks.updateCheck]', 'enabled = false', 'interval = 20',
+        '[scheduled_tasks.pluginCatalogCheck]', 'enabled = false', 'interval = 360',
+        '[scheduled_tasks.magpiePluginCheck]', 'enabled = false', 'interval = 360',
+        '[scheduled_tasks.installedScriptCheck]', 'enabled = false', 'interval = 360', '',
+      ].join('\n')
+    : '';
   fs.writeFileSync(
     path.join(aigxDir, 'config.toml'),
-    `[server]\nhost = "127.0.0.1"\nport = ${port}\ndata_dir = "${cfgDataDir}"\n[usage]\nallow_internal_upstream = ${!nativeDiscoveryOnly}\n[agent]\nenabled = ${!nativeDiscoveryOnly}\nmodel = "deepseek-chat"\n`,
+    `[server]\nhost = "127.0.0.1"\nport = ${port}\ndata_dir = "${cfgDataDir}"\n[usage]\nallow_internal_upstream = ${!nativeDiscoveryOnly}\n[agent]\nenabled = ${!nativeDiscoveryOnly}\nmodel = "deepseek-chat"\n${maintenanceOff}`,
   );
   const serverLog = path.join(workdir, 'server.log');
   const logStream = fs.openSync(serverLog, 'a');
