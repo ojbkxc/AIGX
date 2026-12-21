@@ -1,0 +1,162 @@
+import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { Badge, Button } from '../../../components/ui';
+import { PLUGIN_PAGES } from '../../../lib/pluginStatus';
+import {
+  buildScheduledJobRows,
+  buildScheduledPluginRows,
+  countScheduled,
+  filterScheduledJobs,
+  filterScheduledPlugins,
+  jobStatusTone,
+  runtimeTone,
+} from './managePanes';
+import { ResourceStatus, Segmented } from './ManageShared';
+import type { TaskJob, TaskPlugin } from '../../../api/taskPlugins';
+import { useScheduledData } from './useManageData';
+import './managePanes.css';
+
+export type ScheduledPaneProps = { query?: string };
+
+const EMPTY_PLUGINS: TaskPlugin[] = [];
+const EMPTY_JOBS: TaskJob[] = [];
+
+/**
+ * 插件页「定时任务」rail（A2A plugins-scheduled-pane 同构）：
+ * 汇总 → 任务插件（runtimeReady + 关联实例数）→ 任务实例（cron/时区/下次·上次运行/最近状态）。
+ * 数据全部来自 `/api/task-plugins` 与 `/api/task-jobs`；创建/编辑/运行在 `/scheduled-tasks` 页。
+ * rail 内**不放**默认按下的假操作按钮；两个接口未就绪或 503 如实显示。
+ */
+export default function ScheduledPane({ query }: ScheduledPaneProps): JSX.Element {
+  const { t, i18n } = useTranslation();
+  const [reload, setReload] = useState(0);
+  const { plugins, jobs, loading } = useScheduledData(reload);
+  const [runtime, setRuntime] = useState<'all' | 'ready' | 'not-ready'>('all');
+  const [enabled, setEnabled] = useState<'all' | 'enabled' | 'disabled'>('all');
+
+  const pluginList = plugins.kind === 'ready' ? plugins.value : EMPTY_PLUGINS;
+  const jobList = jobs.kind === 'ready' ? jobs.value : EMPTY_JOBS;
+  const counts = useMemo(() => countScheduled(pluginList, jobList), [pluginList, jobList]);
+
+  const pluginRows = useMemo(
+    () => filterScheduledPlugins(buildScheduledPluginRows(pluginList, jobList), { query, runtime }),
+    [pluginList, jobList, query, runtime],
+  );
+  const jobRows = useMemo(
+    () => filterScheduledJobs(buildScheduledJobRows(jobList, pluginList), { query, enabled }),
+    [pluginList, jobList, query, enabled],
+  );
+
+  const fmt = (ms: number | null) => (ms == null ? '—' : new Date(ms).toLocaleString(i18n?.language));
+
+  return (
+    <div className="manage-pane" data-testid="scheduled-pane">
+      <div className="manage-filters">
+        <Segmented
+          label={t('运行器状态')}
+          value={runtime}
+          onChange={setRuntime}
+          options={[
+            { value: 'all', label: t('全部') },
+            { value: 'ready', label: t('运行器已就绪') },
+            { value: 'not-ready', label: t('运行器未就绪') },
+          ]}
+        />
+        <Segmented
+          label={t('实例状态')}
+          value={enabled}
+          onChange={setEnabled}
+          options={[
+            { value: 'all', label: t('全部') },
+            { value: 'enabled', label: t('已启用') },
+            { value: 'disabled', label: t('已停用') },
+          ]}
+        />
+        <Button variant="outline" size="sm" onClick={() => setReload((n) => n + 1)}>
+          {t('刷新')}
+        </Button>
+        <Link className="btn btn-outline btn-sm" to="/scheduled-tasks">
+          {t('管理任务实例')}
+        </Link>
+      </div>
+
+      <div className="manage-summary" aria-label={t('定时任务汇总')}>
+        <Badge tone="neutral">{t('任务插件 {{count}}', { count: counts.plugins })}</Badge>
+        <Badge tone={counts.readyPlugins < counts.plugins ? 'warning' : 'success'}>
+          {t('运行器已就绪 {{count}}', { count: counts.readyPlugins })}
+        </Badge>
+        <Badge tone="info">{t('任务实例 {{count}}', { count: counts.jobs })}</Badge>
+        <Badge tone="neutral">{t('已启用实例 {{count}}', { count: counts.enabledJobs })}</Badge>
+      </div>
+
+      <section className="manage-section" aria-label={t('任务插件')}>
+        <h3>{t('任务插件')}</h3>
+        <ResourceStatus label={t('任务插件')} resource={plugins} />
+        {plugins.kind === 'ready' && (pluginRows.length === 0 ? (
+          <p className="manage-empty">{t('没有已启用的定时任务插件。')}</p>
+        ) : (
+          <ul className="manage-list">
+            {pluginRows.map((row) => (
+              <li key={row.key} className="manage-row">
+                <div className="manage-row-head">
+                  <strong>{row.name}</strong>
+                  <code>{row.id}</code>
+                  <Badge tone="neutral">v{row.version}</Badge>
+                  <Badge tone={runtimeTone(row.runtimeReady)}>
+                    {row.runtimeReady ? t('运行器已就绪') : t('运行器未就绪')}
+                  </Badge>
+                  <Badge tone="neutral">{t('实例 {{count}}', { count: row.jobCount })}</Badge>
+                </div>
+                {row.domainsText && <p className="manage-row-meta">{t('适用域')}：{row.domainsText}</p>}
+              </li>
+            ))}
+          </ul>
+        ))}
+      </section>
+
+      <section className="manage-section" aria-label={t('任务实例')}>
+        <h3>{t('任务实例')}</h3>
+        <ResourceStatus label={t('任务实例')} resource={jobs} />
+        {jobs.kind === 'ready' && (jobRows.length === 0 ? (
+          <p className="manage-empty">{t('暂无任务实例。')}</p>
+        ) : (
+          <ul className="manage-list">
+            {jobRows.map(({ key, job, plugin }) => (
+              <li key={key} className="manage-row">
+                <div className="manage-row-head">
+                  <strong>{job.name}</strong>
+                  <Badge tone={job.enabled ? 'info' : 'neutral'}>{job.enabled ? t('已启用') : t('已停用')}</Badge>
+                  {job.lastStatus && (
+                    <Badge tone={jobStatusTone(job.lastStatus)}>
+                      {t('最近状态：{{status}}', { status: job.lastStatus })}
+                    </Badge>
+                  )}
+                  {!plugin && <Badge tone="warning">{t('插件未在列表')}</Badge>}
+                </div>
+                <p className="manage-row-meta">
+                  <code>{plugin?.name ?? job.pluginId}</code>
+                  {' · '}<code>{job.cronExpression}</code>
+                  {' · '}{job.timezone}
+                </p>
+                <p className="manage-row-meta">
+                  {t('下次运行：{{next}}', { next: fmt(job.nextRunAt) })}
+                  {' · '}{t('上次运行：{{last}}', { last: fmt(job.lastRunAt) })}
+                  {job.lastDurationMs != null && ` · ${job.lastDurationMs} ms`}
+                </p>
+                {job.lastError && <p className="manage-row-alert" role="alert">{t('上次错误：')}{job.lastError}</p>}
+              </li>
+            ))}
+          </ul>
+        ))}
+        <p className="manage-hint">
+          {t('创建、编辑、立即运行、停止与运行记录在定时任务页管理。')}{' '}
+          <Link to="/scheduled-tasks">{t('前往定时任务')}</Link>
+          {' · '}<Link to={PLUGIN_PAGES.scheduledCatalog}>{t('浏览定时插件目录')}</Link>
+        </p>
+      </section>
+
+      {loading && pluginRows.length === 0 && jobRows.length === 0 && <span className="manage-visually-hidden" role="status">{t('加载中…')}</span>}
+    </div>
+  );
+}
