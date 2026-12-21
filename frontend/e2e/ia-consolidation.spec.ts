@@ -68,15 +68,15 @@ test.describe('IA 整合 · 侧栏与路由', () => {
     await loginAsAdmin(page, { sessions: [] });
   });
 
-  test('侧栏已整合：无旧菜单项，保留供应商/用户管理/系统设置/模型管理', async ({ page, pageErrors }) => {
+  test('侧栏已整合：A2A 五分组，无账号池旧入口，保留账号/用户管理/设置/模型管理', async ({ page, pageErrors }) => {
     await page.goto('/');
     await expect(page.locator('.main-content')).toBeVisible();
 
     const nav = sidebar(page);
-    for (const gone of ['渠道与账号池', '签到中心', '定时任务', '自动维护']) {
+    for (const gone of ['渠道与账号池', '账号池']) {
       await expect(nav.getByRole('link', { name: gone, exact: true })).toHaveCount(0);
     }
-    for (const kept of ['供应渠道', '用户管理', '系统设置', '模型管理']) {
+    for (const kept of ['账号', '用户管理', '设置', '模型管理', '签到中心', '定时任务', '自动维护']) {
       await expect(nav).toContainText(kept);
     }
 
@@ -91,10 +91,12 @@ test.describe('IA 整合 · 侧栏与路由', () => {
     // Legacy admin check-in now has its own workspace under Supply Channels.
     await page.goto('/checkin');
     await expect(page).toHaveURL(/\/channels\/checkins$/);
-    await expect(page.getByRole('heading', { name: '上游签到', exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '签到中心', exact: true, level: 1 })).toBeVisible();
 
+    // 定时任务已独立成页（A2A 侧栏「诊断 → 定时任务」），不再是设置内锚点
     await page.goto('/scheduled-tasks');
-    await expect(page).toHaveURL(/\/settings\?tab=about&section=settings-sec-maintenance$/);
+    await expect(page).toHaveURL(/\/scheduled-tasks$/);
+    await expect(page.getByRole('heading', { name: '定时任务', exact: true, level: 1 })).toBeVisible();
 
     await page.goto('/settings?tab=account');
     await expect(page).toHaveURL(/\/profile$/);
@@ -116,7 +118,7 @@ test.describe('IA 整合 · 供应商页', () => {
     await expect(gwTitle(page)).toHaveText('供应渠道');
 
     await expect(page.getByRole('tab')).toHaveCount(4);
-    for (const name of ['供应渠道', '健康与熔断', '插件账号预登记', '插件账号']) {
+    for (const name of ['供应渠道', '健康与熔断', '模型审核', '账号']) {
       await expect(page.getByRole('tab', { name, exact: true })).toHaveCount(1);
     }
     await expect(page.getByRole('tab', { name: '网关' })).toHaveCount(0);
@@ -203,12 +205,11 @@ test.describe('IA 整合 · 用户管理 / 系统设置 / 模型管理', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
-  test('自动维护迁入关于与更新，搜索和两个旧维护入口打开同一面板', async ({ page, pageErrors }) => {
+  test('自动维护是诊断菜单的独立页，设置内搜索仍能打开同一面板', async ({ page, pageErrors }) => {
     await page.goto('/settings?tab=about');
     const nav = page.locator('.settings-nav');
     await expect(nav.getByRole('button', { name: '关于与更新' })).toBeVisible();
     await expect(nav.getByRole('button', { name: '自动维护' })).toHaveCount(0);
-    await expect(sidebar(page)).not.toContainText('自动维护');
     const panel = page.locator('#settings-sec-maintenance');
     await expect(panel).toBeHidden();
 
@@ -221,11 +222,15 @@ test.describe('IA 整合 · 用户管理 / 系统设置 / 模型管理', () => {
     await expect(page).toHaveURL(/\/settings\?tab=about&section=settings-sec-maintenance$/);
     await expect(panel.getByRole('heading', { name: '自动维护', exact: true })).toBeVisible();
 
-    for (const old of ['/settings?tab=scheduled', '/maintenance']) {
-      await page.goto(old);
-      await expect(page).toHaveURL(/\/settings\?tab=about&section=settings-sec-maintenance$/);
-      await expect(panel.getByRole('heading', { name: '自动维护', exact: true })).toBeVisible();
-    }
+    // 独立页：A2A 侧栏「诊断 → 自动维护」
+    await page.goto('/maintenance');
+    await expect(page).toHaveURL(/\/maintenance$/);
+    await expect(page.locator('.maintenance-page h2')).toHaveText('自动维护');
+
+    // 旧 ?tab=scheduled 书签改道独立定时任务页
+    await page.goto('/settings?tab=scheduled');
+    await expect(page).toHaveURL(/\/scheduled-tasks$/);
+    await expect(page.getByRole('heading', { name: '定时任务', exact: true, level: 1 })).toBeVisible();
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
