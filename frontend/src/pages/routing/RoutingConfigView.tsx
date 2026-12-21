@@ -13,7 +13,7 @@
  *
  * 预演 / 档案工具 / 模型覆盖对比是 AIGX 独有能力，放在画布下方折叠区，不删。
  */
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Loader2, Shield, Trash2 } from 'lucide-react';
 import type { RefObject } from 'react';
@@ -22,17 +22,17 @@ import type {
   ProviderBalanceOrders,
   RoutingGroup,
   RoutingProfile,
+  RoutingProfiles,
   RoutingPolicyWithProfiles,
+  RoutingPreviewItem,
 } from '../../types/routing-profile';
 import { ROUTING_CAPS, fieldState, isProfileEmpty, setFieldState, type ProfileField, type RoutingScope, type RequestNeeds } from '../../types/routing-profile';
-import type { RoutingPreviewItem, RoutingQueueEntryItem, RoutingQueueItem, RouteStrategy, StickyMode, RoutingPriority } from '../../types';
+import type { RoutingQueueEntryItem, RoutingQueueItem, RouteStrategy, StickyMode } from '../../types';
 import type { RoutingQueueWithLayers } from '../../types/routing-profile';
 import { PROFILE_FIELDS } from '../../types/routing-profile';
-import { api } from '../../api';
-import { Badge, Button, Card, Loading, Switch } from '../../components/ui';
+import { Badge, Button, Card, Switch } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 import GroupEditor from '../../components/routing/GroupEditor';
-import RoutingChanges from '../../components/routing/RoutingChanges';
 import type { profileChanges } from '../../components/routing/profileChanges';
 import { RoutingCanvasLayout } from '../../components/routing/RoutingCanvas';
 import { RoutingPriorityDialog, prioritySummaryText } from '../../components/routing/routing-priority-dialog';
@@ -120,11 +120,6 @@ const STICKY_LABELS: Record<StickyMode, string> = {
   off: '关闭',
 };
 
-const PRIORITY_LABELS: Record<RoutingPriority, string> = {
-  sticky: '会话粘滞 > 消耗顺序',
-  consumption: '消耗顺序 > 会话粘滞',
-};
-
 const STATUS_HINT: Record<string, string> = {
   open: '断路器打开',
   halfopen: '半开试探',
@@ -158,7 +153,6 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
   void setModelFilter;
   const [priorityOpen, setPriorityOpen] = useState(false);
   const [prefixBusy, setPrefixBusy] = useState(false);
-  const groupTitleId = useId();
 
   const {
     mode, panel, layerSel, modelKey, groupSel,
@@ -170,8 +164,8 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
     queueModel, setQueueModel, queue, queueResultModel, queueError, forecastInput,
     pvModel, setPvModel, pvGroup, setPvGroup, pv, pvNotReady,
     showWorkspace, setShowWorkspace,
-    copyJson, reloadWithConfirm, saveProfiles, toggleEnabled, reviewRollback,
-    loadQueue, runPreview, openBaseStrategy, scrollToSticky, choosePanel,
+    copyJson, reloadWithConfirm, saveProfiles, reviewRollback,
+    loadQueue, runPreview, choosePanel,
     removeModel, toggleProviderPrefixed, providerBalanceOrder, onProviderBalanceOrder,
   } = props;
 
@@ -258,13 +252,23 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
           />
         }
       >
-        <div className="routing-config-card routing-canvas-source" data-route-source>
+        <div className="routing-config-card routing-canvas-source rt-workspace-editor" data-route-source>
           <div className="routing-config-card-scroll">
             <header className="routing-config-head">
               <div>
-                <span className="routing-config-eyebrow">{eyebrow}</span>
+                <span className="routing-config-eyebrow">{eyebrow}<span className="sr-only"> {t('分层档案')}</span></span>
                 <h2>{scopeTitle}</h2>
+                <p className="routing-config-desc">
+                  {layerSel === 'groups'
+                    ? t('调整路由组内的成员和顺序。')
+                    : layerSel === 'global'
+                      ? t('为没有独立配置的模型设置默认规则。')
+                      : t('只覆盖此模型需要调整的规则，其余沿用全局默认。')}
+                </p>
               </div>
+              <Button variant="outline" size="sm" aria-expanded={showGraph} onClick={() => setShowGraph((open) => !open)}>
+                {t('路由关系图')}
+              </Button>
               {modelKey ? (
                 <Button variant="outline" size="sm" className="rt-config-delete" disabled={savingProfiles}
                   onClick={() => removeModel(modelKey)}>

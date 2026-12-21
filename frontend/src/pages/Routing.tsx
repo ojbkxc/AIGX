@@ -58,7 +58,6 @@ import RoutingErrorsPanel from '../components/RoutingErrorsPanel';
 import RoutingChanges from '../components/routing/RoutingChanges';
 import { profileChanges, sameRoutingProfiles } from '../components/routing/profileChanges';
 import { RoutingConfigShell } from '../components/routing/RoutingCanvas';
-import { useRoutingCanvasActivity } from '../components/routing/RoutingCanvasActivity';
 import CompactRoutes from '../components/routing/special/CompactRoutes';
 import TitleRoutes from '../components/routing/special/TitleRoutes';
 import VisionCompat from '../components/routing/special/VisionCompat';
@@ -85,7 +84,7 @@ import {
   type RoutingProfiles,
   type RoutingQueueWithLayers,
 } from '../types/routing-profile';
-import type { RoutingQueueEntryItem, RoutingQueueItem } from '../types';
+import type { RoutingQueueItem } from '../types';
 import './Routing.css';
 import './RoutingShell.css';
 // 对齐 A2A 新增的页头工具条 / 左栏头零件（本页骨架以外的增量样式，
@@ -117,11 +116,6 @@ const SPECIAL_RAIL: Array<{ key: 'compact' | 'vision' | 'title'; label: string; 
 /** 层栏选中项：`global` / `m:<模型名>` / `groups` */
 type LayerSel = 'global' | 'groups' | `m:${string}`;
 
-const STATUS_HINT: Record<string, string> = {
-  open: '断路器打开',
-  halfopen: '半开试探',
-  closed: '正常',
-};
 
 /** 空档案容器（后端未返回 profiles 时的本地草稿起点） */
 function emptyProfiles(): RoutingProfiles {
@@ -226,7 +220,7 @@ export default function Routing(): JSX.Element {
   const [panel, setPanel] = useState<ConfigPanel>('global');
   const [visitedPanels, setVisitedPanels] = useState<ReadonlySet<ConfigPanel>>(() => new Set());
   const [railOpen, setRailOpen] = useState(() => !window.matchMedia?.('(max-width: 900px)').matches);
-  const [showGraph, setShowGraph] = useState(false);
+  const [showGraph, setShowGraph] = useState(true);
   const [showWorkspace, setShowWorkspace] = useState(false);
   const [railSearch, setRailSearch] = useState('');
   const railContentId = useId();
