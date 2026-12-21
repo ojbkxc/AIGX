@@ -43,9 +43,12 @@ const DEFAULT_PROMPT: &str = "你好";
 
 #[derive(Debug, Deserialize)]
 pub struct ModelTestRequest {
-    /// 统一模型管理视图里的 provider（渠道类型）
+    /// 统一模型管理视图里的 provider（渠道类型）；插件账号路径可省，
+    /// 给出时须与账号来源锁的插件 ID 一致。
+    #[serde(default)]
     pub provider: String,
-    /// 模型 id（视图行里的上游名）
+    /// 模型 id（视图行里的上游名）；插件账号路径可改用 `model_id`。
+    #[serde(default)]
     pub model: String,
     /// 钉住某个渠道（渠道来源）
     #[serde(default)]
@@ -75,7 +78,49 @@ pub struct ModelTestRequest {
     /// 用 `Value` 接收以兼容 A2A 的数字字符串写法，并由 [`parse_timeout_secs`] 统一校验。
     #[serde(default)]
     pub timeout_secs: Option<Value>,
+    /// 插件账号（pre-enrollment 路由账号 UUID）。给出时走真实插件链路并钉住
+    /// 该账号，而不是普通渠道；`provider` 可省，若给出须与账号插件一致。
+    #[serde(default)]
+    pub account_id: Option<String>,
+    /// 插件账号路径的上游模型 ID（缺省用 `model`）。
+    #[serde(default)]
+    pub model_id: Option<String>,
+    /// 插件账号路径绑定的公开别名（缺省用账号已审核别名，再回落模型 ID）。
+    #[serde(default)]
+    pub public_model: Option<String>,
 }
+
+/// `POST /api/models/test/batch` 的一项。
+#[derive(Debug, Deserialize)]
+pub struct ModelTestBatchItem {
+    pub account_id: String,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub public_model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+/// `POST /api/models/test/batch` 请求体。逐项独立执行，任一项失败不影响其他项，
+/// 也不会自动禁用模型。
+#[derive(Debug, Deserialize)]
+pub struct ModelTestBatchRequest {
+    pub items: Vec<ModelTestBatchItem>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default = "default_stream")]
+    pub stream: bool,
+    #[serde(default)]
+    pub timeout_secs: Option<Value>,
+}
+
+const MAX_BATCH_TEST_ITEMS: usize = 64;
+const BATCH_TEST_CONCURRENCY: usize = 4;
 
 /// 解析测试超时（秒）：缺省或 null 使用默认 180 秒，允许范围 10..=600 秒。
 ///
@@ -215,15 +260,6 @@ pub async fn handle_model_test(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
 
-    let provider = body.provider.trim().to_string();
-    let model = body.model.trim().to_string();
-    if provider.is_empty() || model.is_empty() {
-        return Err(error_response(
-            "provider 与 model 不能为空",
-            StatusCode::BAD_REQUEST,
-        ));
-    }
-
     // 对话协议：默认 chat_completions = 走来源原生链路（完全向后兼容）。
     let protocol = match TestProtocol::parse(body.protocol.as_deref()) {
         Ok(p) => p,
@@ -235,6 +271,80 @@ pub async fn handle_model_test(
         Ok(timeout) => timeout,
         Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
     };
+
+    // 插件账号路径：钉住服务端账号走真实插件链路（与普通渠道测试分开）。
+    if let Some(account_id) = body
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if protocol != TestProtocol::ChatCompletions {
+            return Err(error_response(
+                "插件账号测试仅支持 chat_completions 协议",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let model_id = body
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                let trimmed = body.model.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            });
+        let Some(model_id) = model_id else {
+            return Err(error_response(
+                "model 或 model_id 不能为空",
+                StatusCode::BAD_REQUEST,
+            ));
+        };
+        let public_model = body
+            .public_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let prompt = body
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(DEFAULT_PROMPT);
+        let system_text = body
+            .system_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let reasoning_effort = body
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let data = run_plugin_account_test(
+            &state,
+            account_id,
+            body.provider.trim(),
+            model_id,
+            public_model,
+            prompt,
+            system_text,
+            reasoning_effort,
+            body.stream,
+            timeout,
+        )
+        .await;
+        return Ok(Json(json!({ "success": true, "data": data })));
+    }
+
+    let provider = body.provider.trim().to_string();
+    let model = body.model.trim().to_string();
+    if provider.is_empty() || model.is_empty() {
+        return Err(error_response(
+            "provider 与 model 不能为空",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
 
     // 测试出口：`proxy` 优先于 `node`；空 = 渠道默认直连。
     let proxy_raw = body.proxy.as_deref().or(body.node.as_deref());
@@ -447,6 +557,705 @@ pub async fn handle_model_test(
     };
 
     Ok(Json(json!({ "success": true, "data": data })))
+}
+
+/// Structured failure of one pinned plugin-account test item. Always reported
+/// inside a 200 response (`data.ok=false` + `error_code`/`http_status`), never
+/// as an endpoint-level error.
+struct PluginTestFailure {
+    error_code: &'static str,
+    http_status: u16,
+    error: String,
+}
+
+impl PluginTestFailure {
+    fn new(error_code: &'static str, http_status: u16, error: impl Into<String>) -> Self {
+        Self {
+            error_code,
+            http_status,
+            error: error.into(),
+        }
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    fn internal(error: impl Into<String>) -> Self {
+        Self::new("internal_error", 500, error)
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+struct PluginAccountTestTarget {
+    account_id: String,
+    provider: String,
+    plugin_version: String,
+    target: String,
+    model_id: String,
+    public_model: String,
+    catalog_revision: u16,
+    route_version: u64,
+    route_available: bool,
+    reason_code: String,
+    channel_id: String,
+    channel_name: String,
+    mode: crate::bridge::plugin::PluginRouteMode,
+    role: crate::bridge::plugin::PluginRouteRole,
+    priority: i64,
+    weight: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plugin_test_failure_item(
+    account_id: &str,
+    provider: &str,
+    model_id: &str,
+    public_model: &str,
+    plugin_version: &str,
+    route_available: Option<bool>,
+    reason_code: Option<&str>,
+    failure: PluginTestFailure,
+    aborted: bool,
+    stream: bool,
+    duration_ms: u64,
+) -> Value {
+    json!({
+        "ok": false,
+        "http_status": failure.http_status,
+        "status": failure.http_status,
+        "error": failure.error,
+        "error_code": failure.error_code,
+        "aborted": aborted,
+        "account_id": account_id,
+        "provider": provider,
+        "model_id": model_id,
+        "public_model": public_model,
+        "route_available": route_available,
+        "reason_code": reason_code,
+        "duration_ms": duration_ms,
+        "ttfb_ms": Value::Null,
+        "reply": "",
+        "reasoning": "",
+        "upstream_model": "",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "stream": stream,
+        "protocol": "chat_completions",
+        "source": {
+            "kind": "plugin_account",
+            "account_id": account_id,
+            "provider": provider,
+            "plugin_version": plugin_version,
+            "model_id": model_id,
+        },
+    })
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn plugin_test_target_failure(
+    target: &PluginAccountTestTarget,
+    failure: PluginTestFailure,
+    aborted: bool,
+    stream: bool,
+    duration_ms: u64,
+) -> Value {
+    plugin_test_failure_item(
+        &target.account_id,
+        &target.provider,
+        &target.model_id,
+        &target.public_model,
+        &target.plugin_version,
+        Some(target.route_available),
+        Some(target.reason_code.as_str()),
+        failure,
+        aborted,
+        stream,
+        duration_ms,
+    )
+}
+
+/// Build the exact pinned binding for one plugin account test. The binding is
+/// derived from the account's own catalog, source lock and current route
+/// network snapshot (same route eligibility predicate as dispatch); when the
+/// model is not routable yet (draft/未发布) the test is still allowed and
+/// reports the truthful `route_available=false` + `reason_code`, mirroring the
+/// admin diagnostic "test before enabling" convention.
+#[cfg(feature = "sqlite-kv")]
+async fn prepare_plugin_account_target(
+    state: &AppState,
+    account_id: &str,
+    provider: &str,
+    model_id: &str,
+    public_model: Option<&str>,
+) -> Result<PluginAccountTestTarget, PluginTestFailure> {
+    use crate::bridge::plugin::{PluginRouteMode, PluginRouteRole};
+    let runtime_ready = state.plugin_transport.ready();
+    let store = state.alert_store.clone();
+    let account_id_owned = account_id.to_string();
+    let provider_owned = provider.to_string();
+    let model_id_owned = model_id.to_string();
+    let public_model_owned = public_model.map(str::to_string);
+    let task = tokio::task::spawn_blocking(
+        move || -> Result<PluginAccountTestTarget, PluginTestFailure> {
+            use crate::plugin_package::account_registry::{Refusal, Registry, Status};
+            let registry = Registry::with_runtime(&store, runtime_ready).map_err(|_| {
+                PluginTestFailure::internal("Plugin account registry is unavailable")
+            })?;
+            let account = match registry.get(&account_id_owned) {
+                Ok(account) => account,
+                Err(error) => {
+                    return Err(match error.downcast_ref::<Refusal>() {
+                        Some(Refusal::NotFound) => PluginTestFailure::new(
+                            "account_not_found",
+                            404,
+                            "Plugin account was not found",
+                        ),
+                        Some(Refusal::Input) => PluginTestFailure::new(
+                            "invalid_account_id",
+                            400,
+                            "Invalid plugin account id",
+                        ),
+                        _ => PluginTestFailure::internal("Could not read plugin account"),
+                    });
+                }
+            };
+            if !provider_owned.is_empty() && provider_owned.as_str() != account.source_lock.id() {
+                return Err(PluginTestFailure::new(
+                    "provider_mismatch",
+                    400,
+                    "provider does not match the plugin account source lock",
+                ));
+            }
+            if account.status != Status::PreEnrolled {
+                return Err(PluginTestFailure::new(
+                    "account_revoked",
+                    409,
+                    "Plugin account is revoked",
+                ));
+            }
+            let catalog = serde_json::to_value(registry.catalog(&account.id).map_err(|_| {
+                PluginTestFailure::internal("Could not read plugin account catalog")
+            })?)
+            .map_err(|_| PluginTestFailure::internal("Could not encode plugin account catalog"))?;
+            let staged = catalog["model_ids"]
+                .as_array()
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(Value::as_str)
+                        .any(|id| id == model_id_owned.as_str())
+                })
+                .unwrap_or(false);
+            if !staged {
+                return Err(PluginTestFailure::new(
+                    "model_not_found",
+                    404,
+                    "Model is not staged in the plugin account catalog",
+                ));
+            }
+            let approved_alias = catalog["approved_aliases"].as_array().and_then(|rows| {
+                rows.iter()
+                    .find(|row| row["model_id"].as_str() == Some(model_id_owned.as_str()))
+                    .and_then(|row| row["alias"].as_str())
+                    .map(str::to_string)
+            });
+            let public_model = public_model_owned
+                .filter(|value| !value.is_empty())
+                .or(approved_alias)
+                .unwrap_or_else(|| model_id_owned.clone());
+            let network =
+                serde_json::to_value(registry.route_network().map_err(|_| {
+                    PluginTestFailure::internal("Could not read plugin route network")
+                })?)
+                .map_err(|_| {
+                    PluginTestFailure::internal("Could not encode plugin route network")
+                })?;
+            let candidate = network["models"].as_array().and_then(|models| {
+                models
+                    .iter()
+                    .find(|model| {
+                        model["public_model"]
+                            .as_str()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(&public_model))
+                    })
+                    .and_then(|model| model["candidates"].as_array())
+                    .and_then(|candidates| {
+                        candidates.iter().find(|candidate| {
+                            candidate["account_id"].as_str() == Some(account.id.as_str())
+                                && candidate["model_id"].as_str() == Some(model_id_owned.as_str())
+                        })
+                    })
+            });
+            let (
+                route_available,
+                reason_code,
+                route_version,
+                channel_id,
+                channel_name,
+                mode,
+                role,
+                priority,
+                weight,
+            ) = match candidate {
+                Some(row) => {
+                    let route_available = row["eligible"].as_bool().unwrap_or(false);
+                    let reason_code = if route_available {
+                        "eligible".to_string()
+                    } else {
+                        row["reason"]
+                            .as_str()
+                            .unwrap_or("publication_blocked")
+                            .to_string()
+                    };
+                    let mode = match row["mode"].as_str() {
+                        Some("single_key") => PluginRouteMode::SingleKey,
+                        Some("upstream_managed") => PluginRouteMode::UpstreamManaged,
+                        _ => PluginRouteMode::Ordinary,
+                    };
+                    let role = match row["role"].as_str() {
+                        Some("backup") => PluginRouteRole::Backup,
+                        _ => PluginRouteRole::Primary,
+                    };
+                    (
+                        route_available,
+                        reason_code,
+                        row["route_version"].as_u64().unwrap_or(0),
+                        row["channel_id"]
+                            .as_str()
+                            .unwrap_or("model_test")
+                            .to_string(),
+                        row["channel_name"]
+                            .as_str()
+                            .unwrap_or("model_test")
+                            .to_string(),
+                        mode,
+                        role,
+                        row["priority"].as_i64().unwrap_or(0),
+                        u32::try_from(row["weight"].as_u64().unwrap_or(1)).unwrap_or(1),
+                    )
+                }
+                None => {
+                    let preflight_reason = catalog["route_preflight"]
+                        .as_array()
+                        .and_then(|rows| {
+                            rows.iter().find(|row| {
+                                row["model_id"].as_str() == Some(model_id_owned.as_str())
+                            })
+                        })
+                        .and_then(|row| row["reason"].as_str())
+                        .unwrap_or("model_not_approved");
+                    // The model has an eligible alias, but the requested
+                    // public_model is not one of the account's approved aliases.
+                    let reason_code = if preflight_reason == "eligible" {
+                        "alias_binding_missing".to_string()
+                    } else {
+                        preflight_reason.to_string()
+                    };
+                    (
+                        false,
+                        reason_code,
+                        catalog["route_version"].as_u64().unwrap_or(0),
+                        "model_test".to_string(),
+                        "model_test".to_string(),
+                        PluginRouteMode::Ordinary,
+                        PluginRouteRole::Primary,
+                        0,
+                        1,
+                    )
+                }
+            };
+            Ok(PluginAccountTestTarget {
+                account_id: account.id.clone(),
+                provider: account.source_lock.id().to_string(),
+                plugin_version: account.source_lock.version().to_string(),
+                target: account.source_lock.target().to_string(),
+                model_id: model_id_owned,
+                public_model,
+                catalog_revision: u16::try_from(catalog["catalog_revision"].as_u64().unwrap_or(0))
+                    .unwrap_or(0),
+                route_version,
+                route_available,
+                reason_code,
+                channel_id,
+                channel_name,
+                mode,
+                role,
+                priority,
+                weight,
+            })
+        },
+    );
+    match task.await {
+        Ok(result) => result,
+        Err(_) => Err(PluginTestFailure::internal(
+            "Plugin account test task failed",
+        )),
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn plugin_bridge_error_fields(error: &BridgeError) -> (&'static str, u16, bool, String) {
+    let message = error.to_string();
+    match error {
+        BridgeError::Timeout { .. } => ("plugin_timeout", 504, false, message),
+        BridgeError::UpstreamStatus { status, .. } => {
+            ("upstream_http_error", *status, false, message)
+        }
+        BridgeError::UpstreamDecode(text) if text.contains("plugin route account") => {
+            ("plugin_account_unavailable", 503, false, message)
+        }
+        BridgeError::UpstreamDecode(_) => ("plugin_decode_error", 502, false, message),
+        BridgeError::Config(_)
+        | BridgeError::InvalidUpstreamConfig(_)
+        | BridgeError::InvalidUpstreamCredentials(_) => {
+            ("plugin_config_error", 502, false, message)
+        }
+        BridgeError::Transport(_) => ("plugin_transport_error", 502, false, message),
+        BridgeError::ConnectBeforeSend(_) => ("plugin_unavailable", 503, false, message),
+        BridgeError::StreamAborted => ("plugin_aborted", 499, true, message),
+        BridgeError::AuthError(_) => ("plugin_auth_error", 502, false, message),
+        BridgeError::RateLimited => ("plugin_rate_limited", 429, false, message),
+        BridgeError::ModelNotFound(_) => ("upstream_model_not_found", 404, false, message),
+        BridgeError::AllAccountsFailed(_) => ("plugin_all_failed", 502, false, message),
+        BridgeError::AccountBusy(_) => ("plugin_busy", 503, false, message),
+        BridgeError::Unsupported(_) => ("plugin_unsupported", 501, false, message),
+    }
+}
+
+/// Execute one pinned plugin-account test through the real plugin transport.
+/// Never retries or rotates accounts: the answer is about this exact account.
+#[cfg(feature = "sqlite-kv")]
+#[allow(clippy::too_many_arguments)]
+async fn run_plugin_account_test(
+    state: &AppState,
+    account_id: &str,
+    provider: &str,
+    model_id: &str,
+    public_model: Option<&str>,
+    prompt: &str,
+    system_text: Option<&str>,
+    reasoning_effort: Option<&str>,
+    stream: bool,
+    timeout: Duration,
+) -> Value {
+    let fallback_public = public_model.unwrap_or(model_id).to_string();
+    let target =
+        match prepare_plugin_account_target(state, account_id, provider, model_id, public_model)
+            .await
+        {
+            Ok(target) => target,
+            Err(failure) => {
+                return plugin_test_failure_item(
+                    account_id,
+                    provider,
+                    model_id,
+                    &fallback_public,
+                    "",
+                    None,
+                    None,
+                    failure,
+                    false,
+                    stream,
+                    0,
+                );
+            }
+        };
+    if !state.plugin_transport.ready() {
+        return plugin_test_target_failure(
+            &target,
+            PluginTestFailure::new("runner_unavailable", 503, "Plugin runner is not ready"),
+            false,
+            stream,
+            0,
+        );
+    }
+    let binding = crate::bridge::plugin::PluginRouteBinding {
+        public_model: target.public_model.clone(),
+        model_id: target.model_id.clone(),
+        account_id: target.account_id.clone(),
+        plugin_id: target.provider.clone(),
+        plugin_version: target.plugin_version.clone(),
+        target: target.target.clone(),
+        catalog_revision: target.catalog_revision,
+        route_version: target.route_version,
+        channel_id: target.channel_id.clone(),
+        channel_name: target.channel_name.clone(),
+        mode: target.mode,
+        role: target.role,
+        priority: target.priority,
+        weight: target.weight,
+    };
+    let bridge: Arc<dyn Bridge> = Arc::new(crate::bridge::plugin::PluginBridge::new(
+        state.plugin_transport.clone(),
+        binding,
+    ));
+    let mut messages: Vec<ChatMessage> = Vec::new();
+    if let Some(system) = system_text {
+        messages.push(ChatMessage {
+            role: Role::System,
+            content: Some(system.to_string()),
+            content_blocks: None,
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            reasoning: None,
+        });
+    }
+    messages.push(ChatMessage {
+        role: Role::User,
+        content: Some(prompt.to_string()),
+        content_blocks: None,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        reasoning: None,
+    });
+    let req = ChatFormat {
+        model: target.model_id.clone(),
+        messages,
+        tools: None,
+        max_tokens: None,
+        temperature: None,
+        top_p: None,
+        stream,
+        top_k: None,
+        stop: None,
+        tool_choice: None,
+        reasoning_effort: reasoning_effort.map(str::to_string),
+        web_search_options: None,
+        extra: None,
+    };
+    let ctx = BridgeContext::new(
+        uuid::Uuid::new_v4().to_string(),
+        target.public_model.clone(),
+    );
+    let started = Instant::now();
+    let outcome = tokio::time::timeout(timeout, execute(bridge, req, ctx, stream)).await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let source = json!({
+        "kind": "plugin_account",
+        "account_id": &target.account_id,
+        "provider": &target.provider,
+        "plugin_version": &target.plugin_version,
+        "target": &target.target,
+        "model_id": &target.model_id,
+        "public_model": &target.public_model,
+    });
+    match outcome {
+        Ok(Ok(out)) => json!({
+            "ok": true,
+            "http_status": 200,
+            "status": 200,
+            "error": Value::Null,
+            "error_code": Value::Null,
+            "aborted": false,
+            "account_id": &target.account_id,
+            "provider": &target.provider,
+            "model_id": &target.model_id,
+            "public_model": &target.public_model,
+            "route_available": target.route_available,
+            "reason_code": &target.reason_code,
+            "duration_ms": duration_ms,
+            "ttfb_ms": out.ttfb_ms,
+            "reply": out.reply,
+            "reasoning": out.reasoning,
+            "upstream_model": out.upstream_model,
+            "prompt_tokens": out.usage.prompt_tokens,
+            "completion_tokens": out.usage.completion_tokens,
+            "total_tokens": out.usage.total_tokens,
+            "stream": stream,
+            "protocol": "chat_completions",
+            "source": source,
+        }),
+        Ok(Err(error)) => {
+            let (error_code, http_status, aborted, message) = plugin_bridge_error_fields(&error);
+            plugin_test_failure_item(
+                &target.account_id,
+                &target.provider,
+                &target.model_id,
+                &target.public_model,
+                &target.plugin_version,
+                Some(target.route_available),
+                Some(target.reason_code.as_str()),
+                PluginTestFailure::new(error_code, http_status, message),
+                aborted,
+                stream,
+                duration_ms,
+            )
+        }
+        Err(_) => plugin_test_target_failure(
+            &target,
+            PluginTestFailure::new(
+                "plugin_timeout",
+                504,
+                format!("测试超时（{}s 未返回）", timeout.as_secs()),
+            ),
+            false,
+            stream,
+            duration_ms,
+        ),
+    }
+}
+
+/// Non-SQLite-KV builds have no plugin route transport: every pinned account
+/// test reports a structured 503 instead of failing the endpoint.
+#[cfg(not(feature = "sqlite-kv"))]
+#[allow(clippy::too_many_arguments)]
+async fn run_plugin_account_test(
+    _state: &AppState,
+    account_id: &str,
+    provider: &str,
+    model_id: &str,
+    public_model: Option<&str>,
+    _prompt: &str,
+    _system_text: Option<&str>,
+    _reasoning_effort: Option<&str>,
+    stream: bool,
+    _timeout: Duration,
+) -> Value {
+    plugin_test_failure_item(
+        account_id,
+        provider,
+        model_id,
+        public_model.unwrap_or(model_id),
+        "",
+        None,
+        None,
+        PluginTestFailure::new(
+            "plugin_account_unavailable",
+            503,
+            "Plugin account routes are unavailable in this build",
+        ),
+        false,
+        stream,
+        0,
+    )
+}
+
+/// POST /api/models/test/batch — pinned plugin-account batch connectivity test.
+/// Each item is executed independently; per-item HTTP status, error code and
+/// abort flag are reported, and a failed item never disables a model.
+pub async fn handle_model_test_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ModelTestBatchRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    if body.items.is_empty() || body.items.len() > MAX_BATCH_TEST_ITEMS {
+        return Err(error_response(
+            &format!("items 数量须在 1..={MAX_BATCH_TEST_ITEMS} 之间"),
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let timeout = match parse_timeout_secs(body.timeout_secs.as_ref()) {
+        Ok(timeout) => timeout,
+        Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
+    };
+    let prompt = body
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_PROMPT)
+        .to_string();
+    let system_text = body
+        .system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let stream = body.stream;
+    let tasks = body.items.into_iter().enumerate().map(|(index, item)| {
+        let state = state.clone();
+        let prompt = prompt.clone();
+        let system_text = system_text.clone();
+        async move {
+            let account_id = item.account_id.trim().to_string();
+            let provider = item
+                .provider
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let model_id = item
+                .model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    item.model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                })
+                .unwrap_or("")
+                .to_string();
+            let public_model = item
+                .public_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(model_id.as_str())
+                .to_string();
+            let mut result = if account_id.is_empty() || model_id.is_empty() {
+                plugin_test_failure_item(
+                    &account_id,
+                    &provider,
+                    &model_id,
+                    &public_model,
+                    "",
+                    None,
+                    None,
+                    PluginTestFailure::new(
+                        "invalid_request",
+                        400,
+                        "account_id 与 model_id 不能为空",
+                    ),
+                    false,
+                    stream,
+                    0,
+                )
+            } else {
+                run_plugin_account_test(
+                    &state,
+                    &account_id,
+                    &provider,
+                    &model_id,
+                    item.public_model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty()),
+                    &prompt,
+                    system_text.as_deref(),
+                    None,
+                    stream,
+                    timeout,
+                )
+                .await
+            };
+            if let Some(object) = result.as_object_mut() {
+                object.insert("index".to_string(), json!(index));
+            }
+            result
+        }
+    });
+    let mut results: Vec<Value> = futures::stream::iter(tasks)
+        .buffer_unordered(BATCH_TEST_CONCURRENCY)
+        .collect()
+        .await;
+    results.sort_by_key(|row| row["index"].as_u64().unwrap_or(u64::MAX));
+    let ok_count = results
+        .iter()
+        .filter(|row| row["ok"].as_bool() == Some(true))
+        .count();
+    Ok(Json(json!({
+        "success": true,
+        "data": {
+            "ok": ok_count == results.len(),
+            "total": results.len(),
+            "ok_count": ok_count,
+            "failed_count": results.len() - ok_count,
+            "results": results,
+        }
+    })))
 }
 
 fn model_test_error_code(error: &BridgeError) -> Option<&'static str> {

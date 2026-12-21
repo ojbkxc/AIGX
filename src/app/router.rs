@@ -391,6 +391,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route("/api/models/state", post(api::admin::handle_set_state))
         // 模型测试（模型管理页「测试」按钮：钉 provider+model 走真实链路）
         .route("/api/models/test", post(api::admin::handle_model_test))
+        .route(
+            "/api/models/test/batch",
+            post(api::admin::handle_model_test_batch),
+        )
         // 模型行为指纹（参考库/探针/本地评分/结果持久化，对齐 Agent2API v3.7.4）
         .route(
             "/api/models/fingerprint/status",
@@ -915,6 +919,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/task-jobs/:id/runs",
             get(api::admin::plugin_catalog::task_jobs::list_runs)
                 .delete(api::admin::plugin_catalog::task_jobs::clear_runs),
+        )
+        .route(
+            "/api/plugins/account-catalog",
+            get(api::admin::plugin_catalog::account_registry::unified_catalog),
         )
         .route(
             "/api/plugins/route-network",

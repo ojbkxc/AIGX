@@ -716,6 +716,9 @@ fn paths_model_manage() -> Value {
         "/api/models/test": {
             "post": op_body("模型管理", "模型测试：钉 provider+model（可选 account_id/channel_id）走真实链路发最小对话，返回用时/首字/用量/回复/错误；protocol 选 chat_completions/responses/anthropic，proxy/node 临时指定出口，timeout_secs 10..=600 缺省 180；非对话协议返回可识别 400", "provider/model: string, account_id?/channel_id?/prompt?/system_prompt?/reasoning_effort?/stream?/protocol?/proxy?/node?/timeout_secs?")
         },
+        "/api/models/test/batch": {
+            "post": op_body("模型管理", "按选中插件账号批量连通性测试（≤64 项，逐项独立走真实插件链路；每项报告 http_status/error_code/aborted，失败不自动禁用模型）", "items: [{account_id, model_id?, model?, public_model?, provider?}], prompt?, system_prompt?, stream?, timeout_secs?")
+        },
         "/api/models/fingerprint/status": {
             "get": op("模型管理", "模型行为指纹：查询本地参考库状态、基准模型列表与示例探针")
         },
@@ -1742,6 +1745,12 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "按新到旧读取任务运行记录（每个任务最多保留 50 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限，默认 30，最多 100")]),
             "delete": op_params("插件", "清空任务运行记录", &[path_param("id")])
         },
+        "/api/plugins/account-catalog": {
+            "get": op_params("插件", "统一账号级模型目录与发布/路由状态投影（含映射的供应商账号、插件来源元数据；可选 key_id/group 计算对当前测试 Key 的客户可用性）", &[
+                query_param("key_id", "string", "API Key 内部 id；给出时计算该 Key 的 customer_available / customer_reason_code"),
+                query_param("group", "string", "分组名；缺省用 Key 的 group（无 Key 时为 default）"),
+            ])
+        },
         "/api/plugins/route-network": {
             "get": op("插件", "读取插件路由渠道配置、账号主备/优先级/权重/可用状态与逐模型排除原因")
         },
@@ -2366,6 +2375,7 @@ mod tests {
         add("/api/task-jobs/{id}/action", &["post"]);
         add("/api/task-jobs/{id}/duplicate", &["post"]);
         add("/api/task-jobs/{id}/runs", &["get", "delete"]);
+        add("/api/plugins/account-catalog", &["get"]);
         add("/api/plugins/route-network", &["get"]);
         add("/api/plugins/route-preview", &["get"]);
         add("/api/plugins/route-channels/{id}", &["put"]);
@@ -2719,6 +2729,7 @@ mod tests {
         add("/api/models/price/remove", &["post"]);
         add("/api/models/state", &["post"]);
         add("/api/models/test", &["post"]);
+        add("/api/models/test/batch", &["post"]);
         add("/api/models/fingerprint/status", &["get"]);
         add("/api/models/fingerprint/refresh", &["post"]);
         add("/api/models/fingerprint/challenges", &["post"]);

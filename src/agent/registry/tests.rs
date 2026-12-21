@@ -548,6 +548,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "插件路由网络只读状态与逐模型排除原因：供管理员界面查看，不作为 AI 工具",
         ),
         (
+            "/api/plugins/account-catalog",
+            "统一账号级模型目录、审核/发布/路由状态投影与客户可用性诊断：仅管理员模型管理页只读展示，不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/route-preview",
             "插件路由逐模型预演：仅管理员界面诊断，不派发，不开放给 AI 运维",
         ),
@@ -566,6 +570,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
         (
             "/api/models/fingerprint",
             "行为指纹参考库/探针分析：模型管理页的人机诊断动作（发真实探针、下载参考库、写本地 records），不向运维 Agent 开放",
+        ),
+        (
+            "/api/models/test/batch",
+            "按选中插件账号批量走真实插件链路发最小对话：模型管理页人机诊断动作（会消耗额度），不向运维 Agent 开放",
         ),
     ];
 
