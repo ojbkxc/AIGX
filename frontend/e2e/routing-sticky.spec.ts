@@ -27,6 +27,33 @@ async function openStickyPanel(page: import('@playwright/test').Page): Promise<v
 }
 
 test.describe('粘滞会话管理面', () => {
+  test('从别名工作区打开粘滞弹窗，关闭后保持原作用域', async ({ page }) => {
+    await loginAsAdmin(page);
+    const model = 'public-fixture';
+    const writes: string[] = [];
+    page.on('request', request => {
+      if (new URL(request.url()).pathname.startsWith('/api/routing/sticky') && request.method() !== 'GET') writes.push(request.url());
+    });
+    await page.route('**/api/routing/sticky', route => route.fulfill({ json: {
+      success: true, data: { sticky: 'auto', total: 2, entries: [
+        { id: 'first\u001fpublic-fixture', channel_id: 'a', channel_name: 'public-channel', expires_at: 4102444800 },
+        { id: 'second\u001fother-model', channel_id: 'b', channel_name: 'other-channel', expires_at: 4102444800 },
+      ] },
+    } }));
+    await page.goto('/routing?tab=plugins&model=' + model);
+    const trigger = page.getByRole('button', { name: '会话粘滞', exact: true });
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: '粘滞会话' });
+    await expect(dialog.getByText('public-channel')).toBeVisible();
+    await expect(dialog.getByText('other-channel')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: '清除该模型全部' })).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(page).toHaveURL(/tab=plugins&model=public-fixture/);
+    expect(writes).toEqual([]);
+  });
+
   test('列表渲染：条数/渠道名/到期时刻（桩形状）', async ({ page, pageErrors }) => {
     await openStickyPanel(page);
 
@@ -85,6 +112,32 @@ test.describe('粘滞会话管理面', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 
+  test('single clear keeps a newer binding after a generation conflict', async ({ page }) => {
+    const id = 'session-version-fixture\u001ffixture-model';
+    const generation = '11111111-1111-4111-8111-111111111111:1';
+    const mutations: unknown[] = [];
+    let conflicted = false;
+    await page.route('**/api/routing/sticky', route => route.fulfill({ json: {
+      success: true, data: { total: 1, sticky: 'auto', entries: [{
+        id, generation: conflicted ? generation.replace(':1', ':2') : generation,
+        channel_id: 'fixture', channel_name: conflicted ? 'new binding' : 'old binding', expires_at: 4102444800,
+      }] },
+    } }));
+    await page.route('**/api/routing/sticky/clear', route => {
+      mutations.push(route.request().postDataJSON());
+      conflicted = true;
+      return route.fulfill({ status: 409, json: {success: false} });
+    });
+    await openStickyPanel(page);
+    const row = page.locator('.rs-item');
+    await expect(row).toContainText('old binding');
+    await row.getByRole('button', { name: '清除', exact: true }).click();
+    await page.getByRole('button', { name: '清除', exact: true }).last().click();
+    await expect(page.getByText('粘滞绑定已变化，未清除；请刷新后确认。')).toBeVisible();
+    await expect(row).toContainText('new binding');
+    expect(mutations).toEqual([{ id, expected_generation: generation }]);
+  });
+
   test('搜索过滤：按渠道名过滤列表（桩 query 生效）', async ({ page, pageErrors }) => {
     await openStickyPanel(page);
 
@@ -96,4 +149,45 @@ test.describe('粘滞会话管理面', () => {
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
+});
+
+test('截断的跨模型快照不能证明当前别名没有绑定', async ({ page }) => {
+  await loginAsAdmin(page);
+  await page.route('**/api/routing/sticky', route => route.fulfill({ json: {
+    success: true, data: { sticky: 'auto', truncated: true, total: 501, entries: [
+      { id: 'other\u001fother-model', channel_id: 'b', expires_at: 4102444800 },
+    ] },
+  } }));
+  await page.goto('/routing?tab=plugins&model=public-fixture');
+  await page.getByRole('button', { name: '会话粘滞', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '粘滞会话' });
+  await expect(dialog.getByText('已返回的部分结果中没有该模型；请搜索完整模型名再确认。')).toBeVisible();
+  await expect(dialog.getByText('该模型当前没有粘滞会话')).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: '清除该模型全部' })).toBeDisabled();
+});
+
+test('供应渠道的粘滞绑定只支持清除，不因附带账号字段而提供账号编辑或改绑', async ({ page }) => {
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (request.method() !== 'GET' && /\/api\/(routing\/sticky|.*accounts)/.test(request.url())) {
+      writes.push(request.url());
+    }
+  });
+  await page.route('**/api/routing/sticky', route => route.fulfill({ json: {
+    success: true, data: { sticky: 'auto', total: 1, entries: [{
+      id: 'session\u001fpublic-fixture',
+      channel_id: 'same-id',
+      channel_name: 'native-supply-fixture',
+      account_id: 'same-id',
+      provider_account_id: 'same-id',
+      expires_at: 4102444800,
+    }] },
+  } }));
+  await openStickyPanel(page);
+  const row = page.locator('.rs-item').filter({ hasText: 'native-supply-fixture' });
+  await expect(row).toBeVisible();
+  await expect(row.getByRole('link')).toHaveCount(0);
+  await expect(row.getByRole('button')).toHaveCount(1);
+  await expect(row.getByRole('button', { name: '清除', exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
 });

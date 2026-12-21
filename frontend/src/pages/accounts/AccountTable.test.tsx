@@ -83,6 +83,29 @@ describe('AccountTable', () => {
     // 已关联模型目录显示链接
     expect(screen.getByRole('link', { name: '查看审核模型' }).getAttribute('href'))
       .toBe('/channels?tab=plugin-accounts&account=p1&fromProvider=a2');
+    fireEvent.click(screen.getByRole('button', { name: '列设置' }));
+    expect((screen.getByRole('checkbox', { name: '显示：账号' }) as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: '显示：有效期' }));
+    expect(screen.queryByRole('columnheader', { name: '有效期' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
+    expect(screen.getByRole('columnheader', { name: '有效期' })).toBeTruthy();
+  });
+
+  it('keeps the authoritative provider order when only one account matches', () => {
+    const on = handlers();
+    const first = base({ id: 'a1', label: 'hidden first' });
+    const middle = base({ id: 'a2', label: 'visible' });
+    const last = base({ id: 'a3', label: 'hidden last' });
+    render(<AccountTable rows={[{ provider: 'CodeArts', accounts: [middle] }]}
+      orderedRows={[{ provider: 'CodeArts', accounts: [first, middle, last] }]}
+      counts={counts} pending={false} locale="zh" handlers={on}
+      loginPanelFor={() => null} unsupported={new Set()} selected={new Set()} collapsed={new Set()} />);
+    expect(screen.getByText('#2')).toBeTruthy();
+    expect(screen.queryByText('hidden first')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^上移 / }));
+    fireEvent.click(screen.getByRole('button', { name: /^下移 / }));
+    expect(on.onMove).toHaveBeenNthCalledWith(1, 'a2', -1);
+    expect(on.onMove).toHaveBeenNthCalledWith(2, 'a2', 1);
   });
 
   it('collapsing a group keeps only its band row', () => {

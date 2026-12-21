@@ -22,6 +22,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
+import { readRoutingAliasParam } from '../lib/routingAlias';
 import { formatDateTime } from '../lib/format';
 import { toMillis } from '../lib/utils';
 import { loggedChannelAttribution, type AdminRouteAttribution } from '../lib/request-log-channel';
@@ -222,11 +223,13 @@ export function RouteReplayView({
   requestId,
   onReset,
   onCopyLink,
+  onOpenAliasConfig,
 }: {
   requestId: string | number;
   /** 清空当前选中，回到「粘贴请求 ID」的回放面板（默认无入口，由页面传入）。 */
   onReset?: () => void;
   onCopyLink?: () => void;
+  onOpenAliasConfig?: (alias: string) => void;
 }): JSX.Element {
   const { t, i18n } = useTranslation();
   const [loading, setLoading] = useState(true);
@@ -397,7 +400,8 @@ export function RouteReplayView({
   const routeRows = ((): Array<{ key: string; name: string; state: string; reason: string }> => {
     const triedIndex = new Map<string, RouteReplayAttemptItem>();
     details.forEach((a) => {
-      const key = a.channel_id || a.channel_name || '';
+      // Candidate rows are keyed by channel ID; a display name can equal another channel's ID.
+      const key = a.channel_id;
       if (key) triedIndex.set(key, a);
     });
     const rows = candidates.map((c) => {
@@ -418,6 +422,9 @@ export function RouteReplayView({
 
   /** 折叠的「其他候选」：A2A 只先露 2 条 + 折叠其余 */
   const ROUTE_ROWS_VISIBLE = 6;
+  // Only the captured client name is a safe link back to today's configuration.
+  const originAlias = typeof snap?.origin_model === 'string'
+    ? readRoutingAliasParam(new URLSearchParams({ model: snap.origin_model })).alias : '';
 
   return (
     <div className="rr-root">
@@ -438,8 +445,10 @@ export function RouteReplayView({
             ) : null}
           </div>
         </div>
-        {onReset || onCopyLink ? (
+        {onReset || onCopyLink || (onOpenAliasConfig && originAlias) ? (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {onOpenAliasConfig && originAlias && <button type="button" className="btn btn-outline btn-sm"
+              onClick={() => onOpenAliasConfig(originAlias)}>{t('查看此别名的当前路由')}</button>}
             {onCopyLink ? (
               <button type="button" className="btn btn-outline btn-sm" onClick={onCopyLink}>
                 {t('复制回放链接')}

@@ -20,7 +20,7 @@ test.describe('网络代理', () => {
     await loginAsAdmin(page, { sessions: [] });
     await page.goto('/routing?tab=proxy');
     await expect(page.getByRole('heading', { name: '路由网络', level: 1 })).toBeVisible();
-    await expect(page.getByRole('tab', { name: '网络代理' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('button', { name: '网络代理' })).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('.proxy-panel-desc')).toBeVisible();
     await expect(page.locator('.proxy-toolbar')).toBeVisible();
   });

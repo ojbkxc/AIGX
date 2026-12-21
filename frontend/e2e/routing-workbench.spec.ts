@@ -199,3 +199,14 @@ test('全局保护入口打开现有的失败保护，不写路由设置', async
   await expect(page.getByText('失败退避', { exact: true }).first()).toBeVisible();
   expect(writes).toEqual([]);
 });
+
+test('离开插件路由不携带旧账号草稿提示，浏览器后退恢复原别名链接', async ({ page }) => {
+  await loginAsAdmin(page);
+  const target = '/routing?tab=plugins&model=public-alias&channel=fixture-channel&from=settings';
+  await page.goto(target);
+  await page.getByRole('tab', { name: '路由配置', exact: true }).click();
+  await expect(page).toHaveURL(current => current.pathname === '/routing' && current.search === '?from=settings');
+  await page.goBack();
+  await expect(page).toHaveURL(current => current.pathname + current.search === target);
+  await expect(page.getByRole('button', { name: '插件路由', exact: true })).toHaveAttribute('aria-current', 'page');
+});

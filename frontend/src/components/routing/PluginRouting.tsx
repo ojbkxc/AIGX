@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import { PLUGIN_SOURCE_ID, PLUGIN_SOURCE_VERSION } from '../../api/pluginPreview';
@@ -7,6 +7,8 @@ import { request, readNetwork, readImpact, type DraftRoute, type RouteImpact, ob
 import AdvancedPluginRouting, {type AdvancedAdapter} from './AdvancedPluginRouting';
 import RouteHistory from './PluginRouteHistory';
 import RouteImpactModels from './PluginRouteImpactModels';
+import { uniqueRoutingAlias } from '../../lib/routingAlias';
+import type { RoutingOverviewSnapshot } from '../../pages/routing/PluginsRoutingView';
 import './PluginRouting.css';
 
 type Editor = { id: string; name: string; revision: number; mode: NetworkChannel['mode']; accounts: AccountLine[] };
@@ -17,7 +19,13 @@ function fromChannel(c: NetworkChannel): Editor {
   return { id: c.channel_id, name: c.name, revision: c.revision, mode: c.mode, accounts: c.accounts.map(({account_id,role,priority,weight,available}) => ({account_id,role,priority,weight,available})) };
 }
 
-export default function PluginRouting({model, onModel, advanced}: {model: string; onModel: (value: string) => void; advanced?: AdvancedAdapter}) {
+export default function PluginRouting({ model, onModel, advanced, renderOverview, onOpenStickyOverview }: {
+  model: string;
+  onModel: (value: string) => void;
+  advanced?: AdvancedAdapter;
+  onOpenStickyOverview?: () => void;
+  renderOverview?: (snapshot: RoutingOverviewSnapshot & { alias: string }) => ReactNode;
+}) {
   const { t } = useTranslation();
   const [network, setNetwork] = useState<RouteNetwork | null>(null);
   const [labels, setLabels] = useState<Map<string,string>>(new Map());
@@ -74,7 +82,7 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
   const patch = (id:string, values:Partial<AccountLine>) => setEditor(old => old && ({...old,accounts:old.accounts.map(a => a.account_id === id ? {...a,...values} : a)}));
   const historyChannel = network?.channels.find(c => c.channel_id === historyId);
   const groups = network?.models ?? [];
-  const selected = groups.find(group => group.public_model === (model || groups[0]?.public_model));
+  const selected = uniqueRoutingAlias(groups, model || groups[0]?.public_model || '', group => group.public_model);
   const matched = selected?.candidates ?? [];
   // The incoming account only provides visual context, never an editor default.
   const focusedCatalog = model && originCatalog && params.getAll('fromCatalog').length === 1
@@ -115,19 +123,21 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
   };
 
   return <section className="pr-work" aria-label={t('插件路由')}>
-    <AdvancedPluginRouting adapter={advanced}/>
+    {network && renderOverview?.({ network, labels, labelsUnavailable: unavailable,
+      alias: selected?.public_model ?? model ?? '' })}
+    <AdvancedPluginRouting adapter={advanced} onOpenStickyOverview={onOpenStickyOverview} />
     <div className="pr-head"><h2>{t('插件路由')}</h2><Button variant="outline" size="sm" disabled={!!editor || busy || (!!historyId && !!network)} onClick={() => setReload(x => x + 1)}>{t('刷新路由网络')}</Button></div>
     {notice && <p role="status">{t(notice)}</p>}
     {!network && !notice && <p role="status">{t('加载中…')}</p>}
     {network && <>
       <p>{t('按已保存配置')} · {t('路由快照版本')} {network.route_version} · {t('隔离执行器')}：{network.runner_ready ? t('已就绪') : t('未就绪')}</p>
       <div className="pr-layout"><section><h3>{t('逐模型候选与排除原因')}</h3>
-        <label>{t('统一模型别名')}<select value={model || groups[0]?.public_model || ''} onChange={e => onModel(e.target.value)}>
+        <label>{t('统一模型别名')}<select value={selected?.public_model ?? (model || '')} onChange={e => onModel(e.target.value)}>
           {model && !selected && <option value={model}>{model}</option>}
           {groups.map(g => <option key={g.public_model}>{g.public_model}</option>)}
         </select></label>
-        {focusedCatalog && <p className="pr-return-link">
-          <Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts', account:focusedCatalog, model})}`}>{t('返回来源账号的模型')}</Link>
+        {focusedCatalog && selected && <p className="pr-return-link">
+          <Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts', account:focusedCatalog, model:selected.public_model})}`}>{t('返回来源账号的模型')}</Link>
         </p>}
         {!selected ? <p>{t('没有与此别名匹配的已审核模型。')}</p> : [true,false].map(ok => <div key={String(ok)}>
           <h4>{ok ? t('可参与路由') : t('已排除')} ({matched.filter(c => c.eligible === ok).length})</h4>
@@ -138,7 +148,7 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
             {' · '}{c.plugin_id}@{c.plugin_version}<br/>
             <small title={c.account_id}>{t('账号')}：{labels.get(c.account_id) ?? c.account_id} · {c.channel_name || t('未绑定渠道')}</small>
             {c.account_id === focusedCatalog && <span> · {t('来源账号')}</span>}
-            {labels.has(c.account_id) && <div><Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts',account:c.account_id})}`}>{t('查看此账号的模型')}</Link>{' · '}<Link to={`/channels/checkins?${new URLSearchParams({account:c.account_id})}`}>{t('签到记录')}</Link></div>}
+            {selected && labels.has(c.account_id) && <div><Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts',account:c.account_id,model:selected.public_model})}`}>{t('查看此账号的模型')}</Link>{' · '}<Link to={`/channels/checkins?${new URLSearchParams({tab:'records',account:c.account_id})}`}>{t('签到记录')}</Link></div>}
             {c.role && <div className="pr-candidate-meta">{t('优先级')} {c.priority} · {t('权重')} {c.weight}</div>}
             {!ok && <div className="pr-candidate-reason">{t(routeReasonText(c.reason))} <code>{c.reason}</code></div>}
           </li>)}</ul>

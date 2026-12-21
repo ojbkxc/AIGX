@@ -25,12 +25,19 @@ import {
   summarizeNetwork,
   type ModelRoutingSummary,
 } from './pluginsRoutingData';
+import { uniqueRoutingAlias } from '../../lib/routingAlias';
 import './PluginsRoutingView.css';
 
 type Status = 'loading' | 'error' | 'ready';
 
 /** 账号标签的可见性判定与 PluginRouting 同一口径（pre_enrolled + 合法来源锁）。 */
 const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export type RoutingOverviewSnapshot = {
+  network: RouteNetwork;
+  labels: ReadonlyMap<string, string>;
+  labelsUnavailable: boolean;
+};
 
 export default function PluginsRoutingView({ reloadSignal = 0 }: { reloadSignal?: number }) {
   const { t } = useTranslation();
@@ -39,15 +46,12 @@ export default function PluginsRoutingView({ reloadSignal = 0 }: { reloadSignal?
   const [labels, setLabels] = useState<Map<string, string>>(new Map());
   const [labelsUnavailable, setLabelsUnavailable] = useState(false);
   const [reload, setReload] = useState(0);
-  const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState<string>('');
-  const searchId = useId();
-  const listId = useId();
 
   useEffect(() => {
     const ac = new AbortController();
     setStatus('loading');
     setNetwork(null);
+    setLabels(new Map());
     setLabelsUnavailable(false);
     request(ac.signal, '/api/plugins/route-network').then(readNetwork).then((n) => {
       if (!ac.signal.aborted) { setNetwork(n); setStatus('ready'); }
@@ -67,16 +71,12 @@ export default function PluginsRoutingView({ reloadSignal = 0 }: { reloadSignal?
     return () => ac.abort();
   }, [reload, reloadSignal]);
 
-  const summary = useMemo(() => (network ? summarizeNetwork(network) : null), [network]);
-  const visible = useMemo(() => (summary ? filterModels(summary.models, query) : []), [summary, query]);
-  const current = visible.find((m) => m.publicModel === selected) ?? visible[0] ?? null;
-
   const refresh = useCallback(() => setReload((x) => x + 1), []);
 
   if (status === 'loading') {
     return <section className="prv" aria-label={t('插件路由一览')}><p role="status">{t('加载中…')}</p></section>;
   }
-  if (status === 'error' || !summary) {
+  if (status === 'error' || !network) {
     return <section className="prv" aria-label={t('插件路由一览')}>
       <div className="prv-head"><h3>{t('插件路由一览')}</h3>
         <Button variant="outline" size="sm" onClick={refresh}><RefreshCw size={13} /> {t('重试')}</Button></div>
@@ -84,6 +84,29 @@ export default function PluginsRoutingView({ reloadSignal = 0 }: { reloadSignal?
     </section>;
   }
 
+  return <PluginsRoutingOverview network={network} labels={labels} labelsUnavailable={labelsUnavailable}
+    onRefresh={refresh} />;
+}
+
+/** The editor and overview consume the same saved snapshot in the routing workspace. */
+export function PluginsRoutingOverview({
+  network, labels, labelsUnavailable, alias, onAlias, onRefresh,
+}: RoutingOverviewSnapshot & {
+  alias?: string;
+  onAlias?: (alias: string) => void;
+  onRefresh?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [query, setQuery] = useState('');
+  const [localAlias, setLocalAlias] = useState('');
+  const searchId = useId();
+  const listId = useId();
+  const summary = useMemo(() => summarizeNetwork(network), [network]);
+  const visible = useMemo(() => filterModels(summary.models, query), [summary, query]);
+  const selected = alias ?? localAlias;
+  const current = selected
+    ? uniqueRoutingAlias(summary.models, selected, row => row.publicModel)
+    : visible[0];
   return <section className="prv" aria-label={t('插件路由一览')}>
     <div className="prv-head">
       <div>
@@ -95,9 +118,9 @@ export default function PluginsRoutingView({ reloadSignal = 0 }: { reloadSignal?
           {summary.lostModels > 0 && <span className="prv-warn"> · {t('全部线路被排除')} {summary.lostModels}</span>}
         </p>
       </div>
-      <Button variant="outline" size="sm" onClick={refresh} aria-label={t('刷新插件路由一览')}>
+      {onRefresh && <Button variant="outline" size="sm" onClick={onRefresh} aria-label={t('刷新插件路由一览')}>
         <RefreshCw size={13} /> {t('刷新')}
-      </Button>
+      </Button>}
     </div>
 
     {labelsUnavailable && <p className="prv-note">{t('无法读取账号名称，账号按 ID 显示。')}</p>}
@@ -114,7 +137,7 @@ export default function PluginsRoutingView({ reloadSignal = 0 }: { reloadSignal?
           : <ul id={listId} className="prv-list" aria-label={t('模型别名')}>
             {visible.map((m) => <li key={m.publicModel}>
               <button type="button" className={`prv-item${m.publicModel === current?.publicModel ? ' is-on' : ''}`}
-                aria-current={m.publicModel === current?.publicModel || undefined} onClick={() => setSelected(m.publicModel)}
+                aria-current={m.publicModel === current?.publicModel || undefined} onClick={() => onAlias ? onAlias(m.publicModel) : setLocalAlias(m.publicModel)}
                 title={m.publicModel}>
                 <span className="prv-item-name">{m.publicModel}</span>
                 {m.lostAll && <span className="prv-badge is-bad" title={t('全部线路被排除')}><AlertTriangle size={12} /></span>}
@@ -126,7 +149,9 @@ export default function PluginsRoutingView({ reloadSignal = 0 }: { reloadSignal?
           </ul>}
       </div>
       <div className="prv-detail" aria-live="polite">
-        {current ? <ModelDetail model={current} labels={labels} /> : <p className="prv-note">{t('尚未配置插件路由。')}</p>}
+        {current ? <ModelDetail model={current} labels={labels} /> : <p className="prv-note">
+          {selected ? t('此别名不在当前路由快照中。') : t('尚未配置插件路由。')}
+        </p>}
       </div>
     </div>
   </section>;

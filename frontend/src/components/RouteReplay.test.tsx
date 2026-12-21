@@ -34,11 +34,11 @@ const attempt = (fields: Partial<RouteReplayAttemptItem>): RouteReplayAttemptIte
   ...fields,
 });
 
-function open(snapshot: RouteReplaySnapshot) {
+function open(snapshot: RouteReplaySnapshot, onOpenAliasConfig?: (alias: string) => void) {
   apiMock.getRouteReplay.mockResolvedValue({ success: true, data: snapshot });
   return render(
     <I18nextProvider i18n={testI18n}>
-      <RouteReplayView requestId="req-1" />
+      <RouteReplayView requestId="req-1" onOpenAliasConfig={onOpenAliasConfig} />
     </I18nextProvider>,
   );
 }
@@ -85,6 +85,22 @@ describe('历史请求摘要', () => {
     expect(screen.queryByText('成功')).toBeNull();
   });
 
+  it('不会将只有同名显示名的尝试归到候选渠道 ID 上', async () => {
+    open({
+      candidate_channels: ['candidate-42', 'actual-id'],
+      attempt_details: [
+        attempt({ index: 1, channel_id: '', channel_name: 'candidate-42', status: 503, error: 'other failure' }),
+        attempt({ index: 2, channel_id: 'actual-id', channel_name: 'candidate-42', status: 429 }),
+      ],
+    });
+    fireEvent.click(await screen.findByText('查看已保存的路由明细'));
+    const table = within(screen.getByRole('table', { name: '选路情况' }));
+    const unmatched = table.getByText('candidate-42').closest('[role=row]')!;
+    expect(unmatched.textContent).toContain('未记录尝试');
+    expect(unmatched.textContent).not.toContain('other failure');
+    expect(table.getByText('actual-id').closest('[role=row]')?.textContent).toContain('尝试失败');
+  });
+
   it('只显示已保存的失败轮次；部分截断且无状态码时不补猜 HTTP 状态', async () => {
     open({
       status_code: 503,
@@ -125,4 +141,13 @@ describe('历史请求摘要', () => {
     expect(screen.queryByText('查看已保存的路由明细')).toBeNull();
     expect(apiMock.getRoutingWorkspace).not.toHaveBeenCalled();
   });
+});
+
+it('links routing configuration to the original client alias, not the rewritten model', async () => {
+  const openAlias = vi.fn();
+  open({ origin_model: 'public-alias', model: 'upstream/model-a', status_code: 200, candidate_channels: ['recorded-candidate'] }, openAlias);
+  fireEvent.click(await screen.findByRole('button', { name: '查看此别名的当前路由' }));
+  expect(openAlias).toHaveBeenCalledTimes(1);
+  expect(openAlias).toHaveBeenCalledWith('public-alias');
+  expect(apiMock.getRoutingWorkspace).not.toHaveBeenCalled();
 });

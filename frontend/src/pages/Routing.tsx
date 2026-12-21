@@ -50,7 +50,7 @@ import {
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Badge, Button, Loading, Switch } from '../components/ui';
+import { Badge, Button, Loading, Modal, Switch } from '../components/ui';
 import RouteReplayPanel, { RouteReplayView } from '../components/RouteReplay';
 import RouteSticky from '../components/RouteSticky';
 import RoutingPanel from '../components/RoutingPanel';
@@ -66,10 +66,12 @@ import SpecialHits from '../components/routing/special/SpecialHits';
 import ImageCompatPanel from '../components/ImageCompatPanel';
 import PluginRouting from '../components/routing/PluginRouting';
 // #7：插件路由只读一览（最近一次路由快照的逐别名候选 / 排除原因），编辑仍走 PluginRouting。
-import PluginsRoutingView from './routing/PluginsRoutingView';
+import { PluginsRoutingOverview } from './routing/PluginsRoutingView';
+import { readRoutingAliasParam, routingAliasKey, uniqueRoutingAlias } from '../lib/routingAlias';
 import ProxyPool from './ProxyPool';
 import RoutingConfigView, { type RoutingConfigViewProps } from './routing/RoutingConfigView';
 import ParallelRequestsPanel from './routing/ParallelRequestsPanel';
+import RoutingDraftDialog from './routing/RoutingDraftDialog';
 import {
   EMPTY_NEEDS,
   EMPTY_SCOPE,
@@ -93,7 +95,7 @@ import '../components/routing/RoutingShell.css';
 
 /** 顶部模式分段（对齐 Agent2API：路由配置 / 请求回放） */
 type RoutingMode = 'config' | 'replay' | 'plugins' | 'proxy';
-const ROUTING_MODES = ['config', 'replay', 'plugins', 'proxy'] as const;
+const ROUTING_MODES = ['config', 'replay'] as const;
 
 // request identifies the exact retained entry; this marker is only for the
 // two no-selection views and never belongs in a copied request link.
@@ -196,7 +198,11 @@ export default function Routing(): JSX.Element {
     query.delete('request');
     query.delete(REPLAY_VIEW_PARAM);
     if (['plugins', 'proxy'].includes(query.get('tab') ?? '')) query.delete('tab');
-    if (new URLSearchParams(location.search).get('tab') === 'plugins') query.delete('model');
+    if (new URLSearchParams(location.search).get('tab') === 'plugins' && next !== 'plugins') {
+      // These are exact plugin-editor hints, not defaults for a later manual visit.
+      // Browser Back keeps the original address, so explicit history still restores them.
+      for (const key of ['model', 'account', 'channel', 'fromCatalog']) query.delete(key);
+    }
     if (next === 'proxy' || next === 'plugins') query.set('tab', next);
     if (next === 'request' && id) query.set('request', id);
     if (next === 'latest' || next === 'choose') query.set(REPLAY_VIEW_PARAM, next);
@@ -227,7 +233,8 @@ export default function Routing(): JSX.Element {
   const workspaceId = useId();
   const [baseStrategyOpened, setBaseStrategyOpened] = useState(false);
   const baseStrategyRef = useRef<HTMLDetailsElement>(null);
-  const [stickyOpened, setStickyOpened] = useState(false);
+  const [stickyScope, setStickyScope] = useState<string | null>(null);
+  const [stickyConfirmOpen, setStickyConfirmOpen] = useState(false);
   const choosePanel = (next: ConfigPanel): void => {
     setVisitedPanels((previous) => previous.has(next) ? previous : new Set([...previous, next]));
     setPanel(next);
@@ -311,11 +318,10 @@ export default function Routing(): JSX.Element {
   /** 错误处理草稿状态；切页内区块保持已打开的编辑器。 */
   const [errorsDirty, setErrorsDirty] = useState(false);
   /** rail 头「新增」按钮的落点：把焦点交给 rail 底部的模型档案输入框 */
-  const addModelRef = useRef<HTMLInputElement | null>(null);
 
   // 层选择
   const [layerSel, setLayerSel] = useState<LayerSel>('global');
-  const [newModel, setNewModel] = useState('');
+  const [showCreateDraft, setShowCreateDraft] = useState(false);
   /** rail 点中的路由组（对齐 A2A：点是条目 → 右侧只展开那一个组） */
   const [groupSel, setGroupSel] = useState('');
 
@@ -612,14 +618,6 @@ export default function Routing(): JSX.Element {
   const visibleModels = modelNames.filter((name) => name.toLocaleLowerCase().includes(railQuery));
   const visibleGroups = (profiles?.groups ?? EMPTY_GROUPS).filter((group) =>
     [group.name, group.id, group.model].some((value) => value?.toLocaleLowerCase().includes(railQuery)));
-  const focusAddModel = (): void => {
-    if (railOpen) {
-      addModelRef.current?.focus();
-      return;
-    }
-    setRailOpen(true);
-    window.requestAnimationFrame(() => addModelRef.current?.focus());
-  };
 
   /**
    * 回放左栏的筛选候选：只取这一页里出现过的模型（A2A 的候选清单同样是
@@ -679,19 +677,6 @@ export default function Routing(): JSX.Element {
     () => new Map(savedProfiles?.groups.map((group) => [group.id, group] as const)),
     [savedProfiles?.groups],
   );
-
-  /** 粘滞会话卡片在配置视图底部，页头「会话粘滞」用它定位（A2A 是弹窗，AIGX 无弹窗体系） */
-  const stickyRef = useRef<HTMLDivElement | null>(null);
-  const scrollToSticky = (): void => {
-    setStickyOpened(true);
-    setMode('config');
-    setPanel('global');
-    setLayerSel('global');
-    window.requestAnimationFrame(() => {
-      stickyRef.current?.focus({ preventScroll: true });
-      stickyRef.current?.scrollIntoView?.({ block: 'start' });
-    });
-  };
 
   const openBaseStrategy = useCallback((): void => {
     setPanel('global');
@@ -847,21 +832,36 @@ export default function Routing(): JSX.Element {
     setProfiles({ ...profiles, models: { ...profiles.models, [name]: next } });
   };
 
-  const addModel = (): void => {
-    const name = newModel.trim();
-    if (!profiles || !name) return;
-    if (profiles.models[name]) {
+  const addModelDraft = (name: string): boolean => {
+    if (!profiles || loading || savingProfiles || profileConflict) return false;
+    if (modelNames.some(alias => routingAliasKey(alias) === routingAliasKey(name))) {
       addToast(t('该模型名已存在档案'), 'error');
-      return;
+      return false;
     }
     if (modelNames.length >= ROUTING_CAPS.MAX_MODELS) {
       addToast(t('模型档案数已达上限 {{cap}}', { cap: ROUTING_CAPS.MAX_MODELS }), 'error');
-      return;
+      return false;
     }
     setProfiles({ ...profiles, models: { ...profiles.models, [name]: emptyProfile() } });
-    setNewModel('');
     setRailSearch('');
+    choosePanel('global');
     setLayerSel(`m:${name}`);
+    return true;
+  };
+
+  const addGroupDraft = (group: RoutingGroup): boolean => {
+    if (!profiles || loading || savingProfiles || profileConflict) return false;
+    if (profiles.groups.length >= ROUTING_CAPS.MAX_GROUPS ||
+        profiles.groups.some(item => routingAliasKey(item.id) === routingAliasKey(group.id))) {
+      addToast(t('路由组已存在或达到数量上限。'), 'error');
+      return false;
+    }
+    patchGroupList([...profiles.groups, group]);
+    setRailSearch('');
+    choosePanel('group');
+    setLayerSel('groups');
+    setGroupSel(group.id);
+    return true;
   };
 
   const removeModel = (name: string): void => {
@@ -1187,7 +1187,7 @@ export default function Routing(): JSX.Element {
     showWorkspace, setShowWorkspace,
     copyJson, reloadWithConfirm, saveProfiles, toggleEnabled, reviewRollback,
     loadQueue, runPreview,
-    openBaseStrategy, scrollToSticky, choosePanel,
+    openBaseStrategy, choosePanel,
     removeModel, toggleProviderPrefixed,
     providerBalanceOrder: profiles?.provider_balance_order,
     onProviderBalanceOrder: (next) => {
@@ -1375,6 +1375,13 @@ export default function Routing(): JSX.Element {
             requestId={replayId}
             onReset={() => writeRoutingLocation('choose')}
             onCopyLink={() => void copyReplayLink(replayId)}
+            onOpenAliasConfig={alias => {
+              const selected = uniqueRoutingAlias(modelNames, alias, name => name);
+              choosePanel('global');
+              setLayerSel(selected ? `m:${selected}` : 'global');
+              setMode('config');
+              if (!selected) addToast(t('未找到此别名的独立配置，已打开全局默认规则。'), 'warning');
+            }}
           />
         ) : (
           <RouteReplayPanel
@@ -1387,6 +1394,14 @@ export default function Routing(): JSX.Element {
       </section>
     </div>
   );
+
+  const { alias: routeAlias, ambiguous: ambiguousRouteAlias } = readRoutingAliasParam(params);
+  const pickPluginAlias = (model: string): void => {
+    const q = new URLSearchParams(location.search);
+    if (model) q.set('model', model); else q.delete('model');
+    q.delete('fromCatalog');
+    navigate({ pathname: location.pathname, search: q.toString(), hash: location.hash }, { replace: true });
+  };
 
   return (
     <div>
@@ -1409,7 +1424,7 @@ export default function Routing(): JSX.Element {
           onKeyDown={(event) => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
             event.preventDefault();
-            const index = ROUTING_MODES.indexOf(mode);
+            const index = ROUTING_MODES.indexOf(mode === 'replay' ? 'replay' : 'config');
             const step = event.key === 'ArrowRight' ? 1 : -1;
             const next = event.key === 'Home' ? ROUTING_MODES[0]
               : event.key === 'End' ? ROUTING_MODES[ROUTING_MODES.length - 1]
@@ -1421,12 +1436,12 @@ export default function Routing(): JSX.Element {
           <button
             type="button"
             role="tab"
-            aria-selected={mode === 'config'}
+            aria-selected={mode !== 'replay'}
             aria-controls={`${workspaceId}-config`}
             id={`${workspaceId}-tab-config`}
             data-routing-tab="config"
-            tabIndex={mode === 'config' ? 0 : -1}
-            className={`rt-mode-btn${mode === 'config' ? ' is-on' : ''}`}
+            tabIndex={mode !== 'replay' ? 0 : -1}
+            className={`rt-mode-btn${mode !== 'replay' ? ' is-on' : ''}`}
             onClick={() => setMode('config')}
           >
             <SlidersHorizontal size={14} aria-hidden="true" /> {t('路由配置')}
@@ -1447,24 +1462,7 @@ export default function Routing(): JSX.Element {
           >
             <History size={14} aria-hidden="true" /> {t('请求回放')}
           </button>
-          <button type="button" role="tab" aria-selected={mode === 'plugins'} aria-controls={`${workspaceId}-plugins`}
-            id={`${workspaceId}-tab-plugins`} data-routing-tab="plugins" tabIndex={mode === 'plugins' ? 0 : -1}
-            className={`rt-mode-btn${mode === 'plugins' ? ' is-on' : ''}`} onClick={() => setMode('plugins')}>
-            {t('插件路由')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'proxy'}
-            aria-controls={`${workspaceId}-proxy`}
-            id={`${workspaceId}-tab-proxy`}
-            data-routing-tab="proxy"
-            tabIndex={mode === 'proxy' ? 0 : -1}
-            className={`rt-mode-btn${mode === 'proxy' ? ' is-on' : ''}`}
-            onClick={() => setMode('proxy')}
-          >
-            <Globe size={14} aria-hidden="true" /> {t('网络代理')}
-          </button>
+
         </div>
 
         <span className="rt-pagebar-policy">
@@ -1485,6 +1483,10 @@ export default function Routing(): JSX.Element {
               <ScrollText size={13} /> {t('请求日志')}
             </Button>
           ) : null}
+          {mode !== 'proxy' && <Button variant="outline" size="sm" disabled={mode === 'plugins' && ambiguousRouteAlias}
+            onClick={() => setStickyScope(mode === 'plugins' ? routeAlias : mode === 'replay' ? replayModel : modelKey ?? '')}>
+            {t('会话粘滞')}
+          </Button>}
           {mode === 'replay' || canvasActive ? (
             <Button variant="outline" size="sm" onClick={reloadWithConfirm} disabled={mode === 'replay' ? replayLoading : loading || savingProfiles || enabledBusy || queueLoading || pvLoading}>
               <RefreshCw size={13} /> {mode === 'replay' ? t('刷新') : t('重新读取')}
@@ -1493,34 +1495,33 @@ export default function Routing(): JSX.Element {
         </div>
       </div>
 
+      {mode !== 'replay' && <nav aria-label={t('路由工作区')} className="rt-workspace-extensions">
+        <Button variant="ghost" size="sm" aria-current={mode === 'plugins' ? 'page' : undefined}
+          onClick={() => setMode('plugins')}>{t('插件路由')}</Button>
+        <Button variant="ghost" size="sm" aria-current={mode === 'proxy' ? 'page' : undefined}
+          onClick={() => setMode('proxy')}><Globe size={14} aria-hidden="true" /> {t('网络代理')}</Button>
+      </nav>}
       </header>
 
       {mode === 'config' && error ? <div className="error-message" role="alert">{error}</div> : null}
-      <div id={`${workspaceId}-plugins`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-plugins`} hidden={mode !== 'plugins'}>
-        {(mode === 'plugins' || pluginVisited) && <>
-          {/* 只读一览（对齐 A2A 路由页「左栏别名 → 右看候选」的读法）：先给全貌，再把编辑交给下面的草稿工作台。 */}
-          <PluginsRoutingView />
-          <PluginRouting model={params.get('model') ?? ''} onModel={model => {
-            const q = new URLSearchParams(location.search);
-            if (model) q.set('model', model); else q.delete('model');
-            q.delete('fromCatalog');
-            navigate({ pathname: location.pathname, search: q.toString(), hash: location.hash }, { replace: true });
-          }} />
-        </>}
-      </div>
-      <div id={`${workspaceId}-proxy`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-proxy`} hidden={mode !== 'proxy'}>
-        {mode === 'proxy' ? <ProxyPool /> : null}
-      </div>
       <div id={`${workspaceId}-replay`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-replay`} hidden={mode !== 'replay'}>
         {mode === 'replay' ? replayView : null}
       </div>
-      <div
-        id={`${workspaceId}-config`}
-        className="routing-config-view"
-        role="tabpanel"
-        aria-labelledby={`${workspaceId}-tab-config`}
-        hidden={mode !== 'config'}
-      >
+      <div id={`${workspaceId}-config`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-config`} hidden={mode === 'replay'}>
+      <div hidden={mode !== 'plugins'}>
+        {(mode === 'plugins' || pluginVisited) && <>
+          {ambiguousRouteAlias ? <div role="alert" className="rt-notice rt-notice-warn">
+            <p>{t('路由链接中的模型别名无效或不唯一。未选择模型。')}</p>
+            <Button variant="outline" size="sm" onClick={() => pickPluginAlias('')}>{t('清除别名筛选')}</Button>
+          </div> : <PluginRouting model={routeAlias} onModel={pickPluginAlias} onOpenStickyOverview={() => setStickyScope(routeAlias)} renderOverview={snapshot => (
+            <PluginsRoutingOverview {...snapshot} onAlias={pickPluginAlias} />
+          )} />}
+        </>}
+      </div>
+      <div hidden={mode !== 'proxy'}>
+        {mode === 'proxy' ? <ProxyPool /> : null}
+      </div>
+      <div className="routing-config-view" hidden={mode !== 'config'}>
       {/* 画布外壳（对齐 A2A RoutingConfigShell）：账号路由带点阵底 + 连线层；
           特殊请求路由 / 错误处理走 plain —— 去点阵、不挂连线层 */}
       {loading && !policy ? <Loading text={t('读取路由配置')} /> : (
@@ -1538,7 +1539,8 @@ export default function Routing(): JSX.Element {
               className="rt-rail-add-btn"
               title={t('新增路由配置')}
               aria-label={t('新增路由配置')}
-              onClick={focusAddModel}
+              disabled={!profiles || loading || profileConflict || savingProfiles}
+              onClick={() => setShowCreateDraft(true)}
             >
               <Plus size={13} />
             </Button>
@@ -1682,24 +1684,7 @@ export default function Routing(): JSX.Element {
             ))}
 
             </div>
-            <div className="rt-rail-add">
-              <input
-                ref={addModelRef}
-                className="form-input"
-                placeholder={t('新增模型档案名')}
-                value={newModel}
-                onChange={(e) => setNewModel(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') { addModel(); setPanel('global'); } }}
-              />
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => { addModel(); setPanel('global'); }}
-                disabled={!newModel.trim()}
-              >
-                <Plus size={13} /> {t('新增路由配置')}
-              </Button>
-            </div>
+
           </div>
         </nav>
 
@@ -1762,11 +1747,6 @@ export default function Routing(): JSX.Element {
             <summary>{t('基础策略')}</summary>
             {baseStrategyOpened ? <RoutingPanel onSaved={onBaseStrategySaved} /> : null}
           </details>
-          {stickyOpened ? (
-            <div className="rt-workspace-sticky" ref={stickyRef} tabIndex={-1} hidden={!canvasActive || layerSel !== 'global'}>
-              <RouteSticky />
-            </div>
-          ) : null}
           {visitedPanels.has('errors') ? (
             <div hidden={!panelIsActive('errors')}><RoutingErrorsPanel onDirty={setErrorsDirty} /></div>
           ) : null}
@@ -1802,6 +1782,13 @@ export default function Routing(): JSX.Element {
       </RoutingConfigShell>
       )}
       </div>
+      </div>
+      {showCreateDraft && <RoutingDraftDialog existingAliases={modelNames} existingGroups={profiles?.groups.map(group => group.id) ?? []}
+        onModel={addModelDraft} onGroup={addGroupDraft} onClose={() => setShowCreateDraft(false)} />}
+      <Modal open={stickyScope !== null} onClose={() => setStickyScope(null)} title={t('粘滞会话')}
+        size="xl" closeOnOverlayClick={false} disabledClose={stickyConfirmOpen}>
+        {stickyScope !== null && <RouteSticky initialModel={stickyScope} nested onConfirmOpen={setStickyConfirmOpen} />}
+      </Modal>
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );

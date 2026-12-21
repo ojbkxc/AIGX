@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import CheckinCalendarWindow from './CheckinCalendarWindow';
+import CheckinCalendarWindow, { pauseCheckinCalendarWindow } from './CheckinCalendarWindow';
 
 vi.mock('react-i18next', () => ({useTranslation:()=>({t:(key:string)=>key,i18n:{resolvedLanguage:'en-US'}})}));
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
@@ -56,4 +56,21 @@ describe('local-calendar check-in window',()=>{
     expect(await screen.findByText('已停用每日签到时段。')).toBeTruthy();
     expect(screen.queryByText(/GMT-4/)).toBeNull();expect(fetch).toHaveBeenCalledTimes(2);expect(refresh).toHaveBeenCalledTimes(1);
   });
+});
+
+it('bulk pause sends the persisted fields with both revisions and refuses a stale target', async () => {
+  const sent: string[] = [];
+  const fetch = vi.fn(async (_: string, init: RequestInit) => {
+    sent.push(init.method ?? 'GET');
+    if (init.method === 'GET') return response(calendar);
+    expect(JSON.parse(String(init.body))).toEqual({ expected_account_revision: 6, expected_plan_revision: 7,
+      enabled: false, timezone: calendar.timezone, window: calendar.window });
+    return response({...calendar, enabled: false, plan_revision: 8, next: null}, 'disabled');
+  });
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+  await expect(pauseCheckinCalendarWindow('fixture', 6, 6, signal)).rejects.toMatchObject({status: 409});
+  expect(sent).toEqual(['GET']);
+  await expect(pauseCheckinCalendarWindow('fixture', 6, 7, signal)).resolves.toBeUndefined();
+  expect(sent).toEqual(['GET', 'GET', 'PUT']);
 });

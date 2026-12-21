@@ -47,6 +47,8 @@ import ScheduledPluginsTab from './scheduled/ScheduledPluginsTab';
 import {
   createDraftFromJob,
   createDraftFromPlugin,
+  scheduleDraftFromTemplate,
+  TASK_SCHEDULE_BYTES,
   errorMessageOf,
   filterScheduledJobs,
   formatTaskDateTime,
@@ -231,6 +233,32 @@ export function ScheduledTasksPage(): JSX.Element {
     }
     setActionOutcome(null);
     setDraft(createDraftFromPlugin(enabledPlugins[0]));
+  };
+
+  const scheduleFileRef = useRef<HTMLInputElement>(null);
+  const scheduleImportBusy = useRef(false);
+  const importSchedule = async (file?: File) => {
+    if (!file || scheduleImportBusy.current) return;
+    if (file.size > TASK_SCHEDULE_BYTES) {
+      toast(t('调度模板无效，或对应的任务插件未启用。'), 'error');
+      return;
+    }
+    scheduleImportBusy.current = true;
+    try {
+      const imported = scheduleDraftFromTemplate(await file.text(), enabledPlugins);
+      if (!mountedRef.current) return;
+      if (!imported) {
+        toast(t('调度模板无效，或对应的任务插件未启用。'), 'error');
+        return;
+      }
+      setActiveTab('jobs');
+      setActionOutcome(null);
+      setDraft(current => current ?? imported);
+    } catch {
+      if (mountedRef.current) toast(t('调度模板无效，或对应的任务插件未启用。'), 'error');
+    } finally {
+      scheduleImportBusy.current = false;
+    }
   };
 
   const openConfigure = (job: TaskJob) => {
@@ -456,6 +484,14 @@ export function ScheduledTasksPage(): JSX.Element {
                 </select>
               ) : null}
               <Button size="sm" onClick={openNewJob}>{t('新建任务')}</Button>
+              <input ref={scheduleFileRef} type="file" accept=".json,application/json" hidden
+                onChange={event => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = '';
+                  void importSchedule(file);
+                }} />
+              <Button size="sm" variant="outline" disabled={enabledPlugins.length === 0}
+                onClick={() => scheduleFileRef.current?.click()}>{t('导入调度模板')}</Button>
             </>
           ) : (
             <>
@@ -539,6 +575,7 @@ export function ScheduledTasksPage(): JSX.Element {
           query={pluginQuery}
           jobCounts={jobCounts}
           onCreateJob={openCreateForPlugin}
+          onViewJobs={pluginId => { setSearch(''); setPluginFilter(pluginId); setActiveTab('jobs'); }}
           onRefresh={() => void load()}
         />
       )}

@@ -1,6 +1,7 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import PluginsRoutingView from './PluginsRoutingView';
+import PluginsRoutingView, { PluginsRoutingOverview } from './PluginsRoutingView';
+import { readNetwork } from '../../api/pluginRouteNetwork';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -71,4 +72,22 @@ describe('PluginsRoutingView', () => {
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByText('重试')).toBeTruthy();
   });
+});
+
+it('controlled overview follows the selected alias and does not guess a replacement', () => {
+  const network = readNetwork({ network: {
+    ...base, models: [
+      { public_model: 'alpha', candidates: [candidate({ public_model: 'alpha' })] },
+      { public_model: 'beta', candidates: [candidate({ public_model: 'beta' })] },
+    ],
+  } });
+  const onAlias = vi.fn();
+  const props = { network, labels: new Map(), labelsUnavailable: false, onAlias };
+  const { rerender } = render(<PluginsRoutingOverview {...props} alias="BETA" />);
+  expect(screen.getByRole('heading', { name: 'beta' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /alpha/ }));
+  expect(onAlias).toHaveBeenCalledWith('alpha');
+  rerender(<PluginsRoutingOverview {...props} alias="removed" />);
+  expect(screen.queryByRole('heading', { name: 'alpha' })).toBeNull();
+  expect(screen.getByText('此别名不在当前路由快照中。')).toBeTruthy();
 });

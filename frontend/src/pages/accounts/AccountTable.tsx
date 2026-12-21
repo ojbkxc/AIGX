@@ -1,8 +1,11 @@
 import { useTranslation } from 'react-i18next';
-import { Fragment, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from 'lucide-react';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
+import TableColumnSettings from '../../components/ui/TableColumnSettings';
+import { tableColcfgKey } from '../../lib/storage-keys';
+import { applyTableColumns, readTableColumns, resetTableColumns, writeTableColumns, type TableColumnItem } from '../../lib/tableColumns';
 import Switch from '../../components/ui/Switch';
 import PluginDetailLink from '../../components/plugins/PluginDetailLink';
 import { accountStatusLabel, dispatchReasonLabel } from '../../lib/pluginStatus';
@@ -31,6 +34,14 @@ export const ACCOUNT_TABLE_COLUMNS = [
   { key: 'actions', label: '操作' },
 ] as const;
 
+const columnKey = tableColcfgKey('plugin-provider-accounts');
+const columnDefs = ACCOUNT_TABLE_COLUMNS.map(column => ({
+  ...column,
+  locked: ['pick', 'account', 'status', 'actions'].includes(column.key),
+  align: column.key === 'actions' ? 'right' as const : 'left' as const,
+}));
+type ColumnKey = typeof ACCOUNT_TABLE_COLUMNS[number]['key'];
+
 export type RowActionHandlers = {
   onLogin: (account: Account) => void;
   onRenew: (account: Account) => void;
@@ -51,7 +62,7 @@ function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpirySta
 }
 
 function AccountTableRow({
-  account, rank, groupSize, pending, locale, on, selected, loginPanel,
+  account, rank, groupSize, pending, locale, on, selected, loginPanel, columns,
 }: {
   account: Account;
   rank: number;
@@ -61,6 +72,7 @@ function AccountTableRow({
   on: RowActionHandlers;
   selected: boolean;
   loginPanel: JSX.Element | null;
+  columns: ReturnType<typeof applyTableColumns>;
 }) {
   const { t } = useTranslation();
   const now = Date.now();
@@ -72,10 +84,8 @@ function AccountTableRow({
   const sessionPending = account.login_session?.phase === 'pending';
   const enabled = account.status === 'active';
   const statusToggleable = account.status === 'active' || account.status === 'disabled';
-  return (
-    <>
-      <tr className="pa-row" data-account-id={account.id} aria-selected={selected || undefined}>
-        <td className="cell-pick">
+  const cells: Record<ColumnKey, React.ReactNode> = {
+    pick: <>
           <input
             type="checkbox"
             checked={selected}
@@ -83,8 +93,8 @@ function AccountTableRow({
             aria-label={t('选择 {{name}}', { name: displayName(account) })}
             onChange={event => on.onTogglePick(account.id, event.target.checked)}
           />
-        </td>
-        <td className="cell-order">
+    </>,
+    order: <>
           <span className="pa-rank" title={t('组内第 {{rank}} / {{size}} 个', { rank, size: groupSize })}>#{rank}</span>
           <span className="pa-order-btns">
             <button type="button" className="pa-icon-btn" disabled={pending || rank <= 1}
@@ -98,16 +108,16 @@ function AccountTableRow({
               <ArrowDown size={13} aria-hidden />
             </button>
           </span>
-        </td>
-        <td className="cell-account">
+    </>,
+    account: <>
           <div className="pa-acct">
             <strong className="pa-acct-name">{displayName(account)}</strong>
             {account.label ? <span className="pa-acct-sub">{sourceLabel(account.source_lock)}</span> : null}
             <span className="pa-acct-sub">{[account.channel_id, account.provider].filter(Boolean).join(' · ')} · {t('租户')} {account.tenant_id}</span>
             <code className="pa-row-id">{account.id}</code>
           </div>
-        </td>
-        <td className="cell-status">
+    </>,
+    status: <>
           <div className="pa-status-cell">
             <Switch
               checked={enabled}
@@ -125,8 +135,8 @@ function AccountTableRow({
               {dispatchReasonLabel(account.dispatch.reason, t)}
             </span>
           </div>
-        </td>
-        <td className="cell-expiry">
+    </>,
+    expiry: <>
           {view.kind === 'absent'
             ? <span className="pa-muted" title={t('尚未保存服务端凭据')}>—</span>
             : (
@@ -136,13 +146,13 @@ function AccountTableRow({
                 {expiryText(t, expiry)}
               </span>
             )}
-        </td>
-        <td className="cell-catalog">
+    </>,
+    catalog: <>
           {account.pre_enroll_account_id
             ? <a className="pa-link" href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</a>
             : <span className="pa-muted">{t('未关联')}</span>}
-        </td>
-        <td className="cell-actions">
+    </>,
+    actions: <>
           <div className="pa-row-actions">
             {!sessionPending && account.status !== 'revoked' && (
               <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onLogin(account)}>{t('登录')}</Button>
@@ -162,16 +172,23 @@ function AccountTableRow({
               <Button size="xs" variant="danger" disabled={pending} onClick={() => on.onRevoke(account)}>{t('撤销')}</Button>
             )}
           </div>
-        </td>
+    </>,
+  };
+  return (
+    <>
+      <tr className="pa-row" data-account-id={account.id} aria-selected={selected || undefined}>
+        {columns.map(column => <td key={column.key} className={`cell-${column.key}`} style={{ textAlign: column.align }}>
+          {cells[column.key as ColumnKey]}
+        </td>)}
       </tr>
       {loginPanel && (
         <tr className="pa-login-row">
-          <td colSpan={ACCOUNT_TABLE_COLUMNS.length}>{loginPanel}</td>
+          <td colSpan={columns.length}>{loginPanel}</td>
         </tr>
       )}
       {expanded && (
         <tr className="pa-detail-row">
-          <td colSpan={ACCOUNT_TABLE_COLUMNS.length}>
+          <td colSpan={columns.length}>
             <dl className="pa-row-detail">
               <div><dt>{t('修订号与代次')}</dt><dd>{account.revision} / {account.generation}</dd></div>
               <div><dt>{t('原包摘要 SHA-256')}</dt><dd><code>{account.source_lock.archive_sha256}</code></dd></div>
@@ -186,9 +203,10 @@ function AccountTableRow({
 }
 
 export default function AccountTable({
-  rows, counts, pending, locale, handlers, loginPanelFor, unsupported, selected, collapsed,
+  rows, orderedRows = rows, counts, pending, locale, handlers, loginPanelFor, unsupported, selected, collapsed,
 }: {
   rows: ProviderAccountRow<Account>[];
+  orderedRows?: ProviderAccountRow<Account>[];
   counts: AccountStatusCounts;
   pending: boolean;
   locale: string;
@@ -199,6 +217,17 @@ export default function AccountTable({
   collapsed: ReadonlySet<string>;
 }) {
   const { t } = useTranslation();
+  const ranks = useMemo(() => new Map(orderedRows.flatMap(group => group.accounts.map((account, index) =>
+    [account.id, { rank: index + 1, size: group.accounts.length }] as const))), [orderedRows]);
+  const [columnState, setColumnState] = useState(() => readTableColumns(columnKey, columnDefs));
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const columns = applyTableColumns(columnState, columnDefs);
+  const changeColumns = (items: TableColumnItem[], persist: boolean) => {
+    const next = { ...columnState, items };
+    setColumnState(next);
+    if (persist) writeTableColumns(columnKey, next);
+  };
   return (
     <div className="pa-table-wrap">
       <p className="pa-counts" role="status">
@@ -208,23 +237,23 @@ export default function AccountTable({
         <span> · {t('已停用')} {counts.disabled}</span>
         <span> · {t('已撤销')} {counts.revoked}</span>
       </p>
+      <div ref={anchorRef} style={{ position: 'relative', display: 'inline-block' }}>
+        <Button size="sm" variant="outline" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(open => !open)}>{t('列设置')}</Button>
+        <TableColumnSettings open={settingsOpen} onClose={() => setSettingsOpen(false)} defs={columnDefs}
+          items={columnState.items} onChange={changeColumns} onReset={() => setColumnState(resetTableColumns(columnKey, columnDefs))}
+          anchorRef={anchorRef} />
+      </div>
       <div className="pa-scroll">
         <table className="pa-table">
           <colgroup>
-            <col data-col="pick" />
-            <col data-col="order" />
-            <col data-col="account" />
-            <col data-col="status" />
-            <col data-col="expiry" />
-            <col data-col="catalog" />
-            <col data-col="actions" />
+            {columns.map(column => <col data-col={column.key} key={column.key} style={{ width: column.width }} />)}
           </colgroup>
           <thead>
             <tr>
-              {ACCOUNT_TABLE_COLUMNS.map(column => (
+              {columns.map(column => (
                 <th key={column.key} data-col={column.key} scope="col"
-                  className={column.key === 'actions' ? 'ta-right' : undefined}>
-                  {t(column.label)}
+                  style={{ textAlign: column.align }}>
+                  {t(columnDefs.find(def => def.key === column.key)?.label ?? column.key)}
                 </th>
               ))}
             </tr>
@@ -235,7 +264,7 @@ export default function AccountTable({
               return (
                 <Fragment key={`group:${row.provider}`}>
                   <tr className="pa-band">
-                    <td colSpan={ACCOUNT_TABLE_COLUMNS.length}>
+                    <td colSpan={columns.length}>
                       <button type="button" className="pa-band-toggle" disabled={pending}
                         aria-expanded={!isCollapsed}
                         aria-label={`${isCollapsed ? t('展开') : t('折叠')} ${row.provider}`}
@@ -250,18 +279,19 @@ export default function AccountTable({
                     <AccountTableRow
                       key={account.id}
                       account={account}
-                      rank={index + 1}
-                      groupSize={row.accounts.length}
+                      rank={ranks.get(account.id)?.rank ?? index + 1}
+                      groupSize={ranks.get(account.id)?.size ?? row.accounts.length}
                       pending={pending}
                       locale={locale}
                       on={handlers}
                       selected={selected.has(account.id)}
                       loginPanel={loginPanelFor(account)}
+                      columns={columns}
                     />
                   ))}
                   {!isCollapsed && row.accounts.some(account => unsupported.has(account.id)) && (
                     <tr className="pa-note-row">
-                      <td colSpan={ACCOUNT_TABLE_COLUMNS.length}>
+                      <td colSpan={columns.length}>
                         <p className="pa-row-notice" role="status">{t('部分账号的登录方式当前页面不支持，其他账号不受影响。')}</p>
                       </td>
                     </tr>

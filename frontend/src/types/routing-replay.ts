@@ -48,6 +48,7 @@ export interface AccountSkipRow {
  *   下次选路重走 HRW，但条目还在硬 TTL 内）
  * - `channel_name` 由 7a513e2a 补上（渠道已删则为 null）；**不返回**协议域 */
 export interface RouteStickyEntry {
+  generation?: string;
   /** 内部编码 `session_id\u{1f}model`（清除时原样回传） */
   id: string;
   channel_id?: string | null;

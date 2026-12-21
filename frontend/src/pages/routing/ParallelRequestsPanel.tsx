@@ -136,7 +136,7 @@ export default function ParallelRequestsPanel(): JSX.Element {
   };
 
   const save = async (): Promise<void> => {
-    if (!view || !draft || saving) return;
+    if (!view || !draft || saving || loading) return;
     setSaving(true);
     setError('');
     setNotice('');
@@ -190,17 +190,18 @@ export default function ParallelRequestsPanel(): JSX.Element {
             {t('同一请求同时向多个候选渠道发车，取最先成功的一路。')}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={reloadAll} disabled={loading || saving}>
+        <Button variant="outline" size="sm" onClick={reloadAll} disabled={loading || saving || dirty}>
           <RefreshCw size={13} /> {t('重新读取')}
         </Button>
       </header>
 
-      {view.executionWired === false ? (
+      {view.executionWired !== true ? (
         <div className="rt-notice rt-notice-warn" role="status">
           {t('配置可保存并做版本校验；但 AIGX 数据面尚未接入并发多路发车执行，保存不会改变实际请求行为。')}
         </div>
       ) : null}
 
+      <fieldset disabled={loading || saving} style={{ border: 0, margin: 0, minWidth: 0, padding: 0 }}>
       <div className="rt-parallel-grid">
         <label className="rt-parallel-switch">
           <span>{t('启用并发请求')}</span>
@@ -298,12 +299,41 @@ export default function ParallelRequestsPanel(): JSX.Element {
                       {target.missing ? ` · ${t('当前目录未出现')}` : ''}
                     </small>
                   </label>
+                  {checked && <fieldset>
+                    <legend>{target.label || target.id}</legend>
+                    <label><input type="checkbox" checked={Object.prototype.hasOwnProperty.call(draft.overrides, target.id)}
+                      onChange={(e) => {
+                        const overrides = { ...draft.overrides };
+                        if (e.target.checked) {
+                          Object.defineProperty(overrides, target.id, { enumerable: true, configurable: true, writable: true,
+                            value: { concurrency: draft.concurrency, refillAttempts: draft.refillAttempts,
+                              triggerMode: draft.triggerMode, hedgeDelaySeconds: draft.hedgeDelaySeconds } });
+                        } else delete overrides[target.id];
+                        patch({ overrides });
+                      }} /> {t('自定义')}</label>
+                    {Object.prototype.hasOwnProperty.call(draft.overrides, target.id) && (() => {
+                      const item = draft.overrides[target.id];
+                      const update = (changes: Partial<ParallelOverride>) => patch({
+                        overrides: { ...draft.overrides, [target.id]: { ...item, ...changes } },
+                      });
+                      return <>
+                        <label>{t('同时发起路数（2–10）')}<input type="number" min={2} max={10} value={item.concurrency} onChange={(e) => update({ concurrency: Number(e.target.value) })} /></label>
+                        <label>{t('失败补位次数（≤20）')}<input type="number" min={0} max={20} value={item.refillAttempts} onChange={(e) => update({ refillAttempts: Number(e.target.value) })} /></label>
+                        <label>{t('发起时机')}<select value={item.triggerMode} onChange={(e) => update({ triggerMode: e.target.value as TriggerMode })}>
+                          {TRIGGER_OPTIONS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
+                        </select></label>
+                        <label>{t('首字等待阈值（秒，1–30）')}<input type="number" min={1} max={30} value={item.hedgeDelaySeconds} onChange={(e) => update({ hedgeDelaySeconds: Number(e.target.value) })} /></label>
+                      </>;
+                    })()}
+                  </fieldset>}
                 </li>
               );
             })}
           </ul>
         )}
       </div>
+
+      </fieldset>
 
       {error ? <div className="rt-notice rt-notice-warn" role="alert">{error}</div> : null}
       {notice ? <div className="rt-notice" role="status">{notice}</div> : null}
@@ -313,11 +343,11 @@ export default function ParallelRequestsPanel(): JSX.Element {
           {saving ? t('保存中…') : dirty ? t('有未保存的修改') : t('已保存')}
         </span>
         <div className="right">
-          <Button variant="outline" size="sm" disabled={!dirty || saving}
+          <Button variant="outline" size="sm" disabled={!dirty || saving || loading}
             onClick={() => { setDraft(view.settings); setError(''); setNotice(''); }}>
             {t('撤销修改')}
           </Button>
-          <Button variant="primary" size="sm" disabled={!dirty || saving} onClick={() => void save()}>
+          <Button variant="primary" size="sm" disabled={!dirty || saving || loading} onClick={() => void save()}>
             {saving ? <Loader2 size={13} className="spin" /> : null}
             {t('保存并发配置')}
           </Button>

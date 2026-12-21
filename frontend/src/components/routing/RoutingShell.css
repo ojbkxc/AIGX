@@ -221,3 +221,13 @@
     grid-template-columns: 1fr;
   }
 }
+
+.rt-workspace-extensions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rt-workspace-extensions [aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--primary-color);
+}

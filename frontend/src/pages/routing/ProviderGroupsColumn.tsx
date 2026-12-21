@@ -2,22 +2,16 @@
  * 路由配置视图右列 —— 「账号组」（对齐 A2A v3.7.4 `routing-config-panel.tsx` 的
  * `routing-groups-column`）。
  *
- * 数据：`GET /api/channels`（AIGX 的**供应渠道** = A2A 的账号；供应商 = `channel_type`）。
- * 启停：`PATCH /api/channels/:id { status: 'enabled' | 'disabled' }`（真实接口，立即生效；
- * 与「渠道」页同一个端点，所以「账号组」与「渠道」页看到的是同一份状态）。
- *
- * 与 A2A 的差异（数据源决定，不造假）：
- *  - 没有账号级「到期/积分」→ 卡片的消耗顺序只保留「余额排序」说明，不渲染积分下拉。
- *  - 参与本路由名单是**档案草稿**（`scope.providers` / `disabled_providers`），
- *    与渠道启停是两套语义 → 「加入本路由名单」在卡片「更多」菜单里，写草稿，
- *    需要「保存路由」才生效。
+ * 每条原生供应渠道独立显示；默认只列启用渠道。
+ * 模型筛选只读取统一模型管理的别名绑定，不代表实时可路由。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { RefreshCw, Search } from 'lucide-react';
 import { api } from '../../api';
 import { useToast } from '../../components/Toast';
+import { RoutingActions } from '../../components/routing/routing-actions';
 import { Button, Loading } from '../../components/ui';
 import {
   buildProviderGroups,
@@ -27,7 +21,11 @@ import {
   type RouteChannelRow,
 } from '../../components/routing/routeChannelGroups';
 import { BALANCE_ORDER_FAMILIES, RoutingProviderCard } from '../../components/routing/routing-provider-card';
-import { RoutingActions } from '../../components/routing/routing-actions';
+import { reorderRoute, RoutingDragOverlay, useRoutingDrag } from '../../components/routing/routing-drag';
+import { buildSupplyRoutingAccounts } from '../../lib/supplyRoutingAccounts';
+import { routingAliasKey } from '../../lib/routingAlias';
+import { loadSupplyRoutingChannels, type SupplyRoutingChannel } from './supplyRoutingChannels';
+import { useSupplyRoutingModels } from './useSupplyRoutingModels';
 
 export interface ProviderGroupsColumnProps {
   /** 当前层是否允许「加入本路由名单」（layerSel === 'groups' 时为 false） */
@@ -36,7 +34,7 @@ export interface ProviderGroupsColumnProps {
   joinedProviders: readonly string[];
   /** 把某 provider 加入当前层参与名单（写草稿） */
   onJoinScope(provider: string): void;
-  /** 选中模型筛选（AIGX：按渠道 models 过滤；空 = 全部） */
+  /** 选中统一模型别名（空 = 全部）。 */
   modelFilter: string;
   onModelFilterChange(model: string): void;
   /** 页面级锁定（保存中 / 冲突 / 加载中） */
@@ -59,27 +57,29 @@ export default function ProviderGroupsColumn({
   onBalanceOrderChange,
 }: ProviderGroupsColumnProps): JSX.Element {
   const { t } = useTranslation();
-  const addToast = useToast();
   const navigate = useNavigate();
-  const [channels, setChannels] = useState<import('../../types').ChannelItem[] | null>(null);
-  const [error, setError] = useState('');
+  const addToast = useToast();
+  const pending = useRef(false);
   const [busy, setBusy] = useState(false);
+  const [channels, setChannels] = useState<SupplyRoutingChannel[] | null>(null);
+  const [error, setError] = useState('');
+
   const [reload, setReload] = useState(0);
+  const [showDisabled, setShowDisabled] = useState(false);
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [order, setOrder] = useState<Order>('default');
   const [viewOrder, setViewOrder] = useState<string[]>([]);
-  const [pending, setPending] = useState<Set<string>>(() => new Set());
-  const pendingRef = useRef(false);
+  const { models, status: modelStatus } = useSupplyRoutingModels(reload);
 
   useEffect(() => {
     const ac = new AbortController();
     setError('');
-    api.listChannels({}, ac.signal)
+    setChannels(null);
+    loadSupplyRoutingChannels(ac.signal, true)
       .then((res) => {
         if (ac.signal.aborted) return;
-        const list = (res?.data ?? []) as unknown as import('../../types').ChannelItem[];
-        setChannels(list);
+        setChannels(res);
       })
       .catch((err) => {
         if (ac.signal.aborted) return;
@@ -88,21 +88,18 @@ export default function ProviderGroupsColumn({
     return () => ac.abort();
   }, [reload]);
 
-  const groups = useMemo(() => (channels ? buildProviderGroups(channels) : []), [channels]);
-
-  /** 模型筛选：渠道 `models` 为空 = 全部模型（与「渠道」页口径一致）。 */
+  const native = useMemo(() => channels ?? [], [channels]);
+  const accounts = useMemo(() => buildSupplyRoutingAccounts(native, models ?? []), [native, models]);
+  const bindings = useMemo(() => new Map(accounts.map(row => [row.channelId, row.aliases])), [accounts]);
+  const groups = useMemo(() => buildProviderGroups(native.filter(row => row.status === 'disabled' ? showDisabled : bindings.has(row.id))), [native, bindings, showDisabled]);
+  const effectiveFilter = modelStatus === 'ready' ? modelFilter : '';
   const modelFiltered = useMemo(() => {
-    if (!modelFilter) return groups;
-    return groups
-      .map((group) => {
-        const rows = group.rows.filter((row) => {
-          const models = row.channel.models ?? [];
-          return models.length === 0 || models.includes(modelFilter);
-        });
-        return { ...group, rows, enabledCount: rows.filter((r) => r.enabled).length, total: rows.length };
-      })
-      .filter((group) => group.total > 0);
-  }, [groups, modelFilter]);
+    if (!effectiveFilter) return groups;
+    return groups.map(group => {
+      const rows = group.rows.filter(row => bindings.get(row.id)?.some(alias => routingAliasKey(alias) === routingAliasKey(effectiveFilter)));
+      return { ...group, rows, enabledCount: rows.filter(row => row.enabled).length, total: rows.length };
+    }).filter(group => group.total > 0);
+  }, [groups, bindings, effectiveFilter]);
 
   const orderedGroups = useMemo((): ProviderGroup[] => {
     const base = [...modelFiltered];
@@ -118,52 +115,53 @@ export default function ProviderGroupsColumn({
   const searched = useMemo(() => filterGroups(orderedGroups, search), [orderedGroups, search]);
   const query = search.trim().toLowerCase();
 
-  const allModels = useMemo(() => {
-    const seen = new Set<string>();
-    for (const group of groups) for (const row of group.rows) for (const m of row.channel.models ?? []) seen.add(m);
-    return [...seen].sort((a, b) => a.localeCompare(b));
-  }, [groups]);
+  const allModels = useMemo(() => [...new Set(accounts.flatMap(row => row.aliases))].sort((a, b) => a.localeCompare(b)), [accounts]);
 
   const enabledTotal = useMemo(() => groups.reduce((n, g) => n + g.enabledCount, 0), [groups]);
-  const totalAccounts = useMemo(() => groups.reduce((n, g) => n + g.total, 0), [groups]);
+
 
   const expandable = searched.length > 0;
-  const allOpen = expandable && searched.every((g) => Boolean(open[g.provider]) || Boolean(query));
+  const groupOpen = (g: ProviderGroup): boolean => Boolean(query) || (open[g.provider] ?? g.enabledCount > 0);
+  const allOpen = expandable && searched.every(groupOpen);
 
-  /** 批量启停：逐条 PATCH；失败逐条报，不整体回滚（服务端每条独立）。 */
-  const setEnabled = useCallback(async (rows: RouteChannelRow[], enabled: boolean): Promise<void> => {
-    const targets = rows.filter((row) => row.enabled !== enabled);
-    if (!targets.length || pendingRef.current) return;
-    pendingRef.current = true;
+  // Alias filtering is diagnostic only; mutable rows must come from the complete current inventory.
+  const writable = !locked && !error && channels !== null && !modelFilter;
+  const setEnabled = async (rows: RouteChannelRow[], enabled: boolean): Promise<void> => {
+    if (!writable || pending.current) return;
+    const currentIds = new Set(native.map(channel => channel.id));
+    const targets = rows.filter(row => row.enabled !== enabled && currentIds.has(row.id));
+    if (!targets.length) return;
+    pending.current = true;
     setBusy(true);
-    setPending(new Set(targets.map((row) => row.id)));
     const failed: string[] = [];
-    try {
-      for (const row of targets) {
-        try {
-          await api.patchChannel(row.id, channelStatusPatch(enabled));
-        } catch (err) {
-          failed.push(`${row.name}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-      if (failed.length) {
-        addToast(t('账号启停部分完成：成功 {{ok}} 个，失败 {{fail}} 个。{{details}}', {
-          ok: targets.length - failed.length, fail: failed.length, details: failed.join('；'),
-        }), 'error');
-      } else {
-        addToast(enabled
-          ? t('已启用 {{n}} 个账号', { n: targets.length })
-          : t('已禁用 {{n}} 个账号', { n: targets.length }));
-      }
-      setReload((x) => x + 1);
-    } finally {
-      pendingRef.current = false;
-      setBusy(false);
-      setPending(new Set());
+    for (const row of targets) {
+      try {
+        const receipt = await api.patchChannel(row.id, channelStatusPatch(enabled));
+        if (receipt?.success !== true) throw new Error(receipt?.error?.message || t('操作失败'));
+      } catch (err) { failed.push(`${row.name}: ${err instanceof Error ? err.message : String(err)}`); }
     }
-  }, [addToast, t]);
+    if (failed.length) addToast(t('账号启停部分完成：成功 {{ok}} 个，失败 {{fail}} 个。{{details}}', {
+      ok: targets.length - failed.length, fail: failed.length, details: failed.join('；'),
+    }), 'error');
+    // Do not leave old controls clickable between completion and the next snapshot.
+    setChannels(null);
+    setReload(x => x + 1);
+    pending.current = false;
+    setBusy(false);
+  };
+
+  // Display order is local: never reorder a filtered subset or write live routing policy.
+  const orderLocked = Boolean(query || effectiveFilter);
+  const drag = useRoutingDrag(!locked && !busy && !error && !orderLocked, modelFilter + ':' + query, (drop) => {
+    if (drop.kind !== 'provider') return;
+    const ids = orderedGroups.map((group) => group.provider);
+    reorderRoute(ids, drop.id, drop.target, drop.after);
+    setViewOrder(ids);
+    setOrder('default');
+  });
 
   const moveGroup = (provider: string, direction: number): void => {
+    if (locked || busy || error || orderLocked) return;
     const ids = searched.map((g) => g.provider);
     const i = ids.indexOf(provider);
     const to = i + direction;
@@ -196,21 +194,12 @@ export default function ProviderGroupsColumn({
             onClick={() => setOpen(Object.fromEntries(searched.map((g) => [g.provider, !allOpen])))}>
             {allOpen ? t('折叠全部') : t('展开全部')}
           </Button>
-          <RoutingActions
-            label={t('账号启停操作')}
-            actions={[
-              {
-                label: t('启用当前列表账号'),
-                disabled: locked || busy || !searched.some((g) => g.rows.some((r) => !r.enabled)),
-                onClick: () => void setEnabled(searched.flatMap((g) => g.rows), true),
-              },
-              {
-                label: t('禁用当前列表账号'),
-                disabled: locked || busy || !searched.some((g) => g.rows.some((r) => r.enabled)),
-                onClick: () => void setEnabled(searched.flatMap((g) => g.rows), false),
-              },
-            ]}
-          />
+          {writable ? <RoutingActions label={t('账号启停操作')} actions={[
+            { label: t('启用当前列表账号'), disabled: busy || !searched.some(g => g.rows.some(r => !r.enabled)),
+              onClick: () => void setEnabled(searched.flatMap(g => g.rows), true) },
+            { label: t('禁用当前列表账号'), disabled: busy || !searched.some(g => g.rows.some(r => r.enabled)),
+              onClick: () => void setEnabled(searched.flatMap(g => g.rows), false) },
+          ]} /> : null}
         </div>
       </div>
 
@@ -235,29 +224,43 @@ export default function ProviderGroupsColumn({
           <option value="name">{t('按名称')}</option>
           <option value="enabled">{t('按启用数')}</option>
         </select>
-        <Button variant="outline" size="sm" onClick={() => setReload((x) => x + 1)} disabled={busy}
+        <Button variant="outline" size="sm" onClick={() => { setChannels(null); setReload(x => x + 1); }} disabled={busy}
           aria-label={t('刷新账号组')} title={t('刷新账号组')}>
           <RefreshCw size={13} />
         </Button>
       </div>
 
-      {allModels.length ? (
+      <label>
+        <input type="checkbox" checked={showDisabled} onChange={e => setShowDisabled(e.currentTarget.checked)} />
+        {t('显示已停用供应渠道')}
+      </label>
+
+      {modelStatus === 'ready' && (allModels.length > 0 || modelFilter) ? (
         <div className="rt-groups-filter">
-          <label htmlFor="rt-groups-model-filter">{t('筛选模型')}</label>
+          <label htmlFor="rt-groups-model-filter">{t('筛选模型别名')}</label>
           <select
             id="rt-groups-model-filter"
             className="form-input"
-            aria-label={t('筛选模型')}
-            value={modelFilter}
+            aria-label={t('筛选模型别名')}
+            value={effectiveFilter}
             onChange={(e) => onModelFilterChange(e.target.value)}
           >
             <option value="">{t('全部')}</option>
+            {effectiveFilter && !allModels.includes(effectiveFilter) ? (
+              <option value={effectiveFilter} disabled>{effectiveFilter}</option>
+            ) : null}
             {allModels.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
           <p className="routing-config-note">{t('仅筛选右侧账号列表，不改变路由配置。')}</p>
         </div>
       ) : null}
 
+      {modelStatus === 'unavailable' ? (
+        <div className="routing-groups-hint" role="status">
+          {t('模型别名暂不可用，当前未按别名筛选。')}
+          {modelFilter ? <Button variant="outline" size="sm" onClick={() => onModelFilterChange('')}>{t('清除筛选')}</Button> : null}
+        </div>
+      ) : null}
       <p className="routing-groups-hint">{t('拖动把手或按 Alt + 方向键调整顺序，更多操作在右侧菜单。')}</p>
 
       {error ? (
@@ -267,14 +270,15 @@ export default function ProviderGroupsColumn({
         </div>
       ) : null}
 
+      <RoutingDragOverlay state={drag.state} />
       <div className="routing-config-listcol" data-route-list aria-busy={busy || undefined}>
         {!error && searched.length === 0 ? (
           <p className="routing-canvas-empty">
-            {modelFilter
+            {effectiveFilter
               ? t('当前模型没有对应的账号，请先添加账号或检查模型绑定。')
               : query
                 ? t('没有匹配的提供商或账号')
-                : t('还没有账号，先在账号页添加；有账号的提供商才会出现在这里')}
+                : t('暂无可显示的供应渠道，请在「供应渠道」中添加或启用。')}
           </p>
         ) : null}
         {searched.map((group, index) => (
@@ -282,14 +286,18 @@ export default function ProviderGroupsColumn({
             key={group.provider}
             group={group}
             rank={index}
+            orderLocked={orderLocked || Boolean(error)}
+            startDrag={(event) => drag.start(event, 'provider', group.provider, group.provider)}
             first={index === 0}
             last={index === searched.length - 1}
-            open={Boolean(query) || Boolean(open[group.provider])}
-            locked={locked || busy}
+            open={groupOpen(group)}
+            locked={locked || busy || Boolean(error)}
             query={query}
             onOpen={(next) => setOpen((cur) => ({ ...cur, [group.provider]: next }))}
-            onToggle={(row) => void setEnabled([row], !row.enabled)}
-            onToggleGroup={(enabled) => void setEnabled(group.rows, enabled)}
+            supplyInventory
+            aliasesByChannel={bindings}
+            onToggle={writable ? row => void setEnabled([row], !row.enabled) : undefined}
+            onToggleGroup={writable ? enabled => void setEnabled(group.rows, enabled) : undefined}
             onMove={(direction) => moveGroup(group.provider, direction)}
             onAccount={openChannel}
             onOpenChannels={() => navigate('/channels')}
@@ -304,12 +312,9 @@ export default function ProviderGroupsColumn({
               : undefined}
           />
         ))}
-        {pending.size > 0 ? (
-          <p className="routing-groups-hint" role="status">{t('正在保存 {{n}} 个账号的启停…', { n: pending.size })}</p>
-        ) : null}
       </div>
       <p className="routing-groups-hint">
-        {t('共 {{n}} 个账号（{{m}} 个提供商）；启停立即生效，与「渠道」页同步。', { n: totalAccounts, m: groups.length })}
+        {t('此列表仅展示供应渠道，不代表客户请求的实际候选。')}
       </p>
     </section>
   );

@@ -17,6 +17,7 @@
  * 性能约束：手动刷新 + 搜索触发拉取，不轮询（搜索去抖 300ms）。
  */
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { routingAliasKey } from '../lib/routingAlias';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { RefreshCw, Search } from 'lucide-react';
@@ -96,7 +97,11 @@ function entriesReducer(
   return Array.isArray(action) ? action : prev;
 }
 
-export default function RouteSticky(): JSX.Element {
+export default function RouteSticky({ initialModel = '', nested = false, onConfirmOpen }: {
+  initialModel?: string;
+  nested?: boolean;
+  onConfirmOpen?: (open: boolean) => void;
+} = {}): JSX.Element {
   const { t, i18n } = useTranslation();
   const addToast = useToast();
   const [entries, setEntries] = useReducer(entriesReducer, [] as RouteStickyList['entries']);
@@ -113,15 +118,24 @@ export default function RouteSticky(): JSX.Element {
    * 有模型上下文时（从回放/模型配置进来）清除退化为「清这个模型的全部」，
    * 不会误清别的模型 —— A2A 的确认文案与按钮也随 model 变化。
    */
-  const [modelScope, setModelScope] = useState('');
+  const [modelScope, setModelScope] = useState(initialModel);
   /** 每个模型的粘滞条数（筛选下拉的候选，取自当前快照；保留已选模型） */
   const modelsInScope = Array.from(new Set([
     ...entries.map((e) => splitStickyId(e.id).model).filter(Boolean),
     ...(modelScope ? [modelScope] : []),
   ])).sort();
-  const visible = modelScope ? entries.filter((e) => splitStickyId(e.id).model === modelScope) : entries;
+  const visible = modelScope ? entries.filter((e) => routingAliasKey(splitStickyId(e.id).model) === routingAliasKey(modelScope)) : entries;
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const debounceRef = useRef<number | null>(null);
+  const readVersion = useRef(0);
+  useEffect(() => () => {
+    readVersion.current++;
+    if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+  }, []);
+  useEffect(() => {
+    onConfirmOpen?.(Boolean(confirmState));
+    return () => onConfirmOpen?.(false);
+  }, [confirmState, onConfirmOpen]);
 
   /**
    * 活跃绑定数（对齐 A2A 的「{n} 条活跃绑定」）：`expires_at` 在未来的才计入，
@@ -129,7 +143,7 @@ export default function RouteSticky(): JSX.Element {
    */
   const nowMs = Date.now();
   const activeCount = (modelScope
-    ? entries.filter((e) => splitStickyId(e.id).model === modelScope)
+    ? entries.filter((e) => routingAliasKey(splitStickyId(e.id).model) === routingAliasKey(modelScope))
     : entries
   ).filter((e) => {
     const exp = toMillis(e.expires_at);
@@ -137,10 +151,12 @@ export default function RouteSticky(): JSX.Element {
   }).length;
 
   const load = useCallback(async (q: string): Promise<void> => {
+    const version = ++readVersion.current;
     setLoading(true);
     setErrMsg('');
     try {
       const res = await api.getRouteSticky(q);
+      if (readVersion.current !== version) return;
       // 根因修复（CI e2e Object.entries(null) 崩溃）：旧桩把 /api/routing/sticky
       // 兜底成 {data: []}——data 是**数组**，data.entries 即 Array.prototype.entries
       // （native 方法，name='entries'），`?? []` 只拦 null/undefined 不拦函数 →
@@ -155,6 +171,7 @@ export default function RouteSticky(): JSX.Element {
       setTruncated(res?.data?.truncated === true);
       setDegraded(false);
     } catch (err) {
+      if (readVersion.current !== version) return;
       const e = err as Error & { status?: number };
       if (e.status === 404) {
         setDegraded(true);
@@ -165,7 +182,7 @@ export default function RouteSticky(): JSX.Element {
         setErrMsg(e.message || String(err));
       }
     } finally {
-      setLoading(false);
+      if (readVersion.current === version) setLoading(false);
     }
   }, []);
 
@@ -186,7 +203,7 @@ export default function RouteSticky(): JSX.Element {
   };
 
   // 逐条清除：id 是后端内部编码（session\u{1f}model），**原样回传**
-  const clearOne = (entryId: string): void => {
+  const clearOne = ({ id: entryId, generation }: RouteStickyList['entries'][number]): void => {
     const { session, model } = splitStickyId(entryId);
     const label = model ? `${session} / ${model}` : session;
     setConfirmState({
@@ -198,11 +215,17 @@ export default function RouteSticky(): JSX.Element {
       danger: false,
       onConfirm: async () => {
         try {
-          await api.clearRouteSticky({ id: entryId });
-          addToast(t('已清除粘滞会话'));
+          const res = await api.clearRouteSticky({ id: entryId, ...(generation ? { expected_generation: generation } : {}) });
+          if (res?.data?.cleared === 1) addToast(t('已清除粘滞会话'));
+          else addToast(t('粘滞绑定已变化，未清除；请刷新后确认。'), 'warning');
           void load(applied);
         } catch (err) {
-          addToast(err instanceof Error ? err.message : String(err), 'error');
+          if (err && typeof err === 'object' && 'status' in err && err.status === 409) {
+            addToast(t('粘滞绑定已变化，未清除；请刷新后确认。'), 'warning');
+            void load(applied);
+          } else {
+            addToast(err instanceof Error ? err.message : String(err), 'error');
+          }
         }
       },
     });
@@ -237,7 +260,7 @@ export default function RouteSticky(): JSX.Element {
   return (
     <div className="card">
       <div className="card-header">
-        <h2>{t('粘滞会话')}</h2>
+        {!nested && <h2>{t('粘滞会话')}</h2>}
         <p className="card-subtitle">
           {t('会话粘滞让同一会话跟住同一供应商（复用上游上下文缓存）。当前模式：{{mode}}；排障或想换供应商时在此清除。', {
             mode: stickyMode || t('未记录'),
@@ -250,7 +273,7 @@ export default function RouteSticky(): JSX.Element {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
           <Badge tone="info">{t('粘性：{{mode}}', { mode: stickyMode || t('未记录') })}</Badge>
           <span className="form-hint" style={{ margin: 0 }}>
-            {t('{{n}} 条活跃绑定', { n: activeCount })}
+            {!loading && !degraded && !errMsg && !truncated && t('{{n}} 条活跃绑定', { n: activeCount })}
           </span>
         </div>
         <div className="form-group">
@@ -293,7 +316,7 @@ export default function RouteSticky(): JSX.Element {
             <button
               className="btn btn-secondary"
               onClick={clearAll}
-              disabled={loading || degraded || (modelScope ? (visible.length === 0) : (entries.length === 0))}
+              disabled={loading || degraded || Boolean(errMsg) || keyword.trim() !== applied || (modelScope ? (visible.length === 0) : (entries.length === 0))}
             >
               {modelScope ? t('清除该模型全部') : t('全部清除')}
             </button>
@@ -311,7 +334,9 @@ export default function RouteSticky(): JSX.Element {
         ) : visible.length === 0 ? (
           <EmptyState
             message={
-              modelScope
+              modelScope && truncated
+                ? t('已返回的部分结果中没有该模型；请搜索完整模型名再确认。')
+                : modelScope
                 ? t('该模型当前没有粘滞会话')
                 : applied
                   ? t('没有匹配的粘滞会话')
@@ -383,7 +408,8 @@ export default function RouteSticky(): JSX.Element {
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm rs-clear"
-                    onClick={() => clearOne(e.id)}
+                    disabled={keyword.trim() !== applied}
+                    onClick={() => clearOne(e)}
                   >
                     {t('清除')}
                   </button>
@@ -393,7 +419,7 @@ export default function RouteSticky(): JSX.Element {
           </div>
         )}
 
-        {!loading && !degraded && !errMsg && visible.length > 0 && (
+        {!loading && !degraded && !errMsg && (visible.length > 0 || truncated) && (
           <div className="rs-total" style={{ opacity: 0.7, fontSize: 12, marginTop: 10 }}>
             {/* 后端按 500 条截断（无分页）：超出必须显式告知，否则管理员
                 会把「列出的一页」误当成全部。有模型作用域时同时给出筛选口径，

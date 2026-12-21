@@ -97,7 +97,6 @@ export interface RoutingConfigViewProps {
   loadQueue(): Promise<void>;
   runPreview(): Promise<void>;
   openBaseStrategy(): void;
-  scrollToSticky(): void;
   choosePanel(next: 'global' | 'errors' | 'parallel' | 'compact' | 'vision' | 'title' | 'group'): void;
   removeModel(name: string): void;
   toggleProviderPrefixed(next: boolean): Promise<void>;
@@ -685,7 +684,7 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
             <div className="rt-notice rt-notice-warn rt-mt10">
               {t('预演端点尚未就绪（404/405）。就绪后这里会显示：命中层、逐字段来源、候选与被裁原因 —— 全部取自后端的同一次判定，界面不复算。')}
             </div>
-          ) : pv ? (
+          ) : pv && pv.model === pvModel.trim() && (pv.groupId ?? '') === pvGroup.trim() ? (
             <div className="rt-mt12">
               <div className="rt-flex-row rt-flex-row--center">
                 <span className="rt-muted">{t('命中层：')}</span>
@@ -694,7 +693,7 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
                 ) : (
                   <span className="rt-muted">{t('（未命中任何档案层，只走内置默认）')}</span>
                 )}
-                {pv.groupId ? <Badge tone="info">{t('生效组：{{id}}', { id: pv.groupId })}</Badge> : null}
+                {pv.groupId ? <Badge tone="info">{t('预演指定组：{{id}}', { id: pv.groupId })}</Badge> : null}
               </div>
               {pv.profile ? (
                 <div className="rt-table-wrap rt-mt10">
