@@ -93,11 +93,11 @@ describe('PluginAccountsPage', () => {
   it('shows disabled + error states without fabricating data', async () => {
     vi.mocked(api.listProviderAccounts).mockRejectedValue(Object.assign(new Error('x'), { status: 503 }));
     const { unmount } = render(<PluginAccountsPage />);
-    expect(await screen.findByText('当前部署未启用本地插件账号保管。')).toBeTruthy();
+    expect(await screen.findByText('当前部署未启用本地账号保管。')).toBeTruthy();
     unmount();
     vi.mocked(api.listProviderAccounts).mockRejectedValue(new Error('boom'));
     render(<PluginAccountsPage />);
-    expect(await screen.findByText('无法读取插件账号。')).toBeTruthy();
+    expect(await screen.findByText('无法读取账号。')).toBeTruthy();
   });
 
   it('empty list explains 暂无 and offers 添加账号 (opens dialog which fetches options)', async () => {

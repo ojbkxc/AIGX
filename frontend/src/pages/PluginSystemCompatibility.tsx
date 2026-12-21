@@ -579,7 +579,7 @@ function AccountsSection({ accounts, preEnrollments }: {
     <SectionCard testId="system-accounts">
       <div className="a2a-system-card-head">
         <h2>{t('账号登录、续期、撤销与预登记')}</h2>
-        <Link to={PLUGIN_PAGES.accounts}>{t('前往插件账号')} →</Link>
+        <Link to={PLUGIN_PAGES.accounts}>{t('前往账号')} →</Link>
       </div>
       <p className="a2a-system-hint">
         {t('账号状态、凭据是否可用与派发资格完全来自后端；provider 列表不按包名推断。')}
@@ -638,7 +638,7 @@ function AccountsSection({ accounts, preEnrollments }: {
           )}
         </>
       )}
-      <h3>{t('插件账号预登记')}</h3>
+      <h3>{t('账号预登记')}</h3>
       {preEnrollments.kind === 'loading' && <LoadingLine label={t('加载中…')} />}
       {(preEnrollments.kind === 'disabled' || preEnrollments.kind === 'not_integrated' || preEnrollments.kind === 'error') && (
         <FailureNotice failure={preEnrollments} path={ENDPOINTS.preEnrollments} />
@@ -1353,7 +1353,7 @@ export default function PluginSystemCompatibility(): JSX.Element {
           />
           <EndpointRow
             testId="system-endpoint-accounts"
-            label={t('插件账号')}
+            label={t('账号')}
             path={ENDPOINTS.providerAccounts}
             state={accounts}
             detail={accounts.kind === 'ready' ? `${accounts.value.length}` : undefined}

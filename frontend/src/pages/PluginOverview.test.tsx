@@ -208,7 +208,7 @@ describe('PluginOverview unified states', () => {
     const pendingAccount = screen.getByTestId('overview-account-acct-1');
     expect(within(pendingAccount).getByText('待登录')).toBeTruthy();
     expect(within(pendingAccount).getByText('尚未完成登录，不能参与派发')).toBeTruthy();
-    expect(within(pendingAccount).getByText('前往插件账号 →').getAttribute('href'))
+    expect(within(pendingAccount).getByText('前往账号 →').getAttribute('href'))
       .toBe('/channels?tab=provider-accounts');
     const activeAccount = screen.getByTestId('overview-account-acct-2');
     expect(within(activeAccount).getByText('已授权')).toBeTruthy();

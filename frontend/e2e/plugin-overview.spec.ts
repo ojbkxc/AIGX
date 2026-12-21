@@ -124,7 +124,7 @@ test('shows one real status with actionable next steps and never shows approved 
   const pending = page.getByTestId('overview-account-acct-1');
   await expect(pending).toContainText('待登录');
   await expect(pending).toContainText('尚未完成登录，不能参与派发');
-  await expect(pending.getByRole('link', { name: '前往插件账号 →' }))
+  await expect(pending.getByRole('link', { name: '前往账号 →' }))
     .toHaveAttribute('href', '/channels?tab=provider-accounts');
   const active = page.getByTestId('overview-account-acct-2');
   await expect(active).toContainText('已授权');

@@ -128,7 +128,7 @@ test.describe('IA 整合 · 供应商页', () => {
     await expect(page.getByRole('tab', { name: '账号池' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: '签到' })).toHaveCount(0);
 
-    // 插件账号是插件工作台自己的菜单：?tab=provider-accounts 直接渲染账号页，
+    // 账号是插件工作台自己的菜单：?tab=provider-accounts 直接渲染账号页，
     // 不经过供应渠道页壳（无「供应渠道」页头/页签）。
     await page.route(/\/api\/plugins\/provider-accounts(\?.*)?$/, (route) => {
       if (route.request().method() !== 'GET') return route.fallback();
@@ -136,7 +136,7 @@ test.describe('IA 整合 · 供应商页', () => {
     });
     await page.goto('/channels?tab=provider-accounts');
     await expect(gwTitle(page)).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: '插件账号', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '账号', exact: true })).toBeVisible();
     await expect(page.getByRole('tab', { name: '供应渠道', exact: true })).toHaveCount(0);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);

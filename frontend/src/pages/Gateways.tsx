@@ -13,8 +13,8 @@ const Diagnostics = lazy(() => import('./Diagnostics'));
 const PluginAccountPreEnrollments = lazy(() => import('./PluginAccountPreEnrollments'));
 
 /**
- * 供应渠道 —— 供应渠道 / 健康与熔断 / 插件账号预登记。
- * 插件账号页不在这里：它是插件工作台自己的菜单（/channels?tab=provider-accounts，
+ * 供应渠道 —— 供应渠道 / 健康与熔断 / 账号预登记。
+ * 账号页不在这里：它是插件工作台自己的菜单（/channels?tab=provider-accounts，
  * 由 App.tsx 的 ChannelsWorkspaceShell 直接渲染 PluginAccountsPage），
  * 和供应渠道页没有从属关系。
  *
@@ -25,7 +25,7 @@ const PluginAccountPreEnrollments = lazy(() => import('./PluginAccountPreEnrollm
  *   网关运行参数改为列表页顶部单行 Status Bar 胶囊栏（只读）。
  * - 健康与熔断：2026-11-07 原独立「系统诊断」页并入（07 E.3）——诊断三件套
  *   （体检摘要/批量测活/熔断器）全部以渠道为粒度，看到问题就在旁边修。
- * - 插件账号预登记：仅管理离线预登记与撤销，不是旧账号池，也不启用渠道。
+ * - 账号预登记：仅管理离线预登记与撤销，不是旧账号池，也不启用渠道。
  *
  * Tab 切换 / URL `?tab=` 深链 / 保活挂载统一由 TabPageShell 原语承接：
  * 首次访问只挂载当前 Tab，切过去才挂载另一个（之后保留在 DOM 里，

@@ -373,10 +373,10 @@ export default function PluginAccountsPage() {
   const filterActive = provider !== '' || status !== '' || query.trim() !== '';
 
   return (
-    <section className="pa-page" aria-label={t('插件账号')}>
+    <section className="pa-page" aria-label={t('账号')}>
       <header className="pa-toolbar">
         <div className="pa-toolbar-title">
-          <h2>{t('插件账号')}</h2>
+          <h2>{t('账号')}</h2>
           <p>{t('上游供应商账号绑定到已安装插件，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。')}</p>
         </div>
         <div className="pa-toolbar-actions">
@@ -468,10 +468,10 @@ export default function PluginAccountsPage() {
       {state.kind === 'loading' && (
         <div className="pa-loading"><Skeleton height={90} /><Skeleton height={90} /><Skeleton height={90} /></div>
       )}
-      {state.kind === 'disabled' && <p className="pa-empty">{t('当前部署未启用本地插件账号保管。')}</p>}
+      {state.kind === 'disabled' && <p className="pa-empty">{t('当前部署未启用本地账号保管。')}</p>}
       {state.kind === 'error' && (
         <div className="pa-empty">
-          <p role="alert">{t('无法读取插件账号。')}</p>
+          <p role="alert">{t('无法读取账号。')}</p>
           <Button size="sm" variant="outline" onClick={refresh}>{t('重试')}</Button>
         </div>
       )}

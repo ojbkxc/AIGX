@@ -35,7 +35,7 @@ export const PLUGIN_PAGES = {
 export type NextStep = { path: string; labelKey: string };
 
 const TO_CENTER: NextStep = { path: PLUGIN_PAGES.center, labelKey: '前往安装管理' };
-const TO_ACCOUNTS: NextStep = { path: PLUGIN_PAGES.accounts, labelKey: '前往插件账号' };
+const TO_ACCOUNTS: NextStep = { path: PLUGIN_PAGES.accounts, labelKey: '前往账号' };
 const TO_MODELS: NextStep = { path: PLUGIN_PAGES.preEnrollments, labelKey: '前往模型审核' };
 const TO_ROUTING: NextStep = { path: PLUGIN_PAGES.routing, labelKey: '查看路由网络' };
 const TO_OVERVIEW: NextStep = { path: PLUGIN_PAGES.overview, labelKey: '返回插件总览' };
@@ -259,7 +259,7 @@ export function syncStateLabel(state: string, t: TFunction): string {
 export const SYNC_ERROR_TEXT: Record<string, string> = {
   account_unavailable: '账号不可用',
   runner_unavailable: '隔离执行器尚未就绪',
-  forbidden: '无权访问该插件账号',
+  forbidden: '无权访问该账号',
   protocol: '插件返回协议错误',
   timeout: '插件模型同步超时',
   worker_failed: '插件执行失败',
@@ -314,8 +314,8 @@ export function installSummaryLabel(
 /** 插件总览固定入口列表（所有页面「下一步」与总览导航共用）。 */
 export const PLUGIN_OVERVIEW_SHORTCUTS: ReadonlyArray<{ path: string; labelKey: string; hintKey: string }> = [
   { path: PLUGIN_PAGES.center, labelKey: '插件安装管理', hintKey: '添加 HTTPS 源、校验版本、批准安装、启停与回滚' },
-  { path: PLUGIN_PAGES.accounts, labelKey: '插件账号', hintKey: '授权登录、续期、停用与撤销' },
-  { path: PLUGIN_PAGES.preEnrollments, labelKey: '插件账号预登记与模型审核', hintKey: '预登记、模型同步与审核发布' },
+  { path: PLUGIN_PAGES.accounts, labelKey: '账号', hintKey: '授权登录、续期、停用与撤销' },
+  { path: PLUGIN_PAGES.preEnrollments, labelKey: '账号预登记与模型审核', hintKey: '预登记、模型同步与审核发布' },
   { path: PLUGIN_PAGES.scheduledTasks, labelKey: '插件定时任务', hintKey: '查看定时插件与任务实例入口' },
   { path: PLUGIN_PAGES.checkins, labelKey: '上游签到', hintKey: '查看供应商账号的签到状态、计划与记录' },
   { path: PLUGIN_PAGES.models, labelKey: '模型管理', hintKey: '原生模型目录与价格（不自动改动）' },
