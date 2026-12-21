@@ -930,6 +930,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::handle_preview_script_manifest),
         )
         .route(
+            "/api/plugins/magpie/catalog",
+            get(api::admin::plugin_catalog::magpie_catalog::catalog),
+        )
+        .route(
+            "/api/plugins/magpie/catalog/refresh",
+            post(api::admin::plugin_catalog::magpie_catalog::refresh),
+        )
+        .route(
             "/api/plugins/package/inspect",
             post(api::admin::plugin_catalog::handle_inspect_package),
         )

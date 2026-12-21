@@ -1556,6 +1556,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/catalog/preview": {
             "post": op_body("插件", "预览目录声明（不联网、不执行）", "schemaVersion/schema: 1|2, plugins: array")
         },
+        "/api/plugins/magpie/catalog": {
+            "get": op("插件", "读取 Magpie 社区目录只读快照；无快照时返回空快照并触发一次后台刷新（AIGX 暂无脚本宿主）")
+        },
+        "/api/plugins/magpie/catalog/refresh": {
+            "post": op("插件", "同步拉取并保存 Magpie 社区目录快照（固定 HTTPS 源，失败保留旧快照）")
+        },
         "/api/plugins/tasks/calendar/preview": {
             "post": op_body("插件", "预览任务日历（最多 14 天，不注册、不执行）", "cron: 5 fields, after_utc_ms, timezone?, horizon_hours?, limit?")
         },
@@ -2344,6 +2350,8 @@ mod tests {
         );
         add("/api/plugins/route-channels/{id}/rollback", &["post"]);
         add("/api/plugins/script/manifest/preview", &["post"]);
+        add("/api/plugins/magpie/catalog", &["get"]);
+        add("/api/plugins/magpie/catalog/refresh", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);
         add("/api/plugins/package/source-match", &["post"]);

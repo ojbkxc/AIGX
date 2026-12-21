@@ -460,6 +460,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "仅管理员上传的 npm 清单静态预览，不读取脚本、不开放给 AI 运维",
         ),
         (
+            "/api/plugins/magpie/catalog",
+            "Magpie 社区目录只读快照与刷新（AIGX 尚无脚本宿主，不能安装/启用）：仅管理员插件页展示，不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/package/inspect",
             "管理员手工提交的插件归档离线检查，不运行、不安装；不开放给 AI 运维",
         ),
