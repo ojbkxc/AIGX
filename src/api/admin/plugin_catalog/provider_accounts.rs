@@ -260,17 +260,121 @@ fn installed_provider_record(
 }
 
 #[cfg(feature = "sqlite-kv")]
-async fn provider_plugin_installed(
+type PluginLock = crate::plugin_package::source_match::source_locks::Lock;
+
+/// Exact source-lock evidence for an installed provider-family version.
+/// Production installs come from catalog/upstream discovery and never write
+/// the offline KV source-lock list, so the install record itself is the
+/// authoritative evidence. Fields mirror `source_locks::Lock` one-to-one
+/// (the same shape the runtime passes as invocation evidence).
+#[cfg(feature = "sqlite-kv")]
+fn derive_source_lock(
+    plugin_id: &str,
+    record: &crate::plugin_package::center::VersionRecord,
+) -> Option<PluginLock> {
+    use crate::plugin_package::center::Category;
+    if !record.installed || !matches!(record.category, Category::Agent | Category::Web) {
+        return None;
+    }
+    serde_json::from_value(serde_json::json!({
+        "id": plugin_id,
+        "version": record.version,
+        "target": record.category.target(),
+        "catalog_sha256": record.catalog_sha256,
+        "archive_sha256": record.archive_sha256,
+        "archive_bytes": record.archive_bytes,
+    }))
+    .ok()
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn lock_sort_key(lock: &PluginLock) -> (&str, &str, &str) {
+    (lock.id(), lock.version(), lock.target())
+}
+
+/// Every installed provider-family version of an install record yields its
+/// derived source-lock evidence, sorted deterministically.
+#[cfg(feature = "sqlite-kv")]
+fn installed_plugin_locks(
+    install: &crate::plugin_package::center::InstallRecord,
+) -> Vec<PluginLock> {
+    use crate::plugin_package::center::PluginState;
+    if install.state == PluginState::Uninstalled {
+        return Vec::new();
+    }
+    let mut locks: Vec<PluginLock> = install
+        .versions
+        .values()
+        .filter_map(|record| derive_source_lock(&install.plugin_id, record))
+        .collect();
+    locks.sort_by(|left, right| lock_sort_key(left).cmp(&lock_sort_key(right)));
+    locks
+}
+
+/// Merge derived install evidence with locally recorded KV locks, deduped by
+/// `(id, version, target)` with the installed record winning on collision.
+#[cfg(feature = "sqlite-kv")]
+fn merge_plugin_locks(
+    derived: Vec<PluginLock>,
+    recorded: impl IntoIterator<Item = PluginLock>,
+) -> Vec<PluginLock> {
+    let mut locks = derived;
+    for lock in recorded {
+        let duplicate = locks
+            .iter()
+            .any(|existing| lock_sort_key(existing) == lock_sort_key(&lock));
+        if !duplicate {
+            locks.push(lock);
+        }
+    }
+    locks.sort_by(|left, right| lock_sort_key(left).cmp(&lock_sort_key(right)));
+    locks
+}
+
+/// A source lock is authorized for a direct plugin binding only when it is
+/// exactly equal (all fields) to installed-version evidence or a recorded KV
+/// lock.
+#[cfg(feature = "sqlite-kv")]
+fn source_lock_authorized(
+    derived: &[PluginLock],
+    recorded: &[PluginLock],
+    source_lock: &PluginLock,
+) -> bool {
+    derived.contains(source_lock) || recorded.contains(source_lock)
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn installed_locks_for(
     state: &AppState,
     provider: &str,
-) -> Result<bool, (StatusCode, Json<Value>)> {
+) -> Result<Vec<PluginLock>, (StatusCode, Json<Value>)> {
     let provider = provider.to_owned();
     super::center::call_registry(state, None, move |registry| {
-        Ok(registry.list_installs()?.into_iter().any(|install| {
-            install.plugin_id == provider && installed_provider_record(&install).is_some()
-        }))
+        Ok(registry
+            .list_installs()?
+            .into_iter()
+            .filter(|install| install.plugin_id == provider)
+            .flat_map(|install| installed_plugin_locks(&install))
+            .collect::<Vec<_>>())
     })
     .await
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn recorded_source_locks(
+    state: &AppState,
+) -> Result<Vec<PluginLock>, (StatusCode, Json<Value>)> {
+    use crate::plugin_package::source_match::source_locks;
+    let store = state.alert_store.clone();
+    tokio::task::spawn_blocking(move || source_locks::list(store.as_ref()))
+        .await
+        .map_err(|_| {
+            error_response(
+                "Could not load recorded source evidence",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?
+        .map_err(|error| create_options_error(&error))
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -321,24 +425,25 @@ pub(crate) async fn create_options(State(state): State<AppState>, headers: Heade
         let store = state.alert_store.clone();
         let data_dir = crate::crypto::secret::data_dir();
         let now = now_ms();
-        let (locks, pre_enrollments, account_counts) = tokio::task::spawn_blocking(move || {
-            let locks = source_locks::list(store.as_ref())?;
-            let pre_enrollments = account_registry::Registry::new(store.as_ref())?.list()?;
-            let accounts = ProviderAccounts::new(store.as_ref(), data_dir)?;
-            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-            for account in accounts.list(now)? {
-                *counts.entry(account.provider().to_owned()).or_insert(0) += 1;
-            }
-            Ok::<_, anyhow::Error>((locks, pre_enrollments, counts))
-        })
-        .await
-        .map_err(|_| {
-            error_response(
-                "Could not load provider account create options",
-                StatusCode::INTERNAL_SERVER_ERROR,
-            )
-        })?
-        .map_err(|error| create_options_error(&error))?;
+        let (recorded_locks, pre_enrollments, account_counts) =
+            tokio::task::spawn_blocking(move || {
+                let recorded_locks = source_locks::list(store.as_ref())?;
+                let pre_enrollments = account_registry::Registry::new(store.as_ref())?.list()?;
+                let accounts = ProviderAccounts::new(store.as_ref(), data_dir)?;
+                let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+                for account in accounts.list(now)? {
+                    *counts.entry(account.provider().to_owned()).or_insert(0) += 1;
+                }
+                Ok::<_, anyhow::Error>((recorded_locks, pre_enrollments, counts))
+            })
+            .await
+            .map_err(|_| {
+                error_response(
+                    "Could not load provider account create options",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                )
+            })?
+            .map_err(|error| create_options_error(&error))?;
 
         let mut providers = Vec::new();
         for install in &installs {
@@ -351,11 +456,17 @@ pub(crate) async fn create_options(State(state): State<AppState>, headers: Heade
                 _ => continue,
             };
             let provider = install.plugin_id.clone();
-            let plugin_locks: Vec<_> = locks
-                .iter()
-                .filter(|lock| lock.id() == provider)
-                .cloned()
-                .collect();
+            // Installed records are the primary evidence (production never
+            // writes the offline KV lock list); recorded KV locks are merged
+            // in for offline-imported fixtures.
+            let derived = installed_plugin_locks(install);
+            let plugin_locks = merge_plugin_locks(
+                derived,
+                recorded_locks
+                    .iter()
+                    .filter(|lock| lock.id() == provider)
+                    .cloned(),
+            );
             let plugin_pre_enrollments: Vec<_> = pre_enrollments
                 .iter()
                 .filter(|pre| {
@@ -439,7 +550,7 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
         use crate::plugin_package::provider_accounts::{CreateInput, CreateRequest};
         let request: CreateRequest = read_json(request, 8 * 1024).await?;
         let channel_id = request.channel_id.unwrap_or_default();
-        let provider = if channel_id.is_empty() {
+        let (provider, direct_plugin_binding) = if channel_id.is_empty() {
             // A2A parity: bind directly to an installed provider plugin.
             let provider = request
                 .provider
@@ -453,21 +564,28 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
                     StatusCode::UNPROCESSABLE_ENTITY,
                 ));
             }
-            if !provider_plugin_installed(&state, &provider).await? {
+            let derived = installed_locks_for(&state, &provider).await?;
+            if derived.is_empty() {
                 return Err(error_response(
                     "Provider plugin is not installed",
                     StatusCode::UNPROCESSABLE_ENTITY,
                 ));
             }
-            if request.source_lock.id() != provider {
+            let recorded: Vec<PluginLock> = recorded_source_locks(&state)
+                .await?
+                .into_iter()
+                .filter(|lock| lock.id() == provider)
+                .collect();
+            if !source_lock_authorized(&derived, &recorded, &request.source_lock) {
                 return Err(error_response(
-                    "Source evidence does not belong to the selected provider plugin",
+                    "Source evidence does not match the installed provider plugin",
                     StatusCode::UNPROCESSABLE_ENTITY,
                 ));
             }
-            provider
+            (provider, true)
         } else {
-            // Legacy plugin supply channel binding stays supported.
+            // Legacy plugin supply channel binding stays supported and still
+            // requires a locally recorded KV source lock.
             let provider = channel_provider(&state, &channel_id)?;
             if let Some(explicit) = request.provider.as_deref().map(str::trim) {
                 if !explicit.is_empty() && explicit != provider {
@@ -477,7 +595,7 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
                     ));
                 }
             }
-            provider
+            (provider, false)
         };
         let expected_pre_enroll_revision = request.expected_pre_enroll_revision;
         let input = CreateInput {
@@ -488,9 +606,22 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
             pre_enroll_account_id: request.pre_enroll_account_id,
         };
         run(state, move |accounts| {
-            Ok(serde_json::json!({
-                "account": accounts.create_with_mapping_revision(input, expected_pre_enroll_revision, actor, now_ms())?
-            }))
+            let account = if direct_plugin_binding {
+                accounts.create_plugin_bound(
+                    input,
+                    expected_pre_enroll_revision,
+                    actor,
+                    now_ms(),
+                )?
+            } else {
+                accounts.create_with_mapping_revision(
+                    input,
+                    expected_pre_enroll_revision,
+                    actor,
+                    now_ms(),
+                )?
+            };
+            Ok(serde_json::json!({ "account": account }))
         })
         .await
     }
@@ -1457,5 +1588,89 @@ mod tests {
             &[("1.0.0", "agent", true), ("1.1.0", "agent", true)],
         );
         assert_eq!(installed_provider_record(&fallback).unwrap().0, "1.1.0");
+    }
+
+    #[test]
+    fn installed_plugin_locks_derive_exact_evidence_and_reject_tampering() {
+        let enabled = install_record("enabled", Some("1.0.0"), &[("1.0.0", "agent", true)]);
+        let derived = installed_plugin_locks(&enabled);
+        assert_eq!(derived.len(), 1);
+        let lock = &derived[0];
+        let value = serde_json::to_value(lock).unwrap();
+        assert_eq!(value["id"], "plugin-a");
+        assert_eq!(value["version"], "1.0.0");
+        assert_eq!(value["target"], "wasm32-unknown-unknown");
+        assert_eq!(value["catalog_sha256"], "a".repeat(64));
+        assert_eq!(value["archive_sha256"], "b".repeat(64));
+        assert_eq!(value["archive_bytes"], 10);
+        // The derived lock is accepted with an empty recorded KV list
+        // (production shape: installs come from catalog/upstream discovery).
+        assert!(source_lock_authorized(&derived, &[], lock));
+
+        // Tampered version / digests / byte count are rejected field by field.
+        for tampered in [
+            serde_json::json!({"id": "plugin-a", "version": "1.0.1", "target": "wasm32-unknown-unknown", "catalog_sha256": "a".repeat(64), "archive_sha256": "b".repeat(64), "archive_bytes": 10}),
+            serde_json::json!({"id": "plugin-a", "version": "1.0.0", "target": "wasm32-unknown-unknown", "catalog_sha256": "c".repeat(64), "archive_sha256": "b".repeat(64), "archive_bytes": 10}),
+            serde_json::json!({"id": "plugin-a", "version": "1.0.0", "target": "wasm32-unknown-unknown", "catalog_sha256": "a".repeat(64), "archive_sha256": "d".repeat(64), "archive_bytes": 10}),
+            serde_json::json!({"id": "plugin-a", "version": "1.0.0", "target": "wasm32-unknown-unknown", "catalog_sha256": "a".repeat(64), "archive_sha256": "b".repeat(64), "archive_bytes": 11}),
+            serde_json::json!({"id": "plugin-b", "version": "1.0.0", "target": "wasm32-unknown-unknown", "catalog_sha256": "a".repeat(64), "archive_sha256": "b".repeat(64), "archive_bytes": 10}),
+        ] {
+            let tampered: PluginLock = serde_json::from_value(tampered).unwrap();
+            assert!(!source_lock_authorized(&derived, &[], &tampered));
+        }
+
+        // Non-provider categories and non-installed/uninstalled records derive nothing.
+        for skip in [
+            install_record(
+                "enabled",
+                Some("1.0.0"),
+                &[("1.0.0", "scheduled_task", true)],
+            ),
+            install_record(
+                "enabled",
+                Some("1.0.0"),
+                &[("1.0.0", "local_collector", true)],
+            ),
+            install_record("uninstalled", Some("1.0.0"), &[("1.0.0", "agent", true)]),
+            install_record("approved", Some("1.0.0"), &[("1.0.0", "agent", false)]),
+        ] {
+            assert!(installed_plugin_locks(&skip).is_empty());
+        }
+
+        // Every installed provider version derives its own lock; recorded KV
+        // locks merge in deduped by (id, version, target).
+        let multiple = install_record(
+            "enabled",
+            Some("1.1.0"),
+            &[("1.0.0", "agent", true), ("1.1.0", "web", true)],
+        );
+        let derived = installed_plugin_locks(&multiple);
+        let versions: Vec<_> = derived.iter().map(|lock| lock.version()).collect();
+        assert_eq!(versions, ["1.0.0", "1.1.0"]);
+        let duplicate: PluginLock = serde_json::from_value(serde_json::json!({
+            "id": "plugin-a", "version": "1.0.0", "target": "wasm32-unknown-unknown",
+            "catalog_sha256": "a".repeat(64), "archive_sha256": "b".repeat(64), "archive_bytes": 10,
+        }))
+        .unwrap();
+        let extra: PluginLock = serde_json::from_value(serde_json::json!({
+            "id": "plugin-a", "version": "0.9.0", "target": "wasm32-unknown-unknown",
+            "catalog_sha256": "e".repeat(64), "archive_sha256": "f".repeat(64), "archive_bytes": 99,
+        }))
+        .unwrap();
+        let merged = merge_plugin_locks(
+            derived.clone(),
+            [duplicate.clone(), extra.clone()].into_iter(),
+        );
+        let versions: Vec<_> = merged.iter().map(|lock| lock.version()).collect();
+        assert_eq!(versions, ["0.9.0", "1.0.0", "1.1.0"]);
+        assert!(source_lock_authorized(&derived, &[extra.clone()], &extra));
+        assert!(source_lock_authorized(
+            &derived,
+            &[extra.clone()],
+            &duplicate
+        ));
+        // A recorded-only lock is not derivable from the install record, but is
+        // still authorized through the recorded KV evidence list.
+        assert!(!source_lock_authorized(&derived, &[], &extra));
     }
 }

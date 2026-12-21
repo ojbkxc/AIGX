@@ -1042,7 +1042,7 @@ impl<'a> ProviderAccounts<'a> {
         actor: String,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
-        self.create_inner(input, None, actor, now_ms)
+        self.create_inner(input, None, actor, now_ms, false)
     }
 
     pub(crate) fn create_with_mapping_revision(
@@ -1052,10 +1052,36 @@ impl<'a> ProviderAccounts<'a> {
         actor: String,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
+        self.create_gated(input, expected, actor, now_ms, false)
+    }
+
+    /// Direct plugin binding: the API layer has already verified
+    /// `input.source_lock` against the installed plugin's recorded package
+    /// evidence (derived from the install record, or a recorded local KV
+    /// source lock). The local KV list is only populated by offline imports,
+    /// so it is not required for this path.
+    pub(crate) fn create_plugin_bound(
+        &self,
+        input: CreateInput,
+        expected: Option<u64>,
+        actor: String,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        self.create_gated(input, expected, actor, now_ms, true)
+    }
+
+    fn create_gated(
+        &self,
+        input: CreateInput,
+        expected: Option<u64>,
+        actor: String,
+        now_ms: u64,
+        installed_evidence: bool,
+    ) -> anyhow::Result<AccountView> {
         match (input.pre_enroll_account_id.as_ref(), expected) {
-            (None, None) => self.create_inner(input, None, actor, now_ms),
+            (None, None) => self.create_inner(input, None, actor, now_ms, installed_evidence),
             (Some(_), Some(revision)) if revision > 0 => {
-                self.create_inner(input, Some(revision), actor, now_ms)
+                self.create_inner(input, Some(revision), actor, now_ms, installed_evidence)
             }
             _ => Err(Refusal::Input.into()),
         }
@@ -1067,6 +1093,7 @@ impl<'a> ProviderAccounts<'a> {
         expected_mapping_revision: Option<u64>,
         actor: String,
         now_ms: u64,
+        installed_evidence: bool,
     ) -> anyhow::Result<AccountView> {
         let tenant_id = input.tenant_id.unwrap_or_else(|| DEFAULT_TENANT.to_owned());
         anyhow::ensure!(
@@ -1081,7 +1108,7 @@ impl<'a> ProviderAccounts<'a> {
             Refusal::Input
         );
         anyhow::ensure!(
-            source_locks::list(self.store)?.contains(&input.source_lock),
+            installed_evidence || source_locks::list(self.store)?.contains(&input.source_lock),
             Refusal::EvidenceMissing
         );
         let id = Uuid::new_v4().to_string();
