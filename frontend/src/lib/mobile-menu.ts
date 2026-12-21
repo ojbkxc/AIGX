@@ -1,5 +1,6 @@
 const COMMON_FIRST = ['/', '/chat', '/dreamland'];
-const ADMIN_FIRST = [...COMMON_FIRST, '/channels', '/model-manage', '/routing', '/logs', '/agent'];
+// /channels 与 /routing 已收进插件页六子 tab，不再占外层侧栏（故也不进移动端首屏）
+const ADMIN_FIRST = [...COMMON_FIRST, '/model-manage', '/logs', '/agent'];
 const USER_FIRST = [...COMMON_FIRST, '/keys', '/pricing', '/logs', '/wallet'];
 
 /** Input has already been filtered for role and user preference. Never reintroduce a hidden item. */
