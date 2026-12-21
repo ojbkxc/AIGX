@@ -31,7 +31,7 @@ test('default suppliers do not load the optional registry or sources; disabled i
   await page.goto('/channels?tab=accounts', { waitUntil: 'networkidle' });
   await expect(page.getByRole('tab', { name: '供应渠道', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(requested).toEqual([]);
-  await page.getByRole('tab', { name: '插件账号预登记' }).click();
+  await page.getByRole('tab', { name: '模型审核' }).click();
   await expect(page.getByText('当前部署未启用本地账号预登记。')).toBeVisible();
   await expect(page.getByText('暂无账号预登记。')).toHaveCount(0);
   expect(requested).toEqual(['accounts']);
