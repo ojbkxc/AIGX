@@ -55,14 +55,13 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
   const { index, failed, reload, generation } = useCheckinIndex();
 
   const tabParam = params.get('tab');
-  const tab: CheckinTabKey = CHECKIN_TABS.find(key => key === tabParam) ?? 'center';
+  // 旧深链 `?tab=history` 归一到现在唯一的记录视图：records tab。
+  const tab: CheckinTabKey = CHECKIN_TABS.find(key => key === tabParam)
+    ?? (tabParam === 'history' ? 'records' : undefined)
+    ?? 'center';
   const pluginParam = params.get('plugin') ?? '';
   const accountId = params.get('account');
   const batchId = params.get('batch');
-  const detailHeading = useRef<HTMLHeadingElement | null>(null);
-  useEffect(() => {
-    if (accountId) detailHeading.current?.focus();
-  }, [accountId]);
 
   const update = (patch: Record<string, string | null>) => setParams(current => {
     const next = new URLSearchParams(current);
@@ -75,6 +74,16 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
   const selectTab = (next: CheckinTabKey) => update({ tab: next === 'center' ? null : next, account: null });
   const selectPlugin = (id: string) => update({ plugin: id || null, account: null });
 
+  const accounts = index?.accounts ?? [];
+  const selected = accountId ? accounts.find(row => row.account_id === accountId) : undefined;
+  // 记录 tab 的账号下钻：列表随详情打开而隐藏，把焦点交给账号标题，键盘用户不会掉回 body。
+  const detailHeading = useRef<HTMLHeadingElement | null>(null);
+  const fromRecords = tab === 'records';
+  const selectedAccountId = selected?.account_id;
+  useEffect(() => {
+    if (fromRecords && selectedAccountId) detailHeading.current?.focus();
+  }, [fromRecords, selectedAccountId]);
+
   // A pinned batch view reads only that job (deep link from records / async progress).
   if (batchId && !accountId) return <div className="ck-page">
     <nav aria-label={t('签到中心')}><Link to="/channels/checkins">{t('返回签到中心')}</Link></nav>
@@ -82,11 +91,9 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
     <AsyncCheckinProgress monitor={batchMonitor} batchId={batchId} />
   </div>;
 
-  const accounts = index?.accounts ?? [];
   const groups = groupAccounts(accounts);
   const activePlugin = pluginParam || '';
   const scoped = activePlugin ? accounts.filter(row => row.plugin_id === activePlugin) : accounts;
-  const selected = accountId ? accounts.find(row => row.account_id === accountId) : undefined;
   const railTotal = { done: groups.reduce((s, g) => s + g.doneCount, 0), all: accounts.length };
 
   const tabItems = [
@@ -125,20 +132,39 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
             footer={<Link className="ck-empty-link" to="/channels?tab=provider-accounts">{t('前往账号页')}</Link>} />
           : <div className="ck-split">
             <ProviderRail groups={groups} total={railTotal} selected={activePlugin} onSelect={selectPlugin} />
-            {selected ? <Card className="ck-task-panel">
-              <nav aria-label={t('返回')} className="ck-detail-back">
-                <Link to={tab === 'center' ? '/channels/checkins' : `/channels/checkins?tab=${tab}`}>{t('返回签到中心')}</Link>
-              </nav>
-              <h2 ref={detailHeading} tabIndex={-1}>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
-              <PluginAccountCheckin key={selected.account_id + ':' + generation} accountId={selected.account_id} standalone
-                showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable} />
-            </Card>
-              : <Card className="ck-task-panel-wrap">
-                {tab === 'center' && <CenterTab index={index} scoped={scoped} filter={activePlugin} monitor={batchMonitor} />}
-                {tab === 'schedule' && <ScheduleTab index={index} scoped={scoped} />}
-                {tab === 'makeup' && <MakeupTab index={index} scoped={scoped} />}
-                {tab === 'records' && <RecordsTab plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} />}
+            <div className="ck-panel-stack">
+              {selected && <Card className="ck-task-panel">
+                <nav aria-label={t('返回')} className="ck-detail-back">
+                  <Link to={tab === 'center' ? '/channels/checkins' : `/channels/checkins?tab=${tab}`}>
+                    {tab === 'records' ? t('返回签到记录') : t('返回签到中心')}
+                  </Link>
+                </nav>
+                <h2 ref={detailHeading} tabIndex={fromRecords ? -1 : undefined}>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
+                <PluginAccountCheckin key={selected.account_id + ':' + generation} accountId={selected.account_id} standalone
+                  showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable} />
               </Card>}
+              {/* 各 tab 恒挂载、hidden 切换：记录下钻不清掉筛选、已加载页与键盘焦点。 */}
+              <div hidden={tab !== 'records' || Boolean(selected)}>
+                <Card className="ck-task-panel-wrap">
+                  <RecordsTab plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} visible={!selected} />
+                </Card>
+              </div>
+              <div hidden={tab !== 'center' || Boolean(selected)}>
+                <Card className="ck-task-panel-wrap">
+                  <CenterTab index={index} scoped={scoped} filter={activePlugin} monitor={batchMonitor} />
+                </Card>
+              </div>
+              <div hidden={tab !== 'schedule' || Boolean(selected)}>
+                <Card className="ck-task-panel-wrap">
+                  <ScheduleTab index={index} scoped={scoped} />
+                </Card>
+              </div>
+              <div hidden={tab !== 'makeup' || Boolean(selected)}>
+                <Card className="ck-task-panel-wrap">
+                  <MakeupTab index={index} scoped={scoped} />
+                </Card>
+              </div>
+            </div>
           </div>}
 
     {/* 降级口径（蓝图 §6/§10）：A2A 有、AIGX provider 未提供的能力不渲染，页面级一处说明。 */}

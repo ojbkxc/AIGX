@@ -66,23 +66,18 @@ test('admin history keeps the full server cursor and labels retained records on 
   await expect(page.locator('details.plugin-account-checkin-history')).toHaveAttribute('open','');
   await expect(history).not.toBeVisible();
   await expect(page).toHaveURL(/tab=records/);
-  await page.getByRole('link',{name:'返回签到中心',exact:true}).click();
-  await expect(page).toHaveURL(/tab=records/);
+  await page.getByRole('link',{name:'返回签到记录',exact:true}).click();
   await expect(history).toBeVisible();
-  if(mobile) {
-    const toggle2=history.getByRole('button',{name:'筛选',exact:true});
-    await expect(toggle2).toHaveAttribute('aria-expanded','false');
-    await toggle2.click();
-  }
-  await history.getByLabel('插件',{exact:true}).selectOption('history-fixture');
-  await history.getByLabel('执行来源').selectOption('manual');
-  await history.getByRole('button',{name:'查询签到记录'}).click();
-  await expect(history.getByRole('link',{name:/history-fixture/})).toHaveCount(1);
-  await history.getByRole('link',{name:/history-fixture/}).first().click();
+  await expect(history.getByLabel('插件',{exact:true})).toHaveValue('history-fixture');
+  await expect(history.getByLabel('执行来源')).toHaveValue('manual');
+  await expect(history.getByRole('link',{name:/history-fixture/})).toHaveCount(2);
+  await expect(second).toBeFocused();
+  await second.click();
   await expect(page.locator('details.plugin-account-checkin-history')).toBeVisible();
   await page.goBack();
-  await expect(page).toHaveURL(/tab=records/);
-  await expect(history).toBeVisible();
+  await expect(history.getByRole('link',{name:/history-fixture/})).toHaveCount(2);
+  await expect(second).toBeFocused();
+  expect(pages).toBe(2);
   expect(indexReads).toBe(1);
   expect(detailReads).toBe(2);
   expect(writes).toEqual([]);

@@ -90,6 +90,12 @@
   align-items: start;
 }
 
+.ck-panel-stack {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
 /* provider 分类栏（左栏，照 A2A ck-provider-rail） */
 .ck-provider-rail {
   border: 1px solid var(--border-color, #e5e7eb);
