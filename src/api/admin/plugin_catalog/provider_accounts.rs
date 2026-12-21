@@ -1657,16 +1657,17 @@ mod tests {
             "catalog_sha256": "e".repeat(64), "archive_sha256": "f".repeat(64), "archive_bytes": 99,
         }))
         .unwrap();
-        let merged = merge_plugin_locks(
-            derived.clone(),
-            [duplicate.clone(), extra.clone()].into_iter(),
-        );
+        let merged = merge_plugin_locks(derived.clone(), [duplicate.clone(), extra.clone()]);
         let versions: Vec<_> = merged.iter().map(|lock| lock.version()).collect();
         assert_eq!(versions, ["0.9.0", "1.0.0", "1.1.0"]);
-        assert!(source_lock_authorized(&derived, &[extra.clone()], &extra));
         assert!(source_lock_authorized(
             &derived,
-            &[extra.clone()],
+            std::slice::from_ref(&extra),
+            &extra
+        ));
+        assert!(source_lock_authorized(
+            &derived,
+            std::slice::from_ref(&extra),
             &duplicate
         ));
         // A recorded-only lock is not derivable from the install record, but is

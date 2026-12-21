@@ -829,6 +829,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::missing_const_for_thread_local)] // already initialised with `const { .. }`
     fn get_releases_connection_before_deserializing() {
         std::thread_local! {
             static TEST_CONN: std::cell::RefCell<Option<Arc<Mutex<Connection>>>> =

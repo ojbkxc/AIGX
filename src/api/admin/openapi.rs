@@ -1278,6 +1278,10 @@ fn paths_settings_ops() -> Value {
         "/api/routing/defaults": {
             "get": op("路由", "查询路由策略默认值（恢复默认用）")
         },
+        "/api/routing/parallel": {
+            "get": op("路由", "查询并发请求配置（当前设置 + 默认值 + 版本摘要 + 候选目标）"),
+            "put": op_body("路由", "更新并发请求配置（CAS revision；数据面尚未接入并发多路发车）", "settings/revision")
+        },
         // #38 粘滞会话管理面（对照 Agent2API routing_workspace 的 get_sticky/clear_sticky）
         "/api/routing/sticky": {
             "get": op_params("路由", "当前粘滞条目快照（session+model 亲和；条目含渠道名映射与双 TTL 剩余秒；total/truncated 有界 500）", &[query_param("query", "string", "可选：对 session_id/model/channel_id/渠道名的小写包含过滤")])
@@ -2612,6 +2616,7 @@ mod tests {
         add("/api/report/settings", &["get", "put"]);
         add("/api/routing", &["get", "put"]);
         add("/api/routing/defaults", &["get"]);
+        add("/api/routing/parallel", &["get", "put"]);
         // #46 补登：#40 多规则档案 / 候选队列 / 判定预演四条
         add("/api/routing/queue", &["get"]);
         // 路由组全量列表（对照 A2A 3.6.1 GET /api/routing/groups）

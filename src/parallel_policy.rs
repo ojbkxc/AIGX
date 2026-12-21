@@ -497,8 +497,10 @@ mod tests {
             settings: ParallelSettings::default(),
             configured: false,
         };
-        let mut s = ParallelSettings::default();
-        s.enabled = true;
+        let s = ParallelSettings {
+            enabled: true,
+            ..Default::default()
+        };
         let b = ParallelPolicySnapshot {
             settings: s,
             configured: true,
