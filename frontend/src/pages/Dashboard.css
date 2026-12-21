@@ -441,7 +441,9 @@
 @container report (max-width: 800px) {
   .dashboard-toolbar { width: 100%; }
   .report-live.stats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 18px; }
-  .report-live .stat-card:nth-child(4) { border-left: 0; }
+  /* 3 列布局下 4/5 号卡片换到第二行：竖分隔线要按「行首」清，按第几块清会漏 */
+  .report-live .stat-card:nth-child(3n + 1) { border-left: 0; }
+  .report-live .stat-card:nth-child(n + 4) { border-top: 1px solid var(--border-color); padding-top: 14px; }
   .report-live .stat-card:last-child { grid-column: span 2; }
   .report-overview.stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .quick-toolbar {

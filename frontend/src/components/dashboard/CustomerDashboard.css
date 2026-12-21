@@ -40,7 +40,15 @@
   .customer-home .customer-home-start { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* 窄屏（手机）用量摘要：三列指标改成「标签左 / 数值右」的行式列表，
+   中间不再有竖分隔线 —— 竖线在单列堆叠下只会切出一条多余的边。 */
 @container (max-width: 480px) {
+  .customer-home .customer-usage-summary > div + div {
+    padding-inline-start: 0;
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border-color);
+    padding-block-start: 6px;
+  }
   .customer-home .customer-api-address button { width: 100%; min-height: 42px; }
   .customer-home .customer-usage-summary { grid-template-columns: minmax(0, 1fr); }
   .customer-home .customer-usage-summary > div {
@@ -57,4 +65,10 @@
   }
   .customer-home .customer-usage-summary dt { flex-shrink: 0; }
   .customer-home .customer-usage-summary dd { margin: 0; text-align: end; }
+}
+
+/* 手机端：卡片之间保持整块间距，不让相邻卡片视觉上连成一体 */
+@container (max-width: 660px) {
+  .customer-home .customer-home-card { gap: 8px; }
+  .customer-home .customer-home-card h2 { font-size: 15px; }
 }
