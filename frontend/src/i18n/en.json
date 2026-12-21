@@ -11524,5 +11524,9 @@
   "请至少选择两个套餐进行对比。": "Pick at least two plans to compare.",
   "对比项": "Feature",
   "价格": "Price",
-  "{{n}} 个版本": "{{n}} versions"
+  "{{n}} 个版本": "{{n}} versions",
+  "按供应商分组": "Group by provider",
+  "显示方式": "View mode",
+  "未标注分组": "Unassigned group",
+  "{{n}} 个渠道 · {{enabled}} 个启用": "{{n}} channels · {{enabled}} enabled"
 }

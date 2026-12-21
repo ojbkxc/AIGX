@@ -2378,3 +2378,45 @@ button.ch-breaker-badge:hover .ch-breaker-reset {
     opacity: 0.65;
   }
 }
+
+/* 「按供应商分组」：分组表头行（只在该视图下渲染，不参与勾选） */
+.channels-table .ch-group-row td {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 10px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-color);
+  font-size: 12px;
+}
+
+.ch-group-name {
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.ch-group-meta {
+  margin-left: 8px;
+  color: var(--text-3);
+}
+
+.ch-group-toggle {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ch-group-toggle:hover {
+  color: var(--text-1);
+  border-color: var(--line-strong);
+}
+
+@media (max-width: 767px) {
+  .ch-group-toggle { min-height: 32px; }
+}

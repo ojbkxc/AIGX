@@ -1,5 +1,6 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { lazy, Suspense, useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
+import { lazy, Suspense, Fragment, useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
+import { UNGROUPED_LABEL, groupChannels } from '../lib/channel-groups';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -1678,6 +1679,40 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   const renderRows = pageRows.length > MAX_RENDER_ROWS
     ? pageRows.slice(0, MAX_RENDER_ROWS)
     : pageRows;
+  // 「按供应商分组」视图：默认关闭，开启后按 upstream 分组并支持折叠单组。
+  // 分组只影响渲染层级，行序号仍取自在 renderRows 中的位置，回调口径不变。
+  const groupedRows = useMemo(() => {
+    const position = new Map<string | number, number>();
+    renderRows.forEach((ch, i) => position.set(ch.id, i));
+    return groupChannels(renderRows).map((group) => ({
+      ...group,
+      items: group.rows.map((ch) => ({ ch })),
+      index: position,
+    }));
+  }, [renderRows]);
+  // 不分组时的单组视图：保持原有行顺序与表头，行为与分组前逐字节一致。
+  const flatRows = useMemo(() => {
+    const position = new Map<string | number, number>();
+    renderRows.forEach((ch, i) => position.set(ch.id, i));
+    return [{
+      key: '__flat__',
+      items: renderRows.map((ch) => ({ ch })),
+      index: position,
+      total: renderRows.length,
+      enabled: renderRows.filter((ch) => ch.status === 'enabled').length,
+      rows: renderRows,
+    }];
+  }, [renderRows]);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  const [groupByProvider, setGroupByProvider] = useState(false);
+  const toggleGroup = (key: string): void => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   // 运行状态摘要：只聚合已加载渠道上真实存在的字段（无数据显示占位，不伪造正常）。
   const healthSummary = useMemo(
@@ -2777,6 +2812,16 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                 </button>
               ))}
             </div>
+            <div className="ch-seg" role="group" aria-label={t('显示方式')}>
+              <button
+                type="button"
+                aria-pressed={groupByProvider}
+                className={`ch-seg-btn${groupByProvider ? ' active' : ''}`}
+                onClick={() => setGroupByProvider((v) => !v)}
+              >
+                {t('按供应商分组')}
+              </button>
+            </div>
             <span className="ch-filters-count">
               {filteredTotal === allTotal
                 ? `${filteredTotal} ${t('个供应商')}`
@@ -2972,17 +3017,30 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {renderRows.map((ch, i) => (
+                {(groupByProvider ? groupedRows : flatRows).map((group) => (
+                  <Fragment key={group.key}>
+                    {groupByProvider && (
+                    <tr className="ch-group-row" data-group={group.key}>
+                      <td colSpan={visibleColKeys.length + 1}>
+                        <span className="ch-group-name">{group.key === UNGROUPED_LABEL ? t('未标注分组') : group.key}</span>
+                        <span className="ch-group-meta">{t('{{n}} 个渠道 · {{enabled}} 个启用', { n: group.total, enabled: group.enabled })}</span>
+                        <button type="button" className="ch-group-toggle" onClick={() => toggleGroup(group.key)}>
+                          {collapsedGroups.has(group.key) ? t('展开') : t('收起')}
+                        </button>
+                      </td>
+                    </tr>
+                    )}
+                    {!collapsedGroups.has(group.key) && group.items.map(({ ch }) => (
                   <ChannelRow
                     key={ch.id}
                     ch={ch}
-                    index={i}
+                    index={group.index.get(ch.id) ?? 0}
                     t={t}
                     lang={i18n.language}
                     colVisible={colVisible}
                     colAlign={colAlign}
                     isSelected={selected.has(ch.id)}
-                    isActive={activeIndex === i}
+                    isActive={activeIndex === (group.index.get(ch.id) ?? 0)}
                     editingPriority={editingField?.id === ch.id && editingField?.field === 'priority'}
                     editingWeight={editingField?.id === ch.id && editingField?.field === 'weight'}
                     editValue={editingField?.id === ch.id ? editValue : EMPTY_EDIT_VALUE}
@@ -2993,6 +3051,8 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                     callbacks={rowCallbacks}
                     registerRow={registerRow}
                   />
+                    ))}
+                  </Fragment>
                 ))}
                 {pageRows.length > MAX_RENDER_ROWS && (
                   <tr>
