@@ -46,7 +46,7 @@ test('ordinary users can copy the gateway endpoint and a credential-free model-l
 
   await quickStart.getByRole('link', { name: '模型价格' }).click();
   await expect(page).toHaveURL(/\/pricing$/);
-  await expect(page.getByRole('heading', { name: '模型广场' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '模型价格' })).toBeVisible();
 });
 
 test('keys defers reference and pricing assets until their tabs, retaining old links', async ({ page }) => {
@@ -124,7 +124,7 @@ test('new users can go from saving a key to the first request without exposing o
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText: (text: string) => (
-        window as Window & { recordOnboardingClipboard: (value: string) => Promise<void> }
+        window as typeof window & { recordOnboardingClipboard: (value: string) => Promise<void> }
       ).recordOnboardingClipboard(text) },
     });
   });

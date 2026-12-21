@@ -53,7 +53,7 @@ const rowOf = (page: Page, seq: number) =>
     .locator('tbody tr')
     .filter({ has: page.locator('td.col-id', { hasText: new RegExp(`^${seq}$`) }) });
 
-/** 桩里四条样本的序号（见 static-server.mjs 的 CHANNELS） */
+/** 桩里四条样本的序号（见 static-server.ts 的 CHANNELS） */
 const SEQ = {
   /** lxchat-glm：定频 21600（每 6 小时），有上次读数、无失败 */
   on: 1,
@@ -192,7 +192,7 @@ async function useChannelStore(
         const raw = body.balance_query_interval_secs;
         if (raw === null) {
           row.balance_query_interval_secs = null;
-        } else if (Number.isInteger(raw) && raw >= 0) {
+        } else if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0) {
           row.balance_query_interval_secs = raw === 0 ? null : Math.min(raw, 30 * 86400);
         }
       }

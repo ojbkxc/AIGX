@@ -97,7 +97,7 @@ export default function GatewayRuntimePanel({ compact = false }: { compact?: boo
           </>
         )}
         <span className="gw-status-spacer" />
-        <Link to="/settings" className="gw-status-link" title={t('去系统设置修改网关参数')}>
+        <Link to="/settings?tab=gateway" className="gw-status-link" title={t('去系统设置修改网关参数')}>
           <ExternalLink size={12} /> {t('系统设置 → 网关')}
         </Link>
         <button

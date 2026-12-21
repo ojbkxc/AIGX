@@ -1,5 +1,5 @@
 /**
- * ModelSquareDrawer —— 模型广场「模型详情」右侧抽屉（new-api 详情抽屉对照）。
+ * ModelSquareDrawer —— 模型价格「模型详情」右侧抽屉（new-api 详情抽屉对照）。
  *
  * 只展示**真实数据**：
  * - 价格明细：来自公开定价行（CNY 基准 → 按当前币种/倍率展示，与表格同口径）；
@@ -7,7 +7,7 @@
  *   vendor（旧后端缺失的字段明示「暂无数据」或省略）；
  * - 性能与可用性：`GET /api/pricing/perf-metrics?model=..&hours=24` 的真实请求日志
  *   统计；样本不足（summary=null）、接口不可用或加载失败一律明示「暂无数据」，
- *   绝不编造延迟 / 成功率；模型广场可见性来自 `listed` / `priced` / `square_state`。
+ *   绝不编造延迟 / 成功率；模型价格可见性来自 `listed` / `priced` / `square_state`。
  *
  * 快捷键：Esc 关闭、Tab 焦点圈定（与 ui Modal 同口径）；打开时锁定 body 滚动。
  * 挂到 body 的 portal，不受价格页容器 overflow 裁剪。
@@ -376,19 +376,19 @@ export default function ModelSquareDrawer({
     </section>
   );
 
-  /** 模型广场可见性（真实字段；旧后端无 square_state 时由 listed/priced 推导）。 */
+  /** 模型价格可见性（真实字段；旧后端无 square_state 时由 listed/priced 推导）。 */
   const squareState = (): { label: string; hint: string } => {
     const state = typeof row.square_state === 'string' ? row.square_state : '';
     if (state === 'unlisted' || state === 'hidden' || (!state && delisted)) {
-      return { label: t('已从模型广场隐藏'), hint: t('模型已下架：客户清单不展示，客户调用会被拒绝（403）。') };
+      return { label: t('已从模型价格隐藏'), hint: t('模型已下架：客户清单不展示，客户调用会被拒绝（403）。') };
     }
     if (state === 'unpriced' || (!state && unpriced)) {
-      return { label: t('未定价（不展示）'), hint: t('尚未配价的模型不会出现在客户模型广场。') };
+      return { label: t('未定价（不展示）'), hint: t('尚未配价的模型不会出现在客户模型价格。') };
     }
     if (catalogOnly) {
       return { label: t('仅定价目录'), hint: t('当前公开快照没有此名称，无法从这里确认渠道绑定或客户可用性。') };
     }
-    return { label: t('在模型广场展示'), hint: t('已定价且已上架，客户在模型广场可见并可调用。') };
+    return { label: t('在模型价格展示'), hint: t('已定价且已上架，客户在模型价格可见并可调用。') };
   };
 
   const perfTab = (): ReactNode => {
@@ -398,8 +398,8 @@ export default function ModelSquareDrawer({
     const series = Array.isArray(data?.series) ? data.series : [];
     return (
       <>
-        <section className="mpg-drawer-section" aria-label={t('模型广场可见性')}>
-          <h3>{t('模型广场可见性')}</h3>
+        <section className="mpg-drawer-section" aria-label={t('模型价格可见性')}>
+          <h3>{t('模型价格可见性')}</h3>
           <dl className="mpg-drawer-dl">
             <div>
               <dt>{t('展示状态')}</dt>

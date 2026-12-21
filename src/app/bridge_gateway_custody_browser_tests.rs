@@ -73,7 +73,7 @@ pub(crate) async fn exercise(
         let mut child = Command::new(executable)
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/frontend/e2e/custody-real-router.mjs"
+                "/frontend/e2e/custody-real-router.ts"
             ))
             .arg(base)
             .stdin(Stdio::piped())

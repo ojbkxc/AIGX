@@ -164,7 +164,7 @@ jobs:
         # 界面渲染字面量 {n}——key consistency 查不出这种形态漂移。
         # 动态拼接/文档占位体系键（{base} 等）在脚本白名单豁免。
         working-directory: frontend
-        run: node scripts/i18n-interpolation-check.mjs
+        run: node scripts/i18n-interpolation-check.ts
       - name: Build frontend
         id: build
         working-directory: frontend

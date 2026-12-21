@@ -12,11 +12,11 @@
     "test:ui": "vitest --ui",
     "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit",
-    "i18n:check": "node scripts/i18n-fill-missing.mjs --check",
-    "i18n:en": "node scripts/i18n-no-chinese-in-page.mjs src/pages/PurgeConsole.tsx",
-    "i18n:check-todo": "node scripts/i18n-fill-missing.mjs --check-todo",
-    "sync:static": "node scripts/sync-static.mjs",
-    "sync:static:check": "node scripts/sync-static.mjs --check",
+    "i18n:check": "node scripts/i18n-fill-missing.ts --check",
+    "i18n:en": "node scripts/i18n-no-chinese-in-page.ts src/pages/PurgeConsole.tsx",
+    "i18n:check-todo": "node scripts/i18n-fill-missing.ts --check-todo",
+    "sync:static": "node scripts/sync-static.ts",
+    "sync:static:check": "node scripts/sync-static.ts --check",
     "install:all": "npm install && npm run typecheck"
   },
   "dependencies": {

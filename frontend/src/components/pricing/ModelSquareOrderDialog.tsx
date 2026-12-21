@@ -1,5 +1,5 @@
 /**
- * ModelSquareOrderDialog —— 管理员「模型广场排序」设置弹窗（new-api 模型广场排序对照）。
+ * ModelSquareOrderDialog —— 管理员「模型价格排序」设置弹窗（new-api 模型价格排序对照）。
  *
  * 契约（与本波 pricing-backend 对齐，全部可缺并优雅降级）：
  * - `GET /api/pricing/model-square` → `{ setting, order, usage, days, sampled }`；
@@ -128,7 +128,7 @@ export default function ModelSquareOrderDialog({
         queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] }),
         queryClient.invalidateQueries({ queryKey: ['models', 'available', 'price-table'] }),
       ]);
-      addToast(t('模型广场排序已保存'), 'success');
+      addToast(t('模型价格排序已保存'), 'success');
       await onSaved?.();
       onClose();
     } catch (err) {
@@ -145,7 +145,7 @@ export default function ModelSquareOrderDialog({
     <Modal
       open={open}
       onClose={() => { if (!saving) onClose(); }}
-      title={t('模型广场排序')}
+      title={t('模型价格排序')}
       size="lg"
       disabledClose={saving}
       footer={unavailable ? (
@@ -164,7 +164,7 @@ export default function ModelSquareOrderDialog({
         {unavailable && (
           <div className="mpg-order-empty" role="status">
             <strong>{t('暂不可用')}</strong>
-            <span>{t('当前后端不支持模型广场排序设置（接口不可用），排序仍由客户端规则与服务端默认顺序决定。')}</span>
+            <span>{t('当前后端不支持模型价格排序设置（接口不可用），排序仍由客户端规则与服务端默认顺序决定。')}</span>
           </div>
         )}
         {!squareQuery.isLoading && !unavailable && (
@@ -323,7 +323,7 @@ export default function ModelSquareOrderDialog({
               </section>
             )}
             <p className="mpg-order-muted">
-              {t('保存后立即影响模型广场的「推荐排序 / 请求最多 / Token 最多」排序选项。')}
+              {t('保存后立即影响模型价格的「推荐排序 / 请求最多 / Token 最多」排序选项。')}
             </p>
           </>
         )}
