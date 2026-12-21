@@ -1,9 +1,11 @@
 //! Admin-only plugin center endpoints.
 //!
 //! Every handler verifies the administrator session before reading input and
-//! requires local SQLite transactional metadata storage. Source refresh and
-//! package verification acquire a single-process permit, enforce size limits and
-//! timeouts, and never touch the native model request path.
+//! requires transactional plugin metadata storage (SQLite or PostgreSQL);
+//! official-task custody and private install authority still require local
+//! SQLite. Source refresh and package verification acquire a single-process
+//! permit, enforce size limits and timeouts, and never touch the native model
+//! request path.
 #[cfg(feature = "sqlite-kv")]
 use std::sync::Arc;
 use std::{sync::LazyLock, time::Duration};
@@ -45,14 +47,13 @@ static SOURCE_FETCH: LazyLock<Arc<tokio::sync::Semaphore>> =
 static PACKAGE_VERIFY: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
 
-fn available(state: &AppState, config: &crate::config::AppConfig) -> bool {
+fn available(state: &AppState, _config: &crate::config::AppConfig) -> bool {
     #[cfg(feature = "sqlite-kv")]
     {
-        !config.database.is_enabled() && state.alert_store.is_local_sqlite()
+        state.alert_store.supports_plugin_metadata()
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (state, config);
         false
     }
 }
@@ -248,7 +249,12 @@ fn center_error(error: &anyhow::Error) -> ReplyError {
         };
     }
     match error.downcast_ref::<Refusal>() {
-        Some(Refusal::Storage) => unavailable(),
+        // Official-task custody and private install authority use SQLite side
+        // tables, so PostgreSQL returns a distinct, truthful 503.
+        Some(Refusal::Storage) => error_response(
+            "Official task custody requires local SQLite transactional storage",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
         Some(Refusal::Input) => {
             error_response("Invalid plugin center input", StatusCode::BAD_REQUEST)
         }

@@ -1360,7 +1360,7 @@ impl<'a> Registry<'a> {
     }
 
     pub(crate) fn with_runtime(store: &'a FileStore, runtime_ready: bool) -> anyhow::Result<Self> {
-        anyhow::ensure!(store.is_local_sqlite(), Refusal::Storage);
+        anyhow::ensure!(store.supports_plugin_metadata(), Refusal::Storage);
         Ok(Self {
             store,
             runtime_ready,
@@ -1903,19 +1903,19 @@ impl<'a> Registry<'a> {
         anyhow::ensure!(actor_valid(&actor), Refusal::Input);
         let runtime_ready = self.runtime_ready;
         let snapshot = self.cached_book()?.ok_or(Refusal::NotFound)?;
-        let instance = &snapshot.instance_id;
+        let instance = snapshot.instance_id.clone();
         let evicted = input
             .expected_revision
             .checked_sub(route_history::LIMIT)
             .filter(|revision| *revision > 0)
-            .map(|revision| route_history::key(instance, &channel_id, revision));
+            .map(|revision| route_history::key(&instance, &channel_id, revision));
         let book = self.store.mutate_with_pruned_history(
             KEY,
             evicted.as_deref(),
-            |prior: Option<Book>| {
+            move |prior: Option<Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
-                anyhow::ensure!(book.instance_id == *instance, Refusal::Conflict);
+                anyhow::ensure!(book.instance_id == instance, Refusal::Conflict);
                 let channel = book.proposed_route_channel(&channel_id, &input)?;
                 if let Some(expected) = &input.expected_impact_token {
                     anyhow::ensure!(
@@ -1950,7 +1950,7 @@ impl<'a> Registry<'a> {
                 let mut writes = vec![event];
                 if let Some(old) = old {
                     writes.push((
-                        route_history::key(instance, &channel_id, old.revision),
+                        route_history::key(&instance, &channel_id, old.revision),
                         serde_json::to_value(old)?,
                     ));
                 }

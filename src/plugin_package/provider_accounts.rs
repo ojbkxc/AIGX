@@ -875,8 +875,8 @@ impl CatalogCredentialFence {
         f: F,
     ) -> anyhow::Result<T>
     where
-        T: serde::de::DeserializeOwned + Serialize,
-        F: FnOnce(Option<T>, bool) -> anyhow::Result<(T, Vec<(String, Value)>)>,
+        T: serde::de::DeserializeOwned + Serialize + 'static,
+        F: FnOnce(Option<T>, bool) -> anyhow::Result<(T, Vec<(String, Value)>)> + Send + 'static,
     {
         store.mutate_local_with_read_dependency(
             catalog_key,
@@ -927,7 +927,7 @@ pub(crate) struct ProviderAccounts<'a> {
 
 impl<'a> ProviderAccounts<'a> {
     pub(crate) fn new(store: &'a FileStore, data_dir: PathBuf) -> anyhow::Result<Self> {
-        anyhow::ensure!(store.is_local_sqlite(), Refusal::Storage);
+        anyhow::ensure!(store.supports_plugin_metadata(), Refusal::Storage);
         Ok(Self { store, data_dir })
     }
 
@@ -1091,16 +1091,19 @@ impl<'a> ProviderAccounts<'a> {
                 && actor_valid(&input.actor),
             Refusal::Input
         );
-        let provider = current_channel_provider;
+        let provider = current_channel_provider.to_owned();
+        let link_account_id = account_id.to_owned();
+        let expected_revision = input.expected_revision;
+        let link_actor = input.actor;
         let book = self.store.mutate_local_with_linked_snapshot(
             KEY,
             super::account_registry::KEY,
-            |prior: Option<Book>, registry: Option<super::account_registry::Book>| {
+            move |prior: Option<Book>, registry: Option<super::account_registry::Book>| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
                 anyhow::ensure!(
                     !book.sessions.values().any(|session| {
-                        session.account_id == account_id
+                        session.account_id == link_account_id
                             && effective_session_phase(session, now_ms) == SessionPhase::Pending
                     }),
                     Refusal::Conflict
@@ -1108,14 +1111,14 @@ impl<'a> ProviderAccounts<'a> {
                 // The live-session check proves any remaining raw pending
                 // sessions for this account are expired. Persist the canonical
                 // terminal state before updating the account's revision.
-                book.cancel_pending_sessions(account_id, SessionPhase::Expired);
+                book.cancel_pending_sessions(&link_account_id, SessionPhase::Expired);
                 let account = book
                     .accounts
                     .iter_mut()
-                    .find(|account| account.id == account_id)
+                    .find(|account| account.id == link_account_id)
                     .ok_or(Refusal::NotFound)?;
                 anyhow::ensure!(
-                    account.revision == input.expected_revision
+                    account.revision == expected_revision
                         && account.pre_enroll_account_id.is_none()
                         && account.status != Status::Revoked
                         && account.provider == provider,
@@ -1125,7 +1128,7 @@ impl<'a> ProviderAccounts<'a> {
                     super::account_registry::Book::prepare_private_binding(
                         registry,
                         account.source_lock.clone(),
-                        &input.actor,
+                        &link_actor,
                     )
                     .map_err(|error| {
                         use super::account_registry::Refusal as CatalogRefusal;
@@ -1143,7 +1146,7 @@ impl<'a> ProviderAccounts<'a> {
                 account.updated_at_ms = now_ms;
                 let event = audit_event(
                     account,
-                    &input.actor,
+                    &link_actor,
                     "private_catalog_linked",
                     json!({ "pre_enroll_account_id": catalog_id }),
                 );

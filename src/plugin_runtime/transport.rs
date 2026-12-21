@@ -1176,7 +1176,7 @@ mod stored_accounts {
         }
 
         fn resolve(&self, route_account_id: &str) -> Option<RouteAccountContext> {
-            if !self.store.is_local_sqlite() {
+            if !self.store.supports_plugin_metadata() {
                 return None;
             }
             let registry = Registry::new(&self.store).ok()?;

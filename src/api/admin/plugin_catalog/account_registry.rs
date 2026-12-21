@@ -17,8 +17,8 @@ async fn authorized(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
-    let (config, actor, _, _) = verify_admin_principal(state, headers).await?;
-    if !state.plugin_account_registry_local || config.database.is_enabled() {
+    let (_config, actor, _, _) = verify_admin_principal(state, headers).await?;
+    if !state.plugin_account_registry_local {
         return Err(unavailable());
     }
     Ok(actor)
