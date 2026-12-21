@@ -29,6 +29,7 @@ mod login_attempt_fixture;
 pub(crate) mod login_loopback;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod login_runtime;
+pub(crate) mod magpie_catalog;
 pub(crate) mod magpie_provenance;
 #[cfg(all(test, feature = "sqlite-kv"))]
 mod model_draft_fixture;
