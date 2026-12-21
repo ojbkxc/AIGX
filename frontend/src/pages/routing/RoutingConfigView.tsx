@@ -488,12 +488,12 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
 
                 <div className="rt-protection-summary">
                   <span>{t('并发请求')}</span>
-                  <Badge tone="neutral">{t('未开启')}</Badge>
+                  <Badge tone="neutral">{t('按需为指定模型多路发车')}</Badge>
                   <span className="rt-config-note rt-prefix-tip">
-                    {t('AIGX 后端尚未提供并发多路发车接口，此处仅展示，不可开启。')}
+                    {t('并发配置在「并发请求」面板编辑；数据面尚未执行并发多路发车。')}
                   </span>
                   <button type="button" className="rt-link-btn" onClick={() => choosePanel('parallel')}>
-                    {t('查看说明')}
+                    {t('打开配置')}
                   </button>
                 </div>
 

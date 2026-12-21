@@ -188,6 +188,11 @@ pub struct AppConfig {
     /// 存在且校验通过时，数据面自重试/换号按本段规则执行。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_policy: Option<crate::error_policy::ErrorPolicyConfig>,
+    /// 路由并发请求策略（对齐 Agent2API v3.7.4 `routingParallelPolicy`）。
+    /// 缺省（`None`）= 未配置；配置可保存/校验（GET/PUT /api/routing/parallel），
+    /// 数据面执行（并发多路发车）尚未接入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_policy: Option<crate::parallel_policy::ParallelSettings>,
     /// 运行容量管理（对齐 Agent2API v3.5.0-beta.2 `runtimeCapacity`）。
     #[serde(default)]
     pub runtime_capacity: crate::runtime_capacity::CapacitySettings,

@@ -1,29 +1,328 @@
 /**
  * 并发请求面板（`/routing` 左栏「并发请求」项）—— 对照 A2A v3.7.4 `RoutingParallelPanel`。
  *
- * AIGX 后端目前**没有**并发多路发车（parallel）接口：`/api/routing/parallel*`
- * 不存在，`RoutingPolicy` 也没有对应字段。按本仓「不造假数据、不按钮无反应」的
- * 口径，这里只做如实说明，不放任何假开关 / 假表格。
+ * 后端：`GET/PUT /api/routing/parallel`（配置保存 + 校验 + revision CAS）。
+ * ⚠ 执行面：AIGX 数据面尚未接入并发多路发车（`executionWired: false`）——
+ * 本面板如实提示「配置会保存，但当前不会改变实际请求行为」，不假称已生效。
  */
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Layers } from 'lucide-react';
+import { Loader2, RefreshCw } from 'lucide-react';
+import { request } from '../../api/client';
+import { Button, Switch } from '../../components/ui';
+
+type SpreadMode = 'queue_order' | 'prefer_cross_provider' | 'cross_provider_only';
+type TriggerMode = 'immediate' | 'hedged';
+
+export interface ParallelOverride {
+  concurrency: number;
+  refillAttempts: number;
+  triggerMode: TriggerMode;
+  hedgeDelaySeconds: number;
+}
+
+export interface ParallelSettings {
+  enabled: boolean;
+  concurrency: number;
+  refillAttempts: number;
+  refillIntervalSeconds: number;
+  spreadMode: SpreadMode;
+  triggerMode: TriggerMode;
+  hedgeDelaySeconds: number;
+  bypassWhenStickyHit: boolean;
+  enabledTargets: string[];
+  overrides: Record<string, ParallelOverride>;
+}
+
+interface ParallelTarget {
+  id: string;
+  kind: 'model' | 'group';
+  label: string;
+  modelId?: string;
+  providerCount: number;
+  accountCount: number;
+  missing?: boolean;
+}
+
+interface ParallelView {
+  settings: ParallelSettings;
+  defaults: ParallelSettings;
+  revision: string;
+  configured: boolean;
+  targets: ParallelTarget[];
+  executionWired?: boolean;
+}
+
+const DEFAULT_SETTINGS: ParallelSettings = {
+  enabled: false,
+  concurrency: 2,
+  refillAttempts: 4,
+  refillIntervalSeconds: 0,
+  spreadMode: 'queue_order',
+  triggerMode: 'immediate',
+  hedgeDelaySeconds: 3,
+  bypassWhenStickyHit: true,
+  enabledTargets: [],
+  overrides: {},
+};
+
+const SPREAD_OPTIONS: Array<[SpreadMode, string]> = [
+  ['queue_order', '按路由顺序取前 N 个'],
+  ['prefer_cross_provider', '优先跨提供商'],
+  ['cross_provider_only', '仅跨提供商'],
+];
+
+const TRIGGER_OPTIONS: Array<[TriggerMode, string]> = [
+  ['immediate', '立即同时发起'],
+  ['hedged', '首字超时后补发'],
+];
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function statusOf(err: unknown): number | undefined {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === 'number' ? status : undefined;
+}
 
 export default function ParallelRequestsPanel(): JSX.Element {
   const { t } = useTranslation();
+  const [view, setView] = useState<ParallelView | null>(null);
+  const [draft, setDraft] = useState<ParallelSettings | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError('');
+    request<{ success?: boolean; data?: ParallelView }>('GET', '/api/routing/parallel')
+      .then((res) => {
+        if (!alive) return;
+        if (!res?.success || !res.data) throw new Error('Invalid parallel policy response');
+        setView(res.data);
+        setDraft(res.data.settings ?? DEFAULT_SETTINGS);
+      })
+      .catch((err) => { if (alive) setError(errText(err)); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [reload]);
+
+  const reloadAll = useCallback(() => {
+    setNotice('');
+    setReload((x) => x + 1);
+  }, []);
+
+  const patch = (next: Partial<ParallelSettings>): void => {
+    setDraft((cur) => (cur ? { ...cur, ...next } : cur));
+    setNotice('');
+  };
+
+  const toggleTarget = (id: string, on: boolean): void => {
+    setDraft((cur) => {
+      if (!cur) return cur;
+      const enabledTargets = on
+        ? [...cur.enabledTargets.filter((k) => k !== id), id]
+        : cur.enabledTargets.filter((k) => k !== id);
+      const overrides = { ...cur.overrides };
+      if (!on) delete overrides[id];
+      return { ...cur, enabledTargets, overrides };
+    });
+    setNotice('');
+  };
+
+  const save = async (): Promise<void> => {
+    if (!view || !draft || saving) return;
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await request<{ success?: boolean; data?: ParallelView }>('PUT', '/api/routing/parallel', {
+        settings: draft,
+        revision: view.revision,
+      });
+      if (!res?.success || !res.data) throw new Error('Invalid parallel policy response');
+      setView(res.data);
+      setDraft(res.data.settings ?? DEFAULT_SETTINGS);
+      setNotice(t('并发请求配置已保存（数据面尚未执行并发多路发车）。'));
+    } catch (err) {
+      setError(statusOf(err) === 409
+        ? t('并发请求设置已在其他窗口修改，请重新读取后保存。')
+        : errText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading && !view) {
+    return (
+      <section className="rt-parallel-panel" aria-label={t('并发请求')}>
+        <p role="status"><Loader2 size={13} className="spin" /> {t('读取并发请求配置…')}</p>
+      </section>
+    );
+  }
+  if (error && !view) {
+    return (
+      <section className="rt-parallel-panel" aria-label={t('并发请求')}>
+        <div className="rt-notice rt-notice-warn" role="alert">
+          <p>{t('无法读取并发请求配置：{error}', { error })}</p>
+          <Button variant="outline" size="sm" onClick={reloadAll}>{t('重试')}</Button>
+        </div>
+      </section>
+    );
+  }
+  if (!view || !draft) return <section className="rt-parallel-panel" aria-label={t('并发请求')} />;
+
+  const dirty = JSON.stringify(draft) !== JSON.stringify(view.settings);
+  const targets = view.targets ?? [];
+  const enabledCount = draft.enabledTargets.length;
+
   return (
     <section className="rt-parallel-panel" aria-label={t('并发请求')}>
-      <div className="rt-notice rt-notice-warn" role="status">
-        <p>
-          {t('AIGX 后端尚未提供「并发请求」（同一请求多路发车取最快）接口与配置字段，此处不可配置。')}
-        </p>
-        <p className="form-hint">
-          {t('现有可用的提速/容错能力：渠道权重与优先级、「多因子调度（ranked）」策略、渠道熔断与失败退避、上游托管失败策略（upstream_managed）。')}
-        </p>
+      <header className="rt-parallel-head">
+        <div>
+          <h2>{t('并发请求')}</h2>
+          <p className="form-hint">
+            {t('同一请求同时向多个候选渠道发车，取最先成功的一路。')}
+          </p>
+        </div>
+        <Button variant="outline" size="sm" onClick={reloadAll} disabled={loading || saving}>
+          <RefreshCw size={13} /> {t('重新读取')}
+        </Button>
+      </header>
+
+      {view.executionWired === false ? (
+        <div className="rt-notice rt-notice-warn" role="status">
+          {t('配置可保存并做版本校验；但 AIGX 数据面尚未接入并发多路发车执行，保存不会改变实际请求行为。')}
+        </div>
+      ) : null}
+
+      <div className="rt-parallel-grid">
+        <label className="rt-parallel-switch">
+          <span>{t('启用并发请求')}</span>
+          <Switch
+            checked={draft.enabled}
+            onChange={(next) => patch({ enabled: next })}
+            disabled={saving}
+            ariaLabel={t('启用并发请求')}
+          />
+        </label>
+
+        <label className="rt-parallel-field">
+          <span>{t('同时发起路数（2–10）')}</span>
+          <input
+            type="number" min={2} max={10} className="form-input"
+            value={draft.concurrency}
+            onChange={(e) => patch({ concurrency: Number(e.target.value) })}
+          />
+        </label>
+        <label className="rt-parallel-field">
+          <span>{t('失败补位次数（≤20）')}</span>
+          <input
+            type="number" min={0} max={20} className="form-input"
+            value={draft.refillAttempts}
+            onChange={(e) => patch({ refillAttempts: Number(e.target.value) })}
+          />
+        </label>
+        <label className="rt-parallel-field">
+          <span>{t('补位间隔（秒，0–30）')}</span>
+          <input
+            type="number" min={0} max={30} className="form-input"
+            value={draft.refillIntervalSeconds}
+            onChange={(e) => patch({ refillIntervalSeconds: Number(e.target.value) })}
+          />
+        </label>
+        <label className="rt-parallel-field">
+          <span>{t('候选分布')}</span>
+          <select
+            className="form-input"
+            value={draft.spreadMode}
+            onChange={(e) => patch({ spreadMode: e.target.value as SpreadMode })}
+          >
+            {SPREAD_OPTIONS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
+          </select>
+        </label>
+        <label className="rt-parallel-field">
+          <span>{t('发起时机')}</span>
+          <select
+            className="form-input"
+            value={draft.triggerMode}
+            onChange={(e) => patch({ triggerMode: e.target.value as TriggerMode })}
+          >
+            {TRIGGER_OPTIONS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
+          </select>
+        </label>
+        <label className="rt-parallel-field">
+          <span>{t('首字等待阈值（秒，1–30）')}</span>
+          <input
+            type="number" min={1} max={30} className="form-input"
+            value={draft.hedgeDelaySeconds}
+            onChange={(e) => patch({ hedgeDelaySeconds: Number(e.target.value) })}
+          />
+        </label>
+        <label className="rt-parallel-switch">
+          <span>{t('会话粘滞命中时跳过并发')}</span>
+          <Switch
+            checked={draft.bypassWhenStickyHit}
+            onChange={(next) => patch({ bypassWhenStickyHit: next })}
+            disabled={saving}
+            ariaLabel={t('会话粘滞命中时跳过并发')}
+          />
+        </label>
       </div>
-      <div className="rt-parallel-panel-body" aria-hidden="true">
-        <Layers size={18} />
-        <span>{t('等待后端提供 /api/routing/parallel 后，这里会显示按模型启用的并发路数与补位次数。')}</span>
+
+      <div className="rt-parallel-targets">
+        <h3>{t('启用范围（{n} 个）', { n: enabledCount })}</h3>
+        {targets.length === 0 ? (
+          <p className="form-hint">{t('当前没有可启用的模型或路由组（启用渠道需声明模型，或先建立路由组）。')}</p>
+        ) : (
+          <ul className="rt-parallel-target-list">
+            {targets.map((target) => {
+              const checked = draft.enabledTargets.includes(target.id);
+              return (
+                <li key={target.id}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => toggleTarget(target.id, e.target.checked)}
+                    />
+                    <span>{target.label || target.id}</span>
+                    <small>
+                      {target.kind === 'group' ? t('路由组') : t('模型')}
+                      {` · ${t('{{p}} 个提供商 · {{a}} 个渠道', { p: target.providerCount, a: target.accountCount })}`}
+                      {target.missing ? ` · ${t('当前目录未出现')}` : ''}
+                    </small>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
+
+      {error ? <div className="rt-notice rt-notice-warn" role="alert">{error}</div> : null}
+      {notice ? <div className="rt-notice" role="status">{notice}</div> : null}
+
+      <footer className="rt-parallel-foot">
+        <span className="routing-draft-state" role="status">
+          {saving ? t('保存中…') : dirty ? t('有未保存的修改') : t('已保存')}
+        </span>
+        <div className="right">
+          <Button variant="outline" size="sm" disabled={!dirty || saving}
+            onClick={() => { setDraft(view.settings); setError(''); setNotice(''); }}>
+            {t('撤销修改')}
+          </Button>
+          <Button variant="primary" size="sm" disabled={!dirty || saving} onClick={() => void save()}>
+            {saving ? <Loader2 size={13} className="spin" /> : null}
+            {t('保存并发配置')}
+          </Button>
+        </div>
+      </footer>
     </section>
   );
 }

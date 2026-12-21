@@ -689,6 +689,12 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/routing/errors",
             get(api::admin::handle_get_error_policy).put(api::admin::handle_update_error_policy),
         )
+        // 路由并发请求配置（routingParallelPolicy，对照 A2A v3.7.4 GET/PUT /api/routing/parallel）
+        .route(
+            "/api/routing/parallel",
+            get(api::admin::handle_get_routing_parallel)
+                .put(api::admin::handle_update_routing_parallel),
+        )
         // 运行容量管理（runtimeCapacity，对照 beta.2 /api/plugins/capacity GET/PATCH）
         .route(
             "/api/plugins/capacity",
