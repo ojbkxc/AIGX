@@ -201,6 +201,7 @@ export type MaintenanceTaskId =
   | 'pluginCatalogCheck'
   | 'magpiePluginCheck';
 export type MaintenanceRunStatus = 'running' | 'completed' | 'partial' | 'failed' | 'skipped' | 'interrupted';
+export type MaintenanceResultStatus = 'refreshed' | 'skipped' | 'failed';
 /** 插件目录检查的检查模式（对齐 A2A checkMode）。 */
 export type MaintenanceCheckMode = 'follow' | 'custom';
 
@@ -245,6 +246,8 @@ export interface MaintenanceItemView {
   id: string;
   provider: string;
   providerLabel: string;
+  accountId?: string | null;
+  accountName?: string | null;
   /** refreshed / skipped / failed */
   status: string;
   message?: string | null;

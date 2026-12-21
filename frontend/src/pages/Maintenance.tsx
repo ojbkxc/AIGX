@@ -1,13 +1,15 @@
 import { useTranslation } from 'react-i18next';
 import PluginMaintenanceSnapshots from '../components/plugins/PluginMaintenanceSnapshots';
-import MaintenancePanel from '../components/MaintenancePanel';
-import PluginPreviewPanel from "../components/PluginPreviewPanel";
+import PluginPreviewPanel from '../components/PluginPreviewPanel';
+import MaintenancePage from './maintenance/MaintenancePage';
 import './Maintenance.css';
 
 /**
- * 自动维护（系统设置 → 关于与更新 → 自动维护）。
- * 三个区块：维护任务与执行记录 / 插件目录维护 / 插件文件检查（仅检查，不安装）。
- * 窄屏下由 Maintenance.css 统一收敛边距与溢出；业务口径与边界文案保持原样。
+ * 自动维护（A2A v3.7.4 1:1 面板 + AIGX 插件目录维护 / 文件检查）。
+ *
+ * 主区块「维护任务与执行记录」= MaintenancePage（左右分栏：维护项目清单 + 执行记录，
+ * 明细弹窗、维护设置弹窗、计划跟随/冷却/重试均与 A2A 同形）；
+ * 下方两个 AIGX 自有区块（插件目录维护快照 / 插件文件检查）保留原样。
  */
 export default function Maintenance(): JSX.Element {
   const { t } = useTranslation();
@@ -17,7 +19,7 @@ export default function Maintenance(): JSX.Element {
       <p className="form-hint">{t('查看模型目录、软件更新和插件目录的维护设置及执行记录。')}</p>
       <section className="maintenance-section" role="region" aria-label={t('维护任务与执行记录')}>
         <h3 className="maintenance-section-title">{t('维护任务与执行记录')}</h3>
-        <MaintenancePanel embedded />
+        <MaintenancePage t={t} />
       </section>
       <PluginMaintenanceSnapshots />
       <PluginPreviewPanel />
