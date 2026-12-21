@@ -189,6 +189,7 @@ import {
   type TokenUnit,
 } from '../lib/model-square';
 import { vendorMark } from '../lib/vendor-mark';
+import { useLongListWindow } from '../lib/long-list-window';
 import './ModelPricePage.css';
 
 // 纯函数 / 口径从 lib/model-square 搬出后仍从本模块 re-export（既有测试与调用方路径不变）。
@@ -1640,6 +1641,19 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   }
   const pageRows = comparing || pageSize === 'all' ? filtered
     : filtered.slice((page - 1) * pageSize, page * pageSize);
+  // 「全部」档下单个页面可能有上千行：只渲染视口附近的行，两端用等高占位行
+  // 保持滚动条长度（表格布局不受影响，仍是合法 tbody）。
+  const rowWindow = useLongListWindow({ count: pageRows.length, rowHeight: 0 });
+  const renderedRows = pageRows.slice(rowWindow.start, rowWindow.end);
+  const placeholderRow = (where: 'top' | 'bottom', height: number) => {
+    if (!rowWindow.active || height <= 0) return null;
+    return (
+      <tr aria-hidden="true" className="mpg-spacer-row" data-window-spacer={where}>
+        <td colSpan={999} style={{ height }} />
+      </tr>
+    );
+  };
+  const rowMeasureRef = (index: number) => (rowWindow.active && index === 0 ? rowWindow.measureRef : undefined);
   const paginated = !comparing && filtered.length > 20;
   const changePage = (next: number) => {
     setPosition({ key: resultKey, page: next });
@@ -2970,7 +2984,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         ) : viewMode === 'card' && !comparing ? (
           <div className="mpg-card-grid">{pageRows.map(renderSquareCard)}</div>
         ) : admin && showAll ? (
-          <div className="mpg-table-wrap table-wrapper">
+          <div className="mpg-table-wrap table-wrapper" ref={rowWindow.scrollRef}>
             <table className="mpg-table mpg-table-wide">
               <colgroup>
                 {/* 模型列百分比只作为宽屏占比；表级 min-width（.mpg-table-wide）
@@ -2991,7 +3005,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 </tr>
               </thead>
               <tbody>
-                {pageRows.map((row) => {
+                {placeholderRow('top', rowWindow.padTop)}
+                {renderedRows.map((row, offset) => {
                   if (row.price_conflict) return renderConflictRow(row, 5);
                   const isOpen = expanded === row.model_name;
                   const unpriced = isUnpriced(row);
@@ -3013,6 +3028,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   return (
                     <Fragment key={row.model_name}>
                       <tr
+                        ref={rowMeasureRef(offset)}
                         className={[
                           isOpen ? 'mpg-row-open' : '',
                           isDelisted(row) ? 'mpg-row-delisted' : '',
@@ -3105,6 +3121,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                     </Fragment>
                   );
                 })}
+                {placeholderRow('bottom', rowWindow.padBottom)}
               </tbody>
             </table>
           </div>
@@ -3112,7 +3129,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
           /* 客户视图：模型 | 按量价（输入/输出/缓存）| 按次价。
              管理员在客户视图也保留行内「编辑价格」（PP-07：改在售模型价格不必先开
              「显示未定价 / 已下架」开关），因此多一列「操作」。 */
-          <div className="mpg-table-wrap table-wrapper">
+          <div className="mpg-table-wrap table-wrapper" ref={rowWindow.scrollRef}>
             <table className={`mpg-table mpg-table-simple${admin ? ' mpg-table-4col' : ''}`}>
               <colgroup>
                 {/* 模型列留出稳定上限（1440 桌面约 340/328px）；min-width 见 CSS，
@@ -3131,7 +3148,8 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                 </tr>
               </thead>
               <tbody>
-                {pageRows.map((row) => {
+                {placeholderRow('top', rowWindow.padTop)}
+                {renderedRows.map((row, offset) => {
                   const isOpen = expanded === row.model_name;
                   const cols = admin ? 4 : 3;
                   if (row.price_conflict) return renderConflictRow(row, cols);
@@ -3145,6 +3163,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                   return (
                     <Fragment key={row.model_name}>
                       <tr
+                        ref={rowMeasureRef(offset)}
                         className={[
                           isOpen ? 'mpg-row-open' : '',
                           isDelisted(row) ? 'mpg-row-delisted' : '',
@@ -3207,6 +3226,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
                     </Fragment>
                   );
                 })}
+                {placeholderRow('bottom', rowWindow.padBottom)}
               </tbody>
             </table>
           </div>

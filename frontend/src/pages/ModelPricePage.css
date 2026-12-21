@@ -389,6 +389,13 @@
   overflow: hidden;
 }
 
+/* 长列表窗口化的占位行：撑住滚动条长度，本身不可见、不参与交互 */
+.mpg-table .mpg-spacer-row td {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
 /* 厂商品牌标记：小写方章，用厂商色 + 首字母区分同一列表里的不同供应商 */
 .mpg-model-mark {
   display: inline-flex;
