@@ -1,52 +1,63 @@
-import { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, EmptyState, SkeletonList, Tabs } from '../../components/ui';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Badge, Button, Card, EmptyState, SkeletonList, Tabs } from '../../components/ui';
 import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
-import PluginAccountCheckin, { fetchCheckinIndex } from '../../components/PluginAccountCheckin';
-import type { BatchMonitor } from '../../api/checkinBatch';
-import { ProviderRail, type ProviderGroup } from './ProviderRail';
+import PluginAccountCheckin from '../../components/PluginAccountCheckin';
+import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
+import { deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
+import { ProviderRail } from './ProviderRail';
 import CenterTab from './CenterTab';
 import ScheduleTab from './ScheduleTab';
 import MakeupTab from './MakeupTab';
 import RecordsTab from './RecordsTab';
+import { CHECKIN_TABS, groupAccounts, useCheckinIndex, type CheckinAccount, type CheckinIndex, type CheckinTabKey } from './types';
 import './CheckinCenterPage.css';
 
-export type CheckinIndex = Awaited<ReturnType<typeof fetchCheckinIndex>>;
-export type CheckinAccount = CheckinIndex['accounts'][number];
-export type CenterTabKey = 'center' | 'schedule' | 'makeup' | 'records';
+const ENABLED_SCHEDULE = new Set(['legacy_active', 'window_active']);
 
-const TABS: readonly CenterTabKey[] = ['center', 'schedule', 'makeup', 'records'];
-
-export function groupByProvider(accounts: CheckinAccount[]): ProviderGroup[] {
-  const counts = new Map<string, number>();
-  for (const row of accounts) counts.set(row.plugin_id, (counts.get(row.plugin_id) ?? 0) + 1);
-  return [...counts.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([pluginId, count]) => ({ pluginId, count }));
+/** 总览指标（一条紧凑横条，四格，照 A2A CheckinStats：点击切 tab）。 */
+function Stats({ index, accounts, onTab }: { index: CheckinIndex; accounts: CheckinAccount[]; onTab: (t: CheckinTabKey) => void }) {
+  const { t } = useTranslation();
+  const done = accounts.filter(row => deriveCheckinAccountStatus(row) === 'done').length;
+  const scheduled = accounts.filter(row => ENABLED_SCHEDULE.has(readCheckinSchedule(row).state)).length;
+  const manual = accounts.filter(row => deriveCheckinAccountStatus(row) === 'manual').length;
+  const cell = (label: string, value: number, foot: string, to: CheckinTabKey) =>
+    <button type="button" className="ck-metric ck-metric-link" onClick={() => onTab(to)}>
+      <span className="ck-metric-label">{label}</span>
+      <span className="ck-metric-value">{accounts.length > 0 ? value : <span className="ck-pending">—</span>}</span>
+      <span className="ck-metric-foot">{foot}</span>
+    </button>;
+  return <div className="ck-metrics">
+    {cell(t('今日签到'), done, t('共 {{n}} 个账号', { n: accounts.length }), 'center')}
+    {cell(t('定时签到'), scheduled, t('已开启计划的账号数'), 'schedule')}
+    {cell(t('待核对'), manual, t('结果待核对，不会自动补签'), 'makeup')}
+    {cell(t('签到记录'), index.accounts.length === 0 ? 0 : accounts.reduce((sum, row) => sum + row.history_count, 0), t('每账号一条明细'), 'records')}
+  </div>;
 }
 
-export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: BatchMonitor } = {}) {
+/** 顶栏自动签到徽标（照 A2A AutoBadge：执行中 / 已暂停 / 已开启）。 */
+function AutoBadge({ accounts }: { accounts: CheckinAccount[] }) {
+  const { t } = useTranslation();
+  if (accounts.length === 0) return null;
+  const enabled = accounts.filter(row => ENABLED_SCHEDULE.has(readCheckinSchedule(row).state)).length;
+  if (enabled === 0) return <Badge>{t('自动执行已暂停')}</Badge>;
+  const pending = accounts.filter(row => ENABLED_SCHEDULE.has(readCheckinSchedule(row).state)
+    && row.latest?.status !== 'confirmed').length;
+  return <Badge tone={pending > 0 ? 'info' : 'success'}>
+    {pending > 0 ? t('还有 {{n}} 个平台未执行', { n: pending }) : t('自动执行已开启')}
+  </Badge>;
+}
+
+export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: import('../../api/checkinBatch').BatchMonitor } = {}) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
+  const { index, failed, reload, generation } = useCheckinIndex();
+
   const tabParam = params.get('tab');
-  const tab: CenterTabKey = TABS.find(key => key === tabParam) ?? 'center';
-  const pluginParam = params.get('plugin') ?? 'all';
+  const tab: CheckinTabKey = CHECKIN_TABS.find(key => key === tabParam) ?? 'center';
+  const pluginParam = params.get('plugin') ?? '';
   const accountId = params.get('account');
   const batchId = params.get('batch');
-
-  const [index, setIndex] = useState<CheckinIndex | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [generation, reload] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setFailed(false);
-    fetchCheckinIndex(controller.signal).then(value => {
-      if (!controller.signal.aborted) setIndex(value);
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
-    return () => controller.abort();
-  }, [generation]);
 
   const update = (patch: Record<string, string | null>) => setParams(current => {
     const next = new URLSearchParams(current);
@@ -56,62 +67,76 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
     return next;
   }, { replace: true });
 
-  const selectTab = (next: CenterTabKey) => update({ tab: next === 'center' ? null : next, account: null });
-  const selectPlugin = (pluginId: string) => update({ plugin: pluginId === 'all' ? null : pluginId, account: null });
+  const selectTab = (next: CheckinTabKey) => update({ tab: next === 'center' ? null : next, account: null });
+  const selectPlugin = (id: string) => update({ plugin: id || null, account: null });
 
-  // A pinned batch view reads only that job; it is reachable from the records tab or a deep link.
-  if (batchId && !accountId) return <div className="checkin-center space-y-4">
+  // A pinned batch view reads only that job (deep link from records / async progress).
+  if (batchId && !accountId) return <div className="ck-page">
     <nav aria-label={t('签到中心')}><Link to="/channels/checkins">{t('返回签到中心')}</Link></nav>
     <h1>{t('签到中心')}</h1>
     <AsyncCheckinProgress monitor={batchMonitor} batchId={batchId} />
   </div>;
 
   const accounts = index?.accounts ?? [];
-  const groups = groupByProvider(accounts);
-  const effectivePlugin = pluginParam === 'all' || groups.some(group => group.pluginId === pluginParam) ? pluginParam : 'all';
-  const scoped = effectivePlugin === 'all' ? accounts : accounts.filter(row => row.plugin_id === effectivePlugin);
+  const groups = groupAccounts(accounts);
+  const activePlugin = pluginParam || '';
+  const scoped = activePlugin ? accounts.filter(row => row.plugin_id === activePlugin) : accounts;
   const selected = accountId ? accounts.find(row => row.account_id === accountId) : undefined;
+  const railTotal = { done: groups.reduce((s, g) => s + g.doneCount, 0), all: accounts.length };
 
   const tabItems = [
-    { key: 'center', label: t('签到中心') },
-    { key: 'schedule', label: t('定时签到') },
-    { key: 'makeup', label: t('定时补签'), disabled: true },
-    { key: 'records', label: t('签到记录') },
-  ] as const;
+    { key: 'center' as const, label: t('签到中心') },
+    { key: 'schedule' as const, label: t('定时签到') },
+    { key: 'makeup' as const, label: t('定时补签') },
+    { key: 'records' as const, label: t('签到记录') },
+  ];
 
-  return <div className="checkin-center space-y-4">
-    <nav aria-label={t('供应渠道')} className="checkin-center-breadcrumb">
-      <Link to="/channels">{t('供应渠道')}</Link> / <span>{t('签到中心')}</span>
-    </nav>
-    <header className="checkin-center-head">
-      <h1>{t('签到中心')}</h1>
-      <Button variant="outline" size="sm" onClick={() => reload(n => n + 1)}>{t('刷新')}</Button>
+  return <div className="ck-page">
+    <header className="ck-page-head">
+      <nav aria-label={t('供应渠道')} className="ck-breadcrumb">
+        <Link to="/channels">{t('供应渠道')}</Link> / <span>{t('签到中心')}</span>
+      </nav>
+      <div className="ck-title-row">
+        <h1>{t('签到中心')}</h1>
+        <div className="ck-page-actions">
+          <AutoBadge accounts={accounts} />
+          <Button variant="ghost" size="sm" onClick={() => reload()}>{t('刷新')}</Button>
+        </div>
+      </div>
+      <p className="ck-page-note">{t('仅管理员管理上游账号的签到，与客户每日领额度签到完全分离。')}</p>
     </header>
-    <p className="checkin-center-note">{t('仅管理员管理上游账号的签到，与客户每日领额度签到完全分离。')}</p>
-    <Tabs items={tabItems.map(item => ({ ...item }))} active={tab} onChange={selectTab}
-      ariaLabel={t('签到中心')} idPrefix="checkin-center" />
+
+    {index && accounts.length > 0 && <Stats index={index} accounts={accounts} onTab={selectTab} />}
+
+    <div className="ck-task-row">
+      <Tabs items={tabItems} active={tab} onChange={selectTab} ariaLabel={t('签到功能分类')} idPrefix="ck-tab" />
+    </div>
+
     {failed ? <EmptyState variant="error" message={t('无法读取上游签到状态。')}
-      action={<Button variant="outline" size="sm" onClick={() => reload(n => n + 1)}>{t('重新读取签到状态')}</Button>} />
-      : !index ? <SkeletonList rows={3} /> : accounts.length === 0 ? <EmptyState variant="guide"
-        title={t('暂无上游签到账号')}
-        hint={t('在「账号」页绑定插件供应账号后，这里会显示每个账号的签到能力、计划与记录。')}
-        footer={<Link className="checkin-center-empty-link" to="/channels?tab=provider-accounts">{t('前往账号页')}</Link>}
-        />
-        : <div className="checkin-center-body">
-          <ProviderRail groups={groups} total={accounts.length} active={effectivePlugin} onSelect={selectPlugin} />
-          <div className="checkin-center-panel">
-            {selected ? <Card>
-              <nav aria-label={t('返回')}><Link to={tab === 'center' ? '/channels/checkins' : `/channels/checkins?tab=${tab}`}>{t('返回签到中心')}</Link></nav>
+      action={<Button variant="outline" size="sm" onClick={() => reload()}>{t('重试')}</Button>} />
+      : !index ? <SkeletonList rows={3} />
+        : accounts.length === 0 ? <EmptyState variant="guide" title={t('还没有可签到的账号')}
+            hint={t('签到能力由插件提供。请先到「插件」页安装提供商插件，并在「账号」页添加并启用账号，这里会自动出现。')}
+            footer={<Link className="ck-empty-link" to="/channels?tab=provider-accounts">{t('前往账号页')}</Link>} />
+          : <div className="ck-split">
+            <ProviderRail groups={groups} total={railTotal} selected={activePlugin} onSelect={selectPlugin} />
+            {selected ? <Card className="ck-task-panel">
+              <nav aria-label={t('返回')} className="ck-detail-back">
+                <Link to={tab === 'center' ? '/channels/checkins' : `/channels/checkins?tab=${tab}`}>{t('返回签到中心')}</Link>
+              </nav>
               <h2>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
-              <PluginAccountCheckin key={selected.account_id} accountId={selected.account_id} standalone
+              <PluginAccountCheckin key={selected.account_id + ':' + generation} accountId={selected.account_id} standalone
                 showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable} />
             </Card>
-            : <Card>{tab === 'center' && <CenterTab index={index} scoped={scoped} filter={effectivePlugin} monitor={batchMonitor} />}
-              {tab === 'schedule' && <ScheduleTab index={index} scoped={scoped} />}
-              {tab === 'makeup' && <MakeupTab accounts={scoped} />}
-              {tab === 'records' && <RecordsTab plugins={groups.map(group => group.pluginId)} />}
-            </Card>}
-          </div>
-        </div>}
+              : <Card className="ck-task-panel-wrap">
+                {tab === 'center' && <CenterTab index={index} scoped={scoped} filter={activePlugin} monitor={batchMonitor} />}
+                {tab === 'schedule' && <ScheduleTab index={index} scoped={scoped} />}
+                {tab === 'makeup' && <MakeupTab index={index} scoped={scoped} />}
+                {tab === 'records' && <RecordsTab plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} />}
+              </Card>}
+          </div>}
+
+    {/* 降级口径（蓝图 §6/§10）：A2A 有、AIGX provider 未提供的能力不渲染，页面级一处说明。 */}
+    <p className="ck-degrade-note">{t('说明：新手福利、活动福利、成长任务、保活与旅行等能力由提供商插件申报，AIGX 当前部署未提供，故此处不显示。')}</p>
   </div>;
 }
