@@ -438,6 +438,23 @@
   vertical-align: middle;
 }
 
+/* 已作废/过期的密钥：代码块降到次要色，避免与可用密钥同样抢眼 */
+.tk-key-code.is-inactive {
+  color: var(--text-3);
+  background: var(--surface-2);
+  text-decoration: line-through;
+  text-decoration-color: var(--line-strong);
+}
+
+/* 摘要列：密钥名与备注过长时收成一行，不把整行撑高 */
+.keys-table td .tk-name-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
 /* 额度单元格（new-api Quota Cell：数字 + 进度条） */
 .tk-quota {
   display: flex;

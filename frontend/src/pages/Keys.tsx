@@ -1323,7 +1323,10 @@ export function KeysPanel({
 {visibleKeySet.has('key') && (
                         <td className="col-key">
                           <div className="tk-key-cell">
-                            <code className="tk-key-code" title={revealedKeys[tk.id] ? (plainKeys[tk.id] || '') : maskShown}>
+                            <code
+                              className={`tk-key-code${tk.status === 'active' ? '' : ' is-inactive'}`}
+                              title={revealedKeys[tk.id] ? (plainKeys[tk.id] || '') : maskShown}
+                            >
                               {revealedKeys[tk.id]
                                 ? (plainKeys[tk.id] || tk.plain_key || t('（获取失败）'))
                                 : maskShown}
