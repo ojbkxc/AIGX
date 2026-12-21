@@ -20,8 +20,7 @@ const OnboardingWizard = lazyPage(() => import('./components/OnboardingWizard'))
 
 import { PLUGIN_PAGES } from './lib/pluginStatus';
 import { checkinBatchMonitor } from './api/checkinBatchMonitor';
-// /scheduled-tasks 的重定向仍用此常量（#4 改独立页时会替换）
-import { MAINTENANCE_SETTINGS_PATH } from './lib/settings-navigation';
+import { PluginWorkspaceLayout } from './components/PluginWorkspaceTabs';
 const { AUTH } = STORAGE_KEYS;
 const QUOTA_CONVERSION_ROUTES = new Set(['/', '/dashboard', '/keys', '/logs', '/profile', '/users', '/products']);
 
@@ -108,6 +107,16 @@ function PluginWorkspaceRedirect(): JSX.Element {
   const { rail } = useParams();
   const target = rail ? `/plugins?rail=${encodeURIComponent(rail)}` : '/plugins';
   return <Navigate to={target} replace />;
+}
+
+/**
+ * 「插件工作台」六子 tab 壳的 /channels 入口：账号 tab = `?tab=provider-accounts`。
+ * 其它 tab（providers / health / plugin-accounts）是供应渠道页自身，不套该壳。
+ */
+function ChannelsWorkspaceShell(): JSX.Element {
+  const [params] = useSearchParams();
+  if (params.get('tab') !== 'provider-accounts') return <Gateways />;
+  return <PluginWorkspaceLayout><Gateways /></PluginWorkspaceLayout>;
 }
 
 /**
@@ -249,9 +258,9 @@ export default function App(): JSX.Element {
           <Route path="/terms" element={<LegalPage key="terms" kind="terms" />} />
           <Route path="/privacy" element={<LegalPage key="privacy" kind="privacy" />} />
           <Route path="/" element={<ProtectedLayout><Dashboard /></ProtectedLayout>} />
-          {/* 供应商页：统一列表（providers）+ 健康子 Tab */}
-          <Route path="/channels/checkins" element={<AdminRoute><CheckinCenterPage batchMonitor={checkinBatchMonitor} /></AdminRoute>} />
-          <Route path="/channels" element={<AdminRoute><Gateways /></AdminRoute>} />
+          {/* 供应商页：统一列表（providers）+ 健康子 Tab；账号 tab 套「插件工作台」子 tab 壳 */}
+          <Route path="/channels/checkins" element={<AdminRoute><PluginWorkspaceLayout><CheckinCenterPage batchMonitor={checkinBatchMonitor} /></PluginWorkspaceLayout></AdminRoute>} />
+          <Route path="/channels" element={<AdminRoute><ChannelsWorkspaceShell /></AdminRoute>} />
           {/* 账号池已下线：旧书签落到供应商列表（不再有 accounts 子 Tab） */}
           <Route path="/accounts" element={<Navigate to="/channels" replace />} />
           <Route path="/account-sessions" element={<Navigate to="/channels" replace />} />
@@ -298,7 +307,7 @@ export default function App(): JSX.Element {
           <Route path="/prompts" element={<ProtectedLayout><Prompts /></ProtectedLayout>} />
           {/* 路由域（#40）：配置（分层档案/基础策略/预演）+ 回放 + 粘滞单页多模式；
               原先挂在 /settings?tab=routing，独立成页后旧入口已下线 */}
-          <Route path="/routing" element={<AdminRoute><Routing /></AdminRoute>} />
+          <Route path="/routing" element={<AdminRoute><PluginWorkspaceLayout><Routing /></PluginWorkspaceLayout></AdminRoute>} />
           {/* 破甲控制台：请求治理总控（只对管理员开放） */}
           <Route path="/purge" element={<AdminRoute><PurgeConsole /></AdminRoute>} />
           <Route path="/settings" element={<SettingsRoute />} />
@@ -308,13 +317,13 @@ export default function App(): JSX.Element {
           </Route>
           {/* 自动维护：A2A 侧栏「诊断 → 自动维护」独立可达页（pages/Maintenance.tsx）；
               单页维护面板在设置「关于与更新 → 自动维护」区块仍就地可看。 */}
-          <Route path="/maintenance" element={<AdminRoute><Maintenance /></AdminRoute>} />
+          <Route path="/maintenance" element={<AdminRoute><PluginWorkspaceLayout><Maintenance /></PluginWorkspaceLayout></AdminRoute>} />
           {/* 限流：已并入系统设置「限流」Tab，旧路由重定向防书签失效 */}
           <Route path="/limit" element={<Navigate to="/settings?tab=limit" replace />} />
           {/* 上游签到独立管理页，保留原签到书签。 */}
           <Route path="/checkin" element={<Navigate to="/channels/checkins" replace />} />
           {/* 定时任务页（A2A scheduled）：任务实例 / 定时任务插件双 tab。 */}
-          <Route path="/scheduled-tasks" element={<AdminRoute><ScheduledTasksPage /></AdminRoute>} />
+          <Route path="/scheduled-tasks" element={<AdminRoute><PluginWorkspaceLayout><ScheduledTasksPage /></PluginWorkspaceLayout></AdminRoute>} />
           {/* 系统诊断并入供应商页「健康」Tab（07 E.3：诊断三件套全部以渠道
               为粒度）；独立路由重定向防书签失效 */}
           <Route path="/diagnostics" element={<Navigate to="/channels?tab=health" replace />} />
@@ -323,7 +332,7 @@ export default function App(): JSX.Element {
               对全员可见（面板内部按角色分层）；旧路由重定向防书签失效 */}
           <Route path="/docs" element={<Navigate to="/keys?tab=docs" replace />} />
           {/* 插件：统一入口（A2A v3.7.4 插件页 1:1，替代旧「插件工作区」rail 壳）。 */}
-          <Route path="/plugins" element={<AdminRoute><PluginsPage /></AdminRoute>} />
+          <Route path="/plugins" element={<AdminRoute><PluginWorkspaceLayout><PluginsPage /></PluginWorkspaceLayout></AdminRoute>} />
           {/* 旧插件工作区壳已废弃：一律重定向到 /plugins（:rail 透传为 ?rail=）。 */}
           <Route path="/plugin-workspace" element={<PluginWorkspaceRedirect />} />
           <Route path="/plugin-workspace/:rail" element={<PluginWorkspaceRedirect />} />
