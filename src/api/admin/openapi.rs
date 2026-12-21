@@ -1601,7 +1601,10 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/provider-accounts": {
             "get": op("插件", "列出管理员绑定的上游供应账号、派发资格与登录会话（不含凭据）"),
-            "post": op_body("插件", "把管理员管理的上游账号绑定到插件供应渠道，仅保存来源证据和加密凭据引用", "channel_id, source_lock, optional tenant_id; optional pre_enroll_account_id with expected_pre_enroll_revision")
+            "post": op_body("插件", "把管理员管理的上游账号绑定到已安装的 provider 插件（或旧版插件供应渠道），仅保存来源证据和加密凭据引用", "provider (installed plugin id) or legacy channel_id, source_lock, optional tenant_id; optional pre_enroll_account_id with expected_pre_enroll_revision")
+        },
+        "/api/plugins/provider-accounts/create-options": {
+            "get": op("插件", "列出已安装的 provider 插件（含来源固定证据、同源预登记与现有账号数），供添加账号向导选择")
         },
         "/api/plugins/provider-accounts/{id}": {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")]),
@@ -2300,6 +2303,7 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/provider-accounts", &["get", "post"]);
+        add("/api/plugins/provider-accounts/create-options", &["get"]);
         add("/api/plugins/provider-accounts/{id}", &["get", "patch"]);
         add("/api/plugins/provider-accounts/reorder", &["post"]);
         add("/api/plugins/provider-accounts/batch", &["post"]);

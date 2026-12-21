@@ -746,6 +746,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
                 .post(api::admin::plugin_catalog::provider_accounts::create),
         )
         .route(
+            "/api/plugins/provider-accounts/create-options",
+            get(api::admin::plugin_catalog::provider_accounts::create_options),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id",
             get(api::admin::plugin_catalog::provider_accounts::get)
                 .patch(api::admin::plugin_catalog::provider_accounts::update),

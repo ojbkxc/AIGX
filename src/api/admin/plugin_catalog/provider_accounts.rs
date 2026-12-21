@@ -1,12 +1,13 @@
-//! Admin-only provider account lifecycle bound to plugin supply channels.
-//! Credentials and login context stay server-side; responses never include them.
+//! Admin-only provider account lifecycle bound to plugin supply channels or
+//! directly to installed provider plugins. Credentials and login context stay
+//! server-side; responses never include them.
 use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
 #[cfg(feature = "sqlite-kv")]
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::super::common::{error_response, verify_admin_principal};
@@ -230,6 +231,174 @@ fn channel_provider(
     Ok(channel.plugin_provider.clone())
 }
 
+/// The installed (non-uninstalled) provider-family version of an install
+/// record: the active version when it is installed, otherwise the newest
+/// installed version. Non-provider categories (scheduled tasks, collectors)
+/// yield `None`.
+#[cfg(feature = "sqlite-kv")]
+fn installed_provider_record(
+    install: &crate::plugin_package::center::InstallRecord,
+) -> Option<(&str, &crate::plugin_package::center::VersionRecord)> {
+    use crate::plugin_package::center::{Category, PluginState};
+    if install.state == PluginState::Uninstalled {
+        return None;
+    }
+    let record = install
+        .active_version
+        .as_ref()
+        .and_then(|version| install.versions.get(version))
+        .filter(|record| record.installed)
+        .or_else(|| {
+            install
+                .versions
+                .values()
+                .rev()
+                .find(|record| record.installed)
+        })?;
+    matches!(record.category, Category::Agent | Category::Web)
+        .then_some((record.version.as_str(), record))
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn provider_plugin_installed(
+    state: &AppState,
+    provider: &str,
+) -> Result<bool, (StatusCode, Json<Value>)> {
+    let provider = provider.to_owned();
+    super::center::call_registry(state, None, move |registry| {
+        Ok(registry.list_installs()?.into_iter().any(|install| {
+            install.plugin_id == provider && installed_provider_record(&install).is_some()
+        }))
+    })
+    .await
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Serialize)]
+struct CreateProviderOptionView {
+    provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    version: String,
+    family: &'static str,
+    runtime_authorized: bool,
+    source_locks: Vec<crate::plugin_package::source_match::source_locks::Lock>,
+    pre_enrollments: Vec<crate::plugin_package::account_registry::Account>,
+    account_count: usize,
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn create_options_error(error: &anyhow::Error) -> (StatusCode, Json<Value>) {
+    if matches!(
+        error.downcast_ref::<provider_accounts::Refusal>(),
+        Some(provider_accounts::Refusal::Storage)
+    ) {
+        return unavailable();
+    }
+    error_response(
+        "Could not load provider account create options",
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+}
+
+/// Options for the add-account wizard: installed provider-family plugins from
+/// the plugin center (agent/web), each with its recorded source-lock
+/// evidence, matching pre-enrollments and current account count.
+pub(crate) async fn create_options(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::account_registry::{self, Status as PreEnrollStatus};
+        use crate::plugin_package::center::Category;
+        use crate::plugin_package::provider_accounts::ProviderAccounts;
+        use crate::plugin_package::source_match::source_locks;
+        use std::collections::BTreeMap;
+
+        let (installs, labels) = super::center::call_registry(&state, None, |registry| {
+            Ok((registry.list_installs()?, registry.catalog_names()?))
+        })
+        .await?;
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let now = now_ms();
+        let (locks, pre_enrollments, account_counts) = tokio::task::spawn_blocking(move || {
+            let locks = source_locks::list(store.as_ref())?;
+            let pre_enrollments = account_registry::Registry::new(store.as_ref())?.list()?;
+            let accounts = ProviderAccounts::new(store.as_ref(), data_dir)?;
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for account in accounts.list(now)? {
+                *counts.entry(account.provider().to_owned()).or_insert(0) += 1;
+            }
+            Ok::<_, anyhow::Error>((locks, pre_enrollments, counts))
+        })
+        .await
+        .map_err(|_| {
+            error_response(
+                "Could not load provider account create options",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?
+        .map_err(|error| create_options_error(&error))?;
+
+        let mut providers = Vec::new();
+        for install in &installs {
+            let Some((version, record)) = installed_provider_record(install) else {
+                continue;
+            };
+            let family = match record.category {
+                Category::Agent => "agent",
+                Category::Web => "web",
+                _ => continue,
+            };
+            let provider = install.plugin_id.clone();
+            let plugin_locks: Vec<_> = locks
+                .iter()
+                .filter(|lock| lock.id() == provider)
+                .cloned()
+                .collect();
+            let plugin_pre_enrollments: Vec<_> = pre_enrollments
+                .iter()
+                .filter(|pre| {
+                    pre.status == PreEnrollStatus::PreEnrolled
+                        && plugin_locks.iter().any(|lock| lock == &pre.source_lock)
+                })
+                .cloned()
+                .collect();
+            let (_, runtime_authorized) = super::center::runner_flags(&provider);
+            providers.push(CreateProviderOptionView {
+                label: labels.get(&provider).cloned(),
+                provider: provider.clone(),
+                version: version.to_owned(),
+                family,
+                runtime_authorized,
+                source_locks: plugin_locks,
+                pre_enrollments: plugin_pre_enrollments,
+                account_count: account_counts.get(&provider).copied().unwrap_or(0),
+            });
+        }
+        providers.sort_by(|left, right| {
+            let left_key = left
+                .label
+                .as_deref()
+                .unwrap_or(&left.provider)
+                .to_lowercase();
+            let right_key = right
+                .label
+                .as_deref()
+                .unwrap_or(&right.provider)
+                .to_lowercase();
+            left_key
+                .cmp(&right_key)
+                .then_with(|| left.provider.cmp(&right.provider))
+        });
+        ok_data(serde_json::json!({ "providers": providers }))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> Reply {
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
@@ -269,11 +438,51 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
     {
         use crate::plugin_package::provider_accounts::{CreateInput, CreateRequest};
         let request: CreateRequest = read_json(request, 8 * 1024).await?;
-        let provider = channel_provider(&state, &request.channel_id)?;
+        let channel_id = request.channel_id.unwrap_or_default();
+        let provider = if channel_id.is_empty() {
+            // A2A parity: bind directly to an installed provider plugin.
+            let provider = request
+                .provider
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned();
+            if provider.is_empty() {
+                return Err(error_response(
+                    "An installed provider plugin is required",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                ));
+            }
+            if !provider_plugin_installed(&state, &provider).await? {
+                return Err(error_response(
+                    "Provider plugin is not installed",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                ));
+            }
+            if request.source_lock.id() != provider {
+                return Err(error_response(
+                    "Source evidence does not belong to the selected provider plugin",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                ));
+            }
+            provider
+        } else {
+            // Legacy plugin supply channel binding stays supported.
+            let provider = channel_provider(&state, &channel_id)?;
+            if let Some(explicit) = request.provider.as_deref().map(str::trim) {
+                if !explicit.is_empty() && explicit != provider {
+                    return Err(error_response(
+                        "Provider does not match the plugin supply channel",
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                    ));
+                }
+            }
+            provider
+        };
         let expected_pre_enroll_revision = request.expected_pre_enroll_revision;
         let input = CreateInput {
             tenant_id: request.tenant_id,
-            channel_id: request.channel_id,
+            channel_id,
             provider,
             source_lock: request.source_lock,
             pre_enroll_account_id: request.pre_enroll_account_id,
@@ -305,8 +514,12 @@ pub(crate) async fn link_private_catalog(
         run(state, move |accounts| {
             let now = now_ms();
             let account = accounts.get(&id, now)?;
-            let provider = channel_provider(&channel_state, account.channel_id())
-                .map_err(|_| provider_accounts::Refusal::Conflict)?;
+            let provider = if account.channel_id().is_empty() {
+                account.provider().to_owned()
+            } else {
+                channel_provider(&channel_state, account.channel_id())
+                    .map_err(|_| provider_accounts::Refusal::Conflict)?
+            };
             let linked = accounts.link_private_catalog(
                 &id,
                 &provider,
@@ -1147,5 +1360,102 @@ mod tests {
             "expected_revision": 1, "source": "other"
         }))
         .is_err());
+    }
+
+    fn version_record(category: &str, installed: bool) -> serde_json::Value {
+        serde_json::json!({
+            "version": "1.0.0",
+            "package_kind": "provider_wasm",
+            "category": category,
+            "source_id": "source-a",
+            "source_revision": 1,
+            "snapshot_revision": 1,
+            "catalog_sha256": "a".repeat(64),
+            "archive_sha256": "b".repeat(64),
+            "archive_bytes": 10,
+            "module_sha256": "c".repeat(64),
+            "module_bytes": 5,
+            "signature_state": "verified",
+            "signature_detail": "ok",
+            "verification_state": "verified",
+            "permissions": {},
+            "permissions_digest": "d".repeat(64),
+            "approval": {
+                "approved_by": "admin",
+                "approved_at_utc_ms": 1,
+                "revision": 1,
+                "permissions_digest": "d".repeat(64),
+                "archive_sha256": "b".repeat(64),
+                "module_sha256": "c".repeat(64),
+                "signature_state": "verified",
+                "permission_change_confirmed": false
+            },
+            "installed": installed,
+            "installed_at_utc_ms": 1,
+            "last_activated_at_utc_ms": 1
+        })
+    }
+
+    fn install_record(
+        state: &str,
+        active: Option<&str>,
+        versions: &[(&str, &str, bool)],
+    ) -> crate::plugin_package::center::InstallRecord {
+        let versions = versions
+            .iter()
+            .map(|(version, category, installed)| {
+                let mut record = version_record(category, *installed);
+                record["version"] = serde_json::json!(version);
+                ((*version).to_owned(), record)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        serde_json::from_value(serde_json::json!({
+            "plugin_id": "plugin-a",
+            "revision": 1,
+            "state": state,
+            "active_version": active,
+            "versions": versions
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn installed_provider_record_only_accepts_installed_provider_versions() {
+        let enabled = install_record("enabled", Some("1.0.0"), &[("1.0.0", "agent", true)]);
+        let (version, record) = installed_provider_record(&enabled).unwrap();
+        assert_eq!(version, "1.0.0");
+        assert_eq!(
+            record.category,
+            crate::plugin_package::center::Category::Agent
+        );
+
+        let web = install_record("enabled", Some("2.0.0"), &[("2.0.0", "web", true)]);
+        assert_eq!(installed_provider_record(&web).unwrap().0, "2.0.0");
+
+        // Uninstalled installs and non-provider categories are excluded.
+        let uninstalled = install_record("uninstalled", Some("1.0.0"), &[("1.0.0", "agent", true)]);
+        assert!(installed_provider_record(&uninstalled).is_none());
+        let task = install_record(
+            "enabled",
+            Some("1.0.0"),
+            &[("1.0.0", "scheduled_task", true)],
+        );
+        assert!(installed_provider_record(&task).is_none());
+        let collector = install_record(
+            "enabled",
+            Some("1.0.0"),
+            &[("1.0.0", "local_collector", true)],
+        );
+        assert!(installed_provider_record(&collector).is_none());
+        let not_installed = install_record("approved", Some("1.0.0"), &[("1.0.0", "agent", false)]);
+        assert!(installed_provider_record(&not_installed).is_none());
+
+        // Without an installed active version, the newest installed one is used.
+        let fallback = install_record(
+            "enabled",
+            Some("9.9.9"),
+            &[("1.0.0", "agent", true), ("1.1.0", "agent", true)],
+        );
+        assert_eq!(installed_provider_record(&fallback).unwrap().0, "1.1.0");
     }
 }
