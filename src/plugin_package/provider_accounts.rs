@@ -32,6 +32,7 @@ const AUDIT: &str = "plugin_provider_account_audit:v1";
 const CREDENTIAL_PREFIX: &str = "plugin_provider_account_credential:v1";
 const DEFAULT_TENANT: &str = "default";
 const MAX_ACCOUNTS: usize = 128;
+const MAX_LABEL_CHARS: usize = 64;
 const MAX_SESSIONS: usize = 512;
 const MAX_FIELDS: usize = 16;
 const MAX_INSTRUCTIONS_CHARS: usize = 1024;
@@ -101,6 +102,9 @@ struct Account {
     provider: String,
     #[serde(default)]
     pre_enroll_account_id: Option<String>,
+    /// Admin-assigned display name; never part of routing or credential material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
     source_lock: Lock,
     revision: u64,
     generation: u64,
@@ -362,8 +366,16 @@ struct Session {
 struct Book {
     schema: u8,
     accounts: Vec<Account>,
+    /// Admin display order (account ids). Accounts missing from the list are
+    /// appended in their original order, so book upgrades stay lossless.
+    #[serde(default)]
+    order: Vec<String>,
     #[serde(default)]
     sessions: BTreeMap<String, Session>,
+}
+
+fn valid_label(value: &str) -> bool {
+    (1..=MAX_LABEL_CHARS).contains(&value.chars().count()) && !value.chars().any(char::is_control)
 }
 
 fn valid_slug(value: &str, max: usize, extra: &[u8]) -> bool {
@@ -487,6 +499,7 @@ impl Book {
         Self {
             schema: 1,
             accounts: Vec::new(),
+            order: Vec::new(),
             sessions: BTreeMap::new(),
         }
     }
@@ -513,7 +526,8 @@ impl Book {
                         .is_none_or(|pre_enroll_id| canonical_uuid(pre_enroll_id)
                             && pre_enroll_ids.insert(pre_enroll_id))
                     && account.revision >= 1
-                    && account.generation >= 1,
+                    && account.generation >= 1
+                    && account.label.as_deref().is_none_or(valid_label),
                 Refusal::Corrupt
             );
             match (&account.status, &account.credential) {
@@ -529,6 +543,15 @@ impl Book {
                 _ => return Err(Refusal::Corrupt.into()),
             }
         }
+        let mut order_ids = HashSet::new();
+        anyhow::ensure!(
+            self.order.len() <= MAX_ACCOUNTS
+                && self
+                    .order
+                    .iter()
+                    .all(|id| ids.contains(id.as_str()) && order_ids.insert(id.as_str())),
+            Refusal::Corrupt
+        );
         for session in self.sessions.values() {
             anyhow::ensure!(
                 canonical_uuid(&session.id)
@@ -589,6 +612,23 @@ impl Book {
             .iter()
             .find(|account| account.id == account_id)
             .ok_or_else(|| Refusal::NotFound.into())
+    }
+
+    /// Accounts in admin display order: ids listed in `order` first, then any
+    /// account not yet listed (e.g. created before the order existed).
+    fn ordered_accounts(&self) -> Vec<&Account> {
+        let mut ordered: Vec<&Account> = Vec::with_capacity(self.accounts.len());
+        for id in &self.order {
+            if let Some(account) = self.accounts.iter().find(|account| account.id == *id) {
+                ordered.push(account);
+            }
+        }
+        for account in &self.accounts {
+            if !self.order.iter().any(|id| id == &account.id) {
+                ordered.push(account);
+            }
+        }
+        ordered
     }
 
     fn find_tenant_account(&self, tenant_id: &str, account_id: &str) -> anyhow::Result<&Account> {
@@ -690,6 +730,7 @@ pub(crate) struct AccountView {
     channel_id: String,
     provider: String,
     pre_enroll_account_id: Option<String>,
+    label: Option<String>,
     source_lock: Lock,
     revision: u64,
     generation: u64,
@@ -776,6 +817,7 @@ impl AccountView {
             channel_id: account.channel_id.clone(),
             provider: account.provider.clone(),
             pre_enroll_account_id: account.pre_enroll_account_id.clone(),
+            label: account.label.clone(),
             source_lock: account.source_lock.clone(),
             revision: account.revision,
             generation: account.generation,
@@ -814,6 +856,25 @@ pub(crate) struct CreateInput {
 pub(crate) struct ActionInput {
     pub(crate) expected_revision: u64,
     pub(crate) actor: String,
+}
+
+pub(crate) struct LabelInput {
+    pub(crate) expected_revision: u64,
+    pub(crate) actor: String,
+    pub(crate) label: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BatchAction {
+    Enable,
+    Disable,
+    Revoke,
+}
+
+pub(crate) struct BatchItemResult {
+    pub(crate) account_id: String,
+    pub(crate) result: Result<AccountView, Refusal>,
 }
 
 pub(crate) struct BeginInput {
@@ -945,8 +1006,8 @@ impl<'a> ProviderAccounts<'a> {
     pub(crate) fn list(&self, now_ms: u64) -> anyhow::Result<Vec<AccountView>> {
         let book = self.read_book()?;
         Ok(book
-            .accounts
-            .iter()
+            .ordered_accounts()
+            .into_iter()
             .map(|account| AccountView::from_book(&book, account, now_ms))
             .collect())
     }
@@ -1020,6 +1081,7 @@ impl<'a> ProviderAccounts<'a> {
             channel_id: input.channel_id,
             provider: input.provider,
             pre_enroll_account_id: input.pre_enroll_account_id,
+            label: None,
             source_lock: input.source_lock,
             revision: 1,
             generation: 1,
@@ -1030,6 +1092,7 @@ impl<'a> ProviderAccounts<'a> {
         };
         let event = audit_event(&account, &actor, "created", json!({}));
         let created_id = account.id.clone();
+        let created_order_id = account.id.clone();
         let mapping = account.pre_enroll_account_id.clone();
         let lock = account.source_lock.clone();
         let insert = move |prior: Option<Book>| {
@@ -1051,6 +1114,7 @@ impl<'a> ProviderAccounts<'a> {
                     });
             anyhow::ensure!(!duplicate_pre_enroll, Refusal::Conflict);
             book.accounts.push(account);
+            book.order.push(created_order_id);
             Ok((book, vec![event]))
         };
         let book = if let Some(revision) = expected_mapping_revision {
@@ -1739,6 +1803,149 @@ impl<'a> ProviderAccounts<'a> {
             })?;
         let account = book.find_tenant_account(tenant_id, account_id)?;
         Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    /// Set or clear the admin display label. Uses the same CAS revision fence
+    /// as every other account mutation and never touches credential material.
+    pub(crate) fn set_label(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: LabelInput,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        let normalized = match input.label {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    anyhow::ensure!(valid_label(trimmed), Refusal::Input);
+                    Some(trimmed.to_owned())
+                }
+            }
+            None => None,
+        };
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        );
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let book = self
+            .store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                let account = &mut book.accounts[account_index];
+                anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
+                anyhow::ensure!(
+                    account.revision == input.expected_revision
+                        && account.status != Status::Revoked,
+                    Refusal::Conflict
+                );
+                account.label = normalized;
+                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.updated_at_ms = now_ms;
+                let (audit_key, event) = audit_event(account, &input.actor, "labeled", json!({}));
+                Ok((book, vec![(audit_key, event)]))
+            })?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    /// Replace the admin display order. `queue` must be an exact permutation of
+    /// the current account ids; the response is the reordered list.
+    pub(crate) fn reorder(
+        &self,
+        queue: Vec<String>,
+        now_ms: u64,
+    ) -> anyhow::Result<Vec<AccountView>> {
+        let book = self
+            .store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                anyhow::ensure!(
+                    queue.len() <= MAX_ACCOUNTS
+                        && queue.iter().all(|id| canonical_uuid(id))
+                        && queue
+                            .iter()
+                            .enumerate()
+                            .all(|(index, id)| !queue[..index].contains(id)),
+                    Refusal::Input
+                );
+                anyhow::ensure!(
+                    queue.len() == book.accounts.len()
+                        && queue
+                            .iter()
+                            .all(|id| book.accounts.iter().any(|account| account.id == *id)),
+                    Refusal::Conflict
+                );
+                book.order = queue;
+                Ok((book, Vec::new()))
+            })?;
+        Ok(book
+            .ordered_accounts()
+            .into_iter()
+            .map(|account| AccountView::from_book(&book, account, now_ms))
+            .collect())
+    }
+
+    /// Apply one synchronous state action to several accounts. Each item is
+    /// fenced by its own `expected_revision`; failures are reported per item
+    /// instead of aborting the whole batch.
+    pub(crate) fn apply_batch(
+        &self,
+        action: BatchAction,
+        items: Vec<(String, u64)>,
+        actor: String,
+        now_ms: u64,
+    ) -> anyhow::Result<Vec<BatchItemResult>> {
+        anyhow::ensure!(
+            !items.is_empty() && items.len() <= MAX_ACCOUNTS && actor_valid(&actor),
+            Refusal::Input
+        );
+        let mut seen = HashSet::new();
+        for (account_id, revision) in &items {
+            anyhow::ensure!(
+                canonical_uuid(account_id) && *revision != 0 && seen.insert(account_id.as_str()),
+                Refusal::Input
+            );
+        }
+        let mut results = Vec::with_capacity(items.len());
+        for (account_id, revision) in items {
+            let input = ActionInput {
+                expected_revision: revision,
+                actor: actor.clone(),
+            };
+            let outcome = (|| -> anyhow::Result<AccountView> {
+                let tenant = self.tenant_of(&account_id)?;
+                match action {
+                    BatchAction::Enable => self.enable(&tenant, &account_id, input, now_ms),
+                    BatchAction::Disable => self.disable(&tenant, &account_id, input, now_ms),
+                    BatchAction::Revoke => self.revoke(&tenant, &account_id, input, now_ms),
+                }
+            })();
+            let result = match outcome {
+                Ok(view) => Ok(view),
+                Err(error) => Err(error
+                    .downcast_ref::<Refusal>()
+                    .copied()
+                    .unwrap_or(Refusal::Storage)),
+            };
+            results.push(BatchItemResult { account_id, result });
+        }
+        Ok(results)
     }
 
     /// Read-only dispatch eligibility for every account bound to one plugin
