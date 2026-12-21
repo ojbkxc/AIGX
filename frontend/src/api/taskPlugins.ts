@@ -58,6 +58,11 @@ export type TaskPlugin = {
   runtimeReady: boolean;
   notifyChannel: string;
   captchaChannel: string;
+  /** A2A v3.7.4 parity fields (optional: AIGX lists only enabled approved plugins). */
+  enabled?: boolean;
+  notifyAllowed?: boolean;
+  captchaAllowed?: boolean;
+  source?: string;
 };
 
 export type TaskJob = {
@@ -67,6 +72,8 @@ export type TaskJob = {
   cronExpression: string;
   timezone: string;
   timeoutSeconds: number;
+  /** A2A v3.7.4 carries `proxyId`; AIGX always reports the empty string (no task proxy pool). */
+  proxyId?: string;
   enabled: boolean;
   values: Record<string, unknown>;
   savedSecrets: Record<string, boolean>;
@@ -78,6 +85,36 @@ export type TaskJob = {
   lastError: string | null;
   createdAt: number;
   updatedAt: number;
+};
+
+/** `GET /api/task-plugins` payload, keeping A2A's `{plugins, store, updates}` shape. */
+export type TaskPluginsPayload = {
+  plugins: TaskPlugin[];
+  store: { id?: string; name?: string; installed?: boolean }[];
+  updates: { id?: string; latest?: string }[];
+  /** True only when the deployment supports task proxy selection (AIGX: false). */
+  proxySupported: boolean;
+};
+
+/** `GET /api/task-jobs` payload, keeping A2A's `{jobs, proxies}` shape. */
+export type TaskJobsPayload = {
+  jobs: TaskJob[];
+  proxies: unknown[];
+  /** True only when the deployment supports task proxy selection (AIGX: false). */
+  proxySupported: boolean;
+};
+
+export type TaskCronPreview = {
+  valid: boolean;
+  nextRunAt?: number | null;
+  nextRuns?: number[];
+  error?: string;
+};
+
+export type TaskJobPatch = {
+  enabled?: boolean;
+  /** Only the empty string is accepted by AIGX (no task proxy pool). */
+  proxyId?: string;
 };
 
 export type TaskJobRun = {
@@ -100,6 +137,8 @@ export type TaskJobInput = {
   cronExpression: string;
   timezone: string;
   timeoutSeconds: number;
+  /** A2A parity: omitted or empty on AIGX (no task proxy pool). */
+  proxyId?: string;
   enabled: boolean;
   values: Record<string, unknown>;
   clearSecrets?: string[];
@@ -234,6 +273,7 @@ function isJob(value: unknown): value is TaskJob {
     && typeof row.cronExpression === 'string'
     && typeof row.timezone === 'string'
     && isFiniteNumber(row.timeoutSeconds)
+    && (row.proxyId === undefined || typeof row.proxyId === 'string')
     && typeof row.enabled === 'boolean'
     && !!objectOf(row.values)
     && isBooleanRecord(row.savedSecrets)
@@ -305,6 +345,76 @@ export async function listTaskPlugins(signal?: AbortSignal): Promise<TaskPlugin[
     throw new Error('Invalid task plugin list');
   }
   return data.plugins;
+}
+
+/** Full `GET /api/task-plugins` payload (A2A `{plugins, store, updates}` + `proxy_supported`). */
+export async function getTaskPluginsPayload(signal?: AbortSignal): Promise<TaskPluginsPayload> {
+  const data = await requestData(PLUGINS_PATH, { method: 'GET', headers: authHeaders() }, signal);
+  if (!Array.isArray(data.plugins) || !data.plugins.every(isPlugin)) {
+    throw new Error('Invalid task plugin list');
+  }
+  const store = Array.isArray(data.store) ? data.store.filter(objectOf) : [];
+  const updates = Array.isArray(data.updates) ? data.updates.filter(objectOf) : [];
+  return {
+    plugins: data.plugins,
+    store,
+    updates,
+    proxySupported: data.proxy_supported === true,
+  };
+}
+
+/** Full `GET /api/task-jobs` payload (A2A `{jobs, proxies}` + `proxy_supported`). */
+export async function getTaskJobsPayload(signal?: AbortSignal): Promise<TaskJobsPayload> {
+  const data = await requestData(JOBS_PATH, { method: 'GET', headers: authHeaders() }, signal);
+  if (!Array.isArray(data.jobs) || !data.jobs.every(isJob)) {
+    throw new Error('Invalid task job list');
+  }
+  return {
+    jobs: data.jobs,
+    proxies: Array.isArray(data.proxies) ? data.proxies : [],
+    proxySupported: data.proxy_supported === true,
+  };
+}
+
+/** `POST /api/task-jobs/cron-preview`: validity, next run and the next runs. */
+export async function previewTaskCron(
+  cronExpression: string,
+  timezone: string,
+  signal?: AbortSignal,
+): Promise<TaskCronPreview> {
+  const data = await requestData(
+    `${JOBS_PATH}/cron-preview`,
+    jsonInit('POST', { cronExpression, timezone }),
+    signal,
+  );
+  if (typeof data.valid !== 'boolean') throw new Error('Invalid cron preview response');
+  return {
+    valid: data.valid,
+    nextRunAt: isNullableNumber(data.nextRunAt) ? data.nextRunAt : null,
+    nextRuns: Array.isArray(data.nextRuns)
+      ? data.nextRuns.filter(isFiniteNumber)
+      : undefined,
+    error: typeof data.error === 'string' ? data.error : undefined,
+  };
+}
+
+/** `PATCH /api/task-jobs/:id`: toggle enabled and/or set an (empty) proxyId. */
+export async function patchTaskJob(id: string, patch: TaskJobPatch): Promise<TaskJob> {
+  const data = await requestData(`${JOBS_PATH}/${encodeURIComponent(id)}`, jsonInit('PATCH', patch));
+  if (!isJob(data.job)) throw new Error('Invalid task job response');
+  return data.job;
+}
+
+/** `POST /api/task-jobs/:id/stop`: request cooperative stop of a running job. */
+export async function stopTaskJob(id: string): Promise<void> {
+  await requestData(`${JOBS_PATH}/${encodeURIComponent(id)}/stop`, jsonInit('POST', {}));
+}
+
+/** `POST /api/task-jobs/:id/duplicate`: clone job config without secrets/storage. */
+export async function duplicateTaskJob(id: string): Promise<TaskJob> {
+  const data = await requestData(`${JOBS_PATH}/${encodeURIComponent(id)}/duplicate`, jsonInit('POST', {}));
+  if (!isJob(data.job)) throw new Error('Invalid task job response');
+  return data.job;
 }
 
 export async function listTaskJobs(signal?: AbortSignal): Promise<TaskJob[]> {
