@@ -11510,5 +11510,11 @@
   "一个 API Key，调用所有可用模型": "One API key for every available model",
   "统一接入多家模型供应商": "One gateway for multiple model providers",
   "用量与计费透明可查": "Transparent, auditable usage and billing",
-  "密钥按需授权，安全可控": "Scoped API keys you can revoke anytime"
+  "密钥按需授权，安全可控": "Scoped API keys you can revoke anytime",
+  "异常提醒": "Alerts",
+  "熔断已打开": "Circuit breaker open",
+  "熔断半开": "Circuit breaker half-open",
+  "错误率 {{rate}}%": "Error rate {{rate}}%",
+  "连续 {{n}} 次空回复": "{{n}} empty replies in a row",
+  "渠道健康数据读取失败，无法生成异常提醒。": "Channel health data failed to load; alerts cannot be computed."
 }

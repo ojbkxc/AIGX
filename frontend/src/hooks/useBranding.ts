@@ -47,24 +47,51 @@ export function useBranding(enabled = true): BrandingData {
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    api
-      .getPublicBranding()
-      .then((res) => {
-        if (cancelled || !res.success || !res.data) return;
-        const b = res.data;
-        if (typeof b.panel_name !== 'string' || !b.panel_name.trim()) return;
-        setBranding(b);
-        applyBrandingToDocument(b);
-      })
-      .catch(() => {
-        // 失败回退默认品牌（与后端默认值一致，不闪屏）
-      });
+    void loadBranding().then((b) => {
+      if (cancelled || !b) return;
+      setBranding(b);
+      applyBrandingToDocument(b);
+    });
     return () => {
       cancelled = true;
     };
   }, [enabled]);
 
   return branding;
+}
+
+/** 成功结果的缓存时长：足够覆盖「登录 ↔ 注册」「切换账号」这类短时重挂载。 */
+const BRANDING_TTL_MS = 60_000;
+
+let cachedBranding: { data: BrandingData; at: number } | null = null;
+let inflightBranding: Promise<BrandingData | null> | null = null;
+
+/** 并发挂载与短时重挂载共享同一次 `/api/public/branding` 请求；失败不缓存，下次可重试。 */
+function loadBranding(): Promise<BrandingData | null> {
+  if (cachedBranding && Date.now() - cachedBranding.at < BRANDING_TTL_MS) {
+    return Promise.resolve(cachedBranding.data);
+  }
+  if (inflightBranding) return inflightBranding;
+  inflightBranding = api
+    .getPublicBranding()
+    .then((res) => {
+      if (!res.success || !res.data) return null;
+      const b = res.data;
+      if (typeof b.panel_name !== 'string' || !b.panel_name.trim()) return null;
+      cachedBranding = { data: b, at: Date.now() };
+      return b;
+    })
+    .catch(() => null)
+    .finally(() => {
+      inflightBranding = null;
+    });
+  return inflightBranding;
+}
+
+/** 测试用：清掉模块级缓存（生产代码不需要调用）。 */
+export function resetBrandingCache(): void {
+  cachedBranding = null;
+  inflightBranding = null;
 }
 
 export default useBranding;
