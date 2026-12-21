@@ -541,12 +541,15 @@ pub async fn handle_get_route_sticky(
         .snapshot(ROUTE_STICKY_MAX_SNAPSHOT);
     // id → 渠道名映射：Arc 快照读（load_full 原子指针拷贝，读侧无锁），
     // 让管理面显示渠道名而不是裸 id（前端 channel_name 优先、缺省回落 #id）。
-    let channel_names: std::collections::HashMap<String, String> = state
+    let mut channel_names: std::collections::HashMap<String, String> = state
         .channel_store
         .snapshot()
         .iter()
         .map(|c| (c.id.clone(), c.name.clone()))
         .collect();
+    // #37：插件账号合成渠道（plugin-route:<route_version>:<account_id>）不在
+    // channel_store 快照里，用 eligible_bindings 投影的渠道名补齐。
+    channel_names.extend(super::routing_sticky_rebind::plugin_channel_names(&state));
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

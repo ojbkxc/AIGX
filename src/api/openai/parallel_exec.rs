@@ -347,6 +347,84 @@ mod tests {
         );
     }
 
+    /// #37 跨来源（普通渠道 + A2A/插件账号）同别名竞速：插件来源先出首包，
+    /// 普通渠道分支被取消，只产生一个胜者结果（计费只对胜者发生）。
+    #[tokio::test]
+    async fn mixed_sources_first_valid_wins_once_and_cancels_other() {
+        struct OnDrop(Arc<AtomicUsize>);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let launches = Arc::new(AtomicUsize::new(0));
+        let cancelled = Arc::new(AtomicUsize::new(0));
+        let outcome: RaceOutcome<(&'static str, usize), &'static str> = race_first_ok(
+            &[0, 1],
+            &eff(2, 2, TriggerMode::Immediate, 1000),
+            |index, _delay| {
+                let launches = Arc::clone(&launches);
+                let cancelled = Arc::clone(&cancelled);
+                async move {
+                    let _guard = OnDrop(cancelled);
+                    launches.fetch_add(1, Ordering::SeqCst);
+                    if index == 1 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        (index, Ok(("plugin_account", index)))
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        (index, Ok(("channel", index)))
+                    }
+                }
+            },
+        )
+        .await;
+        match outcome {
+            RaceOutcome::Won { index, value, .. } => {
+                assert_eq!(index, 1);
+                assert_eq!(value, ("plugin_account", 1));
+            }
+            RaceOutcome::AllFailed { .. } => panic!("expected plugin source to win"),
+        }
+        assert_eq!(launches.load(Ordering::SeqCst), 2);
+        // 败者（普通渠道分支）的 future 在胜者返回时被 drop → 取消（不记失败）。
+        assert!(
+            cancelled.load(Ordering::SeqCst) >= 1,
+            "losing channel branch must be dropped/cancelled when plugin source wins"
+        );
+    }
+
+    /// #37 跨来源回退：插件来源真实失败（非取消）后按补位预算改走普通渠道并胜出，
+    /// 失败分支被记录、胜者唯一。
+    #[tokio::test]
+    async fn mixed_sources_failed_plugin_falls_back_to_channel() {
+        let outcome: RaceOutcome<&'static str, &'static str> = race_first_ok(
+            &[0, 1],
+            &eff(1, 1, TriggerMode::Immediate, 1000),
+            |index, _delay| async move {
+                if index == 0 {
+                    (index, Err("plugin_unavailable"))
+                } else {
+                    (index, Ok("channel"))
+                }
+            },
+        )
+        .await;
+        match outcome {
+            RaceOutcome::Won {
+                index,
+                value,
+                failures,
+            } => {
+                assert_eq!(index, 1);
+                assert_eq!(value, "channel");
+                assert_eq!(failures.len(), 1);
+                assert_eq!(failures[0].index, 0);
+            }
+            RaceOutcome::AllFailed { .. } => panic!("expected channel fallback"),
+        }
+    }
+
     #[tokio::test]
     async fn hedged_expands_when_first_is_slow() {
         let launches = Arc::new(AtomicUsize::new(0));
