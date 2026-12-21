@@ -8,7 +8,7 @@
 // 2) 客户端统计表：按 Token / 按请求数 切换排序 + 点行跳请求日志
 //    （A2A source-stats.tsx:43-77 的 SegmentedControl 与 :98-123 的行点击下钻）。
 //    跳转走 AIGX 的 router（`?` 参数）+ Logs 既有筛选记忆，见 report/logs-drilldown.ts。
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState  } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { fmtCost, fmtInt, fmtPct, fmtTokens } from '../../lib/format';
@@ -20,7 +20,7 @@ import '../report/report-panels.css';
 /** 排序口径：A2A source-stats 的 `sort` 只有 tokens / requests 两档 */
 type ClientSort = 'requests' | 'tokens';
 
-export default function TopClients({ data, lang, totalRequests, drill }: {
+function TopClients({ data, lang, totalRequests, drill }: {
   data: TopClient[];
   lang?: string;
   /** 窗口内总请求（概览 total_requests）：榜尾占比分母；缺省退回榜内合计 */
@@ -151,3 +151,6 @@ export default function TopClients({ data, lang, totalRequests, drill }: {
     </div>
   );
 }
+
+/** memo：仪表盘因无关状态重渲染时，数据未变的面板跳过重绘。 */
+export default memo(TopClients);

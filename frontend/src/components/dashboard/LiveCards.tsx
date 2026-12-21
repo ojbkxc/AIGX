@@ -1,3 +1,4 @@
+import { memo } from 'react';
 // 管理员视图顶部的实时指标 + 全站累计三卡。
 // 实时指标 30s 轮询（页面隐藏自动暂停）；累计三卡是「今日 / 总量 / 本月限额」
 // ——限额是 token 口径，与钱包的货币口径不同，卡片里写明避免误读。
@@ -45,7 +46,7 @@ interface Props {
   lang?: string;
 }
 
-export default function LiveCards({
+function LiveCards({
   realtime: rt, realtimePending, realtimeError, realtimeRefetch,
   activeUsersFallback, activeChannelsFallback,
   today: ts, todayError, todayRefetch,
@@ -195,3 +196,6 @@ export default function LiveCards({
     </>
   );
 }
+
+/** memo：仪表盘因无关状态重渲染时，数据未变的面板跳过重绘。 */
+export default memo(LiveCards);

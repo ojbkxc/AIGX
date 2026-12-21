@@ -8,7 +8,7 @@
 // P95（#22 接线）：取 /api/dashboard/scheduler_status 的 archive.p95_ms
 // （health_archive 当日落库快照），按渠道 id join；调度状态不可用时整列隐藏，
 // 不造假数据。注意口径差异：P95 是「当日档案」，其余列是所选窗口的日志回放。
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { getSchedulerStatus } from '../../api';
@@ -73,7 +73,7 @@ const CAT_LABEL: Record<Cat, string> = {
 /** 严重度（越小越靠前）：默认排序用，异常/熔断在前、健康在后 */
 const SEVERITY: Record<Cat, number> = { circuit: 0, abnormal: 1, halfopen: 2, warning: 3, healthy: 4 };
 
-export default function ChannelHealth({
+function ChannelHealth({
   data,
   lang,
   updatedAt,
@@ -321,3 +321,6 @@ export default function ChannelHealth({
     </div>
   );
 }
+
+/** memo：仪表盘因无关状态重渲染时，数据未变的面板跳过重绘。 */
+export default memo(ChannelHealth);

@@ -5,13 +5,13 @@
 // 「前 N 名 / 全部」选择器 + 榜尾占比合计：对齐 A2A report/rank-panel.tsx
 // 的 COUNTS 选择器与「前 {n} 名占全部用量 {pct}」合计行，口径差异见
 // components/report/rank-controls.tsx 头部注释（后端 truncate(10)、分母取概览总量）。
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState  } from 'react';
 import { useTranslation } from 'react-i18next';
 import { fmtCost, fmtInt, fmtPct, fmtTokens } from '../../lib/format';
 import type { TopSource } from '../../hooks/useDashboard';
 import { RankCountControl, RankShareFooter, rankShare, rankSlice, type RankCount } from '../report/rank-controls';
 
-export default function TopSources({ data, lang, totalRequests }: {
+function TopSources({ data, lang, totalRequests }: {
   data: TopSource[];
   lang?: string;
   /** 窗口内全站总请求（概览 total_requests）：榜尾占比的分母；缺省退回榜内合计 */
@@ -80,3 +80,6 @@ export default function TopSources({ data, lang, totalRequests }: {
     </div>
   );
 }
+
+/** memo：仪表盘因无关状态重渲染时，数据未变的面板跳过重绘。 */
+export default memo(TopSources);
