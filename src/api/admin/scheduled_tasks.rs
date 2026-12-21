@@ -48,7 +48,7 @@ pub async fn list_handler(
 /// `PATCH /api/scheduled-tasks/{id}`：改一条任务（只改传进来的字段）。
 ///
 /// 通用字段：`{enabled?}` / `{interval?}`。
-/// 历史契约遗留字段 `{checkMode?}` / `{autoUpdate?:bool}`：`checkMode` 当前不支持；
+/// 插件目录检查另支持 `{checkMode?: "follow" | "custom"}`（follow = 跟随软件版本检查计划）。
 /// `autoUpdate=true` 明确拒绝（插件目录检查仅检查、不自动升级），`autoUpdate=false`
 /// 为无操作兼容。
 pub async fn configure_handler(

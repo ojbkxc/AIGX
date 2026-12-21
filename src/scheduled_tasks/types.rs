@@ -26,6 +26,9 @@ pub const KEY_REPORT_AUTO_REFRESH: &str = "reportAutoRefresh";
 pub const KEY_UPDATE_CHECK: &str = "updateCheck";
 /// 原生插件目录检查（后端任务）：只刷新目录快照并检查更新，不自动升级。
 pub const KEY_PLUGIN_CATALOG_CHECK: &str = "pluginCatalogCheck";
+/// Magpie 社区插件清单检查（后端任务）：只刷新清单并报告数量，
+/// AIGX 无脚本宿主，不安装 / 升级脚本插件。
+pub const KEY_MAGPIE_PLUGIN_CHECK: &str = "magpiePluginCheck";
 
 /// 模型目录刷新默认间隔（分钟）。
 ///
@@ -46,6 +49,9 @@ pub const DEFAULT_UPDATE_CHECK_MINUTES: i64 = 20;
 /// 插件目录检查默认间隔（分钟）。插件源更新不频繁，默认 6 小时一次。
 pub const DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES: i64 = 360;
 
+/// Magpie 社区插件清单检查默认间隔（分钟）。官网清单变化不频繁，默认 6 小时一次。
+pub const DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES: i64 = 360;
+
 /// 后端任务间隔下限（分钟）。
 pub const INTERVAL_MIN_MINUTES: i64 = 1;
 /// 后端任务间隔上限（分钟）。
@@ -65,8 +71,17 @@ pub struct IntervalTask {
     pub interval: i64,
 }
 
+/// 插件目录检查的检查模式：`custom` 用自身开关/间隔；`follow` 跟随「软件版本检查」计划
+/// （对齐 Agent2API v3.7.4 `pluginCatalogCheck.checkMode`）。
+pub const CHECK_MODE_CUSTOM: &str = "custom";
+pub const CHECK_MODE_FOLLOW: &str = "follow";
+
+fn default_plugin_catalog_check_mode() -> String {
+    CHECK_MODE_CUSTOM.to_string()
+}
+
 /// 六条间隔型任务的配置整份（随 `AppConfig` 持久化）。
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ScheduledSettings {
     /// 模型目录刷新（后端）。
@@ -75,6 +90,11 @@ pub struct ScheduledSettings {
     pub update_check: IntervalTask,
     /// 原生插件目录检查（后端）：只检查并报告可更新，不自动升级。
     pub plugin_catalog_check: IntervalTask,
+    /// 插件目录检查的模式：`custom`（默认，使用 plugin_catalog_check 的开关/间隔）
+    /// 或 `follow`（跟随 update_check 的开关/间隔）。
+    pub plugin_catalog_check_mode: String,
+    /// Magpie 社区插件清单检查（后端）：只刷新清单，不安装脚本插件。
+    pub magpie_plugin_check: IntervalTask,
     /// 日志页自动刷新（前端）。
     pub logs_auto_refresh: IntervalTask,
     /// 请求日志页自动刷新（前端）。
@@ -97,6 +117,11 @@ impl Default for ScheduledSettings {
             plugin_catalog_check: IntervalTask {
                 enabled: true,
                 interval: DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES,
+            },
+            plugin_catalog_check_mode: default_plugin_catalog_check_mode(),
+            magpie_plugin_check: IntervalTask {
+                enabled: true,
+                interval: DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES,
             },
             logs_auto_refresh: IntervalTask {
                 enabled: true,
