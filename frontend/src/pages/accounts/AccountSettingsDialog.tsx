@@ -66,7 +66,7 @@ export default function AccountSettingsDialog({ account, pending, onClose, onSav
             ? t('尚未保存')
             : `${t('服务端保管 · 版本 {{version}}', { version: view.version })} · ${formatDateTime(view.updatedAtMs, locale)}`}</dd></div>
           <div><dt>{t('模型目录')}</dt><dd>{account.pre_enroll_account_id
-            ? <a className="pa-link" href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</a>
+            ? <a className="pa-link" href={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</a>
             : t('未关联')}</dd></div>
         </dl>
 

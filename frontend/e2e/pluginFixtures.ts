@@ -853,6 +853,12 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
       }
     }
 
+    /* ── 账号模型目录投影（/model-manage?tab=review）──
+       这里是 mock 的固定空投影：真实投影由组 2 的 /api/plugins/account-catalog 提供。 */
+    if (path === '/api/plugins/account-catalog' && method === 'GET') {
+      return ok(route, { route_version: 0, runner_ready: false, accounts: [], aliases: [] });
+    }
+
     /* ── 账号预登记与模型草稿/审核/发布 ── */
     if (path === '/api/plugins/accounts/pre-enrollments') {
       if (method === 'GET') return ok(route, { accounts: state.preAccounts });

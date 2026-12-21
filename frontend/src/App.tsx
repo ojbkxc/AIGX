@@ -76,6 +76,8 @@ function DreamlandConversation(): JSX.Element {
 }
 
 const ModelManage = lazyPage(() => import('./pages/ModelManage'));
+// 模型审核：原「供应渠道 → 模型审核」并入 /model-manage?tab=review（组 1 / #25）。
+const ModelReviewPage = lazyPage(() => import('./pages/models/ModelReviewPage'));
 // 路由域独立成页（#40）：分层档案 + 预演 + 回放 + 粘滞需要同屏上下文
 const Routing = lazyPage(() => import('./pages/Routing'));
 const PurgeConsole = lazyPage(() => import('./pages/PurgeConsole'));
@@ -118,8 +120,14 @@ function PluginWorkspaceRedirect(): JSX.Element {
  */
 function ChannelsWorkspaceShell(): JSX.Element {
   const [params] = useSearchParams();
-  if (params.get('tab') !== 'provider-accounts') return <Gateways />;
-  return <PluginWorkspaceLayout><PluginAccountsPage /></PluginWorkspaceLayout>;
+  if (params.get('tab') === 'provider-accounts') return <PluginWorkspaceLayout><PluginAccountsPage /></PluginWorkspaceLayout>;
+  // 旧「供应渠道 → 模型审核」tab 已并入 /model-manage?tab=review；旧链接保留 account/model/fromProvider。
+  if (params.get('tab') === 'plugin-accounts') {
+    const next = new URLSearchParams(params);
+    next.set('tab', 'review');
+    return <Navigate to={`/model-manage?${next.toString()}`} replace />;
+  }
+  return <Gateways />;
 }
 
 /**
@@ -156,6 +164,10 @@ function ModelManageRoute(): JSX.Element {
     const next = new URLSearchParams(params);
     next.set('tab', 'catalog');
     return <Navigate to={`/model-manage?${next.toString()}`} replace />;
+  }
+  // 模型审核并入本页（原 /channels?tab=plugin-accounts）
+  if (params.get('tab') === 'review') {
+    return <AdminRoute><ModelReviewPage /></AdminRoute>;
   }
   return <AdminRoute><ModelManage /></AdminRoute>;
 }

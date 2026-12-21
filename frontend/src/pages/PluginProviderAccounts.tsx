@@ -1315,7 +1315,7 @@ export default function PluginProviderAccounts(): JSX.Element {
                 </details>
                 {account.pre_enroll_account_id
                   ? <>
-                      <a href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看此账号的模型')}</a>
+                      <a href={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看此账号的模型')}</a>
                       <CatalogSummaryBox
                         catalogId={account.pre_enroll_account_id}
                         state={catalogSummaries[account.pre_enroll_account_id]}
@@ -1427,7 +1427,7 @@ export default function PluginProviderAccounts(): JSX.Element {
             {boundChannel && boundLock && state.kind === 'ready' && !eligiblePreEnrollments.length && (
               <p className="basis-full" role="status">
                 {t('没有未关联且与选定原包完全匹配的预登记。')}{' '}
-                <a href="/channels?tab=plugin-accounts">{t('前往模型审核')}</a>
+                <a href="/model-manage?tab=review">{t('前往模型审核')}</a>
               </p>
             )}
             <label className="grid gap-1">

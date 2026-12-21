@@ -33,6 +33,7 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { Button, Loading, EmptyState, Switch, Combobox, Tooltip, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
+import { ModelManageTabs } from './models/ModelManageTabs';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import ModelTestDialog from '../components/ModelTestDialog';
 import ModelsBatchTestDialog from '../components/ModelsBatchTestDialog';
@@ -2276,6 +2277,8 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
           </div>
         )}
       />
+
+      <ModelManageTabs active="catalog" />
 
       {/* 错误条只在已有数据时置顶展示；无数据时下方渲染独立错误态（不显示空态） */}
       {error && filtered.length > 0 && <div className="error-message">{error}</div>}

@@ -139,7 +139,7 @@ function AccountTableRow({
         </td>
         <td className="cell-catalog">
           {account.pre_enroll_account_id
-            ? <a className="pa-link" href={`/channels?tab=plugin-accounts&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</a>
+            ? <a className="pa-link" href={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</a>
             : <span className="pa-muted">{t('未关联')}</span>}
         </td>
         <td className="cell-actions">

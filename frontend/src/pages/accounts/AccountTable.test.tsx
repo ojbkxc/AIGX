@@ -82,7 +82,7 @@ describe('AccountTable', () => {
     expect(on.onMove).toHaveBeenCalledWith('a1', 1);
     // 已关联模型目录显示链接
     expect(screen.getByRole('link', { name: '查看审核模型' }).getAttribute('href'))
-      .toBe('/channels?tab=plugin-accounts&account=p1&fromProvider=a2');
+      .toBe('/model-manage?tab=review&account=p1&fromProvider=a2');
   });
 
   it('collapsing a group keeps only its band row', () => {

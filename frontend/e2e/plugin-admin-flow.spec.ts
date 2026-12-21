@@ -126,7 +126,8 @@ test('admin flow: source evidence → approve → account auth → check-in/sync
   await expect(accountRow).toContainText('可参与新派发');
 
   // 3b) 真实预登记页面：读取已记录来源 → 保存预登记；并展开既有模型草稿
-  await page.goto('/channels?tab=plugin-accounts');
+  await page.goto('/model-manage?tab=review');
+  await page.locator('details.mr-legacy > summary').click();
   await expect(page.getByRole('heading', { name: '插件账号预登记' })).toBeVisible();
   await page.getByRole('button', { name: '读取已记录的来源' }).click();
   await page.getByRole('combobox', { name: '来源记录' }).selectOption('0');
@@ -218,7 +219,8 @@ test('admin flow: source evidence → approve → account auth → check-in/sync
   await page.getByRole('button', { name: '刷新状态' }).click();
   await expect(page.getByTestId('overview-install-state-agent2api-wasm-atomcode')).toHaveText('已停用');
 
-  await page.goto('/channels?tab=plugin-accounts');
+  await page.goto('/model-manage?tab=review');
+  await page.locator('details.mr-legacy > summary').click();
   const revokeRow = page.locator('li').filter({ hasText: preId });
   await revokeRow.getByRole('button', { name: '撤销预登记' }).click();
   const dialog = page.getByRole('dialog');

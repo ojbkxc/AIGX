@@ -127,7 +127,7 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
           {groups.map(g => <option key={g.public_model}>{g.public_model}</option>)}
         </select></label>
         {focusedCatalog && <p className="pr-return-link">
-          <Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts', account:focusedCatalog, model})}`}>{t('返回来源账号的模型')}</Link>
+          <Link to={`/model-manage?${new URLSearchParams({tab:'review', account:focusedCatalog, model})}`}>{t('返回来源账号的模型')}</Link>
         </p>}
         {!selected ? <p>{t('没有与此别名匹配的已审核模型。')}</p> : [true,false].map(ok => <div key={String(ok)}>
           <h4>{ok ? t('可参与路由') : t('已排除')} ({matched.filter(c => c.eligible === ok).length})</h4>
@@ -138,7 +138,7 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
             {' · '}{c.plugin_id}@{c.plugin_version}<br/>
             <small title={c.account_id}>{t('账号')}：{labels.get(c.account_id) ?? c.account_id} · {c.channel_name || t('未绑定渠道')}</small>
             {c.account_id === focusedCatalog && <span> · {t('来源账号')}</span>}
-            {labels.has(c.account_id) && <div><Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts',account:c.account_id})}`}>{t('查看此账号的模型')}</Link>{' · '}<Link to={`/channels/checkins?${new URLSearchParams({account:c.account_id})}`}>{t('签到记录')}</Link></div>}
+            {labels.has(c.account_id) && <div><Link to={`/model-manage?${new URLSearchParams({tab:'review',account:c.account_id})}`}>{t('查看此账号的模型')}</Link>{' · '}<Link to={`/channels/checkins?${new URLSearchParams({account:c.account_id})}`}>{t('签到记录')}</Link></div>}
             {c.role && <div className="pr-candidate-meta">{t('优先级')} {c.priority} · {t('权重')} {c.weight}</div>}
             {!ok && <div className="pr-candidate-reason">{t(routeReasonText(c.reason))} <code>{c.reason}</code></div>}
           </li>)}</ul>

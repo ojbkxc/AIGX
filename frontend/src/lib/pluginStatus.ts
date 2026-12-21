@@ -27,7 +27,7 @@ export const PLUGIN_PAGES = {
   scheduledTasks: '/plugin-tasks',
   checkins: '/channels/checkins',
   accounts: '/channels?tab=provider-accounts',
-  preEnrollments: '/channels?tab=plugin-accounts',
+  preEnrollments: '/model-manage?tab=review',
   models: '/model-manage',
   routing: '/routing?tab=plugins',
 } as const;

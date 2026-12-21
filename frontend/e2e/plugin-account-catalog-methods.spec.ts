@@ -17,6 +17,8 @@ test('插件账号目录：声明只读，远端刷新与旧版同步由管理�
   await page.route('**/api/plugins/**', async route => {
     const urlPath = new URL(route.request().url()).pathname;
     calls.push(route.request().method()+' '+urlPath);
+    if (route.request().method()==='GET' && urlPath==='/api/plugins/account-catalog')
+      return route.fulfill({json:{success:true,data:{route_version:0,runner_ready:false,accounts:[],aliases:[]}}});
     if (route.request().method()==='GET' && urlPath===base)
       return route.fulfill({json:{success:true,data:{accounts:[account]}}});
     if (route.request().method()==='GET' && urlPath===path)
@@ -32,12 +34,13 @@ test('插件账号目录：声明只读，远端刷新与旧版同步由管理�
     }
     throw new Error('Unexpected account catalog request: '+urlPath);
   });
-  await page.goto('/channels?tab=plugin-accounts&account='+account.id);
+  await page.goto('/model-manage?tab=review&account='+account.id);
+  await page.locator('details.mr-legacy > summary').click();
   await page.getByRole('button',{name:'模型草稿',exact:true}).click();
   const panel=page.getByRole('region',{name:'模型草稿',exact:true});
   await expect(panel.getByLabel('同步方式')).toHaveValue('refresh');
   // Dev StrictMode can remount the outer account list. Guard every catalog call, not the list bootstrap count.
-  const catalogCalls = () => calls.filter(call => call !== 'GET '+base);
+  const catalogCalls = () => calls.filter(call => call !== 'GET '+base && call !== 'GET /api/plugins/account-catalog');
   expect(calls).toContain('GET '+base);
   expect(catalogCalls()).toEqual(['GET '+path]);
   await panel.getByRole('button',{name:'只读检查模型'}).click();
