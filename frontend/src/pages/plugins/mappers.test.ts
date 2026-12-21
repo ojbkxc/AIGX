@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import type { PluginInstall, PluginSnapshot, PluginSource } from '../../api/pluginCenter';
+import type { MagpieCatalogEntry } from '../../api/magpieCatalog';
+import { buildMagpieRows, buildPluginRows, countRows, emptyRowCounts } from './mappers';
+
+function source(id: string, feedKind: string | undefined, entries: PluginSnapshot['entries']): PluginSource {
+  const snapshot: PluginSnapshot = {
+    revision: 1, source_revision: 1, catalog_sha256: 'x', fetched_at_utc_ms: 0, schema_version: 1,
+    entries, omitted_entries: 0,
+    ...(feedKind ? { upstream_discovery: { feed_kind: feedKind } } : {}),
+  };
+  return { id, url: `https://example.test/${id}.json`, revision: 1, trusted_keys: [], snapshot };
+}
+
+function entry(id: string, category: string, version = '1.0.0') {
+  return {
+    id, name: id, category, enabled: true,
+    releases: [{ version }], omitted_releases: 0,
+  } as unknown as PluginSnapshot['entries'][number];
+}
+
+function install(pluginId: string, opts: { installed?: boolean; updatable?: boolean; state?: PluginInstall['state'] } = {}): PluginInstall {
+  return {
+    plugin_id: pluginId,
+    revision: 1,
+    state: opts.state ?? 'enabled',
+    active_version: '1.0.0',
+    versions: {
+      '1.0.0': { installed: opts.installed ?? true },
+    } as unknown as PluginInstall['versions'],
+    updatable: opts.updatable,
+  };
+}
+
+function magpie(name: string, tier: MagpieCatalogEntry['tier']): MagpieCatalogEntry {
+  return {
+    id: name, name, label: name, version: '1.0.0', providers: ['p1'], source: 'magpie',
+    selector: 'latest', publisher: tier === 'community' ? 'third-party' : tier, tier, kind: 'provider',
+    installable: true, unavailable_reason: null, repository: null, repository_url: null,
+    stars: 5, downloads: 10, summary: { zh: '摘要' }, icon_url: null, blocked_reason: null,
+    aigx_install_supported: false,
+  };
+}
+
+describe('buildMagpieRows', () => {
+  it('maps tier to bucket and keeps installed as unknown (never false)', () => {
+    const rows = buildMagpieRows([magpie('a', 'official'), magpie('b', 'recommended'), magpie('c', 'community')]);
+    expect(rows.map((r) => r.bucket)).toEqual(['magpie-official', 'magpie-recommended', 'magpie-third-party']);
+    expect(rows.every((r) => r.installed === null)).toBe(true);
+    expect(rows.every((r) => r.kind === 'magpie-catalog')).toBe(true);
+    // Magpie 永远不可在 AIGX 安装
+    expect(rows.every((r) => r.aigxInstallSupported === false)).toBe(true);
+  });
+
+  it('only official/recommended carry verified trust', () => {
+    const rows = buildMagpieRows([magpie('a', 'official'), magpie('c', 'community')]);
+    expect(rows[0].trust).toBe('verified');
+    expect(rows[1].trust).toBe('unverified');
+  });
+});
+
+describe('buildPluginRows(installs=null)', () => {
+  it('marks native installed as unknown when install index is unavailable', () => {
+    const rows = buildPluginRows([source('s1', 'official', [entry('pkg', 'provider')])], null, []);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].installed).toBeNull();
+    expect(rows[0].bucket).toBe('community');
+  });
+});
+
+describe('buildPluginRows(installs present)', () => {
+  it('uses install records to mark installed + updatable', () => {
+    const rows = buildPluginRows(
+      [source('s1', 'official', [entry('pkg', 'provider')])],
+      [install('pkg', { updatable: true })],
+      [],
+    );
+    expect(rows[0].installed).toBe(true);
+    expect(rows[0].updatable).toBe(true);
+  });
+
+  it('filters out non-provider families', () => {
+    const rows = buildPluginRows(
+      [source('s1', 'official', [entry('pkg', 'scheduled_task'), entry('prov', 'provider')])],
+      [],
+      [],
+    );
+    expect(rows.map((r) => r.name)).toEqual(['prov']);
+  });
+
+  it('marks missing when install index is known but plugin is absent', () => {
+    const rows = buildPluginRows([source('s1', 'community_feed', [entry('pkg', 'provider')])], [], []);
+    expect(rows[0].installed).toBe(false);
+    expect(rows[0].bucket).toBe('wasm-community');
+  });
+});
+
+describe('countRows', () => {
+  it('counts only truly installed rows for installed/updatable/error', () => {
+    const rows = buildPluginRows(
+      [source('s1', 'official', [entry('a', 'provider'), entry('b', 'provider')])],
+      [install('a', { updatable: true })],
+      [magpie('m', 'official')],
+    );
+    const counts = countRows(rows);
+    expect(counts.total).toBe(3);
+    expect(counts.installed).toBe(1);
+    expect(counts.updatable).toBe(1);
+    expect(counts.error).toBe(0);
+  });
+
+  it('emptyRowCounts returns zeroed object', () => {
+    expect(emptyRowCounts()).toEqual({ total: 0, installed: 0, updatable: 0, error: 0 });
+  });
+});

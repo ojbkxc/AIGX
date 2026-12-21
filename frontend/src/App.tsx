@@ -94,9 +94,17 @@ const PluginInstallations = lazyPage(() => import('./pages/PluginInstallations')
 const PluginTasks = lazyPage(() => import('./pages/PluginTasks'));
 const PluginOverview = lazyPage(() => import('./pages/PluginOverview'));
 const PluginCompatibilityMatrix = lazyPage(() => import('./pages/PluginCompatibilityMatrix'));
-// 插件工作区（A2A 插件菜单对齐的六类 rail 菜单壳；面板由 components/plugins/workspace 提供）
-const PluginsWorkspace = lazyPage(() => import('./pages/PluginsWorkspace'));
+// 插件工作区（旧六类 rail 壳，用户反馈交互割裂）：仅保留为兼容重定向，不再渲染。
+// 新入口统一为 A2A「插件」单页（pages/plugins）。
+const PluginsPage = lazyPage(() => import('./pages/plugins'));
 const PluginSystemCompatibility = lazyPage(() => import('./pages/PluginSystemCompatibility'));
+
+/** 旧 /plugin-workspace[/:rail] → /plugins（:rail 透传为 ?rail=，便于直达对应视图） */
+function PluginWorkspaceRedirect(): JSX.Element {
+  const { rail } = useParams();
+  const target = rail ? `/plugins?rail=${encodeURIComponent(rail)}` : '/plugins';
+  return <Navigate to={target} replace />;
+}
 
 /**
  * 带查询参数重定向的路由包装。
@@ -308,11 +316,11 @@ export default function App(): JSX.Element {
               两半——拿 key → 怎么填）。原 /docs 是管理员专属，并入后文档 Tab
               对全员可见（面板内部按角色分层）；旧路由重定向防书签失效 */}
           <Route path="/docs" element={<Navigate to="/keys?tab=docs" replace />} />
-          {/* 插件总览保留旧地址；安装管理独立于自动维护。 */}
-          <Route path="/plugins" element={<Navigate to="/plugin-center" replace />} />
-          {/* 插件工作区：A2A 插件菜单对齐的统一入口（六类 rail + 子导航 + 现有页面可达） */}
-          <Route path="/plugin-workspace" element={<AdminRoute><PluginsWorkspace /></AdminRoute>} />
-          <Route path="/plugin-workspace/:rail" element={<AdminRoute><PluginsWorkspace /></AdminRoute>} />
+          {/* 插件：统一入口（A2A v3.7.4 插件页 1:1，替代旧「插件工作区」rail 壳）。 */}
+          <Route path="/plugins" element={<AdminRoute><PluginsPage /></AdminRoute>} />
+          {/* 旧插件工作区壳已废弃：一律重定向到 /plugins（:rail 透传为 ?rail=）。 */}
+          <Route path="/plugin-workspace" element={<PluginWorkspaceRedirect />} />
+          <Route path="/plugin-workspace/:rail" element={<PluginWorkspaceRedirect />} />
           <Route path="/plugin-center" element={<AdminRoute><PluginOverview /></AdminRoute>} />
           <Route path={PLUGIN_PAGES.center} element={<AdminRoute><PluginInstallations /></AdminRoute>} />
           <Route path={PLUGIN_PAGES.legacyMagpie} element={<AdminRoute><Navigate to={PLUGIN_PAGES.magpie} replace /></AdminRoute>} />

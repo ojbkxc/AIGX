@@ -1,0 +1,222 @@
+/**
+ * 插件页骨架：把 AIGX 现有真实接口的返回，映射成 A2A v3.7.4 统一行模型。
+ *
+ * **纯函数、零副作用、不直接发请求**：调用方（pages/plugins 的主 hook）拿
+ * `api/pluginCenter.ts` / `api/magpieCatalog.ts` 的解析结果喂进来。这样映射口径
+ * 可以被单测固定，也不会把「取数」与「转换」耦合在一起。
+ *
+ * 口径约束（照 A2A plugins-rows.ts，但按 AIGX 能力裁剪）：
+ * - AIGX 没有脚本安装宿主 → 不产生 `script-installed` 行；Magpie 目录只产生
+ *   `magpie-catalog`（“可浏览”行），其安装/更新按钮一律由 UI 按宿主缺失禁用，
+ *   绝不把“目录可安装”写成“已安装/可更新”。
+ * - 已安装状态来自 `/api/plugins/installs` 的真实安装记录（`isInstalled` /
+ *   `isUpdatable` 与 workspace/types 同口径）；无记录但有目录条目 → `false`；
+ *   安装接口不可用 → `null`（未知），**不要把未知当成未安装**。
+ * - 指标（stars/downloads）缺失保持 `null`（未知），不填 0。
+ *
+ * 归属：本文件由 fe-architect 建（#2 骨架）；plugins-page（#3）接手实现与扩充，
+ * 但 `PluginRow` / `RowCounts` / `buildPluginRows` / `countRows` 这些导出签名
+ * 不要删/改名（其他 pane 也依赖）。
+ */
+import type { PluginInstall, PluginSnapshot, PluginSource } from '../../api/pluginCenter';
+import type { MagpieCatalogEntry } from '../../api/magpieCatalog';
+
+/** 统一 bucket（照 A2A UnifiedBucket）。 */
+export type PluginRowBucket =
+  | 'community'
+  | 'wasm-community'
+  | 'custom-sources'
+  | 'magpie-official'
+  | 'magpie-recommended'
+  | 'magpie-third-party';
+
+/** 行种类（AIGX 实际只用这三类）。 */
+export type PluginRowKind = 'native-installed' | 'native-catalog' | 'magpie-catalog';
+
+/** 安装状态：true 已安装 / false 未安装 / null 未知（安装接口不可用）。 */
+export type InstalledFlag = boolean | null;
+
+/** 统一行模型（字段尽量对齐 A2A UnifiedPluginRow，缺的字段用 null 表示“未知”）。 */
+export type PluginRow = {
+  kind: PluginRowKind;
+  bucket: PluginRowBucket;
+  /** 稳定唯一键（kind+source+id scoped）。 */
+  key: string;
+  installed: InstalledFlag;
+  updatable: boolean;
+  errored: boolean;
+  name: string;
+  version?: string;
+  versions: readonly string[];
+  stars: number | null;
+  downloads: number | null;
+  publishedAt: string | null;
+  publishedAtMs: number;
+  /** 搜索用：小写拼接文本。 */
+  searchText: string;
+  /** 来源展示名（生态/分级/自定义源名）。 */
+  sourceName?: string;
+  /** 仅来自真实验证证据，不按 tier 自封。 */
+  trust?: 'verified' | 'unverified';
+  /** 该行在 AIGX 中可否安装（Magpie 目录恒 false；原生目录看是否有可安装版本）。 */
+  aigxInstallSupported: boolean;
+  /** 禁用/不可用的可读原因（用于按钮禁用提示，不伪造可安装）。 */
+  unavailableReason?: string;
+  /** 链回 AIGX 原有详情/管理页的路径（有则卡片提供“查看详情”）。 */
+  detailPath?: string;
+};
+
+/** 计数：核心四态（照 A2A，但“已安装/可更新/异常”只算真实已安装行）。 */
+export type RowCounts = {
+  total: number;
+  installed: number;
+  updatable: number;
+  error: number;
+};
+
+export function emptyRowCounts(): RowCounts {
+  return { total: 0, installed: 0, updatable: 0, error: 0 };
+}
+
+/** A2A 原生 provider 家族（与 ProvidersPanel.isProviderFamily 一致）。 */
+const PROVIDER_FAMILIES = new Set(['agent', 'web', 'provider']);
+
+function lowerJoin(values: Array<string | null | undefined>): string {
+  return values.filter((v): v is string => typeof v === 'string' && v.length > 0)
+    .join(' ').toLocaleLowerCase();
+}
+
+function upstreamFeedKind(snapshot: PluginSnapshot): string | undefined {
+  const disc = snapshot.upstream_discovery;
+  if (typeof disc === 'object' && disc !== null) {
+    const kind = (disc as { feed_kind?: unknown }).feed_kind;
+    if (typeof kind === 'string') return kind;
+  }
+  return undefined;
+}
+
+function bucketOfNative(feedKind: string | undefined): PluginRowBucket {
+  // 官方源 → community（A2A 原生官方），其余（社区/自定义）→ wasm-community。
+  return feedKind === 'official' ? 'community' : 'wasm-community';
+}
+
+function isInstallActive(install: PluginInstall): boolean {
+  if (install.state === 'uninstalled') return false;
+  return Object.values(install.versions).some((record) => record.installed);
+}
+
+/** 某来源下的原生 provider 行（按条目去重；已安装状态来自 installs 真实记录）。 */
+function nativeRowsFromSource(source: PluginSource, installs: readonly PluginInstall[] | null): PluginRow[] {
+  const snapshot = source.snapshot;
+  if (!snapshot) return [];
+  const feedKind = upstreamFeedKind(snapshot);
+  const bucket = bucketOfNative(feedKind);
+  const installsKnown = installs !== null;
+  const activeIds = new Set((installs ?? []).filter(isInstallActive).map((i) => i.plugin_id));
+  const updatableIds = new Set((installs ?? []).filter((i) => i.updatable === true).map((i) => i.plugin_id));
+  const rows: PluginRow[] = [];
+
+  for (const entry of snapshot.entries) {
+    if (!PROVIDER_FAMILIES.has(entry.category)) continue;
+    const name = entry.name ?? entry.id;
+    const installed: InstalledFlag = installsKnown ? activeIds.has(entry.id) : null;
+    const versions = entry.releases.map((release) => release.version);
+    const installableVersions = entry.enabled
+      ? entry.releases.filter((release) => release.enabled).map((release) => release.version)
+      : [];
+    const aigxInstallSupported = installableVersions.length > 0;
+    rows.push({
+      kind: installed === true ? 'native-installed' : 'native-catalog',
+      bucket,
+      key: `native:${source.id}:${entry.id}`,
+      installed,
+      updatable: installed === true && updatableIds.has(entry.id),
+      errored: false,
+      name,
+      version: versions.length === 1 ? versions[0] : undefined,
+      versions,
+      stars: null,
+      downloads: null,
+      publishedAt: null,
+      publishedAtMs: 0,
+      searchText: lowerJoin([entry.id, name, source.id, ...versions]),
+      sourceName: source.id,
+      trust: feedKind === 'official' ? 'verified' : 'unverified',
+      aigxInstallSupported,
+      unavailableReason: aigxInstallSupported ? undefined : '该条目当前没有可安装版本',
+      detailPath: '/plugin-installations',
+    });
+  }
+  return rows;
+}
+
+function magpieBucket(entry: MagpieCatalogEntry): PluginRowBucket {
+  if (entry.tier === 'official') return 'magpie-official';
+  if (entry.tier === 'recommended') return 'magpie-recommended';
+  return 'magpie-third-party';
+}
+
+/**
+ * Magpie 目录 → 行。`installed` 恒为 null（AIGX 无 Magpie 安装记录）——
+ * 诚实表达“未知”，绝不能填 false 冒充“确定未安装”。
+ */
+export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginRow[] {
+  return entries.map((entry) => {
+    const summary = entry.summary;
+    return {
+      kind: 'magpie-catalog' as const,
+      bucket: magpieBucket(entry),
+      key: `magpie:${entry.source}:${entry.name}`,
+      installed: null,
+      updatable: false,
+      errored: false,
+      name: entry.label || entry.name,
+      version: entry.version ?? undefined,
+      versions: entry.version ? [entry.version] : [],
+      stars: entry.stars,
+      downloads: entry.downloads,
+      publishedAt: null,
+      publishedAtMs: 0,
+      searchText: lowerJoin([
+        entry.name, entry.label, entry.source, entry.selector, entry.repository, entry.repository_url,
+        entry.version, ...entry.providers, summary?.zh, summary?.en,
+      ]),
+      sourceName: entry.source,
+      // 官方/推荐视为可信是上游名单口径；第三方不赋 verified（不按 tier 自封）。
+      trust: entry.tier === 'official' || entry.tier === 'recommended' ? 'verified' : 'unverified',
+      aigxInstallSupported: entry.aigx_install_supported,
+      unavailableReason: entry.aigx_install_supported
+        ? undefined
+        : (entry.blocked_reason ?? entry.unavailable_reason ?? 'AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选'),
+    };
+  });
+}
+
+/**
+ * 合并 sources（原生目录）+ magpie catalog → 全部行。
+ * `installs === null` 表示安装接口不可用 → 原生行 installed 一律 null（未知）。
+ */
+export function buildPluginRows(
+  sources: readonly PluginSource[],
+  installs: readonly PluginInstall[] | null,
+  magpie: readonly MagpieCatalogEntry[],
+): PluginRow[] {
+  const rows: PluginRow[] = [];
+  for (const source of sources) rows.push(...nativeRowsFromSource(source, installs));
+  rows.push(...buildMagpieRows(magpie));
+  return rows;
+}
+
+/** 汇总计数：total + 真实已安装的 installed/updatable/error（未知不算已安装）。 */
+export function countRows(rows: readonly PluginRow[]): RowCounts {
+  const counts = emptyRowCounts();
+  for (const row of rows) {
+    counts.total += 1;
+    if (row.installed === true) {
+      counts.installed += 1;
+      if (row.updatable) counts.updatable += 1;
+      if (row.errored) counts.error += 1;
+    }
+  }
+  return counts;
+}

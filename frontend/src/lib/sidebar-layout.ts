@@ -27,7 +27,7 @@ import {
   LayoutDashboard, Satellite, KeyRound, Users, Wallet, ScrollText, Package, Tag,
   Settings, MessageSquare, Boxes, Bot, Headphones, UserRound,
   Route as RouteIcon, Flame, Sparkles, ListChecks, Puzzle,
-  Receipt, ClipboardList, CalendarCheck,
+  Receipt, ClipboardList, CalendarCheck, CalendarClock, Hammer, Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import { classifyLayoutRead, createLayoutSyncGate } from './layout-sync-gate';
@@ -54,8 +54,8 @@ export interface SidebarMenu {
   fixed?: boolean;
 }
 
-/** 侧栏分组（四组：概览 / 网关与路由 / 分发与商业化 / 交互、调试与系统）。 */
-export type SidebarGroupId = 'overview' | 'gateway' | 'distribution' | 'system';
+/** 侧栏分组（照 Agent2API v3.7.4 的「概览 / 转发链路 / 诊断 / 系统」，末尾追加 AIGX 自有的「分发与商业化」）。 */
+export type SidebarGroupId = 'overview' | 'forward' | 'diagnostics' | 'distribution' | 'system';
 
 export interface SidebarGroup {
   id: SidebarGroupId;
@@ -63,11 +63,19 @@ export interface SidebarGroup {
   labelKey: string;
 }
 
+/**
+ * 分组顺序 = A2A `sidebar-layout.js` defaultLayout：
+ *   概览 → 转发链路 → 诊断 → 系统。
+ * AIGX 自有的商业化/运营菜单（密钥、用量、用户、订单、套餐、钱包、我的订单）
+ * 不删除，单独保留在「分发与商业化」组（插在「概览」与「转发链路」之间），
+ * 其余运营工具（运维/破甲/工单/兼容矩阵/设置/个人）归「系统」。
+ */
 export const SIDEBAR_GROUPS: SidebarGroup[] = [
   { id: 'overview', labelKey: '概览' },
-  { id: 'gateway', labelKey: '网关与路由' },
   { id: 'distribution', labelKey: '分发与商业化' },
-  { id: 'system', labelKey: '交互、调试与系统' },
+  { id: 'forward', labelKey: '转发链路' },
+  { id: 'diagnostics', labelKey: '诊断' },
+  { id: 'system', labelKey: '系统' },
 ];
 
 /** 整份布局（平铺形态）。 */
@@ -80,42 +88,48 @@ export interface SidebarLayout {
 /**
  * 全部菜单（默认顺序、固定项标记都按这张表算）。
  *
- * 顺序即侧栏渲染顺序（管理员视角），分四组：
- *   概览 → 网关与路由 → 分发与商业化 → 交互、调试与系统。
+ * 顺序与分组照 Agent2API v3.7.4 `sidebar-layout.js` MENUS/defaultLayout：
+ *   概览 → 分发与商业化（AIGX 自有）→ 转发链路 → 诊断 → 系统。
+ *
+ * 为什么插件菜单只剩一个「插件」入口：用户反馈旧的「插件工作区」（六类 rail 壳 +
+ * 子导航）在人机交互上「人不像人鬼不像鬼」——菜单被拆成 rail 子导航，看不到全貌。
+ * 现在统一为 A2A 的「插件」单入口，旧的兼容矩阵等入口仍在其子导航里可达。
  */
 export const SIDEBAR_MENUS: SidebarMenu[] = [
-  // 概览
-  { key: '/', labelKey: '仪表盘', icon: LayoutDashboard, end: true, group: 'overview' },
-  { key: '/chat', labelKey: '聊天', icon: MessageSquare, group: 'overview' },
+  // 概览（照 A2A：报表 / 对话 / 账号 / 签到中心）
+  { key: '/', labelKey: '报表', icon: LayoutDashboard, end: true, group: 'overview' },
+  { key: '/chat', labelKey: '对话', icon: MessageSquare, group: 'overview' },
   { key: '/dreamland', labelKey: '心动梦境', icon: Sparkles, group: 'overview' },
+  // 「账号」= AIGX 的供应渠道 / 插件账号（A2A 把账号放概览组）
+  { key: '/channels', labelKey: '账号', icon: Satellite, end: true, adminOnly: true, group: 'overview' },
+  // 签到中心：A2A 固定项（页面归网关，能力归插件），与账号同级
+  { key: '/channels/checkins', labelKey: '签到中心', icon: CalendarCheck, adminOnly: true, group: 'overview' },
   { key: '/pricing', labelKey: '模型价格', icon: Tag, group: 'overview' },
-  // 网关与路由
-  { key: '/channels', labelKey: '供应渠道', icon: Satellite, end: true, adminOnly: true, group: 'gateway' },
-  { key: '/channels/checkins', labelKey: '上游签到', icon: CalendarCheck, adminOnly: true, group: 'gateway' },
-  { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true, group: 'gateway' },
-  { key: '/routing', labelKey: '路由网络', icon: RouteIcon, adminOnly: true, group: 'gateway' },
-  // 插件只保留两个侧栏入口：统一工作区（六类 rail + 子导航，内含总览/安装管理/定时任务）
-  // 与兼容矩阵。安装管理、定时任务、状态总览都在工作区子导航里直达，不再各占侧栏一项。
-  { key: '/plugin-workspace', labelKey: '插件工作区', icon: Puzzle, adminOnly: true, group: 'gateway' },
-  { key: '/plugin-compatibility', labelKey: '兼容矩阵', icon: ListChecks, adminOnly: true, group: 'gateway' },
-  // 分发与商业化
-  { key: '/keys', labelKey: 'API 密钥', icon: KeyRound, group: 'distribution' },
-  { key: '/logs', labelKey: '用量日志', icon: ScrollText, group: 'distribution' },
-  // 管理 · 运营
+  // 分发与商业化（AIGX 自有，保留不删）
+  { key: '/keys', labelKey: '网关 Key', icon: KeyRound, group: 'distribution' },
+  { key: '/logs', labelKey: '请求日志', icon: ScrollText, group: 'distribution' },
   { key: '/users', labelKey: '用户管理', icon: Users, adminOnly: true, group: 'distribution' },
   { key: '/orders-admin', labelKey: '订单管理', icon: Receipt, adminOnly: true, group: 'distribution' },
   { key: '/products', labelKey: '套餐兑换', icon: Package, adminOnly: true, group: 'distribution' },
-  // 个人（钱包 / 我的订单也在商业化分组）
   { key: '/wallet', labelKey: '钱包', icon: Wallet, hideForAdmin: true, group: 'distribution' },
   // 管理员隐藏：管理员的订单统一去 /orders-admin「订单管理」（全量）看，
   // /my-orders 对他是重复入口；普通用户行为不变（只看自己的订单）。
   { key: '/my-orders', labelKey: '我的订单', icon: ClipboardList, hideForAdmin: true, group: 'distribution' },
-  // 交互、调试与系统
-  { key: '/agent', labelKey: '运维', icon: Bot, adminOnly: true, group: 'system' },
+  // 转发链路（照 A2A：路由 / 模型管理 / Agent / MCP & Skills…）
+  { key: '/routing', labelKey: '路由', icon: RouteIcon, adminOnly: true, group: 'forward' },
+  { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true, group: 'forward' },
+  { key: '/agent', labelKey: 'Agent 配置', icon: Bot, adminOnly: true, group: 'forward' },
+  { key: '/tools', labelKey: 'MCP & Skills', icon: Wrench, adminOnly: true, group: 'forward' },
+  // 诊断（照 A2A：定时任务 / 自动维护；AIGX 无独立「日志」「请求日志」分页，请求日志即 /logs）
+  { key: '/scheduled-tasks', labelKey: '定时任务', icon: CalendarClock, adminOnly: true, group: 'diagnostics' },
+  { key: '/maintenance', labelKey: '自动维护', icon: Hammer, adminOnly: true, group: 'diagnostics' },
+  // 系统（照 A2A：插件 / 设置）+ AIGX 自有运营工具
+  { key: '/plugins', labelKey: '插件', icon: Puzzle, adminOnly: true, group: 'system' },
+  { key: '/plugin-compatibility', labelKey: '兼容矩阵', icon: ListChecks, adminOnly: true, group: 'system' },
   { key: '/purge', labelKey: '破甲控制台', icon: Flame, adminOnly: true, group: 'system' },
   { key: '/tickets', labelKey: '工单', icon: Headphones, group: 'system' },
   // 固定项：系统设置是全局入口，不允许被隐藏（隐藏了用户只能清缓存找回）
-  { key: '/settings', labelKey: '系统设置', icon: Settings, adminOnly: true, fixed: true, group: 'system' },
+  { key: '/settings', labelKey: '设置', icon: Settings, adminOnly: true, fixed: true, group: 'system' },
   { key: '/profile', labelKey: '个人中心', icon: UserRound, group: 'system' },
 ];
 
@@ -167,12 +181,13 @@ export function cloneLayout(layout: SidebarLayout): SidebarLayout {
  * 回归测试与排查的单一清单。
  */
 export const LEGACY_MENU_KEYS: readonly string[] = [
-  '/plugins',
   '/accounts',
   '/account-sessions',
   '/checkin',
   '/diagnostics',
   '/maintenance',
+  // 旧「插件工作区」壳已废弃：入口统一为「插件」(/plugins)，rail 壳菜单不再存在
+  '/plugin-workspace',
 ];
 
 /**
