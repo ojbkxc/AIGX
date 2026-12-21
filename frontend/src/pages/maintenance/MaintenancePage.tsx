@@ -1,0 +1,324 @@
+/**
+ * 自动维护页主体（对齐 A2A v3.7.4 `ui-shared/maintenance-panel.tsx`）。
+ *
+ * 版面：页头（说明 + 刷新记录/维护设置）→ 左右分栏工作区
+ *   · 左：MaintenanceSummary（维护项目清单，点选联动筛选右侧记录）
+ *   · 右：MaintenanceRecords（执行记录 + 明细弹窗）
+ * 数据流：20 秒静默轮询 + 页面可见性、执行中 2 秒快轮询、搜索 300ms 防抖、
+ * 明细按 id 缓存最近 20 条、执行中的记录跑完自动重取、翻页越界回退、busy 互斥。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, RefreshCw } from 'lucide-react';
+import Button from '../../components/ui/Button';
+import { useToast } from '../../components/Toast';
+import { api } from '../../api';
+import type {
+  MaintenanceDetailView, MaintenanceOverviewView, MaintenanceQueryParams, MaintenanceRunView,
+} from '../../types/a2a';
+import { hasFailures, maintenanceMessage, type T } from './format';
+import MaintenanceRecords from './MaintenanceRecords';
+import MaintenanceSettingsDialog from './MaintenanceSettingsDialog';
+import MaintenanceSummary from './MaintenanceSummary';
+import './maintenance.css';
+
+const LIMIT = 10;
+const DETAIL_CACHE_SIZE = 20;
+const INITIAL_QUERY: MaintenanceQueryParams = { taskId: '', source: '', status: '', keyword: '', offset: 0, limit: LIMIT };
+
+function remember<T>(map: Record<string, T>, id: string, value: T): Record<string, T> {
+  const next = Object.fromEntries(Object.entries(map).slice(-(DETAIL_CACHE_SIZE - 1))) as Record<string, T>;
+  next[id] = value;
+  return next;
+}
+
+export default function MaintenancePage({ t }: { t: T }): JSX.Element {
+  const addToast = useToast();
+  const notify = useCallback((message: string, tone: 'success' | 'error' | 'warning' = 'success') => {
+    addToast(message, tone);
+  }, [addToast]);
+
+  const [overview, setOverview] = useState<MaintenanceOverviewView | null>(null);
+  const [query, setQuery] = useState<MaintenanceQueryParams>(INITIAL_QUERY);
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [openId, setOpenId] = useState('');
+  const [details, setDetails] = useState<Record<string, MaintenanceDetailView>>({});
+  const [detailLoading, setDetailLoading] = useState('');
+  const [detailError, setDetailError] = useState<Record<string, string>>({});
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 700px)').matches);
+
+  const seq = useRef(0);
+  const mounted = useRef(true);
+  const operation = useRef(false);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const overviewRef = useRef<MaintenanceOverviewView | null>(null);
+  overviewRef.current = overview;
+  const detailInFlight = useRef(new Set<string>());
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      seq.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 700px)');
+    const update = (): void => setCompact(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  const load = useCallback(async (quiet = false): Promise<void> => {
+    const ticket = ++seq.current;
+    if (!quiet) setLoading(true);
+    try {
+      const current = queryRef.current;
+      const res = await api.getMaintenanceOverview({
+        taskId: current.taskId || undefined,
+        source: current.source || undefined,
+        status: current.status || undefined,
+        keyword: current.keyword || undefined,
+        offset: current.offset ?? 0,
+        limit: LIMIT,
+      });
+      if (!mounted.current || ticket !== seq.current) return;
+      setOverview(res?.data ?? null);
+      setError('');
+    } catch (failure) {
+      if (!mounted.current || ticket !== seq.current) return;
+      const raw = failure instanceof Error ? failure.message : String(failure);
+      const message = maintenanceMessage(t, raw);
+      if (overviewRef.current) {
+        if (!quiet) notify(message, 'error');
+      } else {
+        setError(message);
+      }
+    } finally {
+      if (mounted.current && ticket === seq.current) setLoading(false);
+    }
+  }, [notify, t]);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => { if (!document.hidden) void load(true); }, 20_000);
+    const visibility = (): void => { if (!document.hidden) void load(true); };
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', visibility);
+      seq.current += 1;
+    };
+  }, [query, load]);
+
+  const hasRunning = Boolean(
+    overview?.tasks.some((task) => task?.running)
+    || overview?.records.items.some((run) => run.status === 'running')
+    || (openId && details[openId]?.status === 'running'),
+  );
+  useEffect(() => {
+    if (!hasRunning) return undefined;
+    const timer = window.setInterval(() => { if (!document.hidden) void load(true); }, 2_000);
+    return () => clearInterval(timer);
+  }, [hasRunning, load]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setQuery((prev) => (prev.keyword === search.trim() ? prev : { ...prev, keyword: search.trim(), offset: 0 }));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const fetchDetail = useCallback(async (id: string): Promise<void> => {
+    if (!id || detailInFlight.current.has(id)) return;
+    detailInFlight.current.add(id);
+    setDetailLoading(id);
+    setDetailError((prev) => remember(prev, id, ''));
+    try {
+      const res = await api.getMaintenanceRecord(id);
+      if (!mounted.current) return;
+      const data = res?.data ?? null;
+      if (!data) throw new Error(t('维护记录不存在或已清理'));
+      setDetails((prev) => remember(prev, id, data));
+    } catch (failure) {
+      if (mounted.current) {
+        setDetailError((prev) => remember(prev, id, failure instanceof Error ? failure.message : String(failure)));
+      }
+    } finally {
+      detailInFlight.current.delete(id);
+      if (mounted.current) setDetailLoading((prev) => (prev === id ? '' : prev));
+    }
+  }, [t]);
+
+  useEffect(() => {
+    if (!openId) return;
+    const run = overview?.records.items.find((item) => item.id === openId);
+    if (details[openId]?.status === 'running' && run && run.status !== 'running') void fetchDetail(openId);
+  }, [overview, openId, details, fetchDetail]);
+
+  const toggleDetail = (id: string): void => {
+    if (id === openId) {
+      setOpenId('');
+      return;
+    }
+    setOpenId(id);
+    const cached = details[id];
+    if (!cached || cached.status === 'running') void fetchDetail(id);
+  };
+
+  const changeQuery = (patch: Partial<MaintenanceQueryParams>): void => {
+    setQuery((prev) => ({ ...prev, ...patch, offset: 0 }));
+    setOpenId('');
+  };
+
+  const execute = async (taskId: string, retryId?: string, itemId?: string): Promise<void> => {
+    if (operation.current) return;
+    operation.current = true;
+    setBusy(taskId);
+    setError('');
+    try {
+      const res = retryId
+        ? await api.retryMaintenance(retryId, itemId)
+        : await api.runMaintenance(taskId as never);
+      const detail = res?.data;
+      if (!mounted.current || !detail) return;
+      setDetails((prev) => remember(prev, detail.id, detail));
+      setOpenId(detail.id);
+      const nextQuery: MaintenanceQueryParams = { ...INITIAL_QUERY, taskId: queryRef.current.taskId };
+      setQuery(nextQuery);
+      queryRef.current = nextQuery;
+      setSearch('');
+      notify(
+        detail.status === 'running'
+          ? t('维护已开始，结果会自动更新，可离开此页')
+          : hasFailures(detail)
+            ? t('维护已结束，有失败项，请查看明细')
+            : t('维护已完成，结果已保存'),
+        hasFailures(detail) ? 'error' : 'success',
+      );
+      await load(true);
+    } catch (failure) {
+      if (!mounted.current) return;
+      const raw = failure instanceof Error ? failure.message : String(failure);
+      const message = maintenanceMessage(t, raw);
+      const busyNotice = raw === '任务正在执行中，请稍候'
+        || raw === '刚刚已执行，请稍后重试'
+        || raw.startsWith('请求处于冷却期');
+      notify(message, busyNotice ? 'warning' : 'error');
+      await load(true);
+    } finally {
+      operation.current = false;
+      if (mounted.current) setBusy('');
+    }
+  };
+
+  const showLatest = (taskId: string): void => {
+    const latest = overview?.latest?.[taskId as keyof typeof overview.latest];
+    if (!latest) return;
+    changeQuery({ taskId, source: '', status: '', keyword: '' });
+    setSearch('');
+    setOpenId(latest.id);
+    void fetchDetail(latest.id);
+  };
+
+  const total = overview?.records.total ?? 0;
+  useEffect(() => {
+    if (!overview || loading) return;
+    const lastOffset = Math.max(0, (Math.ceil(total / LIMIT) - 1) * LIMIT);
+    if ((query.offset ?? 0) > lastOffset) {
+      setQuery((prev) => ({ ...prev, offset: lastOffset }));
+    }
+  }, [overview, loading, query.offset, total]);
+
+  const tasks = useMemo(
+    () => (overview?.tasks ?? []).filter((task): task is NonNullable<typeof task> => Boolean(task)),
+    [overview?.tasks],
+  );
+  const page = Math.floor((query.offset ?? 0) / LIMIT) + 1;
+  const pages = Math.max(1, Math.ceil(total / LIMIT));
+  const runs: MaintenanceRunView[] = overview?.records.items ?? [];
+
+  return (
+    <div className="mm-page">
+      <div className="mm-heading">
+        <p>{t('查看模型目录、软件更新和插件目录的每次维护结果，失败和跳过都有原因')}</p>
+        <div className="mm-heading-actions">
+          <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
+            {loading ? <Loader2 size={13} className="mm-spin" /> : <RefreshCw size={13} />}
+            {loading ? t('加载中…') : t('刷新记录')}
+          </Button>
+          <Button variant="outline" size="sm" disabled={!tasks.length} onClick={() => setSettingsOpen(true)}>
+            {t('维护设置')}
+          </Button>
+        </div>
+      </div>
+
+      {error ? (
+        <div className="mm-alert" role="alert">
+          <span>{error}</span>
+          <Button size="xs" variant="ghost" onClick={() => { setError(''); void load(); }}>{t('重试')}</Button>
+        </div>
+      ) : null}
+      {!overview && loading ? (
+        <div className="mm-loading"><Loader2 size={14} className="mm-spin" />{t('正在读取维护记录…')}</div>
+      ) : null}
+
+      {overview ? (
+        <div className="mm-workspace">
+          <MaintenanceSummary
+            t={t}
+            tasks={tasks}
+            latest={overview.latest ?? {}}
+            busy={busy}
+            selectedTaskId={query.taskId ?? ''}
+            onSelectTask={(taskId) => changeQuery({ taskId })}
+            onRun={(id) => void execute(id)}
+            onShowLatest={showLatest}
+          />
+          <MaintenanceRecords
+            t={t}
+            compact={compact}
+            loading={loading}
+            busy={Boolean(busy)}
+            runs={runs}
+            total={total}
+            page={page}
+            pages={pages}
+            query={query}
+            search={search}
+            onSearch={setSearch}
+            onQuery={changeQuery}
+            onPage={(delta) => setQuery((prev) => ({ ...prev, offset: Math.max(0, (prev.offset ?? 0) + delta * LIMIT) }))}
+            openId={openId}
+            onToggle={toggleDetail}
+            detail={details[openId]}
+            detailLoading={detailLoading === openId}
+            detailError={detailError[openId] || ''}
+            onReloadDetail={() => void fetchDetail(openId)}
+            retentionDays={overview.retentionDays}
+            maxRecords={overview.maxRecords}
+            onRetry={(runId, itemId) => {
+              const run = runs.find((item) => item.id === runId);
+              if (run) void execute(run.taskId, runId, itemId);
+            }}
+          />
+        </div>
+      ) : null}
+
+      {settingsOpen && overview ? (
+        <MaintenanceSettingsDialog
+          t={t}
+          tasks={tasks}
+          onClose={() => setSettingsOpen(false)}
+          onSaved={() => void load(true)}
+          notify={notify}
+        />
+      ) : null}
+    </div>
+  );
+}

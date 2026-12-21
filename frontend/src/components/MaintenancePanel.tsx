@@ -65,6 +65,7 @@ function taskLabel(t: (s: string) => string, id: string): string {
   if (id === 'modelRefresh') return t('模型目录更新');
   if (id === 'updateCheck') return t('软件检查更新');
   if (id === 'pluginCatalogCheck') return t('插件目录检查');
+  if (id === 'magpiePluginCheck') return t('Magpie 插件检查');
   return id;
 }
 
@@ -78,6 +79,7 @@ function taskDescription(t: (s: string) => string, id: string): string {
   if (id === 'modelRefresh') return t('逐个提供商更新模型目录，模型基础信息单独列出结果');
   if (id === 'updateCheck') return t('定期向官网检查软件新版本；与「更新设置」同步');
   if (id === 'pluginCatalogCheck') return t('刷新原生插件目录源快照并检查已安装插件更新；只报告可更新，不自动升级');
+  if (id === 'magpiePluginCheck') return t('刷新 Magpie 官方聚合清单并报告条目数量；AIGX 无脚本宿主，不安装脚本插件');
   return '';
 }
 
