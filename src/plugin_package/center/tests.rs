@@ -934,6 +934,76 @@ fn same_version_from_other_source_or_changed_bytes_never_inherits_approval() {
 }
 
 #[test]
+fn check_approval_blocks_permission_drift_and_tampered_package_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    let zip = perform_zip("fixture", "1.0.0", &["clock.v1"], &[]);
+    let bytes = catalog(json!([{
+        "id": "fixture",
+        "category": "agent",
+        "releases": [release("1.0.0", &zip, Some(&module_sha256()), None)]
+    }]));
+    install_source(&store, "custom", vec![], &bytes);
+    let preview = verify_release(&registry, "custom", "fixture", "1.0.0", &zip).unwrap();
+    let approved = registry
+        .approve(
+            "fixture".to_owned(),
+            approve_input("1.0.0", &preview),
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    let record = approved.versions["1.0.0"].clone();
+    assert!(check_approval(&record).is_ok());
+
+    // Permissions changed after approval (e.g. source re-published with a
+    // different permission digest): explicit re-approval is required.
+    let mut permission_drift = record.clone();
+    permission_drift.permissions_digest = "f".repeat(64);
+    let error = check_approval(&permission_drift).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Refusal>(),
+        Some(Refusal::PermissionChangeRequiresApproval)
+    ));
+
+    // The approval record is bound to the exact archive/module digests and
+    // signature evidence; any drift makes it stale.
+    let mut archive_drift = record.clone();
+    archive_drift.approval.archive_sha256 = "0".repeat(64);
+    let error = check_approval(&archive_drift).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Refusal>(),
+        Some(Refusal::ApprovalStale)
+    ));
+
+    let mut module_drift = record.clone();
+    module_drift.module_sha256 = "0".repeat(64);
+    let error = check_approval(&module_drift).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Refusal>(),
+        Some(Refusal::ApprovalStale)
+    ));
+
+    // The default preview is unsigned; flipping the approval or version
+    // signature state to something else must invalidate the approval.
+    let mut approval_signature_drift = record.clone();
+    approval_signature_drift.approval.signature_state = SignatureState::Verified;
+    let error = check_approval(&approval_signature_drift).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Refusal>(),
+        Some(Refusal::ApprovalStale)
+    ));
+
+    let mut rejected_verification = record.clone();
+    rejected_verification.verification_state = VerificationState::DigestMismatch;
+    let error = check_approval(&rejected_verification).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Refusal>(),
+        Some(Refusal::ApprovalStale)
+    ));
+}
+
+#[test]
 fn refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins() {
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::open(dir.path().to_owned()).unwrap();
