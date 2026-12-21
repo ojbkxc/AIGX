@@ -101,6 +101,8 @@ export type Account = {
   pre_enroll_account_id?: string | null;
   /** 管理员备注名（后端仅在设置过时返回该字段）。 */
   label?: string | null;
+  /** 管理员自定义分组（后端仅在设置过时返回该字段）。 */
+  group?: string | null;
   tenant_id: string;
   /** Legacy channel binding (removed once accounts bind installed plugins). */
   channel_id?: string;
@@ -340,6 +342,7 @@ export function isAccount(value: unknown): value is Account {
       typeof provider !== 'string' || !PROVIDER_ID.test(provider) ||
       (row.pre_enroll_account_id != null && (typeof row.pre_enroll_account_id !== 'string' || !UUID.test(row.pre_enroll_account_id))) ||
       (row.label != null && (typeof row.label !== 'string' || !isAccountLabel(row.label))) ||
+      (row.group != null && (typeof row.group !== 'string' || !isAccountLabel(row.group))) ||
       !isSourceEvidence(row.source_lock) || !integer(revision, 1) || !integer(generation, 1) ||
       !['pending_login', 'active', 'disabled', 'revoked'].includes(String(row.status)) ||
       !isCredential(row.credential) || !isDispatch(row.dispatch, id) ||

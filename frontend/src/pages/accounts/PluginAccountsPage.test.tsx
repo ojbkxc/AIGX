@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -19,6 +19,9 @@ vi.mock('./api', () => ({
   listCreateProviders: vi.fn(() => new Promise(() => {})),
   createProviderAccount: vi.fn(),
   updateAccountLabel: vi.fn(),
+  updateAccountMeta: vi.fn(),
+  getProviderAccount: vi.fn(),
+  queryProviderUsage: vi.fn(),
   reorderAccounts: vi.fn(),
   batchAccounts: vi.fn(),
   failureStatus: (error: unknown) => (error as { status?: number } | undefined)?.status,
@@ -82,6 +85,10 @@ describe('PluginAccountsPage', () => {
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('checkbox', { name: /^选择 / }));
     fireEvent.click(screen.getByRole('button', { name: '批量停用' }));
+    // 预览确认后才提交
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/将停用 \{\{n\}\} 个账号/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '批量停用' }));
     await waitFor(() => expect(api.batchAccounts).toHaveBeenCalledWith(
       expect.anything(), 'disable', [{ id: id(1), expectedRevision: 1 }],
     ));
@@ -98,6 +105,70 @@ describe('PluginAccountsPage', () => {
     vi.mocked(api.listProviderAccounts).mockRejectedValue(new Error('boom'));
     render(<PluginAccountsPage />);
     expect(await screen.findByText('无法读取账号。')).toBeTruthy();
+  });
+
+  it('supports custom group: badge, filter and save through updateAccountMeta', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({
+      accounts: [{ ...account(id(1), 'WB', 'active'), group: '主力' }, account(id(2), 'WB', 'disabled')],
+    });
+    vi.mocked(api.updateAccountMeta).mockResolvedValue({ ...account(id(1), 'WB', 'active'), group: '备用' });
+    const { container } = render(<PluginAccountsPage />);
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    expect(screen.getByText(/分组.*主力/)).toBeTruthy();
+    expect(screen.getByText(/共 \{\{total\}\} 个账号/)).toBeTruthy();
+    // 分组筛选（仅剩带「主力」分组的账号）
+    fireEvent.change(screen.getByLabelText('按分组筛选'), { target: { value: '主力' } });
+    await waitFor(() => expect(screen.getByText(/"total":1/)).toBeTruthy());
+    expect(screen.getAllByText('WB').length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByLabelText('按分组筛选'), { target: { value: '' } });
+    // 设置弹窗里改分组
+    fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0]);
+    const dialog = await screen.findByRole('dialog');
+    const groupInput = within(dialog).getByPlaceholderText('例如：主力 / 备用');
+    fireEvent.change(groupInput, { target: { value: '备用' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存账号信息' }));
+    await waitFor(() => expect(api.updateAccountMeta).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({ id: id(1) }),
+      expect.objectContaining({ group: '备用' }),
+    ));
+    expect(container).toBeTruthy();
+  });
+
+  it('explicitly reports unsupported balance/usage instead of a fake 0', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+    vi.mocked(api.queryProviderUsage).mockResolvedValue({ kind: 'unsupported', reason: 'provider_usage_query_unsupported' });
+    render(<PluginAccountsPage />);
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: '查询余额' }));
+    expect(await screen.findByText(/当前部署不支持查询账号余额/)).toBeTruthy();
+    expect(screen.getByText('provider_usage_query_unsupported')).toBeTruthy();
+  });
+
+  it('does not silently batch-execute selected rows hidden by the current filter', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({
+      accounts: [account(id(1), 'WB', 'active'), account(id(2), 'WB', 'disabled')],
+    });
+    render(<PluginAccountsPage />);
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    // 勾选第一条（id1，active），再用状态筛选把它们隐藏（只显示已停用的 id2）
+    fireEvent.click(screen.getAllByRole('checkbox', { name: /^选择 / })[0]);
+    fireEvent.click(screen.getByRole('button', { name: /^已停用/ }));
+    expect(await screen.findByText(/另有.*个已选账号被当前筛选隐藏/)).toBeTruthy();
+    const disable = screen.getByRole('button', { name: '批量停用' }) as HTMLButtonElement;
+    expect(disable.disabled).toBe(true);
+    expect(api.batchAccounts).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '清空隐藏选择' }));
+    await waitFor(() => expect(screen.queryByText(/已选账号被当前筛选隐藏/)).toBeNull());
+  });
+
+  it('re-queries a single account via GET and merges the fresh row', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+    vi.mocked(api.getProviderAccount).mockResolvedValue({ ...account(id(1), 'WB', 'disabled') });
+    render(<PluginAccountsPage />);
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: '重查' }));
+    await waitFor(() => expect(api.getProviderAccount).toHaveBeenCalledWith(expect.anything(), id(1)));
+    expect(await screen.findByText('已重新读取该账号的服务端状态。')).toBeTruthy();
   });
 
   it('empty list explains 暂无 and offers 添加账号 (opens dialog which fetches options)', async () => {

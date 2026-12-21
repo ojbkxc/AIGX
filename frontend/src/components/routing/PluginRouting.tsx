@@ -138,7 +138,7 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
             {' · '}{c.plugin_id}@{c.plugin_version}<br/>
             <small title={c.account_id}>{t('账号')}：{labels.get(c.account_id) ?? c.account_id} · {c.channel_name || t('未绑定渠道')}</small>
             {c.account_id === focusedCatalog && <span> · {t('来源账号')}</span>}
-            {labels.has(c.account_id) && <div><Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts',account:c.account_id})}`}>{t('查看此账号的模型')}</Link>{' · '}<Link to={`/channels/checkins?${new URLSearchParams({account:c.account_id})}`}>{t('签到记录')}</Link></div>}
+            {labels.has(c.account_id) && <div><Link to={`/channels?${new URLSearchParams({tab:'plugin-accounts',account:c.account_id})}`}>{t('查看此账号的模型')}</Link>{' · '}<Link to={`/channels/checkins?${new URLSearchParams({tab:'records',account:c.account_id})}`}>{t('签到记录')}</Link></div>}
             {c.role && <div className="pr-candidate-meta">{t('优先级')} {c.priority} · {t('权重')} {c.weight}</div>}
             {!ok && <div className="pr-candidate-reason">{t(routeReasonText(c.reason))} <code>{c.reason}</code></div>}
           </li>)}</ul>

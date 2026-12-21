@@ -10,21 +10,27 @@ import './accounts.css';
  * 账号「设置」弹窗（对应 A2A accounts-settings-dialog）：改备注名、启停、
  * 撤销、创建模型目录与完整身份信息。只暴露 AIGX 后端真实支持的动作。
  */
-export default function AccountSettingsDialog({ account, pending, onClose, onSaveLabel, onRevoke, onLinkCatalog }: {
+export default function AccountSettingsDialog({ account, pending, groups = [], onClose, onSaveMeta, onRevoke, onLinkCatalog }: {
   account: Account | null;
   pending: boolean;
+  /** 已有自定义分组（供输入建议，不强制选择）。 */
+  groups?: string[];
   onClose: () => void;
-  onSaveLabel: (account: Account, label: string) => void;
+  onSaveMeta: (account: Account, label: string, group: string) => void;
   onRevoke: (account: Account) => void;
   onLinkCatalog: (account: Account) => void;
 }) {
   const { t, i18n } = useTranslation();
   const [label, setLabel] = useState('');
-  useEffect(() => { setLabel(account?.label ?? ''); }, [account]);
+  const [group, setGroup] = useState('');
+  useEffect(() => {
+    setLabel(account?.label ?? '');
+    setGroup(account?.group ?? '');
+  }, [account]);
   if (!account) return null;
   const view = credentialView(account.credential, Date.now());
   const locale = i18n.language || 'zh';
-  const dirty = label.trim() !== (account.label ?? '');
+  const dirty = label.trim() !== (account.label ?? '') || group.trim() !== (account.group ?? '');
   return (
     <Modal
       open
@@ -35,8 +41,8 @@ export default function AccountSettingsDialog({ account, pending, onClose, onSav
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={pending}>{t('关闭')}</Button>
-          <Button loading={pending} disabled={!dirty || pending} onClick={() => onSaveLabel(account, label)}>
-            {t('保存备注名')}
+          <Button loading={pending} disabled={!dirty || pending} onClick={() => onSaveMeta(account, label, group)}>
+            {t('保存账号信息')}
           </Button>
         </>
       }
@@ -53,6 +59,25 @@ export default function AccountSettingsDialog({ account, pending, onClose, onSav
             onChange={event => setLabel(event.target.value)}
           />
           <small className="pa-muted">{t('留空即清除备注名。')}</small>
+        </label>
+
+        <label className="pa-field">
+          <span>{t('自定义分组（可选，仅用于账号页筛选与展示）')}</span>
+          <input
+            className="pa-input"
+            value={group}
+            maxLength={64}
+            list="pa-group-options"
+            disabled={pending}
+            placeholder={t('例如：主力 / 备用')}
+            onChange={event => setGroup(event.target.value)}
+          />
+          {groups.length > 0 && (
+            <datalist id="pa-group-options">
+              {groups.map(name => <option key={name} value={name} />)}
+            </datalist>
+          )}
+          <small className="pa-muted">{t('留空即清除分组。')}</small>
         </label>
 
         <dl className="pa-row-detail">

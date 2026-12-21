@@ -262,8 +262,8 @@ fn plugin_provider_account_action_op(summary: &str) -> Value {
 fn plugin_provider_account_update_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "设置或清空上游供应账号的管理员备注名（label；null 或空串清空，≤64 字符），不触碰凭据与派发资格",
-        "expected_revision: integer, label?: string | null",
+        "设置或清空上游供应账号的管理员备注名与自定义分组（label/group；null 或空串清空，≤64 字符；省略 group 则保持原分组），不触碰凭据与派发资格",
+        "expected_revision: integer, label?: string | null, group?: string | null",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint
@@ -1610,6 +1610,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/create-options": {
             "get": op("插件", "列出已安装的 provider 插件（来源固定证据由安装记录派生并与本地 KV 锁去重合并、同源预登记与现有账号数），供添加账号向导选择")
         },
+        "/api/plugins/provider-accounts/usage": {
+            "get": op("插件", "查询全部上游账号的余额/用量；当前 provider 运行时未提供用量查询能力时明确返回 supported=false（不返回假 0）")
+        },
         "/api/plugins/provider-accounts/{id}": {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")]),
             "patch": plugin_provider_account_update_op()
@@ -1628,6 +1631,9 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/provider-accounts/{id}/login-methods": {
             "get": plugin_provider_account_login_methods_op()
+        },
+        "/api/plugins/provider-accounts/{id}/usage": {
+            "get": op_params("插件", "查询单个上游账号的余额/用量；当前 provider 运行时未提供用量查询能力时明确返回 supported=false（不返回假 0）", &[path_param("id")])
         },
         "/api/plugins/provider-accounts/{id}/import": {
             "post": plugin_provider_account_import_op()
@@ -1652,6 +1658,16 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/checkins": {
             "get": op("插件", "列出管理员管理上游账号的签到状态与能力（与客户钱包签到分离）")
+        },
+        "/api/plugins/checkins/schedules": {
+            "get": op("插件", "列出平台级（按 provider 插件）签到计划及其账号结果摘要（与客户钱包签到分离）"),
+            "post": op_body("插件", "为某个 provider 插件创建平台级签到计划并把 cron/时区/启停应用到其账号（默认关闭；账号级时区/能力/版本校验保留，逐账号返回结果）", "{plugin_id, cron, timezone, enabled?: boolean}")
+        },
+        "/api/plugins/checkins/schedules/{id}": {
+            "put": op_body("插件", "修改/启停平台级签到计划（按 expected_revision 栅栏），并把新计划应用到该插件的账号（逐账号返回结果）", "{expected_revision, cron, timezone, enabled}")
+        },
+        "/api/plugins/checkins/schedules/{id}/results": {
+            "get": op_params("插件", "读取平台级签到计划下各账号的最近签到结果与历史计数", &[path_param("id")])
         },
         "/api/plugins/checkins/batch/preview": {
             "post": op_body("插件", "预检明确选择的上游账号；不签到、不修改计划，不写入历史。每批 1 至 16 个不重复账号", "{accounts:[{account_id,excluded}]}")
@@ -2308,6 +2324,7 @@ mod tests {
         );
         add("/api/plugins/provider-accounts", &["get", "post"]);
         add("/api/plugins/provider-accounts/create-options", &["get"]);
+        add("/api/plugins/provider-accounts/usage", &["get"]);
         add("/api/plugins/provider-accounts/{id}", &["get", "patch"]);
         add("/api/plugins/provider-accounts/reorder", &["post"]);
         add("/api/plugins/provider-accounts/batch", &["post"]);
@@ -2320,6 +2337,7 @@ mod tests {
             "/api/plugins/provider-accounts/{id}/login-methods",
             &["get"],
         );
+        add("/api/plugins/provider-accounts/{id}/usage", &["get"]);
         add("/api/plugins/provider-accounts/{id}/import", &["post"]);
         add("/api/plugins/provider-accounts/{id}/renew", &["post"]);
         add("/api/plugins/provider-accounts/{id}/revoke", &["post"]);
@@ -2334,6 +2352,9 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/checkins", &["get"]);
+        add("/api/plugins/checkins/schedules", &["get", "post"]);
+        add("/api/plugins/checkins/schedules/{id}", &["put"]);
+        add("/api/plugins/checkins/schedules/{id}/results", &["get"]);
         add("/api/plugins/checkins/batch/preview", &["post"]);
         add("/api/plugins/checkins/batch/run", &["post"]);
         add("/api/plugins/checkins/batch/start", &["post"]);

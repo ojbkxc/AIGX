@@ -3698,6 +3698,7 @@ fn label_reorder_and_batch_keep_cas_and_permission_semantics() {
                 expected_revision: active_a.revision,
                 actor: ACTOR.into(),
                 label: Some("  主力账号  ".into()),
+                group: None,
             },
             1_300,
         )
@@ -3713,6 +3714,7 @@ fn label_reorder_and_batch_keep_cas_and_permission_semantics() {
                 expected_revision: active_a.revision,
                 actor: ACTOR.into(),
                 label: Some("stale".into()),
+                group: None,
             },
             1_301,
         ),
@@ -3726,6 +3728,7 @@ fn label_reorder_and_batch_keep_cas_and_permission_semantics() {
                 expected_revision: labeled.revision,
                 actor: ACTOR.into(),
                 label: Some("x".repeat(65)),
+                group: None,
             },
             1_302,
         ),
@@ -3739,6 +3742,7 @@ fn label_reorder_and_batch_keep_cas_and_permission_semantics() {
                 expected_revision: labeled.revision,
                 actor: ACTOR.into(),
                 label: Some("bad\nlabel".into()),
+                group: None,
             },
             1_303,
         ),
@@ -3752,11 +3756,73 @@ fn label_reorder_and_batch_keep_cas_and_permission_semantics() {
                 expected_revision: labeled.revision,
                 actor: ACTOR.into(),
                 label: Some("   ".into()),
+                group: None,
             },
             1_304,
         )
         .unwrap();
     assert_eq!(cleared.label, None);
+
+    // Custom group: trimmed, revision-fenced, preserved when the patch omits
+    // it, and cleared by a blank value.
+    let grouped = registry
+        .set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: cleared.revision,
+                actor: ACTOR.into(),
+                label: Some("主力".into()),
+                group: Some("  主力组  ".into()),
+            },
+            1_305,
+        )
+        .unwrap();
+    assert_eq!(grouped.group.as_deref(), Some("主力组"));
+    let relabeled = registry
+        .set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: grouped.revision,
+                actor: ACTOR.into(),
+                label: None,
+                group: None,
+            },
+            1_306,
+        )
+        .unwrap();
+    assert_eq!(relabeled.label, None);
+    assert_eq!(relabeled.group.as_deref(), Some("主力组"));
+    refusal(
+        registry.set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: relabeled.revision,
+                actor: ACTOR.into(),
+                label: None,
+                group: Some("bad
+".into()),
+            },
+            1_307,
+        ),
+        is_input,
+    );
+    let cleared = registry
+        .set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: relabeled.revision,
+                actor: ACTOR.into(),
+                label: Some("   ".into()),
+                group: Some("   ".into()),
+            },
+            1_308,
+        )
+        .unwrap();
+    assert_eq!(cleared.group, None);
 
     // Display order: list follows `order`; reorder requires an exact permutation.
     let ids: Vec<String> = registry

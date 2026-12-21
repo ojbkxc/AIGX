@@ -49,7 +49,7 @@ async function query(q:URLSearchParams,signal:AbortSignal){
   return parse(json.data);
 }
 function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
-export default function CheckinRetainedHistory({plugins,visible=true}:{plugins:string[];visible?:boolean}){
+export default function CheckinRetainedHistory({plugins,visible=true,pluginContext=''}:{plugins:string[];visible?:boolean;pluginContext?:string}){
   const {t}=useTranslation();
   const [mobile]=useState(()=>!!window.matchMedia?.('(max-width: 767px)').matches);
   const [plugin,setPlugin]=useState('');
@@ -150,7 +150,7 @@ export default function CheckinRetainedHistory({plugins,visible=true}:{plugins:s
         {!page.rows.length&&<p>{t('筛选范围内没有已保留的签到记录。')}</p>}
         <ul className="divide-y">{page.rows.map(r=><li key={eventKey(r)} className="flex flex-wrap items-center gap-2 py-2">
           <time dateTime={new Date(r.event.at_utc_ms).toISOString()}>{new Date(r.event.at_utc_ms).toISOString().slice(0,16).replace('T',' ')} UTC</time>
-          <Link className="break-all underline" to={'?tab=records&account='+encodeURIComponent(r.account_id)}
+          <Link className="break-all underline" to={'?tab=records&account='+encodeURIComponent(r.account_id)+(pluginContext?'&plugin='+encodeURIComponent(pluginContext):'')}
             onClick={e=>{if(e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey)lastRecordLink.current=e.currentTarget;}}>{r.current_plugin_id} · {r.account_id}</Link>
           <span>{r.event.trigger==='manual'?t('手动签到'):r.event.trigger==='scheduled'?t('定时计划'):t('配置变更')}</span>
           <span>{Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}</span>

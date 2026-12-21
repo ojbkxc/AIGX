@@ -1,0 +1,108 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import ScheduleTab from './ScheduleTab';
+import type { CheckinAccount, CheckinIndex } from './types';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (text: string, vars?: Record<string, unknown>) => (vars
+      ? text.replace(/\{\{(\w+)\}\}/g, (match, key: string) => (key in vars ? String(vars[key]) : match))
+      : text),
+  }),
+}));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+const account = (account_id: string, plugin_id: string) => ({
+  account_id, account_revision: 1, account_active: true, plugin_id, plugin_version: '1',
+  package_digest: 'a'.repeat(64), capability: { state: 'supported', reason: 'provider_declares_checkin', method: 'checkin.claim' },
+  plan: { cron: '0 8 * * *', timezone: 'Asia/Shanghai', auto_enabled: false, revision: 0, exists: false, updated_utc_ms: null },
+  latest: null, history_count: 0, calendar_window: null,
+}) as unknown as CheckinAccount;
+
+const index = (accounts: CheckinAccount[]) => ({ accounts, hostAvailable: true }) as unknown as CheckinIndex;
+
+const summary = (over: Record<string, unknown> = {}) => ({
+  accounts_total: 1, accounts_enabled: 1, done_today: 0, failed_today: 0,
+  manual_today: 0, pending_today: 1, last_activity_utc_ms: null, ...over,
+});
+const schedule = (over: Record<string, unknown> = {}) => ({
+  plugin_id: 'alpha', cron: '0 8 * * *', timezone: 'Asia/Shanghai', enabled: false,
+  revision: 1, created_utc_ms: 1, updated_utc_ms: 2, summary: summary(), ...over,
+});
+const reply = (data: unknown) => ({ ok: true, status: 200, json: async () => ({ success: true, data }) });
+
+describe('ScheduleTab platform-level plans', () => {
+  it('lists platform plans and shows the account-level section', async () => {
+    const rows = [schedule({ enabled: true, summary: summary({ accounts_total: 2, accounts_enabled: 2, done_today: 1 }) })];
+    const fetch = vi.fn(async (path: string) => {
+      if (path === '/api/plugins/checkins/schedules') return reply({ mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true, schedules: rows });
+      throw new Error('unexpected ' + path);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<MemoryRouter><ScheduleTab index={index([account('a', 'alpha')])} scoped={[account('a', 'alpha')]} /></MemoryRouter>);
+    expect(await screen.findByText('alpha')).toBeTruthy();
+    expect(screen.getByText(/账号 2 个/)).toBeTruthy();
+    expect(screen.getByText('账号级计划')).toBeTruthy();
+  });
+
+  it('creates a platform plan (default off) and applies it to the plugin accounts', async () => {
+    let created = false;
+    const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/plugins/checkins/schedules' && (init?.method ?? 'GET') === 'GET') {
+        return reply({ mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true,
+          schedules: created ? [schedule()] : [] });
+      }
+      if (path === '/api/plugins/checkins/schedules' && init?.method === 'POST') {
+        created = true;
+        expect(JSON.parse(String(init.body))).toEqual({ plugin_id: 'alpha', cron: '0 8 * * *', timezone: 'Asia/Shanghai', enabled: false });
+        return reply({
+          schedule: schedule(),
+          results: [{ account_id: 'a', plugin_id: 'alpha', ok: false, outcome: 'conflict' }],
+        });
+      }
+      throw new Error('unexpected ' + path + ' ' + (init?.method ?? 'GET'));
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<MemoryRouter><ScheduleTab index={index([account('a', 'alpha')])} scoped={[account('a', 'alpha')]} /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '新建平台级计划' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(await screen.findByText(/应用结果/)).toBeTruthy();
+    expect(screen.getByText(/冲突/)).toBeTruthy();
+    expect(await screen.findByText('alpha')).toBeTruthy();
+  });
+
+  it('toggles a platform plan with the revision fence and loads result details', async () => {
+    const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/plugins/checkins/schedules' && (init?.method ?? 'GET') === 'GET') {
+        return reply({ mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true,
+          schedules: [schedule()] });
+      }
+      if (path === '/api/plugins/checkins/schedules/alpha' && init?.method === 'PUT') {
+        expect(JSON.parse(String(init.body))).toEqual({
+          expected_revision: 1, cron: '0 8 * * *', timezone: 'Asia/Shanghai', enabled: true,
+        });
+        return reply({ schedule: schedule({ enabled: true, revision: 2 }), results: [] });
+      }
+      if (path === '/api/plugins/checkins/schedules/alpha/results') {
+        return reply({ mode: 'admin_upstream_checkin_platform_schedule_results', customer_checkin_separate: true,
+          schedule: schedule(),
+          results: [{ account_id: 'acc-1', plugin_id: 'alpha', account_active: true,
+            plan: { cron: '0 8 * * *', timezone: 'Asia/Shanghai', auto_enabled: true, revision: 1, exists: true },
+            latest: null, history_count: 3 }] });
+      }
+      throw new Error('unexpected ' + path);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<MemoryRouter><ScheduleTab index={index([account('a', 'alpha')])} scoped={[account('a', 'alpha')]} /></MemoryRouter>);
+    const toggle = await screen.findByRole('switch', { name: '启停平台级计划 alpha' });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/plugins/checkins/schedules/alpha',
+      expect.objectContaining({ method: 'PUT' }),
+    ));
+    fireEvent.click(screen.getByRole('button', { name: '结果明细' }));
+    expect(await screen.findByText('acc-1')).toBeTruthy();
+    expect(screen.getByText(/历史 3 条/)).toBeTruthy();
+  });
+});
