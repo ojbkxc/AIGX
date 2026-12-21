@@ -204,5 +204,5 @@ Query：`key_id`（API Key 内部 id，可选）→ 404 `"API key not found"`；
 ## 9. 联签
 
 - 组 2（牵头，模型管理后端）：已签（`feat/a2a-models-unified-backend`）。
-- routing-agent（#28 并行调度）：**待联签** — 请确认：唯一可用性判据 `route_eligibility`；并行调度输入 `route_dispatch_plan`/`eligible_bindings`；`route_version_changed` 失效语义；`resolve_scoped_bridges` 追加插件候选不改普通渠道候选集合。
+- routing-agent（#28 并行调度）：**已联签（2026-12-22，无分歧）**。确认：唯一可用性判据 `route_eligibility`（`route_network`/`route_dispatch_plan`/`eligible_bindings`/`published_bindings_for`/`account-catalog` 同源）；客户侧继续 `customer_visible` + `ApiKey::allows_model/allows_provider`；公开别名统一方案与「不写普通渠道白名单」；并行入口消费 `resolve_scoped_bridges_with_affinity → build_attempt_plan`，插件候选加入后自动同列。备注（不阻塞契约、合并后接入项）：① 粘滞候选目前为渠道维度（`channel_id`），不列插件账号来源，合并后按本投影补；② 当前竞速只挑带 `Channel` 快照且 `Inherit`+单 Key 的普通渠道，插件/账号候选走顺序 failover，进入竞速前需用 `recheck_binding`/`route_version` 复核；③ 未改 `resolve.rs`，合并时按新 `build_plugin_candidates(..., targets: &[String], ...)` 签名对齐。
 - plugins-page（#25 前端）：**待确认消费** — 字段/ID/枚举已按本文冻结；`GET /api/plugins/account-catalog`、`POST /api/models/test`（扩展）、`POST /api/models/test/batch` 为当前实现。
