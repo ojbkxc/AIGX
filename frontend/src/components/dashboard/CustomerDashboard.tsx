@@ -1,5 +1,5 @@
 import QuotaAmount from '../QuotaAmount';
-import { useId, useMemo, useState } from 'react';
+import { lazy, Suspense, useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -14,12 +14,15 @@ import type { DailyTrendRow, OverviewData } from '../../hooks/useDashboard';
 import PageHeader from '../PageHeader';
 import { Button } from '../ui';
 import RangeSwitcher, { rangeLabel, readCustomRange, windowOf, type RangeKey } from './RangeSwitcher';
-import { ConsumptionPanel } from './TrendPanels';
+// 趋势面板（含图表）只在用户展开「查看用量趋势」时才需要；单独分包，
+// 首页首屏不加载图表库代码。
+const ConsumptionPanel = lazy(() => import('./TrendPanels').then((mod) => ({ default: mod.ConsumptionPanel })));
 import CustomerKeyCopy from './CustomerKeyCopy';
 import DashboardInvitationCard from './DashboardInvitationCard';
 import { currentCustomerPlans } from './customer-plan-summary';
 import { readLogLinkFilters } from '../../lib/log-filter-link';
 import { requestLogFiltersQuery } from '../../lib/request-log-query';
+import { OPEN_ONBOARDING_EVENT } from '../../lib/onboarding';
 
 type CustomerOverview = OverviewData & { effective_window?: unknown };
 
@@ -163,7 +166,11 @@ export default function CustomerDashboard(): JSX.Element {
 
   return (
     <div className="dashboard-page customer-home">
-      <PageHeader title={t('仪表盘')} subtitle={t('查看我的额度和用量，或接入 API。')} />
+      <PageHeader
+        title={t('仪表盘')}
+        subtitle={t('查看我的额度和用量，或接入 API。')}
+        actions={<Button size="sm" variant="outline" onClick={() => window.dispatchEvent(new Event(OPEN_ONBOARDING_EVENT))}>{t('新手引导')}</Button>}
+      />
       <div className="customer-home-start">
         <section className="customer-home-card customer-wallet" aria-labelledby="customer-balance-heading">
           <h2 id="customer-balance-heading"><Wallet size={18} aria-hidden="true" />{t('钱包可用额度')}</h2>
@@ -240,7 +247,7 @@ export default function CustomerDashboard(): JSX.Element {
         </div>
         <details className="customer-trend" onToggle={(event) => setChartOpen(event.currentTarget.open)}>
           <summary>{t('查看用量趋势')}</summary>
-          {chartOpen && <ConsumptionPanel query={trend} daily={trend.data ?? []} lang={lang} rLabel={label} />}
+          {chartOpen && <Suspense fallback={<p role="status">{t('加载中…')}</p>}><ConsumptionPanel query={trend} daily={trend.data ?? []} lang={lang} rLabel={label} /></Suspense>}
         </details>
       </section>
 

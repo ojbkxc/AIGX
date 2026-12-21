@@ -15,6 +15,8 @@ import { getString } from './lib/storage';
 import { STORAGE_KEYS } from './lib/storage-keys';
 import { resolveSettingsLocation } from './lib/settings-navigation';
 import { useMobileColumns } from './hooks/useMobileColumns';
+// 引导向导只在首次登录时按需加载，不进入受保护壳层的首屏 chunk。
+const OnboardingWizard = lazyPage(() => import('./components/OnboardingWizard'));
 
 import { PLUGIN_PAGES } from './lib/pluginStatus';
 import { checkinBatchMonitor } from './api/checkinBatchMonitor';
@@ -192,6 +194,7 @@ function ProtectedLayout({ children }: ProtectedLayoutProps) {
       </main>
       {/* 底部常驻状态行：仅 admin 可见（内部自行判断），普通用户不渲染 */}
       <StatusLine />
+      <Suspense fallback={null}><OnboardingWizard /></Suspense>
     </div>
   );
 }
