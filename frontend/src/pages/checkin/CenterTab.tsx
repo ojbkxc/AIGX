@@ -7,7 +7,7 @@ import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import CheckinBatch from '../../components/CheckinBatch';
 import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
 import type { BatchMonitor } from '../../api/checkinBatch';
-import { checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
+import { CHECKIN_ACCOUNT_STATUSES, checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
 import type { CheckinAccount, CheckinIndex } from './types';
 import { accountIsDone, accountStatusTone, formatShort, byStatus, type StatusFilter } from './shared';
@@ -68,6 +68,7 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
   const [query, setQuery] = useState('');
   const [outcome, setOutcome] = useState('all');
   const [status, setStatus] = useState<StatusFilter>('all');
+  const [statusFilter, setStatusFilter] = useState('all');
 
   const total = scoped.length;
   const done = scoped.filter(accountIsDone).length;
@@ -76,7 +77,8 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
     (!filterText || [row.account_id, row.plugin_id].some(value => value.toLowerCase().includes(filterText))) &&
     (outcome === 'all' || (row.latest?.status ?? 'none') === outcome)
   );
-  const visible = byStatus(searched, status, accountIsDone);
+  const visible = byStatus(searched, status, accountIsDone)
+    .filter(row => statusFilter === 'all' || deriveCheckinAccountStatus(row) === statusFilter);
 
   const searchField = <Input type="search" label={t('按账号或插件搜索')} value={query}
     onChange={event => setQuery(event.target.value)} />;
@@ -85,6 +87,10 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
       <option value="all">{t('全部状态')}</option>
       <option value="none">{t('暂无签到历史。')}</option>
       {OCCURRENCES.map(value => <option key={value} value={value}>{checkinOccurrenceLabel(value, t)}</option>)}
+    </Select>
+    <Select label={t('签到处理状态')} value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+      <option value="all">{t('全部状态')}</option>
+      {CHECKIN_ACCOUNT_STATUSES.map(value => <option key={value} value={value}>{checkinAccountStatusLabel(value, t)}</option>)}
     </Select>
   </div>;
 
@@ -104,8 +110,8 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
     {!index.hostAvailable && <p role="status" className="ck-warn">{t('运行器未就绪：不会执行签到')}</p>}
     <AsyncCheckinProgress monitor={monitor} />
     {mobile ? <FilterDisclosure primary={searchField}
-      activeCount={outcome !== 'all' ? 1 : 0}
-      onResetAdvanced={() => setOutcome('all')}>{advanced}</FilterDisclosure>
+      activeCount={[outcome !== 'all', statusFilter !== 'all'].filter(Boolean).length}
+      onResetAdvanced={() => { setOutcome('all'); setStatusFilter('all'); }}>{advanced}</FilterDisclosure>
       : <div className="ck-search-row">{searchField}{advanced}</div>}
     {visible.length === 0
       ? <EmptyState message={status === 'done' ? t('今天还没有账号签到，切到「全部」看看哪些还没签。') : t('没有匹配的上游账号。')} />
