@@ -321,6 +321,65 @@ pub(crate) async fn route_network(State(state): State<AppState>, headers: Header
     Err(unavailable())
 }
 
+/// Read-only preview of what disabling or uninstalling one plugin affects:
+/// provider accounts bound to it, public aliases and routes still referencing
+/// its route candidates. Mutates nothing; the install action stays a separate
+/// explicit request.
+pub(crate) async fn install_impact(
+    State(state): State<AppState>,
+    Path(plugin_id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::account_registry::Registry;
+        use crate::plugin_package::provider_accounts::ProviderAccounts;
+        let runtime_ready = state.plugin_transport.ready();
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+            let route =
+                Registry::with_runtime(&store, runtime_ready)?.plugin_route_impact(&plugin_id)?;
+            let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+            let accounts = ProviderAccounts::new(&store, data_dir)?.list(now)?;
+            let mut ids = Vec::new();
+            let mut eligible = 0usize;
+            for view in &accounts {
+                if view.provider() == plugin_id {
+                    if view.dispatch_eligible() {
+                        eligible += 1;
+                    }
+                    ids.push(view.id().to_owned());
+                }
+            }
+            Ok(serde_json::json!({
+                "plugin_id": plugin_id,
+                "accounts": { "total": ids.len(), "eligible": eligible, "ids": ids },
+                "public_aliases": route.public_aliases,
+                "routes": route.routes,
+            }))
+        })
+        .await
+        .map_err(|_| {
+            error_response(
+                "Could not compute plugin install impact",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?;
+        let value = result.map_err(|error| registry_error(&error))?;
+        Ok((
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({"success": true, "data": value})),
+        ))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = plugin_id;
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn route_preview(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,

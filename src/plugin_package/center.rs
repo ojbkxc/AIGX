@@ -847,6 +847,17 @@ impl<'a> Registry<'a> {
         })
     }
 
+    /// Read-only handle for callers that only need the install book and its
+    /// update assessment (never artifact file access), e.g. the installed-script
+    /// inventory shared with automatic maintenance.
+    pub(crate) fn read_only(store: &'a FileStore) -> anyhow::Result<Self> {
+        anyhow::ensure!(store.supports_plugin_metadata(), Refusal::Storage);
+        Ok(Self {
+            store,
+            artifacts: None,
+        })
+    }
+
     pub(crate) fn with_artifacts(
         store: &'a FileStore,
         data_dir: impl AsRef<std::path::Path>,

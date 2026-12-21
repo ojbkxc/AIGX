@@ -42,6 +42,8 @@ pub(crate) mod receipts;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod runner_install;
 mod scheduled_task;
+#[cfg(feature = "sqlite-kv")]
+pub(crate) mod script_inventory;
 pub(crate) mod source_match;
 pub(crate) mod task_calendar;
 #[cfg(feature = "sqlite-kv")]
