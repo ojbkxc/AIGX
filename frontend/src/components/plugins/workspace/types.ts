@@ -163,6 +163,7 @@ type DiscoveryPackage = {
   name: string;
   family: string;
   enabled: boolean;
+  status?: string;
   releases: string[];
 };
 
@@ -195,6 +196,7 @@ function readDiscoveryPackages(value: unknown): DiscoveryPackage[] {
       name: row.name,
       family: row.family,
       enabled: row.enabled !== false,
+      ...(typeof row.status === 'string' ? { status: row.status } : {}),
       releases,
     });
   }
@@ -225,6 +227,38 @@ export function catalogCounts(sources: readonly PluginSource[]): CatalogCounts {
     }
   }
   return counts;
+}
+
+/** 上游发现中的单类插件条目（只读；目录声明不等于已安装或可运行）。 */
+export type DiscoveryEntry = {
+  key: string;
+  sourceId: string;
+  id: string;
+  name: string;
+  versions: string[];
+  enabled: boolean;
+  status?: string;
+};
+
+export function discoveryEntries(sources: readonly PluginSource[], bucket: CatalogBucket): DiscoveryEntry[] {
+  const rows: DiscoveryEntry[] = [];
+  for (const source of sources) {
+    const snapshot = source.snapshot;
+    if (!snapshot || snapshot.upstream_discovery === undefined) continue;
+    for (const pkg of readDiscoveryPackages(snapshot.upstream_discovery)) {
+      if (bucketOfCategory(pkg.family) !== bucket) continue;
+      rows.push({
+        key: `${source.id}:discovery:${pkg.id}`,
+        sourceId: source.id,
+        id: pkg.id,
+        name: pkg.name,
+        versions: pkg.releases,
+        enabled: pkg.enabled,
+        ...(pkg.status ? { status: pkg.status } : {}),
+      });
+    }
+  }
+  return rows;
 }
 
 /** 目录与上游发现中的 local_collector 条目（仅展示；AIGX 无采集运行接口）。 */
@@ -288,7 +322,7 @@ export function describeLoadFailure(status: number | undefined, t: TFunction): s
     case 401: return t('未登录或会话已过期，请重新登录。');
     case 403: return t('权限不足，只有管理员可以查看插件面板。');
     case 404: return t('当前服务器未提供该接口。');
-    case 503: return t('当前部署未启用该能力（需要本机 SQLite 事务存储）。');
+    case 503: return t('当前部署的插件后端暂不可用（503）。');
     default: return status ? t('读取失败（HTTP {{status}}）。', { status }) : t('读取失败，请稍后重试。');
   }
 }
@@ -301,7 +335,7 @@ export function describeActionFailure(status: number | undefined, t: TFunction):
     case 404: return t('未找到插件安装记录，可能已被其他操作修改。');
     case 409: return t('修订号或候选版本已变化，请刷新后重试。');
     case 422: return t('候选版本校验未通过，不能升级。');
-    case 503: return t('当前部署未启用插件中心（需要本机 SQLite 事务存储）。');
+    case 503: return t('插件后端暂不可用，暂时无法执行该操作。');
     default: return status ? t('操作失败（HTTP {{status}}）。', { status }) : t('操作失败，请稍后重试。');
   }
 }

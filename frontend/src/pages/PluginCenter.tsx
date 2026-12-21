@@ -34,6 +34,8 @@ import { PluginProviderGallery, type PluginProviderGalleryEcosystem } from '../c
 import { resolvePluginDetailTarget } from '../lib/pluginDetailNavigation';
 import { pluginGalleryRows } from '../components/plugins/pluginGalleryRows';
 import MagpieInventory, { type MagpieInventoryContract } from '../components/plugins/MagpieInventory';
+import MagpieCatalogDetail from '../components/plugins/MagpieCatalogDetail';
+import { useMagpieCatalog } from '../components/plugins/useMagpieCatalog';
 import PluginSourceDiscovery, { discoverySummary } from '../components/plugins/PluginSourceDiscovery';
 import PluginCatalogControls, { DEFAULT_CATALOG_FILTER, matchesPluginCatalog, PluginCatalogCategory, PluginSearch, type CatalogFilter } from '../components/plugins/PluginCatalogControls';
 import RuntimeCapacityPanel from '../components/plugins/RuntimeCapacityPanel';
@@ -184,6 +186,10 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
   const [capacityOpen, setCapacityOpen] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
   const loader = useRef<AbortController | null>(null);
+  const magpieState = useMagpieCatalog(
+    state !== 'closed' && section !== 'installed' && section !== 'updatable' && section !== 'sources',
+  );
+  const magpieCatalog = magpieState.resource.kind === 'ready' ? magpieState.resource.catalog : null;
 
   const applyLists = useCallback(([nextSources, nextInstalls, nextEvents]: Lists) => {
     setSources(nextSources);
@@ -236,7 +242,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
       case 413: return t('插件包超过大小限制。');
       case 422: return t('插件目录、精确版本或包校验未通过。');
       case 429: return t('请求过于频繁，请稍后重试。');
-      case 503: return t('当前部署未启用插件中心。');
+      case 503: return t('插件后端暂不可用。');
       case 507: return t('插件中心容量已满，无法保存更多记录。');
       default: return t('无法完成插件中心操作。');
     }
@@ -643,10 +649,10 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
   const categoryLabel = initialGroup === 'scheduled_task' ? t('定时任务插件')
     : initialGroup === 'local_collector' ? t('用量采集插件') : undefined;
   const galleries = useMemo(() => ({
-    providers: pluginGalleryRows(sources, installs, magpieContract),
+    providers: pluginGalleryRows(sources, installs, magpieContract, 'all', magpieCatalog ?? undefined, i18n?.language),
     scheduled: pluginGalleryRows(sources, installs, undefined, 'scheduled_task'),
     collectors: pluginGalleryRows(sources, installs, undefined, 'local_collector'),
-  }), [sources, installs, magpieContract]);
+  }), [sources, installs, magpieContract, magpieCatalog, i18n?.language]);
   const installed = useMemo(() => installs.filter(item => item.state !== 'uninstalled' &&
     Object.values(item.versions).some(version => version.installed)), [installs]);
   const updates = useMemo(() => [...galleries.providers, ...galleries.scheduled, ...galleries.collectors]
@@ -703,11 +709,14 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
     const matches = galleryRows.filter(row => (initialEcosystem === 'all' || row.ecosystem === initialEcosystem)
       && row.sourceId === detailSource && row.entryId === detailEntry);
     // A real Magpie adapter can attach after the native directory finishes.
-    if (initialEcosystem === 'magpie' && !magpieContract) { setUnresolvedDetail(true); return; }
+    if (initialEcosystem === 'magpie' && !magpieContract && magpieState.resource.kind === 'loading') {
+      setUnresolvedDetail(true);
+      return;
+    }
     attemptedDetail.current = urlDetailKey;
     setUnresolvedDetail(matches.length !== 1);
     setGalleryId(matches.length === 1 ? matches[0].id : '');
-  }, [state, detailSource, detailEntry, initialEcosystem, initialGroup, galleryRows, magpieContract, urlDetailKey]);
+  }, [state, detailSource, detailEntry, initialEcosystem, initialGroup, galleryRows, magpieContract, urlDetailKey, magpieState.resource.kind]);
   const galleryTarget = galleryId ? galleryRows.find(row => row.id === galleryId) : undefined;
   const nativeTarget = galleryTarget && galleryTarget.ecosystem !== 'magpie' ? galleryTarget : null;
   const magpieTarget = galleryTarget?.ecosystem === 'magpie' ? galleryTarget : null;
@@ -1030,16 +1039,40 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
         {state !== 'closed' && !inventory && section !== 'sources' && (
           <>
             <PluginProviderGallery categoryLabel={categoryLabel} rows={galleryRows} ecosystem={ecosystem} searchSeed={unresolvedDetail ? detailEntry : undefined}
-              hasMagpieCapability={!categoryLabel && (section === 'providers' || !!magpieContract || ecosystem === 'magpie')}
+              hasMagpieCapability={!categoryLabel && (
+                !!magpieContract
+                || (!!magpieCatalog && (magpieCatalog.entries.length > 0 || magpieCatalog.counts.total > 0))
+              )}
               hasCustomSources={sources.some(source => !source.snapshot?.upstream_discovery)}
               onEcosystemChange={next => { if (pending) return; setEcosystem(next); setUnresolvedDetail(false); dismissGalleryDetail(); onEcosystemChange?.(next); }}
               onManageCustomSources={() => { const heading = document.getElementById(`${prefix}-sources`); heading?.focus(); heading?.scrollIntoView({ block: 'start' }); }}
-              onSelect={row => { if (pending) return; setUnresolvedDetail(false); setPreview(null); setGalleryId(row.id); }} />
+              onSelect={row => { if (pending) return; setUnresolvedDetail(false); setPreview(null); setGalleryId(row.id); }}
+              ecosystemCounts={magpieCatalog ? { magpie: magpieCatalog.counts.total } : undefined}
+              tierCountsByScope={magpieCatalog ? {
+                magpie: {
+                  official: magpieCatalog.counts.official,
+                  recommended: magpieCatalog.counts.recommended,
+                  community: magpieCatalog.counts.community,
+                },
+              } : undefined} />
+            {magpieState.resource.kind === 'unavailable' && (
+              <p role="status">{t('喜鹊插件目录暂不可用（503）。')}</p>
+            )}
+            {magpieState.resource.kind === 'error' && (
+              <p role="status">
+                {magpieState.resource.status
+                  ? t('喜鹊插件目录读取失败（HTTP {{status}}）。', { status: magpieState.resource.status })
+                  : t('喜鹊插件目录读取失败。')}
+              </p>
+            )}
+            {magpieCatalog?.refreshing && <p role="status">{t('正在拉取喜鹊目录…')}</p>}
+            {magpieCatalog && !magpieCatalog.refreshing && magpieCatalog.entries.length === 0 && (
+              <p role="status">{t('喜鹊插件目录当前为空。')}</p>
+            )}
             {unresolvedDetail && <p role="status">{t('未找到可唯一确认的插件详情。')}</p>}
-            {ecosystem === 'magpie' && !magpieContract && <>
-              <MagpieInventory />
+            {ecosystem === 'magpie' && !magpieContract && (
               <a href="/plugin-compatibility?ecosystem=magpie">{t('查看喜鹊插件证据')}</a>
-            </>}
+            )}
           </>
         )}
         {state === 'closed' && (
@@ -1051,7 +1084,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
         {ecosystem !== 'magpie' && state === 'loading' && <p role="status">{t('正在加载插件中心…')}</p>}
         {ecosystem !== 'magpie' && state === 'disabled' && (
           <>
-            <p>{t('当前部署未启用插件中心。需要本机 SQLite 事务存储。')}</p>
+            <p>{t('插件后端暂不可用，请稍后重试或联系管理员。')}</p>
             <Button variant="outline" size="sm" disabled={pending} onClick={openPanel}>{t('重新加载')}</Button>
           </>
         )}
@@ -1360,7 +1393,15 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
                 </>}
           </section>
         </>}
-        {magpieTarget && <MagpieInventory contract={magpieDetails} entryId={magpieTarget.entryId} />}
+        {galleryTarget?.magpie && magpieCatalog ? (
+          <MagpieCatalogDetail
+            entry={galleryTarget.magpie}
+            catalog={magpieCatalog}
+            refreshing={magpieState.refreshing}
+            refreshError={magpieState.refreshError}
+            onRefresh={magpieState.refresh}
+          />
+        ) : magpieTarget && <MagpieInventory contract={magpieDetails} entryId={magpieTarget.entryId} />}
       </Modal>
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
     </section>

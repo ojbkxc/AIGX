@@ -13,6 +13,14 @@
 
 **跨页验收**：来源 → 原包和版本 → 安装状态 → 账号授权 → 模型同步/审核 → 路由主备和排除原因。每一步验证可用、不支持、请求失败和配置未生效。只凭 UI 或模拟请求不能宣称插件已经运行。桌面宿主能力须区分本机与服务器，不在 AIGX 网页伪造本机安装。
 
+## 全 A2A 插件系统总览页（`/plugin-system`，#23）
+
+- 布局与路由：管理员页 `/plugin-system`（侧栏「A2A 插件系统」，插件总览与兼容矩阵互链；非管理员深链不请求 `/api/plugins/*`）。
+- 数据源：只读后端实时端点 `/api/plugins/sources`、`/installs`、`/package/source-locks`、`/accounts/pre-enrollments`（含每账号 `/catalog`，首屏最多 32 个未撤销账号，超出明示未逐项读取）、`/provider-accounts`、`/checkins`、`/route-network`（含每渠道 `/history`，最多 16 个渠道）、`/api/plugin-task-grants`。页面不硬编码包 ID、版本、默认源或签名；503/404/读取失败与空列表分开显示。
+- 展示范围：A2A v3.7.4 契约插件族（agent WASM、web WASM、QuickJS 定时任务、本机采集、脚本 provider、Magpie 非 provider 扩展）× 生命周期阶段（来源/目录 → 验证/签名 → 审核/批准 → 安装 → 启用/运行 → 停用/升级回滚/卸载），以及账号登录/续期/撤销/预登记、模型同步/审核/发布、签到/受控任务、路由候选/主备/排除原因/历史修订、能力权限与签名信任汇总、缺口矩阵域级快照。
+- 四态与口径：与 `docs/PLUGIN-A2A-V374-FULL-GAP-MATRIX.md` 对齐。没有运行健康接口时「通过」恒为 0；预览、目录声明、合成样本、单测与静态检查不计为已运行或已兼容。真实账号/真实上游验收仍为 0，须由独立验收（#24）在隔离环境完成。
+- 验证：`src/lib/a2aPluginSystem.test.ts`、`src/pages/PluginSystemCompatibility.test.tsx`、`e2e/plugin-system-compatibility.spec.ts`（E2E 均为本地 API 桩，不构成真实验收）。
+
 ## 定时插件、任务实例和自动维护
 
 - [A2A v3.7.4 定时插件视图](https://github.com/aimod-cc/Agent2API/blob/ba2afa31f8b6f81df4b37682f774e7399563aa49/desktop-tauri/ui-islands/src/islands/plugins-scheduled-pane.tsx)分开读取任务插件、任务实例。在 AIGX 也分别验收：原包来源、版本、安装与卸载，和选插件、配置参数/时区/排程、立即运行、结果记录。目录、保管、禁用安装都不是实例已排程或运行证明。

@@ -31,6 +31,7 @@ export type SourceMock = {
   url: string;
   revision: number;
   trusted_keys: Array<{ key_id: string; public_key: string }>;
+  signature_format?: string;
   snapshot: null | {
     revision: number;
     source_revision: number;
@@ -38,7 +39,9 @@ export type SourceMock = {
     fetched_at_utc_ms: number;
     schema_version: 1 | 2;
     entries: Json[];
-    omitted_entries: number;
+    omitted_entries?: number;
+    upstream_discovery?: Json;
+    official_task_transport?: boolean;
   };
 };
 
@@ -272,8 +275,61 @@ export type PluginMockState = {
   taskRuns: Record<string, TaskRunMock[]>;
   taskNextId: number;
   capacity: CapacityMock;
+  routeNetwork: { route_version: number; runner_ready: boolean; channels: Json[]; models: Json[] } | null;
+  routeHistories: Record<string, Json>;
+  taskGrants: { grants: Record<string, boolean>; grantedTasks: string[] } | null;
+  magpieCatalog: MagpieCatalogMock | null;
   nextSerial: number;
 };
+
+export type MagpieCatalogMock = {
+  schema: 1;
+  source: string;
+  fetched_at_utc_ms: number;
+  updated_at: string | null;
+  last_synced_at: string | null;
+  policy_revision: number;
+  counts: { total: number; official: number; recommended: number; community: number; installable: number };
+  runtime: { available: boolean; reason: string; message?: string };
+  refreshing?: boolean;
+  entries: Array<{
+    id: string;
+    name: string;
+    label: string;
+    version: string | null;
+    providers: string[];
+    source: string;
+    selector: string | null;
+    publisher: 'official' | 'recommended' | 'third-party';
+    tier: 'official' | 'recommended' | 'community';
+    kind: string;
+    installable: boolean;
+    unavailable_reason: string | null;
+    repository: string | null;
+    repository_url: string | null;
+    stars: number;
+    downloads: number;
+    summary: { zh?: string; en?: string };
+    icon_url: string | null;
+    blocked_reason: string | null;
+    aigx_install_supported: boolean;
+  }>;
+};
+
+export function emptyMagpieCatalog(): MagpieCatalogMock {
+  return {
+    schema: 1,
+    source: 'magpie-community',
+    fetched_at_utc_ms: 1700000000000,
+    updated_at: null,
+    last_synced_at: null,
+    policy_revision: 1,
+    counts: { total: 0, official: 0, recommended: 0, community: 0, installable: 0 },
+    runtime: { available: false, reason: 'magpie_script_host_unavailable', message: 'script host disabled' },
+    refreshing: false,
+    entries: [],
+  };
+}
 
 export const INSTANCE_ID = '00000000-0000-4000-8000-000000000099';
 
@@ -294,6 +350,10 @@ export function emptyPluginState(): PluginMockState {
     taskRuns: {},
     taskNextId: 1,
     capacity: defaultCapacity(),
+    routeNetwork: null,
+    routeHistories: {},
+    taskGrants: null,
+    magpieCatalog: null,
     nextSerial: 1,
   };
 }
@@ -405,10 +465,24 @@ function accountView(account: ProviderAccountMock): Json {
 }
 
 export async function installPluginMock(page: Page, state: PluginMockState): Promise<void> {
+  await page.route('**/api/plugin-task-grants', async route => {
+    if (route.request().method() !== 'GET') return fail(route, 405, 'method not allowed');
+    const grants = state.taskGrants ?? { grants: {}, grantedTasks: [] };
+    return ok(route, { grants: grants.grants, grantedTasks: grants.grantedTasks });
+  });
   await page.route('**/api/plugins/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const method = request.method();
+
+    /* ── 喜鹊（Magpie）插件目录 ── */
+    if (path === '/api/plugins/magpie/catalog') {
+      if (method === 'GET') return ok(route, state.magpieCatalog ?? emptyMagpieCatalog());
+      return fail(route, 405, 'method not allowed');
+    }
+    if (path === '/api/plugins/magpie/catalog/refresh' && method === 'POST') {
+      return ok(route, state.magpieCatalog ?? emptyMagpieCatalog());
+    }
 
     /* ── 离线来源证据 ── */
     if (path === '/api/plugins/package/source-match' && method === 'POST') {
@@ -546,6 +620,23 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
     }
     if (path === '/api/plugins/installs/audit' && method === 'GET') {
       return ok(route, { mode: 'plugin_center_audit', events: [] });
+    }
+    if (path === '/api/plugins/route-network' && method === 'GET') {
+      return ok(route, {
+        network: state.routeNetwork ?? {
+          route_version: 0,
+          runner_ready: state.runnerAttached && state.runtimeAuthorized,
+          channels: [],
+          models: [],
+        },
+      });
+    }
+    const routeHistoryMatch = path.match(/^\/api\/plugins\/route-channels\/([^/]+)\/history$/);
+    if (routeHistoryMatch && method === 'GET') {
+      const channelId = decodeURIComponent(routeHistoryMatch[1]);
+      const history = state.routeHistories[channelId];
+      if (!history) return fail(route, 404, 'route history not found');
+      return ok(route, { history });
     }
     const installMatch = path.match(/^\/api\/plugins\/installs\/([^/]+)\/(approve|enable|disable|upgrade|rollback|uninstall)$/);
     if (installMatch && method === 'POST') {

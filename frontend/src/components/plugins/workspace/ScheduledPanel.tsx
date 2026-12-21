@@ -1,14 +1,30 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, SkeletonList } from '../../ui';
+import { listPluginSources, type PluginSource } from '../../../api/pluginCenter';
 import { listTaskJobs, listTaskPlugins, type TaskJob, type TaskPlugin } from '../../../api/taskPlugins';
 import { formatDateTime } from '../../../lib/format';
 import {
   describeLoadFailure,
+  discoveryEntries,
   failedResource,
+  type DiscoveryEntry,
   type Resource,
   type WorkspacePanelProps,
 } from './types';
+
+const DISCOVERY_STATUS_TEXT: Record<string, string> = {
+  listed_only: '仅发现',
+  upstream_disabled: '上游已停用',
+  unsupported_family: '暂不支持此插件类型',
+  unsupported_protocol: '暂不支持此协议',
+};
+
+function discoveryStatusLabel(status: string | undefined, t: (key: string) => string): string | null {
+  if (!status) return null;
+  const label = DISCOVERY_STATUS_TEXT[status];
+  return label ? t(label) : t('未知目录状态：{{status}}').replace('{{status}}', status);
+}
 
 function statusTone(status: string | null): 'success' | 'warning' | 'danger' | 'neutral' {
   if (status === 'success' || status === 'succeeded') return 'success';
@@ -21,6 +37,7 @@ export default function ScheduledPanel({ onOpenPanel }: WorkspacePanelProps): JS
   const { t, i18n } = useTranslation();
   const [plugins, setPlugins] = useState<Resource<TaskPlugin[]>>({ kind: 'loading' });
   const [jobs, setJobs] = useState<Resource<TaskJob[]>>({ kind: 'loading' });
+  const [sources, setSources] = useState<Resource<PluginSource[]>>({ kind: 'loading' });
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -28,6 +45,7 @@ export default function ScheduledPanel({ onOpenPanel }: WorkspacePanelProps): JS
     let active = true;
     setPlugins({ kind: 'loading' });
     setJobs({ kind: 'loading' });
+    setSources({ kind: 'loading' });
     listTaskPlugins(controller.signal).then(
       value => { if (active) setPlugins({ kind: 'ready', value }); },
       error => { if (active) setPlugins(failedResource(error) as Resource<TaskPlugin[]>); },
@@ -36,14 +54,21 @@ export default function ScheduledPanel({ onOpenPanel }: WorkspacePanelProps): JS
       value => { if (active) setJobs({ kind: 'ready', value }); },
       error => { if (active) setJobs(failedResource(error) as Resource<TaskJob[]>); },
     );
+    listPluginSources(controller.signal).then(
+      value => { if (active) setSources({ kind: 'ready', value }); },
+      error => { if (active) setSources(failedResource(error) as Resource<PluginSource[]>); },
+    );
     return () => { active = false; controller.abort(); };
   }, [reload]);
 
   const pluginList = plugins.kind === 'ready' ? plugins.value : [];
   const jobList = jobs.kind === 'ready' ? jobs.value : [];
+  const discovered: DiscoveryEntry[] = sources.kind === 'ready'
+    ? discoveryEntries(sources.value, 'scheduled')
+    : [];
   const readyCount = pluginList.filter(plugin => plugin.runtimeReady).length;
   const enabledCount = jobList.filter(job => job.enabled).length;
-  const loading = plugins.kind === 'loading' && jobs.kind === 'loading';
+  const loading = plugins.kind === 'loading' && jobs.kind === 'loading' && sources.kind === 'loading';
 
   return (
     <div className="space-y-4">
@@ -65,8 +90,10 @@ export default function ScheduledPanel({ onOpenPanel }: WorkspacePanelProps): JS
       {plugins.kind === 'error' && <p role="alert">{t('任务插件：{{message}}', { message: describeLoadFailure(plugins.status, t) })}</p>}
       {jobs.kind === 'unavailable' && <p role="status">{t('当前部署未启用任务实例接口（503）。')}</p>}
       {jobs.kind === 'error' && <p role="alert">{t('任务实例：{{message}}', { message: describeLoadFailure(jobs.status, t) })}</p>}
+      {sources.kind === 'unavailable' && <p role="status">{t('当前部署未启用插件源接口（503）。')}</p>}
+      {sources.kind === 'error' && <p role="alert">{t('插件源：{{message}}', { message: describeLoadFailure(sources.status, t) })}</p>}
 
-      {(plugins.kind === 'ready' || jobs.kind === 'ready') && (
+      {(plugins.kind === 'ready' || jobs.kind === 'ready' || sources.kind === 'ready') && (
         <div className="flex flex-wrap gap-2" aria-label={t('定时任务汇总')}>
           <Badge tone="neutral">{t('任务插件 {{count}}', { count: pluginList.length })}</Badge>
           <Badge tone={plugins.kind === 'ready' && readyCount < pluginList.length ? 'warning' : 'success'}>
@@ -74,6 +101,9 @@ export default function ScheduledPanel({ onOpenPanel }: WorkspacePanelProps): JS
           </Badge>
           <Badge tone="info">{t('任务实例 {{count}}', { count: jobList.length })}</Badge>
           <Badge tone="neutral">{t('已启用实例 {{count}}', { count: enabledCount })}</Badge>
+          {sources.kind === 'ready' && (
+            <Badge tone="neutral">{t('目录发现 {{count}}', { count: discovered.length })}</Badge>
+          )}
         </div>
       )}
 
@@ -103,6 +133,38 @@ export default function ScheduledPanel({ onOpenPanel }: WorkspacePanelProps): JS
           )}
           <p className="form-hint">
             {t('AIGX 没有任务插件安装/更新/启停接口（无 /api/task-plugins/install-store 或 /import）；任务插件随定时任务插件安装记录提供。')}
+          </p>
+        </section>
+      )}
+
+      {sources.kind === 'ready' && (
+        <section className="space-y-2" aria-label={t('定时任务插件目录（上游发现）')}>
+          <h2>{t('定时任务插件目录（上游发现）')}</h2>
+          {discovered.length === 0 ? <p>{t('当前插件源目录与上游发现中没有 scheduled_task 条目。')}</p> : (
+            <ul className="space-y-2">
+              {discovered.map(entry => (
+                <li key={entry.key} className="card">
+                  <div className="card-body space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <strong>{entry.name}</strong>
+                      <code>{entry.id}</code>
+                      <Badge tone="neutral">{t('上游发现')}</Badge>
+                      <Badge tone="neutral">{t('来源 {{source}}', { source: entry.sourceId })}</Badge>
+                      {!entry.enabled && <Badge tone="warning">{t('上游已禁用')}</Badge>}
+                      {discoveryStatusLabel(entry.status, t) && (
+                        <Badge tone="neutral">{discoveryStatusLabel(entry.status, t)}</Badge>
+                      )}
+                    </div>
+                    <p className="form-hint">
+                      {t('声明版本：{{versions}}', { versions: entry.versions.length ? entry.versions.join(', ') : '—' })}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="form-hint">
+            {t('以上来自插件源快照的上游发现（upstream_discovery），仅目录声明，不等于已安装、已排程或可运行。')}
           </p>
         </section>
       )}

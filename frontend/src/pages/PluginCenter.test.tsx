@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import PluginCenter from './PluginCenter';
 import PluginInstallations from './PluginInstallations';
+import { magpieCatalogFixture } from '../components/plugins/workspace/workspaceTestFixtures';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string, values?: Record<string, unknown> | string) => {
   if (typeof values === 'string') return values;
@@ -74,6 +75,16 @@ function envelope(data: Record<string, unknown>) {
   return Response.json({ success: true, data });
 }
 
+function emptyMagpieCatalog() {
+  return {
+    schema: 1,
+    source: 'magpie',
+    counts: { total: 0, official: 0, recommended: 0, community: 0, installable: 0 },
+    runtime: { available: false, reason: 'magpie_script_host_unavailable' },
+    entries: [],
+  };
+}
+
 function buttonOf(text: string): HTMLButtonElement {
   const node = screen.getByText(text).closest('button');
   if (!node) throw new Error(`Button not found: ${text}`);
@@ -87,20 +98,21 @@ describe('plugin center lifecycle UI', () => {
         case '/api/plugins/sources': return envelope({mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,sources:[source]});
         case '/api/plugins/installs': return envelope({mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[]});
         case '/api/plugins/installs/audit': return envelope({mode:'plugin_center_audit',events:[]});
+        case '/api/plugins/magpie/catalog': return envelope(emptyMagpieCatalog());
         default: throw Error('Unexpected request');
       }
     });
     vi.stubGlobal('fetch',fetch);
     render(<PluginCenter autoOpen initialEcosystem="magpie" />);
-    expect(await screen.findByRole('region',{name:'Magpie 软件包'})).toBeTruthy();
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText('喜鹊插件目录当前为空。')).toBeTruthy();
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
     expect(screen.queryByRole('button',{name:'保存插件源'})).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'Agent2API'}));
     expect(await screen.findByRole('button',{name:'保存插件源'})).toBeTruthy();
-    expect(screen.queryByRole('region',{name:'Magpie 软件包'})).toBeNull();
+    expect(screen.queryByRole('button',{name:/^Magpie$/})).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'全部来源'}));
     expect(screen.queryByRole('button',{name:/^Magpie$/})).toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   function mountHistory(paths: string[]) {
@@ -110,6 +122,7 @@ describe('plugin center lifecycle UI', () => {
         case '/api/plugins/sources': return envelope({mode:'plugin_source_configuration',install_approved:false,runtime_authorized:false,sources:[source]});
         case '/api/plugins/installs': return envelope({mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[]});
         case '/api/plugins/installs/audit': return envelope({mode:'plugin_center_audit',events:[]});
+        case '/api/plugins/magpie/catalog': return envelope(emptyMagpieCatalog());
         default: throw Error('Unexpected request');
       }
     });
@@ -143,7 +156,7 @@ describe('plugin center lifecycle UI', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('button', { name: '列表视图' }).getAttribute('aria-pressed')).toBe('true');
     expect(search).toHaveProperty('value', 'Fixture');
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it.each(['custom', 'magpie'])('removes broken %s link search and notice when going Back, without replacing manual input', async ecosystem => {
@@ -159,7 +172,7 @@ describe('plugin center lifecycle UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Forward fixture' }));
     await screen.findByText('未找到可唯一确认的插件详情。');
     expect(search).toHaveProperty('value', 'Fixture');
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it.each([false, true])('confirms revision-bound source removal (conflict: %s)', async conflict => {
@@ -169,6 +182,7 @@ describe('plugin center lifecycle UI', () => {
         case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: removed ? [] : [source] });
         case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [] });
         case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        case '/api/plugins/magpie/catalog': return envelope(emptyMagpieCatalog());
         case '/api/plugins/sources/custom':
           expect(init?.method).toBe('DELETE');
           expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 1 });
@@ -213,6 +227,7 @@ describe('plugin center lifecycle UI', () => {
         }
         case '/api/plugins/installs': return envelope({mode:'plugin_install_state',runner_attached:false,runtime_authorized:false,installs:[]});
         case '/api/plugins/installs/audit': return envelope({mode:'plugin_center_audit',events:[]});
+        case '/api/plugins/magpie/catalog': return envelope(emptyMagpieCatalog());
         default: throw Error('Unexpected request');
       }
     });
@@ -253,6 +268,7 @@ describe('plugin center lifecycle UI', () => {
         case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [mixed] });
         case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [approvedInstall] });
         case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        case '/api/plugins/magpie/catalog': return envelope(emptyMagpieCatalog());
         default: throw Error('Unexpected request');
       }
     });
@@ -276,7 +292,7 @@ describe('plugin center lifecycle UI', () => {
     expect(within(installations).getByText('没有匹配的安装记录。')).toBeTruthy();
     fireEvent.change(within(installations).getByRole('searchbox'), { target: { value: 'custom' } });
     expect(within(installations).getByText('未安装')).toBeTruthy();
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it.each([
@@ -293,6 +309,7 @@ describe('plugin center lifecycle UI', () => {
         case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
         case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [install] });
         case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        case '/api/plugins/magpie/catalog': return envelope(emptyMagpieCatalog());
         default: throw Error('Unexpected request');
       }
     });
@@ -302,7 +319,7 @@ describe('plugin center lifecycle UI', () => {
     fireEvent.click(within(catalog).getByText('版本详情'));
     expect(within(catalog).getByText(expected)).toBeTruthy();
     expect(within(catalog).getByText('目录和安装记录不能证明插件正在运行。')).toBeTruthy();
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it('keeps unfamiliar catalog families visible without offering execution or verification', async () => {
@@ -313,6 +330,7 @@ describe('plugin center lifecycle UI', () => {
           runtime_authorized: false, sources: [{ ...source, snapshot: { ...source.snapshot, entries: [unknown, ...source.snapshot.entries] } }] });
         case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [] });
         case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        case '/api/plugins/magpie/catalog': return envelope(emptyMagpieCatalog());
         default: throw Error('Unexpected request');
       }
     });
@@ -323,7 +341,7 @@ describe('plugin center lifecycle UI', () => {
     await screen.findByText('community-package');
     const buttons = screen.getAllByText('校验版本').map(node => node.closest('button'));
     expect(buttons.map(button => button?.disabled)).toEqual([true, false]);
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it('separates verification preview, explicit approval and enable actions', async () => {
@@ -341,6 +359,7 @@ describe('plugin center lifecycle UI', () => {
         mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs,
       });
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (url === '/api/plugins/sources/custom/verify') return envelope({
         mode: 'package_verification_preview', install_approved: false, runtime_authorized: false, preview,
       });
@@ -434,6 +453,7 @@ describe('plugin center lifecycle UI', () => {
         mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs,
       });
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (url === '/api/plugins/sources/custom/verify') return envelope({
         mode: 'package_verification_preview', install_approved: false, runtime_authorized: false, preview: nextPreview,
       });
@@ -500,6 +520,7 @@ describe('plugin center lifecycle UI', () => {
       if (url === '/api/plugins/sources') return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [sourceTwo] });
       if (url === '/api/plugins/installs') return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [install] });
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (url === '/api/plugins/installs/fixture/upgrade' && method === 'POST') {
         expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 2, version: '1.0.1' });
         return lifecycle({
@@ -572,6 +593,7 @@ describe('plugin center lifecycle UI', () => {
         case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
         case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [] });
         case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        case '/api/plugins/magpie/catalog': return envelope(emptyMagpieCatalog());
         default: throw Error('Unexpected request');
       }
     });
@@ -605,6 +627,7 @@ describe('plugin center lifecycle UI', () => {
         return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [baseInstall] });
       }
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (url === '/api/plugins/installs/fixture/upgrade' && method === 'POST') {
         return Response.json({ success: false }, { status: 403 });
       }
@@ -664,6 +687,7 @@ describe('plugin center lifecycle UI', () => {
       if (url === '/api/plugins/sources') return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
       if (url === '/api/plugins/installs') return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs });
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (method === 'POST') {
         const body = JSON.parse(String(init?.body));
         posts.push({ url, body });
@@ -785,6 +809,7 @@ describe('A2A feed installation and source format', () => {
         mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs,
       });
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (url === '/api/plugins/sources/official/verify') return envelope({
         mode: 'package_verification_preview', install_approved: false, runtime_authorized: false, preview: feedPreview,
       });
@@ -842,6 +867,7 @@ describe('A2A feed installation and source format', () => {
         mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [],
       });
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (url === '/api/plugins/sources/official/verify') {
         if (verifyMode === 'refresh') {
           return Response.json({ success: false, error: 'refresh required', code: 'feed_refresh_required' }, { status: 409 });
@@ -897,6 +923,7 @@ describe('A2A feed installation and source format', () => {
         mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [],
       });
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       throw new Error(`Unexpected request ${method} ${url}`);
     });
     vi.stubGlobal('fetch', fetch);
@@ -950,6 +977,7 @@ describe('A2A feed installation and source format', () => {
         mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [],
       });
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (init?.method && init.method !== 'GET') throw new Error('Unexpected write');
       throw new Error(`Unexpected request ${url}`);
     });
@@ -966,5 +994,46 @@ describe('A2A feed installation and source format', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(screen.getByTestId('probe').textContent).toBe('/plugin-installations');
+  });
+
+  it('merges the Magpie catalog into the unified gallery with tier counts and an honest blocked install', async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/plugins/sources') return envelope({
+        mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source],
+      });
+      if (url === '/api/plugins/installs') return envelope({
+        mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [],
+      });
+      if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
+      if (url === '/api/plugins/magpie/catalog') return envelope(magpieCatalogFixture);
+      if (url === '/api/plugins/magpie/catalog/refresh') {
+        expect(init?.method).toBe('POST');
+        return envelope(magpieCatalogFixture);
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PluginCenter autoOpen />);
+
+    const filter = await screen.findByRole('group', { name: '按生态来源筛选' });
+    expect(within(filter).getByRole('button', { name: 'Magpie' }).textContent).toContain('3');
+    fireEvent.click(within(filter).getByRole('button', { name: 'Magpie' }));
+    const tiers = screen.getByRole('group', { name: 'Magpie 来源分级' });
+    expect(within(tiers).getAllByRole('button').map(button => button.textContent)).toEqual([
+      '全部3', 'Magpie 官方1', 'Magpie 推荐1', 'Magpie 社区1',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Weather Tools' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Weather Tools' });
+    expect(within(dialog).getByText('weather-api')).toBeTruthy();
+    expect(within(dialog).getByText('1,200')).toBeTruthy();
+    expect(dialog.textContent).toContain('天气工具');
+    const install = within(dialog).getByRole('button', { name: '安装并运行' }) as HTMLButtonElement;
+    expect(install.disabled).toBe(true);
+    expect(dialog.textContent).toContain('AIGX 当前未启用 Magpie 脚本宿主，目录可浏览/筛选，安装运行待宿主接入。');
+    fireEvent.click(within(dialog).getByRole('button', { name: '刷新喜鹊目录' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/plugins/magpie/catalog/refresh', expect.objectContaining({ method: 'POST' }),
+    ));
   });
 });

@@ -94,6 +94,7 @@ const PluginOverview = lazyPage(() => import('./pages/PluginOverview'));
 const PluginCompatibilityMatrix = lazyPage(() => import('./pages/PluginCompatibilityMatrix'));
 // 插件工作区（A2A 插件菜单对齐的六类 rail 菜单壳；面板由 components/plugins/workspace 提供）
 const PluginsWorkspace = lazyPage(() => import('./pages/PluginsWorkspace'));
+const PluginSystemCompatibility = lazyPage(() => import('./pages/PluginSystemCompatibility'));
 
 /**
  * 带查询参数重定向的路由包装。
@@ -314,6 +315,7 @@ export default function App(): JSX.Element {
           <Route path={PLUGIN_PAGES.legacyMagpie} element={<AdminRoute><Navigate to={PLUGIN_PAGES.magpie} replace /></AdminRoute>} />
           <Route path={PLUGIN_PAGES.scheduledTasks} element={<AdminRoute><PluginTasks /></AdminRoute>} />
           <Route path="/plugin-compatibility" element={<AdminRoute><PluginCompatibilityMatrix /></AdminRoute>} />
+          <Route path={PLUGIN_PAGES.system} element={<AdminRoute><PluginSystemCompatibility /></AdminRoute>} />
           <Route path="/tickets" element={<ProtectedLayout><Tickets /></ProtectedLayout>} />
           <Route path="/profile" element={<ProtectedLayout><Profile /></ProtectedLayout>} />
           <Route path="*" element={<RouteErrorPage status={404} />} />

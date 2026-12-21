@@ -19,6 +19,7 @@ export const PLUGIN_PAGES = {
   workspace: '/plugin-workspace',
   overview: '/plugin-center',
   compatibility: '/plugin-compatibility',
+  system: '/plugin-system',
   center: '/plugin-installations',
   magpie: '/plugin-installations?ecosystem=magpie',
   legacyMagpie: '/magpie-plugins',
@@ -320,6 +321,7 @@ export const PLUGIN_OVERVIEW_SHORTCUTS: ReadonlyArray<{ path: string; labelKey: 
   { path: PLUGIN_PAGES.models, labelKey: '模型管理', hintKey: '原生模型目录与价格（不自动改动）' },
   { path: PLUGIN_PAGES.routing, labelKey: '路由网络', hintKey: '查看预演、被排除原因与发布快照' },
   { path: PLUGIN_PAGES.compatibility, labelKey: '兼容矩阵', hintKey: '逐原包版本、验证结果、证据与阻塞' },
+  { path: PLUGIN_PAGES.system, labelKey: 'A2A 插件系统', hintKey: '全部插件族、生命周期、账号、模型、签到与路由的实时后端状态' },
 ];
 
 export { TO_OVERVIEW };

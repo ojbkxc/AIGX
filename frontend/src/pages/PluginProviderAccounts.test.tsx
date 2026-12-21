@@ -280,6 +280,31 @@ describe('plugin provider accounts', () => {
     expect(screen.getByRole('button', { name: '续期' })).toBeTruthy();
   });
 
+  it('accepts A2A v3.7.4 login field keys and isolates reserved keys', async () => {
+    const sessionWith = (name: string, label: string) => ({
+      id: sessionId, kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+      created_at_ms: 1100, expires_at_ms: 61100, failure_code: null,
+      challenge: {
+        kind: 'form', instructions: 'Enter device code',
+        fields: [{ name, label, secret: false, required: true }],
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => ok({ accounts: [
+      account(pendingId, 'tenant-a', { login_session: sessionWith('Device-Code_1', 'Device code') }),
+    ] })));
+    render(<PluginProviderAccounts />);
+    const row = (await screen.findByText(pendingId)).closest('li')!;
+    expect(within(row).getByText(/Device code/)).toBeTruthy();
+    cleanup();
+
+    vi.stubGlobal('fetch', vi.fn(async () => ok({ accounts: [
+      account(pendingId, 'tenant-a', { login_session: sessionWith('__proto__', 'Reserved secret label') }),
+    ] })));
+    render(<PluginProviderAccounts />);
+    expect(await screen.findByText('无法读取插件账号。')).toBeTruthy();
+    expect(screen.queryByText('Reserved secret label')).toBeNull();
+  });
+
   it.each([
     ['exact pair', disabledId, activeId, true],
     ['swapped identifiers', activeId, disabledId, false],

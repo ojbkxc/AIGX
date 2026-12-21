@@ -60,6 +60,9 @@ describe('WorkspaceHomePanel', () => {
     // 面板入口统一由工作区子导航承担：首页不再重复渲染一排「插件源管理」等按钮。
     expect(screen.queryByRole('button', { name: '插件源管理' })).toBeNull();
     expect(screen.getByRole('link', { name: '前往安装管理' }).getAttribute('href')).toBe('/plugin-installations');
+    const catalogEntry = screen.getByRole('link', { name: '安装 A2A 插件（插件目录）' });
+    expect(catalogEntry.getAttribute('href')).toBe('/plugin-installations');
+    expect(catalogEntry.className).toContain('btn-primary');
   });
 
   it('reports 503 endpoints as unavailable instead of zero counts', async () => {
