@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Check, Copy, KeyRound, MessageSquare, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import { getToken } from '../api/auth-session';
@@ -68,10 +68,13 @@ export default function OnboardingWizard(): JSX.Element | null {
     return saved;
   }, []);
 
+  const { pathname } = useLocation();
   const step = state.step;
   // 只有「还没走完引导」的普通用户才探测完成度；管理员与被跳过/完成的用户
   // 不在受保护壳层里发这三个请求（手动「重新查看」时才拉取）。
-  const probe = state.status === 'active' && !isAdmin();
+  // 探测只在首页跑：孩子页面（/keys 等）不替引导付 pricing / tokens / usage
+  // 这三笔额外请求，Keys 页 e2e 也钉死了首屏不得触碰 /api/pricing/public。
+  const probe = state.status === 'active' && !isAdmin() && pathname === '/';
 
   // Only fetch while the wizard is open or probing completion: the protected
   // shell must not pay for pricing / token / usage reads on every page load.
