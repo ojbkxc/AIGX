@@ -40,7 +40,7 @@ function AccountLine({ row, plugin }: { row: CheckinAccount; plugin: string }) {
   const derived = deriveCheckinAccountStatus(row);
   const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
   const tone = accountStatusTone(derived);
-  return <li className="ck-account-line">
+  return <div className="ck-account-line">
     <Link to={accountHref(row.account_id, plugin)} className="ck-account-name break-all underline">
       {row.plugin_id} · <code>{row.account_id}</code>
     </Link>
@@ -53,7 +53,7 @@ function AccountLine({ row, plugin }: { row: CheckinAccount; plugin: string }) {
     <Badge tone={tone === 'success' ? 'success' : tone === 'destructive' ? 'danger' : tone === 'warning' ? 'warning' : 'neutral'}>
       {checkinAccountStatusLabel(derived, t)}
     </Badge>
-  </li>;
+  </div>;
 }
 
 /** 「签到中心 → 每日签到」右栏主体（照 A2A daily 档：状态筛选 + 账号列表 + 全部签到批量）。 */
