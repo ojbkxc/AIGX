@@ -63,17 +63,7 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
   const selectTab = (next: CenterTabKey) => update({ tab: next === 'center' ? null : next, account: null });
   const selectPlugin = (pluginId: string) => update({ plugin: pluginId === 'all' ? null : pluginId, account: null });
 
-  // A pinned batch view reads only that job; it is reachable from the records tab or a deep link.
-  if (batchId && !accountId) return <div className="checkin-center space-y-4">
-    <nav aria-label={t('签到中心')}><Link to="/channels/checkins">{t('返回签到中心')}</Link></nav>
-    <h1>{t('签到中心')}</h1>
-    <AsyncCheckinProgress monitor={batchMonitor} batchId={batchId} />
-  </div>;
-
   const accounts = index?.accounts ?? [];
-  const groups = groupByProvider(accounts);
-  const effectivePlugin = pluginParam === 'all' || groups.some(group => group.pluginId === pluginParam) ? pluginParam : 'all';
-  const scoped = effectivePlugin === 'all' ? accounts : accounts.filter(row => row.plugin_id === effectivePlugin);
   const selected = accountId ? accounts.find(row => row.account_id === accountId) : undefined;
   // 记录 tab 的账号下钻：列表链接随详情打开而卸载，把焦点交给账号标题，
   // 键盘用户不会掉回 body。旧签到页同样只在该视图接管焦点。
@@ -83,6 +73,17 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
   useEffect(() => {
     if (fromRecords && selectedAccountId) detailHeading.current?.focus();
   }, [fromRecords, selectedAccountId]);
+
+  // A pinned batch view reads only that job; it is reachable from the records tab or a deep link.
+  if (batchId && !accountId) return <div className="checkin-center space-y-4">
+    <nav aria-label={t('签到中心')}><Link to="/channels/checkins">{t('返回签到中心')}</Link></nav>
+    <h1>{t('签到中心')}</h1>
+    <AsyncCheckinProgress monitor={batchMonitor} batchId={batchId} />
+  </div>;
+
+  const groups = groupByProvider(accounts);
+  const effectivePlugin = pluginParam === 'all' || groups.some(group => group.pluginId === pluginParam) ? pluginParam : 'all';
+  const scoped = effectivePlugin === 'all' ? accounts : accounts.filter(row => row.plugin_id === effectivePlugin);
 
   const tabItems = [
     { key: 'center', label: t('签到中心') },
