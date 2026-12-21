@@ -10,6 +10,10 @@ import { fmtInt, fmtTokenExact, fmtTokens, formatCurrency, formatDateTime } from
 import { useQuotaRate } from '../../lib/quotaRate';
 import { readWalletQuota } from '../../lib/wallet-quota';
 import './CustomerDashboard.css';
+// 客户首页的卡片/网格骨架一直在 pages/Dashboard.css 里；按角色拆包后只有管理端
+// 还 import 它，客户首页失去全部布局规则（卡片框、两列网格、用量摘要），
+// 线上表现为「文字全挤成一列」。基样式必须跟着客户面板一起加载。
+import '../../pages/Dashboard.css';
 import type { DailyTrendRow, OverviewData } from '../../hooks/useDashboard';
 import PageHeader from '../PageHeader';
 import { Button } from '../ui';
