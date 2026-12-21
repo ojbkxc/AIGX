@@ -27,6 +27,23 @@ use super::{Finding, Inspection, PackageKind};
 use crate::storage::FileStore;
 
 const KEY: &str = "plugin_center:v1";
+/// Durable marker proving the built-in A2A default sources were seeded once.
+/// Written atomically with the seeded sources so later requests/restarts never
+/// re-add defaults an administrator deleted or edited.
+pub(crate) const DEFAULT_SOURCES_MARKER_KEY: &str = "plugin_center_default_sources:v1";
+/// Actor id recorded on the audit entries of the seeded default sources.
+pub(crate) const DEFAULT_SOURCE_ACTOR: &str = "default-sources";
+/// Built-in A2A feeds seeded once into an empty plugin center book:
+/// `(source_id, feed_url)`. Signature format stays the default detached
+/// zip SHA-256; official task custody requires an explicit `a2a_task_v1`
+/// source configured with trusted keys by an administrator.
+pub(crate) const DEFAULT_SOURCES: [(&str, &str); 2] = [
+    ("a2a-official", official_task::CATALOG_URL),
+    (
+        "a2a-community",
+        "https://cdn.agent2api.dev/agent2api/feeds/plugins/community-plugins.json",
+    ),
+];
 const MAX_SOURCES: usize = 32;
 const MAX_TRUSTED_KEYS: usize = 8;
 const MAX_INSTALLS: usize = 64;
@@ -279,6 +296,15 @@ pub(crate) struct ApproveInput {
 pub(crate) struct VersionActionInput {
     pub(crate) version: String,
     pub(crate) expected_revision: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultSourcesMarker {
+    version: u8,
+    seeded_at_utc_ms: i64,
+    #[serde(default)]
+    seeded_ids: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -720,6 +746,21 @@ pub(crate) struct SourceView {
     pub(crate) snapshot: Option<Snapshot>,
 }
 
+/// True for a built-in default source whose snapshot has not captured any
+/// upstream discovery package yet. The admin list handler uses this to schedule
+/// a one-shot background refresh; a failed fetch leaves the snapshot absent
+/// instead of fabricating an empty one.
+pub(crate) fn default_source_needs_refresh(source: &SourceView) -> bool {
+    DEFAULT_SOURCES
+        .iter()
+        .any(|(id, url)| source.id == *id && source.url == *url)
+        && source
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.upstream_discovery.as_ref())
+            .is_none_or(|discovery| discovery.packages.is_empty())
+}
+
 impl SourceView {
     fn from_book(book: &Book, source: &SourceConfig) -> Self {
         Self {
@@ -822,6 +863,93 @@ impl<'a> Registry<'a> {
         };
         book.validate()?;
         Ok(Some(book))
+    }
+
+    /// Idempotently seed the built-in A2A official/community feeds exactly once.
+    ///
+    /// The marker key is written atomically with the seeded sources. Once it
+    /// exists, admin deletions or edits of the defaults stick across requests
+    /// and restarts. Existing sources are never overwritten; a default is
+    /// skipped when its id is already taken or its URL is already configured
+    /// under another id.
+    pub(crate) fn ensure_default_sources(&self) -> anyhow::Result<bool> {
+        if self
+            .store
+            .get::<DefaultSourcesMarker>(DEFAULT_SOURCES_MARKER_KEY)?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        let marker_key = DEFAULT_SOURCES_MARKER_KEY;
+        let result = self
+            .store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.unwrap_or_else(Book::new);
+                book.validate()?;
+                let now = now_utc_ms();
+                let mut seeded_ids = Vec::new();
+                for (id, url) in DEFAULT_SOURCES {
+                    if book.sources.contains_key(id)
+                        || book.sources.values().any(|source| source.url == url)
+                    {
+                        continue;
+                    }
+                    anyhow::ensure!(book.sources.len() < MAX_SOURCES, Refusal::Capacity);
+                    validate_https_url(url)?;
+                    book.sources.insert(
+                        id.to_owned(),
+                        SourceConfig {
+                            id: id.to_owned(),
+                            url: url.to_owned(),
+                            revision: 1,
+                            trusted_keys: Vec::new(),
+                            signature_format: SourceSignatureFormat::DetachedZipSha256,
+                        },
+                    );
+                    push_audit(
+                        &mut book,
+                        DEFAULT_SOURCE_ACTOR,
+                        "source_configured",
+                        Some(id),
+                        None,
+                        None,
+                        Some(1),
+                        detail([
+                            ("changed_url", "true".to_owned()),
+                            ("trusted_key_count", "0".to_owned()),
+                            ("seeded_default", "true".to_owned()),
+                        ])?,
+                        now,
+                    )?;
+                    seeded_ids.push(id.to_owned());
+                }
+                book.validate()?;
+                let marker = DefaultSourcesMarker {
+                    version: 1,
+                    seeded_at_utc_ms: now,
+                    seeded_ids,
+                };
+                Ok((
+                    book,
+                    vec![(marker_key.to_owned(), serde_json::to_value(&marker)?)],
+                ))
+            });
+        match result {
+            Ok(_) => Ok(true),
+            Err(error) => {
+                // A concurrent request may have seeded first: the marker write
+                // is insert-only, so its presence proves another transaction won.
+                if self
+                    .store
+                    .get::<DefaultSourcesMarker>(DEFAULT_SOURCES_MARKER_KEY)?
+                    .is_some()
+                {
+                    Ok(false)
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     pub(crate) fn list_sources(&self) -> anyhow::Result<Vec<SourceView>> {

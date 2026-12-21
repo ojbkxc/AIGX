@@ -149,7 +149,19 @@
 - **官方 51 行的逐包动作声明缺失**：需要读取各版本原包 manifest（含 6 个新版本）后才能填写并进入验收。
 - **A2A v3.7.4 新包 v3.7.4 宿主特性**（`presence_file`、`keyring: null`）需宿主线单独实现与验证；`manifest.rs` 与 `loader.mjs` 虽未变，文档契约已扩展。
 
-## 8. 复核
+## 8. 默认源与安装入口（AIGX 后端实现）
+
+- **默认源幂等播种**：管理员首次请求 `GET /api/plugins/sources` 时，若持久标记键 `plugin_center_default_sources:v1` 不存在，则一次性写入两个默认源（`signature_format=detached_zip_sha256`、无 `trusted_keys`）：
+  - `a2a-official` → `https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json`（§3 官方 51 行）
+  - `a2a-community` → `https://cdn.agent2api.dev/agent2api/feeds/plugins/community-plugins.json`（§4 社区原生 v2 17 行）
+  标记与源在同一事务写入；管理员之后删除或改写默认源不会在下次请求/重启被塞回。已有管理员源不被覆盖：默认 id 已被占用或默认 URL 已由其他 id 配置时跳过该项，只补缺。`community-wasm.json`（v1 legacy）与 Magpie `community/catalog.json` 不单独建源。环境变量 `AIGX_PLUGIN_CENTER_DEFAULT_SOURCES=0` 可关闭播种（e2e 隔离夹具用）。
+- **快照尽力刷新**：`list_sources` 发现默认源（id+URL 匹配）尚无 `upstream_discovery` 包时，异步触发一次 `refresh_source_now`（沿用 HTTPS/大小/超时/单飞许可/出站地址校验）。默认源是 detached 签名，`prepare_refresh` 的 `official_task_transport=false`，不会误入 `official_task` 直连保管路径；刷新失败只记日志、不写空快照，管理员可手动刷新。成功快照的 `entries` 为空，`upstream_discovery` 携带 feed 行（前端按 `status` 区分 `listed_only` / `upstream_disabled` / `unsupported_family` / `unsupported_protocol`）。
+- **安装链路逐家族**（`refresh → verify(feed_candidate) → approve(acknowledge_unsigned) → enable → disable/upgrade/rollback/uninstall`）：
+  - `agent` / `web`（`provider_wasm`）与 `local_collector`：`lookup_discovery_target` 可构造目标，走包摘要固定 + 显式无签名确认；`verify_package_bytes` 与 `approve` 的 `runtime_policy_rejection` 覆盖 provider/collector 两套策略。
+  - `scheduled_task`：feed 候选被 `lookup_discovery_target` 以 `FeedCustodyRequired` 拒绝，需管理员另行配置 `a2a_task_v1` 签名格式 + 可信公钥的官方任务源走原包保管流程；默认源不提供该路径，前端也只对这类条目显示保管入口。
+  - Magpie / 脚本宿主仍为 blocked（无 Bun host），默认源不包含 Magpie 索引，也不伪造支持。
+
+## 9. 复核
 
 ```sh
 # 校验仓库内投影完整且自洽（不联网）；v3.7.3 旧快照仍可单独校验
