@@ -241,6 +241,23 @@ describe('模型价格 — 标题与视图切换', () => {
     expect(free.querySelector('.mpg-free-badge')?.textContent).toBe('免费');
   });
 
+  it.each(['token', 'count'])('卡片把当前套餐放在参考价之前，保留按次回退规则（%s）', async mode => {
+    localStorage.setItem('mpg:view', 'card');
+    stubApi({ ...BASE_DATA, user_billing_mode: mode });
+    renderPage();
+    const card = (await screen.findByText('gpt-4o-mini')).closest('article')!;
+    const blocks = card.querySelectorAll('.mpg-card-price-block');
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0].textContent).toContain(mode === 'count' ? '¥0.4' : '¥2.5');
+    expect(blocks[1].textContent).toContain(mode === 'count' ? '按量套餐参考' : '按次套餐参考');
+    expect(blocks[1].textContent).toContain(mode === 'count' ? '¥2.5' : '¥0.4');
+    const local = screen.getByText('tiny-local').closest('article')!;
+    expect(local.textContent?.includes('按固定额度')).toBe(mode === 'count');
+    expect(screen.getByText('free-demo').closest('article')!.querySelector('.mpg-card-price-block')).toBeNull();
+    expect(card.querySelector('img')?.getAttribute('src')).toBe('/providers/openai.png');
+    expect(local.querySelector('img')).toBeNull();
+  });
+
   it('卡片视图 + 管理员：行内编辑表单与上下架按钮保留', async () => {
     setAdmin();
     localStorage.setItem('mpg:view', 'card');

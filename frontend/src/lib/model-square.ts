@@ -358,7 +358,9 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   chat: '对话',
   vision: '图片识别',
   video: '视频识别',
+  tool: '工具调用',
   tools: '工具调用',
+  audio: '音频',
   reasoning: '支持思考',
   embedding: '向量嵌入',
   rerank: '重排序',
@@ -373,7 +375,7 @@ export function capabilityLabel(cap: string, t: (key: string) => string): string
 
 /* ── 模型广场：视图 / 上下文 / 排序（new-api 对照） ───────────────────── */
 
-/** 视图模式：卡片网格 ↔ 表格。默认表格（保留原表格全部能力）。 */
+/** 视图模式：卡片网格 ↔ 表格。首次访问默认卡片。 */
 export type ModelSquareView = 'table' | 'card';
 
 /** 视图偏好持久化键（独立于 `mpg:display`：币种/单位 JSON 形状保持不变）。 */
