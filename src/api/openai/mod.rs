@@ -20,7 +20,7 @@ mod images;
 mod messages;
 mod models;
 mod parallel_exec; // #28 并发多路发车执行器（plan + race_first_ok）
-// #40 §1：请求体 → 能力需求的推导层（唯一标签映射链见该模块头注释）
+                   // #40 §1：请求体 → 能力需求的推导层（唯一标签映射链见该模块头注释）
 mod needs;
 mod provider_prefix;
 pub(crate) use needs::from_chat_body;
