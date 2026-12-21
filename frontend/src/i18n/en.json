@@ -11958,5 +11958,17 @@
   "已完成已安装脚本更新检查": "Installed script update check completed",
   "已完成原生目录检查": "Native catalog check completed",
   "原生目录检查": "Native catalog check",
-  "原生目录检查、喜鹊清单刷新、已安装脚本更新检查是三项独立的自动维护任务，可在自动维护页查看每次执行结果；插件兼容性页只展示历史证据。": "Native catalog check, Magpie catalog refresh, and installed script update check are three separate automatic maintenance tasks; see the maintenance page for each run's results. The plugin compatibility page only shows historical evidence."
+  "原生目录检查、喜鹊清单刷新、已安装脚本更新检查是三项独立的自动维护任务，可在自动维护页查看每次执行结果；插件兼容性页只展示历史证据。": "Native catalog check, Magpie catalog refresh, and installed script update check are three separate automatic maintenance tasks; see the maintenance page for each run's results. The plugin compatibility page only shows historical evidence.",
+  "{{name}}（{{count}} 个账号）": "{{name}} ({{count}} accounts)",
+  "绑定账号 {{total}} 个（当前可调度 {{eligible}} 个）": "{{total}} bound accounts ({{eligible}} currently dispatchable)",
+  "公开别名：{{names}}": "Public aliases: {{names}}",
+  "将停用该插件；不影响原生请求和其他插件。请先核对受影响账号与路由：": "Disabling this plugin does not affect native requests or other plugins. Review the affected accounts and routes first:",
+  "确认停用": "Confirm disable",
+  "停用插件": "Disable plugin",
+  "停用与卸载影响": "Disable and uninstall impact",
+  "未发现绑定账号、公开别名或相关路由。": "No bound accounts, public aliases, or related routes found.",
+  "无法读取影响面；仍可继续操作，请先核对账号与路由。": "Could not read the impact preview; you can still continue, but verify accounts and routes first.",
+  "相关路由：{{routes}}": "Related routes: {{routes}}",
+  "以下为服务器只读影响评估；停用或卸载不影响原生请求和其他插件。": "The server's read-only impact assessment; disabling or uninstalling does not affect native requests or other plugins.",
+  "正在读取账号与路由影响…": "Loading account and route impact…"
 }

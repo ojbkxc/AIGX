@@ -847,6 +847,17 @@ impl<'a> Registry<'a> {
         })
     }
 
+    /// Read-only handle for callers that only need the install book and its
+    /// update assessment (never artifact file access), e.g. the installed-script
+    /// inventory shared with automatic maintenance.
+    pub(crate) fn read_only(store: &'a FileStore) -> anyhow::Result<Self> {
+        anyhow::ensure!(store.supports_plugin_metadata(), Refusal::Storage);
+        Ok(Self {
+            store,
+            artifacts: None,
+        })
+    }
+
     pub(crate) fn with_artifacts(
         store: &'a FileStore,
         data_dir: impl AsRef<std::path::Path>,
@@ -1712,7 +1723,12 @@ impl<'a> Registry<'a> {
                         Refusal::Conflict
                     );
                     if let Some(version) = record.versions.get(&input.version) {
-                        let same_evidence = version.archive_sha256 == archive_sha256
+                        // Approval is bound to the recorded source and exact
+                        // package evidence: the same version string from a
+                        // different source or with altered bytes must not
+                        // inherit the existing approval.
+                        let same_evidence = version.source_id == input.source_id
+                            && version.archive_sha256 == archive_sha256
                             && version.module_sha256 == module_sha256
                             && version.permissions_digest == permissions_digest
                             && version.signature_format == preview.signature_format

@@ -70,8 +70,11 @@ test('gallery detail modal runs installed lifecycle actions and shows real sourc
   await page.getByRole('button', { name: '确认回滚' }).click();
   await expect(installed).toContainText('当前启用版本：1.0.0');
   await installed.getByRole('button', { name: '禁用插件' }).click();
+  await expect(page.getByRole('region', { name: '停用与卸载影响' })).toBeVisible();
+  await page.getByRole('button', { name: '确认停用' }).click();
   await expect(installed).toContainText('已禁用');
   await installed.getByRole('button', { name: '卸载插件' }).click();
+  await expect(page.getByRole('region', { name: '停用与卸载影响' })).toBeVisible();
   await page.getByRole('button', { name: '确认卸载' }).click();
   await expect(installed).toContainText('此插件已卸载。');
   expect(state.installs[0].state).toBe('uninstalled');

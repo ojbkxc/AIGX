@@ -22,6 +22,7 @@ pub(crate) mod checkin;
 pub(crate) mod magpie_catalog;
 pub(crate) mod provider_accounts;
 mod script_manifest;
+pub(crate) mod scripts;
 pub(crate) mod task_jobs;
 
 pub(crate) async fn handle_preview_script_manifest(
