@@ -1069,6 +1069,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/plugins/installs/:plugin_id/uninstall",
             post(api::admin::plugin_catalog::center::uninstall_plugin),
         )
+        .route(
+            "/api/plugins/installs/:plugin_id/impact",
+            get(api::admin::plugin_catalog::account_registry::install_impact),
+        )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(
             "/api/web-tool-emulation",

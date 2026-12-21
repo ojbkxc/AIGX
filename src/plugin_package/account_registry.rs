@@ -1,5 +1,5 @@
 //! Non-runnable supplier plugin metadata for an explicitly local instance.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -245,6 +245,19 @@ pub(crate) struct RouteNetworkView {
     runner_ready: bool,
     channels: Vec<RouteNetworkChannelView>,
     models: Vec<RouteNetworkModelView>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PluginRouteImpactRoute {
+    pub(crate) channel_id: String,
+    pub(crate) name: String,
+    pub(crate) account_count: usize,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PluginRouteImpact {
+    pub(crate) public_aliases: Vec<String>,
+    pub(crate) routes: Vec<PluginRouteImpactRoute>,
 }
 
 #[derive(Serialize)]
@@ -2095,6 +2108,49 @@ impl<'a> Registry<'a> {
             });
         };
         Ok(route_network_from_book(book.as_ref(), self.runtime_ready))
+    }
+
+    /// Read-only impact of disabling or uninstalling one plugin on the route
+    /// network: which public aliases and routes still reference its candidates.
+    /// Never mutates state and never grants or revokes anything.
+    pub(crate) fn plugin_route_impact(&self, plugin_id: &str) -> anyhow::Result<PluginRouteImpact> {
+        anyhow::ensure!(
+            (1..=64).contains(&plugin_id.len())
+                && plugin_id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+            Refusal::Input
+        );
+        let network = self.route_network()?;
+        let mut aliases = BTreeSet::new();
+        let mut routes: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
+        for model in &network.models {
+            for candidate in &model.candidates {
+                if candidate.plugin_id != plugin_id {
+                    continue;
+                }
+                aliases.insert(model.public_model.clone());
+                if let (Some(channel_id), Some(channel_name)) =
+                    (candidate.channel_id.clone(), candidate.channel_name.clone())
+                {
+                    let entry = routes
+                        .entry(channel_id)
+                        .or_insert_with(|| (channel_name, BTreeSet::new()));
+                    entry.1.insert(candidate.account_id.clone());
+                }
+            }
+        }
+        Ok(PluginRouteImpact {
+            public_aliases: aliases.into_iter().collect(),
+            routes: routes
+                .into_iter()
+                .map(|(channel_id, (name, accounts))| PluginRouteImpactRoute {
+                    channel_id,
+                    name,
+                    account_count: accounts.len(),
+                })
+                .collect(),
+        })
     }
 
     pub(crate) fn route_dispatch_plan(

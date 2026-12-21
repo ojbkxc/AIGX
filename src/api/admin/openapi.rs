@@ -1853,6 +1853,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/installs/{plugin_id}/uninstall": {
             "post": op_body("插件", "卸载插件并清除其已批准版本（不影响其他插件与原生请求）", "expected_revision")
         },
+        "/api/plugins/installs/{plugin_id}/impact": {
+            "get": op_params("插件", "只读预览停用/卸载该插件的影响：绑定账号、公开别名与引用其路由候选的路线；不修改任何状态", &[path_param("plugin_id")])
+        },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
             "patch": op_body("插件", "更新运行容量设置（热生效）", "capacity 配置字段")
@@ -2415,6 +2418,7 @@ mod tests {
         add("/api/plugins/installs/{plugin_id}/upgrade", &["post"]);
         add("/api/plugins/installs/{plugin_id}/rollback", &["post"]);
         add("/api/plugins/installs/{plugin_id}/uninstall", &["post"]);
+        add("/api/plugins/installs/{plugin_id}/impact", &["get"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);
