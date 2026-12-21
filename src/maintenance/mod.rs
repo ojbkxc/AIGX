@@ -503,8 +503,7 @@ async fn complete_plugin_catalog_check(
 
     #[cfg(feature = "sqlite-kv")]
     {
-        let config = state.config_manager.get().await;
-        let available = !config.database.is_enabled() && state.alert_store.is_local_sqlite();
+        let available = state.alert_store.supports_plugin_metadata();
         if !available {
             let row = plugin_catalog_unavailable_row();
             items.push(types::item(&row, 0));

@@ -798,7 +798,7 @@ pub(crate) struct Registry<'a> {
 impl<'a> Registry<'a> {
     #[cfg(test)]
     pub(crate) fn new(store: &'a FileStore) -> anyhow::Result<Self> {
-        anyhow::ensure!(store.is_local_sqlite(), Refusal::Storage);
+        anyhow::ensure!(store.supports_plugin_metadata(), Refusal::Storage);
         Ok(Self {
             store,
             artifacts: None,
@@ -809,7 +809,7 @@ impl<'a> Registry<'a> {
         store: &'a FileStore,
         data_dir: impl AsRef<std::path::Path>,
     ) -> anyhow::Result<Self> {
-        anyhow::ensure!(store.is_local_sqlite(), Refusal::Storage);
+        anyhow::ensure!(store.supports_plugin_metadata(), Refusal::Storage);
         Ok(Self {
             store,
             artifacts: Some(ArtifactStore::new(data_dir.as_ref())),

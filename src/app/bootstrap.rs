@@ -146,12 +146,13 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     #[cfg(not(feature = "sqlite-kv"))]
     let store = Arc::new(FileStore::new(data_dir.join("data")));
     #[cfg(feature = "sqlite-kv")]
-    let plugin_account_registry_local = !config.database.is_enabled()
-        && store.is_local_sqlite()
-        && std::env::var("AIGX_PLUGIN_ACCOUNT_REGISTRY")
-            .ok()
-            .as_deref()
-            == Some("local_metadata_single_instance");
+    let plugin_account_registry_local = store.supports_plugin_metadata()
+        && !matches!(
+            std::env::var("AIGX_PLUGIN_ACCOUNT_REGISTRY")
+                .ok()
+                .as_deref(),
+            Some("disabled")
+        );
     #[cfg(not(feature = "sqlite-kv"))]
     let plugin_account_registry_local = false;
 
@@ -637,10 +638,10 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     ));
     crate::proxy_pool::install_egress(egress.clone());
 
-    // 已批准插件制品与启动运行器装配：仅本地 SQLite 元数据模式启用；单插件
-    // 失败只告警，不阻塞网关启动，且不会伪造可用运行器。
+    // 已批准插件制品与启动运行器装配：SQLite/PostgreSQL 插件元数据后端均启用；
+    // 单插件失败只告警，不阻塞网关启动，且不会伪造可用运行器。
     #[cfg(feature = "sqlite-kv")]
-    if !config.database.is_enabled() && store.is_local_sqlite() {
+    if store.supports_plugin_metadata() {
         let startup =
             crate::plugin_package::runner_install::install_enabled_installs(&store, &data_dir);
         if let Err(error) = startup {
@@ -701,9 +702,9 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                         // the runtime transport: readiness is evaluated
                         // dynamically from the pinned runner registry on every
                         // call, so enabling the first provider after startup
-                        // takes effect without a restart. Database-backed modes
-                        // keep the unavailable transport.
-                        if !config.database.is_enabled() && store.is_local_sqlite() {
+                        // takes effect without a restart. Both SQLite and
+                        // PostgreSQL metadata backends are supported.
+                        if store.supports_plugin_metadata() {
                             let accounts = std::sync::Arc::new(
                                 crate::plugin_runtime::transport::StoredRouteAccounts::new(
                                     store.clone(),

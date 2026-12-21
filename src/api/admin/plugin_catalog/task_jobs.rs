@@ -3,9 +3,9 @@
 //!
 //! Mirrors Agent2API v3.7.4 `/api/task-plugins` + `/api/task-jobs` paths and
 //! payload shapes. Every handler verifies the administrator principal before
-//! reading input and requires local SQLite transactional storage with plugin
-//! artifacts. This surface is separate from customer wallet check-in
-//! (`/api/checkin`).
+//! reading input and requires transactional plugin metadata storage (SQLite or
+//! PostgreSQL) with plugin artifacts. This surface is separate from customer
+//! wallet check-in (`/api/checkin`).
 
 use axum::{
     extract::{Path, Query, Request, State},
@@ -20,14 +20,13 @@ use crate::api::openai::AppState;
 
 type Reply = Result<([(HeaderName, &'static str); 1], Json<Value>), (StatusCode, Json<Value>)>;
 
-fn available(state: &AppState, config: &crate::config::AppConfig) -> bool {
+fn available(state: &AppState, _config: &crate::config::AppConfig) -> bool {
     #[cfg(feature = "sqlite-kv")]
     {
-        !config.database.is_enabled() && state.alert_store.is_local_sqlite()
+        state.alert_store.supports_plugin_metadata()
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (state, config);
         false
     }
 }

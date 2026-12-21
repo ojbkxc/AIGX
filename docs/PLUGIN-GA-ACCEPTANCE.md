@@ -36,8 +36,8 @@
    后失效，并有多 store 隔离与 `get_calls` 计数回归测试。
 5. **范围阻塞（仍在）**：Magpie 无固定 Bun 宿主（`blocked`）；CodeArts 被 A2A
    v3.7.2 拒绝；AI Status Watch ZIP 与 Claude Code 采集器无固定原包 ZIP 摘要；
-   `AIGX_PLUGIN_ACCOUNT_REGISTRY` 仅本地单实例 SQLite 元数据，多实例/PostgreSQL
-   元数据接口返回 503。
+   `AIGX_PLUGIN_ACCOUNT_REGISTRY` 支持插件元数据的后端（SQLite/单实例 PostgreSQL）
+   默认开启（`disabled` 可关闭）；共享库多实例一致性未实现，官方任务 custody 仍仅 SQLite。
 6. **真实原包账号链路（仍在）**：AtomCode 原包安装生命周期已通过，但上游包内嵌
    `pack.json` 签名覆盖其自身内容布局，AIGX 无法在无官方公钥时验证；e2e 用临时
    测试密钥对归档摘要提供 detached catalog 签名并在 source `trusted_keys` 信任后
@@ -106,7 +106,7 @@
 | 12 | 计费（成功只扣一次；失败无残余预扣/钱包兜底） | **PASS（合成夹具）** | `e2e-browser`：成功调用后 `used_quota` 增量 = 单条日志 `cost`，来源请求仅 1 条/1 次上游调用；全失败后 `used_quota` 不变、无残余预扣。Rust 计费单测随 cargo test 通过。真实原包同一网关计费路径但未验证。 |
 | 13 | 回滚（安装升级/回滚/卸载；预登记/路由回滚；签到账本升级回滚） | **PARTIAL** | Rust 单测（cargo test 成功）：`approval_permission_change_and_lifecycle_rollback_are_revision_protected`（v1→v2 升级、权限变更重批、回滚、卸载、revision 围栏）、`refreshed_snapshot_invalidates_old_preview_and_uninstall_isolates_plugins`；`upgrade_and_rollback_preserve_ledger_and_never_replay`（新 schema 不覆盖旧账本、回滚后已消耗槽位不重放）。真实后端 `e2e-browser` 覆盖 unpublish/停用/撤销的即时阻断，但**未驱动安装升级/回滚接口**；原包回滚 BLOCKED。 |
 | 14 | 不同插件族实际操作（不以单一原包代表全部） | **PARTIAL / 多族 BLOCKED** | 见 §4 兼容矩阵：agent_wasm、web_wasm、quickjs_task、local_collector 有运行器实现与合成单测；magpie_provider 无 Bun 宿主 blocked；codearts 上游拒绝；magpie_non_provider 不适用。所有原包族真实运行 BLOCKED；签到/登录/路由仅 Agent/Web Wasm provider 路径有契约与 fake-runner 测试。 |
-| 15 | 插件关闭时原生路由无新增运行器调用或同步查库 | **PASS（默认关闭）/ 风险（显式开启）** | 代码核对：`plugin_account_registry_local` 仅在本地 SQLite 且 `AIGX_PLUGIN_ACCOUNT_REGISTRY=local_metadata_single_instance` 时为 true（`src/app/bootstrap.rs:149-156`）；为 false 时 `resolve.rs::plugin_registry` 立即返回 `None`，`resolve_scoped_bridges`/`models` 不触达 store、不调用 `plugin_transport.ready()`，原生渠道 `formal_route_exclusion` 只对 `plugin-route:` 渠道进入插件重校验（`resolve.rs:1389-1397,1730,2444-2450`）→ **无运行器调用、无额外查库**。显式开启后：`published_bindings_for`/`eligible_bindings` 每次同步 `store.get(kv)` 并 `book.validate()`（见 §0.6），**属每请求同步查库**；无实测计数测试。 |
+| 15 | 插件关闭时原生路由无新增运行器调用或同步查库 | **PASS（关闭时）/ 风险（默认开启）** | 代码核对：`plugin_account_registry_local` 在支持插件元数据的后端（SQLite/单实例 PostgreSQL）且未设 `AIGX_PLUGIN_ACCOUNT_REGISTRY=disabled` 时为 true（`src/app/bootstrap.rs`）；设为 `disabled` 时 `resolve.rs::plugin_registry` 立即返回 `None`，`resolve_scoped_bridges`/`models` 不触达 store、不调用 `plugin_transport.ready()`，原生渠道 `formal_route_exclusion` 只对 `plugin-route:` 渠道进入插件重校验（`resolve.rs:1389-1397,1730,2444-2450`）→ **无运行器调用、无额外查库**。开启时：`published_bindings_for`/`eligible_bindings` 经按 store 实例隔离的 Book 缓存（写路径成功后失效）；缓存未命中时同步 `store.get(kv)` 并 `book.validate()`（见 §0.6）；无实测计数测试。 |
 | 16 | 前端/后端/数据库/浏览器 e2e 对应提交全绿 | **PASS（专项证据已补齐）** | 产品代码 `f7cb56102` / 报告提交 `803042e35`：`CI`（cargo test、6 组 check、lint、build frontend、e2e playwright、route gate、cargo audit）、`e2e-browser`、`Plugin slot PostgreSQL evidence`（run `50380014841`，job `155429826762`，head `803042e35`，`workflow_dispatch`，success）、synthetic gateway、alerts-lint 均成功（§1）；`e2e-browser` 中 2 个可选步骤与 gateway benchmark 为 skipped（非失败）。覆盖缺口见 #1/#2/#4/#13 等项，不因本行 PASS 而消失。 |
 | 17 | 数据库迁移/升级/回滚 | **PARTIAL** | 未改动 SeaORM migration（`git diff 074403d5c..HEAD -- src/db/` 为空）；存储层新增事务内替换/写入辅助（`src/storage/sqlite.rs`、`postgres.rs`，已随 6 组 check + cargo test 通过）。插件状态在 KV `schema` 字段：`center Book`、`provider_accounts Book`、`account_registry Book` 均 `schema==1` 校验拒绝未知/损坏；签到账本 `LEDGER_SCHEMA=1` 对未来 schema 拒绝且不覆盖（单测 `ledger_schema_rejects_unknown_or_corrupt_records_without_overwrite`）。PostgreSQL 时段 SQL 使用 `CREATE SCHEMA/TABLE IF NOT EXISTS`、`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`、`DROP FUNCTION IF EXISTS` + `CREATE OR REPLACE FUNCTION` 幂等向前升级并保留 `slots` 历史（`checkin_slot.sql`），并已在 `803042e35` 重跑通过（run `50380014841`，含 `--run-rust`）；无 down migration（回滚依赖旧二进制/恢复备份；旧二进制遇新 schema 会拒绝）。**剩余**：完整升级/回滚流程仅在单元测试与 SQL 契约级核对，未以真实旧版数据库快照演练。 |
 | 18 | 权限与边界 | **PASS（已测范围）** | 管理端点管理员校验（匿名 401、普通用户 403，e2e 断言）；`challenge` 纯文本渲染不执行插件 HTML/JS（`PluginProviderAccounts.tsx`/vitest/Playwright）；凭据输入字段拒绝（400）；响应/路由 binding 无凭据；运行器默认拒绝策略/资源上限/子进程隔离由 cargo test 与 `plugin_runtime_worker_process` 覆盖（CI success）。限制：`account.update`/`state.*` 返回 `unimplemented`（fail-closed）。 |
@@ -131,7 +131,7 @@
 - 原包可用性：AtomCode/DeepSeek Web/Magpie LiteLLM/AI Status Watch 源码可从公开 URL 下载且摘要与矩阵一致；**但“字节可达”不等于“原包运行验收通过”**，当前仍无原包真实后端验收证据，且 `f7cb56102` 的兼容矩阵正确显示 0 通过。
 - 已批准原包字节不落盘：插件中心 `install_approved` 只保存审批元数据；`assembly.rs::install_approved_runner` 需要包字节/受控路径，bootstrap 未装配任何 runner（`global_registry` 空）。因此 login/checkin/route 的 fail-closed 结果属预期，不是伪造成功。
 - 凭据 ABI 取舍：宿主 `account.get` 按 A2A ABI 会把含 `secret` 的账号记录送入隔离 worker 内存；若要求明文凭据永不进 worker，需改为宿主侧 HTTP 凭据注入（超出通用 ABI）。
-- 多实例/PostgreSQL：插件账号/签到 HTTP 元数据仅本地单实例 SQLite（DB 启用时 503）；PostgreSQL 只实现签到时段共享契约；`AIGX_PLUGIN_ACCOUNT_REGISTRY` 共享库多实例模式未实现。
+- 多实例/PostgreSQL：插件账号/签到 HTTP 元数据支持 SQLite 与单实例 PostgreSQL 元数据后端（默认开启，`disabled` 可关闭）；官方任务 custody/私有安装仍仅本地 SQLite（PostgreSQL 返回 503）；PostgreSQL 另实现签到时段共享契约；共享库多实例插件元数据模式未实现。
 - 显式开启本地插件注册表后原生路由存在每请求同步 SQLite 查询（§0.6）；默认关闭无此查询。
 - 全量 vitest 在并行负载下 2 个非插件测试超时（单独复跑通过）；CI 同提交通过。
 
