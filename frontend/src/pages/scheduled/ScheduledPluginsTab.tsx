@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import type { TaskPlugin, TaskPluginsPayload } from '../../api/taskPlugins';
+import type { TaskPlugin, TaskPluginDraft, TaskPluginsPayload } from '../../api/taskPlugins';
 import { Badge, Button } from '../../components/ui';
 import {
+  filterDraftsByQuery,
   filterPluginsByQuery,
   filterPluginsByStatus,
   pluginTabCounts,
@@ -11,6 +12,7 @@ import {
 
 export type ScheduledPluginsTabProps = {
   plugins: readonly TaskPlugin[];
+  drafts: readonly TaskPluginDraft[];
   payload: TaskPluginsPayload | null;
   status: PluginStatusFilter;
   onStatusChange: (next: PluginStatusFilter) => void;
@@ -19,18 +21,27 @@ export type ScheduledPluginsTabProps = {
   onCreateJob: (plugin: TaskPlugin) => void;
   /** 由页面统一发起重新拉取（工具栏刷新）。 */
   onRefresh: () => void;
+  onImportScript: () => void;
+  onEditDraft: (draft: TaskPluginDraft) => void;
+  onManageVersions: (draft: TaskPluginDraft) => void;
+  onExportDraft: (draft: TaskPluginDraft) => void;
+  onDeleteDraft: (draft: TaskPluginDraft) => void;
+  onExportPlugin: (plugin: TaskPlugin) => void;
+  busyDraftId?: string;
 };
 
 /**
- * 定时任务页「任务插件」tab（A2A v3.7.4 `TaskPluginsSection` 的 AIGX 诚实降级版）。
+ * 定时任务页「任务插件」tab（A2A v3.7.4 `TaskPluginsSection` 的 AIGX 对齐版）。
  *
- * AIGX 的任务插件只能是插件中心审批安装的 `scheduled_task` 插件（没有脚本宿主/远端商店/在线编辑器）：
- * - 列表只显示 `/api/task-plugins` 返回的已启用已审批插件；
- * - 「官方商店」「可更新」计数恒为 0，并说明原因（不伪造商店条目）；
- * - 「安装任务插件」跳到插件页，「编写脚本任务」禁用并给出原因。
+ * - 列表只显示 `/api/task-plugins` 返回的已启用已审批插件（`plugins`）；
+ * - 停用草稿（`drafts`，导入/编辑生成）单独分区展示，标记「未批准 · 不可运行」，
+ *   只能编辑/版本管理/导出/删除，不能创建任务；
+ * - 已审批启用的插件不可直接编辑（服务端 409），只能导出或经插件中心审批更新；
+ * - 「官方商店」「可更新」计数恒为 0，并说明原因（不伪造商店条目）。
  */
 export default function ScheduledPluginsTab({
   plugins,
+  drafts,
   payload,
   status,
   onStatusChange,
@@ -38,6 +49,13 @@ export default function ScheduledPluginsTab({
   jobCounts,
   onCreateJob,
   onRefresh,
+  onImportScript,
+  onEditDraft,
+  onManageVersions,
+  onExportDraft,
+  onDeleteDraft,
+  onExportPlugin,
+  busyDraftId,
 }: ScheduledPluginsTabProps): JSX.Element {
   const { t } = useTranslation();
   const store = payload?.store ?? [];
@@ -45,6 +63,7 @@ export default function ScheduledPluginsTab({
   const counts = pluginTabCounts(plugins, store, updates);
   const byStatus = filterPluginsByStatus(plugins, store, status);
   const visible = filterPluginsByQuery(byStatus, query);
+  const visibleDrafts = status === 'all' ? filterDraftsByQuery(drafts, query) : [];
 
   const emptyTitle = status === 'missing'
     ? t('官方商店暂无可用任务插件')
@@ -59,7 +78,7 @@ export default function ScheduledPluginsTab({
       ? t('AIGX 的任务插件更新走插件中心的逐版本审批，此处不直接升级。')
       : query.trim()
         ? t('调整搜索词后再查看。')
-        : t('任务插件来自插件中心已启用且审批通过的定时任务（scheduled_task）插件。');
+        : t('任务插件来自插件中心已启用且审批通过的定时任务（scheduled_task）插件；也可以导入单文件任务脚本生成停用草稿。');
 
   return (
     <div className="scheduled-plugins-tab" data-testid="scheduled-plugins-tab">
@@ -83,19 +102,87 @@ export default function ScheduledPluginsTab({
             </button>
           ))}
         </div>
-        <Button variant="outline" size="sm" onClick={onRefresh}>{t('刷新')}</Button>
+        <div className="scheduled-plugins-filter-actions">
+          <Button variant="outline" size="sm" onClick={onImportScript}>{t('导入脚本')}</Button>
+          <Button variant="outline" size="sm" onClick={onRefresh}>{t('刷新')}</Button>
+        </div>
       </div>
 
-      {visible.length === 0 ? (
-        <div className="scheduled-empty" role="status">
-          <div className="scheduled-empty-title">{emptyTitle}</div>
-          <div className="scheduled-empty-desc">{emptyDesc}</div>
-          <div className="scheduled-empty-actions">
-            {status === 'missing' ? (
-              <Link className="btn btn-outline btn-sm" to="/plugins?rail=scheduled">{t('前往插件页')}</Link>
-            ) : null}
+      {visibleDrafts.length > 0 ? (
+        <section className="scheduled-drafts-section" aria-label={t('停用草稿')}>
+          <div className="scheduled-drafts-head">
+            <span className="scheduled-drafts-title">{t('停用草稿（未批准 · 不可运行）')}</span>
+            <span className="scheduled-meta">
+              {t('草稿不会出现在可运行插件中；需在插件中心完成来源校验与审批后才会被启用。')}
+            </span>
           </div>
-        </div>
+          <div className="scheduled-plugin-grid">
+            {visibleDrafts.map((draft) => {
+              const busy = busyDraftId === draft.id;
+              return (
+                <article
+                  key={`draft-${draft.id}`}
+                  className="scheduled-plugin-card scheduled-plugin-card-draft"
+                  data-testid="scheduled-draft-card"
+                >
+                  <div className="scheduled-plugin-head">
+                    <span className="scheduled-plugin-name">{draft.name || draft.id}</span>
+                    <code className="scheduled-meta">{draft.id}</code>
+                    <Badge tone="neutral">v{draft.version}</Badge>
+                    <Badge tone="warning">{t('草稿 · 未批准')}</Badge>
+                    <Badge tone="warning">{t('不可运行')}</Badge>
+                  </div>
+                  {draft.description ? <p className="scheduled-plugin-desc">{draft.description}</p> : null}
+                  <p className="scheduled-plugin-meta">
+                    {t('修订 {{revision}} · 当前版本 v{{version}} · {{count}} 个版本', {
+                      revision: draft.revision,
+                      version: draft.activeVersion,
+                      count: draft.versions.length,
+                    })}
+                  </p>
+                  <p className="scheduled-plugin-meta">
+                    {t('界面声明：{{fields}} 个输入项 · {{actions}} 个按钮 · {{status}} 个状态指标', {
+                      fields: draft.fields.length,
+                      actions: draft.actions.length,
+                      status: draft.statusFields.length,
+                    })}
+                  </p>
+                  <div className="scheduled-plugin-actions">
+                    <Button size="xs" variant="outline" disabled={busy} onClick={() => onEditDraft(draft)}>
+                      {t('编辑')}
+                    </Button>
+                    <Button size="xs" variant="outline" disabled={busy} onClick={() => onManageVersions(draft)}>
+                      {t('版本管理')}
+                    </Button>
+                    <Button size="xs" variant="ghost" disabled={busy} onClick={() => onExportDraft(draft)}>
+                      {t('导出')}
+                    </Button>
+                    <Button size="xs" variant="ghost" disabled={busy} onClick={() => onDeleteDraft(draft)}>
+                      {t('删除草稿')}
+                    </Button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
+      {visible.length === 0 ? (
+        visibleDrafts.length === 0 ? (
+          <div className="scheduled-empty" role="status">
+            <div className="scheduled-empty-title">{emptyTitle}</div>
+            <div className="scheduled-empty-desc">{emptyDesc}</div>
+            <div className="scheduled-empty-actions">
+              {status === 'missing' ? (
+                <Link className="btn btn-outline btn-sm" to="/plugins?rail=scheduled">{t('前往插件页')}</Link>
+              ) : null}
+              {status === 'all' && !query.trim() ? (
+                <Button size="sm" variant="outline" onClick={onImportScript}>{t('导入脚本')}</Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null
       ) : (
         <div className="scheduled-plugin-grid">
           {visible.map((plugin) => {
@@ -125,8 +212,25 @@ export default function ScheduledPluginsTab({
                   {t('允许访问的网址白名单')}：{plugin.domains.length > 0 ? plugin.domains.join('、') : t('未声明域名（仅本地纯计算）')}
                 </p>
                 <div className="scheduled-plugin-actions">
-                  <Button size="xs" variant="outline" onClick={() => onCreateJob(plugin)}>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={plugin.runtimeReady === false}
+                    title={plugin.runtimeReady === false ? t('运行器未就绪，暂不能创建或运行任务') : undefined}
+                    onClick={() => onCreateJob(plugin)}
+                  >
                     {t('新建任务')}
+                  </Button>
+                  <Button size="xs" variant="ghost" onClick={() => onExportPlugin(plugin)}>
+                    {t('导出')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled
+                    title={t('已审批启用的任务插件不可直接编辑；请导入为新版本草稿，经插件中心审批后生效')}
+                  >
+                    {t('编辑')}
                   </Button>
                   <Link className="btn btn-ghost btn-xs" to="/plugins?rail=scheduled">{t('在插件页查看')}</Link>
                 </div>
@@ -137,7 +241,7 @@ export default function ScheduledPluginsTab({
       )}
 
       <p className="scheduled-hint">
-        {t('AIGX 不支持在线编写脚本任务或导入脚本插件；任务插件需经插件中心审批安装。')}{' '}
+        {t('导入或编辑脚本只生成停用草稿：不安装、不审批、不运行，也不读取或导出任务参数与密钥；启用仍需插件中心审批。')}{' '}
         <Link to="/plugin-installations?kind=scheduled_task">{t('查看定时插件安装记录')}</Link>
       </p>
     </div>
