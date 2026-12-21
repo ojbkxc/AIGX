@@ -3913,3 +3913,52 @@ fn provider_bound_accounts_omit_legacy_channel_binding() {
     assert_eq!(legacy_value["channel_id"], "channel-a");
     assert_eq!(legacy_value["dispatch"]["channel_id"], "channel-a");
 }
+
+#[test]
+fn plugin_bound_create_uses_installed_evidence_with_empty_source_lock_kv() {
+    let dir = tempfile::tempdir().unwrap();
+    // Production shape: the offline KV source-lock list is empty because
+    // installed plugins come from catalog/upstream discovery.
+    let store = FileStore::open(dir.path().to_path_buf()).unwrap();
+    let registry = accounts(&store, dir.path());
+    let input = |channel: &str| CreateInput {
+        tenant_id: None,
+        channel_id: channel.to_owned(),
+        provider: "agent2api-wasm-atomcode".to_owned(),
+        source_lock: lock(),
+        pre_enroll_account_id: None,
+    };
+
+    // Without installed evidence the legacy paths still require the KV lock.
+    refusal(registry.create(input(""), ACTOR.into(), 1_000), is_evidence);
+    refusal(
+        registry.create_with_mapping_revision(input("channel-a"), None, ACTOR.into(), 1_000),
+        is_evidence,
+    );
+
+    // Direct plugin binding: API already verified the lock against installed
+    // install-record evidence, so the KV membership check is skipped.
+    let bound = registry
+        .create_plugin_bound(input(""), None, ACTOR.into(), 1_000)
+        .unwrap();
+    assert_eq!(bound.provider, "agent2api-wasm-atomcode");
+    assert_eq!(bound.channel_id, "");
+    assert_eq!(bound.source_lock, lock());
+    let reloaded = accounts(&store, dir.path());
+    let fetched = reloaded.get(&bound.id, 1_050).unwrap();
+    assert_eq!(fetched.provider, "agent2api-wasm-atomcode");
+    assert_eq!(fetched.channel_id, "");
+    assert_eq!(fetched.source_lock, lock());
+
+    // Same (pre_enroll, expected) gating as the legacy create path.
+    refusal(
+        registry.create_plugin_bound(input(""), Some(1), ACTOR.into(), 1_100),
+        is_input,
+    );
+    let mut with_pre_enroll = input("");
+    with_pre_enroll.pre_enroll_account_id = Some(uuid::Uuid::new_v4().to_string());
+    refusal(
+        registry.create_plugin_bound(with_pre_enroll, None, ACTOR.into(), 1_200),
+        is_input,
+    );
+}
