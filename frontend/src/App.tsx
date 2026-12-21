@@ -92,6 +92,8 @@ const MyOrders = lazyPage(() => import('./pages/MyOrders'));
 // 插件中心总览与兼容矩阵（P8）：统一状态与可行动下一步，独立于各模块操作页。
 const PluginInstallations = lazyPage(() => import('./pages/PluginInstallations'));
 const PluginTasks = lazyPage(() => import('./pages/PluginTasks'));
+// 独立定时任务页（A2A scheduled）：jobs/plugins 双 tab；/scheduled-tasks 由重定向改为本页。
+const ScheduledTasksPage = lazyPage(() => import('./pages/ScheduledTasksPage'));
 const PluginOverview = lazyPage(() => import('./pages/PluginOverview'));
 const PluginCompatibilityMatrix = lazyPage(() => import('./pages/PluginCompatibilityMatrix'));
 // 插件工作区（旧六类 rail 壳，用户反馈交互割裂）：仅保留为兼容重定向，不再渲染。
@@ -308,7 +310,8 @@ export default function App(): JSX.Element {
           <Route path="/limit" element={<Navigate to="/settings?tab=limit" replace />} />
           {/* 上游签到独立管理页，保留原签到书签。 */}
           <Route path="/checkin" element={<Navigate to="/channels/checkins" replace />} />
-          <Route path="/scheduled-tasks" element={<Navigate to={MAINTENANCE_SETTINGS_PATH} replace />} />
+          {/* 定时任务页（A2A scheduled）：任务实例 / 定时任务插件双 tab。 */}
+          <Route path="/scheduled-tasks" element={<AdminRoute><ScheduledTasksPage /></AdminRoute>} />
           {/* 系统诊断并入供应商页「健康」Tab（07 E.3：诊断三件套全部以渠道
               为粒度）；独立路由重定向防书签失效 */}
           <Route path="/diagnostics" element={<Navigate to="/channels?tab=health" replace />} />

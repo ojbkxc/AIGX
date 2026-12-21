@@ -1,0 +1,135 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TaskJob, TaskPlugin } from '../../../api/taskPlugins';
+
+const mocks = vi.hoisted(() => ({
+  listTaskPlugins: vi.fn(),
+  listTaskJobs: vi.fn(),
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (value: string, values?: Record<string, unknown>) => {
+      if (!values) return value;
+      return Object.entries(values).reduce((text, [key, item]) => text.replace(`{{${key}}}`, String(item)), value);
+    },
+    i18n: { language: 'zh' },
+  }),
+}));
+vi.mock('../../../api/taskPlugins', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../api/taskPlugins')>();
+  return { ...actual, listTaskPlugins: mocks.listTaskPlugins, listTaskJobs: mocks.listTaskJobs };
+});
+
+import ScheduledPane from './ScheduledPane';
+
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+const plugin = (overrides: Partial<TaskPlugin> & { id: string }): TaskPlugin => ({
+  name: overrides.id,
+  description: '',
+  version: '1.0.0',
+  icon: '',
+  defaultCron: '0 8 * * *',
+  defaultTimezone: 'Asia/Shanghai',
+  defaultTimeout: 60,
+  domains: [],
+  declaresNotify: false,
+  declaresCaptcha: false,
+  fields: [],
+  actions: [],
+  statusFields: [],
+  archiveSha256: 'aa',
+  moduleSha256: 'bb',
+  runtimeReady: true,
+  notifyChannel: '',
+  captchaChannel: '',
+  ...overrides,
+});
+
+const job = (overrides: Partial<TaskJob> & { id: string }): TaskJob => ({
+  pluginId: 'signin',
+  name: overrides.id,
+  cronExpression: '0 8 * * *',
+  timezone: 'Asia/Shanghai',
+  timeoutSeconds: 60,
+  enabled: true,
+  values: {},
+  savedSecrets: {},
+  statusSummary: {},
+  nextRunAt: 1700000000000,
+  lastRunAt: null,
+  lastStatus: 'success',
+  lastDurationMs: 120,
+  lastError: null,
+  createdAt: 1,
+  updatedAt: 2,
+  ...overrides,
+});
+
+const renderPane = (query?: string) => render(
+  <MemoryRouter>
+    <ScheduledPane query={query} />
+  </MemoryRouter>,
+);
+
+describe('ScheduledPane', () => {
+  it('renders real plugins and jobs, and filters by runtime readiness', async () => {
+    mocks.listTaskPlugins.mockResolvedValue([
+      plugin({ id: 'signin', name: '每日签到' }),
+      plugin({ id: 'broken', name: '坏插件', runtimeReady: false }),
+    ]);
+    mocks.listTaskJobs.mockResolvedValue([
+      job({ id: 'j1', name: '早间任务' }),
+      job({ id: 'j2', name: '停用任务', enabled: false, lastStatus: 'failed' }),
+    ]);
+    renderPane();
+
+    expect((await screen.findAllByText('每日签到')).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('早间任务')).toBeTruthy();
+    expect(screen.getByText('坏插件')).toBeTruthy();
+    expect(screen.getByText('任务插件 2')).toBeTruthy();
+    expect(screen.getByText('运行器已就绪 1')).toBeTruthy();
+    expect(screen.getByText('任务实例 2')).toBeTruthy();
+    expect(screen.getByText('已启用实例 1')).toBeTruthy();
+
+    const pluginRegion = () => screen.getByRole('region', { name: '任务插件' });
+    expect(within(pluginRegion()).getByText('每日签到')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '运行器未就绪' }));
+    await waitFor(() => expect(within(pluginRegion()).queryByText('每日签到')).toBeNull());
+    expect(within(pluginRegion()).getByText('坏插件')).toBeTruthy();
+    // 实例所属插件名仍如实显示（插件不在列表时也不隐藏实例）
+    expect(screen.getByText('早间任务')).toBeTruthy();
+  });
+
+  it('applies the shared query keyword', async () => {
+    mocks.listTaskPlugins.mockResolvedValue([plugin({ id: 'signin', name: '每日签到' })]);
+    mocks.listTaskJobs.mockResolvedValue([
+      job({ id: 'j1', name: '早间任务' }),
+      job({ id: 'j2', name: '晚间任务' }),
+    ]);
+    renderPane('晚间');
+
+    expect(await screen.findByText('晚间任务')).toBeTruthy();
+    expect(screen.queryByText('早间任务')).toBeNull();
+    // 插件行也按关键词过滤（“每日签到”不含“晚间”）
+    expect(within(screen.getByRole('region', { name: '任务插件' })).queryByText('每日签到')).toBeNull();
+  });
+
+  it('surfaces 503 as unavailable instead of an empty list', async () => {
+    mocks.listTaskPlugins.mockRejectedValue(Object.assign(new Error('off'), { status: 503 }));
+    mocks.listTaskJobs.mockResolvedValue([]);
+    renderPane();
+
+    expect(await screen.findByText('任务插件：当前部署未启用该接口。')).toBeTruthy();
+  });
+
+  it('shows an alert with status for non-503 failures', async () => {
+    mocks.listTaskPlugins.mockResolvedValue([]);
+    mocks.listTaskJobs.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
+    renderPane();
+
+    expect((await screen.findByRole('alert')).textContent).toBe('任务实例：读取失败（HTTP 500）。');
+  });
+});
