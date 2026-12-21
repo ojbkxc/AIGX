@@ -869,11 +869,37 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         )
         .route(
             "/api/task-plugins",
-            get(api::admin::plugin_catalog::task_jobs::list_plugins),
+            get(api::admin::plugin_catalog::task_jobs::list_plugins)
+                .post(api::admin::plugin_catalog::task_jobs::import_task_plugin),
         )
         .route(
             "/api/task-plugins/parse",
             post(api::admin::plugin_catalog::task_jobs::parse_script),
+        )
+        .route(
+            "/api/task-plugins/import",
+            post(api::admin::plugin_catalog::task_jobs::import_task_plugin),
+        )
+        .route(
+            "/api/task-plugins/:id",
+            put(api::admin::plugin_catalog::task_jobs::update_task_plugin)
+                .delete(api::admin::plugin_catalog::task_jobs::delete_task_plugin),
+        )
+        .route(
+            "/api/task-plugins/:id/draft",
+            get(api::admin::plugin_catalog::task_jobs::get_task_plugin_draft),
+        )
+        .route(
+            "/api/task-plugins/:id/export",
+            get(api::admin::plugin_catalog::task_jobs::export_task_plugin),
+        )
+        .route(
+            "/api/task-plugins/:id/versions/:version/activate",
+            post(api::admin::plugin_catalog::task_jobs::activate_task_plugin_version),
+        )
+        .route(
+            "/api/task-plugins/:id/versions/:version",
+            delete(api::admin::plugin_catalog::task_jobs::delete_task_plugin_version),
         )
         .route(
             "/api/task-jobs",
@@ -887,6 +913,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/task-jobs/cron-preview",
             post(api::admin::plugin_catalog::task_jobs::cron_preview),
+        )
+        .route(
+            "/api/task-jobs/template/validate",
+            post(api::admin::plugin_catalog::task_jobs::validate_job_template),
         )
         .route(
             "/api/task-jobs/:id",
@@ -915,6 +945,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/task-jobs/:id/runs",
             get(api::admin::plugin_catalog::task_jobs::list_runs)
                 .delete(api::admin::plugin_catalog::task_jobs::clear_runs),
+        )
+        .route(
+            "/api/task-jobs/:id/template",
+            get(api::admin::plugin_catalog::task_jobs::export_job_template),
         )
         .route(
             "/api/plugins/route-network",

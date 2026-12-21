@@ -292,6 +292,11 @@ pub(crate) struct TaskJobView {
     pub last_status: Option<String>,
     pub last_duration_ms: Option<i64>,
     pub last_error: Option<String>,
+    /// Failure classification of the latest non-action run (`cancelled`,
+    /// `timeout`, `task_failed`, `interrupted`, ...). Lets clients distinguish
+    /// 「已停止」(cancelled) from 「结果未知」(uncertain) without string matching.
+    #[serde(default)]
+    pub last_failure_code: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -338,7 +343,7 @@ fn split_script_header(raw: &str) -> Result<(Value, String), String> {
     Ok((meta, body))
 }
 
-fn valid_slug(id: &str) -> bool {
+pub(crate) fn valid_slug(id: &str) -> bool {
     let bytes = id.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 64

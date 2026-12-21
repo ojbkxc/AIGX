@@ -297,6 +297,7 @@ impl TaskStore {
             let last_status = previous.and_then(|rec| rec.view.last_status.clone());
             let last_duration_ms = previous.and_then(|rec| rec.view.last_duration_ms);
             let last_error = previous.and_then(|rec| rec.view.last_error.clone());
+            let last_failure_code = previous.and_then(|rec| rec.view.last_failure_code.clone());
             Ok(JobRecord {
                 view: TaskJobView {
                     id: job_id.clone(),
@@ -315,6 +316,7 @@ impl TaskStore {
                     last_status,
                     last_duration_ms,
                     last_error,
+                    last_failure_code,
                     created_at,
                     updated_at: now,
                 },
@@ -415,6 +417,7 @@ impl TaskStore {
                 last_status: None,
                 last_duration_ms: None,
                 last_error: None,
+                last_failure_code: None,
                 created_at: now,
                 updated_at: now,
             },
@@ -471,6 +474,7 @@ impl TaskStore {
                 record.view.last_status = Some("running".to_string());
                 record.view.last_duration_ms = None;
                 record.view.last_error = None;
+                record.view.last_failure_code = None;
                 record.view.updated_at = now;
                 Ok(record)
             });
@@ -533,6 +537,7 @@ impl TaskStore {
         let trigger = trigger_type.to_string();
         let status_owned = status.to_string();
         let error_for_job = truncated_error;
+        let failure_for_job = failure_code.map(str::to_string);
         let patch = status_patch.cloned();
         let storage = new_storage.cloned();
         let updated = self
@@ -545,6 +550,7 @@ impl TaskStore {
                     record.view.last_status = Some(status_owned);
                     record.view.last_duration_ms = Some(duration_ms);
                     record.view.last_error = error_for_job;
+                    record.view.last_failure_code = failure_for_job;
                 }
                 if let Some(patch) = &patch {
                     for (field, value) in patch {
@@ -700,6 +706,7 @@ impl TaskStore {
                 let mut dirty = false;
                 if record.view.last_status.as_deref() == Some("running") {
                     record.view.last_status = Some("uncertain".to_string());
+                    record.view.last_failure_code = Some("interrupted".to_string());
                     if record.view.last_error.is_none() {
                         record.view.last_error = Some(INTERRUPTED_MESSAGE.to_string());
                     }
