@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Badge, Button, Card, EmptyState, SkeletonList, Tabs } from '../../components/ui';
@@ -58,6 +59,10 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
   const pluginParam = params.get('plugin') ?? '';
   const accountId = params.get('account');
   const batchId = params.get('batch');
+  const detailHeading = useRef<HTMLHeadingElement | null>(null);
+  useEffect(() => {
+    if (accountId) detailHeading.current?.focus();
+  }, [accountId]);
 
   const update = (patch: Record<string, string | null>) => setParams(current => {
     const next = new URLSearchParams(current);
@@ -124,7 +129,7 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
               <nav aria-label={t('返回')} className="ck-detail-back">
                 <Link to={tab === 'center' ? '/channels/checkins' : `/channels/checkins?tab=${tab}`}>{t('返回签到中心')}</Link>
               </nav>
-              <h2>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
+              <h2 ref={detailHeading} tabIndex={-1}>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
               <PluginAccountCheckin key={selected.account_id + ':' + generation} accountId={selected.account_id} standalone
                 showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable} />
             </Card>

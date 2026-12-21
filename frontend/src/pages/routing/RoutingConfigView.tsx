@@ -204,7 +204,7 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
     const updated: RoutingProfile = { ...currentProfile, scope: next };
     if (layerSel === 'global') setProfiles({ ...profiles, global: updated });
     else if (modelKey != null) setModelProfile(modelKey, updated);
-    addToast(t('已将 {provider} 加入本层参与名单草稿，保存路由后生效', { provider }));
+    addToast(t('已将 {{provider}} 加入本层参与名单草稿，保存路由后生效', { provider }));
   };
 
   const renderCandidate = (c: RoutingQueueEntryItem, i: number): JSX.Element => (
@@ -404,7 +404,7 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
                           </span>
                         </div>
                         <div className="rt-scope-summary" role="status">
-                          {t('已加入 {n} 个提供商；排除 {m} 个。名单在右侧账号组卡片「更多」里维护。', {
+                          {t('已加入 {{n}} 个提供商；排除 {{m}} 个。名单在右侧账号组卡片「更多」里维护。', {
                             n: s.providers.length, m: s.disabled_providers.length,
                           })}
                           {s.providers.length >= ROUTING_CAPS.MAX_PROVIDERS ? (

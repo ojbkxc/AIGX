@@ -169,7 +169,7 @@ export default function ParallelRequestsPanel(): JSX.Element {
     return (
       <section className="rt-parallel-panel" aria-label={t('并发请求')}>
         <div className="rt-notice rt-notice-warn" role="alert">
-          <p>{t('无法读取并发请求配置：{error}', { error })}</p>
+          <p>{t('无法读取并发请求配置：{{error}}', { error })}</p>
           <Button variant="outline" size="sm" onClick={reloadAll}>{t('重试')}</Button>
         </div>
       </section>
@@ -276,7 +276,7 @@ export default function ParallelRequestsPanel(): JSX.Element {
       </div>
 
       <div className="rt-parallel-targets">
-        <h3>{t('启用范围（{n} 个）', { n: enabledCount })}</h3>
+        <h3>{t('启用范围（{{n}} 个）', { n: enabledCount })}</h3>
         {targets.length === 0 ? (
           <p className="form-hint">{t('当前没有可启用的模型或路由组（启用渠道需声明模型，或先建立路由组）。')}</p>
         ) : (

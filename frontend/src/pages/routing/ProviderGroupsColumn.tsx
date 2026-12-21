@@ -147,13 +147,13 @@ export default function ProviderGroupsColumn({
         }
       }
       if (failed.length) {
-        addToast(t('账号启停部分完成：成功 {ok} 个，失败 {fail} 个。{details}', {
+        addToast(t('账号启停部分完成：成功 {{ok}} 个，失败 {{fail}} 个。{{details}}', {
           ok: targets.length - failed.length, fail: failed.length, details: failed.join('；'),
         }), 'error');
       } else {
         addToast(enabled
-          ? t('已启用 {n} 个账号', { n: targets.length })
-          : t('已禁用 {n} 个账号', { n: targets.length }));
+          ? t('已启用 {{n}} 个账号', { n: targets.length })
+          : t('已禁用 {{n}} 个账号', { n: targets.length }));
       }
       setReload((x) => x + 1);
     } finally {
@@ -190,7 +190,7 @@ export default function ProviderGroupsColumn({
     <section className="routing-groups-column" data-route-scroll aria-label={t('账号组')}>
       <div className="routing-column-head">
         <b>{t('账号组')}</b>
-        <span>{t('{n} 个账号启用', { n: enabledTotal })}</span>
+        <span>{t('{{n}} 个账号启用', { n: enabledTotal })}</span>
         <div className="right">
           <Button variant="outline" size="sm" disabled={!expandable || Boolean(query)}
             onClick={() => setOpen(Object.fromEntries(searched.map((g) => [g.provider, !allOpen])))}>
@@ -262,7 +262,7 @@ export default function ProviderGroupsColumn({
 
       {error ? (
         <div className="rt-notice rt-notice-warn" role="alert">
-          <p>{t('无法读取账号组：{error}', { error })}</p>
+          <p>{t('无法读取账号组：{{error}}', { error })}</p>
           <Button variant="outline" size="sm" onClick={() => setReload((x) => x + 1)}>{t('重试')}</Button>
         </div>
       ) : null}
@@ -305,11 +305,11 @@ export default function ProviderGroupsColumn({
           />
         ))}
         {pending.size > 0 ? (
-          <p className="routing-groups-hint" role="status">{t('正在保存 {n} 个账号的启停…', { n: pending.size })}</p>
+          <p className="routing-groups-hint" role="status">{t('正在保存 {{n}} 个账号的启停…', { n: pending.size })}</p>
         ) : null}
       </div>
       <p className="routing-groups-hint">
-        {t('共 {n} 个账号（{m} 个提供商）；启停立即生效，与「渠道」页同步。', { n: totalAccounts, m: groups.length })}
+        {t('共 {{n}} 个账号（{{m}} 个提供商）；启停立即生效，与「渠道」页同步。', { n: totalAccounts, m: groups.length })}
       </p>
     </section>
   );

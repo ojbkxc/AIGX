@@ -88,8 +88,8 @@ export function RoutingProviderCard({
   const allEnabled = group.enabledCount === group.total;
   const noneEnabled = group.enabledCount === 0;
   const summary = allEnabled
-    ? t('{n} 个账号启用', { n: group.enabledCount })
-    : t('{selected} / {total} 个账号启用', { selected: group.enabledCount, total: group.total });
+    ? t('{{n}} 个账号启用', { n: group.enabledCount })
+    : t('{{selected}} / {{total}} 个账号启用', { selected: group.enabledCount, total: group.total });
   const [orderHint, setOrderHint] = useState(false);
   const matchedRow = (row: RouteChannelRow): boolean =>
     !query || row.name.toLowerCase().includes(query) || row.id.toLowerCase().includes(query) || name.toLowerCase().includes(query);
@@ -108,7 +108,7 @@ export function RoutingProviderCard({
           className="rt-config-grip"
           disabled={locked}
           title={t('拖动调整顺序（仅影响查看顺序，不改变选路）')}
-          aria-label={t('拖动调整 {name} 的显示顺序', { name })}
+          aria-label={t('拖动调整 {{name}} 的显示顺序', { name })}
           onClick={() => setOrderHint(true)}
         >
           <GripVertical size={14} />
@@ -132,7 +132,7 @@ export function RoutingProviderCard({
           checked={group.enabledCount > 0}
           onChange={onToggleGroup}
           disabled={locked}
-          ariaLabel={t('启用 {provider} 的账号', { provider: name })}
+          ariaLabel={t('启用 {{provider}} 的账号', { provider: name })}
           title={allEnabled ? t('禁用全部账号') : t('启用全部账号')}
         />
         <RoutingActions
@@ -155,7 +155,7 @@ export function RoutingProviderCard({
         {onBalanceSortChange && balanceSort !== undefined ? (
           <select
             className="form-input rt-consumption-select"
-            aria-label={t('{provider} 消耗顺序', { provider: name })}
+            aria-label={t('{{provider}} 消耗顺序', { provider: name })}
             value={balanceSort}
             disabled={locked}
             onChange={(e) => onBalanceSortChange(e.target.value as '' | 'high' | 'low')}
@@ -193,7 +193,7 @@ export function RoutingProviderCard({
                 checked={row.enabled}
                 onChange={() => onToggle(row)}
                 disabled={locked}
-                ariaLabel={t('{name} 启用', { name: row.name })}
+                ariaLabel={t('{{name}} 启用', { name: row.name })}
                 title={row.enabled ? t('禁用此账号') : t('启用此账号')}
               />
               <span className="rt-provider-row-name">
@@ -220,7 +220,7 @@ export function RoutingProviderCard({
           <div className="rt-provider-foot">
             {onOpenChannels ? (
               <button type="button" className="rt-link-btn" onClick={onOpenChannels}>
-                {t('在「渠道」页管理 {n} 个账号', { n: group.total })}
+                {t('在「渠道」页管理 {{n}} 个账号', { n: group.total })}
               </button>
             ) : null}
             {onJoinScope ? (
