@@ -96,7 +96,7 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
 
   await page.goto('/channels?tab=provider-accounts');
   await expect(page.getByText(accountId)).toBeVisible();
-  await page.getByRole('button', { name: '授权登录' }).click();
+  await page.locator('.pa-row-actions').getByRole('button', { name: '登录', exact: true }).click();
   const start = page.getByRole('button', { name: '开始登录', exact: true });
   await expect(start).toBeVisible();
   expect(writes).toHaveLength(0);
@@ -112,7 +112,7 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
   await expect(page.getByText('Approve the device manually, then check again')).toBeVisible();
   await page.getByRole('button', { name: '继续检查', exact: true }).click();
   await expect(page.getByText('授权登录已完成，服务端凭据已保存。')).toBeVisible();
-  await expect(page.getByTestId('plugin-provider-account-results').getByText('已授权')).toBeVisible();
+  await expect(page.locator(`.pa-row[data-account-id="${accountId}"]`).getByText('已授权')).toBeVisible();
   await page.getByRole('button', { name: '续期', exact: true }).click();
   await expect(page.getByText('账号授权已续期，服务端凭据版本已更新。')).toBeVisible();
   expect(writes).toEqual([
@@ -178,77 +178,62 @@ test('cancels a login session and reports the unavailable runner blocker honestl
 
   await page.goto('/channels?tab=provider-accounts');
   await expect(page.getByText('Open the upstream page manually.')).toBeVisible();
-  await page.getByRole('button', { name: '取消登录', exact: true }).click();
+  await page.getByRole('region', { name: '登录提示' }).getByRole('button', { name: '取消登录', exact: true }).click();
   await expect(page.getByText('登录会话已取消。')).toBeVisible();
   await expect(page.getByRole('button', { name: '提交', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: '授权登录', exact: true }).click();
+  await page.locator('.pa-row-actions').getByRole('button', { name: '登录', exact: true }).click();
   const start = page.getByRole('button', { name: '开始登录', exact: true });
   await expect(start).toBeVisible();
   expect(writes).toHaveLength(1);
   await start.click();
-  await expect(page.getByText('运行器尚未就绪，无法开始授权登录。')).toBeVisible();
-  await expect(page.getByTestId('plugin-provider-account-results').getByText('待登录')).toBeVisible();
+  await expect(page.getByText('运行器尚未就绪，无法完成该操作。')).toBeVisible();
+  await expect(page.locator(`.pa-row[data-account-id="${accountId}"]`).getByText('待登录')).toBeVisible();
   expect(writes).toEqual([
     { path: `${root}/${accountId}/sessions/${sessionId}/cancel`, body: { expected_revision: 1 } },
     { path: `${root}/${accountId}/login`, body: { expected_revision: 1, method_index: 0 } },
   ]);
 });
 
-test('account cards show unlinked state and load catalog summaries on demand', async ({ page }) => {
+test('account cards show unlinked state and link a catalog from the row action', async ({ page }) => {
   await loginAsAdmin(page);
   const catalogId = '00000000-0000-4000-8000-000000000031';
   const linkedAccountId = '00000000-0000-4000-8000-000000000032';
   const linkedAccount = {
-    ...activeAccount, id: linkedAccountId, pre_enroll_account_id: catalogId,
-    dispatch: { ...activeAccount.dispatch, account_id: linkedAccountId },
+    ...activeAccount, id: linkedAccountId, status: 'active', pre_enroll_account_id: catalogId,
+    dispatch: { ...activeAccount.dispatch, account_id: linkedAccountId, eligible: true, reason: 'eligible' },
   };
-  const catalogPath = `/api/plugins/accounts/pre-enrollments/${catalogId}/catalog`;
-  let catalogRequests = 0;
-  let mode: 'published' | 'empty' | 'conflict' = 'published';
+  let linked: Record<string, unknown> = baseAccount;
+  const catalogRequests: string[] = [];
   await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?$/, route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (request.method() === 'GET' && path === root) {
-      return route.fulfill({ json: { success: true, data: { accounts: [baseAccount, linkedAccount] } } });
+      return route.fulfill({ json: { success: true, data: { accounts: [linked, linkedAccount] } } });
+    }
+    if (request.method() === 'POST' && path === `${root}/${accountId}/catalog/link`) {
+      linked = { ...baseAccount, pre_enroll_account_id: catalogId };
+      return route.fulfill({ json: { success: true, data: { account: linked } } });
     }
     return route.fulfill({ status: 500, json: { success: false } });
   });
-  await page.route(`**${catalogPath}`, route => {
-    catalogRequests += 1;
-    if (mode === 'conflict') return route.fulfill({ status: 409, json: { success: false, error: 'secret-conflict' } });
-    if (mode === 'empty') {
-      return route.fulfill({ json: { success: true, data: { catalog: {
-        account_id: catalogId, catalog_revision: 0, model_ids: [], state: 'not_staged',
-        approved_model_ids: [], approved_aliases: [], published: false, customer_visible: false,
-        route_eligible: false, published_models: [], publication_blockers: ['not_staged'],
-      } } } });
-    }
-    return route.fulfill({ json: { success: true, data: { catalog: {
-      account_id: catalogId, catalog_revision: 3, model_ids: ['m1', 'm2'], state: 'approved',
-      approved_model_ids: ['m1'], approved_aliases: [{ alias: 'pub1', model_id: 'm1' }],
-      published: true, customer_visible: true, route_eligible: true,
-      published_models: [{ public_model: 'pub1', model_id: 'm1', account_id: catalogId }],
-      publication_blockers: [],
-    } } } });
+  await page.route('**/api/plugins/accounts/pre-enrollments/*/catalog', route => {
+    catalogRequests.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 500, json: { success: false } });
   });
+
   await page.goto('/channels?tab=provider-accounts');
-  await expect(page.getByText('未关联模型目录')).toBeVisible();
-  expect(catalogRequests).toBe(0);
-  await page.getByRole('button', { name: '读取模型目录摘要' }).click();
-  expect(catalogRequests).toBe(1);
-  const linkedRow = page.locator('li').filter({ hasText: linkedAccountId });
-  await expect(linkedRow.getByText('已审核', { exact: true })).toBeVisible();
-  await expect(linkedRow.locator('.plugin-provider-catalog-summary dl')).toContainText('公开别名：1');
-  await expect(linkedRow.getByRole('link', { name: 'pub1', exact: true })).toHaveAttribute(
-    'href', `/routing?tab=plugins&model=pub1&fromCatalog=${catalogId}`);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(linkedRow.getByRole('button', { name: '刷新目录摘要' })).toBeVisible();
-  mode = 'empty';
-  await linkedRow.getByRole('button', { name: '刷新目录摘要' }).click();
-  await expect(linkedRow.getByText('尚未暂存模型草稿。')).toBeVisible();
-  await expect(linkedRow.getByText('尚未暂存', { exact: true })).toBeVisible();
-  mode = 'conflict';
-  await linkedRow.getByRole('button', { name: '刷新目录摘要' }).click();
-  await expect(linkedRow.getByText('预登记账号已撤销或状态已变化，无法读取模型目录。')).toBeVisible();
-  expect(await page.content()).not.toContain('secret-conflict');
+  const unlinkedRow = page.locator(`.pa-row[data-account-id="${accountId}"]`);
+  await expect(unlinkedRow.getByText('未关联')).toBeVisible();
+  // 新页不做目录摘要的预读：首屏只读列表本身。
+  expect(catalogRequests).toEqual([]);
+  await unlinkedRow.getByRole('button', { name: '创建模型目录' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: '创建并关联模型目录' })).toBeVisible();
+  await dialog.getByRole('button', { name: '创建并关联模型目录' }).click();
+  await expect(page.getByText('已关联新的私有模型目录，未发布模型。')).toBeVisible();
+
+  const linkedRow = page.locator(`.pa-row[data-account-id="${linkedAccountId}"]`);
+  await expect(linkedRow.getByRole('link', { name: '查看审核模型' })).toHaveAttribute(
+    'href', `/channels?tab=plugin-accounts&account=${catalogId}&fromProvider=${linkedAccountId}`);
+  expect(catalogRequests).toEqual([]);
 });
