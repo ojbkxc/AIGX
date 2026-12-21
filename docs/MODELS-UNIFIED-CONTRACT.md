@@ -93,7 +93,7 @@
 | `POST .../catalog/sync` | 旧版 sync（保留旧 dialect）。 |
 | `POST .../catalog/validate` | 经插件运行时做隔离验收并记录（`validation_missing` 的前置）。 |
 | `POST .../revoke` | 撤销预登记账号。 |
-| `GET /api/plugins/route-network`、`GET /api/plugins/route-preview`、`PUT /api/plugins/route-channels/:id`（+ `preview`/`history`/`rollback`） | 路由渠道/成员与预检；与统一目录使用同一 `route_eligibility`。 |
+| `GET /api/plugins/route-network`、`GET /api/plugins/route-preview`、`PUT /api/plugins/route-channels/:id`（+ `preview`/`history`/`rollback`） | 路由渠道/成员与预检；与统一目录使用同一 `route_eligibility`。`POST /api/plugins/route-channels/:id/preview` 已返回 `changed_models[]`（受影响公开别名、`before_eligible_count`/`after_eligible_count`、`lost_last_eligible_plugin_route` 是否断供、剩余 `candidates`）与 `impact_token`，供「移除来源前显示受影响别名/剩余线路/是否断供」使用。 |
 | `POST /api/models/test` | **扩展**：新增可选 `account_id`、`model_id`、`public_model`（见 §5）。 |
 
 **`inspect` 与 `refresh` 是两件事**：`inspect` 只读声明供人核对；`refresh` 会取远端并写草稿（`origin=plugin_sync`）。
@@ -109,7 +109,8 @@ Query：`key_id`（API Key 内部 id，可选）→ 404 `"API key not found"`；
 响应 `{success:true,data:{route_version,runner_ready,accounts[],aliases[]}}`：
 
 `accounts[]`：
-`account_id, instance_id, provider, provider_label?, plugin_version, target, source_lock, account_revision, account_status("pre_enrolled"|"revoked"), provider_account_id?, provider_account_status?, account_label?, tenant_id?, dispatch_eligible?, catalog_revision, catalog_state("not_staged"|"draft"|"approved"|"revoked"), origin("manual_staging"|"plugin_sync"), sync_state("manual"|"fresh"|"stale"), sync_error?, staged_models[], audited_model_ids[], approved_aliases[], published, published_models[], publication_blockers[], route_available, models[], source{kind:"plugin_account",account_id,provider,plugin_version,target,source_id?,source_label?}`
+`account_id, instance_id, provider, provider_label?, plugin_version, target, source_lock, account_revision, account_status("pre_enrolled"|"revoked"), provider_account_id?, provider_account_status?, account_label?, tenant_id?, dispatch_eligible?, catalog_revision, catalog_state("not_staged"|"draft"|"approved"|"revoked"), origin("manual_staging"|"plugin_sync"), sync_state("manual"|"fresh"|"stale"), sync_error?, staged_models[], audited_model_ids[], approved_aliases[], published, published_snapshot?{account_revision,catalog_revision,route_version,model_ids[],aliases[]}, published_models[], publication_blockers[], route_available, models[], source{kind:"plugin_account",account_id,provider,plugin_version,target,source_id?,source_label?}`
+- `published_snapshot` = 当前**生效的发布快照版本**（`publication_live` 命中的快照；派发绑定即以此为准确认），无生效发布时不出现。
 
 `models[]`：
 `model_key, account_id, provider, model_id, catalog_revision, origin, audited, aliases[], published, published_aliases[], route_available, reason_code, publication_blockers[], source{...}`
@@ -193,6 +194,9 @@ Query：`key_id`（API Key 内部 id，可选）→ 404 `"API key not found"`；
 - 不新增独立的「模型管理专用写接口」；写操作仍走 `account_registry` 既有端点（避免双写源）。
 - 不在 `account-catalog` 内返回余额付费能力（`user_balance_allows_call`）诊断（见 §3.2 已知差异）。
 - `POST /api/models/test/batch` 仅插件账号路径；普通渠道批量由既有单测接口并行完成。
+- 「移除来源」（`change action=unpublish`）没有独立 dry-run 预览端点：渠道成员禁用/移除可用 `route-channels/:id/preview` 预演；下架后的影响以 `GET /api/plugins/account-catalog` 的真实 `route_available`/`reason_code` 与 `sources` 为准。
+- 同名来源的协议/能力兼容性不在候选层静默过滤：插件绑定当前只声明模型 ID，`PluginBridge` 仅支持 chat_completions，非 chat 请求到插件桥会以 `Unsupported` 跳过（不静默成功）；`POST /api/models/test` 账号路径对其他协议直接 400。计价按公开别名唯一一行，不存在多来源串价。
+- 已有客户调用名的兼容迁移/「不能普通编辑覆盖」不在本波范围（未新增迁移工具）。
 - `websocket` 协议不在此扩展内（`chat_completions` 之外仅保留既有普通渠道协议）。
 - 未修改前端；消费方（plugins-page #25）按本文字段读取。
 - 未在本地编译 Rust（按本波纪律由 GitHub CI 跑 fmt/clippy/test）；本机已跑 `cargo fmt --all` 与 `python tools/extract_routes.py .`（ROUTE-GATE OK）。

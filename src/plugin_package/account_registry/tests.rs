@@ -1579,6 +1579,7 @@ fn unified_catalog_view_separates_audit_publication_and_route_state() {
         assert!(!account.route_available);
         assert!(!account.published);
         assert!(account.published_models.is_empty());
+        assert!(account.published_snapshot.is_none());
         assert_eq!(account.source.kind, "plugin_account");
         assert_eq!(account.source.account_id, account.account_id);
         assert_eq!(account.source.provider, PLUGIN_ID);
@@ -1658,6 +1659,13 @@ fn unified_catalog_view_separates_audit_publication_and_route_state() {
 
     let row_a = catalog_account_row(&published, &a.id);
     assert!(row_a.published && row_a.route_available);
+    let snapshot_a = row_a.published_snapshot.as_ref().unwrap();
+    assert_eq!(snapshot_a.account_revision, 1);
+    assert_eq!(snapshot_a.catalog_revision, 3);
+    assert_eq!(snapshot_a.route_version, published.route_version);
+    assert_eq!(snapshot_a.model_ids, vec!["shared".to_string()]);
+    assert_eq!(snapshot_a.aliases.len(), 1);
+    assert_eq!(snapshot_a.aliases[0].alias, "shared-public");
     assert_eq!(row_a.published_models.len(), 1);
     assert_eq!(row_a.published_models[0].public_model, "shared-public");
     assert!(row_a.models[0].published && row_a.models[0].route_available);
@@ -1668,6 +1676,7 @@ fn unified_catalog_view_separates_audit_publication_and_route_state() {
     );
     let row_b = catalog_account_row(&published, &b.id);
     assert!(!row_b.published && !row_b.route_available);
+    assert!(row_b.published_snapshot.is_none());
     assert!(row_b.models[0].audited);
     assert!(!row_b.models[0].published && !row_b.models[0].route_available);
     assert_eq!(row_b.models[0].reason_code, "publication_blocked");
@@ -1772,6 +1781,7 @@ fn unified_catalog_view_separates_audit_publication_and_route_state() {
     assert_eq!(row_a.account_status, "revoked");
     assert!(!row_a.published && !row_a.route_available);
     assert!(row_a.published_models.is_empty());
+    assert!(row_a.published_snapshot.is_none());
     assert_eq!(row_a.models[0].reason_code, "account_revoked");
     let source_a = revoked.aliases[0]
         .sources

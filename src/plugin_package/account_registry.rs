@@ -560,6 +560,17 @@ pub(crate) struct AccountCatalogAliasView {
     pub(crate) customer_reason_code: Option<&'static str>,
 }
 
+/// Live publication snapshot version: the exact account/catalog/route
+/// revisions dispatch binds for this account.
+#[derive(Clone, Serialize)]
+pub(crate) struct AccountCatalogPublishedSnapshot {
+    pub(crate) account_revision: u64,
+    pub(crate) catalog_revision: u16,
+    pub(crate) route_version: u64,
+    pub(crate) model_ids: Vec<String>,
+    pub(crate) aliases: Vec<AliasBinding>,
+}
+
 #[derive(Serialize)]
 pub(crate) struct AccountCatalogAccountView {
     pub(crate) account_id: String,
@@ -591,6 +602,10 @@ pub(crate) struct AccountCatalogAccountView {
     pub(crate) audited_model_ids: Vec<String>,
     pub(crate) approved_aliases: Vec<AliasBinding>,
     pub(crate) published: bool,
+    /// Exact live publication snapshot (what dispatch currently binds);
+    /// absent when the account has no live publication.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) published_snapshot: Option<AccountCatalogPublishedSnapshot>,
     pub(crate) published_models: Vec<PublishedModelView>,
     pub(crate) publication_blockers: Vec<&'static str>,
     pub(crate) route_available: bool,
@@ -1726,6 +1741,15 @@ impl<'a> Registry<'a> {
                 Status::PreEnrolled => "pre_enrolled",
                 Status::Revoked => "revoked",
             };
+            let published_snapshot = book.publication_live(&account.id).map(|published| {
+                AccountCatalogPublishedSnapshot {
+                    account_revision: published.account_revision,
+                    catalog_revision: published.catalog_revision,
+                    route_version: published.route_version,
+                    model_ids: published.model_ids.clone(),
+                    aliases: published.aliases.clone(),
+                }
+            });
             accounts.push(AccountCatalogAccountView {
                 account_id: account.id.clone(),
                 instance_id: account.instance_id.clone(),
@@ -1750,6 +1774,7 @@ impl<'a> Registry<'a> {
                 audited_model_ids: catalog.approved_model_ids.clone(),
                 approved_aliases: catalog.approved_aliases.clone(),
                 published: catalog.published,
+                published_snapshot,
                 published_models: catalog.published_models.clone(),
                 publication_blockers: catalog.publication_blockers.clone(),
                 route_available: catalog.route_eligible,
