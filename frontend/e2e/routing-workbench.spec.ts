@@ -1,24 +1,37 @@
 import { test, expect, loginAsAdmin } from './fixtures';
 
+/** 渠道桩（右列「账号组」= 渠道按 channel_type 分组；路由页不写渠道/路由）。 */
+const channel = (id: string, name: string, channelType: string, over: Record<string, unknown> = {}) => ({
+  id, name, channel_type: channelType, status: 'enabled', priority: 1, weight: 1,
+  models: [], ...over,
+});
+
 test.describe('路由工作台', () => {
-  test('桌面左边选范围、右边先显示当前编辑器，次要工具默认折叠', async ({ page }) => {
+  test('桌面左边选范围、中间显示当前编辑器、右列账号组常驻，次要工具默认折叠', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 950 });
     await loginAsAdmin(page);
     await page.goto('/routing');
     const rail = page.getByRole('navigation', { name: '路由分区' });
-    const editor = page.getByRole('region', { name: '分层档案' });
+    const editor = page.getByRole('tabpanel', { name: '路由配置' });
     await expect(editor.getByRole('heading', { name: '全局默认', exact: true })).toBeVisible();
-    await expect(editor.getByText('关系图展示路由组和模型成员，不代表真实请求路径。')).toBeVisible();
+    // 关系图（右列账号组）默认显示：图例三句取自 RoutingCanvasLayout。
+    await expect(editor.getByText('实线：配置中参与，不代表实时命中')).toBeVisible();
+    await expect(editor.getByText('连线只展示已配置或正在编辑的成员。')).toBeVisible();
+    const config = editor.locator('.routing-config-column');
     const railBox = await rail.boundingBox();
-    const editorBox = await editor.boundingBox();
+    const configBox = await config.boundingBox();
     expect(railBox).not.toBeNull();
-    expect(editorBox).not.toBeNull();
-    expect(editorBox!.x).toBeGreaterThanOrEqual(railBox!.x + railBox!.width);
-    await expect(editor.getByRole('button', { name: '保存档案' })).toBeVisible();
+    expect(configBox).not.toBeNull();
+    expect(configBox!.x).toBeGreaterThanOrEqual(railBox!.x + railBox!.width);
+    // 主操作是「保存路由」；档案工具 / 基础策略 / 候选预演默认折叠。
+    await expect(editor.getByRole('button', { name: '保存路由' })).toBeVisible();
     await expect(editor.getByRole('button', { name: '复制 JSON' })).toBeHidden();
     await editor.getByText('档案工具', { exact: true }).click();
     await expect(editor.getByRole('button', { name: '复制 JSON' })).toBeVisible();
-    await expect(page.locator('.rt-workspace-base')).not.toHaveAttribute('open', '');
+    const base = editor.locator('.rt-workspace-base');
+    expect(await base.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+    const forecast = editor.getByRole('region', { name: '已保存配置的候选预演' });
+    await expect(forecast.getByRole('textbox', { name: /输入模型名/ })).toBeHidden();
   });
 
   test('明暗主题都可以在窄屏手动预演，结果不声称保证选中', async ({ page }, info) => {
@@ -39,14 +52,17 @@ test.describe('路由工作台', () => {
     });
     await page.goto('/routing');
     const forecast = page.getByRole('region', { name: '已保存配置的候选预演' });
+    // 预演区块默认折叠：展开后才读取/预演，且先告知只读与不保证实际结果。
+    await forecast.locator('summary').click();
     await expect(forecast.getByText(/不包含草稿、不发送上游请求/)).toBeVisible();
+    await expect(forecast.getByText(/也不保证下次实际结果/)).toBeVisible();
     expect(requests).toBe(0);
     const model = forecast.getByRole('textbox', { name: /输入模型名/ });
     await model.fill('example/model');
     await model.press('Enter');
     await expect(forecast.getByText('示例渠道', { exact: true })).toBeVisible();
     expect(requests).toBe(1);
-    await expect(forecast.getByText(/静态排序为准/)).toBeVisible();
+    await expect(forecast.getByText(/也不保证下次实际结果/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await model.fill('other');
     await expect(forecast.getByText('示例渠道', { exact: true })).toBeHidden();
@@ -57,13 +73,13 @@ test.describe('路由工作台', () => {
     await loginAsAdmin(page);
     await page.goto('/routing');
     const rail = page.getByRole('navigation', { name: '路由分区' });
-    const editor = page.getByRole('region', { name: '分层档案' });
+    const editor = page.getByRole('tabpanel', { name: '路由配置' });
     await rail.getByRole('button', { name: '展开路由菜单' }).click();
     await expect(rail.getByRole('button', { name: '全局默认' })).toBeVisible();
     await rail.getByRole('button', { name: '收起路由菜单' }).click();
     await expect(rail.getByRole('button', { name: '展开路由菜单' })).toBeVisible();
     await expect(rail.getByRole('button', { name: '全局默认' })).toBeHidden();
-    await expect(editor.getByRole('heading', { name: '全局默认', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '全局默认', exact: true })).toBeVisible();
 
     const config = page.getByRole('tab', { name: '路由配置' });
     await config.focus();
@@ -73,117 +89,118 @@ test.describe('路由工作台', () => {
     await expect(editor).toBeHidden();
     await page.getByRole('tab', { name: '请求回放' }).press('Home');
     await expect(config).toBeFocused();
-    await expect(editor).toBeVisible();
+    await expect(editor.getByRole('heading', { name: '全局默认', exact: true })).toBeVisible();
   });
 });
 
-test('关系图模型筛选保留真实成员槽位，键盘可操作且不写路由', async ({ page }, info) => {
+test('账号组模型筛选支持键盘操作、只筛右列且不写路由', async ({ page }, info) => {
   const width = info.project.name === 'mobile' ? 390 : 1440;
   await page.setViewportSize({ width, height: 844 });
   await loginAsAdmin(page);
   const writes: string[] = [];
   const forecasts: string[] = [];
   page.on('request', (request) => {
-    if (new URL(request.url()).pathname === '/api/routing/queue') forecasts.push(request.url());
-    if (/\/api\/routing(\/|$)/.test(new URL(request.url()).pathname)
-      && !['GET', 'HEAD'].includes(request.method())) writes.push(request.url());
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/routing/queue') forecasts.push(request.url());
+    if (/\/api\/routing(\/|$)/.test(path) && !['GET', 'HEAD'].includes(request.method())) writes.push(request.url());
   });
   await page.route('**/api/routing', route => route.fulfill({ json: {
     revision: 'r1', strategy: 'weighted', sticky: 'auto', enabled: true,
-    profiles: {
-      global: { default_group: 'first' }, models: {}, groups: [
-        { id: 'first', name: '第一个组', model: '', members: [
-          { provider: 'upstream-a', model: 'model-alpha', included: true },
-          { provider: 'upstream-b', model: 'model-beta', included: true },
-          { provider: 'upstream-c', model: 'model-beta', included: false },
-        ] },
-        { id: 'second', name: '第二个组', model: '', members: [
-          { provider: 'upstream-c', model: 'model-alpha', included: true },
-        ] },
-      ],
-    },
+    profiles: { global: { default_group: 'first' }, models: {}, groups: [] },
   } }));
+  await page.route('**/api/channels', route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({ json: { success: true, total: 3, data: [
+      channel('ch-a', 'alpha-channel', 'provider-a', { models: ['model-alpha'] }),
+      channel('ch-b', 'beta-channel', 'provider-b', { models: ['model-beta'], priority: 2 }),
+      channel('ch-c', 'beta-two', 'provider-b', { models: ['model-beta'], priority: 3, status: 'disabled' }),
+    ] } });
+  });
   await page.goto('/routing');
+  const groups = page.locator('.routing-groups-column');
+  await expect(groups.locator('[data-route-node]')).toHaveCount(2);
   const select = page.getByRole('combobox', { name: '筛选模型', exact: true });
+  await expect(select).toBeVisible();
+  // 关系图可折叠：隐藏时账号组列不渲染、模型筛选随之消失；再显示回来。
+  await page.getByRole('button', { name: '路由关系图' }).click();
   await expect(select).toHaveCount(0);
   await page.getByRole('button', { name: '路由关系图' }).click();
   await expect(select).toBeVisible();
-  const graph = page.locator('.routing-groups-column');
-  await expect(graph.locator('[data-route-node]')).toHaveCount(2);
   await select.focus();
   await select.press('End');
   await expect(select).toHaveValue('model-beta');
   await expect(select).toBeFocused();
-  await expect(graph.locator('[data-route-node]')).toHaveCount(1);
-  await expect(graph.getByText('显示 2 个 · 1 个参与')).toBeVisible();
-  await expect(graph.locator('[data-route-account="first:0"]')).toHaveCount(0);
-  await expect(graph.locator('[data-route-account="first:1"]')).toHaveCount(1);
-  await expect(graph.locator('[data-route-account="first:2"]')).toHaveCount(1);
-  await expect(page.getByRole('button', { name: '保存档案' })).toBeDisabled();
-  await graph.getByRole('button', { name: '查看路由预演' }).click();
-  const forecast = page.getByRole('region', { name: '已保存配置的候选预演' });
-  const model = forecast.getByRole('textbox', { name: /输入模型名/ });
-  await expect(model).toHaveValue('model-beta');
-  await expect(model).toBeFocused();
+  await expect(groups.locator('[data-route-node]')).toHaveCount(1);
+  await expect(groups.locator('[data-route-node="provider-b"]')).toBeVisible();
+  await expect(groups.locator('[data-route-node="provider-a"]')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '保存路由' })).toBeDisabled();
   expect(forecasts).toEqual([]);
+  expect(writes).toEqual([]);
   await select.press('Home');
   await expect(select).toHaveValue('');
-  await expect(graph.locator('[data-route-node]')).toHaveCount(2);
+  await expect(groups.locator('[data-route-node]')).toHaveCount(2);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   expect(writes).toEqual([]);
 });
 
-test('关系图成员卡支持折叠、草稿参与和排序，不会自动保存', async ({ page, isMobile }) => {
+test('账号组卡支持折叠、加入参与名单草稿与查看顺序调整，不会自动保存', async ({ page }) => {
   await loginAsAdmin(page);
   const writes: string[] = [];
   page.on('request', request => {
-    if (/\/api\/routing(\/|$)/.test(new URL(request.url()).pathname)
-      && !['GET', 'HEAD'].includes(request.method())) writes.push(request.url());
+    const path = new URL(request.url()).pathname;
+    if ((/\/api\/routing(\/|$)/.test(path) || /\/api\/channels\//.test(path))
+      && !['GET', 'HEAD'].includes(request.method())) writes.push(request.method() + ' ' + path);
   });
   await page.route('**/api/routing', route => route.fulfill({ json: {
     revision: 'r1', strategy: 'weighted', sticky: 'auto', enabled: true,
-    profiles: { global: { default_group: 'g' }, models: {}, groups: [
-      { id: 'g', name: '测试模型组', model: '', strategy: 'order', members: [
-        { provider: 'one', model: 'alpha', included: true },
-        { provider: 'two', model: 'excluded', included: false },
-        { provider: 'three', model: 'beta', included: true },
-      ] },
-    ] },
+    profiles: { global: {}, models: {}, groups: [] },
   } }));
+  await page.route('**/api/channels', route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({ json: { success: true, total: 3, data: [
+      channel('a1', 'alpha', 'one', { models: ['alpha'] }),
+      channel('a2', 'alpha-two', 'one', { models: ['alpha'], priority: 2 }),
+      channel('b1', 'beta', 'two', { models: ['beta'], priority: 3, status: 'disabled' }),
+    ] } });
+  });
   await page.goto('/routing');
-  await page.getByRole('button', { name: '路由关系图' }).click();
   const graph = page.locator('.routing-groups-column');
-  const expand = graph.getByRole('button', { name: '测试模型组', exact: true });
-  await expand.click();
-  await expect(expand).toHaveAttribute('aria-expanded', 'false');
-  await expect(graph.locator('[data-route-account]')).toHaveCount(0);
-  await expand.click();
-  await expect(graph.locator('[data-route-account="g:0"]')).toContainText('alpha');
-  const beta = graph.getByRole('button', { name: '调整 three · beta 的草稿顺序' });
-  await beta.press('Alt+ArrowUp');
-  await expect(graph.locator('[data-route-account="g:0"]')).toContainText('beta');
-  await expect(graph.locator('[data-route-account="g:1"]')).toContainText('excluded');
-  await expect(beta).toBeFocused();
-  if (!isMobile) {
-    await beta.scrollIntoViewIfNeeded();
-    const box = (await beta.boundingBox())!;
-    const target = (await graph.locator('[data-route-account="g:2"]').boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(target.x + 4, target.y + target.height - 2, { steps: 12 });
-    await expect(page.getByText('放到第 2 位')).toBeVisible();
-    await page.mouse.up();
-    await expect(graph.locator('[data-route-account="g:0"]')).toContainText('alpha');
-  }
-  await graph.getByRole('checkbox', { name: 'two · excluded 参与本组草稿' }).check();
-  await expect(graph.getByText('显示 3 个 · 3 个参与')).toBeVisible();
-  await expect(page.getByRole('button', { name: /检查后保存|保存档案/ })).toBeEnabled();
-  await graph.getByRole('combobox', { name: '筛选模型' }).selectOption('beta');
-  await expect(beta).toBeDisabled();
+  const one = graph.locator('[data-route-node="one"]');
+  const toggle = one.locator('button.rt-provider-toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  // 折叠时渠道行仍在 DOM 但不可见。
+  await expect(one.locator('[data-route-account]')).toHaveCount(2);
+  await expect(one.locator('[data-route-account]').first()).toBeHidden();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(one.locator('[data-route-account="a1"]')).toContainText('alpha');
+  await expect(one.locator('[data-route-account="a2"]')).toContainText('alpha-two');
+  await expect(one).toHaveAttribute('data-route-connected', '');
+  expect(await graph.locator('[data-route-node="two"]').getAttribute('data-route-connected')).toBeNull();
+
+  // 加入本路由名单：只写档案草稿（保存按钮变可用），不落盘。
+  await one.getByRole('button', { name: '账号组操作' }).click();
+  await one.getByRole('menuitem', { name: '加入本路由名单' }).click();
+  await expect(page.getByText(/加入本层参与名单草稿/)).toBeVisible();
+  const save = page.getByRole('button', { name: /检查后保存|保存路由/ });
+  await expect(save).toBeEnabled();
+  expect(writes).toEqual([]);
+
+  // 查看顺序调整只改列表排序，不改渠道优先级、不写路由。
+  const two = graph.locator('[data-route-node="two"]');
+  await two.getByRole('button', { name: '账号组操作' }).click();
+  await two.getByRole('menuitem', { name: '提高优先级' }).click();
+  await expect(graph.locator('[data-route-node]').first()).toHaveAttribute('data-route-node', 'two');
+  expect(writes).toEqual([]);
+
+  // 撤销修改丢弃草稿；全程零写入。
+  await page.getByRole('button', { name: '撤销修改' }).click();
+  await expect(page.locator('.routing-draft-state')).toHaveText('已保存');
+  await expect(save).toBeDisabled();
   expect(writes).toEqual([]);
 });
 
-test('全局保护入口打开现有的失败保护，不写路由设置', async ({ page }) => {
+test('全局错误处理入口打开现有的失败保护，不写路由设置', async ({ page }) => {
   await loginAsAdmin(page);
   const writes: string[] = [];
   page.on('request', (request) => {
@@ -192,7 +209,11 @@ test('全局保护入口打开现有的失败保护，不写路由设置', async
     }
   });
   await page.goto('/routing');
-  await page.getByRole('button', { name: '失败与限流规则', exact: true }).click();
+  const rail = page.getByRole('navigation', { name: '路由分区' });
+  const railToggle = rail.locator('.rt-rail-toggle');
+  await expect(railToggle).toBeVisible();
+  if (await railToggle.getAttribute('aria-expanded') === 'false') await railToggle.click();
+  await rail.getByRole('button', { name: '错误处理', exact: true }).click();
   const protections = page.getByRole('tab', { name: '失败保护', exact: true });
   await expect(protections).toBeVisible();
   await protections.click();
