@@ -12,6 +12,7 @@
 #![allow(dead_code)] // 亲和性哈希（预留）
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -30,6 +31,7 @@ type CacheKey = (String, String);
 #[derive(Debug, Clone)]
 struct CacheEntry {
     channel_id: String,
+    generation: u64,
     created_at: Instant,
 }
 
@@ -40,6 +42,7 @@ pub struct StickySnapshotEntry {
     pub session_id: String,
     pub model: String,
     pub channel_id: String,
+    pub generation: u64,
     /// 距写入的秒数
     pub age_secs: u64,
     /// 粘性窗口剩余秒数（0 = 已出粘性窗口但未过硬 TTL，下次选路重走 HRW）
@@ -55,6 +58,8 @@ pub struct StickySnapshotEntry {
 /// 「会话粘性」档位切换即生效（对照 Agent2API routingSticky）。
 pub struct AffinityCache {
     entries: DashMap<CacheKey, CacheEntry>,
+    epoch: uuid::Uuid,
+    next_generation: AtomicU64,
     sticky_ttl: parking_lot::RwLock<Duration>,
     hard_ttl: parking_lot::RwLock<Duration>,
 }
@@ -76,6 +81,8 @@ impl AffinityCache {
         );
         Self {
             entries: DashMap::new(),
+            epoch: uuid::Uuid::new_v4(),
+            next_generation: AtomicU64::new(1),
             sticky_ttl: parking_lot::RwLock::new(sticky_ttl),
             hard_ttl: parking_lot::RwLock::new(hard_ttl),
         }
@@ -91,8 +98,10 @@ impl AffinityCache {
         let entry = self.entries.get(&compound)?;
         let age = entry.created_at.elapsed();
         if age > *self.hard_ttl.read() {
+            let expired_generation = entry.generation;
             drop(entry);
-            self.entries.remove(&compound);
+            self.entries
+                .remove_if(&compound, |_, entry| entry.generation == expired_generation);
             return None;
         }
         if age > *self.sticky_ttl.read() {
@@ -117,6 +126,7 @@ impl AffinityCache {
             compound,
             CacheEntry {
                 channel_id: channel_id.to_string(),
+                generation: self.next_generation.fetch_add(1, Ordering::Relaxed),
                 created_at: Instant::now(),
             },
         );
@@ -150,13 +160,33 @@ impl AffinityCache {
             return false;
         }
         let compound = (session_id.to_string(), model.to_string());
-        match self.entries.get(&compound) {
-            Some(entry) if entry.channel_id == channel_id => {
-                drop(entry);
-                self.entries.remove(&compound).is_some()
-            }
-            _ => false,
+        self.entries
+            .remove_if(&compound, |_, entry| entry.channel_id == channel_id)
+            .is_some()
+    }
+
+    /// Opaque snapshot identifier, scoped to this cache instance and exact write.
+    pub fn generation_token(&self, generation: u64) -> String {
+        format!("{}:{generation}", self.epoch)
+    }
+
+    /// Remove only the entry acknowledged in a management snapshot.
+    pub fn evict_generation(
+        &self,
+        session_id: &str,
+        model: &str,
+        epoch: uuid::Uuid,
+        generation: u64,
+    ) -> bool {
+        if epoch != self.epoch || generation == 0 {
+            return false;
         }
+        let hard = *self.hard_ttl.read();
+        self.entries
+            .remove_if(&(session_id.to_string(), model.to_string()), |_, entry| {
+                entry.generation == generation && entry.created_at.elapsed() <= hard
+            })
+            .is_some()
     }
 
     /// 管理面：清除指定 `(session_id, model)` 的亲和条目。返回是否确实删除。
@@ -219,6 +249,7 @@ impl AffinityCache {
                     session_id: session_id.clone(),
                     model: model.clone(),
                     channel_id: entry.channel_id.clone(),
+                    generation: entry.generation,
                     age_secs: age.as_secs(),
                     sticky_remaining_secs: sticky_ttl.saturating_sub(age).as_secs(),
                     hard_remaining_secs: hard_ttl.saturating_sub(age).as_secs(),
@@ -357,6 +388,20 @@ mod tests {
     }
 
     /// 条件删除：只删「当前绑定的正是这个渠道」那条（对齐上游 v3.5.1 forget）。
+    #[test]
+    fn management_clear_does_not_remove_a_refresh_or_other_instance() {
+        let cache = AffinityCache::default();
+        cache.insert("session", "model", "channel");
+        let old = cache.snapshot(1).0[0].generation;
+        cache.insert("session", "model", "channel");
+        let current = cache.snapshot(1).0[0].generation;
+        assert_ne!(current, old);
+        assert!(!cache.evict_generation("session", "model", cache.epoch, old));
+        assert!(!cache.evict_generation("session", "model", uuid::Uuid::new_v4(), current));
+        assert!(cache.evict_generation("session", "model", cache.epoch, current));
+        assert!(!cache.evict_generation("session", "model", cache.epoch, current));
+    }
+
     #[test]
     fn cache_evict_if_only_removes_matching_binding() {
         let cache = AffinityCache::default();

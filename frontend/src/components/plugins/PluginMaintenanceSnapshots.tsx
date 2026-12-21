@@ -13,9 +13,10 @@ type MaintenanceRead =
   | { kind: 'loading' }
   | { kind: 'unavailable' }
   | { kind: 'error' }
-  | { kind: 'ready'; task: MaintenanceTaskView | null; latest: MaintenanceRunView | null };
+  | { kind: 'ready'; task: MaintenanceTaskView | null; latest: MaintenanceRunView | null; magpie: MaintenanceTaskView | null; magpieLatest: MaintenanceRunView | null };
 
 const PLUGIN_TASK_ID = 'pluginCatalogCheck' as const;
+const MAGPIE_TASK_ID = 'magpiePluginCheck' as const;
 
 const FEED_NAMES = {
   official: 'A2A 官方目录',
@@ -80,7 +81,8 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
         (row): row is MaintenanceTaskView => !!row && row.id === PLUGIN_TASK_ID,
       ) ?? null;
       const latest = data?.latest?.[PLUGIN_TASK_ID] ?? null;
-      setMaintenance({ kind: 'ready', task, latest });
+      const magpie = (data?.tasks ?? []).find(row => row?.id === MAGPIE_TASK_ID) ?? null;
+      setMaintenance({ kind: 'ready', task, latest, magpie, magpieLatest: data?.latest?.[MAGPIE_TASK_ID] ?? null });
     } catch (error) {
       if (!mounted.current) return;
       const status = error && typeof error === 'object' && 'status' in error
@@ -96,7 +98,8 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
   // 检查执行中时轻量轮询，跑完后自动转为最新结果（页面不可见时不请求）。
   useEffect(() => {
     if (maintenance.kind !== 'ready') return;
-    const running = maintenance.task?.running || maintenance.latest?.status === 'running';
+    const running = maintenance.task?.running || maintenance.latest?.status === 'running'
+      || maintenance.magpie?.running || maintenance.magpieLatest?.status === 'running';
     if (!running) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void loadMaintenance();
@@ -124,22 +127,29 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
   const task = ready?.task ?? null;
   const latest = ready?.latest ?? null;
 
-  async function runCheck() {
-    if (actionBusy) return;
+  const magpie = ready?.magpie ?? null;
+  const magpieLatest = ready?.magpieLatest ?? null;
+  const manualLock = useRef(false);
+
+  async function runCheck(id: typeof PLUGIN_TASK_ID | typeof MAGPIE_TASK_ID = PLUGIN_TASK_ID) {
+    if (manualLock.current || actionBusy || (id === MAGPIE_TASK_ID
+      ? !magpie || magpie.running || magpieLatest?.status === 'running' : !task || task.running)) return;
+    manualLock.current = true;
     setActionBusy(true);
     setActionError('');
     setActionNotice('');
     try {
-      const res = await api.runMaintenance(PLUGIN_TASK_ID);
+      const res = await api.runMaintenance(id);
       if (!mounted.current) return;
       const running = res?.data?.status === 'running';
-      setActionNotice(running ? t('插件目录检查已开始，完成后会自动刷新状态') : t('插件目录检查已完成'));
+      if (id === PLUGIN_TASK_ID) setActionNotice(running ? t('插件目录检查已开始，完成后会自动刷新状态') : t('插件目录检查已完成'));
       await loadMaintenance();
       if (running) window.setTimeout(() => { if (mounted.current) void loadMaintenance(); }, 2_000);
     } catch (error) {
       if (!mounted.current) return;
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {
+      manualLock.current = false;
       if (mounted.current) setActionBusy(false);
     }
   }
@@ -240,13 +250,18 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
         {actionNotice && <p role="status">{actionNotice}</p>}
         {actionError && <p role="alert">{actionError}</p>}
         <PluginMaintenanceControls
-          preferences={task ? {
-            nativeDirectory: {
+          preferences={{
+            ...(task ? { nativeDirectory: {
               enabled: task.enabled,
               schedule: t('每 {{n}} 分钟', { n: task.interval }),
               nextAt: isoOrUndefined(task.nextRunAt),
-            },
-          } : undefined}
+            } } : {}),
+            ...(magpie ? { magpieCatalog: {
+              enabled: magpie.enabled,
+              schedule: t('每 {{n}} 分钟', { n: magpie.interval }),
+              nextAt: isoOrUndefined(magpie.nextRunAt),
+            } } : {}),
+          }}
           results={latest ? {
             nativeDirectory: {
               outcome: latest.failed > 0 ? 'failure' : 'success',
@@ -260,7 +275,12 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
             },
           } : undefined}
         />
-        <p>{t('Magpie 插件目录与已安装版本检查不在自动维护范围内；相关证据可在插件兼容性页查看。')}</p>
+        {magpie && <section aria-label={t('Magpie 插件目录刷新')} className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline"
+            disabled={actionBusy || magpie.running || magpieLatest?.status === 'running'}
+            onClick={() => void runCheck(MAGPIE_TASK_ID)}>{t('立即刷新 Magpie 清单')}</Button>
+          {magpieLatest && <p role="status">{t('最近一次检查')}：{t(runStatusLabel(t, magpieLatest.status))}</p>}
+        </section>}
         <Link to={PLUGIN_PAGES.compatibility + '?ecosystem=magpie'}>{t('查看喜鹊插件证据')}</Link>
       </div>
     </section>

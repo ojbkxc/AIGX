@@ -181,6 +181,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
                         "route-sticky" => {
                             let body = admin::routing::RouteStickyClearRequest {
                                 id: a.get("id").and_then(|v| v.as_str()).map(str::to_string),
+                                expected_generation: None,
                                 // 与 HTTP 端点同一档位（A2A `{id?, model?, all?}`）：
                                 // Agent 走这条通道时也能按模型清，不必自己数 id。
                                 model: a.get("model").and_then(|v| v.as_str()).map(str::to_string),

@@ -39,7 +39,7 @@ test('admin can traverse all plugin workspaces without submitting changes or inv
     await expect(page).toHaveURL(current => current.pathname + current.search === url);
     await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
     if (url === '/routing?tab=plugins') {
-      await expect(page.getByRole('tab', { name: '插件路由', exact: true })).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByRole('button', { name: '插件路由', exact: true })).toHaveAttribute('aria-current', 'page');
     }
     if (url === '/plugin-tasks') {
       const instances = page.getByRole('region', { name: '任务实例' });

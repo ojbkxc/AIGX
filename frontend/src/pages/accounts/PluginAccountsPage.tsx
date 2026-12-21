@@ -127,6 +127,7 @@ export default function PluginAccountsPage() {
   const visible = useMemo(() => accounts.filter(account =>
     matchesAccount(account, { provider: provider || undefined, status, query })), [accounts, provider, status, query]);
   const rows = useMemo(() => rowsByProvider(visible), [visible]);
+  const orderedRows = useMemo(() => rowsByProvider(accounts), [accounts]);
   const counts = useMemo(() => statusCounts(visible), [visible]);
   const selection = useMemo(() => selectionSummary(visible, selected), [visible, selected]);
   const settingsAccount = useMemo(
@@ -494,6 +495,7 @@ export default function PluginAccountsPage() {
         ) : (
           <AccountTable
             rows={rows}
+            orderedRows={orderedRows}
             counts={counts}
             pending={pending}
             locale={locale}

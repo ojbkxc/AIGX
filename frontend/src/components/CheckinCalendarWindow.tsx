@@ -52,6 +52,18 @@ async function read(path:string, signal:AbortSignal, input?: object) {
   if(envelope.success!==true) throw new Error('Invalid calendar envelope');
   return readStored(envelope.data);
 }
+export async function pauseCheckinCalendarWindow(accountId: string, accountRevision: number, planRevision: number, signal: AbortSignal): Promise<void> {
+  const path = '/api/plugins/checkins/accounts/' + encodeURIComponent(accountId) + '/calendar-window';
+  const prior = (await read(path, signal)).calendar;
+  signal.throwIfAborted();
+  if (!prior?.enabled || prior.plan_revision !== planRevision) {
+    throw Object.assign(new Error('Calendar changed'), { status: 409 });
+  }
+  const { calendar } = await read(path, signal, { expected_account_revision: accountRevision,
+    expected_plan_revision: planRevision, enabled: false, timezone: prior.timezone, window: prior.window });
+  if (!calendar || calendar.enabled || calendar.plan_revision <= planRevision) throw new Error('Calendar pause not confirmed');
+}
+
 function localizedInstant(slot:Slot, timezone:string, locale:string) {
   try {
     return new Intl.DateTimeFormat(locale, {timeZone:timezone, hour:'2-digit',minute:'2-digit',

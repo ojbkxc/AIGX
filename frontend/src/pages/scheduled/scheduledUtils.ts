@@ -14,6 +14,40 @@ import {
   type TaskFormManifest,
 } from '../../components/plugins/taskFormValues';
 
+export const TASK_SCHEDULE_BYTES = 8192;
+
+export function taskScheduleTemplate(job: Pick<TaskJob, 'pluginId' | 'cronExpression' | 'timezone' | 'timeoutSeconds'>) {
+  return { schemaVersion: 1, kind: 'aigx.task-schedule', pluginId: job.pluginId,
+    cronExpression: job.cronExpression, timezone: job.timezone, timeoutSeconds: job.timeoutSeconds } as const;
+}
+
+export function parseTaskScheduleTemplate(text: string) {
+  if (text.length > TASK_SCHEDULE_BYTES) return null;
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { return null; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  const keys = ['schemaVersion', 'kind', 'pluginId', 'cronExpression', 'timezone', 'timeoutSeconds'];
+  if (Object.keys(v).length !== keys.length || !keys.every(key => Object.prototype.hasOwnProperty.call(v, key))
+      || v.schemaVersion !== 1 || v.kind !== 'aigx.task-schedule'
+      || typeof v.pluginId !== 'string' || !v.pluginId.trim() || v.pluginId.length > 200
+      || typeof v.cronExpression !== 'string' || !v.cronExpression.trim() || v.cronExpression.length > 160
+      || typeof v.timezone !== 'string' || !v.timezone.trim() || v.timezone.length > 80
+      || typeof v.timeoutSeconds !== 'number' || !Number.isInteger(v.timeoutSeconds)
+      || v.timeoutSeconds < 1 || v.timeoutSeconds > 300) return null;
+  return taskScheduleTemplate({ pluginId: v.pluginId, cronExpression: v.cronExpression,
+    timezone: v.timezone, timeoutSeconds: v.timeoutSeconds });
+}
+
+export function scheduleDraftFromTemplate(text: string, installed: readonly TaskPlugin[]): TaskJobDraft | null {
+  const template = parseTaskScheduleTemplate(text);
+  if (!template) return null;
+  const targets = installed.filter(plugin => plugin.enabled && plugin.id === template.pluginId);
+  if (targets.length !== 1 || !targets[0]) return null;
+  return { ...createDraftFromPlugin(targets[0]), enabled: false, cronExpression: template.cronExpression,
+    timezone: template.timezone, timeoutSeconds: template.timeoutSeconds };
+}
+
 export type ScheduledTab = 'jobs' | 'plugins';
 
 /** A2A `PluginStatusFilter` 子集：任务插件 tab 的筛选（官方商店恒为 0，AIGX 无远端商店）。 */

@@ -795,7 +795,8 @@ describe('A2A feed installation and source format', () => {
     versions: { '1.0.0': feedVersion(true) },
   };
 
-  it('verifies, approves with unsigned acknowledgement and enables a feed package from the gallery detail', async () => {
+  it.each([false, true])('enables a verified feed package; failed follow-up read: %s', async refreshFails => {
+    let acceptedEnable = false;
     let installs: unknown[] = [];
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -808,6 +809,7 @@ describe('A2A feed installation and source format', () => {
       if (url === '/api/plugins/installs') return envelope({
         mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs,
       });
+      if (acceptedEnable && refreshFails && url === '/api/plugins/installs/audit') return Response.json({ success: false }, {status: 503});
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
       if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
       if (url === '/api/plugins/sources/official/verify') return envelope({
@@ -822,6 +824,7 @@ describe('A2A feed installation and source format', () => {
       }
       if (url === '/api/plugins/installs/fixture/enable') {
         installs = [feedEnabled];
+        acceptedEnable = true;
         return envelope({
           mode: 'plugin_install_lifecycle', runner_attached: false, runtime_authorized: false, install: feedEnabled,
         });
@@ -853,6 +856,8 @@ describe('A2A feed installation and source format', () => {
       expected_revision: 1, version: '1.0.0',
     });
     expect(within(dialog).getByText('运行器未就绪（不参与路由）')).toBeTruthy();
+    if (refreshFails) expect(await within(dialog).findByText('插件状态已更新，但列表刷新失败。请重新加载列表。')).toBeTruthy();
+    expect(calls.filter(call => call.url === '/api/plugins/installs/fixture/enable')).toHaveLength(1);
   });
 
   it('explains feed refresh and unsigned acknowledgement refusals from server codes', async () => {

@@ -5,7 +5,21 @@ import {
   formatTaskDateTime,
   formatTaskDuration,
   jobStatusKind,
+  taskScheduleTemplate,
 } from './scheduledUtils';
+
+function downloadSchedule(job: TaskJob): void {
+  const file = new Blob([JSON.stringify(taskScheduleTemplate(job), null, 2) + '\n'], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'aigx-task-schedule.json';
+  document.body.append(link);
+  try { link.click(); } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
 
 export type ScheduledJobsTableProps = {
   jobs: readonly TaskJob[];
@@ -201,6 +215,7 @@ export default function ScheduledJobsTable({
                       {t('配置')}
                     </Button>
                     <Button size="xs" variant="ghost" onClick={() => onHistory(job)}>{t('记录')}</Button>
+                    <Button size="xs" variant="ghost" onClick={() => downloadSchedule(job)}>{t('导出调度模板（不含密钥）')}</Button>
                     <Button
                       size="xs"
                       variant="ghost"

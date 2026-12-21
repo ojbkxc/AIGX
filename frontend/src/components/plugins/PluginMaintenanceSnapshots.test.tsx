@@ -116,3 +116,24 @@ it('shows an explicit missing-task state when overview omits pluginCatalogCheck'
   expect(await screen.findByText('当前后端未提供 pluginCatalogCheck 维护任务。')).toBeTruthy();
   expect(screen.queryByRole('button', { name: '立即执行插件目录检查' })).toBeNull();
 });
+
+it('starts the real Magpie catalog-only task on click and reads failure from history', async () => {
+  const response = overview();
+  const native = response.data.tasks[0];
+  const nativeRun = response.data.latest?.pluginCatalogCheck;
+  if (!native || !nativeRun) throw new Error('Expected native maintenance fixtures');
+  response.data.tasks.push({ ...native, id: 'magpiePluginCheck' });
+  const run = { ...nativeRun, id: 'magpie-1', taskId: 'magpiePluginCheck' as const, status: 'failed' as const, failed: 1 };
+  vi.mocked(api.getMaintenanceOverview).mockResolvedValueOnce(response).mockResolvedValue({
+    ...response, data: { ...response.data, latest: { ...response.data.latest, magpiePluginCheck: run } },
+  });
+  vi.mocked(api.runMaintenance).mockResolvedValue({ success: true, data: { ...run, results: [] } });
+  mount();
+  expect(api.runMaintenance).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole('button', { name: '立即刷新 Magpie 清单' }));
+  expect(api.runMaintenance).toHaveBeenCalledTimes(1);
+  expect(api.runMaintenance).toHaveBeenCalledWith('magpiePluginCheck');
+  expect(await screen.findByText('最近一次检查：失败')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'Magpie 已安装版本检查' }))
+    .getByText('当前部署不提供该项自动维护')).toBeTruthy();
+});

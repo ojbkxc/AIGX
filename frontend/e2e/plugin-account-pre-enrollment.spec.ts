@@ -185,6 +185,8 @@ test('published alias opens its route with the source account, without modifying
   await expect(view.getByRole('listitem').filter({ hasText: upstream })).toContainText('来源账号');
   await expect(view.getByRole('listitem').filter({ hasText: upstream })).toContainText(alias);
   await expect(view.getByRole('heading', { name: '已排除 (1)' })).toBeVisible();
+  // Historical routing links may vary in ASCII case. The catalog requires the exact published spelling.
+  await page.goto('/routing?' + new URLSearchParams({ tab: 'plugins', model: alias.toLowerCase(), fromCatalog: enrolled.id }));
   await view.getByRole('link', { name: '返回来源账号的模型' }).click();
   await expect(page).toHaveURL(url => url.pathname === '/channels' && url.searchParams.get('account') === enrolled.id);
   await expect(page.locator('.plugin-account-summary').getByText(enrolled.id, { exact: true })).toBeVisible();

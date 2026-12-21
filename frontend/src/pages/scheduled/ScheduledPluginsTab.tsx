@@ -17,6 +17,7 @@ export type ScheduledPluginsTabProps = {
   query: string;
   jobCounts: ReadonlyMap<string, number>;
   onCreateJob: (plugin: TaskPlugin) => void;
+  onViewJobs: (pluginId: string) => void;
   /** 由页面统一发起重新拉取（工具栏刷新）。 */
   onRefresh: () => void;
 };
@@ -37,6 +38,7 @@ export default function ScheduledPluginsTab({
   query,
   jobCounts,
   onCreateJob,
+  onViewJobs,
   onRefresh,
 }: ScheduledPluginsTabProps): JSX.Element {
   const { t } = useTranslation();
@@ -125,6 +127,7 @@ export default function ScheduledPluginsTab({
                   {t('允许访问的网址白名单')}：{plugin.domains.length > 0 ? plugin.domains.join('、') : t('未声明域名（仅本地纯计算）')}
                 </p>
                 <div className="scheduled-plugin-actions">
+                  {jobCount > 0 && <Button size="xs" variant="ghost" onClick={() => onViewJobs(plugin.id)}>{t('查看关联任务')}</Button>}
                   <Button size="xs" variant="outline" onClick={() => onCreateJob(plugin)}>
                     {t('新建任务')}
                   </Button>

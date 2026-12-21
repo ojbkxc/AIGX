@@ -58,6 +58,8 @@ export default function MagpieCatalogDetail({
   const english = !!i18n?.language?.startsWith('en');
   const summary = english ? (entry.summary?.en ?? entry.summary?.zh) : (entry.summary?.zh ?? entry.summary?.en);
   const repositoryUrl = safeRepositoryUrl(entry.repository_url);
+  const fetchedDate = typeof catalog.fetched_at_utc_ms === 'number' && catalog.fetched_at_utc_ms > 0 ? new Date(catalog.fetched_at_utc_ms) : undefined;
+  const fetchedAt = fetchedDate && Number.isFinite(fetchedDate.getTime()) ? fetchedDate.toISOString() : undefined;
   const reason = magpieBlockedReason(t, catalog, entry);
   const reasonId = `magpie-install-reason-${entry.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
   const numberText = (value: number | null): string => (
@@ -78,6 +80,8 @@ export default function MagpieCatalogDetail({
         <div><dt className="form-hint">{t('版本')}</dt><dd>{entry.version ?? '—'}</dd></div>
         <div><dt className="form-hint">{t('提供商')}</dt><dd>{entry.providers.length ? entry.providers.join(', ') : '—'}</dd></div>
         <div><dt className="form-hint">{t('发布来源')}</dt><dd>{(entry.publisher ?? entry.source) || '—'}</dd></div>
+        <div><dt className="form-hint">{t('Magpie 目录来源')}</dt><dd><code>{catalog.source || '—'}</code></dd></div>
+        <div><dt className="form-hint">{t('目录快照时间（UTC）')}</dt><dd>{fetchedAt ? <time dateTime={fetchedAt}>{fetchedAt}</time> : '—'}</dd></div>
         <div><dt className="form-hint">{t('Star 数')}</dt><dd>{numberText(entry.stars)}</dd></div>
         <div><dt className="form-hint">{t('下载量')}</dt><dd>{numberText(entry.downloads)}</dd></div>
         <div><dt className="form-hint">{t('包类型')}</dt><dd>{entry.kind ?? '—'}</dd></div>

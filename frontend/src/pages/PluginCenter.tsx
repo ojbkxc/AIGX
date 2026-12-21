@@ -446,11 +446,28 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
     || (needsUnsignedAck && !ackUnsigned)
     || (permissionFrom !== null && !confirmPermission);
 
+  const applyInstallReceipt = async (install: PluginInstall, signal: AbortSignal): Promise<void> => {
+    setInstalls(rows => {
+      const current = rows.find(row => row.plugin_id === install.plugin_id);
+      if (current && current.revision > install.revision) return rows;
+      return current ? rows.map(row => row.plugin_id === install.plugin_id ? install : row) : [...rows, install];
+    });
+    try {
+      const lists = await fetchLists(signal);
+      if (signal.aborted) return;
+      const listed = lists[1].find(row => row.plugin_id === install.plugin_id);
+      if (!listed || listed.revision < install.revision) throw new Error('stale plugin install list');
+      applyLists(lists);
+    } catch {
+      if (!signal.aborted) setError(t('插件状态已更新，但列表刷新失败。请重新加载列表。'));
+    }
+  };
+
   const approve = (): void => {
     if (!activePreview || approveDisabled) return;
     const snapshot = activePreview;
     void perform('approve', async signal => {
-      await approvePluginInstall(snapshot.plugin_id, {
+      const installed = await approvePluginInstall(snapshot.plugin_id, {
         source_id: snapshot.source_id,
         version: snapshot.version,
         expected_install_revision: previewInstall?.revision ?? 0,
@@ -459,27 +476,25 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
         confirm_permission_change: confirmPermission,
       }, signal);
       if (signal.aborted) return;
-      await reloadAfter(signal);
-      if (signal.aborted) return;
       setPreview(null);
       setAckUnsigned(false);
       setConfirmPermission(false);
       setNotice(t('已批准安装（尚未启用）。'));
+      await applyInstallReceipt(installed, signal);
     });
   };
 
   const runLifecycle = (pluginId: string, action: InstallAction, expectedRevision: number, version?: string): Promise<void> => {
     const label = `${action}:${pluginId}:${version ?? ''}`;
     return perform(label, async signal => {
-      await pluginInstallAction(pluginId, action, {
+      const installed = await pluginInstallAction(pluginId, action, {
         expected_revision: expectedRevision,
         ...(version ? { version } : {}),
       }, signal);
       if (signal.aborted) return;
-      await reloadAfter(signal);
-      if (signal.aborted) return;
       if (action === 'uninstall' && preview?.preview.plugin_id === pluginId) setPreview(null);
       setNotice(t('已更新插件状态。'));
+      await applyInstallReceipt(installed, signal);
     });
   };
 

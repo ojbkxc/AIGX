@@ -61,10 +61,11 @@ export function createRouteMembers(choices: Array<{ provider: string; model: str
   }));
 }
 
-export function RoutingGroupForm({ value, onChange, disabled = false }: {
+export function RoutingGroupForm({ value, onChange, disabled = false, showDescription = true }: {
   value: RoutingGroupFields;
   onChange(value: RoutingGroupFields): void;
   disabled?: boolean;
+  showDescription?: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
   const id = useId();
@@ -95,7 +96,7 @@ export function RoutingGroupForm({ value, onChange, disabled = false }: {
         />
         <span className="form-hint">{t('留空 = 任何模型都能用此组；填了之后只有请求名等于它的请求能命中。')}</span>
       </div>
-      <div className="rt-subfield">
+      {showDescription && <div className="rt-subfield">
         <label htmlFor={`${id}-description`}>{t('描述')}</label>
         <input
           id={`${id}-description`}
@@ -106,7 +107,7 @@ export function RoutingGroupForm({ value, onChange, disabled = false }: {
           placeholder={t('选填，备注这个组的用途')}
           onChange={(event) => onChange({ ...value, description: event.currentTarget.value })}
         />
-      </div>
+      </div>}
       <div className="rt-subfield">
         <label htmlFor={`${id}-id`}>{t('组 id')}</label>
         <input

@@ -11,11 +11,14 @@ export type RouteCommand = {kind:'pool'; id:string; autoInclude:boolean; fallbac
   {kind:'rebind'; id:string; candidateId:string};
 export type AdvancedAdapter = {state:AdvancedState; submit:(revision:string, command:RouteCommand)=>Promise<void>};
 
-export default function AdvancedPluginRouting({adapter}:{adapter?:AdvancedAdapter}) {
+export default function AdvancedPluginRouting({adapter,onOpenStickyOverview}:{adapter?:AdvancedAdapter;onOpenStickyOverview?:()=>void}) {
   const {t}=useTranslation();
   return <details><summary>{t('高级插件路由')}</summary>
     {adapter ? <Controls key={adapter.state.revision} adapter={adapter}/> :
-      <p>{t('可用时段、提供商纳入规则、兜底和粘滞改绑尚未接入。现有路由不变。')}</p>}
+      <>
+        <p>{t('可用时段、提供商纳入规则、兜底和粘滞改绑尚未接入。现有路由不变。')}</p>
+        {onOpenStickyOverview && <button type="button" className="underline" onClick={onOpenStickyOverview}>{t('查看全局粘滞会话')}</button>}
+      </>}
   </details>;
 }
 function Controls({adapter}:{adapter:AdvancedAdapter}) {

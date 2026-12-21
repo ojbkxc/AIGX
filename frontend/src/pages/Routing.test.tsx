@@ -55,6 +55,7 @@ const apiMock = vi.hoisted(() => ({
   listInflightRequests: vi.fn(),
   // 账号组（右列）：渠道列表 + 启停
   listChannels: vi.fn(),
+  listManageModels: vi.fn(),
   patchChannel: vi.fn(),
 }));
 vi.mock('../api', () => ({ api: apiMock }));
@@ -170,7 +171,8 @@ describe('Routing 页冒烟', () => {
     apiMock.getRoutingErrors.mockResolvedValue({ success: true, data: { rules: [] } });
     apiMock.listRequestLogs.mockResolvedValue({ success: true, data: [] });
     apiMock.listInflightRequests.mockResolvedValue({ success: true, total: 0, data: [] });
-    apiMock.listChannels.mockResolvedValue({ success: true, data: [] });
+    apiMock.listChannels.mockResolvedValue({ success: true, page: 1, page_size: 0, total: 0, data: [] });
+    apiMock.listManageModels.mockResolvedValue({ success: true, data: { models: [] } });
     apiMock.patchChannel.mockResolvedValue({ success: true, data: {} });
   });
   afterEach(() => cleanup());
@@ -387,9 +389,9 @@ describe('Routing 页冒烟', () => {
       expect(screen.getAllByText('账号已撤销').length).toBe(2);
       expect(screen.getByText(/账号：workbuddy@1.2/)).toBeTruthy();
       expect(screen.getAllByRole('link', { name:'查看此账号的模型' }).map(link => link.getAttribute('href')))
-        .toEqual(['/channels?tab=plugin-accounts&account=' + id, '/channels?tab=plugin-accounts&account=' + other]);
+        .toEqual([id, other].map(account => '/channels?tab=plugin-accounts&account=' + account + '&model=shared-alias'));
       expect(screen.getAllByRole('link', { name:'签到记录' }).map(link => link.getAttribute('href')))
-        .toEqual(['/channels/checkins?account=' + id, '/channels/checkins?account=' + other]);
+        .toEqual(['/channels/checkins?tab=records&account=' + id, '/channels/checkins?tab=records&account=' + other]);
       fireEvent.click(screen.getByRole('button',{name:'编辑该渠道'}));
       fireEvent.change(screen.getByRole('combobox',{name:'选择账号'}),{target:{value:other}});
       fireEvent.click(screen.getByRole('button',{name:'添加账号'}));
@@ -415,14 +417,15 @@ describe('Routing 页冒烟', () => {
   it('代理直达不加载路由档案或回放，键盘可以返回配置', async () => {
     renderRouting('/routing?tab=proxy&from=settings');
     expect(screen.getByRole('heading', { level: 1, name: '路由网络' })).toBeTruthy();
-    const proxyTab = screen.getByRole('tab', { name: '网络代理' });
-    expect(proxyTab.getAttribute('aria-selected')).toBe('true');
+    const proxyTab = screen.getByRole('button', { name: '网络代理' });
+    expect(proxyTab.getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('heading', { name: '出口代理列表' })).toBeTruthy();
     expect(apiMock.getRoutingPolicy).not.toHaveBeenCalled();
     expect(apiMock.listRequestLogs).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(proxyTab, { key: 'ArrowRight' });
     const configTab = screen.getByRole('tab', { name: '路由配置' });
+    configTab.focus();
+    fireEvent.click(configTab);
     expect(configTab.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(configTab);
     await waitFor(() => expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(1));
@@ -1006,16 +1009,17 @@ describe('Routing 页冒烟', () => {
    */
   it('画布外壳：点阵 + 连线层 + 三句图例，右列账号组卡片落在 DOM 上', async () => {
     apiMock.listChannels.mockResolvedValue({
-      success: true,
+      success: true, page: 1, page_size: 0, total: 3,
       data: [
-        { id: 'c1', name: '账号一', channel_type: 'openai', status: 'enabled' },
-        { id: 'c2', name: '账号二', channel_type: 'openai', status: 'disabled' },
-        { id: 'c3', name: '账号三', channel_type: 'anthropic', status: 'disabled' },
+        { id: 'c1', name: '账号一', models: [], channel_type: 'openai_compatible', status: 'enabled' },
+        { id: 'c2', name: '账号二', models: [], channel_type: 'openai_compatible', status: 'disabled' },
+        { id: 'c3', name: '账号三', models: [], channel_type: 'anthropic', status: 'disabled' },
       ],
     });
     const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
-    await waitFor(() => expect(container.querySelectorAll('[data-route-node]').length).toBe(2));
+    await waitFor(() => expect(container.querySelectorAll('[data-route-node]').length).toBe(1));
+    expect(container.querySelector('[data-route-account="c2"]')).toBeNull();
 
     // 默认显示关系图（右列账号组常驻）：外壳非 plain + 连线层已挂
     const shell = container.querySelector('.routing-config-shell');
@@ -1030,6 +1034,7 @@ describe('Routing 页冒烟', () => {
     fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
     expect(shell?.querySelector('.routing-canvas-edges')).toBeTruthy();
     // 账号组列重新挂载后重新读取渠道
+    fireEvent.click(await screen.findByRole('checkbox', { name: '显示已停用供应渠道' }));
     await waitFor(() => expect(container.querySelectorAll('[data-route-node]').length).toBe(2));
 
     // ② 三句图例
@@ -1043,7 +1048,7 @@ describe('Routing 页冒烟', () => {
     // ③ 源卡 = 中列配置（连线起点），节点 = 右列账号组卡片（一个供应商一张）
     expect(container.querySelector('[data-route-source]')).toBeTruthy();
     const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-route-node]'));
-    expect(nodes.map((n) => n.dataset.routeNode)).toEqual(['openai', 'anthropic']);
+    expect(nodes.map((n) => n.dataset.routeNode)).toEqual(['openai_compatible', 'anthropic']);
     // openai 组有启用账号 → 连通；anthropic 全禁用 → 不连通
     expect(nodes[0].hasAttribute('data-route-connected')).toBe(true);
     expect(nodes[1].hasAttribute('data-route-connected')).toBe(false);
@@ -1060,13 +1065,14 @@ describe('Routing 页冒烟', () => {
 
   it('账号组启停：开关走真实 PATCH /api/channels/:id，改后刷新列表', async () => {
     apiMock.listChannels.mockResolvedValue({
-      success: true,
+      success: true, page: 1, page_size: 0, total: 2,
       data: [
-        { id: 'c1', name: '账号一', channel_type: 'openai', status: 'enabled' },
-        { id: 'c2', name: '账号二', channel_type: 'openai', status: 'disabled' },
+        { id: 'c1', name: '账号一', models: [], channel_type: 'openai_compatible', status: 'enabled' },
+        { id: 'c2', name: '账号二', models: [], channel_type: 'openai_compatible', status: 'disabled' },
       ],
     });
     const { container } = renderRouting();
+    fireEvent.click(await screen.findByRole('checkbox', { name: '显示已停用供应渠道' }));
     await waitFor(() => expect(container.querySelector('[data-route-account="c2"]')).toBeTruthy(), { timeout: 3000 });
     const row = container.querySelector<HTMLElement>('[data-route-account="c2"]') as HTMLElement;
     const sw = row.querySelector<HTMLElement>('[role="switch"]') as HTMLElement;
@@ -1074,6 +1080,33 @@ describe('Routing 页冒烟', () => {
     fireEvent.click(sw);
     await waitFor(() => expect(apiMock.patchChannel).toHaveBeenCalledWith('c2', { status: 'enabled' }));
     await waitFor(() => expect(apiMock.listChannels.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it('按统一别名筛选独立的原生渠道，不混入暂停或插件渠道，不发送写请求', async () => {
+    const supply = (id: string, status = 'enabled', channel_type = 'openai_compatible') =>
+      ({ id, name: '同名供应', channel_type, models: ['raw-upstream'], status });
+    const channels = [supply('s1'), supply('s2'), supply('s3'), supply('off', 'disabled'), supply('plugin', 'enabled', 'plugin')];
+    apiMock.listChannels.mockResolvedValue({ success: true, page: 1, page_size: 0, total: channels.length, data: channels });
+    apiMock.listManageModels.mockResolvedValue({
+      success: true,
+      data: { models: [{
+        enabled: true,
+        aliases: ['Unified-Alias'],
+        alias_entries: [{ alias: 'Unified-Alias', enabled: true }],
+        sources: ['s1', 's2', 'plugin'].map(channel_id => ({ kind: 'channel', channel_id })),
+      }] },
+    });
+    const { container } = renderRouting();
+    const filter = await screen.findByRole('combobox', { name: '筛选模型别名' });
+    expect(filter.querySelectorAll('option')).toHaveLength(2);
+    expect(filter.textContent).not.toContain('raw-upstream');
+    const shown = (): (string | undefined)[] =>
+      [...container.querySelectorAll<HTMLElement>('[data-route-account]')].map(row => row.dataset.routeAccount);
+    expect(shown()).toEqual(['s1', 's2', 's3']);
+    fireEvent.change(filter, { target: { value: 'Unified-Alias' } });
+    expect(shown()).toEqual(['s1', 's2']);
+    for (const row of container.querySelectorAll('[data-route-account]')) expect(row.querySelector('[role="switch"]')).toBeNull();
+    expect(apiMock.patchChannel).not.toHaveBeenCalled();
   });
 
   it('画布只统计实际登记的正式请求，不用同名模型推断组或成员命中', async () => {

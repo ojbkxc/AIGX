@@ -1,6 +1,8 @@
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Badge, EmptyState } from '../../components/ui';
+import { pauseCheckinCalendarWindow } from '../../components/CheckinCalendarWindow';
+import { Badge, Button, EmptyState } from '../../components/ui';
 import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
 import { checkinCapabilityStateLabel } from '../../lib/pluginStatus';
 import type { CheckinAccount, CheckinIndex } from './types';
@@ -44,8 +46,95 @@ function ScheduleLine({ row }: { row: CheckinAccount }) {
   </li>;
 }
 
+type PauseTarget = Pick<CheckinAccount, 'account_id' | 'plugin_id' | 'account_revision'>
+  & { revision: number };
+const PAUSE_LIMIT = 10;
+const resultLabels = {
+  paused: '已停用时段', conflict: '计划已变化，未停用', uncertain: '停用结果未确认', skipped: '未尝试停用',
+} as const;
+
+function PauseWindows({ rows, refresh }: { rows: CheckinAccount[]; refresh: () => void }) {
+  const { t } = useTranslation();
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [preview, setPreview] = useState<PauseTarget[] | null>(null);
+  const [results, setResults] = useState<Array<{ target: PauseTarget; status: keyof typeof resultLabels }>>([]);
+  const [busy, setBusy] = useState(false);
+  const lock = useRef<AbortController | null>(null);
+  const candidates = rows.filter(row => row.account_active && readCheckinSchedule(row).state === 'window_active');
+  const matches = candidates.filter(row => selected.has(row.account_id));
+  useEffect(() => () => lock.current?.abort(), []);
+  const confirm = async () => {
+    if (lock.current || !preview?.length) return;
+    const controller = new AbortController();
+    lock.current = controller;
+    setBusy(true); setPreview(null); setSelected(new Set());
+    const outcome: typeof results = [];
+    let denied = false;
+    try {
+      for (const target of preview) {
+        if (controller.signal.aborted) return;
+        const fresh = candidates.find(row => row.account_id === target.account_id);
+        if (denied) {
+          outcome.push({ target, status: 'skipped' });
+        } else if (!fresh || fresh.account_revision !== target.account_revision || fresh.plan.revision !== target.revision) {
+          outcome.push({ target, status: 'conflict' });
+        } else {
+          try {
+            await pauseCheckinCalendarWindow(target.account_id, target.account_revision, target.revision, controller.signal);
+            outcome.push({ target, status: 'paused' });
+          } catch (error) {
+            if (controller.signal.aborted) return;
+            const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+            denied = status === 401 || status === 403;
+            outcome.push({ target, status: status === 409 ? 'conflict' : 'uncertain' });
+          }
+        }
+      }
+      if (!controller.signal.aborted) {
+        setResults(outcome);
+        if (!denied) refresh();
+      }
+    } finally {
+      lock.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
+  if (!candidates.length && !results.length && !busy) return null;
+  return <details className="ck-schedule-rest">
+    <summary>{t('批量停用每日签到时段')}</summary>
+    <p>{t('每次最多停用 10 个账号的未来签到时段，不会补签，也不会重试。')}</p>
+    <fieldset disabled={busy || !!preview} className="space-y-2">
+      <legend>{t('选择账号')}</legend>
+      {candidates.map(row => <label key={row.account_id} className="block break-all">
+        <input type="checkbox" checked={selected.has(row.account_id)} disabled={!selected.has(row.account_id) && matches.length >= PAUSE_LIMIT}
+          onChange={e => {
+            const checked = e.currentTarget.checked;
+            setSelected(previous => {
+              const next = new Set(previous);
+              if (checked) next.add(row.account_id); else next.delete(row.account_id);
+              return next;
+            });
+          }} /> {row.plugin_id} · {row.account_id}
+      </label>)}
+      <Button size="sm" variant="outline" disabled={!matches.length}
+        onClick={() => setPreview(matches.slice(0, PAUSE_LIMIT).map(row => ({
+          account_id: row.account_id, plugin_id: row.plugin_id, account_revision: row.account_revision,
+          revision: row.plan.revision,
+        })))}>{t('预览停用范围')}</Button>
+    </fieldset>
+    {preview && <div>
+      <ul>{preview.map(row => <li key={row.account_id}>{row.plugin_id} · {row.account_id}</li>)}</ul>
+      <Button size="sm" onClick={() => void confirm()}>{t('确认停用所选时段')}</Button>
+      <Button size="sm" variant="ghost" onClick={() => setPreview(null)}>{t('取消')}</Button>
+    </div>}
+    {busy && <p role="status">{t('正在停用所选时段…')}</p>}
+    {results.length > 0 && <ul aria-live="polite">{results.map(({ target, status }) =>
+      <li key={target.account_id}>{target.plugin_id} · {target.account_id}：{t(resultLabels[status])}</li>)}</ul>}
+  </details>;
+}
+
 /** 「定时签到」tab：已开启计划的账号列表（照 A2A schedule 档的「今日主签到」区，按 AIGX 计划口径）。 */
-export default function ScheduleTab({ index, scoped }: { index: CheckinIndex; scoped: CheckinAccount[] }) {
+export default function ScheduleTab({ index, scoped, refresh }: { index: CheckinIndex; scoped: CheckinAccount[]; refresh: () => void }) {
   const { t } = useTranslation();
   const enabled = scoped.filter(row => ENABLED_STATES.includes(readCheckinSchedule(row).state));
   const rest = scoped.filter(row => !ENABLED_STATES.includes(readCheckinSchedule(row).state));
@@ -58,6 +147,7 @@ export default function ScheduleTab({ index, scoped }: { index: CheckinIndex; sc
     </header>
     <p className="ck-task-lead">{t('定时签到由管理员为已确认支持签到的账号单独开启，默认关闭。点账号可编辑计划。')}</p>
     {!index.hostAvailable && <p role="status" className="ck-warn">{t('运行器未就绪：不会执行签到')}</p>}
+    <PauseWindows rows={scoped} refresh={refresh} />
     {enabled.length === 0
       ? <EmptyState message={t('暂无已开启定时签到的账号')} />
       : <ul className="ck-schedule-list">{enabled.map(row => <ScheduleLine key={row.account_id} row={row} />)}</ul>}

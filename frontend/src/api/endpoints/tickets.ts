@@ -345,6 +345,7 @@ export const endpoints = {
   // 三者至少给一个，否则后端 400。
   clearRouteSticky: (body: {
     id?: string;
+    expected_generation?: string;
     model?: string;
     all?: boolean;
   }): Promise<ApiResponse<{ cleared: number }>> =>
