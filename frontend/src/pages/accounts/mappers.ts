@@ -78,7 +78,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export function expiryState(expiresAtMs: number | null, now: number, soonDays = 3): ExpiryState {
   if (typeof expiresAtMs !== 'number' || !Number.isFinite(expiresAtMs)) return { kind: 'none' };
   const remaining = expiresAtMs - now;
-  if (remaining <= 0) return { kind: 'expired', days: Math.ceil(-remaining / DAY_MS) };
+  if (remaining <= 0) return { kind: 'expired', days: Math.max(1, Math.round(-remaining / DAY_MS)) };
   const days = Math.ceil(remaining / DAY_MS);
   return days <= soonDays ? { kind: 'soon', days } : { kind: 'later', days };
 }

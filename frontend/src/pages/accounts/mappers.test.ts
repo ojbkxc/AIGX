@@ -71,6 +71,9 @@ describe('expiryState', () => {
   it('classifies missing, expired, soon and later', () => {
     expect(expiryState(null, now)).toEqual({ kind: 'none' });
     expect(expiryState(now - 86_400_000, now)).toEqual({ kind: 'expired', days: 1 });
+    // 过期天数按四舍五入：恰好 2 天显示 2，2 天+1ms 不跳到 3（ceil 边界修正）
+    expect(expiryState(now - 2 * 86_400_000, now)).toEqual({ kind: 'expired', days: 2 });
+    expect(expiryState(now - 2 * 86_400_000 - 1, now)).toEqual({ kind: 'expired', days: 2 });
     expect(expiryState(now + 2 * 86_400_000, now)).toEqual({ kind: 'soon', days: 2 });
     expect(expiryState(now + 10 * 86_400_000, now)).toEqual({ kind: 'later', days: 10 });
   });
