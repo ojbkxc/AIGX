@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button, Card, EmptyState, SkeletonList, Tabs } from '../../components/ui';
@@ -30,7 +30,7 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const tabParam = params.get('tab');
-  const tab: CenterTabKey = TABS.find(key => key === tabParam) ?? 'center';
+  const tab: CenterTabKey = tabParam === 'history' ? 'records' : TABS.find(key => key === tabParam) ?? 'center';
   const pluginParam = params.get('plugin') ?? 'all';
   const accountId = params.get('account');
   const batchId = params.get('batch');
@@ -59,6 +59,13 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
   const selectTab = (next: CenterTabKey) => update({ tab: next === 'center' ? null : next, account: null });
   const selectPlugin = (pluginId: string) => update({ plugin: pluginId === 'all' ? null : pluginId, account: null });
 
+  const accounts = index?.accounts ?? [];
+  const selected = accountId ? accounts.find(row => row.account_id === accountId) : undefined;
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (tab === 'records' && selected?.account_id) detailHeading.current?.focus();
+  }, [tab, selected?.account_id]);
+
   // A pinned batch view reads only that job; it is reachable from the records tab or a deep link.
   if (batchId && !accountId) return <div className="checkin-center space-y-4">
     <nav aria-label={t('签到中心')}><Link to="/channels/checkins">{t('返回签到中心')}</Link></nav>
@@ -66,11 +73,14 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
     <AsyncCheckinProgress monitor={batchMonitor} batchId={batchId} />
   </div>;
 
-  const accounts = index?.accounts ?? [];
   const groups = groupByProvider(accounts);
   const effectivePlugin = pluginParam === 'all' || groups.some(group => group.pluginId === pluginParam) ? pluginParam : 'all';
   const scoped = effectivePlugin === 'all' ? accounts : accounts.filter(row => row.plugin_id === effectivePlugin);
-  const selected = accountId ? accounts.find(row => row.account_id === accountId) : undefined;
+  const recordsParams = new URLSearchParams({ tab: 'records' });
+  if (effectivePlugin !== 'all') recordsParams.set('plugin', effectivePlugin);
+  const recordsPath = '/channels/checkins?' + recordsParams.toString();
+  const returnPath = tab === 'records' ? recordsPath
+    : tab === 'center' ? '/channels/checkins' : `/channels/checkins?tab=${tab}`;
 
   const tabItems = [
     { key: 'center', label: t('签到中心') },
@@ -100,17 +110,24 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: Bat
         : <div className="checkin-center-body">
           <ProviderRail groups={groups} total={accounts.length} active={effectivePlugin} onSelect={selectPlugin} />
           <div className="checkin-center-panel">
-            {selected ? <Card>
-              <nav aria-label={t('返回')}><Link to={tab === 'center' ? '/channels/checkins' : `/channels/checkins?tab=${tab}`}>{t('返回签到中心')}</Link></nav>
-              <h2>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
-              <PluginAccountCheckin key={selected.account_id} accountId={selected.account_id} standalone
-                showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable} />
+            <Card>
+              {selected && <>
+                <nav aria-label={t('返回')}>
+                  <Link to={returnPath}>{tab === 'records' ? t('返回签到记录') : t('返回签到中心')}</Link>
+                </nav>
+                <h2 ref={detailHeading} tabIndex={tab === 'records' ? -1 : undefined}>
+                  {selected.plugin_id} · <code>{selected.account_id}</code>
+                </h2>
+                <PluginAccountCheckin key={selected.account_id} accountId={selected.account_id} standalone
+                  showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable} />
+              </>}
+              {!selected && tab === 'center' && <CenterTab index={index} scoped={scoped} filter={effectivePlugin} monitor={batchMonitor} />}
+              {!selected && tab === 'schedule' && <ScheduleTab index={index} scoped={scoped} />}
+              {!selected && tab === 'makeup' && <MakeupTab accounts={scoped} />}
+              {/* Keep the cursor, filters and originating link mounted during account drill-down. */}
+              {tab === 'records' && <RecordsTab plugins={groups.map(group => group.pluginId)}
+                visible={!selected} recordsPath={recordsPath} />}
             </Card>
-            : <Card>{tab === 'center' && <CenterTab index={index} scoped={scoped} filter={effectivePlugin} monitor={batchMonitor} />}
-              {tab === 'schedule' && <ScheduleTab index={index} scoped={scoped} />}
-              {tab === 'makeup' && <MakeupTab accounts={scoped} />}
-              {tab === 'records' && <RecordsTab plugins={groups.map(group => group.pluginId)} />}
-            </Card>}
           </div>
         </div>}
   </div>;
