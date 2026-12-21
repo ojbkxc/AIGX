@@ -41,6 +41,7 @@ import { PluginRail, PluginRailMobile } from './PluginsRail';
 import { PluginsToolbar } from './PluginsToolbar';
 import { PluginsGalleryPane } from './PluginsGalleryPane';
 import { PluginsDialogs } from './PluginsDialogs';
+import { ScheduledPane, CollectorsPane } from './panes';
 import './PluginsPage.css';
 
 function settle<T>(promise: Promise<T>): Promise<Resource<T>> {
@@ -260,6 +261,9 @@ export function PluginsPage(): JSX.Element {
             <PluginsGalleryPane
               rail={rail}
               visible={visible}
+              query={query}
+              scheduledPane={ScheduledPane}
+              collectorsPane={CollectorsPane}
               overviewType={overviewType}
               onOverviewType={setOverviewType}
               overviewCounts={overviewCounts}

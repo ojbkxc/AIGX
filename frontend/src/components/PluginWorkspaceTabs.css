@@ -1,0 +1,66 @@
+/* 插件工作台统一子 tab 壳（PluginWorkspaceTabs）。
+   取 AIGX 既有 token：--border-color / --card-bg / --text-muted / --workspace-*
+   （不引入第二套设计语言）。 */
+
+.plugin-workspace-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.plugin-workspace-body { min-width: 0; }
+
+.plugin-workspace-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 4px;
+  border: 1px solid var(--border-color, var(--border, rgba(127, 127, 127, 0.3)));
+  border-radius: var(--radius-md, 10px);
+  background: var(--card-bg, transparent);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.plugin-workspace-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 14px;
+  border-radius: calc(var(--radius-md, 10px) - 4px);
+  color: var(--text-secondary, var(--text-muted, inherit));
+  text-decoration: none;
+  font-size: var(--font-size-sm, 0.875rem);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.plugin-workspace-tab:hover {
+  background: var(--hover-bg, var(--bg-hover, rgba(127, 127, 127, 0.1)));
+  color: inherit;
+}
+
+.plugin-workspace-tab[aria-current='page'] {
+  background: var(--workspace-tint, rgba(127, 127, 127, 0.12));
+  color: var(--workspace-ink, inherit);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--workspace-focus, currentColor) 35%, transparent);
+}
+
+.plugin-workspace-tab:focus-visible {
+  outline: 2px solid var(--workspace-focus, var(--primary-color, currentColor));
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .plugin-workspace-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .plugin-workspace-tab { min-height: 40px; }
+}
