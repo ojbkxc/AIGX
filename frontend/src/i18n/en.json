@@ -11505,5 +11505,10 @@
   "可以用在线聊天，也可以用任意 OpenAI 兼容客户端。": "Use the web chat or any OpenAI-compatible client.",
   "新手任务": "Getting started",
   "还差 {{n}} 步": "{{n}} steps left",
-  "完成情况按账户真实数据判断（可用密钥与调用记录）。": "Completion is derived from real account data (usable key and call history)."
+  "完成情况按账户真实数据判断（可用密钥与调用记录）。": "Completion is derived from real account data (usable key and call history).",
+  "平台能力": "Platform capabilities",
+  "一个 API Key，调用所有可用模型": "One API key for every available model",
+  "统一接入多家模型供应商": "One gateway for multiple model providers",
+  "用量与计费透明可查": "Transparent, auditable usage and billing",
+  "密钥按需授权，安全可控": "Scoped API keys you can revoke anytime"
 }
