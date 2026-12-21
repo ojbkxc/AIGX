@@ -43,8 +43,14 @@ function InstallBadge({ row }: { row: PluginRow }): JSX.Element {
 }
 
 function detailHref(row: PluginRow): string {
+  // 采集/定时行在安装管理页归到对应 section（带 kind），避免落到岌岖的 provider 详情锁。
+  if (row.family === 'local_collector' || row.family === 'scheduled_task') {
+    return row.family === 'local_collector'
+      ? '/plugin-installations?kind=local_collector'
+      : '/plugin-installations?kind=scheduled_task';
+  }
   const eco = ecosystemOf(row);
-  return `/plugin-installations?ecosystem=${encodeURIComponent(eco)}&source=${encodeURIComponent(row.sourceName ?? '')}&entry=${encodeURIComponent(row.key)}`;
+  return `/plugin-installations?ecosystem=${encodeURIComponent(eco)}&source=${encodeURIComponent(row.sourceName ?? '')}&entry=${encodeURIComponent(row.entryId)}`;
 }
 
 export function PluginCard({ row, onOpenDetail }: { row: PluginRow; onOpenDetail: (row: PluginRow) => void }): JSX.Element {

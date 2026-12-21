@@ -30,17 +30,25 @@ vi.mock('../../api/pluginCenter', () => ({
   listPluginSources: () => Promise.resolve([
     {
       id: 'official', url: 'https://x/official.json', revision: 1, trusted_keys: [],
+      // 生产形状：entries 为空，数据在 upstream_discovery.packages。
       snapshot: {
-        revision: 1, source_revision: 1, catalog_sha256: 'x', fetched_at_utc_ms: 0, schema_version: 1,
-        omitted_entries: 0, upstream_discovery: { feed_kind: 'official' },
-        entries: [
-          { id: 'alpha', name: 'Alpha', category: 'provider', enabled: true, omitted_releases: 0, releases: [{ version: '1.0.0', enabled: true }] },
-        ],
+        revision: 1, source_revision: 1, catalog_sha256: 'x', fetched_at_utc_ms: 0, schema_version: 2,
+        omitted_entries: 0, entries: [],
+        upstream_discovery: {
+          feed_kind: 'official',
+          packages: [
+            { id: 'alpha', name: 'Alpha', family: 'agent', enabled: true, status: 'listed_only',
+              releases: [{ release_ref: 'alpha@1.0.0', prerelease: false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'a'.repeat(64), size: 1024 } }] },
+            { id: 'col-a', name: 'CollectorA', family: 'local_collector', enabled: true, status: 'listed_only',
+              releases: [{ release_ref: 'col-a@1.0.0', prerelease: false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'b'.repeat(64), size: 1024 } }] },
+          ],
+        },
       },
     },
   ]),
   listPluginInstalls: () => Promise.resolve([
     { plugin_id: 'alpha', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
+    { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
   ]),
 }));
 
@@ -62,17 +70,25 @@ function desktopRail(): HTMLElement {
 }
 
 describe('PluginsPage（插件主页面）', () => {
-  it('renders six-type rail with real installed/providers counts', async () => {
+  it('renders six-type rail: production shape (discovery packages) yields real installed/providers/collectors', async () => {
     magpieResource = { kind: 'ready', catalog: { entries: [sampleMagpie], counts: { total: 1 }, refreshing: false } };
     renderAt();
     await screen.findByText('Alpha');
     const rail = desktopRail();
     const item = (label: string) => within(rail).getByText(label).closest('button');
-    // installed(1) / providers(2: alpha + magpie) — real counts, not fabricated.
-    expect(within(item('已安装插件') as HTMLElement).getByText('1')).toBeTruthy();
+    // installed = 2 (alpha provider + col-a collector); providers = 2 (alpha + magpie); collectors = 1.
+    expect(within(item('已安装插件') as HTMLElement).getByText('2')).toBeTruthy();
     expect(within(item('提供商插件') as HTMLElement).getByText('2')).toBeTruthy();
+    expect(within(item('用量采集') as HTMLElement).getByText('1')).toBeTruthy();
     // error rail hidden (count 0)
     expect(within(rail).queryByText('启动异常')).toBeNull();
+  });
+
+  it('installed rail lists the collector row too (family not dropped)', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    await screen.findByText('Alpha');
+    expect(screen.getByText('CollectorA')).toBeTruthy();
   });
 
   it('magpie card disables install with explicit host reason (no fake action)', async () => {
@@ -88,8 +104,8 @@ describe('PluginsPage（插件主页面）', () => {
   it('native installed row offers an approval-flow link, not batch install', async () => {
     magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
     renderAt('/plugins?rail=installed');
-    await screen.findByText('Alpha');
-    expect(screen.getByRole('link', { name: /管理|校验并安装/ })).toBeTruthy();
+    const card = (await screen.findByText('Alpha')).closest('li') as HTMLElement;
+    expect(within(card).getByRole('link', { name: /管理|校验并安装/ })).toBeTruthy();
   });
 
   it('replaces "update all" with "batch check updates" (no bypass of approval)', async () => {

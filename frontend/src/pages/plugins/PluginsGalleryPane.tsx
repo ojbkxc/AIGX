@@ -25,7 +25,7 @@ export interface PluginsGalleryPaneProps {
   query?: string;
   overviewType: OverviewType;
   onOverviewType: (v: OverviewType) => void;
-  overviewCounts: { all: number; provider: number };
+  overviewCounts: { all: number; provider: number; scheduled: number; collector: number };
   filter: ProvidersFilter;
   onFilter: (next: ProvidersFilter) => void;
   ecoCounts: Record<PluginEcosystem | 'all', number>;

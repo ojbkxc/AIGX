@@ -26,8 +26,9 @@ export interface PluginsDialogsProps {
 }
 
 function installHref(row: PluginRow): string {
-  return `/plugin-installations?ecosystem=${encodeURIComponent(ecosystemOf(row))}`
-    + `&source=${encodeURIComponent(row.sourceName ?? '')}&entry=${encodeURIComponent(row.key)}`;
+  const eco = ecosystemOf(row);
+  return `/plugin-installations?ecosystem=${encodeURIComponent(eco)}`
+    + `&source=${encodeURIComponent(row.sourceName ?? '')}&entry=${encodeURIComponent(row.entryId)}`;
 }
 
 function DetailDialog({ row, onClose }: { row: PluginRow; onClose: () => void }): JSX.Element {
@@ -69,6 +70,9 @@ function DetailDialog({ row, onClose }: { row: PluginRow; onClose: () => void })
           <Button variant="outline" disabled title={row.unavailableReason ?? t('AIGX 当前无 Magpie 脚本宿主')}>
             {t('安装（不可用）')}
           </Button>
+        ) : row.family === 'local_collector' || row.family === 'scheduled_task' ? (
+          // 采集/定时行不走 provider 校验安装；只提供到对应 section 的安装管理入口。
+          null
         ) : row.aigxInstallSupported ? (
           <a className="btn btn-primary btn-sm" href={installHref(row)}>
             {row.installed === true ? t('打开安装管理') : t('校验并安装')}
