@@ -23,7 +23,8 @@ const externalAliases: Record<string, string> = {
   providers: '/channels',
   'proxy-pool': '/routing?tab=proxy',
   billing: '/products?tab=billing',
-  scheduled: MAINTENANCE_SETTINGS_PATH,
+  // 定时任务已独立成页（A2A 侧栏「诊断 → 定时任务」）；旧 ?tab=scheduled 书签随之改道
+  scheduled: '/scheduled-tasks',
 };
 
 export function resolveSettingsLocation(params: URLSearchParams): {
