@@ -11806,5 +11806,22 @@
   "展开全部分组": "Expand all groups",
   "账号名 / 渠道 / 租户 / 来源": "Account name / channel / tenant / source",
   "折叠全部分组（只留组头）": "Collapse all groups (keep only group headers)",
-  "组内第 {{rank}} / {{size}} 个": "#{{rank}} of {{size}} in this group"
+  "组内第 {{rank}} / {{size}} 个": "#{{rank}} of {{size}} in this group",
+  "插件类型": "Plugin type",
+  "该插件还没有记录原包来源，请先在插件页完成安装或校验原包": "This plugin has no recorded source package yet. Complete installation or verify the package on the Plugins page first",
+  "该插件还没有记录原包来源，请先在插件页完成安装或校验原包。": "This plugin has no recorded source package yet. Complete installation or verify the package on the Plugins page first.",
+  "该插件没有未关联且与选定原包完全匹配的预登记，可先创建账号再关联。": "This plugin has no unlinked pre-enrollment that exactly matches the selected source package. You can create the account first and link it later.",
+  "模型目录预登记（可选）": "Model catalog pre-enrollment (optional)",
+  "前往插件页安装": "Go to the Plugins page to install",
+  "上游供应商账号绑定到已安装插件，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。": "Upstream provider accounts are bound to installed plugins. Credentials are stored server-side as encrypted references only and are never returned to the browser, logs, or route snapshots.",
+  "无法创建账号，请核对插件、原包来源与预登记后重试。": "Could not create the account. Check the plugin, source package, and pre-enrollment and try again.",
+  "无法读取已安装的提供商插件。": "Could not read the installed provider plugins.",
+  "无已记录的原包来源": "No recorded source package",
+  "已安装的提供商插件": "Installed provider plugins",
+  "已有 {{n}} 个账号": "{{n}} existing accounts",
+  "原包来源": "Source package",
+  "暂不关联模型目录": "Do not link a model catalog now",
+  "暂无已安装的提供商插件。": "No provider plugins are installed yet.",
+  "账号绑定到已安装插件，凭据只保存在服务端。创建后仍需在本页完成授权登录。": "Accounts are bound to installed plugins; credentials are stored server-side only. After creation, finish authorization login on this page.",
+  "账号名 / 租户 / 来源": "Account name / tenant / source"
 }

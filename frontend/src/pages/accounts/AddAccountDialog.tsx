@@ -6,18 +6,20 @@ import Modal from '../../components/ui/Modal';
 import Select from '../../components/ui/Select';
 import Skeleton from '../../components/ui/Skeleton';
 import { sameEvidence } from '../../api/pluginPreview';
-import { createProviderAccount, loadCreateOptions } from './api';
+import { createProviderAccount, listCreateProviders } from './api';
 import { sourceLabel } from './mappers';
-import type { Account, CreateOptions, PreEnrollment } from './types';
+import type { Account, PreEnrollment, ProviderOption } from './types';
 import './accounts.css';
 
-type Options = { kind: 'loading' | 'error' } | { kind: 'ready'; value: CreateOptions };
+type Options = { kind: 'loading' | 'error' } | { kind: 'ready'; value: ProviderOption[] };
+type Segment = 'all' | 'agent' | 'web';
 
 /**
  * 「添加账号」弹窗 —— 照 A2A add-account 向导的两步形态：
- * 第一步选提供商（卡片 + 搜索，显示现有账号数），第二步选渠道 / 原包来源 /
- * 完全匹配的模型目录预登记 / 可选租户。保存只创建一条「待登录」账号，
- * 随后在账号行点「登录」完成授权。
+ * 第一步从「插件页已安装的 provider 插件」里选提供商（分段 + 搜索 + 卡片，
+ * 卡片显示版本与已有账号数）；第二步按该插件已记录的原包来源与同源模型目录
+ * 预登记创建一条「待登录」账号，随后在账号行点「登录」完成授权。
+ * 账号与供应渠道无关：这里不再出现渠道选择或渠道文案。
  */
 export default function AddAccountDialog({ open, accounts, onClose, onCreated }: {
   open: boolean;
@@ -27,9 +29,9 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
 }) {
   const { t } = useTranslation();
   const [options, setOptions] = useState<Options>({ kind: 'loading' });
-  const [provider, setProvider] = useState<string | null>(null);
+  const [providerId, setProviderId] = useState<string | null>(null);
+  const [segment, setSegment] = useState<Segment>('all');
   const [providerQuery, setProviderQuery] = useState('');
-  const [channelIndex, setChannelIndex] = useState('');
   const [lockIndex, setLockIndex] = useState('');
   const [preEnrollId, setPreEnrollId] = useState('');
   const [tenant, setTenant] = useState('');
@@ -40,102 +42,126 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
     if (!open) return;
     const controller = new AbortController();
     setOptions({ kind: 'loading' });
-    setProvider(null);
+    setProviderId(null);
+    setSegment('all');
     setProviderQuery('');
-    setChannelIndex('');
     setLockIndex('');
     setPreEnrollId('');
     setTenant('');
     setError('');
-    loadCreateOptions(controller.signal).then(
+    listCreateProviders(controller.signal).then(
       value => { if (!controller.signal.aborted) setOptions({ kind: 'ready', value }); },
       () => { if (!controller.signal.aborted) setOptions({ kind: 'error' }); },
     );
     return () => controller.abort();
   }, [open]);
 
-  const ready = options.kind === 'ready' ? options.value : null;
-  const providerCards = useMemo(() => {
-    if (!ready) return [];
-    const existing = new Map<string, number>();
-    for (const account of accounts) {
-      existing.set(account.provider, (existing.get(account.provider) ?? 0) + 1);
+  const providers = useMemo(() => (options.kind === 'ready' ? options.value : []), [options]);
+  const counts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const account of accounts) map.set(account.provider, (map.get(account.provider) ?? 0) + 1);
+    return map;
+  }, [accounts]);
+  const segmentCounts = useMemo(() => {
+    const out: Record<Segment, number> = { all: providers.length, agent: 0, web: 0 };
+    for (const item of providers) {
+      if (item.family === 'agent') out.agent += 1;
+      else if (item.family === 'web') out.web += 1;
     }
-    const byProvider = new Map<string, { id: string; provider: string }[]>();
-    for (const channel of ready.channels) {
-      const list = byProvider.get(channel.provider);
-      if (list) list.push(channel);
-      else byProvider.set(channel.provider, [channel]);
-    }
-    const providers = new Set([...byProvider.keys()]);
+    return out;
+  }, [providers]);
+  const visibleProviders = useMemo(() => {
     const query = providerQuery.trim().toLowerCase();
-    return [...providers]
-      .sort((a, b) => a.localeCompare(b))
-      .filter(name => query === '' || name.toLowerCase().includes(query))
-      .map(name => ({
-        provider: name,
-        channels: byProvider.get(name) ?? [],
-        accountCount: existing.get(name) ?? 0,
-      }));
-  }, [ready, accounts, providerQuery]);
+    return providers.filter(item => {
+      if (segment === 'agent' && item.family !== 'agent') return false;
+      if (segment === 'web' && item.family !== 'web') return false;
+      if (query === '') return true;
+      return [item.label, item.provider].some(value => (value ?? '').toLowerCase().includes(query));
+    });
+  }, [providers, segment, providerQuery]);
 
-  const channelsOfProvider = ready && provider !== null
-    ? ready.channels.filter(channel => channel.provider === provider)
-    : [];
-  const channel = ready && channelIndex !== '' ? channelsOfProvider[Number(channelIndex)] : undefined;
-  const lock = ready && lockIndex !== '' ? ready.locks[Number(lockIndex)] : undefined;
+  const picked = providerId !== null ? providers.find(item => item.provider === providerId) : undefined;
+  const locks = picked?.sourceLocks ?? [];
+  const lock = lockIndex !== '' ? locks[Number(lockIndex)] : undefined;
   const used = useMemo(() => new Set(accounts.map(account => account.pre_enroll_account_id)), [accounts]);
-  const eligible: PreEnrollment[] = ready && lock
-    ? ready.preEnrollments.filter(pre =>
+  const eligible: PreEnrollment[] = picked && lock
+    ? picked.preEnrollments.filter(pre =>
         pre.status === 'pre_enrolled' && !used.has(pre.id) && sameEvidence(pre.source_lock, lock))
     : [];
   const preEnrollment = eligible.find(pre => pre.id === preEnrollId);
 
+  const pickProvider = (item: ProviderOption) => {
+    if (item.sourceLocks.length === 0) return;
+    setProviderId(item.provider);
+    setLockIndex(item.sourceLocks.length === 1 ? '0' : '');
+    setPreEnrollId('');
+    setError('');
+  };
+
+  const backToPick = () => {
+    setProviderId(null);
+    setLockIndex('');
+    setPreEnrollId('');
+    setError('');
+  };
+
   const submit = async () => {
-    if (!channel || !lock || !preEnrollment || pending) return;
+    if (!picked || !lock || pending) return;
     setPending(true);
     setError('');
     const controller = new AbortController();
     try {
       await createProviderAccount(controller.signal, {
-        channelId: channel.id, lock, preEnrollment, tenant,
+        provider: picked.provider, lock, preEnrollment, tenant,
       });
       onCreated(t('账号已创建，尚未完成授权登录。'));
       onClose();
     } catch {
-      setError(t('无法创建账号，请核对渠道、来源与预登记后重试。'));
+      setError(t('无法创建账号，请核对插件、原包来源与预登记后重试。'));
     } finally {
       setPending(false);
     }
   };
 
+  const pickedName = picked ? (picked.label ?? picked.provider) : '';
+
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={provider === null ? t('添加插件账号') : `${t('添加插件账号')} · ${provider}`}
+      title={picked ? `${t('添加插件账号')} · ${pickedName}` : t('添加插件账号')}
       size="lg"
       disabledClose={pending}
       footer={
-        provider === null ? undefined : (
+        picked ? (
           <>
-            <Button variant="ghost" disabled={pending} onClick={() => { setProvider(null); setChannelIndex(''); setLockIndex(''); setPreEnrollId(''); }}>
-              {t('返回选择提供商')}
-            </Button>
+            <Button variant="ghost" disabled={pending} onClick={backToPick}>{t('返回选择提供商')}</Button>
             <Button variant="ghost" onClick={onClose} disabled={pending}>{t('取消')}</Button>
-            <Button onClick={() => void submit()} loading={pending} disabled={!channel || !lock || !preEnrollment}>
+            <Button onClick={() => void submit()} loading={pending} disabled={!lock}>
               {t('创建账号')}
             </Button>
           </>
+        ) : (
+          <Button variant="ghost" onClick={onClose} disabled={pending}>{t('取消')}</Button>
         )
       }
     >
       {options.kind === 'loading' && <Skeleton />}
       {options.kind === 'error' && (
-        <p role="alert">{t('无法读取可绑定的渠道、来源或模型目录预登记。')}</p>
+        <p role="alert">{t('无法读取已安装的提供商插件。')}</p>
       )}
-      {ready && provider === null && (
+      {options.kind === 'ready' && picked === undefined && (
         <div className="pa-pick">
+          <div className="pa-segments" role="group" aria-label={t('插件类型')}>
+            {(['all', 'agent', 'web'] as const).map(key => (
+              <button key={key} type="button" className="pa-segment"
+                aria-pressed={segment === key}
+                onClick={() => setSegment(key)}>
+                {key === 'all' ? t('全部') : key === 'agent' ? 'Agent' : 'Web'}
+                <span>{segmentCounts[key]}</span>
+              </button>
+            ))}
+          </div>
           <label className="pa-search">
             <Search size={14} aria-hidden />
             <input
@@ -145,70 +171,83 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
               onChange={event => setProviderQuery(event.target.value)}
             />
           </label>
-          {providerCards.length === 0
-            ? <p>{ready.channels.length === 0 ? t('当前没有插件类型的供应渠道，请先创建渠道。') : t('没有匹配的提供商')}</p>
-            : (
-              <ul className="pa-cards">
-                {providerCards.map(card => (
-                  <li key={card.provider}>
-                    <button type="button" className="pa-card"
-                      onClick={() => { setProvider(card.provider); setChannelIndex(''); }}>
-                      <strong>{card.provider}</strong>
-                      <small>
-                        {t('{{n}} 个渠道', { n: card.channels.length })}
-                        {card.accountCount > 0 ? ` · ${t('{{n}} 个账号', { n: card.accountCount })}` : ''}
-                      </small>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+          {providers.length === 0
+            ? (
+              <p role="status">
+                {t('暂无已安装的提供商插件。')}{' '}
+                <a href="/plugins">{t('前往插件页安装')}</a>
+              </p>
+            )
+            : visibleProviders.length === 0
+              ? <p role="status">{t('没有匹配的提供商')}</p>
+              : (
+                <ul className="pa-cards" aria-label={t('已安装的提供商插件')}>
+                  {visibleProviders.map(item => {
+                    const accountCount = counts.get(item.provider) ?? 0;
+                    const ready = item.sourceLocks.length > 0;
+                    const name = item.label ?? item.provider;
+                    return (
+                      <li key={item.provider}>
+                        <button type="button" className="pa-card"
+                          disabled={!ready}
+                          title={ready ? undefined : t('该插件还没有记录原包来源，请先在插件页完成安装或校验原包')}
+                          onClick={() => pickProvider(item)}>
+                          <strong>{name}</strong>
+                          <small>
+                            {item.provider}
+                            {item.version ? ` · ${item.version}` : ''}
+                          </small>
+                          <small className="pa-card-meta">
+                            {accountCount > 0 ? t('已有 {{n}} 个账号', { n: accountCount }) : t('暂无账号')}
+                            {ready ? '' : ` · ${t('无已记录的原包来源')}`}
+                          </small>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
         </div>
       )}
-      {ready && provider !== null && (
+      {options.kind === 'ready' && picked !== undefined && (
         <div className="pa-add-form">
-          <Select
-            label={t('插件供应渠道')}
-            value={channelIndex}
-            disabled={pending}
-            onChange={event => { setChannelIndex(event.target.value); setPreEnrollId(''); }}
-          >
-            <option value="">{t('选择插件供应渠道')}</option>
-            {channelsOfProvider.map((item, index) => (
-              <option key={item.id} value={String(index)}>{item.id} · {item.provider}</option>
-            ))}
-          </Select>
-          {channelsOfProvider.length === 0 && <p>{t('当前没有插件类型的供应渠道，请先创建渠道。')}</p>}
+          <p>{t('账号绑定到已安装插件，凭据只保存在服务端。创建后仍需在本页完成授权登录。')}</p>
+          {locks.length > 1 && (
+            <Select
+              label={t('已记录的原包来源')}
+              value={lockIndex}
+              disabled={pending}
+              onChange={event => { setLockIndex(event.target.value); setPreEnrollId(''); }}
+            >
+              <option value="">{t('选择已记录的来源')}</option>
+              {locks.map((item, index) => (
+                <option key={`${item.id}:${item.version}:${item.archive_sha256}`} value={String(index)}>
+                  {sourceLabel(item)} · {item.archive_sha256.slice(0, 12)}
+                </option>
+              ))}
+            </Select>
+          )}
+          {locks.length === 1 && (
+            <p>{t('原包来源')}：{sourceLabel(locks[0])} · <code>{locks[0].archive_sha256.slice(0, 12)}</code></p>
+          )}
+          {locks.length === 0 && <p role="alert">{t('该插件还没有记录原包来源，请先在插件页完成安装或校验原包。')}</p>}
 
-          <Select
-            label={t('已记录的原包来源')}
-            value={lockIndex}
-            disabled={pending}
-            onChange={event => { setLockIndex(event.target.value); setPreEnrollId(''); }}
-          >
-            <option value="">{t('选择已记录的来源')}</option>
-            {ready.locks.map((item, index) => (
-              <option key={`${item.id}:${item.version}:${item.archive_sha256}`} value={String(index)}>
-                {sourceLabel(item)} · {item.archive_sha256.slice(0, 12)}
-              </option>
-            ))}
-          </Select>
-          {ready.locks.length === 0 && <p>{t('还没有记录原包来源，请先在插件预览中校验原包。')}</p>}
-
-          <Select
-            label={t('模型目录预登记')}
-            value={preEnrollId}
-            disabled={pending || !eligible.length}
-            onChange={event => setPreEnrollId(event.target.value)}
-          >
-            <option value="">{t('选择要关联的预登记')}</option>
-            {eligible.map(pre => (
-              <option key={pre.id} value={pre.id}>{pre.id} · {sourceLabel(pre.source_lock)}</option>
-            ))}
-          </Select>
-          {channel && lock && !eligible.length && (
+          {lock && eligible.length > 0 && (
+            <Select
+              label={t('模型目录预登记（可选）')}
+              value={preEnrollId}
+              disabled={pending}
+              onChange={event => setPreEnrollId(event.target.value)}
+            >
+              <option value="">{t('暂不关联模型目录')}</option>
+              {eligible.map(pre => (
+                <option key={pre.id} value={pre.id}>{pre.id} · {sourceLabel(pre.source_lock)}</option>
+              ))}
+            </Select>
+          )}
+          {lock && eligible.length === 0 && (
             <p role="status">
-              {t('没有未关联且与选定原包完全匹配的预登记。')}{' '}
+              {t('该插件没有未关联且与选定原包完全匹配的预登记，可先创建账号再关联。')}{' '}
               <a href="/channels?tab=plugin-accounts">{t('前往模型审核')}</a>
             </p>
           )}

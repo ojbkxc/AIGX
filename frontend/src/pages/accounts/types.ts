@@ -92,7 +92,7 @@ export type Dispatch = {
   reason: string;
   tenant_id: string;
   account_id: string;
-  channel_id: string;
+  channel_id?: string;
   provider: string;
   generation: number;
 };
@@ -102,7 +102,8 @@ export type Account = {
   /** 管理员备注名（后端仅在设置过时返回该字段）。 */
   label?: string | null;
   tenant_id: string;
-  channel_id: string;
+  /** Legacy channel binding (removed once accounts bind installed plugins). */
+  channel_id?: string;
   provider: string;
   source_lock: PluginSourceMatch;
   revision: number;
@@ -129,9 +130,15 @@ export type PreEnrollment = {
   source_lock: PluginSourceMatch;
   runtime_authorized: false;
 };
-export type CreateOptions = {
-  locks: PluginSourceMatch[];
-  channels: { id: string; provider: string }[];
+/** 添加账号第 1 步的可选提供商：来自插件页已安装的 provider 插件（不是供应渠道）。 */
+export type ProviderOption = {
+  provider: string;
+  label?: string;
+  version?: string;
+  /** 插件家族（agent / web / provider），用于 A2A 式分段筛选。 */
+  family?: string;
+  runtimeAuthorized?: boolean;
+  sourceLocks: PluginSourceMatch[];
   preEnrollments: PreEnrollment[];
 };
 
@@ -305,7 +312,7 @@ export function isDispatch(value: unknown, accountId: string): value is Dispatch
   const row = object(value);
   return !!row && typeof row.eligible === 'boolean' &&
     typeof row.reason === 'string' && row.reason.length > 0 && row.reason.length <= 64 &&
-    typeof row.tenant_id === 'string' && typeof row.channel_id === 'string' &&
+    typeof row.tenant_id === 'string' && (row.channel_id === undefined || typeof row.channel_id === 'string') &&
     typeof row.provider === 'string' && row.account_id === accountId &&
     integer(row.generation, 1);
 }
@@ -329,7 +336,7 @@ export function isAccount(value: unknown): value is Account {
   const { id, tenant_id: tenantId, channel_id: channelId, provider, revision, generation } = row;
   if (typeof id !== 'string' || !UUID.test(id) ||
       typeof tenantId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(tenantId) ||
-      typeof channelId !== 'string' || !SLUG.test(channelId) ||
+      (channelId !== undefined && (typeof channelId !== 'string' || !SLUG.test(channelId))) ||
       typeof provider !== 'string' || !PROVIDER_ID.test(provider) ||
       (row.pre_enroll_account_id != null && (typeof row.pre_enroll_account_id !== 'string' || !UUID.test(row.pre_enroll_account_id))) ||
       (row.label != null && (typeof row.label !== 'string' || !isAccountLabel(row.label))) ||
@@ -341,8 +348,9 @@ export function isAccount(value: unknown): value is Account {
   const session = row.login_session as Session | null;
   if (session && (session.expected_revision !== revision || session.expected_generation !== generation)) return false;
   const dispatch = row.dispatch as Dispatch;
-  if (dispatch.tenant_id !== tenantId || dispatch.channel_id !== channelId ||
-      dispatch.provider !== provider || dispatch.generation !== generation) return false;
+  if (dispatch.tenant_id !== tenantId || dispatch.provider !== provider ||
+      dispatch.generation !== generation ||
+      (channelId !== undefined && dispatch.channel_id !== channelId)) return false;
   if (dispatch.eligible !== (dispatch.reason === 'eligible')) return false;
   return true;
 }

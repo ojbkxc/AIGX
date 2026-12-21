@@ -171,7 +171,7 @@ export default function PluginAccountsPage() {
       <>
         <p>{t('撤销后将销毁服务端凭据并立即取消新派发资格，此操作不可恢复。')}</p>
         <strong>{displayName(account)}</strong><br />
-        <strong>{account.channel_id} · {account.provider}</strong><br />
+        <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong><br />
         <code>{account.id}</code>
       </>
     ),
@@ -377,7 +377,7 @@ export default function PluginAccountsPage() {
       <header className="pa-toolbar">
         <div className="pa-toolbar-title">
           <h2>{t('插件账号')}</h2>
-          <p>{t('上游供应商账号绑定到插件渠道，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。')}</p>
+          <p>{t('上游供应商账号绑定到已安装插件，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。')}</p>
         </div>
         <div className="pa-toolbar-actions">
           <Button variant="outline" size="sm" disabled={pending || state.kind === 'loading'} onClick={refresh}>
@@ -403,7 +403,7 @@ export default function PluginAccountsPage() {
           <Search size={14} aria-hidden />
           <input
             value={query}
-            placeholder={t('账号名 / 渠道 / 租户 / 来源')}
+            placeholder={t('账号名 / 租户 / 来源')}
             aria-label={t('搜索账号')}
             onChange={event => setQuery(event.target.value)}
           />
@@ -527,7 +527,7 @@ export default function PluginAccountsPage() {
             <>
               <p>{t('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')}</p>
               <strong>{displayName(account)}</strong><br />
-              <strong>{account.channel_id} · {account.provider}</strong>
+              <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong>
             </>
           ),
           confirmText: t('创建并关联模型目录'),

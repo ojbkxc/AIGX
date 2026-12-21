@@ -103,7 +103,7 @@ function AccountTableRow({
           <div className="pa-acct">
             <strong className="pa-acct-name">{displayName(account)}</strong>
             {account.label ? <span className="pa-acct-sub">{sourceLabel(account.source_lock)}</span> : null}
-            <span className="pa-acct-sub">{account.channel_id} · {account.provider} · {t('租户')} {account.tenant_id}</span>
+            <span className="pa-acct-sub">{[account.channel_id, account.provider].filter(Boolean).join(' · ')} · {t('租户')} {account.tenant_id}</span>
             <code className="pa-row-id">{account.id}</code>
           </div>
         </td>
