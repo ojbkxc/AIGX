@@ -111,11 +111,12 @@ pub(crate) fn create(
     anyhow::ensure!(valid_plugin_id(plugin_id), Refusal::Input);
     let (cron, timezone) = normalized_schedule(cron, timezone)?;
     let item_key = key(plugin_id);
+    let owned_plugin_id = plugin_id.to_owned();
     let schedule = store.mutate::<PlatformSchedule, _>(&item_key, move |prior| {
         anyhow::ensure!(prior.is_none(), Refusal::Conflict);
         Ok(PlatformSchedule {
             schema: 1,
-            plugin_id: plugin_id.to_owned(),
+            plugin_id: owned_plugin_id,
             cron,
             timezone,
             enabled,
@@ -143,17 +144,18 @@ pub(crate) fn update(
     );
     let (cron, timezone) = normalized_schedule(cron, timezone)?;
     let item_key = key(plugin_id);
+    let owned_plugin_id = plugin_id.to_owned();
     let schedule = store.mutate::<PlatformSchedule, _>(&item_key, move |prior| {
         let prior = prior.ok_or(Refusal::NotFound)?;
         prior.validate()?;
         anyhow::ensure!(
-            prior.plugin_id == plugin_id && prior.revision == expected_revision,
+            prior.plugin_id == owned_plugin_id && prior.revision == expected_revision,
             Refusal::Conflict
         );
         let revision = prior.revision.checked_add(1).ok_or(Refusal::Conflict)?;
         Ok(PlatformSchedule {
             schema: 1,
-            plugin_id: plugin_id.to_owned(),
+            plugin_id: owned_plugin_id,
             cron,
             timezone,
             enabled,
