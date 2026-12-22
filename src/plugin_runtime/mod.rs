@@ -161,6 +161,7 @@ pub mod failure_code {
     pub const STACK_OVERFLOW: &str = "stack_overflow";
     pub const GUEST_TRAP: &str = "guest_trap";
     pub const PROTOCOL: &str = "protocol";
+    pub const TERMINATION_UNCONFIRMED: &str = "worker_termination_unconfirmed";
     pub const WORKER_CRASHED: &str = "worker_crashed";
     pub const HOST_CALL: &str = "host_call";
     pub const HOST_MISSING: &str = "host_missing";

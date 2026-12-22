@@ -1,4 +1,4 @@
-//! Explicit administrator-initiated usage jobs. No timer starts or retries a job.
+//! Explicit manual jobs and separately opted-in, fenced periodic usage reads.
 use super::*;
 
 pub(crate) async fn start(State(state): State<AppState>, request: Request) -> Reply {
@@ -45,6 +45,42 @@ pub(crate) async fn cancel(
         let _ = (actor, id);
         Err(unavailable())
     }
+}
+
+pub(crate) async fn schedule(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let change = if request.method() == axum::http::Method::PUT {
+            Some(read_json(request, 2048).await?)
+        } else {
+            None
+        };
+        job::policy(state, actor, id, change).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id, request);
+        Err(unavailable())
+    }
+}
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn spawn_schedule(state: AppState) {
+    if !job::available(&state) {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            if job::tick(&state).await.is_err() {
+                tracing::warn!("usage schedule tick could not finish");
+            }
+        }
+    });
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -149,6 +185,8 @@ mod job {
     }
     #[derive(Clone, Deserialize, Serialize)]
     struct Record {
+        #[serde(default)]
+        scheduled: bool,
         actor: String,
         tenant: String,
         worker: String,
@@ -158,6 +196,156 @@ mod job {
     #[derive(Default, Deserialize, Serialize)]
     struct Ledger {
         records: Vec<Record>,
+        #[serde(default)]
+        schedules: std::collections::BTreeMap<String, Schedule>,
+    }
+    #[derive(Clone, Serialize, Deserialize)]
+    struct Schedule {
+        pin: Pin,
+        actor: String,
+        tenant: String,
+        policy_revision: u64,
+        enabled: bool,
+        interval_minutes: u64,
+        next_run_ms: Option<u64>,
+        last_job: Option<String>,
+        reason: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Change {
+        expected_revision: u64,
+        expected_generation: u64,
+        expected_policy_revision: u64,
+        enabled: bool,
+        interval_minutes: u64,
+    }
+    pub(super) fn available(s: &AppState) -> bool {
+        s.plugin_account_registry_local
+            && s.alert_store.with_sqlite(|_| ()).is_some()
+            && std::env::var("AIGX_ENABLE_ACCOUNT_USAGE_SCHEDULES").as_deref() == Ok("1")
+    }
+    impl Schedule {
+        fn pause(&mut self, reason: &str) {
+            self.enabled = false;
+            self.next_run_ms = None;
+            self.reason = Some(reason.to_owned());
+            self.policy_revision += 1;
+        }
+    }
+    pub(super) async fn policy(
+        s: AppState,
+        actor: String,
+        id: String,
+        change: Option<Change>,
+    ) -> Reply {
+        let supported = available(&s);
+        if !canonical(&id) {
+            return Err(map(Fault::Invalid.into()));
+        }
+        let view=tx(&s,move|l,rows,now|{
+            let a=rows.iter().find(|a|a.id()==id).ok_or(Fault::Missing)?;
+            let mut q=l.schedules.get(&id).cloned().unwrap_or_else(||Schedule{
+                pin:Pin{id:id.clone(),revision:a.usage_revision(),generation:a.generation()}, actor:String::new(),tenant:a.tenant_id().to_owned(),
+                policy_revision:0,enabled:false,interval_minutes:60,next_run_ms:None,last_job:None,reason:None,
+            });
+            if let Some(c)=change{
+                anyhow::ensure!(q.policy_revision==c.expected_policy_revision && a.usage_revision()==c.expected_revision && a.generation()==c.expected_generation,Fault::Conflict);
+                anyhow::ensure!((15..=720).contains(&c.interval_minutes),Fault::Invalid);
+                let pin=Pin{id:id.clone(),revision:c.expected_revision,generation:c.expected_generation};
+                anyhow::ensure!(!c.enabled || (supported && eligible(rows,&pin,Some(a.tenant_id())).is_some()),Fault::Conflict);
+                anyhow::ensure!(q.policy_revision>0 || l.schedules.len()<512,Fault::Full);
+                if c.enabled {anyhow::ensure!(schedule_budget(l,&id,c.interval_minutes),Fault::Full);}
+                if let Some(last)=q.last_job.as_ref().and_then(|j|l.records.iter_mut().find(|r|&r.job.id==j && active(&r.job))) {
+                    anyhow::ensure!(!c.enabled,Fault::Conflict);cancel_record(last);
+                }
+                q.pin=pin;q.actor=actor;q.tenant=a.tenant_id().to_owned();q.enabled=c.enabled;q.interval_minutes=c.interval_minutes;
+                q.policy_revision+=1;q.next_run_ms=c.enabled.then_some(now+c.interval_minutes*60_000);q.reason=None;q.last_job=None;
+                l.schedules.insert(id,q.clone());
+            }
+            Ok(serde_json::json!({"account_id":q.pin.id,"account_revision":q.pin.revision,"generation":q.pin.generation,"policy_revision":q.policy_revision,"enabled":q.enabled,"interval_minutes":q.interval_minutes,"next_run_ms":q.next_run_ms,"last_job_id":q.last_job,"pause_reason":q.reason,"worker_available":supported,"automatic_retries":0}))
+        }).await.map_err(map)?;
+        ok_data(serde_json::json!({"schedule":view}))
+    }
+    // Separate 24h pools: scheduled reads cannot evict or consume manual idempotency
+    // receipts. Leave eight slots for edits and boundaries; never exceed the hard cap.
+    fn schedule_budget(l: &Ledger, id: &str, minutes: u64) -> bool {
+        let daily = |m: u64| 1440u64.div_ceil(m.max(1));
+        l.schedules
+            .iter()
+            .filter(|(other, q)| other.as_str() != id && q.enabled)
+            .map(|(_, q)| daily(q.interval_minutes))
+            .sum::<u64>()
+            + daily(minutes)
+            <= 120
+    }
+    fn pool_available(l: &Ledger, scheduled: bool) -> bool {
+        l.records
+            .iter()
+            .filter(|r| r.scheduled == scheduled)
+            .count()
+            < MAX_RECORDS
+    }
+    fn choose(
+        l: &mut Ledger,
+        rows: &[AccountView],
+        now: u64,
+    ) -> anyhow::Result<Option<(String, String)>> {
+        let due = l
+            .schedules
+            .iter()
+            .filter(|(_, q)| q.enabled && q.next_run_ms.is_some_and(|t| t <= now))
+            .min_by_key(|(_, q)| q.next_run_ms)
+            .map(|(id, _)| id.clone());
+        let Some(id) = due else { return Ok(None) };
+        let q = l.schedules.get(&id).unwrap().clone();
+        if let Some(last) = &q.last_job {
+            let prev = l.records.iter().find(|r| &r.job.id == last);
+            if prev.is_some_and(|r| active(&r.job)) {
+                return Ok(None);
+            }
+            if !prev.is_some_and(|r| {
+                r.job.phase == Phase::Completed
+                    && r.job.items.len() == 1
+                    && r.job.items[0].status == State::Succeeded
+            }) {
+                l.schedules
+                    .get_mut(&id)
+                    .unwrap()
+                    .pause("previous_outcome_not_verified");
+                return Ok(None);
+            }
+        }
+        if eligible(rows, &q.pin, Some(&q.tenant)).is_none() {
+            l.schedules.get_mut(&id).unwrap().pause("account_changed");
+            return Ok(None);
+        }
+        if l.records.iter().any(|r| active(&r.job)) || !pool_available(l, true) {
+            return Ok(None);
+        }
+        let jid = Uuid::new_v4().to_string();
+        let worker = Uuid::new_v4().to_string();
+        admit_with_class(
+            l,
+            rows,
+            now,
+            jid.clone(),
+            q.actor,
+            vec![q.pin],
+            worker.clone(),
+            true,
+        )?;
+        let q = l.schedules.get_mut(&id).unwrap();
+        q.last_job = Some(jid.clone());
+        q.next_run_ms = Some(now + q.interval_minutes * 60_000);
+        q.policy_revision += 1;
+        Ok(Some((jid, worker)))
+    }
+    pub(super) async fn tick(s: &AppState) -> anyhow::Result<()> {
+        if let Some((id, worker)) = tx(s, choose).await? {
+            work(s, id, worker).await?;
+        }
+        Ok(())
     }
     fn eligible<'a>(
         rows: &'a [AccountView],
@@ -259,6 +447,19 @@ mod job {
         pins: Vec<Pin>,
         claim: String,
     ) -> anyhow::Result<(Job, bool)> {
+        admit_with_class(ledger, rows, now, id, actor, pins, claim, false)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn admit_with_class(
+        ledger: &mut Ledger,
+        rows: &[AccountView],
+        now: u64,
+        id: String,
+        actor: String,
+        pins: Vec<Pin>,
+        claim: String,
+        scheduled: bool,
+    ) -> anyhow::Result<(Job, bool)> {
         if let Some(r) = ledger.records.iter_mut().find(|r| r.job.id == id) {
             anyhow::ensure!(r.actor == actor, Fault::Missing);
             anyhow::ensure!(
@@ -280,7 +481,7 @@ mod job {
             !ledger.records.iter().any(|r| active(&r.job)),
             Fault::Conflict
         );
-        anyhow::ensure!(ledger.records.len() < MAX_RECORDS, Fault::Full);
+        anyhow::ensure!(pool_available(ledger, scheduled), Fault::Full);
         let job = Job {
             id,
             revision: 1,
@@ -299,6 +500,7 @@ mod job {
                 .collect(),
         };
         ledger.records.push(Record {
+            scheduled,
             actor,
             tenant,
             worker: claim,
@@ -524,6 +726,90 @@ mod job {
                     Ok((ledger, out))
                 },
             )
+        }
+        #[test]
+        fn scheduled_claim_persists_without_catchup_or_uncertain_retry() {
+            let dir = tempfile::tempdir().unwrap();
+            let first = FileStore::open(dir.path().to_owned()).unwrap();
+            fixture(&first, 1);
+            transaction(&first, |l, rows| {
+                assert!(choose(l, rows, 1)?.is_none());
+                l.schedules.insert(
+                    FIRST.into(),
+                    Schedule {
+                        pin: pin(FIRST),
+                        actor: "actor".into(),
+                        tenant: "test".into(),
+                        policy_revision: 1,
+                        enabled: true,
+                        interval_minutes: 15,
+                        next_run_ms: Some(100),
+                        last_job: None,
+                        reason: None,
+                    },
+                );
+                assert!(choose(l, rows, 99)?.is_none());
+                assert!(choose(l, rows, 200)?.is_some());
+                assert_eq!(l.schedules[FIRST].next_run_ms, Some(900200));
+                assert!(l.records[0].scheduled);
+                assert!(!schedule_budget(l, SECOND, 15));
+                assert!(schedule_budget(l, SECOND, 60));
+                let duplicate = l.records[0].clone();
+                let saturated = Ledger {
+                    records: vec![duplicate; MAX_RECORDS],
+                    ..Ledger::default()
+                };
+                assert!(!pool_available(&saturated, true));
+                assert!(pool_available(&saturated, false));
+                assert_eq!(l.records.len(), 1);
+                let r = &mut l.records[0];
+                assert!(claim_next(r, rows, 201)?.is_some());
+                Ok(())
+            })
+            .unwrap();
+            drop(first);
+            let reopened = FileStore::open(dir.path().to_owned()).unwrap();
+            transaction(&reopened, |l, rows| {
+                recover(&mut l.records[0], 1000000);
+                assert!(choose(l, rows, 1000000)?.is_none());
+                assert!(!l.schedules[FIRST].enabled);
+                assert_eq!(l.records.len(), 1);
+                assert_eq!(l.records[0].job.items[0].status, State::Unknown);
+                Ok(())
+            })
+            .unwrap();
+        }
+        #[test]
+        fn scheduled_dispatch_stops_at_rotated_or_disabled_account() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FileStore::open(dir.path().to_owned()).unwrap();
+            fixture(&store, 2);
+            transaction(&store, |l, rows| {
+                l.schedules.insert(
+                    FIRST.into(),
+                    Schedule {
+                        pin: pin(FIRST),
+                        actor: "actor".into(),
+                        tenant: "test".into(),
+                        policy_revision: 1,
+                        enabled: false,
+                        interval_minutes: 15,
+                        next_run_ms: Some(1),
+                        last_job: None,
+                        reason: None,
+                    },
+                );
+                assert!(choose(l, rows, 2)?.is_none());
+                l.schedules.get_mut(FIRST).unwrap().enabled = true;
+                assert!(choose(l, rows, 3)?.is_none());
+                assert_eq!(
+                    l.schedules[FIRST].reason.as_deref(),
+                    Some("account_changed")
+                );
+                assert!(l.records.is_empty());
+                Ok(())
+            })
+            .unwrap();
         }
         fn create(l: &mut Ledger, a: &[AccountView]) -> anyhow::Result<bool> {
             Ok(admit(

@@ -206,8 +206,10 @@ pub(crate) async fn run_mounted_fixture_child() -> Result<Summary> {
 
 async fn finish(mut child: tokio::process::Child) -> Result<Summary> {
     use std::time::Duration;
-    let input = child.stdin.take().context("trial input unavailable")?;
-    let output = child.stdout.take().context("trial output unavailable")?;
+    let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        crate::plugin_runtime::supervisor::reap_trial_worker(&mut child).await?;
+        anyhow::bail!("trial stdio unavailable");
+    };
     // Owned worker only, unique across attempts; no caller-supplied values.
     let nonce: u64 = rand::random();
     let result = tokio::time::timeout(Duration::from_secs(2), async {
@@ -221,8 +223,7 @@ async fn finish(mut child: tokio::process::Child) -> Result<Summary> {
         Ok(Ok(value)) => Ok(value),
         Err(_) | Ok(Err(_)) => {
             // Explicitly reap after errors. kill_on_drop covers route cancellation.
-            let _ = child.start_kill();
-            let _ = tokio::time::timeout(Duration::from_millis(100), child.wait()).await;
+            crate::plugin_runtime::supervisor::reap_trial_worker(&mut child).await?;
             Err(anyhow!("built-in trial did not complete"))
         }
     }

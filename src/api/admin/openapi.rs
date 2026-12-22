@@ -1650,6 +1650,10 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/create-options": {
             "get": op("插件", "列出已安装的 provider 插件（来源固定证据由安装记录派生并与本地 KV 锁去重合并、同源预登记与现有账号数），供添加账号向导选择")
         },
+        "/api/plugins/provider-accounts/{id}/usage-schedule": {
+            "get": op("插件", "查询账号额度定时查询策略"),
+            "put": op_body("插件", "设置版本锁定的账号额度定时查询；默认关闭，失败不重试", "expected_revision, expected_generation, expected_policy_revision, enabled, interval_minutes")
+        },
         "/api/plugins/provider-accounts/usage-jobs": {
             "post": op_body("插件", "仅对选定的同租户账号执行用量查询；最多 32 个、同幂等键不重复执行", "idempotency_key: UUID, accounts: [{id, revision, generation}]")
         },
@@ -2418,6 +2422,10 @@ mod tests {
         );
         add("/api/plugins/provider-accounts", &["get", "post"]);
         add("/api/plugins/provider-accounts/create-options", &["get"]);
+        add(
+            "/api/plugins/provider-accounts/{id}/usage-schedule",
+            &["get", "put"],
+        );
         add("/api/plugins/provider-accounts/usage-jobs", &["post"]);
         add("/api/plugins/provider-accounts/usage-jobs/{id}", &["get"]);
         add(

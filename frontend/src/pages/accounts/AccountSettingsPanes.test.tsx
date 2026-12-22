@@ -24,6 +24,8 @@ it('provides scoped accessible tabs with keyboard navigation and mounts query on
   expect(screen.getByText('usage-detail-fixture')).toBeTruthy();
   fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
   expect(screen.queryByText('usage-detail-fixture')).toBeNull();
+  expect(screen.getByRole('link',{name:'管理网络代理池'}).getAttribute('href')).toBe('/routing?tab=proxy');
+  expect(screen.getByText(/无法验证此账号是否经过指定代理/)).toBeTruthy();
   expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toContain('account=catalog');
 });
 it('preserves unsaved basic inputs across panes; revoked account cannot use credential lifecycle',()=>{

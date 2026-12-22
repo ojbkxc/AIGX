@@ -23,4 +23,26 @@ runners, not customer balances, invoices or spend limits.
   skipped. An expired or still-active remote operation is not guaranteed cancelled.
   Publication checks the account book and pinned identity in the same storage
   transaction; later rotation/revoke removes stale amounts from public results.
-  Do not add amounts across units, windows or accounts. No recurrence is enabled.
+  Do not add amounts across units, windows or accounts. No recurrence is enabled by default.
+
+## Separately opt-in recurring observation (local SQLite registry)
+
+The manual API remains unchanged. The scheduler is disabled unless the deployment
+explicitly sets `AIGX_ENABLE_ACCOUNT_USAGE_SCHEDULES=1` and the administrator
+enables an individual account policy. A read of Accounts or of a schedule is not
+an invocation.
+
+- GET/PUT `/api/plugins/provider-accounts/{id}/usage-schedule`: the returned
+  `schedule` contains the pinned account revision/generation, policy revision,
+  enabled state, interval (15–720 minutes), next run timestamp, last job ID,
+  pause reason, worker availability, and zero automatic retries.
+- A PUT supplies `expected_revision`, `expected_generation`,
+  `expected_policy_revision`, `enabled`, and `interval_minutes`. An account
+  revision/generation mismatch fails instead of silently changing the target.
+- The scheduler uses the same bounded, persisted usage-job ledger; one job at
+  a time, no catch-up burst, no retry of uncertain outcomes. A failed or missing
+  prior receipt or changed account pauses the schedule. Disable fences queued
+  work but cannot undo an already-started remote request.
+
+This is provider-reported observation, not a customer billing balance. Tests use
+isolated records; no production schedules are enabled by this change.

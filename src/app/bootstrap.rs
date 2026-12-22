@@ -823,6 +823,9 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     refresh_metrics_snapshot(&state.channel_store, &state.health_tracker);
     spawn_metrics_refresh_task(state.channel_store.clone(), state.health_tracker.clone());
 
+    #[cfg(feature = "sqlite-kv")]
+    crate::api::admin::plugin_catalog::provider_accounts::usage_jobs::spawn_schedule(state.clone());
+
     // 构建路由
 
     // 启动告警巡检后台任务（批次5：渠道健康/内存 → 规则评估 → 多渠道分发）

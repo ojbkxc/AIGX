@@ -754,6 +754,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::create_options),
         )
         .route(
+            "/api/plugins/provider-accounts/:id/usage-schedule",
+            get(api::admin::plugin_catalog::provider_accounts::usage_jobs::schedule)
+                .put(api::admin::plugin_catalog::provider_accounts::usage_jobs::schedule),
+        )
+        .route(
             "/api/plugins/provider-accounts/usage-jobs",
             post(api::admin::plugin_catalog::provider_accounts::usage_jobs::start),
         )

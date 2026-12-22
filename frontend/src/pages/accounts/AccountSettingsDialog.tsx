@@ -1,3 +1,4 @@
+import AccountUsageSchedule from './AccountUsageSchedule';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import Button from '../../components/ui/Button';
@@ -125,6 +126,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
         </div>
         </section>
         <section role="tabpanel" id={id+'-panel-2'} aria-labelledby={id+'-tab-2'} hidden={pane!==2}>
+        {pane===2 && <AccountUsageSchedule key={JSON.stringify([account.id,account.revision,account.generation,account.tenant_id])} account={account} disabled={pending || dirty} onSaving={setRpmSaving} />}
         {pane===2 && <AccountUsageDetail key={JSON.stringify([account.id,account.provider,account.generation,account.revision])} account={account} disabled={pending} />}
         </section>
         <section role="tabpanel" id={id+'-panel-3'} aria-labelledby={id+'-tab-3'} hidden={pane!==3}>
@@ -140,6 +142,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
             : t('未关联')}</dd></div>
         </dl>
 
+        <p><a className="pa-link" href="/routing?tab=proxy">{t('管理网络代理池')}</a> · {t('当前插件运行时无法验证此账号是否经过指定代理。此处不绑定账号。')}</p>
         <p>{account.pre_enroll_account_id
           ? <a className="pa-link" href={`/routing?${new URLSearchParams({tab:'plugins',account:account.pre_enroll_account_id})}`}>{t('前往插件路由配置本渠道的账号顺序')}</a>
           : t('此账号未关联模型目录，不能用于渠道派发顺序。')}</p>

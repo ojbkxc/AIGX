@@ -1,3 +1,4 @@
+import { NATIVE_CHANNEL_LIST, NATIVE_CHANNEL_TEMPLATE } from '../../lib/channelTemplateEntry';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
@@ -164,6 +165,12 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
     </span>
   ) : t('添加账号');
 
+  const nativeEntries = <aside className="pa-picker-native" aria-label={t('原生 API 渠道')}>
+    <a href={NATIVE_CHANNEL_TEMPLATE}>{t('API 模板：新建供应商')}</a>
+    <a href={NATIVE_CHANNEL_LIST}>{t('已建 API：管理供应商')}</a>
+    <small>{t('这两个入口使用供应渠道，不创建插件账号。')}</small>
+  </aside>;
+
   return (
     <Modal
       open={open}
@@ -193,6 +200,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
           {authorization.panel}
         </div>
       )}
+      {!authorization && !picked && options.kind !== 'ready' && nativeEntries}
       {!authorization && options.kind === 'loading' && <Skeleton />}
       {options.kind === 'error' && (
         <p role="alert">{t('无法读取已安装的提供商插件。')}</p>
@@ -274,10 +282,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
             </p>
           )}
           </section>
-          <aside className="pa-picker-native">
-            <span>{t('渠道、密钥和模型映射都在「供应渠道」管理。')}</span>
-            <a href="/channels?tab=providers">{t('供应渠道')} <span aria-hidden="true">↗</span></a>
-          </aside>
+          {nativeEntries}
         </div>
       )}
       {!authorization && options.kind === 'ready' && picked !== undefined && (

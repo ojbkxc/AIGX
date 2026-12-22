@@ -19,6 +19,7 @@ import { AccountMobileFilters, useAccountMobile } from './AccountMobileView';
 import AccountTable, { type RowActionHandlers } from './AccountTable';
 import { canRenew, renewSelected } from './renewSelected';
 import { AccountProviderFilter } from './AccountListControls';
+import { downloadAccountMetadata } from './accountMetadataExport';
 import SelectedUsageQuery from './SelectedUsageQuery';
 import AccountSettingsDialog from './AccountSettingsDialog';
 import AddAccountDialog from './AddAccountDialog';
@@ -656,6 +657,8 @@ export default function PluginAccountsPage() {
               {t('清除筛选')}
             </Button>
           )}
+          <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
+            onClick={() => downloadAccountMetadata(visible, selected)}>{t('导出已选账号信息（不含凭据）')}</Button>
           <SelectedUsageQuery accounts={visible.filter(a => selected.has(a.id))}
             disabled={pending || usage.kind === 'loading'} onBusy={setSelectedUsageBusy} />
           <div className="pa-batch-actions">

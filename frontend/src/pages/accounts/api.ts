@@ -441,3 +441,27 @@ export async function readCatalogSummary(signal: AbortSignal, catalogId: string)
 }
 
 export { UUID };
+
+export type UsageScheduleChange = {
+  expected_revision:number; expected_generation:number; expected_policy_revision:number; enabled:boolean; interval_minutes:number;
+};
+export async function accountUsageSchedule(signal:AbortSignal, account:Pick<Account,'id'|'revision'|'generation'>, change?:UsageScheduleChange) {
+  const integer=(v:unknown,min:number,max=Number.MAX_SAFE_INTEGER):v is number=>
+    typeof v==='number' && Number.isSafeInteger(v) && v>=min && v<=max;
+  if (!UUID.test(account.id) || (change && (change.expected_revision!==account.revision ||
+      change.expected_generation!==account.generation || !integer(change.expected_policy_revision,0) ||
+      !integer(change.interval_minutes,15,720) || typeof change.enabled!=='boolean'))) throw new Error('Invalid schedule request');
+  const p=object((await call(signal,ACCOUNT_PATH+'/'+account.id+'/usage-schedule',change,change?'PUT':'GET')).schedule);
+  if (!p || p.account_id!==account.id || !integer(p.account_revision,1) || !integer(p.generation,1) ||
+      !integer(p.policy_revision,0) || typeof p.enabled!=='boolean' || !integer(p.interval_minutes,15,720) ||
+      p.automatic_retries!==0 || typeof p.worker_available!=='boolean' ||
+      !(p.next_run_ms===null || integer(p.next_run_ms,1,8640000000000000)) ||
+      !(p.last_job_id===null || (typeof p.last_job_id==='string' && UUID.test(p.last_job_id))) ||
+      !(p.pause_reason===null || typeof p.pause_reason==='string') ||
+      (change && (p.account_revision!==change.expected_revision || p.generation!==change.expected_generation ||
+      p.policy_revision<=change.expected_policy_revision || p.enabled!==change.enabled || p.interval_minutes!==change.interval_minutes))) {
+    throw new Error('Invalid schedule receipt');
+  }
+  return {revision:p.policy_revision,enabled:p.enabled,interval:p.interval_minutes,available:p.worker_available,
+    pinned:p.account_revision===account.revision && p.generation===account.generation,next:p.next_run_ms,last:p.last_job_id,paused:p.pause_reason!==null};
+}

@@ -762,16 +762,49 @@ fn worker_executable() -> Result<PathBuf, RuntimeFailure> {
     })
 }
 
-async fn finish_child(child: &mut tokio::process::Child, graceful: bool) {
-    if graceful
-        && tokio::time::timeout(REAP_TIMEOUT, child.wait())
-            .await
-            .is_ok()
-    {
-        return;
+// Only a successful OS wait confirms exit; requesting a kill is not proof.
+#[async_trait]
+trait ChildReaper: Send {
+    async fn wait_bounded(&mut self) -> bool;
+    fn request_kill(&mut self) -> std::io::Result<()>;
+}
+#[async_trait]
+impl ChildReaper for tokio::process::Child {
+    async fn wait_bounded(&mut self) -> bool {
+        matches!(
+            tokio::time::timeout(REAP_TIMEOUT, self.wait()).await,
+            Ok(Ok(_))
+        )
     }
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await;
+    fn request_kill(&mut self) -> std::io::Result<()> {
+        self.start_kill()
+    }
+}
+async fn finish_child(child: &mut impl ChildReaper, graceful: bool) -> Result<(), RuntimeFailure> {
+    if graceful && child.wait_bounded().await {
+        return Ok(());
+    }
+    // Kill can race a natural exit. In either case only wait can confirm.
+    let kill_failed = child.request_kill().is_err();
+    if child.wait_bounded().await {
+        return Ok(());
+    }
+    Err(RuntimeFailure::new(
+        failure_code::TERMINATION_UNCONFIRMED,
+        if kill_failed {
+            "plugin worker kill failed; termination unconfirmed"
+        } else {
+            "plugin worker termination unconfirmed after kill request"
+        },
+        false,
+    ))
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-plugin-trial"))]
+pub(crate) async fn reap_trial_worker(
+    child: &mut tokio::process::Child,
+) -> Result<(), RuntimeFailure> {
+    finish_child(child, false).await
 }
 
 async fn run_process(
@@ -803,8 +836,7 @@ async fn run_process(
         )
     })?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        let _ = child.start_kill();
-        let _ = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await;
+        finish_child(&mut child, false).await?;
         return Err(RuntimeFailure::new(
             failure_code::NOT_READY,
             "worker stdio pipes unavailable",
@@ -823,7 +855,7 @@ async fn run_process(
         context,
     )
     .await;
-    finish_child(&mut child, result.is_ok()).await;
+    finish_child(&mut child, result.is_ok()).await?;
     result
 }
 
@@ -1064,6 +1096,50 @@ mod tests {
     use super::*;
     use crate::plugin_runtime::host::{DenyHost, TaskHost};
     use tokio::io::duplex;
+
+    #[tokio::test]
+    async fn supervisor_requires_confirmed_exit_even_after_graceful_output_or_kill() {
+        struct Fake {
+            waits: std::collections::VecDeque<bool>,
+            kill_ok: bool,
+            kills: u8,
+        }
+        #[async_trait]
+        impl ChildReaper for Fake {
+            async fn wait_bounded(&mut self) -> bool {
+                self.waits.pop_front().unwrap()
+            }
+            fn request_kill(&mut self) -> std::io::Result<()> {
+                self.kills += 1;
+                if self.kill_ok {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other("mock kill failed"))
+                }
+            }
+        }
+        for (graceful, waits, kill_ok, confirmed, kills) in [
+            (true, vec![true], true, true, 0),
+            (true, vec![false, true], false, true, 1),
+            (true, vec![false, false], true, false, 1),
+            (false, vec![false], false, false, 1),
+            (false, vec![true], true, true, 1),
+        ] {
+            let mut child = Fake {
+                waits: waits.into(),
+                kill_ok,
+                kills: 0,
+            };
+            let result = finish_child(&mut child, graceful).await;
+            assert_eq!(result.is_ok(), confirmed);
+            if let Err(error) = result {
+                assert_eq!(error.code, failure_code::TERMINATION_UNCONFIRMED);
+                assert!(!error.retryable);
+            }
+            assert_eq!(child.kills, kills);
+            assert!(child.waits.is_empty());
+        }
+    }
 
     fn task_script(body: &str, notify: bool) -> String {
         format!(

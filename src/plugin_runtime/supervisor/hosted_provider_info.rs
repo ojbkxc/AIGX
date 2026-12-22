@@ -261,9 +261,13 @@ async fn run_pinned_job(job: RunJob, host: Arc<dyn HostBridge>) -> Result<Value>
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
+    let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
+        finish_child(&mut child, false).await?;
+        anyhow::bail!("fixture worker stdio unavailable");
+    };
     let result = supervise_streams(
-        child.stdout.take().context("fixture worker stdout")?,
-        child.stdin.take().context("fixture worker stdin")?,
+        stdout,
+        stdin,
         job,
         Duration::from_secs(4),
         None,
@@ -273,7 +277,7 @@ async fn run_pinned_job(job: RunJob, host: Arc<dyn HostBridge>) -> Result<Value>
         None,
     )
     .await;
-    finish_child(&mut child, result.is_ok()).await;
+    finish_child(&mut child, result.is_ok()).await?;
     let exit = child.try_wait()?.context("fixture worker was not reaped")?;
     ensure!(
         result.is_err() || exit.success(),

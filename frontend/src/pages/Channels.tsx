@@ -1,3 +1,4 @@
+import { opensChannelTemplate } from '../lib/channelTemplateEntry';
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { lazy, Suspense, Fragment, useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
 import { UNGROUPED_LABEL, groupChannels } from '../lib/channel-groups';
@@ -1108,9 +1109,18 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   const addToast = useToast();
   const { t, i18n } = useTranslation();
 
-  const [showModal, setShowModal] = useState(false);
+  // This explicit, same-site entry opens only an empty draft. Reload/back must not recreate it.
+  const [templateEntry] = useState(() => opensChannelTemplate(searchParams));
+  const [showModal, setShowModal] = useState(templateEntry);
+  useEffect(() => {
+    if (templateEntry && opensChannelTemplate(searchParams)) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('intent');
+      setSearchParams(next, {replace:true});
+    }
+  }, [templateEntry, searchParams, setSearchParams]);
   const [editChannel, setEditChannel] = useState<ChannelItem | null>(null);
-  const [form, setForm] = useState<ChannelFormState>(defaultForm());
+  const [form, setForm] = useState<ChannelFormState>(() => templateEntry ? {...defaultForm(),api_keys:[emptyKeyRow()]} : defaultForm());
   const savedDirectImageScope = editChannel?.channel_type === 'openai_compatible'
     && !(editChannel.backup_base_urls?.length);
   const savedImageSizes = formatChannelImageSizes(editChannel?.quirks?.image_generation_sizes);

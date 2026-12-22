@@ -336,9 +336,13 @@ async fn complete_worker(
     cancel: Option<CancelHandle>,
     timeout: Duration,
 ) -> Result<Result<Value, RuntimeFailure>> {
+    let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
+        finish_child(&mut child, false).await?;
+        anyhow::bail!("fixture worker stdio unavailable");
+    };
     let result = supervise_streams(
-        child.stdout.take().context("worker stdout")?,
-        child.stdin.take().context("worker stdin")?,
+        stdout,
+        stdin,
         job,
         timeout,
         cancel,
@@ -348,7 +352,7 @@ async fn complete_worker(
         None,
     )
     .await;
-    finish_child(&mut child, result.is_ok()).await;
+    finish_child(&mut child, result.is_ok()).await?;
     let exit = child.try_wait()?.context("fixture worker was not reaped")?;
     if result.is_ok() {
         ensure!(

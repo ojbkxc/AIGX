@@ -73,16 +73,17 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     render(<AddAccountDialog open accounts={[]} onClose={vi.fn()} onCreated={vi.fn()} />);
     const picker = await screen.findByRole('region', { name: '选择提供商' });
     expect(picker.querySelectorAll('.pa-cards li')).toHaveLength(2);
-    const native = screen.getByRole('link', { name: '供应渠道' });
+    const native = screen.getByRole('link', { name: '已建 API：管理供应商' });
     expect(native.getAttribute('href')).toBe('/channels?tab=providers');
     expect(picker.contains(native)).toBe(false);
+    expect(screen.getByRole('link', {name:'API 模板：新建供应商'}).getAttribute('href')).toBe('/channels?tab=providers&intent=choose-template');
     const search = screen.getByRole('searchbox', { name: '搜索提供商' });
     fireEvent.change(search, { target: { value: 'no-match' } });
     expect(screen.getByText('没有匹配的提供商')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
     expect(document.activeElement).toBe(search);
     fireEvent.click(screen.getByRole('button', { name: /CodeArts/ }));
-    expect(screen.queryByRole('link', { name: '供应渠道' })).toBeNull();
+    expect(screen.queryByRole('link', { name: '已建 API：管理供应商' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '更换提供商' }));
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /CodeArts/ }));
     expect(api.createProviderAccount).not.toHaveBeenCalled();
@@ -216,5 +217,6 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     vi.mocked(api.listCreateProviders).mockRejectedValue(new Error('boom'));
     render(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />);
     expect(await screen.findByText('无法读取已安装的提供商插件。')).toBeTruthy();
+    expect(screen.getByRole('link', {name:'已建 API：管理供应商'})).toBeTruthy();
   });
 });
