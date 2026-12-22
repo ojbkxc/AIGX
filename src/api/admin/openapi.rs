@@ -2474,6 +2474,10 @@ mod tests {
         add("/api/plugins/script/manifest/preview", &["post"]);
         add("/api/plugins/magpie/catalog", &["get"]);
         add("/api/plugins/magpie/catalog/refresh", &["post"]);
+        add("/api/plugins/collectors", &["get"]);
+        add("/api/plugins/collectors/{plugin_id}/info", &["post"]);
+        add("/api/plugins/collectors/{plugin_id}/preview", &["post"]);
+        add("/api/plugins/collectors/{plugin_id}/scan", &["post"]);
         add("/api/plugins/package/inspect", &["post"]);
         add("/api/plugins/package/receipts", &["get", "post"]);
         add("/api/plugins/package/source-match", &["post"]);

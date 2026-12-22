@@ -40,7 +40,8 @@ const MAX_FILE_STATES_BYTES: usize = 256 * 1024;
 const DEFAULT_PREVIEW_LIMIT: u32 = 20;
 const MAX_PREVIEW_LIMIT: u32 = 200;
 
-static ACTIVE_SCANS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static ACTIVE_SCANS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 struct ScanGuard {
     plugin_id: String,
@@ -48,9 +49,7 @@ struct ScanGuard {
 
 impl ScanGuard {
     fn try_acquire(plugin_id: &str) -> Option<Self> {
-        let mut active = ACTIVE_SCANS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut active = ACTIVE_SCANS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if active.insert(plugin_id.to_owned()) {
             Some(Self {
                 plugin_id: plugin_id.to_owned(),
@@ -63,9 +62,7 @@ impl ScanGuard {
 
 impl Drop for ScanGuard {
     fn drop(&mut self) {
-        let mut active = ACTIVE_SCANS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut active = ACTIVE_SCANS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         active.remove(&self.plugin_id);
     }
 }
@@ -125,10 +122,7 @@ fn check_plugin_id(plugin_id: &str) -> Result<(), ReplyError> {
     if valid_plugin_id(plugin_id) {
         Ok(())
     } else {
-        Err(error_response(
-            "Invalid collector plugin id",
-            StatusCode::BAD_REQUEST,
-        ))
+        Err(error_response("Invalid collector plugin id", StatusCode::BAD_REQUEST))
     }
 }
 
@@ -267,7 +261,10 @@ pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> R
         })
         .await
         .map_err(|_| {
-            error_response("Could not list local collectors", StatusCode::INTERNAL_SERVER_ERROR)
+            error_response(
+                "Could not list local collectors",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
         })?
         .map_err(|_| {
             error_response(
@@ -409,11 +406,7 @@ pub(crate) async fn scan(
                 let mut cursor_map = if reset_cursor {
                     serde_json::Map::new()
                 } else {
-                    next_state
-                        .file_states
-                        .as_object()
-                        .cloned()
-                        .unwrap_or_default()
+                    next_state.file_states.as_object().cloned().unwrap_or_default()
                 };
                 for update in updates {
                     let path = update
