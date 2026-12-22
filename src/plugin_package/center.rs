@@ -977,6 +977,13 @@ impl<'a> Registry<'a> {
 
     /// Catalog display names keyed by plugin id, across every source snapshot.
     /// Missing/blank names are omitted so callers can fall back to the id.
+    ///
+    /// A snapshot carries either signed `entries` or an `upstream_discovery`
+    /// package list (the official feed production shape, where `entries` is
+    /// empty and display names live in `upstream_discovery.packages`).
+    /// Entry names take priority; discovery package names fill the remaining
+    /// ids. Read-only projection: installs, locks and pre-enrollments are not
+    /// touched.
     pub(crate) fn catalog_names(&self) -> anyhow::Result<BTreeMap<String, String>> {
         let Some(book) = self.load_book()? else {
             return Ok(BTreeMap::new());
@@ -990,6 +997,19 @@ impl<'a> Registry<'a> {
                             .entry(entry.id.clone())
                             .or_insert_with(|| name.to_owned());
                     }
+                }
+            }
+        }
+        for snapshot in book.snapshots.values() {
+            let Some(discovery) = snapshot.upstream_discovery.as_ref() else {
+                continue;
+            };
+            for package in &discovery.packages {
+                let name = package.name.trim();
+                if !name.is_empty() {
+                    names
+                        .entry(package.id.clone())
+                        .or_insert_with(|| name.to_owned());
                 }
             }
         }
