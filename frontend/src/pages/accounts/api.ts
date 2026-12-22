@@ -164,21 +164,23 @@ export async function createProviderAccount(
   return account;
 }
 
-export async function discoverLoginMethods(signal: AbortSignal, accountId: string): Promise<unknown[]> {
-  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}/login-methods`);
+export async function discoverLoginMethods(signal: AbortSignal, accountId: string, locale?: string): Promise<unknown[]> {
+  const suffix = locale ? `?${new URLSearchParams({ locale })}` : '';
+  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}/login-methods${suffix}`);
   return Array.isArray(data.methods) ? data.methods : [];
 }
 
 export async function startLogin(
   signal: AbortSignal,
   account: Pick<Account, 'id' | 'revision'>,
-  options?: { methodIndex?: number; inputs?: Record<string, string>; mode?: string },
+  options?: { methodIndex?: number; inputs?: Record<string, string>; mode?: string; locale?: string },
 ): Promise<{ outcome: 'challenge' | 'authorized'; session?: Session; account?: Account }> {
   const payload: Record<string, unknown> = { expected_revision: account.revision };
   if (options?.methodIndex !== undefined) payload.method_index = options.methodIndex;
   const inputs = Object.fromEntries(Object.entries(options?.inputs ?? {}).filter(([, value]) => value !== ''));
   if (Object.keys(inputs).length > 0) payload.inputs = inputs;
   if (options?.mode) payload.mode = options.mode;
+  if (options?.locale) payload.locale = options.locale;
   const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}/login`, payload);
   if (data.outcome === 'challenge') {
     if (!isSession(data.session) || data.session.phase !== 'pending') throw new Error('Invalid login challenge receipt');

@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
@@ -19,14 +19,16 @@ type Segment = 'all' | 'agent' | 'web';
  * 「添加账号」弹窗 —— 照 A2A add-account 向导的两步形态：
  * 第一步从「插件页已安装的 provider 插件」里选提供商（分段 + 搜索 + 卡片，
  * 卡片显示版本与已有账号数）；第二步按该插件已记录的原包来源与同源模型目录
- * 预登记创建一条「待登录」账号，随后在账号行点「登录」完成授权。
+ * 预登记创建一条「待登录」账号，随后在本向导内读取该账号的真实登录方式，由用户选择后才开始授权。
  * 账号与供应渠道无关：这里不再出现渠道选择或渠道文案。
  */
-export default function AddAccountDialog({ open, accounts, onClose, onCreated }: {
+export default function AddAccountDialog({ open, accounts, onClose, onCreated, onContinueLogin, authorization }: {
   open: boolean;
   accounts: Account[];
   onClose: () => void;
   onCreated: (notice: string) => void;
+  onContinueLogin?: (account: Account) => void;
+  authorization?: { accountId: string; panel: React.ReactNode; busy: boolean; notice: string };
 }) {
   const { t } = useTranslation();
   const [options, setOptions] = useState<Options>({ kind: 'loading' });
@@ -37,11 +39,15 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
   const [preEnrollId, setPreEnrollId] = useState('');
   const [tenant, setTenant] = useState('');
   const [pending, setPending] = useState(false);
+  const createRequest = useRef<AbortController | null>(null);
+  const submitted = useRef(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
+    submitted.current = false;
+    setPending(false);
     setOptions({ kind: 'loading' });
     setProviderId(null);
     setSegment('all');
@@ -54,7 +60,10 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
       value => { if (!controller.signal.aborted) setOptions({ kind: 'ready', value }); },
       () => { if (!controller.signal.aborted) setOptions({ kind: 'error' }); },
     );
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      createRequest.current?.abort();
+    };
   }, [open]);
 
   const providers = useMemo(() => (options.kind === 'ready' ? options.value : []), [options]);
@@ -107,20 +116,29 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
   };
 
   const submit = async () => {
-    if (!picked || !lock || pending) return;
+    if (!picked || !lock || submitted.current || authorization) return;
+    submitted.current = true;
     setPending(true);
     setError('');
     const controller = new AbortController();
     try {
-      await createProviderAccount(controller.signal, {
+      createRequest.current = controller;
+      const receipt = await createProviderAccount(controller.signal, {
         provider: picked.provider, lock, preEnrollment, tenant,
       });
+      if (controller.signal.aborted) return;
       onCreated(t('账号已创建，尚未完成授权登录。'));
+      if (onContinueLogin && receipt.provider === picked.provider && sameEvidence(receipt.source_lock, lock)) {
+        onContinueLogin(receipt);
+        return;
+      }
       onClose();
     } catch {
+      if (controller.signal.aborted) return;
+      submitted.current = false;
       setError(t('无法创建账号，请核对插件、原包来源与预登记后重试。'));
     } finally {
-      setPending(false);
+      if (!controller.signal.aborted) setPending(false);
     }
   };
 
@@ -138,9 +156,9 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
       onClose={onClose}
       title={title}
       size="lg"
-      disabledClose={pending}
+      disabledClose={pending || authorization?.busy}
       footer={
-        picked ? (
+        authorization ? undefined : picked ? (
           <>
             <Button variant="ghost" disabled={pending} onClick={backToPick}>{t('更换提供商')}</Button>
             <Button variant="ghost" onClick={onClose} disabled={pending}>{t('取消')}</Button>
@@ -153,11 +171,19 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
         )
       }
     >
-      {options.kind === 'loading' && <Skeleton />}
+      {authorization && (
+        <div className="pa-add-form" key={authorization.accountId}>
+          <p>{t('账号已创建，尚未完成授权登录。')}</p>
+          <p><strong>{t('账号')}</strong>：<code>{authorization.accountId}</code></p>
+          {authorization.notice && <p role="status">{authorization.notice}</p>}
+          {authorization.panel}
+        </div>
+      )}
+      {!authorization && options.kind === 'loading' && <Skeleton />}
       {options.kind === 'error' && (
         <p role="alert">{t('无法读取已安装的提供商插件。')}</p>
       )}
-      {options.kind === 'ready' && picked === undefined && (
+      {!authorization && options.kind === 'ready' && picked === undefined && (
         <div className="pa-pick">
           <div className="pa-segments" role="group" aria-label={t('插件类型')}>
             {(['all', 'agent', 'web'] as const).map(key => (
@@ -226,7 +252,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
           )}
         </div>
       )}
-      {options.kind === 'ready' && picked !== undefined && (
+      {!authorization && options.kind === 'ready' && picked !== undefined && (
         <div className="pa-add-form">
           <p>{t('账号绑定到已安装插件，凭据只保存在服务端。创建后仍需在本页完成授权登录。')}</p>
           {locks.length > 1 && (

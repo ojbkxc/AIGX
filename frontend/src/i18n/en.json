@@ -3031,6 +3031,8 @@
   "描述": "Description",
   "提交中...": "Submitting...",
   "提交人": "Submitted by",
+  "按插件提示粘贴回调地址或授权码": "Paste the callback URL or authorization code as instructed by the plugin",
+  "提交回调信息": "Submit callback",
   "提交回调地址": "Submit callback URL",
   "提交工单": "Submit Ticket",
   "提交工单（站内通道）": "Submit a ticket (in-app channel)",

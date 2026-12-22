@@ -88,6 +88,41 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     expect(onCreated).toHaveBeenCalledWith('账号已创建，尚未完成授权登录。');
   });
 
+  it('hands the pinned created account to the sign-in step once; rendering that step cannot create another', async () => {
+    const item = provider({ provider: 'codearts' });
+    const receipt = account('codearts');
+    vi.mocked(api.listCreateProviders).mockResolvedValue([item]);
+    vi.mocked(api.createProviderAccount).mockResolvedValue(receipt);
+    const onContinueLogin = vi.fn();
+    const props = { open: true, accounts: [], onClose: vi.fn(), onCreated: vi.fn(), onContinueLogin };
+    const { rerender } = render(<AddAccountDialog {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /codearts/ }));
+    const create = screen.getByRole('button', { name: '创建账号' });
+    fireEvent.click(create);
+    fireEvent.click(create);
+    await waitFor(() => expect(onContinueLogin).toHaveBeenCalledWith(receipt));
+    rerender(<AddAccountDialog {...props} authorization={{
+      accountId: receipt.id, busy: false, notice: '', panel: <p>fixture method picker</p>,
+    }} />);
+    expect(screen.getByText('fixture method picker')).toBeTruthy();
+    expect(screen.getByText(receipt.id)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '创建账号' })).toBeNull();
+    expect(api.createProviderAccount).toHaveBeenCalledTimes(1);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it('does not offer sign-in for a receipt that differs from the selected package source', async () => {
+    vi.mocked(api.listCreateProviders).mockResolvedValue([provider({ provider: 'codearts' })]);
+    vi.mocked(api.createProviderAccount).mockResolvedValue({ ...account('codearts'), source_lock: lock('other') });
+    const onContinueLogin = vi.fn();
+    const onClose = vi.fn();
+    render(<AddAccountDialog open accounts={[]} onCreated={vi.fn()} onContinueLogin={onContinueLogin} onClose={onClose} />);
+    fireEvent.click(await screen.findByRole('button', { name: /codearts/ }));
+    fireEvent.click(screen.getByRole('button', { name: '创建账号' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onContinueLogin).not.toHaveBeenCalled();
+  });
+
   it('shows the pre-enrollment select only when the plugin has a matching unlinked pre-enrollment', async () => {
     const lockA = lock('codearts');
     const match = pre(1, lockA);

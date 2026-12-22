@@ -78,6 +78,7 @@ export default function PluginAccountsPage() {
   const [lastBatch, setLastBatch] = useState<BatchOutcomeSummary | null>(null);
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
+  const [addLoginId, setAddLoginId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [login, setLogin] = useState<LoginPanelState>({ kind: 'idle' });
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
@@ -85,6 +86,7 @@ export default function PluginAccountsPage() {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const controller = useRef<AbortController | null>(null);
   const working = useRef(false);
+  const discoveryRequest = useRef<AbortController | null>(null);
   const reloadToken = useRef(0);
 
   const load = useCallback(async (signal: AbortSignal) => {
@@ -107,7 +109,7 @@ export default function PluginAccountsPage() {
     const active = new AbortController();
     controller.current = active;
     void load(active.signal);
-    return () => { active.abort(); controller.current = null; };
+    return () => { active.abort(); discoveryRequest.current?.abort(); controller.current = null; };
   }, [load]);
 
   const refresh = () => {
@@ -127,10 +129,11 @@ export default function PluginAccountsPage() {
     } catch (error) {
       if (!signal.aborted) setNotice(describeFailure(error));
     } finally {
+      // Keep the revision-bound action locked until its new session/account is visible.
+      if (!signal.aborted) await load(signal);
       working.current = false;
       if (!signal.aborted) setPending(false);
     }
-    if (!signal.aborted) await load(signal);
   };
 
   const describeFailure = (error: unknown): string => {
@@ -312,16 +315,27 @@ export default function PluginAccountsPage() {
     });
   };
 
-  const closeLogin = () => setLogin({ kind: 'idle' });
+  const closeLogin = () => {
+    discoveryRequest.current?.abort();
+    if (!working.current) setPending(false);
+    setLogin({ kind: 'idle' });
+    if (addLoginId !== null) {
+      setAddLoginId(null);
+      setAddOpen(false);
+    }
+  };
 
   const openLogin = (account: Account) => {
     if (working.current) return;
+    if (!controller.current || controller.current.signal.aborted) return;
+    discoveryRequest.current?.abort();
+    const request = new AbortController();
+    discoveryRequest.current = request;
+    const signal = request.signal;
     setLogin({ kind: 'discovering', accountId: account.id });
-    const signal = controller.current?.signal;
-    if (!signal || signal.aborted) return;
     setPending(true);
     setNotice('');
-    void discoverLoginMethods(signal, account.id).then(
+    void discoverLoginMethods(signal, account.id, i18n.language || 'zh-CN').then(
       methods => {
         if (signal.aborted) return;
         if (methods.length > 0 && methods.length <= 16 && methods.every(isLoginMethod) &&
@@ -350,7 +364,7 @@ export default function PluginAccountsPage() {
     const account = accounts.find(item => item.id === accountId);
     if (!account) return;
     void mutate(async signal => {
-      const result = await startLogin(signal, account, { methodIndex, inputs, mode });
+      const result = await startLogin(signal, account, { methodIndex, inputs, mode, locale: i18n.language || 'zh-CN' });
       if (result.outcome === 'challenge') return t('已开始授权登录，请按页面提示手动操作。');
       closeLogin();
       return t('授权登录已完成，服务端凭据已保存。');
@@ -647,7 +661,7 @@ export default function PluginAccountsPage() {
             pending={pending}
             locale={locale}
             handlers={handlers}
-            loginPanelFor={loginPanelFor}
+            loginPanelFor={account => account.id === addLoginId ? null : loginPanelFor(account)}
             unsupported={state.unsupported}
             selected={selected}
             collapsed={collapsed}
@@ -658,11 +672,33 @@ export default function PluginAccountsPage() {
       <AddAccountDialog
         open={addOpen}
         accounts={accounts}
-        onClose={() => setAddOpen(false)}
-        onCreated={message => {
-          setNotice(message);
+        onClose={() => {
+          if (addLoginId !== null) closeLogin();
+          setAddOpen(false);
           refresh();
         }}
+        onCreated={setNotice}
+        onContinueLogin={account => {
+          // The create receipt is authoritative. Discovery is a read only; no sign-in,
+          // credential import or new account is started by choosing a provider.
+          reloadToken.current += 1;
+          setState(current => ({
+            kind: 'ready',
+            accounts: [...(current.kind === 'ready' ? current.accounts : []).filter(row => row.id !== account.id), account],
+            unsupported: current.kind === 'ready' ? current.unsupported : new Set<string>(),
+          }));
+          setAddLoginId(account.id);
+          openLogin(account);
+        }}
+        authorization={addLoginId === null ? undefined : (() => {
+          const account = accounts.find(item => item.id === addLoginId);
+          return {
+            accountId: addLoginId,
+            busy: working.current && pending,
+            notice,
+            panel: (account && loginPanelFor(account)) || <p role="status">{t('账号已变化或当前状态不允许此操作，请刷新后重试。')}</p>,
+          };
+        })()}
       />
       <AccountSettingsDialog
         account={settingsAccount}

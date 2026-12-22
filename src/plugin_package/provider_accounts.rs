@@ -2445,7 +2445,17 @@ pub(crate) enum LoginCallbackInput {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct LoginPromptCondition {
+    pub(crate) key: String,
+    pub(crate) op: String,
+    pub(crate) value: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct LoginMethodPrompt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) when: Option<LoginPromptCondition>,
     pub(crate) key: String,
     pub(crate) label: String,
     #[serde(default)]
@@ -2505,8 +2515,19 @@ impl LoginMethodInfo {
             && self.prompts.len() <= MAX_LOGIN_PROMPTS
             && {
                 let mut keys = HashSet::new();
-                self.prompts.iter().all(|prompt| {
-                    valid_prompt_key(&prompt.key)
+                self.prompts.iter().enumerate().all(|(i, prompt)| {
+                    prompt.when.as_ref().is_none_or(|condition| {
+                        condition.op == "eq"
+                            && self.prompts[..i].iter().any(|parent| {
+                                parent.key == condition.key
+                                    && parent.when.is_none()
+                                    && !parent.secret
+                                    && parent
+                                        .options
+                                        .iter()
+                                        .any(|opt| opt.value == condition.value)
+                            })
+                    }) && valid_prompt_key(&prompt.key)
                         && keys.insert(prompt.key.as_str())
                         && (1..=128).contains(&prompt.label.chars().count())
                         && !prompt.label.chars().any(char::is_control)

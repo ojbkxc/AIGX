@@ -50,6 +50,7 @@ export type LoginMethodKind = 'oauth' | 'api' | 'sms' | 'desktop';
 /** 挑战表单 / 登录方式提示的键值输入（纯文本，永不写入浏览器存储）。 */
 export type LoginPromptValues = Record<string, string>;
 export type LoginMethodPrompt = {
+  when?: { key: string; op: 'eq'; value: string };
   key: string;
   label: string;
   placeholder: string;
@@ -267,6 +268,7 @@ export function isLoginMethod(value: unknown): value is LoginMethodInfo {
   const prompts = row.prompts === undefined ? [] : row.prompts;
   if (!Array.isArray(prompts) || prompts.length > 32) return false;
   const keys = new Set<string>();
+  const selectors = new Map<string, Set<string>>();
   return prompts.every(prompt => {
     const entry = object(prompt);
     if (!entry || typeof entry.key !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(entry.key) ||
@@ -276,6 +278,13 @@ export function isLoginMethod(value: unknown): value is LoginMethodInfo {
     keys.add(entry.key);
     const options = entry.options === undefined ? [] : entry.options;
     if (!isLoginOptions(options)) return false;
+    if (entry.when !== undefined) {
+      const when = object(entry.when);
+      if (!when || Object.keys(when).length !== 3 || typeof when.key !== 'string' ||
+          when.op !== 'eq' || typeof when.value !== 'string' || !selectors.get(when.key)?.has(when.value)) return false;
+    } else if (!entry.secret && options.length) {
+      selectors.set(entry.key, new Set(options.map(option => option.value)));
+    }
     if (entry.default !== undefined) {
       if (typeof entry.default !== 'string' || entry.secret || entry.default.length > 8192 ||
           entry.default.includes('\0')) return false;

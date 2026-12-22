@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import Button from '../../components/ui/Button';
 import Select from '../../components/ui/Select';
 import type { LoginField, LoginMethodInfo, LoginPromptValues, Session } from './types';
+import { changePrompt, methodInputs, promptValue, visiblePrompts } from './methodInputs';
 import './accounts.css';
 
 export type LoginPanelState =
@@ -35,6 +36,7 @@ export default function LoginPanel({
   if (session) {
     return (
       <ChallengeBox
+        key={session.id}
         session={session}
         disabled={disabled}
         onStep={(action, values) => onStep(accountId, action, values)}
@@ -55,6 +57,7 @@ export default function LoginPanel({
   }
   return (
     <MethodPicker
+      key={accountId + ':' + state.revision + ':' + state.generation}
       accountId={accountId}
       methods={state.methods}
       disabled={disabled}
@@ -76,23 +79,22 @@ function MethodPicker({ accountId, methods, disabled, onStart, onImport, onClose
   const { t } = useTranslation();
   const [selectedIndex, setSelectedIndex] = useState(String(methods[0]?.method_index ?? ''));
   const [inputs, setInputs] = useState<Record<string, string>>({});
-  const selected = methods.find(method => String(method.method_index) === selectedIndex) ?? methods[0];
-  useEffect(() => { setInputs({}); }, [selectedIndex]);
+  const selected = methods.find(method => String(method.method_index) === selectedIndex);
   if (!selected) return null;
-  const prompts = selected.prompts ?? [];
+  const prompts = visiblePrompts(selected, inputs);
   const unavailable = selected.unavailable_reason;
-  const collect = () => {
-    const payload: Record<string, string> = {};
-    for (const prompt of prompts) {
-      const value = inputs[prompt.key] ?? prompt.default ?? prompt.options?.[0]?.value ?? '';
-      if (value !== '') payload[prompt.key] = value;
-    }
-    return payload;
+  const payload = methodInputs(selected, inputs);
+  const unsupported = selected.kind === 'desktop' && !!selected.prompts?.length;
+  const submit = () => {
+    if (disabled || unavailable || unsupported || !payload) return;
+    setInputs({});
+    if (selected.kind === 'api' || selected.kind === 'desktop') onImport(accountId, selected, payload);
+    else onStart(accountId, selected, payload);
   };
   return (
     <section className="pa-login-panel-inner" aria-label={t('选择登录方式')}>
       <Select label={t('登录方式')} value={selectedIndex} disabled={disabled}
-        onChange={event => setSelectedIndex(event.target.value)}>
+        onChange={event => { setInputs({}); setSelectedIndex(event.target.value); }}>
         {methods.map(method => (
           <option key={method.method_index} value={String(method.method_index)}>
             {method.label}{method.unavailable_reason ? ` · ${t('不可用')}` : ''}
@@ -101,7 +103,8 @@ function MethodPicker({ accountId, methods, disabled, onStart, onImport, onClose
       </Select>
       {selected.instructions && <p className="pa-wrap">{selected.instructions}</p>}
       {unavailable && <p role="alert">{unavailable}</p>}
-      {prompts.map(prompt => {
+      {unsupported && <p role="alert">{t('无法确认此账号的登录方式，未开始授权。')}</p>}
+      {!unavailable && !unsupported && prompts.map(prompt => {
         const id = `pa-method-${accountId}-${selected.method_index}-${prompt.key}`;
         return (
           <label key={prompt.key} htmlFor={id} className="pa-field">
@@ -110,26 +113,27 @@ function MethodPicker({ accountId, methods, disabled, onStart, onImport, onClose
             </span>
             {prompt.options && prompt.options.length > 0 ? (
               <select id={id} className="pa-input" disabled={disabled}
-                value={inputs[prompt.key] ?? prompt.default ?? prompt.options[0].value}
-                onChange={event => setInputs(current => ({ ...current, [prompt.key]: event.target.value }))}>
+                required={!prompt.optional} value={promptValue(prompt, inputs)}
+                onChange={event => { const value = event.currentTarget.value; setInputs(current => changePrompt(selected, current, prompt.key, value)); }}>
+                {(prompt.optional || prompt.secret) && <option value="">—</option>}
                 {prompt.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
             ) : (
               <input id={id} className="pa-input" type={prompt.secret ? 'password' : 'text'} autoComplete="off"
-                placeholder={prompt.placeholder} value={inputs[prompt.key] ?? prompt.default ?? ''} disabled={disabled}
-                onChange={event => setInputs(current => ({ ...current, [prompt.key]: event.target.value }))} />
+                required={!prompt.optional} spellCheck={false} placeholder={prompt.placeholder} value={promptValue(prompt, inputs)} disabled={disabled}
+                onChange={event => { const value = event.currentTarget.value; setInputs(current => changePrompt(selected, current, prompt.key, value)); }} />
             )}
           </label>
         );
       })}
       <div className="pa-login-actions">
         {(selected.kind === 'oauth' || selected.kind === 'sms') && (
-          <Button size="sm" disabled={disabled || !!unavailable} onClick={() => onStart(accountId, selected, collect())}>
+          <Button size="sm" disabled={disabled || !!unavailable || unsupported || !payload} onClick={submit}>
             {t('开始登录')}
           </Button>
         )}
         {(selected.kind === 'api' || selected.kind === 'desktop') && (
-          <Button size="sm" disabled={disabled || !!unavailable} onClick={() => onImport(accountId, selected, collect())}>
+          <Button size="sm" disabled={disabled || !!unavailable || unsupported || !payload} onClick={submit}>
             {t('导入凭据')}
           </Button>
         )}
@@ -165,7 +169,29 @@ function ChallengeBox({ session, disabled, onStep, onCallback, onCancel }: {
     setSmsCountry(smsDefaultCountry);
     setSmsCode('');
   }, [session.id, session.phase, session.challenge.kind, session.challenge.instructions, fieldSignature, smsSignature, smsDefaultPhone, smsDefaultCountry]);
+  // The host projects browser/device instructions as text. A timer can enable
+  // a manual poll; it must never submit a challenge or contact a provider.
+  const delay = session.challenge.poll_after_ms ?? 0;
+  const [pollCount, setPollCount] = useState(0);
+  const [waiting, setWaiting] = useState(delay > 0);
+  useEffect(() => {
+    if (!(delay > 0) || session.phase !== 'pending') { setWaiting(false); return; }
+    setWaiting(true);
+    const timer = window.setTimeout(() => setWaiting(false), delay);
+    return () => window.clearTimeout(timer);
+  }, [delay, session.phase, pollCount]);
+  const poll = () => {
+    if (disabled || waiting || session.phase !== 'pending') return;
+    if (delay > 0) { setWaiting(true); setPollCount(count => count + 1); }
+    onStep('poll', {});
+  };
+  if (session.phase !== 'pending') {
+    const phases = { completed: t('已完成'), cancelled: t('已取消'), revoked: t('已撤销'), expired: t('已过期'), failed: t('登录失败') };
+    return <section className="pa-login-panel-inner" aria-label={t('登录提示')}><p role="status">{phases[session.phase]}</p></section>;
+  }
+  const requiredMissing = fields.some(field => field.required && !(values[field.name] ?? field.options?.[0]?.value));
   const submit = () => {
+    if (disabled || requiredMissing || session.challenge.kind !== 'form') return;
     const payload: Record<string, string> = {};
     for (const field of fields) {
       if (field.options && field.options.length > 0) payload[field.name] = values[field.name] ?? field.options[0].value;
@@ -220,7 +246,7 @@ function ChallengeBox({ session, disabled, onStep, onCallback, onCancel }: {
           )}
         </div>
       )}
-      {!sms && fields.length > 0 && (
+      {session.challenge.kind === 'form' && fields.length > 0 && (
         <div className="pa-field-group">
           <p>{t('填写插件需要的手动输入；页面只发送到 AIGX 服务端，不会执行插件 HTML 或脚本。')}</p>
           {fields.map(field => (
@@ -238,23 +264,23 @@ function ChallengeBox({ session, disabled, onStep, onCallback, onCancel }: {
               )}
             </label>
           ))}
-          <Button size="sm" disabled={disabled} onClick={submit}>{t('提交')}</Button>
+          <Button size="sm" disabled={disabled || requiredMissing} onClick={submit}>{t('提交')}</Button>
         </div>
       )}
       {!sms && session.challenge.kind === 'awaiting_callback' && (
         <div className="pa-field-group">
           <label className="pa-field">
-            <span>{t('远程部署：登录完成后把地址栏回调地址粘到这里')}</span>
-            <input className="pa-input" type="url" autoComplete="off" value={callbackUrl} disabled={disabled}
+            <span>{t('按插件提示粘贴回调地址或授权码')}</span>
+            <input className="pa-input" type="password" autoComplete="off" spellCheck={false} value={callbackUrl} disabled={disabled}
               onChange={event => setCallbackUrl(event.target.value)} />
           </label>
           <Button size="sm" disabled={disabled || callbackUrl.trim() === ''} onClick={() => onCallback(callbackUrl.trim())}>
-            {t('提交回调地址')}
+            {t('提交回调信息')}
           </Button>
         </div>
       )}
       <div className="pa-login-actions">
-        {!sms && <Button size="sm" variant="outline" disabled={disabled} onClick={() => onStep('poll', {})}>{t('继续检查')}</Button>}
+        {(session.challenge.kind !== 'sms') && <Button size="sm" variant="outline" disabled={disabled || waiting} onClick={poll}>{t('继续检查')}</Button>}
         <Button size="sm" variant="ghost" disabled={disabled} onClick={onCancel}>{t('取消登录')}</Button>
       </div>
     </section>

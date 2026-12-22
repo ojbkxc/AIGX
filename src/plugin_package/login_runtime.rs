@@ -311,9 +311,33 @@ fn sanitize_text(value: &str, max_chars: usize) -> String {
         .to_owned()
 }
 
-fn challenge_instructions(instructions: &str, url: &str) -> String {
+fn challenge_instructions(instructions: &str, url: &str, allowed_hosts: &[String]) -> String {
     let text = sanitize_text(instructions, MAX_INSTRUCTIONS_CHARS);
     if !text.is_empty() {
+        // Device grants may provide a short code in the instructions and a
+        // separate verification URL. Preserve the complete link as inert text;
+        // never append a query, fragment, user info or a truncated URL.
+        let fits = text.chars().count() + 1 + url.chars().count() <= MAX_INSTRUCTIONS_CHARS;
+        if fits
+            && !text.contains(url)
+            && !url.chars().any(char::is_whitespace)
+            && !url.chars().any(char::is_control)
+            && url::Url::parse(url).is_ok_and(|target| {
+                target.scheme() == "https"
+                    && target.username().is_empty()
+                    && target.password().is_none()
+                    && target.query().is_none()
+                    && target.fragment().is_none()
+                    && target.port().is_none()
+                    && target.host_str().is_some_and(|host| {
+                        allowed_hosts
+                            .iter()
+                            .any(|allowed| host.eq_ignore_ascii_case(allowed))
+                    })
+            })
+        {
+            return format!("{text}\n{url}");
+        }
         return text;
     }
     let url = sanitize_text(url, MAX_INSTRUCTIONS_CHARS);
@@ -647,6 +671,9 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                         .iter()
                         .find(|method| method.method_index == index)
                         .ok_or_else(|| DriverError::new("invalid_request"))?;
+                    if method.unavailable_reason.is_some() {
+                        return Err(DriverError::new("unsupported"));
+                    }
                     match method.kind {
                         LoginMethodKind::Sms => {
                             let config = method
@@ -661,7 +688,7 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                         LoginMethodKind::Oauth => {}
                     }
                 }
-                Ok(None) => {}
+                Ok(None) => return Err(DriverError::new("unsupported")),
                 Err(error) if error.code == "cancelled" => return Ok(DriverStep::Cancelled),
                 Err(error) => return Err(error),
             }
@@ -751,7 +778,8 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 interaction_challenge(&started.flow, &interaction, &started.url, None)?;
             return Ok(DriverStep::Challenge { challenge, context });
         }
-        let instructions = challenge_instructions(&started.instructions, &started.url);
+        let instructions =
+            challenge_instructions(&started.instructions, &started.url, &started.allowed_hosts);
         let poll_after_ms = if started.poll_interval_ms == 0 {
             None
         } else {
@@ -962,6 +990,17 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 method_index,
                 inputs,
             } => {
+                let methods = self
+                    .fetch_login_methods(&account, &lease, None, &cancel)
+                    .await?
+                    .ok_or_else(|| DriverError::new("unsupported"))?;
+                let method = methods
+                    .iter()
+                    .find(|method| method.method_index == method_index)
+                    .ok_or_else(|| DriverError::new("invalid_request"))?;
+                if method.kind != LoginMethodKind::Api || method.unavailable_reason.is_some() {
+                    return Err(DriverError::new("unsupported"));
+                }
                 let mut payload = Map::new();
                 payload.insert("methodIndex".to_owned(), json!(method_index));
                 if inputs.is_object() {
@@ -969,7 +1008,24 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 }
                 json!({"kind": "manual", "payload": Value::Object(payload)})
             }
-            ImportSource::Desktop => json!({"kind": "desktop"}),
+            ImportSource::Desktop => {
+                // The A2A desktop source has no method index. A fresh declaration
+                // must therefore identify exactly one unambiguous, available method.
+                let methods = self
+                    .fetch_login_methods(&account, &lease, None, &cancel)
+                    .await?
+                    .ok_or_else(|| DriverError::new("unsupported"))?;
+                let mut desktop = methods
+                    .iter()
+                    .filter(|method| method.kind == LoginMethodKind::Desktop);
+                let selected = desktop
+                    .next()
+                    .ok_or_else(|| DriverError::new("unsupported"))?;
+                if selected.unavailable_reason.is_some() || desktop.next().is_some() {
+                    return Err(DriverError::new("unsupported"));
+                }
+                json!({"kind": "desktop"})
+            }
         };
         let params = json!({
             "provider": account.provider.as_str(),
@@ -1001,8 +1057,8 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
 impl RuntimeLoginDriver {
     /// Calls A2A `admin.action` with `action = "auth.methods"` and parses the
     /// result into a validated, inert metadata projection. Returns `Ok(None)`
-    /// when the plugin does not implement the action so callers can fall back
-    /// to the legacy `login.start` path.
+    /// when the action is explicitly unsupported or returns no declaration.
+    /// An explicit method index must not fall back to legacy login.
     async fn fetch_login_methods(
         &self,
         account: &FlowAccount,
@@ -1025,20 +1081,8 @@ impl RuntimeLoginDriver {
         {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return Err(DriverError::new("cancelled")),
-            Err(error) => {
-                if matches!(
-                    error.code.as_str(),
-                    "host_missing"
-                        | "unsupported"
-                        | "protocol"
-                        | "invalid_request"
-                        | "forbidden"
-                        | "host_call"
-                ) {
-                    return Ok(None);
-                }
-                return Err(error);
-            }
+            Err(error) if error.code == "unsupported" => return Ok(None),
+            Err(error) => return Err(error),
         };
         if outcome.result.is_null() {
             return Ok(None);
@@ -1299,6 +1343,8 @@ struct RawLoginMethod {
     #[serde(default)]
     manual_callback: bool,
     #[serde(default)]
+    embedded_only: bool,
+    #[serde(default)]
     callback_input: Option<String>,
     #[serde(default)]
     browser_mode: Option<String>,
@@ -1311,6 +1357,9 @@ struct RawLoginMethod {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawLoginPrompt {
+    // Missing means unconditional. A present null/malformed condition is invalid.
+    #[serde(default, deserialize_with = "read_prompt_condition")]
+    when: Option<super::provider_accounts::LoginPromptCondition>,
     key: String,
     #[serde(rename = "type", default)]
     kind: String,
@@ -1325,6 +1374,12 @@ struct RawLoginPrompt {
     default_value: Option<String>,
     #[serde(default)]
     options: Vec<RawLoginOption>,
+}
+
+fn read_prompt_condition<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<super::provider_accounts::LoginPromptCondition>, D::Error> {
+    serde::Deserialize::deserialize(deserializer).map(Some)
 }
 
 #[derive(serde::Deserialize)]
@@ -1399,6 +1454,35 @@ fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverErro
         if raw_method.prompts.len() > MAX_LOGIN_PROMPTS {
             return Err(DriverError::new("protocol"));
         }
+        // Do not synthesize an input from a file descriptor. A paste path only
+        // exists when the provider itself declares the matching secret text input.
+        let paste_field = raw_method
+            .file
+            .as_ref()
+            .and_then(|file| {
+                let object = file.as_object()?;
+                if object.len() != 4
+                    || object.get("binary")?.as_bool()?
+                    || object.get("maxBytes")?.as_u64()? < 8192
+                    || object.get("accept")?.as_str()?.is_empty()
+                    || kind != LoginMethodKind::Api
+                {
+                    return None;
+                }
+                let field = object.get("field")?.as_str()?;
+                raw_method
+                    .prompts
+                    .iter()
+                    .find(|prompt| {
+                        prompt.key == field
+                            && prompt.kind == "text"
+                            && prompt.secret
+                            && prompt.when.is_none()
+                            && prompt.options.is_empty()
+                    })
+                    .map(|_| ())
+            })
+            .is_some();
         let mut prompts = Vec::with_capacity(raw_method.prompts.len());
         for prompt in raw_method.prompts {
             let label = sanitize_text(&prompt.label, 128);
@@ -1443,6 +1527,7 @@ fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverErro
                 }
             }
             prompts.push(LoginMethodPrompt {
+                when: prompt.when,
                 key: prompt.key,
                 label,
                 placeholder,
@@ -1452,11 +1537,13 @@ fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverErro
                 options,
             });
         }
+        let needs_sms_challenge = raw_method
+            .sms
+            .as_ref()
+            .is_some_and(|sms| sms.challenge.is_some());
         let sms = match raw_method.sms {
             Some(raw_sms) => {
-                if raw_sms.challenge.is_some()
-                    || raw_sms.country_codes.len() > MAX_SMS_COUNTRY_CODES
-                {
+                if raw_sms.country_codes.len() > MAX_SMS_COUNTRY_CODES {
                     return Err(DriverError::new("protocol"));
                 }
                 let country_codes = raw_sms
@@ -1485,7 +1572,7 @@ fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverErro
         if label.is_empty() {
             return Err(DriverError::new("protocol"));
         }
-        let instructions = raw_method
+        let mut instructions = raw_method
             .instructions
             .map(|text| sanitize_text(&text, MAX_INSTRUCTIONS_CHARS))
             .filter(|text| !text.is_empty());
@@ -1499,8 +1586,28 @@ fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverErro
             }
             None => None,
         };
+        // Keep sibling methods discoverable. Never project a challenge URL/config
+        // or substitute an external browser for a required embedded host.
+        if needs_sms_challenge {
+            unavailable_reason.get_or_insert_with(|| {
+                "Required SMS human verification is not supported by this host.".to_owned()
+            });
+        }
+        if raw_method.embedded_only {
+            unavailable_reason.get_or_insert_with(|| {
+                "Required embedded browser is not supported by this host.".to_owned()
+            });
+        }
         if raw_method.file.is_some() && unavailable_reason.is_none() {
-            unavailable_reason = Some("File import is not supported by this panel.".to_owned());
+            if paste_field {
+                // Replace any upstream instruction suggesting a file chooser.
+                instructions = Some(
+                    "Paste credential text only (up to 8192 bytes); file upload is not supported."
+                        .to_owned(),
+                );
+            } else {
+                unavailable_reason = Some("File import is not supported by this panel.".to_owned());
+            }
         }
         let method = LoginMethodInfo {
             method_index: raw_method.method_index,
@@ -2524,6 +2631,30 @@ mod tests {
         assert_eq!(context.account_id, "account-1");
     }
 
+    #[test]
+    fn device_grant_instructions_retain_only_a_separate_approved_clean_link() {
+        let hosts = vec!["example.test".to_owned()];
+        let hint = "Enter ABCD in the provider's browser.";
+        let link = "https://example.test/device";
+        assert_eq!(
+            challenge_instructions(hint, link, &hosts),
+            format!("{hint}\n{link}")
+        );
+        for url in [
+            "https://other.test/device",
+            "https://example.test/path?code=fixture",
+            "https://example.test/device#fixture",
+            "https://user@example.test/device",
+        ] {
+            assert_eq!(challenge_instructions(hint, url, &hosts), hint);
+        }
+        let hint_with_link = format!("{hint} {link}");
+        assert_eq!(
+            challenge_instructions(&hint_with_link, link, &hosts),
+            hint_with_link
+        );
+    }
+
     #[tokio::test]
     async fn runtime_driver_sanitizes_start_challenge_and_clamps_poll_interval() {
         let runner = Arc::new(LoginTestRunner::new());
@@ -3464,6 +3595,29 @@ mod tests {
     }
 
     #[test]
+    fn conditional_prompts_require_an_earlier_declared_select_value() {
+        let mut metadata = json!({"methods":[{"methodIndex":0,"type":"oauth","label":"Web","prompts":[
+            {"key":"mode","type":"select","label":"Mode","options":[{"value":"enterprise","label":"Enterprise"}]},
+            {"key":"region","label":"Region","when":{"key":"mode","op":"eq","value":"enterprise"}}
+        ]}]});
+        let methods = parse_login_methods(&metadata).unwrap();
+        assert_eq!(
+            serde_json::to_value(&methods[0]).unwrap()["prompts"][1]["when"],
+            metadata["methods"][0]["prompts"][1]["when"]
+        );
+        for bad in [
+            Value::Null,
+            json!({"key":"region","op":"eq","value":"enterprise"}),
+            json!({"key":"mode","op":"ne","value":"enterprise"}),
+            json!({"key":"mode","op":"eq","value":"unknown"}),
+            json!({"key":"mode","op":"eq","value":"enterprise","expr":"extra"}),
+        ] {
+            metadata["methods"][0]["prompts"][1]["when"] = bad;
+            assert!(parse_login_methods(&metadata).is_err());
+        }
+    }
+
+    #[test]
     fn parse_login_methods_projects_provider_metadata_safely() {
         let methods = parse_login_methods(&loomy_auth_methods_json()).unwrap();
         assert_eq!(methods.len(), 3);
@@ -3526,6 +3680,55 @@ mod tests {
             "methods": (0..17).map(|index| json!({"methodIndex": index, "type": "oauth", "label": "A"})).collect::<Vec<_>>()
         });
         assert!(parse_login_methods(&too_many).is_err());
+    }
+
+    #[test]
+    fn zcode_text_paste_requires_a_matching_unconditional_secret_field() {
+        let descriptor = json!({"field":"credentialJson","accept":".json,.zsb,.txt","maxBytes":262144,"binary":false});
+        let entry = json!({"type":"api","methodIndex":2,"label":"Import","file":descriptor,
+            "prompts":[{"key":"credentialJson","type":"text","label":"JSON","secret":true}]});
+        let project = |method: Value| parse_login_methods(&json!([method])).unwrap().remove(0);
+        let valid = project(entry.clone());
+        assert!(valid.unavailable_reason.is_none());
+        assert!(valid.instructions.unwrap().contains("8192 bytes"));
+        for (key, value) in [
+            ("binary", json!(true)),
+            ("field", json!("absent")),
+            ("unknown", json!(true)),
+            ("maxBytes", json!(100)),
+        ] {
+            let mut bad = entry.clone();
+            bad["file"][key] = value;
+            assert!(project(bad).unavailable_reason.is_some());
+        }
+        let mut missing = entry.clone();
+        missing["prompts"] = json!([]);
+        assert!(project(missing).unavailable_reason.is_some());
+        let mut upstream = entry;
+        upstream["unavailableReason"] = json!("Unavailable upstream");
+        assert_eq!(
+            project(upstream).unavailable_reason.as_deref(),
+            Some("Unavailable upstream")
+        );
+    }
+
+    #[test]
+    fn required_host_capabilities_disable_only_the_affected_login_method() {
+        let mut metadata = loomy_auth_methods_json();
+        metadata["methods"][0]["sms"]["challenge"] =
+            json!({"kind":"alicom4","captchaId":"not-projected"});
+        metadata["methods"].as_array_mut().unwrap().push(json!({
+            "methodIndex":6,"type":"oauth","label":"Browser code","browserMode":"plugin",
+            "embeddedOnly":true,"manualCallback":true,"callbackInput":"code"
+        }));
+        let methods = parse_login_methods(&metadata).unwrap();
+        assert_eq!(methods.len(), 4);
+        assert!(methods[0].unavailable_reason.is_some());
+        assert!(methods[1].unavailable_reason.is_none());
+        assert!(methods[3].unavailable_reason.is_some());
+        assert!(!serde_json::to_string(&methods)
+            .unwrap()
+            .contains("not-projected"));
     }
 
     #[test]
@@ -3618,6 +3821,39 @@ mod tests {
             .to_owned();
         let _ = runner;
         (store, account_id)
+    }
+
+    #[tokio::test]
+    async fn selected_method_requires_available_metadata_before_login_start() {
+        let runner = Arc::new(LoginTestRunner::new());
+        let driver =
+            RuntimeLoginDriver::for_test(registry_with(runner.clone()), Duration::from_secs(2));
+        for (response, expected) in [
+            (Value::Null, "unsupported"),
+            (json!({"methods":[]}), "invalid_request"),
+            (
+                json!({"methods":[{"methodIndex":4,"type":"oauth","label":"Browser","unavailableReason":"Disabled"}]}),
+                "unsupported",
+            ),
+            (json!({"methods":"malformed"}), "protocol"),
+        ] {
+            runner.push_admin_action(Ok(response));
+            let result = driver
+                .start_login(LoginDriverStart {
+                    account: flow_account(),
+                    cancel: CancelSignal::new(),
+                    start: LoginStartOptions {
+                        method_index: Some(4),
+                        ..Default::default()
+                    },
+                })
+                .await;
+            assert!(matches!(result, Err(error) if error.code == expected));
+        }
+        assert!(!runner
+            .seen()
+            .iter()
+            .any(|call| call.method == METHOD_LOGIN_START));
     }
 
     #[tokio::test]
@@ -3777,6 +4013,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_import_requires_a_unique_available_pinned_method() {
+        let runner = Arc::new(LoginTestRunner::new());
+        let driver =
+            RuntimeLoginDriver::for_test(registry_with(runner.clone()), Duration::from_secs(2));
+        let import = || {
+            driver.import_account(ImportDriverRequest {
+                account: flow_account(),
+                source: ImportSource::Desktop,
+                cancel: CancelSignal::new(),
+            })
+        };
+        let mut disabled = loomy_auth_methods_json();
+        disabled["methods"][2]["unavailableReason"] = json!("Unavailable");
+        let mut ambiguous = loomy_auth_methods_json();
+        let mut extra = ambiguous["methods"][2].clone();
+        extra["methodIndex"] = json!(100);
+        ambiguous["methods"].as_array_mut().unwrap().push(extra);
+        for missing in [Value::Null, json!({"methods":[]}), disabled, ambiguous] {
+            runner.push_admin_action(Ok(missing));
+            assert!(matches!(import().await, Err(error) if error.code == "unsupported"));
+        }
+        assert!(!runner
+            .seen()
+            .iter()
+            .any(|call| call.method == METHOD_ACCOUNT_NORMALIZE));
+        runner.push_admin_action(Ok(loomy_auth_methods_json()));
+        runner.set_normalize(Ok(normalized_account_json(
+            &flow_account().account_id,
+            "fixture-only",
+        )));
+        assert!(matches!(import().await, Ok(DriverStep::Authorized { .. })));
+        let calls = runner.seen();
+        let normalizations: Vec<_> = calls
+            .iter()
+            .filter(|call| call.method == METHOD_ACCOUNT_NORMALIZE)
+            .collect();
+        assert_eq!(normalizations.len(), 1);
+        assert_eq!(
+            normalizations[0].params["source"],
+            json!({"kind":"desktop"})
+        );
+    }
+
+    #[tokio::test]
     async fn runtime_driver_lists_methods_forwards_start_options_and_imports() {
         let dir = tempfile::tempdir().unwrap();
         let runner = Arc::new(LoginTestRunner::new());
@@ -3868,7 +4148,8 @@ mod tests {
             )
             .unwrap();
 
-        // Import calls account.normalize with the manual source payload.
+        // Import checks the pinned API method before handing inputs to account.normalize.
+        runner.push_admin_action(Ok(loomy_auth_methods_json()));
         runner.set_normalize(Ok(normalized_account_json(
             &account_id,
             "import-access-marker",
