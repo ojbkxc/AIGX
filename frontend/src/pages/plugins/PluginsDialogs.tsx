@@ -7,12 +7,13 @@
  * - `more`：工具栏「批量检查更新 / 更多操作」。检查更新只触发 Magpie 目录刷新；
  *   批量直装被明确驳回（需逐版本审批）。
  */
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { ExternalLink, ShieldAlert, ShieldCheck } from 'lucide-react';
 import PluginIcon from '../../components/plugins/PluginIcon';
 import { Badge, Button, Modal } from '../../components/ui';
-import type { PluginInstall, PluginSource } from '../../api/pluginCenter';
+import { refreshPluginSource, type PluginInstall, type PluginSource } from '../../api/pluginCenter';
 import type { Resource } from '../../components/plugins/workspace/types';
 import type { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
 import { ecosystemOf, tierOf, type PluginRow } from './mappers';
@@ -103,15 +104,46 @@ function DetailDialog({ row, onClose }: { row: PluginRow; onClose: () => void })
   );
 }
 
-function SourcesDialog({ sources, installs, onClose }: {
-  sources: Resource<PluginSource[]>; installs: Resource<PluginInstall[]>; onClose: () => void;
+function SourcesDialog({ sources, installs, onClose, onReload }: {
+  sources: Resource<PluginSource[]>; installs: Resource<PluginInstall[]>; onClose: () => void; onReload: () => void;
 }): JSX.Element {
   const { t } = useTranslation();
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
   const sourceList = sources.kind === 'ready' ? sources.value : [];
   const installCount = installs.kind === 'ready'
     ? installs.value.filter((i) => i.state !== 'uninstalled').length : null;
+
+  const handleRefreshSource = (source: PluginSource) => {
+    if (refreshingId) return;
+    setRefreshingId(source.id);
+    setFeedback(null);
+    const controller = new AbortController();
+    refreshPluginSource(source.id, source.revision, controller.signal).then(
+      () => {
+        setFeedback({ tone: 'status', text: t('已刷新目录快照：{{id}}', { id: source.id }) });
+        onReload();
+      },
+      (error: unknown) => {
+        const status = typeof error === 'object' && error !== null && 'status' in error
+          ? Number((error as { status?: unknown }).status) : NaN;
+        setFeedback({
+          tone: 'alert',
+          text: status === 409
+            ? t('插件源修订已变化，请先刷新页面后再试。')
+            : t('刷新插件源目录失败：{{id}}', { id: source.id }),
+        });
+      },
+    ).finally(() => setRefreshingId(null));
+  };
+
   return (
     <Modal open onClose={onClose} title={t('插件源')} size="md">
+      {feedback && (
+        <p role={feedback.tone} className={feedback.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'}>
+          {feedback.text}
+        </p>
+      )}
       {sources.kind === 'loading' && <p role="status">{t('加载中…')}</p>}
       {sources.kind === 'unavailable' && <p role="status">{t('当前部署未启用插件源接口（503）。')}</p>}
       {sources.kind === 'error' && <p role="alert">{t('插件源读取失败。')}</p>}
@@ -123,7 +155,18 @@ function SourcesDialog({ sources, installs, onClose }: {
             <li key={s.id} className="plugins-source-item">
               <div className="plugins-source-head">
                 <strong>{s.id}</strong>
-                <Badge tone="neutral">{s.snapshot?.upstream_discovery !== undefined ? 'Agent2API' : t('自定义源')}</Badge>
+                <div className="plugins-badges">
+                  <Badge tone="neutral">{s.snapshot?.upstream_discovery !== undefined ? 'Agent2API' : t('自定义源')}</Badge>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    loading={refreshingId === s.id}
+                    disabled={refreshingId !== null && refreshingId !== s.id}
+                    onClick={() => handleRefreshSource(s)}
+                  >
+                    {t('刷新目录')}
+                  </Button>
+                </div>
               </div>
               <p className="plugins-source-url">{s.url}</p>
               <p className="form-hint">
@@ -181,6 +224,27 @@ function MoreDialog({ onClose, magpie, onReload }: {
           </div>
           <Link className="btn btn-outline btn-sm" to="/plugin-installations">{t('前往')}</Link>
         </div>
+        <div className="plugins-more-item">
+          <div>
+            <strong>{t('插件总览')}</strong>
+            <p className="form-hint">{t('查看所有插件模块与后端端点接入状态。')}</p>
+          </div>
+          <Link className="btn btn-outline btn-sm" to="/plugin-center">{t('前往')}</Link>
+        </div>
+        <div className="plugins-more-item">
+          <div>
+            <strong>{t('兼容矩阵')}</strong>
+            <p className="form-hint">{t('查看原包版本、验证结果与当前阻塞原因。')}</p>
+          </div>
+          <Link className="btn btn-outline btn-sm" to="/plugin-compatibility">{t('前往')}</Link>
+        </div>
+        <div className="plugins-more-item">
+          <div>
+            <strong>{t('A2A 插件系统')}</strong>
+            <p className="form-hint">{t('查看生命周期、账号、模型、签到与路由实时状态。')}</p>
+          </div>
+          <Link className="btn btn-outline btn-sm" to="/plugin-system">{t('前往')}</Link>
+        </div>
       </div>
     </Modal>
   );
@@ -190,6 +254,6 @@ export function PluginsDialogs(props: PluginsDialogsProps): JSX.Element | null {
   const { state, onClose, sources, installs, magpie, onReload } = props;
   if (!state) return null;
   if (state.kind === 'detail') return <DetailDialog row={state.row} onClose={onClose} />;
-  if (state.kind === 'sources') return <SourcesDialog sources={sources} installs={installs} onClose={onClose} />;
+  if (state.kind === 'sources') return <SourcesDialog sources={sources} installs={installs} onClose={onClose} onReload={onReload} />;
   return <MoreDialog onClose={onClose} magpie={magpie} onReload={onReload} />;
 }

@@ -18,7 +18,7 @@ import type { TaskJob, TaskPlugin } from '../../../api/taskPlugins';
 import { useScheduledData } from './useManageData';
 import './managePanes.css';
 
-export type ScheduledPaneProps = { query?: string };
+export type ScheduledPaneProps = { query?: string; reloadToken?: number; onRefresh?: () => void };
 
 const EMPTY_PLUGINS: TaskPlugin[] = [];
 const EMPTY_JOBS: TaskJob[] = [];
@@ -29,10 +29,10 @@ const EMPTY_JOBS: TaskJob[] = [];
  * 数据全部来自 `/api/task-plugins` 与 `/api/task-jobs`；创建/编辑/运行在 `/scheduled-tasks` 页。
  * rail 内**不放**默认按下的假操作按钮；两个接口未就绪或 503 如实显示。
  */
-export default function ScheduledPane({ query }: ScheduledPaneProps): JSX.Element {
+export default function ScheduledPane({ query, reloadToken = 0, onRefresh }: ScheduledPaneProps): JSX.Element {
   const { t, i18n } = useTranslation();
   const [reload, setReload] = useState(0);
-  const { plugins, jobs, loading } = useScheduledData(reload);
+  const { plugins, jobs, loading } = useScheduledData(reload + reloadToken);
   const [runtime, setRuntime] = useState<'all' | 'ready' | 'not-ready'>('all');
   const [enabled, setEnabled] = useState<'all' | 'enabled' | 'disabled'>('all');
 
@@ -74,9 +74,11 @@ export default function ScheduledPane({ query }: ScheduledPaneProps): JSX.Elemen
             { value: 'disabled', label: t('已停用') },
           ]}
         />
-        <Button variant="outline" size="sm" onClick={() => setReload((n) => n + 1)}>
-          {t('刷新')}
-        </Button>
+        {!onRefresh && (
+          <Button variant="outline" size="sm" onClick={() => setReload((n) => n + 1)}>
+            {t('刷新')}
+          </Button>
+        )}
         <Link className="btn btn-outline btn-sm" to="/scheduled-tasks">
           {t('管理任务实例')}
         </Link>

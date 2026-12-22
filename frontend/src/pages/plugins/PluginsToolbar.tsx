@@ -34,15 +34,19 @@ export interface PluginsToolbarProps {
   view: PluginViewMode;
   onView: (value: PluginViewMode) => void;
   loading: boolean;
+  checkingUpdates?: boolean;
   magpieRefreshing: boolean;
+  showSortAndView?: boolean;
+  hasUpdatedTimestamps?: boolean;
+  onSources: () => void;
   onRefresh: () => void;
   onCheckUpdates: () => void;
   onMore: () => void;
 }
 
 export function PluginsToolbar({
-  rail, count, query, onQuery, sort, onSort, view, onView, loading, magpieRefreshing,
-  onRefresh, onCheckUpdates, onMore,
+  rail, count, query, onQuery, sort, onSort, view, onView, loading, checkingUpdates = false, magpieRefreshing,
+  showSortAndView = true, hasUpdatedTimestamps = false, onSources, onRefresh, onCheckUpdates, onMore,
 }: PluginsToolbarProps): JSX.Element {
   const { t } = useTranslation();
   const downloadable = rail === 'providers';
@@ -58,9 +62,13 @@ export function PluginsToolbar({
           <p className="plugins-main-hint">{t(PLUGIN_RAIL_HINT[rail])}</p>
         </div>
         <div className="plugins-toolbar-actions">
+          <Button variant="outline" size="sm" onClick={onSources}>
+            {t('插件源')}
+          </Button>
           <Button
             variant="outline"
             size="sm"
+            loading={checkingUpdates}
             onClick={onCheckUpdates}
             title={t('AIGX 更新需逐版本审批：此处只做检查，不批量安装新版本。')}
           >
@@ -88,41 +96,49 @@ export function PluginsToolbar({
           />
         </label>
 
-        <label className="plugins-sort">
-          <SlidersHorizontal size={14} aria-hidden="true" />
-          <select
-            aria-label={t('插件排序')}
-            value={sort}
-            onChange={(event) => onSort(event.target.value as PluginSortKey)}
-          >
-            {PLUGIN_SORT_KEYS.map((key) => (
-              <option key={key} value={key} disabled={key === 'downloads' && !downloadable}>
-                {t(PLUGIN_SORT_LABEL[key])}
-              </option>
-            ))}
-          </select>
-        </label>
+        {showSortAndView && (
+          <>
+            <label className="plugins-sort">
+              <SlidersHorizontal size={14} aria-hidden="true" />
+              <select
+                aria-label={t('插件排序')}
+                value={sort}
+                onChange={(event) => onSort(event.target.value as PluginSortKey)}
+              >
+                {PLUGIN_SORT_KEYS.map((key) => (
+                  <option
+                    key={key}
+                    value={key}
+                    disabled={(key === 'downloads' && !downloadable) || (key === 'updated' && !hasUpdatedTimestamps)}
+                  >
+                    {t(PLUGIN_SORT_LABEL[key])}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-        <div role="group" aria-label={t('显示方式')} className="plugins-view-toggle">
-          <button
-            type="button"
-            aria-pressed={view === 'cards'}
-            aria-label={t('卡片视图')}
-            className="plugins-view-btn"
-            onClick={() => onView('cards')}
-          >
-            <LayoutGrid size={16} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            aria-pressed={view === 'list'}
-            aria-label={t('列表视图')}
-            className="plugins-view-btn"
-            onClick={() => onView('list')}
-          >
-            <List size={16} aria-hidden="true" />
-          </button>
-        </div>
+            <div role="group" aria-label={t('显示方式')} className="plugins-view-toggle">
+              <button
+                type="button"
+                aria-pressed={view === 'cards'}
+                aria-label={t('卡片视图')}
+                className="plugins-view-btn"
+                onClick={() => onView('cards')}
+              >
+                <LayoutGrid size={16} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-pressed={view === 'list'}
+                aria-label={t('列表视图')}
+                className="plugins-view-btn"
+                onClick={() => onView('list')}
+              >
+                <List size={16} aria-hidden="true" />
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </header>
   );

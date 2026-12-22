@@ -48,6 +48,7 @@ vi.mock('../../api/pluginCenter', () => ({
       },
     },
   ]),
+  refreshPluginSource: () => Promise.resolve({}),
   listPluginInstalls: () => Promise.resolve([
     { plugin_id: installedProviderId, revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
     { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
@@ -149,5 +150,27 @@ describe('PluginsPage（插件主页面）', () => {
     // panes not wired in this branch → guidance empty-state, not fake rows
     expect(screen.getByTestId('plugins-page')).toBeTruthy();
     expect(screen.queryByRole('table')).toBeNull();
+    // sort & view controls hidden on scheduled rail
+    expect(screen.queryByLabelText('插件排序')).toBeNull();
+    expect(screen.queryByRole('group', { name: '显示方式' })).toBeNull();
+  });
+
+  it('opens SourcesDialog from toolbar 插件源 button', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    await screen.findByText('Alpha');
+    fireEvent.click(screen.getByRole('button', { name: '插件源' }));
+    const dialog = await screen.findByRole('dialog', { name: '插件源' });
+    expect(within(dialog).getByText('official')).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: '刷新目录' })).toBeTruthy();
+  });
+
+  it('collectors rail renders only one unavailable notice and reuses parent data', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=collectors');
+    expect(await screen.findByTestId('collectors-pane')).toBeTruthy();
+    expect(screen.queryAllByText(/AIGX 没有本机\/远端采集运行接口/)).toHaveLength(0);
+    expect(screen.getAllByText('采集运行不可用')).toHaveLength(1);
+    expect(screen.queryByLabelText('插件排序')).toBeNull();
   });
 });

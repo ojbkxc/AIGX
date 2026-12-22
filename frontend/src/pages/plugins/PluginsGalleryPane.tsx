@@ -11,11 +11,19 @@ import type { ComponentType } from 'react';
 import { EmptyState } from '../../components/ui';
 import type { PluginRailKey } from './docs';
 import type { PluginRow, PluginEcosystem, PluginTier } from './mappers';
+import type { PluginInstall, PluginSource } from '../../api/pluginCenter';
+import type { Resource } from '../../components/plugins/workspace/types';
 import { CollectorsScopeNotice, OverviewFilterBar, ProvidersFilterBar } from './PluginsFilterBar';
 import { PluginCards, PluginRows } from './PluginsCards';
 import type { OverviewType, ProvidersFilter } from './PluginsPage';
 
-type PaneProps = { query?: string };
+type PaneProps = {
+  query?: string;
+  reloadToken?: number;
+  onRefresh?: () => void;
+  sharedSources?: Resource<PluginSource[]>;
+  sharedInstalls?: Resource<PluginInstall[]>;
+};
 export type DelegatedPane = ComponentType<PaneProps> | null;
 
 export interface PluginsGalleryPaneProps {
@@ -23,6 +31,10 @@ export interface PluginsGalleryPaneProps {
   visible: readonly PluginRow[];
   /** 工具栏搜索关键字：透传给 #4 的定时任务 / 用量采集 pane（空/缺省 = 不过滤）。 */
   query?: string;
+  reloadToken?: number;
+  onRefresh?: () => void;
+  sharedSources?: Resource<PluginSource[]>;
+  sharedInstalls?: Resource<PluginInstall[]>;
   overviewType: OverviewType;
   onOverviewType: (v: OverviewType) => void;
   overviewCounts: { all: number; provider: number; scheduled: number; collector: number };
@@ -45,25 +57,26 @@ function UnavailablePane({ label, hint }: { label: string; hint: string }): JSX.
 export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element {
   const { t } = useTranslation();
   const {
-    rail, visible, query, overviewType, onOverviewType, overviewCounts, filter, onFilter,
+    rail, visible, query, reloadToken, onRefresh, sharedSources, sharedInstalls,
+    overviewType, onOverviewType, overviewCounts, filter, onFilter,
     ecoCounts, tierCounts, hasMagpie, view, scheduledPane: ScheduledPane, collectorsPane: CollectorsPane,
     onOpenDetail,
   } = props;
 
   if (rail === 'scheduled') {
     return ScheduledPane
-      ? <ScheduledPane query={query} />
+      ? <ScheduledPane query={query} reloadToken={reloadToken} onRefresh={onRefresh} />
       : <UnavailablePane label={t('定时任务')} hint={t('该分类的真实视图随插件集成任务接入；本页不展示占位假数据。')} />;
   }
   if (rail === 'collectors') {
-    return (
-      <>
-        <CollectorsScopeNotice />
-        {CollectorsPane
-          ? <CollectorsPane query={query} />
-          : <UnavailablePane label={t('用量采集')} hint={t('采集器目录与安装记录随插件集成任务接入；AIGX 无采集运行接口。')} />}
-      </>
-    );
+    return CollectorsPane
+      ? <CollectorsPane query={query} reloadToken={reloadToken} onRefresh={onRefresh} sharedSources={sharedSources} sharedInstalls={sharedInstalls} />
+      : (
+        <>
+          <CollectorsScopeNotice />
+          <UnavailablePane label={t('用量采集')} hint={t('采集器目录与安装记录随插件集成任务接入；AIGX 无采集运行接口。')} />
+        </>
+      );
   }
 
   return (

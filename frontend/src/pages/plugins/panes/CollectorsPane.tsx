@@ -3,6 +3,12 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Badge, Button } from '../../../components/ui';
+import type { PluginInstall, PluginSource } from '../../../api/pluginCenter';
+import {
+  collectorEntries,
+  installedCollectorVersions,
+  type Resource,
+} from '../../../components/plugins/workspace/types';
 import {
   buildCollectorRows,
   countCollectorSourceBuckets,
@@ -16,7 +22,13 @@ import { InstallBadge, ResourceStatus, Segmented } from './ManageShared';
 import { useCollectorsData } from './useManageData';
 import './managePanes.css';
 
-export type CollectorsPaneProps = { query?: string };
+export type CollectorsPaneProps = {
+  query?: string;
+  reloadToken?: number;
+  onRefresh?: () => void;
+  sharedSources?: Resource<PluginSource[]>;
+  sharedInstalls?: Resource<PluginInstall[]>;
+};
 
 const SOURCE_LABEL: Record<ManageSourceBucket, string> = {
   all: '全部',
@@ -38,10 +50,27 @@ const INSTALL_LABEL: Record<ManageInstallFilter, string> = {
  * AIGX 没有 `/api/local-collectors` / `/api/client-collectors`：**只**列本地采集器目录条目与
  * 安装状态；「运行」「远端 scope」一律禁用并给出原因（不伪造能跑、不显示采集用量）。
  */
-export default function CollectorsPane({ query }: CollectorsPaneProps): JSX.Element {
+export default function CollectorsPane({
+  query,
+  reloadToken = 0,
+  onRefresh,
+  sharedSources,
+  sharedInstalls,
+}: CollectorsPaneProps): JSX.Element {
   const { t } = useTranslation();
   const [reload, setReload] = useState(0);
-  const { sources, installs, entries, installRows } = useCollectorsData(reload);
+  const useShared = sharedSources !== undefined && sharedInstalls !== undefined;
+  const fetched = useCollectorsData(reload + reloadToken, !useShared);
+  const sources = useShared ? sharedSources : fetched.sources;
+  const installs = useShared ? sharedInstalls : fetched.installs;
+  const entries = useMemo(
+    () => (useShared ? (sharedSources.kind === 'ready' ? collectorEntries(sharedSources.value) : []) : fetched.entries),
+    [useShared, sharedSources, fetched.entries],
+  );
+  const installRows = useMemo(
+    () => (useShared ? (sharedInstalls.kind === 'ready' ? installedCollectorVersions(sharedInstalls.value) : []) : fetched.installRows),
+    [useShared, sharedInstalls, fetched.installRows],
+  );
   const [source, setSource] = useState<ManageSourceBucket>('all');
   const [install, setInstall] = useState<ManageInstallFilter>('all');
 
@@ -80,9 +109,11 @@ export default function CollectorsPane({ query }: CollectorsPaneProps): JSX.Elem
           onChange={setInstall}
           options={MANAGE_INSTALL_FILTERS.map((key) => ({ value: key, label: t(INSTALL_LABEL[key]) }))}
         />
-        <Button variant="outline" size="sm" onClick={() => setReload((n) => n + 1)}>
-          {t('刷新')}
-        </Button>
+        {!onRefresh && (
+          <Button variant="outline" size="sm" onClick={() => setReload((n) => n + 1)}>
+            {t('刷新')}
+          </Button>
+        )}
       </div>
 
       <div className="manage-summary" aria-label={t('采集器汇总')}>

@@ -126,6 +126,9 @@ export function PluginsPage(): JSX.Element {
 
   const [data, setData] = useState<NativeData>(INITIAL);
   const [reload, setReload] = useState(0);
+  const [childReload, setChildReload] = useState(0);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
   const magpie = useMagpieCatalog(true);
 
   // UI 状态
@@ -248,6 +251,27 @@ export function PluginsPage(): JSX.Element {
     try { localStorage.setItem('aigx-plugins-view-mode', next); } catch { /* keep session preference */ }
   };
 
+  const handleRefresh = () => {
+    setReload((n) => n + 1);
+    setChildReload((n) => n + 1);
+    magpie.reload();
+  };
+
+  const handleCheckUpdates = () => {
+    if (checkingUpdates) return;
+    setCheckingUpdates(true);
+    setNotice(null);
+    Promise.resolve(magpie.refresh()).finally(() => {
+      setReload((n) => n + 1);
+      setChildReload((n) => n + 1);
+      setCheckingUpdates(false);
+      setNotice({ tone: 'status', text: t('已检查更新并重新读取目录与安装记录，不会自动安装新版本。') });
+    });
+  };
+
+  const hasUpdatedTimestamps = useMemo(() => rows.some((r) => r.publishedAtMs > 0), [rows]);
+  const showSortAndView = rail !== 'scheduled' && rail !== 'collectors';
+
   const loading = data.sources.kind === 'loading' || data.installs.kind === 'loading';
   const failed = data.sources.kind !== 'ready' && data.sources.kind !== 'loading'
     || data.installs.kind !== 'ready' && data.installs.kind !== 'loading';
@@ -277,18 +301,28 @@ export function PluginsPage(): JSX.Element {
             view={view}
             onView={changeView}
             loading={loading}
+            checkingUpdates={checkingUpdates}
             magpieRefreshing={magpie.refreshing}
-            onRefresh={() => { setReload((n) => n + 1); magpie.reload(); }}
-            onCheckUpdates={() => setDialog({ kind: 'more' })}
+            showSortAndView={showSortAndView}
+            hasUpdatedTimestamps={hasUpdatedTimestamps}
+            onSources={() => setDialog({ kind: 'sources' })}
+            onRefresh={handleRefresh}
+            onCheckUpdates={handleCheckUpdates}
             onMore={() => setDialog({ kind: 'more' })}
           />
+
+          {notice && (
+            <p role={notice.tone} className={notice.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'}>
+              {notice.text}
+            </p>
+          )}
 
           {loading ? (
             <SkeletonList rows={4} />
           ) : failed && rows.length === 0 ? (
             <div className="plugins-empty" role="status">
               <p>{t('插件数据暂时不可用，请稍后重试。')}</p>
-              <Button variant="outline" size="sm" onClick={() => { setReload((n) => n + 1); magpie.reload(); }}>
+              <Button variant="outline" size="sm" onClick={handleRefresh}>
                 {t('重新加载')}
               </Button>
             </div>
@@ -297,6 +331,10 @@ export function PluginsPage(): JSX.Element {
               rail={rail}
               visible={visible}
               query={query}
+              reloadToken={childReload}
+              onRefresh={handleRefresh}
+              sharedSources={data.sources}
+              sharedInstalls={data.installs}
               scheduledPane={ScheduledPane}
               collectorsPane={CollectorsPane}
               overviewType={overviewType}

@@ -43,7 +43,7 @@ export function useScheduledData(reload: number): {
  * 用量采集 rail 的数据：插件 sources 的 local_collector 目录条目 + 安装记录。
  * AIGX 没有采集运行接口，这里只读目录/安装状态，不推断运行结果。
  */
-export function useCollectorsData(reload: number): {
+export function useCollectorsData(reload: number, enabled = true): {
   sources: Resource<PluginSource[]>;
   installs: Resource<PluginInstall[]>;
   loading: boolean;
@@ -54,6 +54,7 @@ export function useCollectorsData(reload: number): {
   const [installs, setInstalls] = useState<Resource<PluginInstall[]>>({ kind: 'loading' });
 
   useEffect(() => {
+    if (!enabled) return undefined;
     const controller = new AbortController();
     let active = true;
     setSources({ kind: 'loading' });
@@ -67,7 +68,7 @@ export function useCollectorsData(reload: number): {
       (error) => { if (active) setInstalls(failedResource(error) as Resource<PluginInstall[]>); },
     );
     return () => { active = false; controller.abort(); };
-  }, [reload]);
+  }, [reload, enabled]);
 
   const entries = useMemo(
     () => (sources.kind === 'ready' ? collectorEntries(sources.value) : []),
