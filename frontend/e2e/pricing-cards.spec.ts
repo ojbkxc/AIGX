@@ -1,8 +1,9 @@
 import { expect, loginAsAdmin, loginAsUser, test } from './fixtures';
 
-test('模型价格首次访问展示卡片，长名称不溢出，已选列表可恢复', async ({ page }) => {
+test('模型价格默认展示卡片，长名称不溢出，同一标签页可恢复列表', async ({ page, isMobile }) => {
   await loginAsUser(page);
-  const model = 'sample-long-name-for-a-vision-model-with-extended-context';
+  await page.addInitScript(() => localStorage.setItem('mpg:view', 'table'));
+  const model = 'sample-long-name-for-a-vision-model-with-extended-context/google/gemini-2.5-flash';
   await page.route('**/api/pricing/public', route => route.fulfill({ json: { success: true, data: {
     currencies: { CNY: 8 }, user_billing_mode: 'token', models: [
       { model_name: model, vendor: 'Example', price_type: 'token', input_price: 8, output_price: 16,
@@ -16,8 +17,15 @@ test('模型价格首次访问展示卡片，长名称不溢出，已选列表�
   const card = page.locator('.mpg-card').filter({ hasText: model });
   await expect(page.locator('[data-model="local-chat"]').getByText('免费', { exact: true })).toHaveCount(1);
   await expect(card.locator('.mpg-card-vendor')).toHaveText('Example');
+  expect(await card.evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius))).toBeGreaterThanOrEqual(20);
+  const icon = card.locator('.mpg-card-mark img');
+  await expect(icon).toHaveAttribute('src', '/providers/gemini-color.svg');
+  await expect.poll(() => icon.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   await expect(card.locator('.mpg-card-price-block')).toHaveCount(1);
+  await expect(card.locator('.mpg-card-endpoints')).toHaveCount(0);
+  await card.getByRole('button', { name: '显示模型详情' }).click();
   await expect(card.locator('.mpg-card-endpoints')).toHaveText('/v1/chat/completions');
+  await card.getByRole('button', { name: '收起模型详情' }).click();
   expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   const currency = page.getByRole('combobox', { name: '货币' });
   const sort = page.getByRole('combobox', { name: '排序', exact: true });
@@ -31,6 +39,7 @@ test('模型价格首次访问展示卡片，长名称不溢出，已选列表�
   await expect(cards.nth(1)).toHaveAttribute('data-model', model);
   await sort.selectOption('model');
   await expect(cards.nth(1)).toHaveAttribute('data-model', 'image-small');
+  if (isMobile) await page.setViewportSize({ width: 320, height: 820 });
   for (const picker of [currency, sort]) {
     expect(await picker.evaluate((el: HTMLSelectElement) => {
       const style = getComputedStyle(el);
@@ -46,6 +55,7 @@ test('模型价格首次访问展示卡片，长名称不溢出，已选列表�
   await page.getByRole('button', { name: '模型列表', exact: true }).click();
   await page.reload();
   await expect(page.locator('.mpg-table')).toBeVisible();
+  await expect(page.locator('.mpg-table .mpg-model-mark img')).toHaveAttribute('src', '/providers/gemini-color.svg');
 });
 
 test('用户角色与分组筛选请求后端并保持在 URL 中', async ({ page }) => {
@@ -74,7 +84,7 @@ test('价格卡片按可用宽度分列，切换币种和展开一张卡不撑�
   if (isMobile) {
     await expect.poll(firstRowSize).toBe(1);
   } else {
-    for (const [width, columns] of [[1728, 4], [1024, 2], [1366, 3]]) {
+    for (const [width, columns] of [[1728, 4], [1440, 4], [1024, 2], [1366, 3]]) {
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(firstRowSize).toBe(columns);
     }

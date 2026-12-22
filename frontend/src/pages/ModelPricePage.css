@@ -450,15 +450,16 @@
   background: transparent;
 }
 
-/* 厂商品牌标记：小写方章，用厂商色 + 首字母区分同一列表里的不同供应商 */
+/* 列表与卡片共用模型标识，白色底衬保证深色模式下的对比度。 */
 .mpg-model-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
+  width: 24px;
+  height: 24px;
+  background: white;
+  border-radius: 8px;
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
@@ -1106,24 +1107,7 @@
 .mpg-market-card .mpg-detail { padding: 12px; border-radius: var(--r-md); }
 
 .mpg-compare-label { display: none; }
-.mpg-card-chip-btn {
-  appearance: none;
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-main);
-  background: var(--card-bg);
-  border-color: var(--border-color);
-  line-height: 1.6;
-}
-.mpg-card-chip-btn:hover { background: var(--hover-bg); }
-.mpg-card-chip-btn[aria-pressed="true"] {
-  color: var(--accent-contrast, #ffffff);
-  background: var(--accent-color);
-  border-color: var(--accent-color);
-}
-.mpg-card-chip-btn:focus-visible, .mpg-mobile-cap:focus-visible {
+.mpg-mobile-cap:focus-visible {
   outline: 2px solid var(--accent-color);
   outline-offset: 2px;
 }
@@ -1151,10 +1135,21 @@
 }
 
 @media (max-width: 767px) {
-  .mpg-heading { margin-bottom: 8px; }
+  .mpg-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+    margin-bottom: 8px;
+  }
   .mpg-heading .page-header p { display: none; }
-  .mpg-billing { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; }
-  .mpg-billing summary { justify-content: start; min-height: 44px; }
+  .mpg-heading .mpg-refresh { order: 1; width: 44px; padding: 0; justify-content: center; margin-inline-start: auto; }
+  .mpg-heading .mpg-refresh span { display: none; }
+  .mpg-billing { flex: 1 0 max-content; max-width: 100%; margin-inline-start: auto; }
+  .mpg-billing:has(details[open]),
+  .mpg-billing:has(.mpg-billing-tag + :not(.mpg-billing-more)),
+  .mpg-heading:has(.page-header) .mpg-billing:lang(en) { order: 2; flex-basis: 100%; }
+  .mpg-billing summary { justify-content: start; gap: 3px 6px; min-height: 44px; }
   .mpg-billing-more { margin-inline-start: auto; }
   .mpg-toolbar .mpg-search { order: 0; flex-basis: calc(100% - 116px); }
   .mpg-toolbar .mpg-filter-toggle { order: 1; }
@@ -1239,6 +1234,13 @@
 @media (max-width: 767px) {
   .mpg-pickers { width: auto; flex: 1 0 220px; }
 }
-@media (max-width: 359px) {
-  .mpg-pickers { flex-basis: 100%; }
+@media (max-width: 379px) {
+  .mpg-heading:has(.page-header) .mpg-billing { order: 2; flex-basis: 100%; }
+  .mpg-toolbar .mpg-pickers { flex-basis: 180px; grid-template-columns: 68px minmax(0, 1fr); gap: 4px; }
+  .mpg-panel .mpg-toolbar .mpg-picker select.mpg-mini-select {
+    font-size: 13px;
+    padding-inline: 7px 23px;
+    background-position: right 5px center;
+  }
+  .mpg-quick:lang(en) .mpg-seg-btn { padding-inline: 6px; }
 }

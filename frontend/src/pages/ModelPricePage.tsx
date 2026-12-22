@@ -32,9 +32,9 @@
  * - 左侧筛选栏（`hidden` 切换；窄屏堆叠）：缓存价 / 能力 / 上下文长度 / 厂商 / 标签 /
  *   端点 —— 新字段旧后端缺失时整组不渲染（优雅降级）。
  * - 计价类型分段（全部/按量/按次/免费）常驻结果上方。
- * - **视图**：默认表格（保留可横向比较的全部能力）；卡片网格复用同一套徽标、
+ * - **视图**：默认卡片（列表可横向比较）；卡片网格复用同一套徽标、
  *   双计价单元格、能力/上下文/厂商/标签/端点、真实性能徽标（无数据明示
- *   「性能统计：暂无数据」）与管理员操作。视图持久化在 `mpg:view`（独立于
+ *   「性能统计：暂无数据」）与管理员操作。视图保存在当前标签页的 `mpg:view`（独立于
  *   `mpg:display`，不改其币种/单位 JSON 形状）。
  * - **详情抽屉**（表格「详情」按钮 / 卡片「详情」按钮）：概览（价格明细 / 倍率与
  *   官方价）、能力与上下文（vendor / context / max_output_tokens / capabilities /
@@ -188,7 +188,7 @@ import {
   type RankSortKey,
   type TokenUnit,
 } from '../lib/model-square';
-import { vendorMark } from '../lib/vendor-mark';
+import ModelIcon from '../components/pricing/ModelIcon';
 import { useLongListWindow } from '../lib/long-list-window';
 import './ModelPricePage.css';
 
@@ -454,18 +454,10 @@ function renderModelCell(
   language = 'zh',
   displayRow: PublicPricingModel = row,
 ): ReactNode {
-  const mark = vendorMark(row.vendor, row.model_name);
   return (
     <div className="mpg-model-cell">
       {compare}
-      <span
-        className="mpg-model-mark"
-        aria-hidden="true"
-        title={mark.key ? `${mark.key} · ${row.model_name}` : row.model_name}
-        style={{ background: mark.bg, color: mark.fg }}
-      >
-        {mark.letter}
-      </span>
+      <ModelIcon model={row.model_name} vendor={row.vendor} compact />
       <button
         type="button"
         className="mpg-model-toggle"
@@ -730,7 +722,7 @@ const VolumePriceCell = memo(function VolumePriceCell({
         : undefined;
     const formatted = symbol + formatPriceNumber(effective);
     return (
-      <span className={cls} title={title} data-digits={formatted.length > 15 ? 'long' : formatted.length > 9 ? 'wide' : undefined}>
+      <span className={cls} title={title} data-digits={formatted.length > 15 ? 'long' : formatted.length > 8 ? 'wide' : undefined}>
         {formatted}
       </span>
     );
@@ -910,7 +902,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const [persistedDisplay] = useState(readPersistedDisplay);
   const [currency, setCurrency] = useState(persistedDisplay.currency);
   const unit: TokenUnit = '1m';
-  // 视图模式（卡片/表格）：独立持久化键 mpg:view（不改 mpg:display 的 JSON 形状），默认卡片。
+  // 视图模式（卡片/表格）：标签页会话键 mpg:view（不改 mpg:display 的 JSON 形状），默认卡片。
   const [viewMode, setViewMode] = useState<ModelSquareView>(readPersistedView);
   // 左侧筛选栏开合：默认收起（与旧 FilterDisclosure 一致）；按钮在工具栏，aria-expanded 同步。
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -2236,7 +2228,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     setExactModel('');
     setQuery(value);
   };
-  /** 视图切换：写独立持久化键 mpg:view（不改 mpg:display 的币种/单位 JSON 形状）。 */
+  /** 视图切换：写标签页会话键 mpg:view（不改 mpg:display 的币种/单位 JSON 形状）。 */
   const switchView = (next: ModelSquareView): void => {
     setViewMode(next);
     persistView(next);
@@ -2257,6 +2249,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
   const refreshing = isFetching || (admin && showAll && catalogQuery.isFetching);
   const refreshButton = (
     <Button className="mpg-refresh" variant="outline" size="sm"
+      aria-label={refreshing ? t('加载中...') : t('刷新')}
       onClick={() => {
         void refetch();
         if (admin && showAll) {
@@ -2265,7 +2258,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         }
       }} disabled={refreshing}>
       <RefreshCw size={14} aria-hidden="true" />
-      {refreshing ? t('加载中...') : t('刷新')}
+      <span>{refreshing ? t('加载中...') : t('刷新')}</span>
     </Button>
   );
 
@@ -2361,18 +2354,19 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         aria-pressed={capability === cap}
         onClick={() => setCapability(capability === cap ? '' : cap)}
       >
-        {capabilityLabel(cap, t)}
+        <span>{capabilityLabel(cap, t)}</span>
       </button>,
     ));
+    const limits: ReactNode[] = [];
     if (row.context_length != null && Number.isFinite(row.context_length) && row.context_length > 0) {
-      metaChips.push(
+      limits.push(
         <span key="ctx" className="mpg-card-chip" title={t('上下文长度')}>
           {t('上下文 {{size}}', { size: formatNumber(row.context_length, i18n.language) })}
         </span>,
       );
     }
     if (row.max_output_tokens != null && Number.isFinite(row.max_output_tokens) && row.max_output_tokens > 0) {
-      metaChips.push(
+      limits.push(
         <span key="maxout" className="mpg-card-chip" title={t('最大输出')}>
           {t('最大输出 {{size}}', { size: formatNumber(row.max_output_tokens, i18n.language) })}
         </span>,
@@ -2381,17 +2375,7 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
     tags.filter(tag => !capabilities.includes(tag)).forEach((tag) => metaChips.push(
       <span key={`tag-${tag}`} className="mpg-card-chip">{tag}</span>,
     ));
-    const endpointChips: ReactNode[] = [];
-    (isOpen ? endpoints : endpoints.slice(0, 2)).forEach((path) => endpointChips.push(
-      <span key={`ep-${path}`} className="mpg-card-chip" title={path}><code>{path}</code></span>,
-    ));
-    if (!isOpen && endpoints.length > 2) {
-      endpointChips.push(
-        <span key="ep-more" className="mpg-card-chip" title={endpoints.slice(2).join('\n')}>
-          +{endpoints.length - 2}
-        </span>,
-      );
-    }
+    if (limits.length) metaChips.push(<span key="limits" className="mpg-card-limits">{limits}</span>);
     return (
       <ModelSquareCard
         key={row.model_name}
@@ -2399,7 +2383,6 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         onDetails={() => setDrawerModel(row.model_name)}
         volumeUnit={volumeUnit}
         countUnit={countUnit}
-        endpoints={endpointChips.length ? endpointChips : undefined}
         selected={selected.has(row.model_name)}
         className={isDelisted(row) ? 'is-delisted' : ''}
         compare={compareBox(row.model_name)}
@@ -2437,12 +2420,13 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             groupRatio={groupRatio} billingMode={billingMode} t={t} />
         )}
         meta={metaChips.length > 0 ? metaChips : undefined}
-        perf={renderPerfBadge(row.model_name)}
+        perf={(isOpen || perfByName.has(row.model_name)) && renderPerfBadge(row.model_name)}
         footer={(
           <>
             <div className="mpg-card-links">
               <button type="button" aria-expanded={isOpen}
                 aria-label={isOpen ? t('收起模型详情') : t('显示模型详情')}
+                title={isOpen ? t('收起模型详情') : t('展开查看接口、性能与接入信息')}
                 onClick={() => toggleDetail(row.model_name)}>
                 {isOpen ? t('收起') : t('展开')}
                 {isOpen ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
@@ -2497,6 +2481,11 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       >
         {isOpen && (
           <div className="mpg-card-detail">
+            {endpoints.length > 0 && (
+              <div className="mpg-card-endpoints">
+                {endpoints.map(path => <code key={path}>{path}</code>)}
+              </div>
+            )}
             {canAccess ? (
               <>
                 {renderOfficialDetail(row, fx, currency, groupRatio, i18n.language, t)}
@@ -2689,21 +2678,21 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
             <div className="mpg-view-switch" role="group" aria-label={t('视图')}>
               <button
                 type="button"
-                className={`mpg-seg-btn${viewMode === 'table' ? ' active' : ''}`}
-                aria-pressed={viewMode === 'table'}
-                aria-label={t('模型列表')} title={t('列表视图')}
-                onClick={() => switchView('table')}
-              >
-                <List size={18} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
                 className={`mpg-seg-btn${viewMode === 'card' ? ' active' : ''}`}
                 aria-pressed={viewMode === 'card'}
                 aria-label={t('模型价格')} title={t('卡片视图')}
                 onClick={() => switchView('card')}
               >
                 <LayoutGrid size={18} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={`mpg-seg-btn${viewMode === 'table' ? ' active' : ''}`}
+                aria-pressed={viewMode === 'table'}
+                aria-label={t('模型列表')} title={t('列表视图')}
+                onClick={() => switchView('table')}
+              >
+                <List size={18} aria-hidden="true" />
               </button>
             </div>
             <button

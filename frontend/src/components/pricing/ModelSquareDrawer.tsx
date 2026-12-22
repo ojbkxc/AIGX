@@ -41,6 +41,7 @@ import {
 import { formatPriceNumber } from '../../lib/pricingUnits';
 import { formatNumber } from '../../lib/format';
 import { useFocusTrap, useDialogBehavior } from '../../lib/useDialogBehavior';
+import ModelIcon from './ModelIcon';
 import './ModelSquareDrawer.css';
 
 type DrawerTab = 'overview' | 'capabilities' | 'performance';
@@ -531,6 +532,7 @@ export default function ModelSquareDrawer({
         tabIndex={-1}
       >
         <header className="mpg-drawer-head">
+          <ModelIcon model={row.model_name} vendor={row.vendor} />
           <div className="mpg-drawer-head-main">
             <h2 id={titleId} className="mpg-drawer-title">{row.model_name}</h2>
             {badges && <div className="mpg-drawer-badges">{badges}</div>}

@@ -738,7 +738,7 @@ test.describe('模型管理', () => {
           data: { models: Array<Record<string, unknown>>; user_billing_mode?: string };
         }>,
       );
-    await page.addInitScript(() => localStorage.setItem('mpg:view', 'table'));
+    await page.addInitScript(() => sessionStorage.setItem('mpg:view', 'table'));
     await page.goto('/pricing');
     // 路由落地在价格页本身，不再被重定向到 /model-manage?tab=ratio
     await expect(page).toHaveURL(/\/pricing$/);
@@ -928,7 +928,7 @@ test.describe('模型管理', () => {
       .waitForResponse((r) => r.url().includes('/api/pricing/public'))
       .then((r) => r.json() as Promise<{ data: { models: Array<Record<string, unknown>> } }>);
     await loginAsUser(page);
-    await page.addInitScript(() => localStorage.setItem('mpg:view', 'table'));
+    await page.addInitScript(() => sessionStorage.setItem('mpg:view', 'table'));
     await page.goto('/pricing');
     await expect(page).toHaveURL(/\/pricing$/);
 

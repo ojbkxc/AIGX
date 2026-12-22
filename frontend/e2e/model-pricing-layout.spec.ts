@@ -13,7 +13,7 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   await page.route('**/api/pricing/public', (route) => route.fulfill({
     json: { success: true, data: { currencies: { CNY: 8 }, models, user_billing_mode: mode } },
   }));
-  await page.addInitScript(() => localStorage.setItem('mpg:view', 'table'));
+  await page.addInitScript(() => sessionStorage.setItem('mpg:view', 'table'));
   await page.goto('/pricing');
   const row = (name: string) => page.locator('.mpg-table-simple tbody tr').filter({ hasText: name });
   const volume = (name: string) => row(name).locator('td[data-col^="按量价"]');
@@ -85,7 +85,7 @@ test('customer cards keep real tariffs visible and remove only irrelevant price 
   page.on('request', request => {
     if (new URL(request.url()).pathname === '/api/channels/chat_test') generationRequests.push(request.url());
   });
-  await page.addInitScript(() => localStorage.setItem('mpg:view', 'table'));
+  await page.addInitScript(() => sessionStorage.setItem('mpg:view', 'table'));
   await page.goto('/pricing');
   await row('token-only').getByRole('button', { name: 'token-only', exact: true }).click();
   await page.getByRole('link', { name: '试用此模型' }).click();
