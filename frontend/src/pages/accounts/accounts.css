@@ -252,28 +252,53 @@
 .pa-pick { display: grid; gap: 12px; }
 .pa-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
   gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.pa-card {
+/* provider 图标 / 首字母 mark（照 A2A Logo / ProviderMark / .grp-logo） */
+.pa-provider-mark {
   display: grid;
-  gap: 4px;
-  padding: 12px;
+  place-items: center;
+  flex: none;
+  border-radius: var(--r-sm);
+  background: var(--surface-3);
+  color: var(--text-muted);
+  font-weight: 700;
+  overflow: hidden;
+}
+.pa-provider-mark.has-icon img { width: 100%; height: 100%; object-fit: contain; }
+.pa-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 62px;
+  padding: 9px 11px;
   border: 1px solid var(--border-color, rgb(0 0 0 / 10%));
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   background: var(--card-bg);
   color: inherit;
   font: inherit;
   text-align: start;
   cursor: pointer;
 }
-.pa-card:hover:not(:disabled) { border-color: var(--accent-color, var(--text-main)); }
+.pa-card:hover:not(:disabled) { border-color: var(--accent-color, var(--text-main)); background: var(--hover-bg); }
 .pa-card:disabled { opacity: .55; cursor: not-allowed; }
-.pa-card small { color: var(--text-muted); }
+.pa-card-logo { width: 30px; height: 30px; font-size: 12px; }
+.pa-card-logo.has-icon img { width: 22px; height: 22px; }
+.pa-card-info { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.pa-card-name { font-size: 12.5px; font-weight: 500; overflow-wrap: anywhere; }
+.pa-card-sub, .pa-card-meta { color: var(--text-muted); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
 .pa-card-meta { font-variant-numeric: tabular-nums; }
+.pa-card-go { flex: none; margin-inline-start: auto; font-size: 15px; color: var(--text-muted); }
+.pa-card:hover:not(:disabled) .pa-card-go { color: var(--text-main); }
+.pa-head-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.pa-head-mark { width: 26px; height: 26px; font-size: 11px; }
+.pa-head-mark.has-icon img { width: 18px; height: 18px; }
+.pa-band-logo { width: 16px; height: 16px; border-radius: 3px; font-size: 10px; }
+.pa-band-logo.has-icon img { width: 16px; height: 16px; border-radius: 3px; }
 
 @media (max-width: 767px) {
   .pa-status-filter { flex: 1 1 100%; }

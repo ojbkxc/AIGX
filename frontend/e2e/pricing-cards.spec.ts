@@ -19,7 +19,7 @@ test('模型价格默认展示卡片，长名称不溢出，同一标签页可�
   await expect(card.locator('.mpg-card-vendor')).toHaveText('Example');
   expect(await card.evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius))).toBeGreaterThanOrEqual(20);
   const icon = card.locator('.mpg-card-mark img');
-  await expect(icon).toHaveAttribute('src', '/model-icons/gemini.svg');
+  await expect(icon).toHaveAttribute('src', '/providers/gemini-color.svg');
   await expect.poll(() => icon.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   await expect(card.locator('.mpg-card-price-block')).toHaveCount(1);
   await expect(card.locator('.mpg-card-endpoints')).toHaveCount(0);
@@ -55,7 +55,7 @@ test('模型价格默认展示卡片，长名称不溢出，同一标签页可�
   await page.getByRole('button', { name: '模型列表', exact: true }).click();
   await page.reload();
   await expect(page.locator('.mpg-table')).toBeVisible();
-  await expect(page.locator('.mpg-table .mpg-model-mark img')).toHaveAttribute('src', '/model-icons/gemini.svg');
+  await expect(page.locator('.mpg-table .mpg-model-mark img')).toHaveAttribute('src', '/providers/gemini-color.svg');
 });
 
 test('用户角色与分组筛选请求后端并保持在 URL 中', async ({ page }) => {

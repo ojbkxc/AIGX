@@ -193,14 +193,14 @@ describe('模型价格 — 标题与视图切换', () => {
     const button = await screen.findByRole('button', { name: model });
     const card = button.closest('article')!;
     expect(within(card).getByText('Google')).toBeTruthy();
-    expect(card.querySelector('img')?.getAttribute('src')).toBe('/model-icons/gemini.svg');
+    expect(card.querySelector('img')?.getAttribute('src')).toBe('/providers/gemini-color.svg');
     fireEvent.click(button);
     const drawer = await screen.findByRole('dialog', { name: model });
-    expect(drawer.querySelector('img')?.getAttribute('src')).toBe('/model-icons/gemini.svg');
+    expect(drawer.querySelector('img')?.getAttribute('src')).toBe('/providers/gemini-color.svg');
     fireEvent.click(within(drawer).getByRole('button', { name: '关闭' }));
     fireEvent.click(screen.getByRole('button', { name: '模型列表' }));
     const mark = document.querySelector('.mpg-model-mark')!;
-    expect(mark.querySelector('img')?.getAttribute('src')).toBe('/model-icons/gemini.svg');
+    expect(mark.querySelector('img')?.getAttribute('src')).toBe('/providers/gemini-color.svg');
     fireEvent.error(mark.querySelector('img')!);
     expect(mark.querySelector('img')).toBeNull();
     expect(mark.textContent).toBe('G');

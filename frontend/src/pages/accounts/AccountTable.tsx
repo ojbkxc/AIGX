@@ -6,6 +6,7 @@ import Button from '../../components/ui/Button';
 import Switch from '../../components/ui/Switch';
 import PluginDetailLink from '../../components/plugins/PluginDetailLink';
 import { accountStatusLabel, dispatchReasonLabel } from '../../lib/pluginStatus';
+import ProviderIcon from './ProviderIcon';
 import {
   credentialView, displayName, expiryState, formatDateTime, sourceLabel,
   type AccountStatusCounts, type ExpiryState, type ProviderAccountRow,
@@ -246,6 +247,7 @@ export default function AccountTable({
                         aria-label={`${isCollapsed ? t('展开') : t('折叠')} ${row.provider}`}
                         onClick={() => handlers.onToggleGroup(row.provider)}>
                         {isCollapsed ? <ChevronRight size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}
+                        <ProviderIcon provider={row.provider} label={row.provider} className="pa-band-logo" />
                         <strong>{row.provider}</strong>
                         <span className="pa-band-count" aria-hidden>{row.accounts.length}</span>
                       </button>

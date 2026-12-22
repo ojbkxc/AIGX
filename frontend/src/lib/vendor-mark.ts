@@ -1,6 +1,8 @@
+import { PROVIDER_ICON_FILES } from './providerIcons';
+
 // 仅用于展示。模型系列优先于厂商，不能反向推断渠道、路由或计费归属。
 const FAMILY_ICONS = new Map<string, string>([
-  ['gemini', 'gemini'], ['gemma', 'gemma'], ['deepseek', 'deepseek'],
+  ['gemini', 'gemini-color'], ['gemma', 'gemma'], ['deepseek', 'deepseek'],
   ['gpt', 'openai'], ['chatgpt', 'openai'], ['o1', 'openai'], ['o3', 'openai'], ['o4', 'openai'],
   ['claude', 'claude'], ['grok', 'grok'], ['qwen', 'qwen'], ['qwq', 'qwen'],
   ['glm', 'zhipu'], ['chatglm', 'zhipu'], ['kimi', 'kimi'], ['minimax', 'minimax'],
@@ -9,20 +11,22 @@ const FAMILY_ICONS = new Map<string, string>([
 ]);
 // 匹配分隔符后的系列和紧跟版本号的写法（如 qwen3）。不要把 mygpt、geminix 当成模型系列。
 const FAMILY_NAME = new RegExp(`(?:^|[^a-z0-9])(${[...FAMILY_ICONS.keys()].join('|')})(?![a-z])`);
-const PROVIDER_ICONS = new Set([
-  'anthropic', 'glm-cn', 'huggingface', 'minimax-cn', 'modelscope',
-  'nvidia', 'openrouter', 'sensenova', 'siliconflow', 'volcengine-ark',
+// Gemini 和 Mistral 与账号页共享同一份彩色图标。
+const MODEL_ICONS = new Set([
+  'openai', 'deepseek', 'gemma', 'claude', 'grok', 'qwen', 'zhipu',
+  'kimi', 'minimax', 'meta', 'doubao', 'baidu', 'hunyuan',
 ]);
-const BRAND_ICONS = new Set(FAMILY_ICONS.values());
 
 /** 只返回随前端发布的本地图标，不从接口拼接任意资源路径。 */
 export function pricingIcon(modelName: string, vendor?: string | null): string | undefined {
   const model = modelName.slice(modelName.lastIndexOf('/') + 1).toLowerCase();
   const family = FAMILY_NAME.exec(model)?.[1];
   const id = vendor?.trim().toLowerCase() ?? '';
-  const icon = FAMILY_ICONS.get(family ?? id) ?? (BRAND_ICONS.has(id) ? id : undefined);
-  if (icon) return `/model-icons/${icon}.svg`;
-  if (PROVIDER_ICONS.has(id)) return `/providers/${id}.png`;
+  const icon = FAMILY_ICONS.get(family ?? id) ?? id;
+  if (MODEL_ICONS.has(icon)) return `/model-icons/${icon}.svg`;
+  if (Object.prototype.hasOwnProperty.call(PROVIDER_ICON_FILES, icon)) {
+    return `/providers/${PROVIDER_ICON_FILES[icon]}`;
+  }
   return undefined;
 }
 
