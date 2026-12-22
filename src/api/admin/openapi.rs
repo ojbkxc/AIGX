@@ -2426,7 +2426,10 @@ mod tests {
         );
         add("/api/plugins/provider-accounts/usage", &["get"]);
         add("/api/plugins/provider-accounts/{id}", &["get", "patch"]);
-        add("/api/plugins/provider-accounts/{id}/rpm-policy", &["get", "put"]);
+        add(
+            "/api/plugins/provider-accounts/{id}/rpm-policy",
+            &["get", "put"],
+        );
         add("/api/plugins/provider-accounts/reorder", &["post"]);
         add("/api/plugins/provider-accounts/batch", &["post"]);
         add("/api/plugins/provider-accounts/{id}/login", &["post"]);

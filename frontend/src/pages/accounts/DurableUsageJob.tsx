@@ -67,7 +67,6 @@ export default function DurableUsageJob({accounts, disabled, onBusy}:{
     const timer=window.setTimeout(()=>{void request('read',viewed);},3000);
     return ()=>window.clearTimeout(timer);
     // Only witnessed, matching running receipts trigger another read. Never repeat a mutation.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   },[viewed,pending]);
   const open=(read:boolean)=>{
     if(ref.current || disabled || !valid || live) return;
