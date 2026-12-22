@@ -19,16 +19,9 @@ import Prism from 'prismjs';
 // `highlightAll(document)`，与 React 受控渲染抢 DOM。
 Prism.manual = true;
 
-// 静态语言（依赖顺序：typescript 需 javascript；其余相互独立）
+// 静态语言（仅保留最高频的 typescript / json，其余语言全部按需动态加载，瘦身约 60-90 kB）
 import 'prismjs/components/prism-typescript';
 import 'prismjs/components/prism-json';
-import 'prismjs/components/prism-bash';
-import 'prismjs/components/prism-python';
-import 'prismjs/components/prism-rust';
-import 'prismjs/components/prism-go';
-import 'prismjs/components/prism-java';
-import 'prismjs/components/prism-sql';
-import 'prismjs/components/prism-yaml';
 
 /** 语言别名 → Prism 规范 id（markdown infostring 常见写法） */
 const ALIASES: Record<string, string> = {
@@ -68,10 +61,11 @@ const ALIASES: Record<string, string> = {
  * 模块解析面。清单来自 DEMO-SPEC §3.5 的 43 槽（扣掉随主包/静态已载的部分）。
  */
 const DYNAMIC_LANGS = new Set([
-  'c', 'cpp', 'csharp', 'dart', 'diff', 'docker', 'graphql', 'haskell', 'ini',
-  'jsx', 'kotlin', 'latex', 'lua', 'makefile', 'markdown', 'matlab', 'nginx',
-  'objectivec', 'perl', 'php', 'powershell', 'protobuf', 'r', 'ruby', 'scala',
-  'scss', 'swift', 'toml', 'tsx',
+  'bash', 'c', 'cpp', 'csharp', 'dart', 'diff', 'docker', 'go', 'graphql',
+  'haskell', 'ini', 'java', 'jsx', 'kotlin', 'latex', 'lua', 'makefile',
+  'markdown', 'matlab', 'nginx', 'objectivec', 'perl', 'php', 'powershell',
+  'protobuf', 'python', 'r', 'ruby', 'rust', 'scala', 'scss', 'sql', 'swift',
+  'toml', 'tsx', 'yaml',
 ]);
 
 /** 某些语言组件依赖别的语法先注册（否则 import 时抛错） */

@@ -37,11 +37,17 @@ fn run_blocking<T>(f: impl FnOnce() -> T) -> T {
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// SQLite 持久化 KV 存储
+/// Read-only WAL connection pool size for concurrent reads without blocking on writes.
+const READ_POOL_SIZE: usize = 4;
+
+/// SQLite 持久化 KV 存储（WAL 单写连接 + 只读连接池）
 pub struct SqliteStore {
     pub(crate) conn: Arc<Mutex<Connection>>,
+    read_pool: Arc<Vec<Mutex<Connection>>>,
+    read_cursor: Arc<AtomicUsize>,
 }
 
 impl SqliteStore {
@@ -49,7 +55,19 @@ impl SqliteStore {
     pub(crate) fn cheap_clone(&self) -> SqliteStore {
         SqliteStore {
             conn: self.conn.clone(),
+            read_pool: self.read_pool.clone(),
+            read_cursor: self.read_cursor.clone(),
         }
+    }
+
+    /// Pick a read-only WAL connection via round-robin; falls back to the primary
+    /// writer connection if the read pool could not be initialized.
+    fn lock_read(&self) -> parking_lot::MutexGuard<'_, Connection> {
+        if self.read_pool.is_empty() {
+            return self.conn.lock();
+        }
+        let idx = self.read_cursor.fetch_add(1, Ordering::Relaxed) % self.read_pool.len();
+        self.read_pool[idx].lock()
     }
 }
 
@@ -83,6 +101,8 @@ impl SqliteStore {
              -- 页缓存 20MB（负值 = KiB）：KV 表以十万行量级计，默认 2MB 缓存
              -- 在账号池 + 日志桶并发读时会反复回读同一批页。
              PRAGMA cache_size=-20000;
+             -- 64MB 内存映射 IO，加速热页读取。
+             PRAGMA mmap_size=67108864;
              CREATE TABLE IF NOT EXISTS kv (
                  key   TEXT PRIMARY KEY NOT NULL,
                  value TEXT NOT NULL,
@@ -103,20 +123,49 @@ impl SqliteStore {
              ) WHERE key GLOB 'reqlog:*'",
         )?;
 
-        tracing::info!("SQLite database opened: {}", path.display());
+        let mut readers = Vec::with_capacity(READ_POOL_SIZE);
+        let ro_flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        for _ in 0..READ_POOL_SIZE {
+            match Connection::open_with_flags(&path, ro_flags) {
+                Ok(ro_conn) => {
+                    if ro_conn
+                        .execute_batch(
+                            "PRAGMA query_only=ON;
+                             PRAGMA busy_timeout=5000;
+                             PRAGMA temp_store=MEMORY;
+                             PRAGMA cache_size=-10000;
+                             PRAGMA mmap_size=67108864;",
+                        )
+                        .is_ok()
+                    {
+                        readers.push(Mutex::new(ro_conn));
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        tracing::info!(
+            "SQLite database opened: {} (read_pool={})",
+            path.display(),
+            readers.len()
+        );
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            read_pool: Arc::new(readers),
+            read_cursor: Arc::new(AtomicUsize::new(0)),
         })
     }
 
-    /// 读取 JSON 值
+    /// 读取 JSON 值（走 WAL 只读连接池 + blocking 语义，避免阻塞 Tokio worker 或被写锁堵住）
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> anyhow::Result<Option<T>> {
-        let value: Option<String> = {
-            let conn = self.conn.lock();
+        let value: Option<String> = run_blocking(|| -> anyhow::Result<Option<String>> {
+            let conn = self.lock_read();
             let mut stmt = conn.prepare_cached("SELECT value FROM kv WHERE key = ?1")?;
-            stmt.query_row([key], |row| row.get(0)).optional()?
-        };
+            Ok(stmt.query_row([key], |row| row.get(0)).optional()?)
+        })?;
         // SQLite returned an owned snapshot; CPU-heavy JSON decoding need not
         // hold the shared connection lock and delay unrelated reads and writes.
         Ok(value.map(|json| serde_json::from_str(&json)).transpose()?)
@@ -205,10 +254,12 @@ impl SqliteStore {
 
     /// 判断键是否存在
     pub fn contains(&self, key: &str) -> anyhow::Result<bool> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare_cached("SELECT COUNT(*) FROM kv WHERE key = ?1")?;
-        let count: i64 = stmt.query_row([key], |row| row.get(0))?;
-        Ok(count > 0)
+        run_blocking(|| -> anyhow::Result<bool> {
+            let conn = self.lock_read();
+            let mut stmt = conn.prepare_cached("SELECT COUNT(*) FROM kv WHERE key = ?1")?;
+            let count: i64 = stmt.query_row([key], |row| row.get(0))?;
+            Ok(count > 0)
+        })
     }
 
     /// 删除键
@@ -231,23 +282,25 @@ impl SqliteStore {
 
     /// 列出所有键（支持前缀匹配；空前缀 = 全部键）
     pub fn list(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
-        let conn = self.conn.lock();
-        if prefix.is_empty() {
-            let mut stmt = conn.prepare_cached("SELECT key FROM kv ORDER BY key")?;
+        run_blocking(|| -> anyhow::Result<Vec<String>> {
+            let conn = self.lock_read();
+            if prefix.is_empty() {
+                let mut stmt = conn.prepare_cached("SELECT key FROM kv ORDER BY key")?;
+                let keys: Vec<String> = stmt
+                    .query_map([], |row| row.get(0))?
+                    .filter_map(|r| r.ok())
+                    .collect();
+                return Ok(keys);
+            }
+            let upper = Self::prefix_upper(prefix);
+            let mut stmt = conn
+                .prepare_cached("SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")?;
             let keys: Vec<String> = stmt
-                .query_map([], |row| row.get(0))?
+                .query_map(rusqlite::params![prefix, &upper], |row| row.get(0))?
                 .filter_map(|r| r.ok())
                 .collect();
-            return Ok(keys);
-        }
-        let upper = Self::prefix_upper(prefix);
-        let mut stmt =
-            conn.prepare_cached("SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")?;
-        let keys: Vec<String> = stmt
-            .query_map(rusqlite::params![prefix, &upper], |row| row.get(0))?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(keys)
+            Ok(keys)
+        })
     }
 
     /// Narrow request-log candidate keys using their stored JSON fields, not
@@ -262,7 +315,7 @@ impl SqliteStore {
         const PREFIX: &str = "reqlog:";
         let upper = Self::prefix_upper(PREFIX);
         run_blocking(|| -> anyhow::Result<Vec<String>> {
-            let conn = self.conn.lock();
+            let conn = self.lock_read();
             let mut stmt = conn.prepare_cached(
                 "SELECT key FROM (
                     SELECT key,
@@ -290,19 +343,21 @@ impl SqliteStore {
     /// 字典序即时间序，倒序 = 最新优先。日志分页只需最新 page*size 条，
     /// 不必全表列键。LIMIT 已在调用方钳制 ≤ page*100，不会负数化。
     pub fn list_latest_keys(&self, prefix: &str, limit: usize) -> anyhow::Result<Vec<String>> {
-        let conn = self.conn.lock();
-        let upper = Self::prefix_upper(prefix);
-        // limit 钳到 i64 正区间：usize::MAX as i64 = -1，SQLite 负 LIMIT
-        // 语义为"无限制"，会把快路径优化反转成全表扫描。
-        let limit = super::clamp_limit(limit);
-        let mut stmt = conn.prepare_cached(
-            "SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key DESC LIMIT ?3",
-        )?;
-        let keys: Vec<String> = stmt
-            .query_map(rusqlite::params![prefix, &upper, limit], |row| row.get(0))?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(keys)
+        run_blocking(|| -> anyhow::Result<Vec<String>> {
+            let conn = self.lock_read();
+            let upper = Self::prefix_upper(prefix);
+            // limit 钳到 i64 正区间：usize::MAX as i64 = -1，SQLite 负 LIMIT
+            // 语义为"无限制"，会把快路径优化反转成全表扫描。
+            let limit = super::clamp_limit(limit);
+            let mut stmt = conn.prepare_cached(
+                "SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key DESC LIMIT ?3",
+            )?;
+            let keys: Vec<String> = stmt
+                .query_map(rusqlite::params![prefix, &upper, limit], |row| row.get(0))?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(keys)
+        })
     }
 
     /// 列出前缀内、字典序在 `[from, to)` 区间的键（升序）。
@@ -310,14 +365,16 @@ impl SqliteStore {
     /// key 的时间戳/日期中段定长，字典序等价数值序；`key >= ? AND key < ?`
     /// 直接吃主键 autoindex 的范围扫描，把「窗口类读」从全表降为近窗。
     pub fn list_range(&self, _prefix: &str, from: &str, to: &str) -> anyhow::Result<Vec<String>> {
-        let conn = self.conn.lock();
-        let mut stmt =
-            conn.prepare_cached("SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")?;
-        let keys: Vec<String> = stmt
-            .query_map(rusqlite::params![from, to], |row| row.get(0))?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(keys)
+        run_blocking(|| -> anyhow::Result<Vec<String>> {
+            let conn = self.lock_read();
+            let mut stmt = conn
+                .prepare_cached("SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")?;
+            let keys: Vec<String> = stmt
+                .query_map(rusqlite::params![from, to], |row| row.get(0))?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(keys)
+        })
     }
 
     /// 键区间 `[from, to)` 内**倒序**取前 `limit` 个键。
@@ -331,17 +388,19 @@ impl SqliteStore {
         to: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<String>> {
-        let conn = self.conn.lock();
-        // 与 list_latest_keys 同口径：负 LIMIT 在 SQLite 里是「无限制」。
-        let limit = super::clamp_limit(limit);
-        let mut stmt = conn.prepare_cached(
-            "SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key DESC LIMIT ?3",
-        )?;
-        let keys: Vec<String> = stmt
-            .query_map(rusqlite::params![from, to, limit], |row| row.get(0))?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(keys)
+        run_blocking(|| -> anyhow::Result<Vec<String>> {
+            let conn = self.lock_read();
+            // 与 list_latest_keys 同口径：负 LIMIT 在 SQLite 里是「无限制」。
+            let limit = super::clamp_limit(limit);
+            let mut stmt = conn.prepare_cached(
+                "SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key DESC LIMIT ?3",
+            )?;
+            let keys: Vec<String> = stmt
+                .query_map(rusqlite::params![from, to, limit], |row| row.get(0))?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(keys)
+        })
     }
 
     /// 键区间 `[from, to)` 内**升序**取前 `limit` 个键。
@@ -355,36 +414,42 @@ impl SqliteStore {
         to: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<String>> {
-        let conn = self.conn.lock();
-        // 与 list_range_desc 同口径：负 LIMIT 在 SQLite 里是「无限制」。
-        let limit = super::clamp_limit(limit);
-        let mut stmt = conn.prepare_cached(
-            "SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key ASC LIMIT ?3",
-        )?;
-        let keys: Vec<String> = stmt
-            .query_map(rusqlite::params![from, to, limit], |row| row.get(0))?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(keys)
+        run_blocking(|| -> anyhow::Result<Vec<String>> {
+            let conn = self.lock_read();
+            // 与 list_range_desc 同口径：负 LIMIT 在 SQLite 里是「无限制」。
+            let limit = super::clamp_limit(limit);
+            let mut stmt = conn.prepare_cached(
+                "SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key ASC LIMIT ?3",
+            )?;
+            let keys: Vec<String> = stmt
+                .query_map(rusqlite::params![from, to, limit], |row| row.get(0))?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(keys)
+        })
     }
 
     /// 键区间 `[from, to)` 内的键数量（`COUNT(*)` 走索引，不物化键）。
     pub fn count_range(&self, from: &str, to: &str) -> anyhow::Result<usize> {
-        let conn = self.conn.lock();
-        let mut stmt =
-            conn.prepare_cached("SELECT COUNT(*) FROM kv WHERE key >= ?1 AND key < ?2")?;
-        let count: i64 = stmt.query_row(rusqlite::params![from, to], |row| row.get(0))?;
-        Ok(count.max(0) as usize)
+        run_blocking(|| -> anyhow::Result<usize> {
+            let conn = self.lock_read();
+            let mut stmt =
+                conn.prepare_cached("SELECT COUNT(*) FROM kv WHERE key >= ?1 AND key < ?2")?;
+            let count: i64 = stmt.query_row(rusqlite::params![from, to], |row| row.get(0))?;
+            Ok(count.max(0) as usize)
+        })
     }
 
     /// 前缀内的键数量（`COUNT(*)`，不物化键；同样用主键区间而非 LIKE）。
     pub fn count_prefix(&self, prefix: &str) -> anyhow::Result<usize> {
-        let conn = self.conn.lock();
-        let upper = Self::prefix_upper(prefix);
-        let mut stmt =
-            conn.prepare_cached("SELECT COUNT(*) FROM kv WHERE key >= ?1 AND key < ?2")?;
-        let count: i64 = stmt.query_row(rusqlite::params![prefix, &upper], |row| row.get(0))?;
-        Ok(count.max(0) as usize)
+        run_blocking(|| -> anyhow::Result<usize> {
+            let conn = self.lock_read();
+            let upper = Self::prefix_upper(prefix);
+            let mut stmt =
+                conn.prepare_cached("SELECT COUNT(*) FROM kv WHERE key >= ?1 AND key < ?2")?;
+            let count: i64 = stmt.query_row(rusqlite::params![prefix, &upper], |row| row.get(0))?;
+            Ok(count.max(0) as usize)
+        })
     }
 
     /// 列出所有键值对（支持前缀匹配）

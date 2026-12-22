@@ -35,9 +35,9 @@ import { Button, Loading, EmptyState, Switch, Combobox, Tooltip, Modal } from '.
 import PageHeader from '../components/PageHeader';
 import { ModelManageTabs } from './models/ModelManageTabs';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import ModelTestDialog from '../components/ModelTestDialog';
-import ModelsBatchTestDialog from '../components/ModelsBatchTestDialog';
-import ModelFingerprintDialog from '../components/ModelFingerprintDialog';
+const ModelTestDialog = lazy(() => import('../components/ModelTestDialog'));
+const ModelsBatchTestDialog = lazy(() => import('../components/ModelsBatchTestDialog'));
+const ModelFingerprintDialog = lazy(() => import('../components/ModelFingerprintDialog'));
 import { blockReasonLabel, verdictLabel } from '../components/ModelsBatchTestRow';
 import {
   fingerprintBlockReason,
@@ -55,7 +55,7 @@ import {
   loadFingerprintRecords,
   useFingerprintStoreState,
 } from '../lib/modelFingerprintStore';
-import ModelCapabilityDialog from '../components/ModelCapabilityDialog';
+const ModelCapabilityDialog = lazy(() => import('../components/ModelCapabilityDialog'));
 // 详情抽屉只在用户点开某一行时才需要，按需加载，不进入模型管理首屏 chunk。
 const ModelDrawer = lazy(() => import('../components/ModelDrawer'));
 import { fmtCompact, isAdmin } from '../lib/utils';
@@ -3655,6 +3655,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
 
       {/* ── 批量测试 / 批量指纹检测弹窗（对齐 Agent2API models-batch-test-dialog） ── */}
       {batchTestMode && (
+        <Suspense fallback={null}>
         <ModelsBatchTestDialog
           key={batchTestMode}
           mode={batchTestMode}
@@ -3662,19 +3663,23 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
           hiddenModels={hiddenSelected}
           onClose={() => setBatchTestMode(null)}
         />
+        </Suspense>
       )}
 
       {/* ── 单模型行为指纹检测 / 固化记录弹窗（对齐 Agent2API model-test-dialog）── */}
       {fpTarget && (
+        <Suspense fallback={null}>
         <ModelFingerprintDialog
           key={rowKey(fpTarget)}
           target={fpTarget}
           onClose={() => setFpTarget(null)}
         />
+        </Suspense>
       )}
 
       {/* ── 模型测试弹窗 ── */}
       {testTarget && (
+        <Suspense fallback={null}>
         <ModelTestDialog
           target={{
             provider: testTarget.provider,
@@ -3686,15 +3691,18 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
           }}
           onClose={() => setTestTarget(null)}
         />
+        </Suspense>
       )}
 
       {/* ── 能力位三态弹窗（provider × model，A2A model-capability）── */}
       {capTarget && (
+        <Suspense fallback={null}>
         <ModelCapabilityDialog
           model={capTarget}
           onClose={() => setCapTarget(null)}
           onSaved={() => void load()}
         />
+        </Suspense>
       )}
 
       {/* ── 统一模型详情抽屉（映射与等级 / 能力与规格 / 计价与来源）── */}

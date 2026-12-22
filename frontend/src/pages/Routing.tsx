@@ -26,7 +26,7 @@
  * 未保存草稿仍在 —— 与 A2A 的 useSpecialEditor 口径一致。
  */
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { copyText } from '../lib/clipboard';
 import { statusOf, toMillis } from '../lib/utils';
@@ -52,24 +52,25 @@ import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Badge, Button, Loading, Switch } from '../components/ui';
 import RouteReplayPanel, { RouteReplayView } from '../components/RouteReplay';
-import RouteSticky from '../components/RouteSticky';
-import RoutingPanel from '../components/RoutingPanel';
-import RoutingErrorsPanel from '../components/RoutingErrorsPanel';
 import RoutingChanges from '../components/routing/RoutingChanges';
 import { profileChanges, sameRoutingProfiles } from '../components/routing/profileChanges';
 import { RoutingConfigShell } from '../components/routing/RoutingCanvas';
-import CompactRoutes from '../components/routing/special/CompactRoutes';
-import TitleRoutes from '../components/routing/special/TitleRoutes';
-import VisionCompat from '../components/routing/special/VisionCompat';
-import SpecialHits from '../components/routing/special/SpecialHits';
-// v1.0.93：图片兼容（原系统设置「聊天」Tab 的 ImageCompatPanel）并入路由「特殊请求路由 → 图片兼容」
-import ImageCompatPanel from '../components/ImageCompatPanel';
-import PluginRouting from '../components/routing/PluginRouting';
-// #7：插件路由只读一览（最近一次路由快照的逐别名候选 / 排除原因），编辑仍走 PluginRouting。
-import PluginsRoutingView from './routing/PluginsRoutingView';
-import ProxyPool from './ProxyPool';
 import RoutingConfigView, { type RoutingConfigViewProps } from './routing/RoutingConfigView';
-import ParallelRequestsPanel from './routing/ParallelRequestsPanel';
+
+const RouteSticky = lazy(() => import('../components/RouteSticky'));
+const RoutingPanel = lazy(() => import('../components/RoutingPanel'));
+const RoutingErrorsPanel = lazy(() => import('../components/RoutingErrorsPanel'));
+const CompactRoutes = lazy(() => import('../components/routing/special/CompactRoutes'));
+const TitleRoutes = lazy(() => import('../components/routing/special/TitleRoutes'));
+const VisionCompat = lazy(() => import('../components/routing/special/VisionCompat'));
+const SpecialHits = lazy(() => import('../components/routing/special/SpecialHits'));
+// v1.0.93：图片兼容（原系统设置「聊天」Tab 的 ImageCompatPanel）并入路由「特殊请求路由 → 图片兼容」
+const ImageCompatPanel = lazy(() => import('../components/ImageCompatPanel'));
+const PluginRouting = lazy(() => import('../components/routing/PluginRouting'));
+// #7：插件路由只读一览（最近一次路由快照的逐别名候选 / 排除原因），编辑仍走 PluginRouting。
+const PluginsRoutingView = lazy(() => import('./routing/PluginsRoutingView'));
+const ProxyPool = lazy(() => import('./ProxyPool'));
+const ParallelRequestsPanel = lazy(() => import('./routing/ParallelRequestsPanel'));
 import {
   EMPTY_NEEDS,
   EMPTY_SCOPE,
@@ -1497,19 +1498,21 @@ export default function Routing(): JSX.Element {
 
       {mode === 'config' && error ? <div className="error-message" role="alert">{error}</div> : null}
       <div id={`${workspaceId}-plugins`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-plugins`} hidden={mode !== 'plugins'}>
-        {(mode === 'plugins' || pluginVisited) && <>
-          {/* 只读一览（对齐 A2A 路由页「左栏别名 → 右看候选」的读法）：先给全貌，再把编辑交给下面的草稿工作台。 */}
-          <PluginsRoutingView />
-          <PluginRouting model={params.get('model') ?? ''} onModel={model => {
-            const q = new URLSearchParams(location.search);
-            if (model) q.set('model', model); else q.delete('model');
-            q.delete('fromCatalog');
-            navigate({ pathname: location.pathname, search: q.toString(), hash: location.hash }, { replace: true });
-          }} />
-        </>}
+        {(mode === 'plugins' || pluginVisited) && (
+          <Suspense fallback={<Loading />}>
+            {/* 只读一览（对齐 A2A 路由页「左栏别名 → 右看候选」的读法）：先给全貌，再把编辑交给下面的草稿工作台。 */}
+            <PluginsRoutingView />
+            <PluginRouting model={params.get('model') ?? ''} onModel={model => {
+              const q = new URLSearchParams(location.search);
+              if (model) q.set('model', model); else q.delete('model');
+              q.delete('fromCatalog');
+              navigate({ pathname: location.pathname, search: q.toString(), hash: location.hash }, { replace: true });
+            }} />
+          </Suspense>
+        )}
       </div>
       <div id={`${workspaceId}-proxy`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-proxy`} hidden={mode !== 'proxy'}>
-        {mode === 'proxy' ? <ProxyPool /> : null}
+        {mode === 'proxy' ? <Suspense fallback={<Loading />}><ProxyPool /></Suspense> : null}
       </div>
       <div id={`${workspaceId}-replay`} role="tabpanel" aria-labelledby={`${workspaceId}-tab-replay`} hidden={mode !== 'replay'}>
         {mode === 'replay' ? replayView : null}
@@ -1760,8 +1763,9 @@ export default function Routing(): JSX.Element {
             onToggle={(event) => { if (event.currentTarget.open) setBaseStrategyOpened(true); }}
           >
             <summary>{t('基础策略')}</summary>
-            {baseStrategyOpened ? <RoutingPanel onSaved={onBaseStrategySaved} /> : null}
+            {baseStrategyOpened ? <Suspense fallback={<Loading />}><RoutingPanel onSaved={onBaseStrategySaved} /></Suspense> : null}
           </details>
+          <Suspense fallback={<Loading />}>
           {stickyOpened ? (
             <div className="rt-workspace-sticky" ref={stickyRef} tabIndex={-1} hidden={!canvasActive || layerSel !== 'global'}>
               <RouteSticky />
@@ -1797,6 +1801,7 @@ export default function Routing(): JSX.Element {
               <SpecialHits kind="vision" active={panelIsActive('vision')} onOpenReplay={openSpecialReplay} />
             </div>
           ) : null}
+          </Suspense>
         </div>
       </div>
       </RoutingConfigShell>

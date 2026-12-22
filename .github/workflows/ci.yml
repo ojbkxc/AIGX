@@ -294,9 +294,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
-        run: cargo test --locked
+        run: cargo nextest run --locked --no-fail-fast
       - name: Verify release build
         run: cargo build --release --locked
       - name: Verify offline custody CLI in isolated Linux namespaces

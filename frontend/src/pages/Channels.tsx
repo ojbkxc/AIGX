@@ -16,8 +16,8 @@ import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 // 对话调试弹窗（含消息渲染与流式调试代码）只在点开「对话」时才需要。
 const ChatDebugger = lazy(() => import('../components/ChatDebugger'));
-import ModelMappingEditor from '../components/ModelMappingEditor';
-import CostPricingEditor from '../components/CostPricingEditor';
+const ModelMappingEditor = lazy(() => import('../components/ModelMappingEditor'));
+const CostPricingEditor = lazy(() => import('../components/CostPricingEditor'));
 import type { BadgeTone } from '../components/ui/Badge';
 import {
   BALANCE_SCHEME_LABELS,
@@ -3554,6 +3554,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                     <div className="form-hint" style={{ marginBottom: 8 }}>
                       {t('用户请求的模型名 → 实际转发给上游的模型名。优先级：供应商级映射 > 全局映射 > 原名透传。')}
                     </div>
+                    <Suspense fallback={null}>
                     <ModelMappingEditor
                       value={form.model_mapping}
                       onChange={(mapping) => setForm((f) => ({ ...f, model_mapping: mapping }))}
@@ -3562,18 +3563,21 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                       targetModelOptions={mappingModelOptions}
                       disabled={saving}
                     />
+                    </Suspense>
                   </div>
                   <div className="form-group">
                     <label>{t('成本价（可选）')}</label>
                     <div className="form-hint" style={{ marginBottom: 8 }}>
                       {t('按映射后的上游模型名填成本价（人民币 / 百万 Token）。可留空，未填时日志利润显示「—」。')}
                     </div>
+                    <Suspense fallback={null}>
                     <CostPricingEditor
                       value={form.cost_pricing}
                       mappingTargets={Object.values(form.model_mapping)}
                       onChange={(cp) => setForm((f) => ({ ...f, cost_pricing: cp }))}
                       disabled={saving}
                     />
+                    </Suspense>
                   </div>
                   <div style={{ display: 'flex', gap: 12 }}>
                     <Input

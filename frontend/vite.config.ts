@@ -79,8 +79,23 @@ function packLocaleResources(): import('vite').Plugin {
   };
 }
 
+/** Drop legacy KaTeX .ttf / .woff fonts — target es2020 browsers universally support .woff2. */
+function dropLegacyKatexFonts(): import('vite').Plugin {
+  return {
+    name: 'drop-legacy-katex-fonts',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      for (const fileName of Object.keys(bundle)) {
+        if (/KaTeX_.*\.(?:ttf|woff)$/.test(fileName)) {
+          delete bundle[fileName];
+        }
+      }
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), packLocaleResources(), emitStaticVersion()],
+  plugins: [react(), packLocaleResources(), dropLegacyKatexFonts(), emitStaticVersion()],
   // 把版本号烧进 bundle：`useVersionGuard` 用它和部署产物里的 version.json 比对，
   // 检测「浏览器还跑着旧 JS、后端已升级」。
   define: {

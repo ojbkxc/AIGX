@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from 'vitest';
 import { gzipSync } from 'node:zlib';
 import i18next from 'i18next';

@@ -1461,7 +1461,12 @@ impl RequestLogStore {
     /// 与 new-api DeleteOldLogBatch 对齐的语义，但 AIGX 是 KV 存储无需事务，
     /// 直接按键前缀收集 + 分批删除（每批 5000 条，逐条 delete 是 O(1) 点删）。
     pub fn delete_older_than(&self, before_ts: i64) -> anyhow::Result<usize> {
-        let keys = self.store.list("reqlog:")?;
+        let keys = if before_ts >= 1_000_000_000 {
+            let upper = format!("reqlog:{before_ts:010}:");
+            self.store.list_range("reqlog:", "reqlog:0", &upper)?
+        } else {
+            self.store.list("reqlog:")?
+        };
         let mut doomed: Vec<String> = keys
             .into_iter()
             .filter(|k| {

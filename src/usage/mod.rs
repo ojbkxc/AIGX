@@ -32,19 +32,25 @@ impl TokenStats {
     }
 }
 
+#[derive(Default)]
+struct UsageCache {
+    daily: Option<(String, TokenStats)>,
+    monthly: Option<(String, TokenStats)>,
+}
+
 /// 用量追踪器
 pub struct UsageTracker {
     store: Arc<FileStore>,
-    /// B26：串行化 accumulate 的读-改-写——原先无锁，两个并发请求
-    /// 同时读到旧值再各自写回，先写入方的累加会被覆盖导致统计丢失
-    lock: parking_lot::Mutex<()>,
+    /// B26：内存缓存 + 互斥锁串行化 accumulate 的读-改-写，
+    /// 锁外异步落盘（`put_async`），避免每次请求同步双次 RMW 阻塞工作线程。
+    cache: parking_lot::Mutex<UsageCache>,
 }
 
 impl UsageTracker {
     pub fn new(store: Arc<FileStore>) -> Self {
         Self {
             store,
-            lock: parking_lot::Mutex::new(()),
+            cache: parking_lot::Mutex::new(UsageCache::default()),
         }
     }
 
@@ -75,71 +81,99 @@ impl UsageTracker {
         cache_write: u64,
         duration_sec: f64,
     ) {
-        // B26：读-改-写全程持锁（今日 + 月度两个 key 必须在同一临界区内完成，
-        // 避免并发请求互相覆盖导致统计丢失）
-        let _guard = self.lock.lock();
-
-        // 今日统计
         let daily_key = Self::daily_key();
-        let mut daily: TokenStats = self
-            .store
-            .get::<TokenStats>(&daily_key)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-
-        daily.input += input;
-        daily.output += output;
-        daily.reasoning += reasoning;
-        daily.cache_read += cache_read;
-        daily.cache_write += cache_write;
-        daily.requests += 1;
-        if duration_sec > 0.0 && output > 0 {
-            daily.tok_per_sec_sum += (output as f64 / duration_sec).round() as u64;
-            daily.tok_per_sec_count += 1;
-        }
-
-        if let Err(e) = self.store.put(&daily_key, &daily) {
-            tracing::error!("Failed to persist daily token stats: {e}");
-        }
-
-        // 月度统计
         let monthly_key = Self::monthly_key();
-        let mut monthly: TokenStats = self
-            .store
-            .get::<TokenStats>(&monthly_key)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
 
-        monthly.input += input;
-        monthly.output += output;
-        monthly.reasoning += reasoning;
-        monthly.requests += 1;
+        let (daily_snapshot, monthly_snapshot) = {
+            let mut cache = self.cache.lock();
 
-        if let Err(e) = self.store.put(&monthly_key, &monthly) {
-            tracing::error!("Failed to persist monthly token stats: {e}");
-        }
+            let daily = match cache.daily.as_mut() {
+                Some((k, stats)) if k == &daily_key => stats,
+                _ => {
+                    let loaded = self
+                        .store
+                        .get::<TokenStats>(&daily_key)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    cache.daily = Some((daily_key.clone(), loaded));
+                    &mut cache.daily.as_mut().expect("just inserted").1
+                }
+            };
+            daily.input += input;
+            daily.output += output;
+            daily.reasoning += reasoning;
+            daily.cache_read += cache_read;
+            daily.cache_write += cache_write;
+            daily.requests += 1;
+            if duration_sec > 0.0 && output > 0 {
+                daily.tok_per_sec_sum += (output as f64 / duration_sec).round() as u64;
+                daily.tok_per_sec_count += 1;
+            }
+            let daily_snapshot = daily.clone();
+
+            let monthly = match cache.monthly.as_mut() {
+                Some((k, stats)) if k == &monthly_key => stats,
+                _ => {
+                    let loaded = self
+                        .store
+                        .get::<TokenStats>(&monthly_key)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    cache.monthly = Some((monthly_key.clone(), loaded));
+                    &mut cache.monthly.as_mut().expect("just inserted").1
+                }
+            };
+            monthly.input += input;
+            monthly.output += output;
+            monthly.reasoning += reasoning;
+            monthly.requests += 1;
+            let monthly_snapshot = monthly.clone();
+
+            (daily_snapshot, monthly_snapshot)
+        };
+
+        self.store.put_async(daily_key, daily_snapshot);
+        self.store.put_async(monthly_key, monthly_snapshot);
     }
 
     /// 获取今日统计
     pub fn today_stats(&self) -> TokenStats {
         let key = Self::daily_key();
-        self.store
+        let mut cache = self.cache.lock();
+        if let Some((k, stats)) = &cache.daily {
+            if k == &key {
+                return stats.clone();
+            }
+        }
+        let loaded = self
+            .store
             .get::<TokenStats>(&key)
             .ok()
             .flatten()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        cache.daily = Some((key, loaded.clone()));
+        loaded
     }
 
     /// 获取月度统计
     pub fn monthly_stats(&self) -> TokenStats {
         let key = Self::monthly_key();
-        self.store
+        let mut cache = self.cache.lock();
+        if let Some((k, stats)) = &cache.monthly {
+            if k == &key {
+                return stats.clone();
+            }
+        }
+        let loaded = self
+            .store
             .get::<TokenStats>(&key)
             .ok()
             .flatten()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        cache.monthly = Some((key, loaded.clone()));
+        loaded
     }
 
     /// 检查是否超过限额，返回警告信息

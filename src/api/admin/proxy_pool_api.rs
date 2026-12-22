@@ -283,7 +283,6 @@ fn into_test_envelope(
 /// GET /api/proxies —— 代理总览（上游 `list_proxies`）。
 ///
 /// 账号池已下线：不再有账号行（`accounts` 恒空数组，键位保留以稳定响应形状）。
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -300,7 +299,6 @@ pub async fn handle_proxies_list(
 }
 
 /// GET /api/proxies/system —— 系统代理快照（读 OS 配置，不探活）。
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_system(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -316,7 +314,6 @@ pub async fn handle_proxies_system(
 }
 
 /// GET /api/proxies/settings —— 连通性测试设置。
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_settings_get(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -329,7 +326,6 @@ pub async fn handle_proxies_settings_get(
 }
 
 /// POST /api/proxies/settings —— 保存测试目标（`{testUrl}`；空 = 恢复默认）。
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_settings_save(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -469,7 +465,6 @@ fn proxy_config_to_reference(value: &Value) -> Result<Option<String>, String> {
 /// `{proxy}` 测临时配置；缺省 = 测直连。测试失败也是 200
 /// （`success:false` + error，与上游同约定）。`{id}` 的账号维度已随账号池
 /// 下线移除：命中时明确 400，不静默退化成直连。
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_test(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -508,7 +503,6 @@ pub async fn handle_proxies_test(
 }
 
 // 代理池路由的 data 信封别名（同 handler，仅转信封）。
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_pool_list(
     state: State<AppState>,
     headers: HeaderMap,
@@ -516,7 +510,6 @@ pub async fn handle_proxies_pool_list(
     into_data_envelope(handle_pool_list(state, headers).await)
 }
 
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_pool_create(
     state: State<AppState>,
     headers: HeaderMap,
@@ -526,7 +519,6 @@ pub async fn handle_proxies_pool_create(
     into_data_envelope(handle_pool_create(state, headers, Json(entry)).await)
 }
 
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_pool_update(
     state: State<AppState>,
     headers: HeaderMap,
@@ -536,7 +528,6 @@ pub async fn handle_proxies_pool_update(
     into_data_envelope(handle_pool_update(state, headers, Json(entry)).await)
 }
 
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_pool_enable(
     state: State<AppState>,
     headers: HeaderMap,
@@ -545,7 +536,6 @@ pub async fn handle_proxies_pool_enable(
     into_data_envelope(handle_pool_enable(state, headers, body).await)
 }
 
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_pool_remove(
     state: State<AppState>,
     headers: HeaderMap,
@@ -554,7 +544,6 @@ pub async fn handle_proxies_pool_remove(
     into_data_envelope(handle_pool_remove(state, headers, body).await)
 }
 
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_pool_test(
     state: State<AppState>,
     headers: HeaderMap,
@@ -563,7 +552,6 @@ pub async fn handle_proxies_pool_test(
     into_test_envelope(handle_pool_test(state, headers, body).await)
 }
 
-#[allow(dead_code)] // A2A 别名 handler：路由由集成批次接入 main.rs
 pub async fn handle_proxies_pool_sync_clash(
     state: State<AppState>,
     headers: HeaderMap,

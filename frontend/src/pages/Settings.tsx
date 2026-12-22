@@ -15,35 +15,8 @@ import SettingsMobileSaveBar, { type MobileSaveAction } from '../components/Sett
 import CheckinSettingsCard from '../components/CheckinSettingsCard';
 import { useThemeMode, applyTheme, type ThemeMode } from '../lib/theme';
 import { getZoom, applyZoom, ZOOM_LEVELS } from '../lib/zoom';
-import Security from './Security';
-import IpManagement from './IpManagement';
-import NetworkLayer from './NetworkLayer';
-import LogRetention from './LogRetention';
-import Notify from './Notify';
-import LimitPage from './LimitPage';
-import Epay from './Epay';
-import UpdatePanel from '../components/UpdatePanel';
-import GatewayPanel from '../components/GatewayPanel';
-import SanitizePanel from '../components/SanitizePanel';
-import ClientIdPanel from '../components/ClientIdPanel';
-import GuardrailPanel from '../components/GuardrailPanel';
-import SecurityPolicyPanel from '../components/SecurityPolicyPanel';
-import PromptPanel from '../components/PromptPanel';
-import PromptRulesPanel from '../components/PromptRulesPanel';
-import WebToolsPanel from '../components/WebToolsPanel';
 import BrandingSettingsPanel from '../components/BrandingSettingsPanel';
 import LegalSettingsPanel from '../components/LegalSettingsPanel';
-import DebugTrafficPanel from '../components/DebugTrafficPanel';
-import ClientCompatPanel from '../components/ClientCompatPanel';
-import QueuePanel from '../components/QueuePanel';
-import ModelMetadataPanel from '../components/ModelMetadataPanel';
-import SystemInfoPanel from '../components/SystemInfoPanel';
-import DataManagement from '../components/DataManagement';
-import CloudSyncPanel from '../components/CloudSyncPanel';
-import ImageCompressPanel from '../components/ImageCompressPanel';
-import OAuthConfigPanel from '../components/OAuthConfigPanel';
-import RegexPresetPanel from '../components/RegexPresetPanel';
-import SettingsOverview from '../components/SettingsOverview';
 import {
   SETTINGS_SECTIONS,
   searchSettings,
@@ -55,6 +28,33 @@ import { scopedSettingsPatch, type NumberRule } from '../lib/settings-form-scope
 import './Settings.css';
 
 const Maintenance = lazy(() => import('./Maintenance'));
+const Security = lazy(() => import('./Security'));
+const IpManagement = lazy(() => import('./IpManagement'));
+const NetworkLayer = lazy(() => import('./NetworkLayer'));
+const LogRetention = lazy(() => import('./LogRetention'));
+const Notify = lazy(() => import('./Notify'));
+const LimitPage = lazy(() => import('./LimitPage'));
+const Epay = lazy(() => import('./Epay'));
+const UpdatePanel = lazy(() => import('../components/UpdatePanel'));
+const GatewayPanel = lazy(() => import('../components/GatewayPanel'));
+const SanitizePanel = lazy(() => import('../components/SanitizePanel'));
+const ClientIdPanel = lazy(() => import('../components/ClientIdPanel'));
+const GuardrailPanel = lazy(() => import('../components/GuardrailPanel'));
+const SecurityPolicyPanel = lazy(() => import('../components/SecurityPolicyPanel'));
+const PromptPanel = lazy(() => import('../components/PromptPanel'));
+const PromptRulesPanel = lazy(() => import('../components/PromptRulesPanel'));
+const WebToolsPanel = lazy(() => import('../components/WebToolsPanel'));
+const DebugTrafficPanel = lazy(() => import('../components/DebugTrafficPanel'));
+const ClientCompatPanel = lazy(() => import('../components/ClientCompatPanel'));
+const QueuePanel = lazy(() => import('../components/QueuePanel'));
+const ModelMetadataPanel = lazy(() => import('../components/ModelMetadataPanel'));
+const SystemInfoPanel = lazy(() => import('../components/SystemInfoPanel'));
+const DataManagement = lazy(() => import('../components/DataManagement'));
+const CloudSyncPanel = lazy(() => import('../components/CloudSyncPanel'));
+const ImageCompressPanel = lazy(() => import('../components/ImageCompressPanel'));
+const OAuthConfigPanel = lazy(() => import('../components/OAuthConfigPanel'));
+const RegexPresetPanel = lazy(() => import('../components/RegexPresetPanel'));
+const SettingsOverview = lazy(() => import('../components/SettingsOverview'));
 
 interface LimitsForm {
   daily_limit: string;
@@ -785,6 +785,7 @@ export default function Settings() {
         </nav>
 
         <div className="settings-pane">
+      <Suspense fallback={<SkeletonList rows={3} />}>
       {activeTab === 'general' && (
         <>
           <div id="settings-sec-branding"><BrandingSettingsPanel /></div>
@@ -1244,6 +1245,7 @@ export default function Settings() {
           </SettingsDisclosure>
         </>
       )}
+      </Suspense>
 
       {/* 汇率 1:1 二次确认（USD 视图会与 CNY 同值，避免误以为汇率没生效） */}
       <ConfirmDialog
