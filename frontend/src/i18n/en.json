@@ -12030,5 +12030,6 @@
   "已是当前版本": "Already the active version",
   "运行器未就绪，暂不能创建或运行任务": "Runner is not ready; tasks cannot be created or run yet",
   "粘贴或读取单文件任务脚本（/* @agent2api-task-plugin ... */）": "Paste or read a single-file task script (/* @agent2api-task-plugin ... */)",
-  "正在解析脚本头部…": "Parsing script header…"
+  "正在解析脚本头部…": "Parsing script header…",
+  "更换提供商": "Change provider"
 }

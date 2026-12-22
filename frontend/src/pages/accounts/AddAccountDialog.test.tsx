@@ -43,11 +43,18 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     ];
     vi.mocked(api.listCreateProviders).mockResolvedValue(providers);
     render(<AddAccountDialog open accounts={[account('codearts')]} onClose={() => {}} onCreated={() => {}} />);
-    expect(await screen.findByRole('button', { name: /CodeArts/ })).toBeTruthy();
-    expect(screen.getByText(/已有 \{\{n\}\} 个账号/)).toBeTruthy();
-    expect(screen.getByText(/暂无账号/)).toBeTruthy();
+    const codeArts = await screen.findByRole('button', { name: /CodeArts/ });
+    // 卡片：30px 图标 + 名称 + provider id/版本 + 账号数 meta + 右侧 ›（照 A2A 卡片三行结构）
+    expect(codeArts.querySelector('.pa-card-logo img')?.getAttribute('src')).toBe('/providers/codearts.png');
+    expect(codeArts.textContent).toContain('codearts · 1.0.0');
+    expect(codeArts.textContent).toContain('{{n}} 个账号');
+    expect(codeArts.textContent).toContain('"n":1');
+    expect(codeArts.querySelector('.pa-card-go')?.textContent).toBe('›');
     const disabled = screen.getByRole('button', { name: /WB Web/ }) as HTMLButtonElement;
     expect(disabled.disabled).toBe(true);
+    // 未收录图标：首字母徽章；暂无账号 + 无原包来源诚实提示
+    expect(disabled.querySelector('.pa-card-logo')?.textContent).toBe('W');
+    expect(disabled.textContent).toContain('还没有账号');
     expect(disabled.textContent).toContain('无已记录的原包来源');
     // segment filter: Web shows only the web plugin, Agent only the agent plugin
     fireEvent.click(screen.getByRole('button', { name: /^Web/ }));
@@ -66,6 +73,11 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     const onCreated = vi.fn();
     render(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={onCreated} />);
     fireEvent.click(await screen.findByRole('button', { name: /CodeArts/ }));
+    // 第二步头部：provider mark + 「添加 {name} 账号」标题；返回按钮对齐 A2A「更换提供商」
+    const heading = screen.getByRole('heading', { name: /添加 \{\{name\}\} 账号/ });
+    expect(heading.textContent).toContain('CodeArts');
+    expect(heading.querySelector('.pa-head-mark img')?.getAttribute('src')).toBe('/providers/codearts.png');
+    expect(screen.getByRole('button', { name: '更换提供商' })).toBeTruthy();
     expect(screen.queryByText(/渠道/)).toBeNull();
     expect(screen.getByText(/原包来源/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '创建账号' }));
@@ -84,9 +96,44 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     render(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /codearts/ }));
     fireEvent.change(screen.getByLabelText('模型目录预登记（可选）'), { target: { value: match.id } });
+    // 修改租户不清空已选预登记（只在来源确实不匹配时才清）
+    fireEvent.change(screen.getByLabelText('租户标识（可选）'), { target: { value: 'tenant-x' } });
+    expect((screen.getByLabelText('模型目录预登记（可选）') as HTMLSelectElement).value).toBe(match.id);
     fireEvent.click(screen.getByRole('button', { name: '创建账号' }));
     await waitFor(() => expect(api.createProviderAccount).toHaveBeenCalled());
-    expect(vi.mocked(api.createProviderAccount).mock.calls[0][1].preEnrollment?.id).toBe(match.id);
+    const input = vi.mocked(api.createProviderAccount).mock.calls[0][1];
+    expect(input.tenant).toBe('tenant-x');
+    expect(input.preEnrollment?.id).toBe(match.id);
+  });
+
+  it('falls back to provider id and initial mark when no icon is known, and clears pre-enrollment only when the source lock changes', async () => {
+    const lockA = lock('agent2api-wasm-codearts', '0.1.0');
+    const lockB = lock('agent2api-wasm-codearts', '0.2.0');
+    const matchA = pre(1, lockA);
+    const matchB = pre(2, lockB);
+    vi.mocked(api.listCreateProviders).mockResolvedValue([
+      provider({
+        provider: 'agent2api-wasm-codearts', label: undefined, version: '0.2.0',
+        sourceLocks: [lockA, lockB], preEnrollments: [matchA, matchB],
+      }),
+      provider({ provider: 'agent2api-wasm-unknown', label: 'Unknown' }),
+    ]);
+    render(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />);
+    const unknown = await screen.findByRole('button', { name: /Unknown/ });
+    expect(unknown.querySelector('.pa-card-logo')?.textContent).toBe('U');
+    const card = screen.getByRole('button', { name: /agent2api-wasm-codearts/ });
+    // 前缀归一后仍出真实图标；有 label 优先 label，缺省回退 provider id
+    expect(card.querySelector('.pa-card-logo img')?.getAttribute('src')).toBe('/providers/codearts.png');
+    expect(card.querySelector('.pa-card-name')?.textContent).toBe('agent2api-wasm-codearts');
+    fireEvent.click(card);
+    expect(screen.getByRole('heading', { name: /添加 \{\{name\}\} 账号/ }).textContent)
+      .toContain('agent2api-wasm-codearts');
+    fireEvent.change(screen.getByLabelText('已记录的原包来源'), { target: { value: '0' } });
+    fireEvent.change(screen.getByLabelText('模型目录预登记（可选）'), { target: { value: matchA.id } });
+    fireEvent.change(screen.getByLabelText('租户标识（可选）'), { target: { value: 't1' } });
+    expect((screen.getByLabelText('模型目录预登记（可选）') as HTMLSelectElement).value).toBe(matchA.id);
+    fireEvent.change(screen.getByLabelText('已记录的原包来源'), { target: { value: '1' } });
+    expect((screen.getByLabelText('模型目录预登记（可选）') as HTMLSelectElement).value).toBe('');
   });
 
   it('explains when no provider plugins are installed and when loading fails', async () => {
