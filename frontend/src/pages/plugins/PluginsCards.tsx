@@ -6,6 +6,7 @@
  * 指标缺失显示「未知」而不是 0。
  */
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import {
   Download,
   ExternalLink,
@@ -106,17 +107,17 @@ export function PluginCard({ row, onOpenDetail }: { row: PluginRow; onOpenDetail
             <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
           </>
         ) : row.aigxInstallSupported ? (
-          <a className="btn btn-primary btn-xs" href={detailHref(row)}>
+          <Link className="btn btn-primary btn-xs" to={detailHref(row)}>
             {row.installed === true ? t('管理') : t('校验并安装')}
-          </a>
+          </Link>
         ) : (
           <Button size="xs" variant="outline" disabled title={row.unavailableReason ?? t('没有可安装版本')}>{t('不可安装')}</Button>
         )}
         {!isMagpie && (
-          <a className="btn btn-outline btn-xs" href={row.detailPath ?? '/plugin-installations'}>
+          <Link className="btn btn-outline btn-xs" to={row.detailPath ?? '/plugin-installations'}>
             {t('详情')}
             <ExternalLink size={12} aria-hidden="true" />
-          </a>
+          </Link>
         )}
       </div>
     </li>

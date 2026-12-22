@@ -26,7 +26,7 @@
 import {
   LayoutDashboard, KeyRound, Users, Wallet, ScrollText, Package, Tag,
   Settings, MessageSquare, Boxes, Bot, Headphones, UserRound,
-  Flame, Sparkles, Puzzle,
+  Flame, Sparkles, Puzzle, Server,
   Receipt, ClipboardList,
   type LucideIcon,
 } from 'lucide-react';
@@ -114,7 +114,8 @@ export const SIDEBAR_MENUS: SidebarMenu[] = [
   // 管理员隐藏：管理员的订单统一去 /orders-admin「订单管理」（全量）看，
   // /my-orders 对他是重复入口；普通用户行为不变（只看自己的订单）。
   { key: '/my-orders', labelKey: '我的订单', icon: ClipboardList, hideForAdmin: true, group: 'distribution' },
-  // 转发链路（照 A2A：模型管理 / Agent…；路由归插件页六子 tab，MCP & Skills 归运维工作区子导航）
+  // 转发链路（AIGX 供应渠道 + 模型管理 / Agent…；路由归插件页六子 tab，MCP & Skills 归运维工作区子导航）
+  { key: '/channels', labelKey: '供应渠道', icon: Server, adminOnly: true, group: 'forward' },
   { key: '/model-manage', labelKey: '模型管理', icon: Boxes, adminOnly: true, group: 'forward' },
   { key: '/agent', labelKey: 'Agent 配置', icon: Bot, adminOnly: true, group: 'forward' },
   // 系统（照 A2A：插件 / 设置）+ AIGX 自有运营工具
@@ -182,8 +183,7 @@ export const LEGACY_MENU_KEYS: readonly string[] = [
   '/diagnostics',
   // 旧「插件工作区」壳已废弃：入口统一为「插件」(/plugins)，rail 壳菜单不再存在
   '/plugin-workspace',
-  // 2026-12：以下七个入口已归入插件页 / 运维工作区子导航，外层侧栏不再列出
-  '/channels',
+  // 2026-12：以下六个入口已归入插件页 / 运维工作区子导航，外层侧栏不再列出
   '/channels/checkins',
   '/routing',
   '/scheduled-tasks',

@@ -39,15 +39,19 @@ describe('平铺布局：hidden 字段规整', () => {
     expect(SIDEBAR_MENUS.some(({ key }) => key === '/plugins')).toBe(true);
   });
 
-  it('已归入插件页 / 运维工作区子导航的七个外层菜单入口被当作历史 key 剔除', () => {
-    const embedded = ['/channels', '/channels/checkins', '/routing', '/scheduled-tasks', '/maintenance', '/tools', '/plugin-compatibility'];
+  it('已归入插件页 / 运维工作区子导航的六个外层菜单入口被当作历史 key 剔除，/channels 保留', () => {
+    const embedded = ['/channels/checkins', '/routing', '/scheduled-tasks', '/maintenance', '/tools', '/plugin-compatibility'];
     for (const key of embedded) {
       expect(LEGACY_MENU_KEYS).toContain(key);
       expect(SIDEBAR_MENUS.some((m) => m.key === key)).toBe(false);
       expect(normalizeHidden({ hidden: [key] }).hidden).toEqual([]);
     }
+    expect(LEGACY_MENU_KEYS).not.toContain('/channels');
+    const channels = SIDEBAR_MENUS.find((m) => m.key === '/channels');
+    expect(channels?.group).toBe('forward');
+    expect(channels?.adminOnly).toBe(true);
     // 正控：同级仍在用的菜单不受影响，仍可隐藏
-    expect(normalizeHidden({ hidden: ['/model-manage', '/agent'] }).hidden).toEqual(['/model-manage', '/agent']);
+    expect(normalizeHidden({ hidden: ['/channels', '/model-manage', '/agent'] }).hidden).toEqual(['/channels', '/model-manage', '/agent']);
   });
 
   it('固定项（/settings）不可隐藏，normalize 时被剔除', () => {
@@ -67,15 +71,17 @@ describe('平铺布局：hidden 字段规整', () => {
 });
 
 describe('侧栏分组：概览 / 分发与商业化 / 转发链路 / 系统（「诊断」组清空后移除）', () => {
-  it('账号 / 签到中心 / 路由 / 定时任务 / 自动维护 / MCP & Skills / 兼容矩阵 不再占外层侧栏', () => {
+  it('账号 / 签到中心 / 路由 / 定时任务 / 自动维护 / MCP & Skills / 兼容矩阵 不再占外层侧栏，供应渠道保留', () => {
     const keys = SIDEBAR_MENUS.map((m) => m.key);
-    for (const removed of ['/channels', '/channels/checkins', '/routing', '/scheduled-tasks', '/maintenance', '/tools', '/plugin-compatibility']) {
+    for (const removed of ['/channels/checkins', '/routing', '/scheduled-tasks', '/maintenance', '/tools', '/plugin-compatibility']) {
       expect(keys).not.toContain(removed);
     }
     // 正控：仍有别的入口/路由在用的菜单保留
-    for (const kept of ['/model-manage', '/agent', '/plugins', '/settings', '/keys', '/logs']) {
+    for (const kept of ['/channels', '/model-manage', '/agent', '/plugins', '/settings', '/keys', '/logs']) {
       expect(keys).toContain(kept);
     }
+    expect(roleFilter(SIDEBAR_MENUS, true).find((m) => m.key === '/channels')?.group).toBe('forward');
+    expect(roleFilter(SIDEBAR_MENUS, false).some((m) => m.key === '/channels')).toBe(false);
     expect(roleFilter(SIDEBAR_MENUS, true).find((m) => m.key === '/model-manage')?.labelKey).toBe('模型管理');
     expect(roleFilter(SIDEBAR_MENUS, false).some((m) => m.key === '/model-manage')).toBe(false);
   });

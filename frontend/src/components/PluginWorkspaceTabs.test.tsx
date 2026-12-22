@@ -18,7 +18,13 @@ describe('activePluginWorkspaceTab', () => {
     expect(activePluginWorkspaceTab('/channels/checkins', '')).toBe('checkin');
     expect(activePluginWorkspaceTab('/routing', '')).toBe('routing');
     expect(activePluginWorkspaceTab('/scheduled-tasks', '')).toBe('scheduled');
+    expect(activePluginWorkspaceTab('/plugin-tasks', '')).toBe('scheduled');
     expect(activePluginWorkspaceTab('/maintenance', '')).toBe('maintenance');
+    expect(activePluginWorkspaceTab('/plugin-installations', '')).toBe('plugins');
+    expect(activePluginWorkspaceTab('/plugin-installations', '?ecosystem=a2a')).toBe('plugins');
+    expect(activePluginWorkspaceTab('/plugin-center', '')).toBe('plugins');
+    expect(activePluginWorkspaceTab('/plugin-compatibility', '')).toBe('plugins');
+    expect(activePluginWorkspaceTab('/plugin-system', '')).toBe('plugins');
   });
 
   it('returns null outside the six pages (e.g. /channels other tabs)', () => {

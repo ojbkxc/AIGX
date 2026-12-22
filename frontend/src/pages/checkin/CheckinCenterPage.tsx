@@ -113,9 +113,6 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
 
   return <div className="ck-page">
     <header className="ck-page-head">
-      <nav aria-label={t('供应渠道')} className="ck-breadcrumb">
-        <Link to="/channels">{t('供应渠道')}</Link> / <span>{t('签到中心')}</span>
-      </nav>
       <div className="ck-title-row">
         <h1>{t('签到中心')}</h1>
         <div className="ck-page-actions">

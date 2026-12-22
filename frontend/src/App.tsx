@@ -351,12 +351,12 @@ export default function App(): JSX.Element {
           {/* 旧插件工作区壳已废弃：一律重定向到 /plugins（:rail 透传为 ?rail=）。 */}
           <Route path="/plugin-workspace" element={<PluginWorkspaceRedirect />} />
           <Route path="/plugin-workspace/:rail" element={<PluginWorkspaceRedirect />} />
-          <Route path="/plugin-center" element={<AdminRoute><PluginOverview /></AdminRoute>} />
-          <Route path={PLUGIN_PAGES.center} element={<AdminRoute><PluginInstallations /></AdminRoute>} />
+          <Route path="/plugin-center" element={<AdminRoute><PluginWorkspaceLayout><PluginOverview /></PluginWorkspaceLayout></AdminRoute>} />
+          <Route path={PLUGIN_PAGES.center} element={<AdminRoute><PluginWorkspaceLayout><PluginInstallations /></PluginWorkspaceLayout></AdminRoute>} />
           <Route path={PLUGIN_PAGES.legacyMagpie} element={<AdminRoute><Navigate to={PLUGIN_PAGES.magpie} replace /></AdminRoute>} />
-          <Route path={PLUGIN_PAGES.scheduledTasks} element={<AdminRoute><ScheduledTasksPage /></AdminRoute>} />
-          <Route path="/plugin-compatibility" element={<AdminRoute><PluginCompatibilityMatrix /></AdminRoute>} />
-          <Route path={PLUGIN_PAGES.system} element={<AdminRoute><PluginSystemCompatibility /></AdminRoute>} />
+          <Route path={PLUGIN_PAGES.scheduledTasks} element={<AdminRoute><PluginWorkspaceLayout><ScheduledTasksPage /></PluginWorkspaceLayout></AdminRoute>} />
+          <Route path="/plugin-compatibility" element={<AdminRoute><PluginWorkspaceLayout><PluginCompatibilityMatrix /></PluginWorkspaceLayout></AdminRoute>} />
+          <Route path={PLUGIN_PAGES.system} element={<AdminRoute><PluginWorkspaceLayout><PluginSystemCompatibility /></PluginWorkspaceLayout></AdminRoute>} />
           <Route path="/tickets" element={<ProtectedLayout><Tickets /></ProtectedLayout>} />
           <Route path="/profile" element={<ProtectedLayout><Profile /></ProtectedLayout>} />
           <Route path="*" element={<RouteErrorPage status={404} />} />

@@ -8,6 +8,7 @@
  *   批量直装被明确驳回（需逐版本审批）。
  */
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { ExternalLink, ShieldAlert, ShieldCheck } from 'lucide-react';
 import PluginIcon from '../../components/plugins/PluginIcon';
 import { Badge, Button, Modal } from '../../components/ui';
@@ -80,19 +81,19 @@ function DetailDialog({ row, onClose }: { row: PluginRow; onClose: () => void })
           // 采集/定时行不走 provider 校验安装；只提供到对应 section 的安装管理入口。
           null
         ) : row.aigxInstallSupported ? (
-          <a className="btn btn-primary btn-sm" href={installHref(row)}>
+          <Link className="btn btn-primary btn-sm" to={installHref(row)}>
             {row.installed === true ? t('打开安装管理') : t('校验并安装')}
             <ExternalLink size={13} aria-hidden="true" />
-          </a>
+          </Link>
         ) : (
           <>
             <Button variant="outline" disabled>{t('不可安装')}</Button>
             <span className="form-hint">{row.unavailableReason ?? t('该条目当前没有可安装版本')}</span>
           </>
         )}
-        <a className="btn btn-outline btn-sm" href={row.detailPath ?? '/plugin-installations'}>
+        <Link className="btn btn-outline btn-sm" to={row.detailPath ?? '/plugin-installations'}>
           {t('安装管理页')}
-        </a>
+        </Link>
       </div>
 
       <p className="form-hint">
@@ -140,9 +141,9 @@ function SourcesDialog({ sources, installs, onClose }: {
         {t('新增、编辑、刷新与删除插件源，以及校验安装，都在安装管理页完成。')}
       </p>
       <div className="plugins-detail-actions">
-        <a className="btn btn-primary btn-sm" href="/plugin-installations">
+        <Link className="btn btn-primary btn-sm" to="/plugin-installations">
           {t('前往安装管理')}<ExternalLink size={13} aria-hidden="true" />
-        </a>
+        </Link>
       </div>
     </Modal>
   );
@@ -178,7 +179,7 @@ function MoreDialog({ onClose, magpie, onReload }: {
             <strong>{t('插件源与安装管理')}</strong>
             <p className="form-hint">{t('管理自定义插件源、校验安装包、批准并启用在安装管理页。')}</p>
           </div>
-          <a className="btn btn-outline btn-sm" href="/plugin-installations">{t('前往')}</a>
+          <Link className="btn btn-outline btn-sm" to="/plugin-installations">{t('前往')}</Link>
         </div>
       </div>
     </Modal>

@@ -72,8 +72,10 @@ test.describe('侧栏菜单隐藏', () => {
     await expect(desktopSide.locator('.nav-item[href="/users"]')).toHaveCount(1);
     await expect(desktopSide.locator('.nav-item[href="/wallet"]')).toHaveCount(0);
     await expect(desktopSide.locator('.nav-item[href="/settings"]')).toHaveCount(1);
-    // 已归入插件页 / 运维工作区子导航的七个入口不再占外层侧栏
-    for (const href of ['/channels', '/channels/checkins', '/routing', '/scheduled-tasks', '/maintenance', '/tools', '/plugin-compatibility']) {
+    // 供应渠道保留在外层侧栏
+    await expect(desktopSide.locator('.nav-item[href="/channels"]')).toHaveCount(1);
+    // 已归入插件页 / 运维工作区子导航的六个入口不再占外层侧栏
+    for (const href of ['/channels/checkins', '/routing', '/scheduled-tasks', '/maintenance', '/tools', '/plugin-compatibility']) {
       await expect(desktopSide.locator(`.nav-item[href="${href}"]`)).toHaveCount(0);
     }
 

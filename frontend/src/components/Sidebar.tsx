@@ -21,6 +21,7 @@ import MobileDrawer from './ui/MobileDrawer';
 import MobilePrimaryNav from './MobilePrimaryNav';
 import SidebarCheckin from './SidebarCheckin';
 import GlobalSearchEntry from './GlobalSearchEntry';
+import { activePluginWorkspaceTab } from './PluginWorkspaceTabs';
 import { useSidebarLayout } from '../hooks/useSidebarLayout';
 import {
   SIDEBAR_GROUPS,
@@ -138,8 +139,14 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
   // 分组渲染：顺序按 SIDEBAR_GROUPS，组内按 SIDEBAR_MENUS 顺序；
   // 跳过 hidden 与角色不可见项；空组不渲染（普通用户看不到管理组时不留空分隔）。
   const visible = roleFilter(SIDEBAR_MENUS, adminUser).filter((m) => !layout.hidden.includes(m.key));
+  const isPluginWorkspaceRoute = activePluginWorkspaceTab(location.pathname, location.search) !== null;
+  const activeRouteKey = location.pathname === '/tools'
+    ? '/agent'
+    : isPluginWorkspaceRoute
+      ? '/plugins'
+      : location.pathname;
   const { primary, more } = isDrawer
-    ? mobileMenuOrder(visible, adminUser, location.pathname === '/tools' ? '/agent' : location.pathname)
+    ? mobileMenuOrder(visible, adminUser, activeRouteKey)
     : { primary: [], more: visible };
   const groups = SIDEBAR_GROUPS
     .map((g) => ({ ...g, items: more.filter((m) => m.group === g.id) }))
@@ -154,7 +161,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
       }
     };
     const contents = <><item.icon size={17} strokeWidth={1.8} /><span>{label}</span></>;
-    if (item.key === '/agent' && location.pathname === '/tools') {
+    if ((item.key === '/agent' && location.pathname === '/tools') || (item.key === '/plugins' && isPluginWorkspaceRoute)) {
       return (
         <Link key={item.key} to={item.key} className="nav-item active" aria-current="page"
           aria-label={label} title={label} onClick={onClick}>{contents}</Link>
@@ -305,8 +312,13 @@ export default function Sidebar(): JSX.Element {
   const { t } = useTranslation();
   const brand = useBranding();
   const admin = isAdmin();
+  const activeRouteKey = location.pathname === '/tools'
+    ? '/agent'
+    : activePluginWorkspaceTab(location.pathname, location.search) !== null
+      ? '/plugins'
+      : location.pathname;
   const activeItem = roleFilter(SIDEBAR_MENUS, admin).find(({ key, end }) =>
-    location.pathname === key || (!end && location.pathname.startsWith(`${key}/`)),
+    activeRouteKey === key || (!end && activeRouteKey.startsWith(`${key}/`)),
   );
   // 移动端抽屉开关：仅 ≤767px 由汉堡按钮触发
   const [mobileOpen, setMobileOpen] = React.useState<boolean>(false);

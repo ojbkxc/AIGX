@@ -53,14 +53,23 @@ export const PLUGIN_WORKSPACE_TABS: readonly PluginWorkspaceTabDef[] = [
  * 纯函数（便于单测）：账号 tab 仅在 /channels?tab=provider-accounts 时命中。
  */
 export function activePluginWorkspaceTab(pathname: string, search: string): PluginWorkspaceTabKey | null {
-  if (pathname === '/plugins' || pathname.startsWith('/plugins/')) return 'plugins';
+  if (
+    pathname === '/plugins' || pathname.startsWith('/plugins/')
+    || pathname === '/plugin-installations' || pathname.startsWith('/plugin-installations/')
+    || pathname === '/plugin-center' || pathname.startsWith('/plugin-center/')
+    || pathname === '/plugin-compatibility' || pathname.startsWith('/plugin-compatibility/')
+    || pathname === '/plugin-system' || pathname.startsWith('/plugin-system/')
+  ) return 'plugins';
   if (pathname === '/channels') {
     const tab = new URLSearchParams(search).get('tab');
     return tab === 'provider-accounts' ? 'accounts' : null;
   }
   if (pathname === '/channels/checkins' || pathname.startsWith('/channels/checkins/')) return 'checkin';
   if (pathname === '/routing' || pathname.startsWith('/routing/')) return 'routing';
-  if (pathname === '/scheduled-tasks' || pathname.startsWith('/scheduled-tasks/')) return 'scheduled';
+  if (
+    pathname === '/scheduled-tasks' || pathname.startsWith('/scheduled-tasks/')
+    || pathname === '/plugin-tasks' || pathname.startsWith('/plugin-tasks/')
+  ) return 'scheduled';
   if (pathname === '/maintenance' || pathname.startsWith('/maintenance/')) return 'maintenance';
   return null;
 }
