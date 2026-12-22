@@ -1157,20 +1157,29 @@ fn validated_book_cache_serves_hot_reads_and_invalidates_after_writes() {
     assert!(registry.route_network().is_ok());
     assert!(registry.route_dispatch_plan(Some("A")).is_ok());
     assert!(registry.published_bindings_for("A").is_ok());
-    assert!(registry
-        .recheck_route_channel(&account.id, 999, "A", "A", PLUGIN_ID)
-        .is_err());
+    let before_recheck = store.get_calls();
+    assert_eq!(
+        before_recheck,
+        after_configure + 1,
+        "advisory reads reused the cached book"
+    );
+    assert_eq!(
+        registry
+            .recheck_route_channel(&account.id, 999, "A", "A", PLUGIN_ID)
+            .unwrap_err(),
+        "route_version_changed"
+    );
     assert_eq!(
         store.get_calls(),
-        after_configure + 1,
-        "route read paths and recheck reuse the cached book"
+        before_recheck + 1,
+        "the final authority check performs exactly one durable read"
     );
 
     let with_runtime = Registry::with_runtime(&store, true).unwrap();
     assert!(with_runtime.route_network().unwrap().runner_ready);
     assert_eq!(
         store.get_calls(),
-        after_configure + 1,
+        before_recheck + 1,
         "runtime_ready is per Registry and not part of the cached book"
     );
 

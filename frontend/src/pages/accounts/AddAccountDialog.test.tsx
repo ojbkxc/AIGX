@@ -66,6 +66,28 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     expect(screen.queryByRole('button', { name: /WB Web/ })).toBeNull();
   });
 
+  it('keeps native API navigation distinct, clears search and restores focus when backing out', async () => {
+    vi.mocked(api.listCreateProviders).mockResolvedValue([
+      provider({ provider: 'codearts', label: 'CodeArts' }), provider({ provider: 'web-p', label: 'Web P', family: 'web' }),
+    ]);
+    render(<AddAccountDialog open accounts={[]} onClose={vi.fn()} onCreated={vi.fn()} />);
+    const picker = await screen.findByRole('region', { name: '选择提供商' });
+    expect(picker.querySelectorAll('.pa-cards li')).toHaveLength(2);
+    const native = screen.getByRole('link', { name: '供应渠道' });
+    expect(native.getAttribute('href')).toBe('/channels?tab=providers');
+    expect(picker.contains(native)).toBe(false);
+    const search = screen.getByRole('searchbox', { name: '搜索提供商' });
+    fireEvent.change(search, { target: { value: 'no-match' } });
+    expect(screen.getByText('没有匹配的提供商')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
+    expect(document.activeElement).toBe(search);
+    fireEvent.click(screen.getByRole('button', { name: /CodeArts/ }));
+    expect(screen.queryByRole('link', { name: '供应渠道' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '更换提供商' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /CodeArts/ }));
+    expect(api.createProviderAccount).not.toHaveBeenCalled();
+  });
+
   it('never mentions channels; creating posts the installed-plugin provider contract', async () => {
     const lockA = lock('codearts');
     vi.mocked(api.listCreateProviders).mockResolvedValue([provider({ provider: 'codearts', label: 'CodeArts', sourceLocks: [lockA] })]);

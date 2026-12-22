@@ -55,6 +55,7 @@ const apiMock = vi.hoisted(() => ({
   listInflightRequests: vi.fn(),
   // 账号组（右列）：渠道列表 + 启停
   listChannels: vi.fn(),
+  listManageModels: vi.fn(),
   patchChannel: vi.fn(),
 }));
 vi.mock('../api', () => ({ api: apiMock }));
@@ -170,7 +171,8 @@ describe('Routing 页冒烟', () => {
     apiMock.getRoutingErrors.mockResolvedValue({ success: true, data: { rules: [] } });
     apiMock.listRequestLogs.mockResolvedValue({ success: true, data: [] });
     apiMock.listInflightRequests.mockResolvedValue({ success: true, total: 0, data: [] });
-    apiMock.listChannels.mockResolvedValue({ success: true, data: [] });
+    apiMock.listChannels.mockResolvedValue({ success: true, page: 1, page_size: 0, total: 0, data: [] });
+    apiMock.listManageModels.mockResolvedValue({ success: true, truncated: false, data: { models: [] } });
     apiMock.patchChannel.mockResolvedValue({ success: true, data: {} });
   });
   afterEach(() => cleanup());
@@ -1006,16 +1008,17 @@ describe('Routing 页冒烟', () => {
    */
   it('画布外壳：点阵 + 连线层 + 三句图例，右列账号组卡片落在 DOM 上', async () => {
     apiMock.listChannels.mockResolvedValue({
-      success: true,
+      success: true, page: 1, page_size: 0, total: 3,
       data: [
-        { id: 'c1', name: '账号一', channel_type: 'openai', status: 'enabled' },
-        { id: 'c2', name: '账号二', channel_type: 'openai', status: 'disabled' },
-        { id: 'c3', name: '账号三', channel_type: 'anthropic', status: 'disabled' },
+        { id: 'c1', name: '账号一', models: [], channel_type: 'openai_compatible', status: 'enabled' },
+        { id: 'c2', name: '账号二', models: [], channel_type: 'openai_compatible', status: 'disabled' },
+        { id: 'c3', name: '账号三', models: [], channel_type: 'anthropic', status: 'disabled' },
       ],
     });
     const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
-    await waitFor(() => expect(container.querySelectorAll('[data-route-node]').length).toBe(2));
+    await waitFor(() => expect(container.querySelectorAll('[data-route-node]').length).toBe(1));
+    expect(container.querySelector('[data-route-account="c2"]')).toBeNull();
 
     // 默认显示关系图（右列账号组常驻）：外壳非 plain + 连线层已挂
     const shell = container.querySelector('.routing-config-shell');
@@ -1030,6 +1033,7 @@ describe('Routing 页冒烟', () => {
     fireEvent.click(screen.getByRole('button', { name: '路由关系图' }));
     expect(shell?.querySelector('.routing-canvas-edges')).toBeTruthy();
     // 账号组列重新挂载后重新读取渠道
+    fireEvent.click(await screen.findByRole('checkbox', { name: '显示已停用供应渠道' }));
     await waitFor(() => expect(container.querySelectorAll('[data-route-node]').length).toBe(2));
 
     // ② 三句图例
@@ -1043,7 +1047,7 @@ describe('Routing 页冒烟', () => {
     // ③ 源卡 = 中列配置（连线起点），节点 = 右列账号组卡片（一个供应商一张）
     expect(container.querySelector('[data-route-source]')).toBeTruthy();
     const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-route-node]'));
-    expect(nodes.map((n) => n.dataset.routeNode)).toEqual(['openai', 'anthropic']);
+    expect(nodes.map((n) => n.dataset.routeNode)).toEqual(['openai_compatible', 'anthropic']);
     // openai 组有启用账号 → 连通；anthropic 全禁用 → 不连通
     expect(nodes[0].hasAttribute('data-route-connected')).toBe(true);
     expect(nodes[1].hasAttribute('data-route-connected')).toBe(false);
@@ -1060,13 +1064,14 @@ describe('Routing 页冒烟', () => {
 
   it('账号组启停：开关走真实 PATCH /api/channels/:id，改后刷新列表', async () => {
     apiMock.listChannels.mockResolvedValue({
-      success: true,
+      success: true, page: 1, page_size: 0, total: 2,
       data: [
-        { id: 'c1', name: '账号一', channel_type: 'openai', status: 'enabled' },
-        { id: 'c2', name: '账号二', channel_type: 'openai', status: 'disabled' },
+        { id: 'c1', name: '账号一', models: [], channel_type: 'openai_compatible', status: 'enabled' },
+        { id: 'c2', name: '账号二', models: [], channel_type: 'openai_compatible', status: 'disabled' },
       ],
     });
     const { container } = renderRouting();
+    fireEvent.click(await screen.findByRole('checkbox', { name: '显示已停用供应渠道' }));
     await waitFor(() => expect(container.querySelector('[data-route-account="c2"]')).toBeTruthy(), { timeout: 3000 });
     const row = container.querySelector<HTMLElement>('[data-route-account="c2"]') as HTMLElement;
     const sw = row.querySelector<HTMLElement>('[role="switch"]') as HTMLElement;

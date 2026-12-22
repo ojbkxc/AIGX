@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
@@ -11,6 +11,7 @@ import { sourceLabel } from './mappers';
 import ProviderIcon from './ProviderIcon';
 import type { Account, PreEnrollment, ProviderOption } from './types';
 import './accounts.css';
+import './AddAccountPicker.css';
 
 type Options = { kind: 'loading' | 'error' } | { kind: 'ready'; value: ProviderOption[] };
 type Segment = 'all' | 'agent' | 'web';
@@ -31,6 +32,10 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
   authorization?: { accountId: string; panel: React.ReactNode; busy: boolean; notice: string };
 }) {
   const { t } = useTranslation();
+  const titleId = useId();
+  const cardNodes = useRef(new Map<string, HTMLButtonElement>());
+  const focusProvider = useRef<string | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [options, setOptions] = useState<Options>({ kind: 'loading' });
   const [providerId, setProviderId] = useState<string | null>(null);
   const [segment, setSegment] = useState<Segment>('all');
@@ -47,6 +52,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
     if (!open) return;
     const controller = new AbortController();
     submitted.current = false;
+    focusProvider.current = null;
     setPending(false);
     setOptions({ kind: 'loading' });
     setProviderId(null);
@@ -108,7 +114,15 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
     setError('');
   };
 
+  useEffect(() => {
+    if (open && providerId === null && focusProvider.current !== null) {
+      cardNodes.current.get(focusProvider.current)?.focus();
+      focusProvider.current = null;
+    }
+  }, [open, providerId]);
+
   const backToPick = () => {
+    focusProvider.current = providerId;
     setProviderId(null);
     setLockIndex('');
     setPreEnrollId('');
@@ -155,7 +169,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
       open={open}
       onClose={onClose}
       title={title}
-      size="lg"
+      size={picked ? 'lg' : 'xl'}
       disabledClose={pending || authorization?.busy}
       footer={
         authorization ? undefined : picked ? (
@@ -184,26 +198,34 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
         <p role="alert">{t('无法读取已安装的提供商插件。')}</p>
       )}
       {!authorization && options.kind === 'ready' && picked === undefined && (
-        <div className="pa-pick">
-          <div className="pa-segments" role="group" aria-label={t('插件类型')}>
-            {(['all', 'agent', 'web'] as const).map(key => (
-              <button key={key} type="button" className="pa-segment"
-                aria-pressed={segment === key}
-                onClick={() => setSegment(key)}>
-                {key === 'all' ? t('全部') : key === 'agent' ? 'Agent' : 'Web'}
-                <span>{segmentCounts[key]}</span>
-              </button>
-            ))}
-          </div>
-          <label className="pa-search">
-            <Search size={14} aria-hidden />
-            <input
-              value={providerQuery}
-              placeholder={t('搜索提供商…')}
-              aria-label={t('搜索提供商')}
-              onChange={event => setProviderQuery(event.target.value)}
-            />
-          </label>
+        <div className="pa-picker-step">
+          <section className="pa-pick pa-provider-picker" aria-labelledby={titleId}>
+            <h3 id={titleId}>{t('选择提供商')}</h3>
+            <div className="pa-picker-toolbar">
+              <div className="pa-segments" role="group" aria-label={t('插件类型')}>
+                {(['all', 'agent', 'web'] as const).map(key => (
+                  <button key={key} type="button" className="pa-segment"
+                    aria-pressed={segment === key}
+                    onClick={() => setSegment(key)}>
+                    {key === 'all' ? t('全部') : key === 'agent' ? 'Agent' : 'Web'}
+                    <span>{segmentCounts[key]}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="pa-picker-search">
+                <label className="pa-search">
+                  <Search size={14} aria-hidden />
+                  <input type="search" ref={searchInput}
+                    value={providerQuery}
+                    placeholder={t('搜索提供商…')}
+                    aria-label={t('搜索提供商')}
+                    onChange={event => setProviderQuery(event.target.value)}
+                  />
+                </label>
+                {providerQuery && <button type="button" className="pa-picker-clear"
+                  aria-label={t('清除搜索')} onClick={() => { setProviderQuery(''); searchInput.current?.focus(); }}>×</button>}
+              </div>
+            </div>
           {providers.length === 0
             ? (
               <p role="status">
@@ -222,6 +244,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
                     return (
                       <li key={item.provider}>
                         <button type="button" className="pa-card"
+                          ref={node => { if (node) cardNodes.current.set(item.provider, node); else cardNodes.current.delete(item.provider); }}
                           disabled={!ready}
                           title={ready ? undefined : t('该插件还没有记录原包来源，请先在插件页完成安装或校验原包')}
                           onClick={() => pickProvider(item)}>
@@ -250,6 +273,11 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
               <a href="/plugin-installations">{t('前往安装管理')}</a>
             </p>
           )}
+          </section>
+          <aside className="pa-picker-native">
+            <span>{t('渠道、密钥和模型映射都在「供应渠道」管理。')}</span>
+            <a href="/channels?tab=providers">{t('供应渠道')} <span aria-hidden="true">↗</span></a>
+          </aside>
         </div>
       )}
       {!authorization && options.kind === 'ready' && picked !== undefined && (

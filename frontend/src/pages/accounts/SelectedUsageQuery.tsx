@@ -1,0 +1,81 @@
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import Button from '../../components/ui/Button';
+import { querySingleAccountUsage, type ProviderUsageItem } from './api';
+import { matchedUsage, usageSummary } from './safeUsageReadings';
+import { displayName } from './mappers';
+import type { Account } from './types';
+
+type Reading = { id: string; kind: 'ok' | 'unsupported' | 'failed'; row?: ProviderUsageItem };
+type Progress = { total: number; items: Reading[]; scope: string; stopped: boolean; running: boolean };
+type Run = { controller: AbortController; stop: boolean; scope: string };
+
+export default function SelectedUsageQuery({ accounts, disabled, onBusy }: {
+  accounts: Account[]; disabled: boolean; onBusy: (busy: boolean) => void;
+}) {
+  const {t} = useTranslation();
+  const eligible = accounts.filter(a => a.status === 'active' && a.credential.present);
+  const scope = JSON.stringify(eligible.map(a => [a.id, a.tenant_id, a.provider, a.generation]));
+  const names = new Map(eligible.map(a=>[a.id,displayName(a)]));
+  const latest = useRef(scope); latest.current = scope;
+  const active = useRef<Run | null>(null);
+  const [progress,setProgress] = useState<Progress|null>(null);
+  useEffect(() => () => { active.current?.controller.abort(); active.current=null; onBusy(false); }, [onBusy]);
+  useEffect(() => {
+    if (active.current && active.current.scope !== scope) {
+      active.current.stop=true;
+      setProgress(p => p && {...p,stopped:true});
+    }
+  },[scope]);
+  async function start() {
+    if (disabled || active.current || !eligible.length) return;
+    const run:Run={controller:new AbortController(),stop:false,scope};
+    active.current=run; onBusy(true);
+    const items:Reading[]=[];
+    const publish=(running:boolean) => setProgress({total:eligible.length,items:[...items],scope,stopped:run.stop,running});
+    publish(true);
+    try {
+      for (const account of eligible) {
+        if (run.stop || run.controller.signal.aborted || latest.current!==scope) break;
+        let result:Reading={id:account.id,kind:'failed'};
+        try {
+          const row = await querySingleAccountUsage(run.controller.signal,account.id);
+          if (matchedUsage([account],[row]).length && row.provider===account.provider) {
+            if (row.supported && row.usage && typeof row.usage==='object' && !Array.isArray(row.usage)) {
+              result={id:account.id,kind:'ok',row};
+            } else if (!row.supported && ['provider_usage_query_unsupported','unsupported','no_method','method_not_found'].includes(row.reason??'')) {
+              result={id:account.id,kind:'unsupported'};
+            }
+          }
+        } catch { /* No automatic retries and no plugin messages in the UI. */ }
+        if (run.controller.signal.aborted || active.current!==run) return;
+        items.push(result); publish(true);
+      }
+    } finally {
+      if (active.current===run) {
+        if(latest.current!==scope) run.stop=true;
+        active.current=null; onBusy(false); publish(false);
+      }
+    }
+  }
+  const stop=() => {
+    if (!active.current) return;
+    active.current.stop=true;
+    setProgress(p=>p && {...p,stopped:true});
+  };
+  return <section className="pa-selected-usage" aria-label={t('查询所选账号余额')}>
+    <Button size="xs" variant="outline" disabled={disabled || !!progress?.running || !eligible.length} onClick={()=>void start()}>
+      {t('查询所选账号余额')} ({eligible.length})
+    </Button>
+    {progress?.running && <Button size="xs" variant="ghost" disabled={progress.stopped} onClick={stop}>{t('停止后续查询')}</Button>}
+    {progress && <div>
+      <p role="status">{t('已完成')} {progress.items.length}/{progress.total} · {t('成功')} {progress.items.filter(r=>r.kind==='ok').length}
+        {' · '}{t('查询失败')} {progress.items.filter(r=>r.kind==='failed').length} · {t('不支持')} {progress.items.filter(r=>r.kind==='unsupported').length}
+        {progress.stopped && <> · {t('已停止安排后续查询；已发出的请求可能仍在运行。')}</>}
+      </p>
+      {scope===progress.scope && progress.items.length>0 && <details><summary>{t('查询详情')}</summary><ul>
+        {progress.items.map(r=><li key={r.id}>{names.get(r.id)} · <code>{r.id}</code> · {r.kind==='ok' && r.row ? usageSummary(r.row,t) : r.kind==='unsupported' ? t('不支持') : t('查询失败')}</li>)}
+      </ul></details>}
+    </div>}
+  </section>;
+}

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
-import { Fragment, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from 'lucide-react';
+import { Fragment, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, GripVertical } from 'lucide-react';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import TableColumnSettings from '../../components/ui/TableColumnSettings';
@@ -9,7 +9,9 @@ import { applyTableColumns, readTableColumns, resetTableColumns, writeTableColum
 import Switch from '../../components/ui/Switch';
 import PluginDetailLink from '../../components/plugins/PluginDetailLink';
 import { accountStatusLabel, dispatchReasonLabel } from '../../lib/pluginStatus';
+import { AccountWindowControls, accountPageWindow, useAccountWindow } from './AccountListControls';
 import ProviderIcon from './ProviderIcon';
+import { AccountMobileList, useAccountMobile } from './AccountMobileView';
 import {
   credentialView, displayName, expiryState, formatDateTime, sourceLabel,
   type AccountStatusCounts, type ExpiryState, type ProviderAccountRow,
@@ -52,6 +54,8 @@ export type RowActionHandlers = {
   onSettings: (account: Account) => void;
   onTogglePick: (accountId: string, next: boolean) => void;
   onMove: (accountId: string, delta: -1 | 1) => void;
+  onDropAt?: (sourceId: string, targetId: string, after: boolean) => void;
+  onPickVisible?: (next: boolean) => void;
   onToggleGroup: (provider: string) => void;
   /** 失败重查：重新读取该账号的服务端状态（不改写）。 */
   onRequery: (account: Account) => void;
@@ -65,9 +69,10 @@ function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpirySta
 }
 
 function AccountTableRow({
-  account, rank, groupSize, pending, locale, on, selected, loginPanel, columns,
+  account, rank, groupSize, pending, locale, on, selected, loginPanel, columns, compact = false,
 }: {
   account: Account;
+  compact?: boolean;
   rank: number;
   groupSize: number;
   pending: boolean;
@@ -87,6 +92,7 @@ function AccountTableRow({
   const sessionPending = account.login_session?.phase === 'pending';
   const enabled = account.status === 'active';
   const statusToggleable = account.status === 'active' || account.status === 'disabled';
+  const pointer = useRef<{ id: number; x: number; y: number } | null>(null);
   const cells: Record<ColumnKey, React.ReactNode> = {
     pick: <>
           <input
@@ -98,6 +104,34 @@ function AccountTableRow({
           />
     </>,
     order: <>
+          {on.onDropAt && <button type="button" className="pa-icon-btn pa-drag-grip"
+            disabled={pending || groupSize < 2} title={t('拖动调整顺序（或聚焦后按上下方向键）')}
+            aria-label={t('拖动调整顺序（或聚焦后按上下方向键）')}
+            onKeyDown={event => {
+              if ((event.key === 'ArrowUp' && rank > 1) || (event.key === 'ArrowDown' && rank < groupSize)) {
+                event.preventDefault();
+                on.onMove(account.id, event.key === 'ArrowUp' ? -1 : 1);
+              }
+              if (event.key === 'Escape') pointer.current = null;
+            }}
+            onPointerDown={event => {
+              if (!event.isPrimary || event.button !== 0) return;
+              pointer.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerCancel={() => { pointer.current = null; }}
+            onLostPointerCapture={() => { pointer.current = null; }}
+            onPointerUp={event => {
+              const start = pointer.current;
+              pointer.current = null;
+              if (!start || start.id !== event.pointerId || Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) return;
+              const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLTableRowElement>('tr[data-account-id]');
+              if (!target?.dataset.accountId || target.dataset.provider !== account.provider ||
+                  target.closest('table') !== event.currentTarget.closest('table')) return;
+              const box = target.getBoundingClientRect();
+              on.onDropAt?.(account.id, target.dataset.accountId, event.clientY >= box.top + box.height / 2);
+            }}><GripVertical size={14} aria-hidden /></button>}
+
           <span className="pa-rank" title={t('组内第 {{rank}} / {{size}} 个', { rank, size: groupSize })}>#{rank}</span>
           <span className="pa-order-btns">
             <button type="button" className="pa-icon-btn" disabled={pending || rank <= 1}
@@ -180,9 +214,23 @@ function AccountTableRow({
           </div>
     </>,
   };
+  const detail = expanded ? (<dl className="pa-row-detail">
+              <div><dt>{t('修订号与代次')}</dt><dd>{account.revision} / {account.generation}</dd></div>
+              <div><dt>{t('原包摘要 SHA-256')}</dt><dd><code>{account.source_lock.archive_sha256}</code></dd></div>
+              <div><dt>{t('创建时间')}</dt><dd>{formatDateTime(account.created_at_ms, locale)}</dd></div>
+              <div><dt>{t('最近更新')}</dt><dd>{formatDateTime(account.updated_at_ms, locale)}</dd></div>
+            </dl>) : null;
+  if (compact) return <article className="pa-row pa-mobile-card" data-account-id={account.id}
+    data-provider={account.provider} aria-label={displayName(account)}>
+    <div className="pa-mobile-card-head">{cells.pick}{cells.order}</div>
+    {cells.account}{cells.status}
+    <div>{t('有效期')}：{cells.expiry}</div>
+    <div>{t('模型目录')}：{cells.catalog}</div>
+    {cells.actions}{loginPanel}{detail}
+  </article>;
   return (
     <>
-      <tr className="pa-row" data-account-id={account.id} aria-selected={selected || undefined}>
+      <tr className="pa-row" data-account-id={account.id} data-provider={account.provider} aria-selected={selected || undefined}>
         {columns.map(column => <td key={column.key} className={`cell-${column.key}`} style={{ textAlign: column.align }}>
           {cells[column.key as ColumnKey]}
         </td>)}
@@ -195,12 +243,7 @@ function AccountTableRow({
       {expanded && (
         <tr className="pa-detail-row">
           <td colSpan={columns.length}>
-            <dl className="pa-row-detail">
-              <div><dt>{t('修订号与代次')}</dt><dd>{account.revision} / {account.generation}</dd></div>
-              <div><dt>{t('原包摘要 SHA-256')}</dt><dd><code>{account.source_lock.archive_sha256}</code></dd></div>
-              <div><dt>{t('创建时间')}</dt><dd>{formatDateTime(account.created_at_ms, locale)}</dd></div>
-              <div><dt>{t('最近更新')}</dt><dd>{formatDateTime(account.updated_at_ms, locale)}</dd></div>
-            </dl>
+            {detail}
           </td>
         </tr>
       )}
@@ -209,9 +252,11 @@ function AccountTableRow({
 }
 
 export default function AccountTable({
-  rows, counts, pending, locale, handlers, loginPanelFor, unsupported, selected, collapsed,
+  rows, orderedRows = rows, windowScope = '', counts, pending, locale, handlers, loginPanelFor, unsupported, selected, collapsed,
 }: {
   rows: ProviderAccountRow<Account>[];
+  orderedRows?: ProviderAccountRow<Account>[];
+  windowScope?: string;
   counts: AccountStatusCounts;
   pending: boolean;
   locale: string;
@@ -222,9 +267,17 @@ export default function AccountTable({
   collapsed: ReadonlySet<string>;
 }) {
   const { t } = useTranslation();
+  const ranks = useMemo(() => new Map(orderedRows.flatMap(group => group.accounts.map((account, index) =>
+    [account.id, { rank: index + 1, size: group.accounts.length }] as const))), [orderedRows]);
+  const matched = rows.flatMap(group => group.accounts);
+  const pickCount = matched.reduce((count, account) => count + Number(selected.has(account.id)), 0);
   const [columnState, setColumnState] = useState(() => readTableColumns(columnKey, columnDefs));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement>(null);
+  const mobile = useAccountMobile();
+  const displayTotal = rows.reduce((n, group) => n + (collapsed.has(group.provider) ? 0 : group.accounts.length), 0);
+  const win = useAccountWindow(windowScope, displayTotal);
+  const pageRows = accountPageWindow(rows, collapsed, win.offset, win.end);
   const columns = applyTableColumns(columnState, columnDefs);
   const changeColumns = (items: TableColumnItem[], persist: boolean) => {
     const next = { ...columnState, items };
@@ -235,11 +288,18 @@ export default function AccountTable({
     <div className="pa-table-wrap">
       <p className="pa-counts" role="status">
         {t('共 {{total}} 个账号', { total: counts.all })}
+        {counts.all !== ranks.size && <span> · {t('已加载')} {ranks.size}</span>}
         <span> · {t('已授权')} {counts.active}</span>
         <span> · {t('待登录')} {counts.pending_login}</span>
         <span> · {t('已停用')} {counts.disabled}</span>
         <span> · {t('已撤销')} {counts.revoked}</span>
       </p>
+      {mobile ? <AccountMobileList groups={rows} collapsed={collapsed} pending={pending} unsupported={unsupported}
+        totalFor={provider => orderedRows.find(group => group.provider === provider)?.accounts.length ?? 0}
+        toggle={handlers.onToggleGroup} renderAccount={account => <AccountTableRow key={account.id} compact
+          account={account} rank={ranks.get(account.id)?.rank ?? 1} groupSize={ranks.get(account.id)?.size ?? 1}
+          pending={pending} locale={locale} on={handlers} selected={selected.has(account.id)}
+          loginPanel={loginPanelFor(account)} columns={columns} />} /> : <>
       <div ref={anchorRef} style={{ position: 'relative', display: 'inline-block' }}>
         <Button size="sm" variant="outline" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(open => !open)}>{t('列设置')}</Button>
         <TableColumnSettings open={settingsOpen} onClose={() => setSettingsOpen(false)} defs={columnDefs}
@@ -256,13 +316,19 @@ export default function AccountTable({
               {columns.map(column => (
                 <th key={column.key} data-col={column.key} scope="col"
                   style={{ textAlign: column.align }}>
-                  {t(columnDefs.find(def => def.key === column.key)?.label ?? column.key)}
+                  {column.key === 'pick' && handlers.onPickVisible ? <input type="checkbox"
+                    aria-label={t('全选当前结果')} disabled={pending || !matched.length}
+                    checked={matched.length > 0 && pickCount === matched.length}
+                    ref={node => { if (node) node.indeterminate = pickCount > 0 && pickCount < matched.length; }}
+                    onChange={event => handlers.onPickVisible?.(event.target.checked)} />
+                    : t(columnDefs.find(def => def.key === column.key)?.label ?? column.key)}
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {rows.map(row => {
+            {pageRows.map(row => {
+              const total = ranks.get(row.accounts[0]?.id)?.size ?? row.accounts.length;
               const isCollapsed = collapsed.has(row.provider);
               return (
                 <Fragment key={`group:${row.provider}`}>
@@ -275,16 +341,16 @@ export default function AccountTable({
                         {isCollapsed ? <ChevronRight size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}
                         <ProviderIcon provider={row.provider} label={row.provider} className="pa-band-logo" />
                         <strong>{row.provider}</strong>
-                        <span className="pa-band-count" aria-hidden>{row.accounts.length}</span>
+                        <span className="pa-band-count" aria-hidden>{row.accounts.length}{total > row.accounts.length && ` / ${total}`}</span>
                       </button>
                     </td>
                   </tr>
-                  {!isCollapsed && row.accounts.map((account, index) => (
+                  {!isCollapsed && row.pageMembers.map((account, index) => (
                     <AccountTableRow
                       key={account.id}
                       account={account}
-                      rank={index + 1}
-                      groupSize={row.accounts.length}
+                      rank={ranks.get(account.id)?.rank ?? index + 1}
+                      groupSize={total}
                       pending={pending}
                       locale={locale}
                       on={handlers}
@@ -293,7 +359,7 @@ export default function AccountTable({
                       columns={columns}
                     />
                   ))}
-                  {!isCollapsed && row.accounts.some(account => unsupported.has(account.id)) && (
+                  {!isCollapsed && row.pageMembers.some(account => unsupported.has(account.id)) && (
                     <tr className="pa-note-row">
                       <td colSpan={columns.length}>
                         <p className="pa-row-notice" role="status">{t('部分账号的登录方式当前页面不支持，其他账号不受影响。')}</p>
@@ -306,6 +372,8 @@ export default function AccountTable({
           </tbody>
         </table>
       </div>
+      {displayTotal > 25 && <AccountWindowControls win={win} total={displayTotal} />}
+      </>}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import AccountTable, { ACCOUNT_TABLE_COLUMNS, type RowActionHandlers } from './AccountTable';
 import type { Account } from './types';
+import { moveToAccountAnchor } from './mappers';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -90,6 +91,34 @@ describe('AccountTable', () => {
     expect(screen.queryByRole('columnheader', { name: '有效期' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
     expect(screen.getByRole('columnheader', { name: '有效期' })).toBeTruthy();
+  });
+
+  it('retains queue position through filters and limits select-all to the matched results', () => {
+    const on = { ...handlers(), onPickVisible: vi.fn(), onDropAt: vi.fn() };
+    const a = base({ id: 'a' }), b = base({ id: 'b' }), c = base({ id: 'c' });
+    render(<AccountTable rows={[{ provider: 'CodeArts', accounts: [b, c] }]}
+      orderedRows={[{ provider: 'CodeArts', accounts: [a, b, c] }]} counts={counts} pending={false}
+      locale="zh" handlers={on} loginPanelFor={() => null} unsupported={new Set()}
+      selected={new Set(['a', 'b'])} collapsed={new Set()} />);
+    expect(screen.getByText('#2')).toBeTruthy();
+    expect(screen.getByText('2 / 3')).toBeTruthy();
+    expect(screen.queryByText('#1')).toBeNull();
+    const all = screen.getByRole('checkbox', { name: '全选当前结果' }) as HTMLInputElement;
+    expect(all.indeterminate).toBe(true);
+    fireEvent.click(all);
+    expect(on.onPickVisible).toHaveBeenCalledWith(true);
+    fireEvent.keyDown(screen.getAllByRole('button', { name: /拖动调整顺序/ })[0], { key: 'ArrowUp' });
+    expect(on.onMove).toHaveBeenCalledWith('b', -1);
+    expect(on.onDropAt).not.toHaveBeenCalled();
+  });
+
+  it('anchors drag against the complete provider queue, rejecting cross-provider or stale targets', () => {
+    const queue = ['a', 'other', 'b', 'c', 'd'].map(id => ({ id, provider: id === 'other' ? 'web' : 'agent' }));
+    expect(moveToAccountAnchor(queue, 'a', 'c', true)).toEqual(['b', 'other', 'c', 'a', 'd']);
+    expect(moveToAccountAnchor(queue, 'd', 'b', false)).toEqual(['a', 'other', 'd', 'b', 'c']);
+    expect(moveToAccountAnchor(queue, 'a', 'other', true)).toBeNull();
+    expect(moveToAccountAnchor(queue, 'a', 'gone', true)).toBeNull();
+    expect(moveToAccountAnchor(queue, 'a', 'b', false)).toBeNull();
   });
 
   it('collapsing a group keeps only its band row', () => {

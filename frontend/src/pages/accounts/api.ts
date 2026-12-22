@@ -5,6 +5,7 @@
  * 与既有 `pages/PluginProviderAccounts.tsx` 调用的是同一组后端接口；这里只把
  * 请求 / 错误归一（带 status 与 blockers）提取出来，供账号页各组件共用。
  */
+import { readUsageSnapshot, type SavedUsageSnapshot } from './safeUsageReadings';
 import { authHeaders, handleUnauthorized } from '../../api/auth-session';
 import { listPluginInstalls, listPluginSources } from '../../api/pluginCenter';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../../api/pluginPreview';
@@ -230,6 +231,14 @@ export async function getProviderAccount(
   return account;
 }
 
+/** Reads only AIGX's saved account record; never invokes the provider usage runner. */
+export async function getSavedAccountUsage(signal:AbortSignal, expected:Pick<Account,'id'|'provider'|'tenant_id'|'generation'>):Promise<SavedUsageSnapshot|null> {
+  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(expected.id)}`);
+  if (!isAccount(data.account) || data.account.id !== expected.id || data.account.provider !== expected.provider
+      || data.account.tenant_id !== expected.tenant_id || data.account.generation !== expected.generation) return null;
+  return readUsageSnapshot(data.usage_snapshot, expected.generation);
+}
+
 /** 设置/清空管理员备注名与自定义分组（PATCH /:id；空串与 null 等价于清空）。 */
 export async function updateAccountMeta(
   signal: AbortSignal,
@@ -323,12 +332,13 @@ export async function batchAccounts(
     action,
     items: items.map(item => ({ id: item.id, expected_revision: item.expectedRevision })),
   });
-  if (!Array.isArray(results)) throw new Error('Invalid batch receipt');
+  const expected = new Set(items.map(item => item.id));
+  if (!Array.isArray(results) || expected.size !== items.length || results.length !== expected.size) throw new Error('Invalid batch receipt');
   return results.map(row => {
     const entry = object(row);
-    if (!entry || typeof entry.id !== 'string') throw new Error('Invalid batch receipt');
+    if (!entry || typeof entry.id !== 'string' || !expected.delete(entry.id) || typeof entry.ok !== 'boolean') throw new Error('Invalid batch receipt');
     if (entry.ok === true) {
-      if (!isAccount(entry.account)) throw new Error('Invalid batch receipt');
+      if (!isAccount(entry.account) || entry.account.id !== entry.id) throw new Error('Invalid batch receipt');
       return { id: entry.id, ok: true, account: entry.account };
     }
     return { id: entry.id, ok: false, error: typeof entry.error === 'string' ? entry.error : 'unknown' };

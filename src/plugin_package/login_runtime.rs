@@ -1978,7 +1978,7 @@ mod tests {
         );
         assert_eq!(
             session_json["challenge"]["instructions"],
-            json!("Open the provider page")
+            json!("Open the provider page\nhttps://example.test/login")
         );
         assert_eq!(session_json["challenge"]["poll_after_ms"], json!(1500));
         let session_text = session_json.to_string();

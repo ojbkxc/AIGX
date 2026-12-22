@@ -1,0 +1,60 @@
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import Button from '../../components/ui/Button';
+import Modal from '../../components/ui/Modal';
+import ProviderIcon from './ProviderIcon';
+import type { Account } from './types';
+import type { ProviderAccountRow } from './mappers';
+import './account-mobile.css';
+
+const query = '(max-width: 767px)';
+function subscribe(notify: () => void) {
+  const media = typeof window.matchMedia === 'function' ? window.matchMedia(query) : undefined;
+  media?.addEventListener?.('change', notify);
+  return () => media?.removeEventListener?.('change', notify);
+}
+export function useAccountMobile(): boolean {
+  return useSyncExternalStore(subscribe, () => !!window.matchMedia?.(query).matches, () => false);
+}
+
+export function AccountMobileFilters({ search, children, active, reset }: {
+  search: ReactNode; children: ReactNode; active: number; reset(): void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return <div className="pa-mobile-filters">
+    {search}
+    <Button size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen(true)}>
+      {t('筛选')}{active ? ` (${active})` : ''}
+    </Button>
+    <Modal open={open} onClose={() => setOpen(false)} title={t('筛选账号')}
+      footer={<><Button variant="ghost" disabled={!active} onClick={reset}>{t('重置')}</Button>
+        <Button onClick={() => setOpen(false)}>{t('完成')}</Button></>}>
+      <div className="pa-mobile-filter-options">{children}</div>
+    </Modal>
+  </div>;
+}
+
+export function AccountMobileList({ groups, collapsed, pending, unsupported, totalFor, toggle, renderAccount }: {
+  groups: ProviderAccountRow<Account>[]; collapsed: ReadonlySet<string>; pending: boolean;
+  unsupported: ReadonlySet<string>; totalFor(provider: string): number;
+  toggle(provider: string): void; renderAccount(account: Account): ReactNode;
+}) {
+  const { t } = useTranslation();
+  return <div className="pa-mobile-groups">{groups.map(group => {
+    const closed = collapsed.has(group.provider);
+    const total = totalFor(group.provider);
+    return <section key={group.provider} aria-label={group.provider}>
+      <button className="pa-band-toggle pa-mobile-band" type="button" disabled={pending}
+        aria-label={`${closed ? t('展开') : t('折叠')} ${group.provider}`}
+        aria-expanded={!closed} onClick={() => toggle(group.provider)}>
+        <span aria-hidden>{closed ? '▸' : '▾'}</span>
+        <ProviderIcon provider={group.provider} label={group.provider} className="pa-band-logo" />
+        <strong>{group.provider}</strong><span className="pa-band-count">{group.accounts.length}{total > group.accounts.length && ` / ${total}`}</span>
+      </button>
+      {!closed && <>{group.accounts.map(renderAccount)}
+        {group.accounts.some(account => unsupported.has(account.id)) && <p role="status">{t('部分账号的登录方式当前页面不支持，其他账号不受影响。')}</p>}
+      </>}
+    </section>;
+  })}</div>;
+}

@@ -1,0 +1,18 @@
+.pa-mobile-groups, .pa-mobile-groups > section, .pa-mobile-filter-options { display: grid; gap: .65rem; min-width: 0; }
+.pa-mobile-band { width: 100%; min-height: 42px; }
+.pa-mobile-band strong { overflow-wrap: anywhere; }
+.pa-mobile-band .pa-band-count { margin-inline-start: auto; }
+.pa-mobile-card { display: grid; gap: .65rem; padding: .75rem; min-width: 0; overflow-wrap: anywhere; background: var(--card-bg); border: 1px solid var(--border-color); border-radius: var(--r-lg); }
+.pa-mobile-card-head, .pa-mobile-card .pa-status-cell, .pa-mobile-card .pa-row-actions, .pa-mobile-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.pa-mobile-filters .pa-search { flex: 1 1 12rem; min-width: 0; }
+.pa-mobile-card .pa-row-actions { justify-content: flex-start; }
+.pa-mobile-card .pa-drag-grip { display: none; }
+.pa-mobile-card .pa-row-detail { margin: 0; }
+.pa-mobile-card code { overflow-wrap: anywhere; white-space: normal; }
+.pa-mobile-filter-options fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.pa-mobile-filter-options label { display: inline-flex; align-items: center; gap: .4rem; min-height: 42px; margin-inline-end: .75rem; }
+@media (max-width: 767px) {
+  .ui-modal-overlay:has(.pa-mobile-filter-options) { align-items: flex-end; padding: 0; }
+  .ui-modal-panel:has(.pa-mobile-filter-options) { width: 100%; max-height: 88dvh; border-radius: var(--r-lg) var(--r-lg) 0 0; }
+  .ui-modal-panel:has(.pa-mobile-filter-options) .ui-modal-footer { padding-bottom: max(.75rem, env(safe-area-inset-bottom)); }
+}

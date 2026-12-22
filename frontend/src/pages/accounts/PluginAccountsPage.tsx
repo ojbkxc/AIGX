@@ -1,3 +1,4 @@
+import AccountPluginAvailability, { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, RefreshCw, Search } from 'lucide-react';
@@ -11,13 +12,18 @@ import {
 } from './api';
 import { isLoginMethod, readAccountList, type Account, type BatchActionKind } from './types';
 import {
-  customGroups, displayName, groupByProvider, hiddenSelectionIds, matchesAccount, moveWithinProviderGroup,
+  customGroups, displayName, groupByProvider, hiddenSelectionIds, matchesAccount, moveToAccountAnchor, moveWithinProviderGroup,
   rowsByProvider, selectionSummary, statusCounts,
 } from './mappers';
+import { AccountMobileFilters, useAccountMobile } from './AccountMobileView';
 import AccountTable, { type RowActionHandlers } from './AccountTable';
+import { canRenew, renewSelected } from './renewSelected';
+import { AccountProviderFilter } from './AccountListControls';
+import SelectedUsageQuery from './SelectedUsageQuery';
 import AccountSettingsDialog from './AccountSettingsDialog';
 import AddAccountDialog from './AddAccountDialog';
 import LoginPanel, { type LoginPanelState } from './LoginPanel';
+import { matchedUsage, usageReason, usageSummary } from './safeUsageReadings';
 import './accounts.css';
 
 type LoadState =
@@ -69,11 +75,15 @@ const STATUS_FILTERS = [
 export default function PluginAccountsPage() {
   const { t, i18n } = useTranslation();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
-  const [provider, setProvider] = useState('');
+  const mobile = useAccountMobile();
+  const [providers, setProviders] = useState<string[]>([]);
+  const provider = providers.length > 1 ? '::multi::' : (providers[0] ?? '');
+  const setProvider = (next: string) => setProviders(next ? [next] : []);
   const [status, setStatus] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState(false);
+  const [selectedUsageBusy, setSelectedUsageBusy] = useState(false);
   const [usage, setUsage] = useState<UsageState>({ kind: 'idle' });
   const [lastBatch, setLastBatch] = useState<BatchOutcomeSummary | null>(null);
   const [notice, setNotice] = useState('');
@@ -149,11 +159,17 @@ export default function PluginAccountsPage() {
   };
 
   const accounts = useMemo(() => (state.kind === 'ready' ? state.accounts : []), [state]);
-  const groups = useMemo(() => groupByProvider(accounts), [accounts]);
-  const savedGroups = useMemo(() => customGroups(accounts), [accounts]);
-  const visible = useMemo(() => accounts.filter(account =>
-    matchesAccount(account, { provider: provider || undefined, status, query, group: groupFilter || undefined })),
-    [accounts, provider, status, query, groupFilter]);
+  const { shown, hidden } = useAccountPluginAvailability(accounts);
+  const usageRows = useMemo(() => usage.kind === 'supported' ? matchedUsage(accounts, usage.results) : [], [accounts, usage]);
+  const groups = useMemo(() => groupByProvider(shown), [shown]);
+  const savedGroups = useMemo(() => customGroups(shown), [shown]);
+  const facetMatches = useMemo(() => shown.filter(account =>
+    (!providers.length || providers.includes(account.provider)) &&
+    matchesAccount(account, { query, group: groupFilter || undefined })),
+    [shown, providers, query, groupFilter]);
+  const facetCounts = useMemo(() => statusCounts(facetMatches), [facetMatches]);
+  const visible = useMemo(() => facetMatches.filter(account => !status || account.status === status), [facetMatches, status]);
+  const orderedRows = useMemo(() => rowsByProvider(shown), [shown]);
   const rows = useMemo(() => rowsByProvider(visible), [visible]);
   const counts = useMemo(() => statusCounts(visible), [visible]);
   const selection = useMemo(() => selectionSummary(visible, selected), [visible, selected]);
@@ -187,10 +203,10 @@ export default function PluginAccountsPage() {
   const clearSelection = () => setSelected(new Set());
 
   const move = (accountId: string, delta: -1 | 1) => {
-    const queue = moveWithinProviderGroup(accounts, accountId, delta);
+    const queue = moveWithinProviderGroup(shown, accountId, delta);
     if (!queue) return;
     void mutate(async signal => {
-      await reorderAccounts(signal, queue);
+      await reorderAccounts(signal, restoreHiddenQueueSlots(accounts, queue));
     });
   };
 
@@ -251,12 +267,15 @@ export default function PluginAccountsPage() {
 
   const runBatch = (action: BatchActionKind, items: Account[], hiddenCount = 0) => {
     void mutate(async signal => {
+      setLastBatch(null);
       const outcomes = await batchAccounts(
         signal,
         action,
         items.map(item => ({ id: item.id, expectedRevision: item.revision })),
       );
-      const ok = outcomes.filter(row => row.ok).length;
+      const succeeded = outcomes.filter(row => row.ok).map(row => row.id);
+      setAllPicked(succeeded, false);
+      const ok = succeeded.length;
       const conflict = outcomes.filter(row => !row.ok && row.error === 'conflict').length;
       const failed = outcomes.length - ok - conflict;
       const failedNames = outcomes.filter(row => !row.ok).map(row => row.id);
@@ -267,11 +286,37 @@ export default function PluginAccountsPage() {
         return current.login_session?.phase === 'pending' || current.status === 'pending_login';
       }).length;
       setLastBatch({ action, total: items.length, ok, conflict, failed, untouched: hiddenCount, manual, failedNames });
-      if (failed === 0 && conflict === 0 && hiddenCount === 0) {
-        clearSelection();
+      if (failed === 0 && conflict === 0) {
         return t('批量操作完成：{{n}} 个账号已处理。', { n: ok });
       }
-      return t('批量操作完成：{{ok}} 个成功，{{failed}} 个失败（{{names}}）。', { ok, failed, names: failedNames.join('、') });
+      return t('批量操作完成：{{ok}} 个成功，{{failed}} 个失败（{{names}}）。', { ok, failed: failed + conflict, names: failedNames.join('、') });
+    });
+  };
+
+  // Snapshot the preview: filtering changes or a later server revision must not
+  // cause different accounts or newer revisions to be sent on confirmation.
+  const renewTargets = visible.filter(a => selected.has(a.id) && canRenew(a));
+  const requestRenew = () => {
+    const targets = [...renewTargets];
+    if (pending || !targets.length) return;
+    const skipped = selected.size - targets.length;
+    let completed = 0;
+    setConfirm({
+      title: t('逐个续期'), confirmText: t('逐个续期'),
+      message: <><p>{t('仅处理下列 {{n}} 个账号；其余 {{skip}} 个不处理。遇到无法确认的结果将停止，不自动重试。', { n: targets.length, skip: skipped })}</p>
+        <ul>{targets.map(a => <li key={a.id}>{displayName(a)} · <code>{a.id}</code></li>)}</ul></>,
+      onConfirm: () => {
+        setConfirm(null);
+        void mutate(async signal => {
+          setLastBatch(null);
+          const result = await renewSelected(signal, targets, a => runAccountAction(signal, a, 'renew'), id => {
+            setAllPicked([id], false);
+            setNotice(t('已确认续期 {{n}} / {{total}} 个账号。', { n: ++completed, total: targets.length }));
+          });
+          if (result.stoppedAt) return t('已确认续期 {{n}} 个；账号 {{id}} 未确认，后续 {{left}} 个未执行。请先核对状态。', { n: result.confirmed, id: result.stoppedAt, left: result.unattempted });
+          return t('已确认续期 {{n}} / {{total}} 个账号。', { n: result.confirmed, total: targets.length });
+        });
+      },
     });
   };
 
@@ -283,6 +328,7 @@ export default function PluginAccountsPage() {
   };
 
   const runUsageQuery = () => {
+    if (selectedUsageBusy) return;
     const signal = controller.current?.signal;
     if (!signal || signal.aborted || usage.kind === 'loading') return;
     setUsage({ kind: 'loading' });
@@ -451,6 +497,11 @@ export default function PluginAccountsPage() {
     onSettings: account => setSettingsFor(account.id),
     onTogglePick: togglePick,
     onMove: move,
+    onPickVisible: toggleAllVisible,
+    onDropAt: (sourceId, targetId, after) => {
+      const queue = moveToAccountAnchor(shown, sourceId, targetId, after);
+      if (queue) void mutate(async signal => { await reorderAccounts(signal, restoreHiddenQueueSlots(accounts, queue)); });
+    },
     onRequery: requeryAccount,
     onToggleGroup: target => {
       setCollapsed(previous => {
@@ -466,6 +517,43 @@ export default function PluginAccountsPage() {
   const locale = i18n.language || 'zh';
   const filterActive = provider !== '' || status !== '' || groupFilter !== '' || query.trim() !== '';
 
+  const accountSearch = (<label className="pa-search">
+          <Search size={14} aria-hidden />
+          <input
+            value={query}
+            placeholder={t('账号名 / 租户 / 来源')}
+            aria-label={t('搜索账号')}
+            onChange={event => setQuery(event.target.value)}
+          />
+        </label>);
+  const accountFilters = <>
+    {mobile ? <fieldset><legend>{t('按提供商筛选')}</legend>
+      {groups.map(group => <label key={group.provider}><input type="checkbox"
+        checked={providers.includes(group.provider)}
+        onChange={event => {
+          const checked = event.target.checked;
+          setProviders(values => checked ? [...values, group.provider] : values.filter(id => id !== group.provider));
+        }} />{group.provider}（{group.total}）</label>)}
+      </fieldset> : <AccountProviderFilter groups={groups} value={providers} onChange={setProviders} />}
+        <select className="pa-input pa-group-filter" aria-label={t('按分组筛选')}
+          value={groupFilter} onChange={event => setGroupFilter(event.target.value)}>
+          <option value="">{t('全部分组')}</option>
+          {savedGroups.map(name => <option key={name} value={name}>{name}</option>)}
+          {groupFilter !== '' && !savedGroups.includes(groupFilter) && <option value={groupFilter}>{groupFilter}</option>}
+        </select>
+
+        <div className="pa-segments" role="group" aria-label={t('按状态筛选')}>
+          {STATUS_FILTERS.map(item => (
+            <button key={item.value} type="button"
+              className="pa-segment" aria-pressed={status === item.value}
+              onClick={() => setStatus(item.value)}>
+              {t(item.label)}
+              {item.value === '' ? <span aria-hidden>{facetCounts.all}</span>
+                : <span aria-hidden>{facetCounts[item.value as keyof typeof facetCounts]}</span>}
+            </button>
+          ))}
+        </div>
+  </>;
   return (
     <section className="pa-page" aria-label={t('账号')}>
       <header className="pa-toolbar">
@@ -474,7 +562,9 @@ export default function PluginAccountsPage() {
           <p>{t('上游供应商账号绑定到已安装插件，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。')}</p>
         </div>
         <div className="pa-toolbar-actions">
-          <Button variant="outline" size="sm" disabled={pending || state.kind === 'loading' || usage.kind === 'loading'}
+          <a className="pa-link" href="/channels/checkins">{t('签到中心')}</a>
+          <a className="pa-link" href="/scheduled-tasks">{t('定时任务与执行记录')}</a>
+          <Button variant="outline" size="sm" disabled={pending || selectedUsageBusy || state.kind === 'loading' || usage.kind === 'loading'}
             title={t('查询全部账号的余额与用量（后端不支持时明确提示，不显示假 0）')}
             onClick={runUsageQuery}>
             {usage.kind === 'loading' ? t('查询中…') : t('查询余额')}
@@ -488,79 +578,39 @@ export default function PluginAccountsPage() {
         </div>
       </header>
 
-      <div className="pa-filters">
-        <select className="pa-input pa-status-filter" aria-label={t('按提供商筛选')}
-          value={provider} onChange={event => setProvider(event.target.value)}>
-          <option value="">{t('全部（{{n}}）', { n: accounts.length })}</option>
-          {groups.map(group => (
-            <option key={group.provider} value={group.provider}>
-              {group.provider}（{group.total}）
-            </option>
-          ))}
-        </select>
-        <select className="pa-input pa-group-filter" aria-label={t('按分组筛选')}
-          value={groupFilter} onChange={event => setGroupFilter(event.target.value)}>
-          <option value="">{t('全部分组')}</option>
-          {savedGroups.map(name => <option key={name} value={name}>{name}</option>)}
-          {groupFilter !== '' && !savedGroups.includes(groupFilter) && <option value={groupFilter}>{groupFilter}</option>}
-        </select>
-        <label className="pa-search">
-          <Search size={14} aria-hidden />
-          <input
-            value={query}
-            placeholder={t('账号名 / 租户 / 来源')}
-            aria-label={t('搜索账号')}
-            onChange={event => setQuery(event.target.value)}
-          />
-        </label>
-        <div className="pa-segments" role="group" aria-label={t('按状态筛选')}>
-          {STATUS_FILTERS.map(item => (
-            <button key={item.value} type="button"
-              className="pa-segment" aria-pressed={status === item.value}
-              onClick={() => setStatus(item.value)}>
-              {t(item.label)}
-              {item.value === '' ? <span aria-hidden>{counts.all}</span>
-                : <span aria-hidden>{counts[item.value as keyof typeof counts]}</span>}
-            </button>
-          ))}
-        </div>
-      </div>
+      {mobile ? <AccountMobileFilters search={accountSearch} active={providers.length + Number(!!status) + Number(!!groupFilter)}
+        reset={() => { setProviders([]); setGroupFilter(''); setStatus(''); }}>
+        {accountFilters}
+      </AccountMobileFilters> : <div className="pa-filters">{accountSearch}{accountFilters}</div>}
 
+      <AccountPluginAvailability hidden={hidden} />
       <div role="status" aria-live="polite" className="pa-notice">{notice}</div>
       {usage.kind === 'unsupported' && (
         <p role="status" className="pa-usage-note">
           {t('当前部署不支持查询账号余额 / 用量，因此不显示为 0。')}
-          <code>{usage.reason}</code>
+          <code>{usageReason(usage.reason)}</code>
         </p>
       )}
       {usage.kind === 'error' && (
         <p role="alert" className="pa-usage-note">
           {t('余额 / 用量查询失败。')}
-          <Button size="xs" variant="outline" onClick={runUsageQuery}>{t('重查')}</Button>
+          <Button size="xs" variant="outline" disabled={selectedUsageBusy} onClick={runUsageQuery}>{t('重查')}</Button>
         </p>
       )}
       {usage.kind === 'supported' && (
         <div role="status" className="pa-usage-panel">
-          <p className="pa-usage-note">{t('已查询到 {{n}} 个账号的余额 / 用量。', { n: usage.results.length })}</p>
+          <p className="pa-usage-note">{t('已查询到 {{n}} 个账号的余额 / 用量。', { n: usageRows.length })}</p>
           <ul className="pa-usage-list">
-            {usage.results.map((item) => {
+            {usageRows.map((item) => {
               const matched = accounts.find((a) => a.id === item.account_id);
               const name = matched ? displayName(matched) : item.account_id;
-              const u = item.usage ?? {};
-              const summaryParts: string[] = [];
-              if (u.balance !== undefined) summaryParts.push(`${t('余额')}: ${String(u.balance)}`);
-              if (u.remaining !== undefined) summaryParts.push(`${t('剩余')}: ${String(u.remaining)}`);
-              if (u.used !== undefined) summaryParts.push(`${t('已用')}: ${String(u.used)}`);
-              if (u.limit !== undefined) summaryParts.push(`${t('总额')}: ${String(u.limit)}`);
-              if (u.unit !== undefined) summaryParts.push(String(u.unit));
-              if (u.reset_at !== undefined) summaryParts.push(`${t('重置')}: ${String(u.reset_at)}`);
-              const display = summaryParts.length > 0 ? summaryParts.join(' · ') : JSON.stringify(u);
+              const display = usageSummary(item, t);
               return (
                 <li key={item.account_id} className="pa-usage-item">
                   <strong>{name}</strong>
                   {item.supported
                     ? <span>{display}</span>
-                    : <span>{t('暂不支持')} <code>{item.reason ?? 'unsupported'}</code></span>}
+                    : <span>{t('暂不支持')} <code>{usageReason(item.reason)}</code></span>}
                 </li>
               );
             })}
@@ -578,7 +628,7 @@ export default function PluginAccountsPage() {
         </dl>
       )}
 
-      {state.kind === 'ready' && (selection.somePicked || selected.size > 0) && (
+      {state.kind === 'ready' && (visible.length > 0 || selected.size > 0) && (
         <div className="pa-batch" role="group" aria-label={t('批量操作')}>
           <label className="pa-batch-all">
             <input
@@ -591,7 +641,7 @@ export default function PluginAccountsPage() {
             />
             <span>{t('已选 {{n}} / 共 {{total}} 个', { n: selected.size, total: accounts.length })}</span>
           </label>
-          <Button size="xs" variant="ghost" disabled={pending} onClick={clearSelection}>{t('取消选择')}</Button>
+          <Button size="xs" variant="ghost" disabled={pending || selected.size === 0} onClick={clearSelection}>{t('取消选择')}</Button>
           {hiddenSelected.length > 0 && (
             <>
               <span className="pa-hidden-warning" role="status">
@@ -605,6 +655,8 @@ export default function PluginAccountsPage() {
               {t('清除筛选')}
             </Button>
           )}
+          <SelectedUsageQuery accounts={visible.filter(a => selected.has(a.id))}
+            disabled={pending || usage.kind === 'loading'} onBusy={setSelectedUsageBusy} />
           <div className="pa-batch-actions">
             <Button size="xs" variant="outline"
               title={allCollapsed ? t('展开全部分组') : t('折叠全部分组（只留组头）')}
@@ -620,6 +672,8 @@ export default function PluginAccountsPage() {
               onClick={() => requestBatch('disable')}>
               {t('批量停用')}
             </Button>
+            <Button size="xs" variant="outline" disabled={pending || renewTargets.length === 0}
+              onClick={requestRenew}>{t('逐个续期')}</Button>
             <Button size="xs" variant="danger" disabled={pending || visible.every(a => !selected.has(a.id))}
               onClick={() => requestBatch('revoke')}>
               {t('批量撤销')}
@@ -647,7 +701,7 @@ export default function PluginAccountsPage() {
           </div>
         ) : visible.length === 0 ? (
           <div className="pa-empty" role="status">
-            <p>{t('当前筛选条件下没有账号')}</p>
+            <p>{hidden.length && !shown.length ? t('当前没有可显示的插件账号，请查看未显示的插件账号。') : t('当前筛选条件下没有账号')}</p>
             {filterActive && (
               <Button size="sm" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); }}>
                 {t('清除筛选')}
@@ -657,6 +711,8 @@ export default function PluginAccountsPage() {
         ) : (
           <AccountTable
             rows={rows}
+            orderedRows={orderedRows}
+            windowScope={JSON.stringify([providers, status, groupFilter, query])}
             counts={counts}
             pending={pending}
             locale={locale}
@@ -706,6 +762,8 @@ export default function PluginAccountsPage() {
         groups={savedGroups}
         onClose={() => setSettingsFor(null)}
         onSaveMeta={saveMeta}
+        onLogin={account => { setSettingsFor(null); handlers.onLogin(account); }}
+        onRenew={account => { setSettingsFor(null); handlers.onRenew(account); }}
         onRevoke={account => confirmRevoke(account)}
         onLinkCatalog={account => setConfirm({
           title: t('创建并关联模型目录'),

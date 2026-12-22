@@ -4055,13 +4055,13 @@ fn label_reorder_and_batch_keep_cas_and_permission_semantics() {
                 expected_revision: grouped.revision,
                 actor: ACTOR.into(),
                 label: None,
-                group: None,
+                group: Some(String::new()),
             },
             1_306,
         )
         .unwrap();
-    assert_eq!(relabeled.label, None);
-    assert_eq!(relabeled.group.as_deref(), Some("主力组"));
+    assert_eq!(relabeled.label.as_deref(), Some("主力"));
+    assert_eq!(relabeled.group, None);
     refusal(
         registry.set_label(
             "tenant-a",

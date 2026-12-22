@@ -35,12 +35,19 @@ struct RevisionRequest {
 #[serde(deny_unknown_fields)]
 struct UpdateRequest {
     expected_revision: u64,
-    /// `null` (or a blank trimmed value) clears the admin display label.
-    #[serde(default)]
+    /// Omitted preserves; null/blank explicitly clears the respective field.
+    #[serde(default, deserialize_with = "metadata_patch_field")]
     label: Option<String>,
-    /// Omitted leaves the admin custom group untouched; `null`/blank clears it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "metadata_patch_field")]
     group: Option<String>,
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn metadata_patch_field<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    // Only called for a present key; default (missing) stays None.
+    Option::<String>::deserialize(deserializer).map(|value| Some(value.unwrap_or_default()))
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -534,8 +541,23 @@ pub(crate) async fn get(
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
+        let store = state.alert_store.clone();
         run(state, move |accounts| {
-            Ok(serde_json::json!({"account": accounts.get(&id, now_ms())?}))
+            let account = accounts.get(&id, now_ms())?;
+            // Cached balance is optional: a damaged receipt must not make the
+            // actual account record inaccessible.
+            let receipt = store
+                .get::<UsageReceipt>(&usage_receipt_key(account.id()))
+                .unwrap_or_else(|_| {
+                    tracing::warn!("provider account usage snapshot unavailable");
+                    None
+                })
+                .filter(|receipt| {
+                    account.status() == provider_accounts::Status::Active
+                        && account.credential_present()
+                        && receipt.generation == account.generation()
+                });
+            Ok(serde_json::json!({"account": account, "usage_snapshot": receipt}))
         })
         .await
     }
@@ -543,6 +565,69 @@ pub(crate) async fn get(
     {
         let _ = id;
         Err(unavailable())
+    }
+}
+
+// A bounded inert projection, deliberately separate from account/credential and billing data.
+// One overwriteable key per enrolled account, never per query or generation.
+#[cfg(feature = "sqlite-kv")]
+fn usage_receipt_key(id: &str) -> String {
+    format!("plugin:provider-account-usage-receipt:v1:{id}")
+}
+#[cfg(feature = "sqlite-kv")]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UsageReceipt {
+    generation: u64,
+    started_at_ms: u64,
+    checked_at_ms: u64,
+    supported: bool,
+    reason: Option<String>,
+    balance: Option<serde_json::Number>,
+    unit: Option<String>,
+}
+#[cfg(feature = "sqlite-kv")]
+impl UsageReceipt {
+    fn project(generation: u64, started_at_ms: u64, checked_at_ms: u64, row: &Value) -> Self {
+        let supported = row["supported"].as_bool() == Some(true);
+        let usage = &row["usage"];
+        // Never infer total remaining from separate windows/wallets, or store an
+        // arbitrary provider-controlled label, nested JSON, message or user info.
+        let balance = if supported {
+            usage["available"]
+                .as_number()
+                .or_else(|| usage["balance"].as_number())
+                .cloned()
+        } else {
+            None
+        };
+        let unit = usage["unit"]
+            .as_str()
+            .filter(|u| balance.is_some() && matches!(*u, "积分" | "credits" | "tokens" | "points"))
+            .map(str::to_owned);
+        let reason = (!supported).then(|| {
+            match row["reason"].as_str() {
+                Some("account_not_active") => "account_not_active",
+                Some("runner_unavailable") => "runner_unavailable",
+                Some("provider_usage_query_unsupported") => "provider_usage_query_unsupported",
+                Some("timeout") => "timeout",
+                _ => "query_failed",
+            }
+            .to_owned()
+        });
+        Self {
+            generation,
+            started_at_ms,
+            checked_at_ms,
+            supported,
+            reason,
+            balance,
+            unit,
+        }
+    }
+    fn newer_than(&self, other: &Self) -> bool {
+        (self.generation, self.started_at_ms, self.checked_at_ms)
+            > (other.generation, other.started_at_ms, other.checked_at_ms)
     }
 }
 
@@ -726,7 +811,41 @@ pub(crate) async fn account_usage(
         .await
         .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
         .map_err(|error| registry_error(&error))?;
-        let result = query_single_account_usage(&account).await;
+        let started = now_ms();
+        let mut result = query_single_account_usage(&account).await;
+        let receipt = UsageReceipt::project(account.generation(), started, now_ms(), &result);
+        let store = state.alert_store.clone();
+        let generation = account.generation();
+        let account_id = account.id().to_owned();
+        let key = usage_receipt_key(&account_id);
+        // Never retry the upstream request on a persistence failure. A newer
+        // generation or later-started query always wins the receipt slot.
+        let saved = run_value(state, move |accounts| {
+            let current = accounts.get(&account_id, now_ms())?;
+            if current.status() != provider_accounts::Status::Active
+                || !current.credential_present()
+                || current.generation() != generation
+            {
+                return Ok(Value::Null);
+            }
+            let winner = store.mutate::<UsageReceipt, _>(&key, move |previous| {
+                Ok(match previous {
+                    Some(previous) if !receipt.newer_than(&previous) => previous,
+                    _ => receipt,
+                })
+            })?;
+            Ok(serde_json::to_value(winner)?)
+        })
+        .await;
+        let snapshot = saved
+            .ok()
+            .filter(|value| value["generation"].as_u64() == Some(generation));
+        result["snapshot_saved"] = Value::Bool(
+            snapshot
+                .as_ref()
+                .is_some_and(|row| row["started_at_ms"].as_u64() == Some(started)),
+        );
+        result["usage_snapshot"] = snapshot.unwrap_or(Value::Null);
         ok_data(result)
     }
     #[cfg(not(feature = "sqlite-kv"))]
@@ -1539,6 +1658,47 @@ fn refusal_error(
 mod tests {
     use super::*;
     use crate::plugin_package::provider_accounts::FlowError;
+
+    #[test]
+    fn metadata_patch_distinguishes_omitted_null_and_text() {
+        let parse = |value| serde_json::from_value::<UpdateRequest>(value).unwrap();
+        let group = parse(serde_json::json!({"expected_revision":1, "group":null}));
+        assert!(group.label.is_none());
+        assert_eq!(group.group.as_deref(), Some(""));
+        let label = parse(serde_json::json!({"expected_revision":1, "label":"alias"}));
+        assert_eq!(label.label.as_deref(), Some("alias"));
+        assert!(label.group.is_none());
+        assert!(serde_json::from_value::<UpdateRequest>(
+            serde_json::json!({"expected_revision":1,"group":42})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn usage_receipt_is_bounded_generation_scoped_and_never_invents_zero() {
+        let raw = serde_json::json!({"supported":true,"usage":{"available":0,"unit":"积分","user":"private-marker","opaque":{"token":"private-marker"}}});
+        let valid = UsageReceipt::project(2, 100, 120, &raw);
+        assert_eq!(valid.balance.as_ref().and_then(|n| n.as_u64()), Some(0));
+        assert_eq!(valid.unit.as_deref(), Some("积分"));
+        assert!(!serde_json::to_string(&valid)
+            .unwrap()
+            .contains("private-marker"));
+        let missing = UsageReceipt::project(
+            2,
+            99,
+            150,
+            &serde_json::json!({"supported":true,"usage":{"credits":[]}}),
+        );
+        assert!(missing.balance.is_none() && !missing.newer_than(&valid));
+        let failed = UsageReceipt::project(
+            3,
+            90,
+            110,
+            &serde_json::json!({"supported":false,"reason":"private-marker","usage":{"balance":0}}),
+        );
+        assert_eq!(failed.reason.as_deref(), Some("query_failed"));
+        assert!(failed.balance.is_none() && failed.newer_than(&valid));
+    }
 
     #[test]
     fn flow_failures_expose_fixed_blockers_without_leaking_driver_codes() {

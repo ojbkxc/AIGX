@@ -335,3 +335,11 @@
 .pa-batch-result div { display: flex; gap: 6px; align-items: baseline; }
 .pa-batch-result dt { color: var(--text-muted); }
 .pa-batch-result dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+.pa-drag-grip { cursor: grab; touch-action: none; }
+.pa-drag-grip:active { cursor: grabbing; }
+
+.pa-provider-filter { position: relative; }
+.pa-provider-options { position: absolute; z-index: 4; margin: 0; padding: 12px; min-width: 200px; max-height: 320px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: var(--r-md); background: var(--card-bg); }
+.pa-provider-options label { display: block; padding: 4px 0; }
+.pa-local-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; padding: 8px 0; }

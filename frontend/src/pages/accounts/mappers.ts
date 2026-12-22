@@ -55,7 +55,7 @@ export function statusCounts<A extends Pick<Account, 'status'>>(accounts: readon
 }
 
 export function matchesAccount(
-  account: Pick<Account, 'provider' | 'status' | 'channel_id' | 'source_lock' | 'tenant_id' | 'label' | 'group'>,
+  account: Pick<Account, 'provider' | 'status' | 'channel_id' | 'source_lock' | 'tenant_id' | 'label' | 'group'> & Partial<Pick<Account, 'id'>>,
   filter: { provider?: string; status?: string; query?: string; group?: string },
 ): boolean {
   if (filter.provider && account.provider !== filter.provider) return false;
@@ -63,7 +63,7 @@ export function matchesAccount(
   if (filter.group && (account.group ?? '') !== filter.group) return false;
   const query = (filter.query ?? '').trim().toLowerCase();
   if (!query) return true;
-  return [account.label, account.group, account.channel_id, account.provider, account.tenant_id, account.source_lock.id, account.status]
+  return [account.id, account.label, account.group, account.channel_id, account.provider, account.tenant_id, account.source_lock.id, account.status]
     .some(value => typeof value === 'string' && value.toLowerCase().includes(query));
 }
 
@@ -165,6 +165,21 @@ export function moveWithinProviderGroup(
   const target = sameGroup[targetRow];
   [queue[index], queue[target]] = [queue[target], queue[index]];
   return queue;
+}
+
+/** Reinsert at a known provider-local anchor; keep other providers' queue slots unchanged. */
+export function moveToAccountAnchor(
+  accounts: readonly Pick<Account, 'id' | 'provider'>[], sourceId: string, targetId: string, after: boolean,
+): string[] | null {
+  if (sourceId === targetId) return null;
+  const source = accounts.find(row => row.id === sourceId);
+  if (!source || accounts.find(row => row.id === targetId)?.provider !== source.provider) return null;
+  const original = accounts.filter(row => row.provider === source.provider).map(row => row.id);
+  const moved = original.filter(id => id !== sourceId);
+  moved.splice(moved.indexOf(targetId) + Number(after), 0, sourceId);
+  if (moved.every((id, i) => id === original[i])) return null;
+  let index = 0;
+  return accounts.map(row => row.provider === source.provider ? moved[index++] : row.id);
 }
 
 /** 批量选择的全选语义：当前可见集合全部已选 → 全选态。 */

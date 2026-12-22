@@ -55,7 +55,14 @@ describe('PluginAccountsPage', () => {
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     expect(screen.getAllByText('CodeArts').length).toBeGreaterThan(0);
     // 提供商 select 过滤（照 A2A 工具条：全部（n）+ 每家（计数））
-    fireEvent.change(screen.getByLabelText('按提供商筛选'), { target: { value: 'WB' } });
+    const trigger = screen.getByRole('button', { name: '按提供商筛选' });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'WB' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索提供商' }), { target: { value: 'Code' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'CodeArts' }));
+    expect(document.querySelectorAll('tr[data-account-id]')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'CodeArts' }));
+    fireEvent.keyDown(trigger, { key: 'Escape' });
     await waitFor(() => expect(screen.queryAllByText('CodeArts')).toHaveLength(0));
     fireEvent.change(screen.getByLabelText('搜索账号'), { target: { value: 'nothing' } });
     expect(await screen.findByText('当前筛选条件下没有账号')).toBeTruthy();
@@ -69,6 +76,7 @@ describe('PluginAccountsPage', () => {
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('button', { name: /^已停用/ }));
     await waitFor(() => expect(screen.queryAllByText('WB')).toHaveLength(0));
+    expect(screen.getByRole('button', { name: /^已授权/ }).textContent).toContain('1');
     fireEvent.click(screen.getByRole('button', { name: /^全部/ }));
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     expect(api.listProviderAccounts).toHaveBeenCalledTimes(1);
@@ -95,6 +103,26 @@ describe('PluginAccountsPage', () => {
     expect(await screen.findByText(/^批量操作完成/)).toBeTruthy();
     // 批量后刷新列表
     expect(vi.mocked(api.listProviderAccounts).mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('selects all from zero, previews only eligible renewals, stops on an unconfirmed outcome', async () => {
+    const a = account(id(1), 'WB', 'active'), b = account(id(2), 'WB', 'active');
+    const later = account(id(3), 'WB', 'active'), skip = account(id(4), 'WB', 'disabled');
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [a, b, later, skip] });
+    vi.mocked(api.runAccountAction).mockResolvedValueOnce({ ...a, revision: 2, generation: 2, credential: { ...a.credential, version: 2 } })
+      .mockResolvedValueOnce(b);
+    render(<PluginAccountsPage />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选择当前显示的账号' }));
+    fireEvent.click(screen.getByRole('button', { name: '逐个续期' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/仅处理下列/).textContent).toContain('"skip":1');
+    expect(api.runAccountAction).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '逐个续期' }));
+    await waitFor(() => expect(screen.getByText(/后续.*个未执行/).textContent).toContain('"left":1'));
+    expect(vi.mocked(api.runAccountAction).mock.calls.map(([, item, action]) => [item.id, action])).toEqual([[a.id,'renew'], [b.id,'renew']]);
+    expect(api.batchAccounts).not.toHaveBeenCalled();
+    expect(screen.getByRole('link', { name:'签到中心' }).getAttribute('href')).toBe('/channels/checkins');
+    expect(screen.getByRole('link', { name:'定时任务与执行记录' }).getAttribute('href')).toBe('/scheduled-tasks');
   });
 
   it('shows disabled + error states without fabricating data', async () => {

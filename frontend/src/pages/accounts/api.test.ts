@@ -81,6 +81,16 @@ describe('label / reorder / batch api', () => {
     await expect(reorderAccounts(signal, [receipt.id])).resolves.toEqual([receipt]);
   });
 
+  it.each([
+    [], [{ id: 'foreign', ok: false, error: 'conflict' }],
+    [{ id: receipt.id, ok: 'true' }], [{ id: receipt.id, ok: true, account: { ...receipt, id: 'foreign' } }],
+    [{ id: receipt.id, ok: true, account: receipt }, { id: receipt.id, ok: false, error: 'conflict' }],
+  ].map(results => ({ results })))('rejects missing, foreign, duplicate or malformed batch receipts', async ({ results }) => {
+    vi.stubGlobal('fetch', vi.fn(() => ok({ results })));
+    await expect(batchAccounts(new AbortController().signal, 'disable', [{ id: receipt.id, expectedRevision: 3 }]))
+      .rejects.toThrow('Invalid batch receipt');
+  });
+
   it('batchAccounts maps per-item outcomes without throwing on partial failure', async () => {
     vi.stubGlobal('fetch', vi.fn(() => ok({
       results: [
@@ -89,7 +99,9 @@ describe('label / reorder / batch api', () => {
       ],
     })));
     const signal = new AbortController().signal;
-    const outcomes = await batchAccounts(signal, 'disable', [{ id: receipt.id, expectedRevision: 3 }]);
+    const outcomes = await batchAccounts(signal, 'disable', [
+      { id: receipt.id, expectedRevision: 3 }, { id: '00000000-0000-4000-8000-000000000002', expectedRevision: 2 },
+    ]);
     expect(outcomes).toHaveLength(2);
     expect(outcomes[0]).toMatchObject({ ok: true });
     expect(outcomes[1]).toEqual({ id: '00000000-0000-4000-8000-000000000002', ok: false, error: 'conflict' });

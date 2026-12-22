@@ -1860,14 +1860,18 @@ impl<'a> ProviderAccounts<'a> {
         input: LabelInput,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            input.label.is_some() || input.group.is_some(),
+            Refusal::Input
+        );
         let normalized = match input.label {
             Some(raw) => {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
-                    None
+                    Some(None)
                 } else {
                     anyhow::ensure!(valid_account_label(trimmed), Refusal::Input);
-                    Some(trimmed.to_owned())
+                    Some(Some(trimmed.to_owned()))
                 }
             }
             None => None,
@@ -1911,7 +1915,9 @@ impl<'a> ProviderAccounts<'a> {
                         && account.status != Status::Revoked,
                     Refusal::Conflict
                 );
-                account.label = normalized;
+                if let Some(label) = normalized {
+                    account.label = label;
+                }
                 if let Some(group) = normalized_group {
                     account.group = group;
                 }
