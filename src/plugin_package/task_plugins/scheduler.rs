@@ -298,18 +298,22 @@ pub(crate) async fn execute_action(
 
 /// One scheduler pass. Advances due jobs before spawning execution; returns
 /// the number of scheduled executions launched.
+///
+/// Runnability (plugin installed, approved and enabled) is resolved while
+/// building the due list so unrunnable jobs never occupy the dispatch window
+/// (queue starvation fix); it is re-checked per job right before the atomic
+/// claim because a plugin may be disabled during a pass.
 pub(crate) async fn worker_tick(
     tasks: &TaskStore,
     executor: Arc<dyn TaskExecutor>,
     now_ms: i64,
 ) -> anyhow::Result<usize> {
-    let due = tasks.list_due_jobs(now_ms)?;
+    let due = tasks.list_due_jobs(now_ms, |job| {
+        !is_job_running(&job.id) && resolve_enabled_plugin(tasks, &job.plugin_id).is_ok()
+    })?;
     let mut launched = 0usize;
     for job in due {
-        if is_job_running(&job.id) {
-            continue;
-        }
-        if resolve_enabled_plugin(tasks, &job.plugin_id).is_err() {
+        if is_job_running(&job.id) || resolve_enabled_plugin(tasks, &job.plugin_id).is_err() {
             continue;
         }
         let Some(claimed) = tasks.claim_due_job(&job.id, now_ms)? else {
@@ -660,5 +664,137 @@ export async function onSchedule(ctx) { return null; }
         assert!(fake.requests().is_empty());
         let unchanged = tasks.get_job_record(&job.id).unwrap().unwrap().view;
         assert_eq!(unchanged.next_run_at, Some(now - 1));
+    }
+
+    /// Regression: the dispatch window used to be "oldest 20 due jobs, then
+    /// drop unrunnable ones", so 20 due jobs whose plugin is not enabled
+    /// starved every later runnable job forever. The runnable jobs must be
+    /// listed (and therefore claimed) even when more than `LIST_DUE_LIMIT`
+    /// older, unrunnable jobs are due.
+    #[tokio::test]
+    async fn scheduled_tick_lists_runnable_job_behind_unrunnable_backlog() {
+        use crate::plugin_package::center::{
+            ApprovalRecord, Category, InstallRecord, PermissionSet, PluginState, SignatureState,
+            SourceSignatureFormat, VerificationState, VersionRecord,
+        };
+
+        let (_dir, tasks, plugin) = fixture();
+        let runnable = create_job(&tasks, &plugin);
+        let now = crate::clock::now_ms();
+
+        // 20+ older due jobs whose plugin only exists as a Disabled install.
+        let disabled_version = VersionRecord {
+            version: "1.0.0".to_string(),
+            package_kind: "wasm".to_string(),
+            category: Category::ScheduledTask,
+            source_id: "fixture-source".to_string(),
+            source_revision: 1,
+            snapshot_revision: 1,
+            catalog_sha256: "c".repeat(64),
+            archive_sha256: "d".repeat(64),
+            archive_bytes: 1,
+            module_sha256: "e".repeat(64),
+            module_bytes: 1,
+            signature_format: SourceSignatureFormat::DetachedZipSha256,
+            signature_state: SignatureState::Unsigned,
+            signature_detail: String::new(),
+            verification_state: VerificationState::Unsigned,
+            permissions: PermissionSet::default(),
+            permissions_digest: "f".repeat(64),
+            approval: ApprovalRecord {
+                approved_by: "fixture".to_string(),
+                approved_at_utc_ms: now,
+                revision: 1,
+                permissions_digest: "f".repeat(64),
+                archive_sha256: "d".repeat(64),
+                module_sha256: "e".repeat(64),
+                signature_format: SourceSignatureFormat::DetachedZipSha256,
+                signature_state: SignatureState::Unsigned,
+                permission_change_confirmed: false,
+                permission_change_from: None,
+            },
+            installed: true,
+            installed_at_utc_ms: Some(now),
+            last_activated_at_utc_ms: None,
+        };
+        let mut versions = BTreeMap::new();
+        versions.insert("1.0.0".to_string(), disabled_version);
+        let disabled_install = InstallRecord {
+            plugin_id: "fixture-task".to_string(),
+            revision: 1,
+            state: PluginState::Disabled,
+            active_version: Some("1.0.0".to_string()),
+            versions,
+        };
+        tasks
+            .file_store()
+            .mutate::<serde_json::Value, _>("plugin_center:v1", move |existing| {
+                let mut book = existing.unwrap();
+                let installs = book
+                    .get_mut("installs")
+                    .and_then(|value| value.as_object_mut())
+                    .expect("fixture book has installs map");
+                installs.insert(
+                    "fixture-task".to_string(),
+                    serde_json::to_value(disabled_install).unwrap(),
+                );
+                Ok(book)
+            })
+            .unwrap();
+
+        for index in 0..LIST_DUE_LIMIT + 1 {
+            tasks
+                .save_job(
+                    &plugin,
+                    JobUpsertInput {
+                        id: Some(format!("starved-{index:02}")),
+                        name: format!("排队任务 {index}"),
+                        cron_expression: "0 9 * * *".to_string(),
+                        timezone: "UTC".to_string(),
+                        timeout_seconds: 15,
+                        enabled: true,
+                        values: BTreeMap::new(),
+                        clear_secrets: Vec::new(),
+                    },
+                )
+                .unwrap();
+        }
+        let jobs = tasks.list_jobs().unwrap();
+        for job in &jobs {
+            let next_run_at = if job.id == runnable.id {
+                now - 1
+            } else {
+                now - 3_600_000
+            };
+            tasks
+                .file_store()
+                .mutate::<super::super::store::JobRecord, _>(
+                    &format!("plugin_task_job:v1:{}", job.id),
+                    move |existing| {
+                        let mut record = existing.unwrap();
+                        record.view.next_run_at = Some(next_run_at);
+                        Ok(record)
+                    },
+                )
+                .unwrap();
+        }
+
+        let due = tasks
+            .list_due_jobs(now, |job| {
+                !is_job_running(&job.id) && resolve_enabled_plugin(&tasks, &job.plugin_id).is_ok()
+            })
+            .unwrap();
+        assert_eq!(due.len(), 1, "runnable job must not be crowded out");
+        assert_eq!(due[0].id, runnable.id);
+
+        let fake = Arc::new(FakeExecutor::new(TaskExecutionOutcome::default()));
+        let launched = worker_tick(&tasks, as_executor(&fake), now).await.unwrap();
+        assert_eq!(launched, 1, "runnable job behind the backlog must launch");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            fake.requests().len(),
+            1,
+            "exactly the runnable job is dispatched"
+        );
     }
 }

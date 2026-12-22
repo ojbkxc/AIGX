@@ -34,6 +34,8 @@ use crate::storage::FileStore;
 const JOB_PREFIX: &str = "plugin_task_job:v1:";
 const RUN_PREFIX: &str = "plugin_task_run:v1:";
 const MAX_ERROR_CHARS: usize = 16_000;
+/// Per-tick dispatch window. The due list is filtered to runnable jobs before
+/// this cap, so a backlog of unrunnable jobs can never exhaust the window.
 const LIST_DUE_LIMIT: usize = 20;
 
 static RUN_SEQ: AtomicI64 = AtomicI64::new(0);
@@ -297,7 +299,6 @@ impl TaskStore {
             let last_status = previous.and_then(|rec| rec.view.last_status.clone());
             let last_duration_ms = previous.and_then(|rec| rec.view.last_duration_ms);
             let last_error = previous.and_then(|rec| rec.view.last_error.clone());
-            let last_failure_code = previous.and_then(|rec| rec.view.last_failure_code.clone());
             Ok(JobRecord {
                 view: TaskJobView {
                     id: job_id.clone(),
@@ -306,7 +307,6 @@ impl TaskStore {
                     cron_expression: cron_for,
                     timezone: timezone_for,
                     timeout_seconds,
-                    proxy_id: String::new(),
                     enabled,
                     values: plain,
                     saved_secrets,
@@ -316,7 +316,6 @@ impl TaskStore {
                     last_status,
                     last_duration_ms,
                     last_error,
-                    last_failure_code,
                     created_at,
                     updated_at: now,
                 },
@@ -407,7 +406,6 @@ impl TaskStore {
                 cron_expression: record.view.cron_expression,
                 timezone: record.view.timezone,
                 timeout_seconds: record.view.timeout_seconds,
-                proxy_id: String::new(),
                 enabled: false,
                 values: record.view.values,
                 saved_secrets: BTreeMap::new(),
@@ -417,7 +415,6 @@ impl TaskStore {
                 last_status: None,
                 last_duration_ms: None,
                 last_error: None,
-                last_failure_code: None,
                 created_at: now,
                 updated_at: now,
             },
@@ -474,7 +471,6 @@ impl TaskStore {
                 record.view.last_status = Some("running".to_string());
                 record.view.last_duration_ms = None;
                 record.view.last_error = None;
-                record.view.last_failure_code = None;
                 record.view.updated_at = now;
                 Ok(record)
             });
@@ -537,7 +533,6 @@ impl TaskStore {
         let trigger = trigger_type.to_string();
         let status_owned = status.to_string();
         let error_for_job = truncated_error;
-        let failure_for_job = failure_code.map(str::to_string);
         let patch = status_patch.cloned();
         let storage = new_storage.cloned();
         let updated = self
@@ -550,7 +545,6 @@ impl TaskStore {
                     record.view.last_status = Some(status_owned);
                     record.view.last_duration_ms = Some(duration_ms);
                     record.view.last_error = error_for_job;
-                    record.view.last_failure_code = failure_for_job;
                 }
                 if let Some(patch) = &patch {
                     for (field, value) in patch {
@@ -619,11 +613,24 @@ impl TaskStore {
         Ok(runs)
     }
 
-    pub(crate) fn list_due_jobs(&self, now_ms: i64) -> anyhow::Result<Vec<TaskJobView>> {
+    /// Due jobs whose plugin passes `runnable`, oldest `next_run_at` first,
+    /// capped at [`LIST_DUE_LIMIT`].
+    ///
+    /// The runnable filter must be applied *before* the cap: otherwise a batch
+    /// of oldest jobs whose plugin is disabled/unapproved would fill the window
+    /// every tick and starve every later, runnable job forever. The scheduler
+    /// re-checks runnability right before claiming so a concurrent disable
+    /// between listing and claiming cannot run a job (queue starvation fix).
+    pub(crate) fn list_due_jobs(
+        &self,
+        now_ms: i64,
+        runnable: impl Fn(&TaskJobView) -> bool,
+    ) -> anyhow::Result<Vec<TaskJobView>> {
         let mut due: Vec<TaskJobView> = self
             .list_jobs()?
             .into_iter()
             .filter(|job| job.enabled && job.next_run_at.is_some_and(|at| at <= now_ms))
+            .filter(|job| runnable(job))
             .collect();
         due.sort_by_key(|job| job.next_run_at);
         due.truncate(LIST_DUE_LIMIT);
@@ -706,7 +713,6 @@ impl TaskStore {
                 let mut dirty = false;
                 if record.view.last_status.as_deref() == Some("running") {
                     record.view.last_status = Some("uncertain".to_string());
-                    record.view.last_failure_code = Some("interrupted".to_string());
                     if record.view.last_error.is_none() {
                         record.view.last_error = Some(INTERRUPTED_MESSAGE.to_string());
                     }
