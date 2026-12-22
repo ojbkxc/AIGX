@@ -675,6 +675,52 @@ export async function onSchedule(ctx) { return null; }
         assert_eq!(unchanged.next_run_at, Some(now - 1));
     }
 
+    /// A plugin-book JSON with only `fixture-task@1.0.0` installed in the
+    /// given state, shaped exactly like `center::Book` (the center opens
+    /// stores in `.mutate_with_writes` mode). `Book::new()` can never see an
+    /// existing book through a plain `.mutate`, so the disabled install has
+    /// to be written here.
+    fn seed_plugin_book(
+        tasks: &TaskStore,
+        state: &str,
+        disabled_version: super::super::center::VersionRecord,
+    ) {
+        let mut versions = serde_json::Map::new();
+        versions.insert(
+            "1.0.0".to_string(),
+            serde_json::to_value(disabled_version).unwrap(),
+        );
+        let mut installs = serde_json::Map::new();
+        installs.insert(
+            "fixture-task".to_string(),
+            serde_json::json!({
+                "plugin_id": "fixture-task",
+                "revision": 1,
+                "state": state,
+                "active_version": "1.0.0",
+                "versions": versions,
+            }),
+        );
+        let book = serde_json::json!({
+            "schema": 1,
+            "instance_id": "00000000-0000-4000-8000-000000000001",
+            "sources": {},
+            "snapshots": {},
+            "previews": {},
+            "installs": installs,
+            "audit_seq": 0,
+            "audit": [],
+        });
+        tasks
+            .file_store()
+            .mutate_with_writes::<serde_json::Value, _>("plugin_center:v1", move |_| {
+                // The runnable filter must discover the existing (disabled)
+                // installs through the same typed path the center uses.
+                Ok((book.clone(), Vec::new()))
+            })
+            .unwrap();
+    }
+
     /// Regression: the dispatch window used to be "oldest 20 due jobs, then
     /// drop unrunnable ones", so 20 due jobs whose plugin is not enabled
     /// starved every later runnable job forever. The runnable jobs must be
@@ -683,8 +729,8 @@ export async function onSchedule(ctx) { return null; }
     #[tokio::test]
     async fn scheduled_tick_lists_runnable_job_behind_unrunnable_backlog() {
         use crate::plugin_package::center::{
-            ApprovalRecord, Category, InstallRecord, PermissionSet, PluginState, SignatureState,
-            SourceSignatureFormat, VerificationState, VersionRecord,
+            ApprovalRecord, Category, PermissionSet, SignatureState, SourceSignatureFormat,
+            VerificationState, VersionRecord,
         };
 
         let (_dir, tasks, plugin) = fixture();
@@ -726,30 +772,7 @@ export async function onSchedule(ctx) { return null; }
             installed_at_utc_ms: Some(now),
             last_activated_at_utc_ms: None,
         };
-        let mut versions = BTreeMap::new();
-        versions.insert("1.0.0".to_string(), disabled_version);
-        let disabled_install = InstallRecord {
-            plugin_id: "fixture-task".to_string(),
-            revision: 1,
-            state: PluginState::Disabled,
-            active_version: Some("1.0.0".to_string()),
-            versions,
-        };
-        tasks
-            .file_store()
-            .mutate::<serde_json::Value, _>("plugin_center:v1", move |existing| {
-                let mut book = existing.unwrap();
-                let installs = book
-                    .get_mut("installs")
-                    .and_then(|value| value.as_object_mut())
-                    .expect("fixture book has installs map");
-                installs.insert(
-                    "fixture-task".to_string(),
-                    serde_json::to_value(disabled_install).unwrap(),
-                );
-                Ok(book)
-            })
-            .unwrap();
+        seed_plugin_book(&tasks, "disabled", disabled_version);
 
         for index in 0..DUE_BACKLOG_JOBS {
             tasks
@@ -793,6 +816,16 @@ export async function onSchedule(ctx) { return null; }
                 !is_job_running(&job.id) && resolve_enabled_plugin(&tasks, &job.plugin_id).is_ok()
             })
             .unwrap();
+        // Precondition: the 21 starved jobs really are due and their plugin
+        // really fails to resolve — otherwise the starvation scenario is not
+        // set up and the assertion below would pass vacuously.
+        assert!(
+            resolve_enabled_plugin(&tasks, "fixture-task").is_err(),
+            "disabled fixture install must not resolve"
+        );
+        let all_due = tasks.list_due_jobs(now, |_| true).unwrap();
+        assert_eq!(all_due.len(), DUE_BACKLOG_JOBS, "backlog is due");
+
         assert_eq!(due.len(), 1, "runnable job must not be crowded out");
         assert_eq!(due[0].id, runnable.id);
 
