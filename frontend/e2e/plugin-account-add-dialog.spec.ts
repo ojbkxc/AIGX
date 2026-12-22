@@ -88,6 +88,8 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
   await expect(kiro.locator('.pa-card-logo img')).toHaveAttribute('src', '/providers/kiro.svg');
   await expect(kiro.locator('.pa-card-meta')).toContainText('还没有账号');
   await expect(kiro.locator('.pa-card-meta')).toContainText('无已记录的原包来源');
+  // 232px 卡片网格在窄屏也不横向溢出
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   // 第 2 步：ProviderMark + 「添加 {name} 账号」标题
   await codearts.click();

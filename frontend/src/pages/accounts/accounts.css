@@ -252,7 +252,7 @@
 .pa-pick { display: grid; gap: 12px; }
 .pa-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
   gap: 8px;
   margin: 0;
   padding: 0;
