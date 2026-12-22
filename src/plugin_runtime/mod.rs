@@ -44,7 +44,6 @@ mod manifest_declarations;
 pub mod policy;
 mod provider_checkin_evidence;
 pub mod registry;
-pub(crate) mod route_dispatch_guard;
 pub mod supervisor;
 pub mod task;
 #[cfg(feature = "sqlite-kv")]
