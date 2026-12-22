@@ -14,7 +14,15 @@ import {
   runtimeTone,
 } from './managePanes';
 import { ResourceStatus, Segmented } from './ManageShared';
-import type { TaskJob, TaskPlugin } from '../../../api/taskPlugins';
+import {
+  listTaskJobRuns,
+  patchTaskJob,
+  runTaskJob,
+  stopTaskJob,
+  type TaskJob,
+  type TaskJobRun,
+  type TaskPlugin,
+} from '../../../api/taskPlugins';
 import { useScheduledData } from './useManageData';
 import './managePanes.css';
 
@@ -40,6 +48,83 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
   const { plugins, jobs, loading } = useScheduledData(reload + reloadToken);
   const [runtime, setRuntime] = useState<'all' | 'ready' | 'not-ready'>('all');
   const [enabled, setEnabled] = useState<'all' | 'enabled' | 'disabled'>('all');
+  const [jobBusy, setJobBusy] = useState<string | null>(null);
+  const [jobNotice, setJobNotice] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
+  const [openRunsId, setOpenRunsId] = useState<string | null>(null);
+  const [runsByJob, setRunsByJob] = useState<Record<string, TaskJobRun[]>>({});
+  const [runsLoadingId, setRunsLoadingId] = useState<string | null>(null);
+
+  const handleRunJob = (job: TaskJob) => {
+    if (jobBusy) return;
+    setJobBusy(`run:${job.id}`);
+    setJobNotice(null);
+    runTaskJob(job.id).then(
+      (res) => {
+        const label = res.outcome.uncertain
+          ? 'uncertain'
+          : res.outcome.success
+            ? 'success'
+            : (res.outcome.error || 'failed');
+        setJobNotice({
+          tone: res.outcome.success && !res.outcome.uncertain ? 'status' : 'alert',
+          text: t('已执行任务「{{name}}」：{{status}}', { name: job.name, status: label }),
+        });
+        setReload((n) => n + 1);
+      },
+      () => {
+        setJobNotice({ tone: 'alert', text: t('执行任务失败：{{name}}', { name: job.name }) });
+      },
+    ).finally(() => setJobBusy(null));
+  };
+
+  const handleStopJob = (job: TaskJob) => {
+    if (jobBusy) return;
+    setJobBusy(`stop:${job.id}`);
+    setJobNotice(null);
+    stopTaskJob(job.id).then(
+      () => {
+        setJobNotice({ tone: 'status', text: t('已请求停止任务：{{name}}', { name: job.name }) });
+        setReload((n) => n + 1);
+      },
+      () => {
+        setJobNotice({ tone: 'alert', text: t('停止任务失败：{{name}}', { name: job.name }) });
+      },
+    ).finally(() => setJobBusy(null));
+  };
+
+  const handleToggleJob = (job: TaskJob) => {
+    if (jobBusy) return;
+    setJobBusy(`toggle:${job.id}`);
+    setJobNotice(null);
+    patchTaskJob(job.id, { enabled: !job.enabled }).then(
+      () => {
+        setJobNotice({
+          tone: 'status',
+          text: job.enabled
+            ? t('已停用任务：{{name}}', { name: job.name })
+            : t('已启用任务：{{name}}', { name: job.name }),
+        });
+        setReload((n) => n + 1);
+      },
+      () => {
+        setJobNotice({ tone: 'alert', text: t('更新任务状态失败：{{name}}', { name: job.name }) });
+      },
+    ).finally(() => setJobBusy(null));
+  };
+
+  const handleToggleRuns = (job: TaskJob) => {
+    if (openRunsId === job.id) {
+      setOpenRunsId(null);
+      return;
+    }
+    setOpenRunsId(job.id);
+    setRunsLoadingId(job.id);
+    const controller = new AbortController();
+    listTaskJobRuns(job.id, 10, controller.signal).then(
+      (runs) => setRunsByJob((prev) => ({ ...prev, [job.id]: runs })),
+      () => setJobNotice({ tone: 'alert', text: t('读取运行记录失败：{{name}}', { name: job.name }) }),
+    ).finally(() => setRunsLoadingId((curr) => (curr === job.id ? null : curr)));
+  };
 
   useEffect(() => {
     if (!onCountChange) return;
@@ -140,6 +225,11 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
 
       <section className="manage-section" aria-label={t('任务实例')}>
         <h3>{t('任务实例')}</h3>
+        {jobNotice && (
+          <p role={jobNotice.tone} className={jobNotice.tone === 'alert' ? 'manage-row-alert' : 'manage-row-meta'}>
+            {jobNotice.text}
+          </p>
+        )}
         <ResourceStatus label={t('任务实例')} resource={jobs} />
         {jobs.kind === 'ready' && (jobRows.length === 0 ? (
           <p className="manage-empty">{t('暂无任务实例。')}</p>
@@ -169,6 +259,62 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
                   {job.lastDurationMs != null && ` · ${job.lastDurationMs} ms`}
                 </p>
                 {job.lastError && <p className="manage-row-alert" role="alert">{t('上次错误：')}{job.lastError}</p>}
+                <div className="manage-row-actions">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    loading={jobBusy === `run:${job.id}`}
+                    disabled={jobBusy !== null && jobBusy !== `run:${job.id}`}
+                    onClick={() => handleRunJob(job)}
+                  >
+                    {t('立即运行')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    loading={jobBusy === `stop:${job.id}`}
+                    disabled={jobBusy !== null && jobBusy !== `stop:${job.id}`}
+                    onClick={() => handleStopJob(job)}
+                  >
+                    {t('停止')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    loading={jobBusy === `toggle:${job.id}`}
+                    disabled={jobBusy !== null && jobBusy !== `toggle:${job.id}`}
+                    onClick={() => handleToggleJob(job)}
+                  >
+                    {job.enabled ? t('停用') : t('启用')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => handleToggleRuns(job)}
+                  >
+                    {openRunsId === job.id ? t('收起记录') : t('运行记录')}
+                  </Button>
+                </div>
+                {openRunsId === job.id && (
+                  <div className="manage-row-meta" role="region" aria-label={t('运行记录')}>
+                    {runsLoadingId === job.id ? (
+                      <span>{t('加载中…')}</span>
+                    ) : (runsByJob[job.id] ?? []).length === 0 ? (
+                      <span>{t('暂无运行记录。')}</span>
+                    ) : (
+                      <ul className="manage-list">
+                        {(runsByJob[job.id] ?? []).map((run) => (
+                          <li key={run.id} className="manage-row-meta">
+                            <Badge tone={jobStatusTone(run.status)}>{run.status}</Badge>
+                            {' · '}{fmt(run.startedAt)}
+                            {run.durationMs != null && ` · ${run.durationMs} ms`}
+                            {run.error && <span className="manage-row-alert"> · {run.error}</span>}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
               </li>
             ))}
           </ul>

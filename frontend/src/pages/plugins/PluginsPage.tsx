@@ -72,7 +72,7 @@ export type ProvidersFilter = {
   officialOnly: boolean;
 };
 
-export type DialogsState = null | { kind: 'detail'; row: PluginRow } | { kind: 'sources' } | { kind: 'more' };
+export type DialogsState = null | { kind: 'detail'; row: PluginRow } | { kind: 'sources' } | { kind: 'upload' } | { kind: 'more' };
 
 const DEFAULT_FILTER: ProvidersFilter = { ecosystem: 'all', tier: 'all', installed: 'all', officialOnly: false };
 
@@ -481,6 +481,7 @@ export function PluginsPage(): JSX.Element {
               setSelectedIds(new Set());
             }}
             onSources={() => setDialog({ kind: 'sources' })}
+            onUpload={() => setDialog({ kind: 'upload' })}
             onRefresh={handleRefresh}
             onCheckUpdates={handleCheckUpdates}
             onMore={() => setDialog({ kind: 'more' })}

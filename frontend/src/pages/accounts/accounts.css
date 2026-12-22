@@ -13,6 +13,11 @@
 .pa-toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .pa-toolbar-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
 
+.pa-usage-panel { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r-md); background: var(--surface-2); font-size: 13px; }
+.pa-usage-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.pa-usage-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.pa-usage-item strong { font-weight: 600; }
+.pa-usage-item code { font-size: 12px; opacity: 0.8; }
 .pa-notice:empty { display: none; }
 .pa-notice {
   padding: 8px 12px;

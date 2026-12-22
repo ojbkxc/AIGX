@@ -5,6 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   listPluginSources: vi.fn(),
   listPluginInstalls: vi.fn(),
+  listLocalCollectors: vi.fn(),
+  previewLocalCollector: vi.fn(),
+  scanLocalCollector: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -23,6 +26,12 @@ vi.mock('../../../api/pluginCenter', async (importOriginal) => {
     listPluginInstalls: mocks.listPluginInstalls,
   };
 });
+
+vi.mock('../../../api/localCollectors', () => ({
+  listLocalCollectors: mocks.listLocalCollectors,
+  previewLocalCollector: mocks.previewLocalCollector,
+  scanLocalCollector: mocks.scanLocalCollector,
+}));
 
 import CollectorsPane from './CollectorsPane';
 
@@ -59,7 +68,7 @@ const renderPane = (query?: string) => render(
 );
 
 describe('CollectorsPane', () => {
-  it('lists local collectors only, disables run with an explicit reason', async () => {
+  it('lists local collectors only, disables run when runtime API is unavailable', async () => {
     mocks.listPluginSources.mockResolvedValue([
       source('official', [
         { id: 'collector-one', name: 'Collector One', category: 'local_collector', versions: ['0.1.0'] },
@@ -67,19 +76,82 @@ describe('CollectorsPane', () => {
       ]),
     ]);
     mocks.listPluginInstalls.mockResolvedValue([install('collector-one', '0.1.0', true)]);
+    mocks.listLocalCollectors.mockRejectedValue(Object.assign(new Error('off'), { status: 503 }));
     renderPane();
 
     expect(await screen.findByText('Collector One')).toBeTruthy();
     expect(screen.queryByText('Provider X')).toBeNull();
-    expect(screen.getByText('采集运行不可用')).toBeTruthy();
+    expect(await screen.findByText('采集运行不可用')).toBeTruthy();
     expect(screen.getByText('已启用（配置）')).toBeTruthy();
     const row = screen.getByText('Collector One').closest('li')!;
     expect(within(row).getByText('本地')).toBeTruthy();
 
     const run = screen.getByRole('button', { name: '运行采集' });
     expect((run as HTMLButtonElement).disabled).toBe(true);
-    expect(run.getAttribute('title')).toBe('AIGX 没有采集运行接口，无法启动采集');
     expect(screen.getByText('不可用：无采集运行接口')).toBeTruthy();
+  });
+
+  it('enables scan and preview when a collector runner is ready', async () => {
+    mocks.listPluginSources.mockResolvedValue([
+      source('official', [
+        { id: 'collector-one', name: 'Collector One', category: 'local_collector', versions: ['0.1.0'] },
+      ]),
+    ]);
+    mocks.listPluginInstalls.mockResolvedValue([install('collector-one', '0.1.0', true)]);
+    mocks.listLocalCollectors.mockResolvedValue({
+      storage_available: true,
+      collectors: [{
+        plugin_id: 'collector-one',
+        state: 'enabled',
+        active_version: '0.1.0',
+        revision: 1,
+        runner_attached: true,
+        runtime_authorized: true,
+        runner_version: '0.1.0',
+        last_scan_at_ms: null,
+        last_item_count: 0,
+        total_scans: 0,
+        total_items: 0,
+        last_has_more: false,
+        last_error: null,
+        last_info: null,
+      }],
+    });
+    mocks.scanLocalCollector.mockResolvedValue({
+      plugin_id: 'collector-one',
+      version: '0.1.0',
+      generation: 1,
+      scanned_items: 7,
+      has_more: false,
+      file_updates_count: 1,
+      result: { items: [] },
+      summary: {
+        last_scan_at_ms: 1_700_000_000_000,
+        last_item_count: 7,
+        total_scans: 1,
+        total_items: 7,
+        last_has_more: false,
+        last_error: null,
+      },
+    });
+    mocks.previewLocalCollector.mockResolvedValue({
+      plugin_id: 'collector-one',
+      version: '0.1.0',
+      generation: 1,
+      preview: { sample: [{ model: 'demo' }] },
+    });
+    renderPane();
+
+    expect(await screen.findByText('运行器已就绪')).toBeTruthy();
+    const run = screen.getByRole('button', { name: '运行采集' }) as HTMLButtonElement;
+    expect(run.disabled).toBe(false);
+    fireEvent.click(run);
+    expect(await screen.findByText(/扫描完成：本次采集 7 条记录/)).toBeTruthy();
+    expect(mocks.scanLocalCollector).toHaveBeenCalledWith('collector-one', {}, expect.anything());
+
+    fireEvent.click(screen.getByRole('button', { name: '预览' }));
+    expect(await screen.findByText(/预览成功（v0.1.0）/)).toBeTruthy();
+    expect(mocks.previewLocalCollector).toHaveBeenCalledWith('collector-one', 20, expect.anything());
   });
 
   it('uses the collector identity for its mark without implying that it can run', async () => {
@@ -88,6 +160,7 @@ describe('CollectorsPane', () => {
       { id: 'my-collector', name: 'Gemini', category: 'local_collector', versions: [] },
     ])]);
     mocks.listPluginInstalls.mockResolvedValue([]);
+    mocks.listLocalCollectors.mockRejectedValue(Object.assign(new Error('off'), { status: 503 }));
     renderPane();
     const known = (await screen.findByText('CLI usage')).closest('li')!;
     expect(known.querySelector('img')?.getAttribute('src')).toBe('/providers/gemini-cli.svg');
@@ -105,6 +178,7 @@ describe('CollectorsPane', () => {
       ]),
     ]);
     mocks.listPluginInstalls.mockResolvedValue([install('collector-a', '0.1.0', false)]);
+    mocks.listLocalCollectors.mockResolvedValue({ storage_available: true, collectors: [] });
     renderPane();
 
     expect(await screen.findByText('Alpha Collector')).toBeTruthy();
@@ -118,6 +192,7 @@ describe('CollectorsPane', () => {
       source('official', [{ id: 'collector-a', name: 'Alpha Collector', category: 'local_collector', versions: ['0.1.0'] }]),
     ]);
     mocks.listPluginInstalls.mockRejectedValue(Object.assign(new Error('off'), { status: 503 }));
+    mocks.listLocalCollectors.mockResolvedValue({ storage_available: true, collectors: [] });
     renderPane();
 
     expect(await screen.findByText('Alpha Collector')).toBeTruthy();
@@ -133,6 +208,7 @@ describe('CollectorsPane', () => {
       ]),
     ]);
     mocks.listPluginInstalls.mockResolvedValue([]);
+    mocks.listLocalCollectors.mockResolvedValue({ storage_available: true, collectors: [] });
     renderPane('beta');
 
     expect(await screen.findByText('Beta Collector')).toBeTruthy();

@@ -44,6 +44,7 @@ export interface PluginsToolbarProps {
   selecting?: boolean;
   onToggleSelecting?: () => void;
   onSources: () => void;
+  onUpload?: () => void;
   onRefresh: () => void;
   onCheckUpdates: () => void;
   onMore: () => void;
@@ -52,7 +53,7 @@ export interface PluginsToolbarProps {
 export function PluginsToolbar({
   rail, count, query, onQuery, sort, onSort, view, onView, loading, checkingUpdates = false, magpieRefreshing,
   showSortAndView = true, hasDownloads = false, hasStars = false, hasDistinctUpdated = false,
-  canBatch = false, selecting = false, onToggleSelecting, onSources, onRefresh, onCheckUpdates, onMore,
+  canBatch = false, selecting = false, onToggleSelecting, onSources, onUpload, onRefresh, onCheckUpdates, onMore,
 }: PluginsToolbarProps): JSX.Element {
   const { t } = useTranslation();
 
@@ -75,6 +76,11 @@ export function PluginsToolbar({
           <Button variant="outline" size="sm" onClick={onSources}>
             {t('插件源')}
           </Button>
+          {onUpload && (
+            <Button variant="outline" size="sm" onClick={onUpload}>
+              {t('本地包 / 导入')}
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"

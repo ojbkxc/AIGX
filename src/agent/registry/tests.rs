@@ -472,6 +472,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "Magpie 社区目录只读快照与刷新（AIGX 尚无脚本宿主，不能安装/启用）：仅管理员插件页展示，不开放给 AI 运维",
         ),
         (
+            "/api/plugins/collectors",
+            "本地用量采集插件列表、元信息、预览与手动扫描执行：仅管理员触发，不开放给 AI 运维",
+        ),
+        (
             "/api/plugins/scripts/installed",
             "已安装脚本清单只读诊断（仅管理员 UI/运维排查，不开放给运维代理）",
         ),

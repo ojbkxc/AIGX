@@ -1,9 +1,15 @@
 import PluginIcon from '../../../components/plugins/PluginIcon';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Badge, Button } from '../../../components/ui';
 import type { PluginInstall, PluginSource } from '../../../api/pluginCenter';
+import {
+  listLocalCollectors,
+  previewLocalCollector,
+  scanLocalCollector,
+  type LocalCollectorRuntime,
+} from '../../../api/localCollectors';
 import {
   collectorEntries,
   installedCollectorVersions,
@@ -44,11 +50,22 @@ const INSTALL_LABEL: Record<ManageInstallFilter, string> = {
   uninstalled: '未安装',
 };
 
+type RuntimeLoad =
+  | { kind: 'loading' }
+  | { kind: 'ready'; storageAvailable: boolean; byId: Map<string, LocalCollectorRuntime> }
+  | { kind: 'unavailable' };
+
+type RowActionResult = {
+  tone: 'status' | 'alert';
+  text: string;
+  detail?: string;
+};
+
 /**
- * 插件页「用量采集」rail（A2A plugins-collectors-pane 同构，诚实降级）。
- *
- * AIGX 没有 `/api/local-collectors` / `/api/client-collectors`：**只**列本地采集器目录条目与
- * 安装状态；「运行」「远端 scope」一律禁用并给出原因（不伪造能跑、不显示采集用量）。
+ * 插件页「用量采集」rail：
+ * 展示本地采集器目录、安装状态以及 `/api/plugins/collectors` 返回的真实运行器状态。
+ * 当采集器已启用并附着运行器时，可直接执行 `collector.preview` / `collector.scan`；
+ * 当后端接口不可用（503/404）或运行器未就绪时，诚实禁用并给出原因。
  */
 export default function CollectorsPane({
   query,
@@ -57,7 +74,7 @@ export default function CollectorsPane({
   sharedSources,
   sharedInstalls,
 }: CollectorsPaneProps): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [reload, setReload] = useState(0);
   const useShared = sharedSources !== undefined && sharedInstalls !== undefined;
   const fetched = useCollectorsData(reload + reloadToken, !useShared);
@@ -73,6 +90,27 @@ export default function CollectorsPane({
   );
   const [source, setSource] = useState<ManageSourceBucket>('all');
   const [install, setInstall] = useState<ManageInstallFilter>('all');
+  const [runtime, setRuntime] = useState<RuntimeLoad>({ kind: 'loading' });
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [rowFeedback, setRowFeedback] = useState<Record<string, RowActionResult>>({});
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    listLocalCollectors(controller.signal).then(
+      (res) => {
+        if (!active) return;
+        const byId = new Map<string, LocalCollectorRuntime>();
+        for (const item of res.collectors) byId.set(item.plugin_id, item);
+        setRuntime({ kind: 'ready', storageAvailable: res.storage_available, byId });
+      },
+      () => {
+        if (!active) return;
+        setRuntime({ kind: 'unavailable' });
+      },
+    );
+    return () => { active = false; controller.abort(); };
+  }, [reload, reloadToken]);
 
   const allRows = useMemo(() => {
     const hasInstalls = installs.kind === 'ready';
@@ -82,15 +120,120 @@ export default function CollectorsPane({
   const sourceCounts = useMemo(() => countCollectorSourceBuckets(allRows), [allRows]);
   const rows = useMemo(() => filterCollectorRows(allRows, { query, source, install }), [allRows, query, source, install]);
   const installedCount = allRows.filter((row) => row.installed === true).length;
+  const readyRunnerCount = runtime.kind === 'ready'
+    ? [...runtime.byId.values()].filter((r) => r.runtime_authorized).length
+    : 0;
+
+  const fmtTime = (ms: number | null | undefined) => (
+    ms == null ? '—' : new Date(ms).toLocaleString(i18n?.language)
+  );
+
+  const handleScan = (pluginId: string) => {
+    if (busyKey) return;
+    setBusyKey(`scan:${pluginId}`);
+    setRowFeedback((prev) => {
+      const next = { ...prev };
+      delete next[pluginId];
+      return next;
+    });
+    const controller = new AbortController();
+    scanLocalCollector(pluginId, {}, controller.signal).then(
+      (res) => {
+        setRowFeedback((prev) => ({
+          ...prev,
+          [pluginId]: {
+            tone: 'status',
+            text: t('扫描完成：本次采集 {{count}} 条记录{{more}}', {
+              count: res.scanned_items,
+              more: res.has_more ? t('（仍有后续数据）') : '',
+            }),
+          },
+        }));
+        setRuntime((prev) => {
+          if (prev.kind !== 'ready') return prev;
+          const nextMap = new Map(prev.byId);
+          const existing = nextMap.get(pluginId);
+          if (existing) {
+            nextMap.set(pluginId, {
+              ...existing,
+              last_scan_at_ms: res.summary.last_scan_at_ms,
+              last_item_count: res.summary.last_item_count,
+              total_scans: res.summary.total_scans,
+              total_items: res.summary.total_items,
+              last_has_more: res.summary.last_has_more,
+              last_error: res.summary.last_error,
+            });
+          }
+          return { ...prev, byId: nextMap };
+        });
+      },
+      (error: unknown) => {
+        const status = typeof error === 'object' && error !== null && 'status' in error
+          ? Number((error as { status?: unknown }).status)
+          : NaN;
+        setRowFeedback((prev) => ({
+          ...prev,
+          [pluginId]: {
+            tone: 'alert',
+            text: status === 409
+              ? t('该采集器正在扫描中，请稍后再试。')
+              : status === 503
+                ? t('采集运行器未就绪，无法执行扫描。')
+                : t('采集扫描失败，请检查插件状态与日志。'),
+          },
+        }));
+      },
+    ).finally(() => setBusyKey(null));
+  };
+
+  const handlePreview = (pluginId: string) => {
+    if (busyKey) return;
+    setBusyKey(`preview:${pluginId}`);
+    setRowFeedback((prev) => {
+      const next = { ...prev };
+      delete next[pluginId];
+      return next;
+    });
+    const controller = new AbortController();
+    previewLocalCollector(pluginId, 20, controller.signal).then(
+      (res) => {
+        const text = JSON.stringify(res.preview, null, 2);
+        setRowFeedback((prev) => ({
+          ...prev,
+          [pluginId]: {
+            tone: 'status',
+            text: t('预览成功（v{{version}}），未推进扫描游标。', { version: res.version || '—' }),
+            detail: text.length > 1800 ? `${text.slice(0, 1800)}…` : text,
+          },
+        }));
+      },
+      (error: unknown) => {
+        const status = typeof error === 'object' && error !== null && 'status' in error
+          ? Number((error as { status?: unknown }).status)
+          : NaN;
+        setRowFeedback((prev) => ({
+          ...prev,
+          [pluginId]: {
+            tone: 'alert',
+            text: status === 503
+              ? t('采集运行器未就绪，无法预览。')
+              : t('采集预览失败，请检查插件状态。'),
+          },
+        }));
+      },
+    ).finally(() => setBusyKey(null));
+  };
 
   return (
     <div className="manage-pane" data-testid="collectors-pane">
-      <div role="status" className="manage-notice">
-        <strong>{t('采集运行不可用')}</strong>
-        <p className="manage-row-meta">
-          {t('AIGX 没有采集运行接口（/api/local-collectors 或 /api/client-collectors），只展示本地采集器目录条目与安装状态；无法启动采集、切换本地/远端 scope 或显示采集用量。')}
-        </p>
-      </div>
+      {runtime.kind === 'unavailable' && (
+        <div role="status" className="manage-notice">
+          <strong>{t('采集运行不可用')}</strong>
+          <p className="manage-row-meta">
+            {t('当前部署未启用本地采集运行接口（/api/plugins/collectors），只展示目录条目与安装状态；无法启动扫描或预览。')}
+          </p>
+        </div>
+      )}
 
       <div className="manage-filters">
         <Segmented<ManageSourceBucket>
@@ -119,7 +262,13 @@ export default function CollectorsPane({
       <div className="manage-summary" aria-label={t('采集器汇总')}>
         <Badge tone="neutral">{t('采集器 {{count}}', { count: allRows.length })}</Badge>
         <Badge tone={installedCount > 0 ? 'success' : 'neutral'}>{t('已安装 {{count}}', { count: installedCount })}</Badge>
-        <Badge tone="warning">{t('采集运行未提供')}</Badge>
+        {runtime.kind === 'ready' ? (
+          <Badge tone={readyRunnerCount > 0 ? 'success' : 'warning'}>
+            {t('运行器已就绪 {{ready}} / {{total}}', { ready: readyRunnerCount, total: installedCount })}
+          </Badge>
+        ) : runtime.kind === 'unavailable' ? (
+          <Badge tone="warning">{t('采集运行未提供')}</Badge>
+        ) : null}
       </div>
 
       <ResourceStatus label={t('插件源')} resource={sources} />
@@ -132,12 +281,22 @@ export default function CollectorsPane({
         ) : (
           <ul className="manage-list">
             {rows.map((row) => (
-              <CollectorRowItem key={row.key} row={row} />
+              <CollectorRowItem
+                key={row.key}
+                row={row}
+                runtimeAvailable={runtime.kind === 'ready'}
+                runtimeState={runtime.kind === 'ready' ? runtime.byId.get(row.id) : undefined}
+                busyKey={busyKey}
+                feedback={rowFeedback[row.id]}
+                fmtTime={fmtTime}
+                onScan={() => handleScan(row.id)}
+                onPreview={() => handlePreview(row.id)}
+              />
             ))}
           </ul>
         ))}
         <p className="manage-hint">
-          {t('以上只是目录条目与安装配置记录，不代表采集器已运行或产生用量。')}{' '}
+          {t('采集器运行受已批准的 wasm.json 声明目录限制，不会访问未授权路径。')}{' '}
           <Link to="/plugin-installations">{t('前往安装管理')}</Link>
         </p>
       </section>
@@ -145,8 +304,33 @@ export default function CollectorsPane({
   );
 }
 
-function CollectorRowItem({ row }: { row: CollectorRow }): JSX.Element {
+function CollectorRowItem({
+  row,
+  runtimeAvailable,
+  runtimeState,
+  busyKey,
+  feedback,
+  fmtTime,
+  onScan,
+  onPreview,
+}: {
+  row: CollectorRow;
+  runtimeAvailable: boolean;
+  runtimeState?: LocalCollectorRuntime;
+  busyKey: string | null;
+  feedback?: RowActionResult;
+  fmtTime: (ms: number | null | undefined) => string;
+  onScan: () => void;
+  onPreview: () => void;
+}): JSX.Element {
   const { t } = useTranslation();
+  const canRun = runtimeAvailable && runtimeState?.runtime_authorized === true;
+  const scanning = busyKey === `scan:${row.id}`;
+  const previewing = busyKey === `preview:${row.id}`;
+  const disabledReason = !runtimeAvailable
+    ? t('当前部署未启用采集运行接口，无法启动采集')
+    : t('请先在插件详情或安装管理中安装并启用该采集器');
+
   return (
     <li className="manage-row">
       <div className="manage-row-head">
@@ -155,23 +339,63 @@ function CollectorRowItem({ row }: { row: CollectorRow }): JSX.Element {
         <code>{row.id}</code>
         <InstallBadge installed={row.installed} />
         {row.active && <Badge tone="info">{t('已启用（配置）')}</Badge>}
+        {runtimeAvailable && row.installed === true && (
+          <Badge tone={canRun ? 'success' : 'warning'}>
+            {canRun ? t('运行器已就绪') : t('运行器未就绪')}
+          </Badge>
+        )}
         <Badge tone="neutral">{t('本地')}</Badge>
       </div>
       <p className="manage-row-meta">
         {t('来源')}：{row.sourceIds.join('、') || '—'}
         {' · '}{t('声明版本')}：{row.versions.length ? row.versions.join(', ') : '—'}
       </p>
+      {runtimeState && (runtimeState.total_scans > 0 || runtimeState.last_scan_at_ms != null) && (
+        <p className="manage-row-meta">
+          {t('最近采集：{{time}} · 本次 {{last}} 条 · 累计 {{total}} 条（{{scans}} 次）', {
+            time: fmtTime(runtimeState.last_scan_at_ms),
+            last: runtimeState.last_item_count,
+            total: runtimeState.total_items,
+            scans: runtimeState.total_scans,
+          })}
+        </p>
+      )}
+      {runtimeState?.last_error && (
+        <p className="manage-row-alert" role="alert">{t('上次错误：')}{runtimeState.last_error}</p>
+      )}
       <div className="manage-row-actions">
         <Button
-          variant="outline"
+          variant={canRun ? 'primary' : 'outline'}
           size="sm"
-          disabled
-          title={t('AIGX 没有采集运行接口，无法启动采集')}
+          loading={scanning}
+          disabled={!canRun || (busyKey !== null && !scanning)}
+          title={canRun ? t('执行一次增量扫描') : disabledReason}
+          onClick={onScan}
         >
           {t('运行采集')}
         </Button>
-        <span className="manage-hint">{t('不可用：无采集运行接口')}</span>
+        <Button
+          variant="outline"
+          size="sm"
+          loading={previewing}
+          disabled={!canRun || (busyKey !== null && !previewing)}
+          title={canRun ? t('只读预览采样记录，不推进游标') : disabledReason}
+          onClick={onPreview}
+        >
+          {t('预览')}
+        </Button>
+        {!canRun && (
+          <span className="manage-hint">
+            {runtimeAvailable ? t('不可用：运行器未就绪') : t('不可用：无采集运行接口')}
+          </span>
+        )}
       </div>
+      {feedback && (
+        <div role={feedback.tone} className={feedback.tone === 'alert' ? 'manage-row-alert' : 'manage-row-meta'}>
+          <p style={{ margin: 0 }}>{feedback.text}</p>
+          {feedback.detail && <pre className="manage-preview-json">{feedback.detail}</pre>}
+        </div>
+      )}
     </li>
   );
 }

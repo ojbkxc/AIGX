@@ -130,7 +130,7 @@ export function CollectorsScopeNotice() {
   const { t } = useTranslation();
   return (
     <p className="plugins-collector-notice" role="note">
-      {t('AIGX 没有本机/远端采集运行接口，因此这里不提供本地/远端采集范围切换，仅展示 local_collector 目录条目。')}
+      {t('仅展示本地 local_collector 采集器与运行状态，不提供远端客户端采集范围切换。')}
     </p>
   );
 }

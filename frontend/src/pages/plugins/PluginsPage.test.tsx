@@ -30,6 +30,9 @@ vi.mock('../../components/plugins/useMagpieCatalog', () => ({
 
 const pluginMocks = vi.hoisted(() => ({
   pluginInstallAction: vi.fn(() => Promise.resolve({})),
+  listPluginAudit: vi.fn(() => Promise.resolve([
+    { seq: 1, at_utc_ms: 1700000000000, actor_id: 'admin', action: 'approve_install', plugin_id: 'agent2api-wasm-deepseek-web', version: '1.0.0', revision: 2, detail: {} },
+  ])),
   savePluginSource: vi.fn(() => Promise.resolve({})),
   removePluginSource: vi.fn(() => Promise.resolve(undefined)),
   verifyPluginRelease: vi.fn(() => Promise.resolve({
@@ -71,11 +74,18 @@ const pluginMocks = vi.hoisted(() => ({
   })),
 }));
 
+vi.mock('../../api/localCollectors', () => ({
+  listLocalCollectors: () => Promise.reject(Object.assign(new Error('off'), { status: 503 })),
+  previewLocalCollector: vi.fn(),
+  scanLocalCollector: vi.fn(),
+}));
+
 vi.mock('../../api/pluginCenter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/pluginCenter')>();
   return {
     ...actual,
     pluginInstallAction: pluginMocks.pluginInstallAction,
+    listPluginAudit: pluginMocks.listPluginAudit,
     savePluginSource: pluginMocks.savePluginSource,
     removePluginSource: pluginMocks.removePluginSource,
     verifyPluginRelease: pluginMocks.verifyPluginRelease,
@@ -263,9 +273,27 @@ describe('PluginsPage（插件主页面）', () => {
     magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
     renderAt('/plugins?rail=collectors');
     expect(await screen.findByTestId('collectors-pane')).toBeTruthy();
-    expect(screen.queryAllByText(/AIGX 没有本机\/远端采集运行接口/)).toHaveLength(0);
-    expect(screen.getAllByText('采集运行不可用')).toHaveLength(1);
+    expect(await screen.findAllByText('采集运行不可用')).toHaveLength(1);
     expect(screen.queryByLabelText('插件排序')).toBeNull();
+  });
+
+  it('opens local package upload dialog and MoreDialog audit log viewer', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    await screen.findByText('Alpha');
+
+    fireEvent.click(screen.getByRole('button', { name: '本地包 / 导入' }));
+    const uploadDialog = await screen.findByRole('dialog', { name: '本地包检查与脚本导入' });
+    expect(within(uploadDialog).getByRole('tab', { name: '离线包检查 (.zip)' })).toBeTruthy();
+    fireEvent.click(within(uploadDialog).getByRole('tab', { name: '导入定时脚本 (.js)' }));
+    expect(within(uploadDialog).getByLabelText('定时脚本源码')).toBeTruthy();
+    fireEvent.click(within(uploadDialog).getByRole('button', { name: '关闭' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    const moreDialog = await screen.findByRole('dialog', { name: '更多操作' });
+    fireEvent.click(within(moreDialog).getByRole('button', { name: '查看审计' }));
+    expect(await within(moreDialog).findByText('approve_install')).toBeTruthy();
+    expect(pluginMocks.listPluginAudit).toHaveBeenCalledTimes(1);
   });
 
   it('supports in-place disable confirmation with revision check and surfaces 409 without auto-retry', async () => {

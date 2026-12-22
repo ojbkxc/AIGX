@@ -7,7 +7,7 @@ import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog
 import {
   batchAccounts, cancelSession, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
   importCredential, linkPrivateCatalog, listProviderAccounts, queryProviderUsage, reorderAccounts,
-  runAccountAction, startLogin, stepSession, updateAccountMeta,
+  runAccountAction, startLogin, stepSession, updateAccountMeta, type ProviderUsageItem,
 } from './api';
 import { isLoginMethod, readAccountList, type Account, type BatchActionKind } from './types';
 import {
@@ -30,7 +30,7 @@ type UsageState =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'unsupported'; reason: string }
-  | { kind: 'supported'; results: unknown[] }
+  | { kind: 'supported'; results: ProviderUsageItem[] }
   | { kind: 'error' };
 
 type BatchOutcomeSummary = {
@@ -526,7 +526,32 @@ export default function PluginAccountsPage() {
         </p>
       )}
       {usage.kind === 'supported' && (
-        <p role="status" className="pa-usage-note">{t('已查询到 {{n}} 个账号的余额 / 用量。', { n: usage.results.length })}</p>
+        <div role="status" className="pa-usage-panel">
+          <p className="pa-usage-note">{t('已查询到 {{n}} 个账号的余额 / 用量。', { n: usage.results.length })}</p>
+          <ul className="pa-usage-list">
+            {usage.results.map((item) => {
+              const matched = accounts.find((a) => a.id === item.account_id);
+              const name = matched ? displayName(matched) : item.account_id;
+              const u = item.usage ?? {};
+              const summaryParts: string[] = [];
+              if (u.balance !== undefined) summaryParts.push(`${t('余额')}: ${String(u.balance)}`);
+              if (u.remaining !== undefined) summaryParts.push(`${t('剩余')}: ${String(u.remaining)}`);
+              if (u.used !== undefined) summaryParts.push(`${t('已用')}: ${String(u.used)}`);
+              if (u.limit !== undefined) summaryParts.push(`${t('总额')}: ${String(u.limit)}`);
+              if (u.unit !== undefined) summaryParts.push(String(u.unit));
+              if (u.reset_at !== undefined) summaryParts.push(`${t('重置')}: ${String(u.reset_at)}`);
+              const display = summaryParts.length > 0 ? summaryParts.join(' · ') : JSON.stringify(u);
+              return (
+                <li key={item.account_id} className="pa-usage-item">
+                  <strong>{name}</strong>
+                  {item.supported
+                    ? <span>{display}</span>
+                    : <span>{t('暂不支持')} <code>{item.reason ?? 'unsupported'}</code></span>}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
       {lastBatch && (
         <dl className="pa-batch-result" role="status" aria-live="polite">

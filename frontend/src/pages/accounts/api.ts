@@ -251,9 +251,32 @@ export async function updateAccountLabel(
   return updateAccountMeta(signal, account, { label });
 }
 
+export type ProviderUsageItem = {
+  account_id: string;
+  provider?: string;
+  supported: boolean;
+  reason?: string;
+  message?: string;
+  usage?: Record<string, unknown>;
+};
+
 export type ProviderUsageQuery =
   | { kind: 'unsupported'; reason: string }
-  | { kind: 'supported'; results: unknown[] };
+  | { kind: 'supported'; results: ProviderUsageItem[] };
+
+function parseUsageItem(row: unknown): ProviderUsageItem | null {
+  const entry = object(row);
+  if (!entry || typeof entry.account_id !== 'string') return null;
+  const usage = object(entry.usage) ?? undefined;
+  return {
+    account_id: entry.account_id,
+    provider: typeof entry.provider === 'string' ? entry.provider : undefined,
+    supported: entry.supported === true,
+    reason: typeof entry.reason === 'string' ? entry.reason : undefined,
+    message: typeof entry.message === 'string' ? entry.message : undefined,
+    usage,
+  };
+}
 
 /** 查询全部账号的余额/用量；后端不支持时返回明确的 unsupported，不填假 0。 */
 export async function queryProviderUsage(signal: AbortSignal): Promise<ProviderUsageQuery> {
@@ -265,9 +288,18 @@ export async function queryProviderUsage(signal: AbortSignal): Promise<ProviderU
     };
   }
   if (data.supported === true && Array.isArray(data.results)) {
-    return { kind: 'supported', results: data.results };
+    const results = data.results.map(parseUsageItem).filter((item): item is ProviderUsageItem => item !== null);
+    return { kind: 'supported', results };
   }
   throw new Error('Invalid provider usage response');
+}
+
+/** 查询单个账号的余额/用量。 */
+export async function querySingleAccountUsage(signal: AbortSignal, accountId: string): Promise<ProviderUsageItem> {
+  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}/usage`);
+  const parsed = parseUsageItem(data);
+  if (!parsed) throw new Error('Invalid account usage response');
+  return parsed;
 }
 
 /** 整队重排（queue 必须是当前全部账号 id 的排列）；返回重排后的完整列表。 */

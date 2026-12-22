@@ -1585,6 +1585,18 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/magpie/catalog/refresh": {
             "post": op("插件", "同步拉取并保存 Magpie 社区目录快照（固定 HTTPS 源，失败保留旧快照）")
         },
+        "/api/plugins/collectors": {
+            "get": op("插件", "列出已安装的本地用量采集插件、运行器附着状态与最近扫描汇总")
+        },
+        "/api/plugins/collectors/{plugin_id}/info": {
+            "post": op_params("插件", "调用已就绪的本地采集插件 `collector.info` 并缓存元信息", &[path_param("plugin_id")])
+        },
+        "/api/plugins/collectors/{plugin_id}/preview": {
+            "post": op_params("插件", "调用已就绪的本地采集插件 `collector.preview` 预览采样记录（不推进游标）", &[path_param("plugin_id")])
+        },
+        "/api/plugins/collectors/{plugin_id}/scan": {
+            "post": op_params("插件", "调用已就绪的本地采集插件 `collector.scan` 执行一次手动扫描并记录游标与汇总", &[path_param("plugin_id")])
+        },
         "/api/plugins/tasks/calendar/preview": {
             "post": op_body("插件", "预览任务日历（最多 14 天，不注册、不执行）", "cron: 5 fields, after_utc_ms, timezone?, horizon_hours?, limit?")
         },
@@ -1620,7 +1632,7 @@ fn paths_settings_ops() -> Value {
             "get": op("插件", "列出已安装的 provider 插件（来源固定证据由安装记录派生并与本地 KV 锁去重合并、同源预登记与现有账号数），供添加账号向导选择")
         },
         "/api/plugins/provider-accounts/usage": {
-            "get": op("插件", "查询全部上游账号的余额/用量；当前 provider 运行时未提供用量查询能力时明确返回 supported=false（不返回假 0）")
+            "get": op("插件", "查询全部上游账号的余额/用量；通过已就绪的 provider 运行时调用 `usage.query`，未支持或无运行器时明确返回 supported=false（不返回假 0）")
         },
         "/api/plugins/provider-accounts/{id}": {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")]),
@@ -1642,7 +1654,7 @@ fn paths_settings_ops() -> Value {
             "get": plugin_provider_account_login_methods_op()
         },
         "/api/plugins/provider-accounts/{id}/usage": {
-            "get": op_params("插件", "查询单个上游账号的余额/用量；当前 provider 运行时未提供用量查询能力时明确返回 supported=false（不返回假 0）", &[path_param("id")])
+            "get": op_params("插件", "查询单个上游账号的余额/用量；通过已就绪的 provider 运行时调用 `usage.query`，未支持或无运行器时明确返回 supported=false（不返回假 0）", &[path_param("id")])
         },
         "/api/plugins/provider-accounts/{id}/import": {
             "post": plugin_provider_account_import_op()

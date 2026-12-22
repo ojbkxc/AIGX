@@ -546,31 +546,170 @@ pub(crate) async fn get(
     }
 }
 
+#[cfg(feature = "sqlite-kv")]
+async fn query_single_account_usage(
+    account: &crate::plugin_package::provider_accounts::AccountView,
+) -> Value {
+    use std::time::Duration;
+
+    use crate::plugin_package::provider_accounts::Status;
+    use crate::plugin_runtime::auth::METHOD_USAGE_QUERY;
+    use crate::plugin_runtime::{
+        global_registry, invoke_provider_checkin_readonly, ProviderAuthBinding, ProviderAuthCall,
+    };
+
+    if account.status() != Status::Active || !account.credential_present() {
+        return serde_json::json!({
+            "account_id": account.id(),
+            "provider": account.provider(),
+            "supported": false,
+            "reason": "account_not_active",
+        });
+    }
+    let lock = account.source_lock();
+    let Ok(lease) = global_registry().acquire(lock.id()) else {
+        return serde_json::json!({
+            "account_id": account.id(),
+            "provider": account.provider(),
+            "supported": false,
+            "reason": "runner_unavailable",
+        });
+    };
+    let digest_ok = lease
+        .package_digest()
+        .is_some_and(|digest| digest.eq_ignore_ascii_case(lock.archive_sha256()));
+    if !lease.family().is_wasm_provider() || lease.version() != lock.version() || !digest_ok {
+        return serde_json::json!({
+            "account_id": account.id(),
+            "provider": account.provider(),
+            "supported": false,
+            "reason": "runner_unavailable",
+        });
+    }
+    let binding = ProviderAuthBinding {
+        tenant_id: account.tenant_id().to_owned(),
+        account_id: account.id().to_owned(),
+        account_generation: account.generation(),
+        plugin_id: lock.id().to_owned(),
+        plugin_version: lock.version().to_owned(),
+        package_sha256: Some(lock.archive_sha256().to_owned()),
+        source_lock: None,
+    };
+    let call = ProviderAuthCall::new(
+        binding,
+        METHOD_USAGE_QUERY,
+        serde_json::json!({ "account": account.id() }),
+        Duration::from_secs(15),
+    );
+    match invoke_provider_checkin_readonly(&lease, call).await {
+        Ok(outcome) => serde_json::json!({
+            "account_id": account.id(),
+            "provider": account.provider(),
+            "supported": true,
+            "usage": outcome.result,
+        }),
+        Err(failure) => {
+            let reason = match failure.code.as_str() {
+                "unsupported" | "no_method" | "method_not_found" => {
+                    "provider_usage_query_unsupported"
+                }
+                other => other,
+            };
+            serde_json::json!({
+                "account_id": account.id(),
+                "provider": account.provider(),
+                "supported": false,
+                "reason": reason,
+                "message": failure.message,
+            })
+        }
+    }
+}
+
 /// Provider-account balance/usage query (batch form).
 ///
-/// AIGX provider plugins do not expose a usage/balance RPC yet, so the
-/// contract is an explicit `supported: false` answer — never a fabricated 0.
+/// Queries each active account through its pinned provider runner's read-only
+/// `usage.query` method (bounded concurrency). Never fabricates a 0 balance
+/// when no runner is attached or the provider does not support usage queries.
 pub(crate) async fn usage(State(state): State<AppState>, headers: HeaderMap) -> Reply {
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        run(state, |accounts| {
-            let rows = accounts.list(now_ms())?;
-            Ok(serde_json::json!({
-                "supported": false,
-                "reason": "provider_usage_query_unsupported",
-                "account_count": rows.len(),
-                "results": [],
-            }))
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let rows = tokio::task::spawn_blocking(move || {
+            ProviderAccounts::new(&store, data_dir)?.list(now_ms())
         })
         .await
+        .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
+        .map_err(|error| registry_error(&error))?;
+        let account_count = rows.len();
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+        let tasks = rows.into_iter().map(|account| {
+            let semaphore = semaphore.clone();
+            async move {
+                let _permit = semaphore.acquire_owned().await.ok();
+                match tokio::time::timeout(
+                    Duration::from_secs(20),
+                    query_single_account_usage(&account),
+                )
+                .await
+                {
+                    Ok(value) => value,
+                    Err(_) => serde_json::json!({
+                        "account_id": account.id(),
+                        "provider": account.provider(),
+                        "supported": false,
+                        "reason": "timeout",
+                    }),
+                }
+            }
+        });
+        let results =
+            tokio::time::timeout(Duration::from_secs(30), futures::future::join_all(tasks))
+                .await
+                .unwrap_or_default();
+        let supported_count = results
+            .iter()
+            .filter(|item| item.get("supported").and_then(Value::as_bool) == Some(true))
+            .count();
+        if supported_count > 0 {
+            ok_data(serde_json::json!({
+                "supported": true,
+                "account_count": account_count,
+                "supported_count": supported_count,
+                "results": results,
+            }))
+        } else {
+            let reason = if results.iter().any(|item| {
+                item.get("reason").and_then(Value::as_str)
+                    == Some("provider_usage_query_unsupported")
+            }) {
+                "provider_usage_query_unsupported"
+            } else {
+                results
+                    .iter()
+                    .find_map(|item| item.get("reason").and_then(Value::as_str))
+                    .unwrap_or("provider_usage_query_unsupported")
+            };
+            ok_data(serde_json::json!({
+                "supported": false,
+                "reason": reason,
+                "account_count": account_count,
+                "results": results,
+            }))
+        }
     }
     #[cfg(not(feature = "sqlite-kv"))]
     Err(unavailable())
 }
 
-/// Per-account balance/usage query; explicit `supported: false` while the
-/// provider plugin runtime exposes no usage RPC.
+/// Per-account balance/usage query through the pinned provider runner's
+/// read-only `usage.query` method; returns explicit `supported: false` when
+/// no runner is ready or the provider does not expose usage queries.
 pub(crate) async fn account_usage(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -579,15 +718,16 @@ pub(crate) async fn account_usage(
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        run(state, move |accounts| {
-            let account = accounts.get(&id, now_ms())?;
-            Ok(serde_json::json!({
-                "account_id": account.id(),
-                "supported": false,
-                "reason": "provider_usage_query_unsupported",
-            }))
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let account = tokio::task::spawn_blocking(move || {
+            ProviderAccounts::new(&store, data_dir)?.get(&id, now_ms())
         })
         .await
+        .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
+        .map_err(|error| registry_error(&error))?;
+        let result = query_single_account_usage(&account).await;
+        ok_data(result)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {

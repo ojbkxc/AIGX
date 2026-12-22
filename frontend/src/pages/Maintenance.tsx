@@ -21,7 +21,7 @@ export default function Maintenance(): JSX.Element {
         <h3 className="maintenance-section-title">{t('维护任务与执行记录')}</h3>
         <MaintenancePage t={t} />
       </section>
-      <details className="maintenance-advanced">
+      <details className="maintenance-advanced" open>
         <summary>{t('高级工具：插件目录快照与离线文件检查')}</summary>
         <div className="maintenance-advanced-body">
           <PluginMaintenanceSnapshots />

@@ -98,5 +98,19 @@
   white-space: nowrap;
 }
 
+.manage-preview-json {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border-radius: 8px;
+  background: var(--bg-input, rgba(127, 127, 127, 0.06));
+  font-size: 0.76rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* 独立页 /scheduled-tasks 的 tabs 下方留白 */
 .scheduled-tasks-page { display: flex; flex-direction: column; gap: 12px; }

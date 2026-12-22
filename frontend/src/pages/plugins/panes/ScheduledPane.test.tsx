@@ -6,6 +6,10 @@ import type { TaskJob, TaskPlugin } from '../../../api/taskPlugins';
 const mocks = vi.hoisted(() => ({
   listTaskPlugins: vi.fn(),
   listTaskJobs: vi.fn(),
+  runTaskJob: vi.fn(),
+  stopTaskJob: vi.fn(),
+  patchTaskJob: vi.fn(),
+  listTaskJobRuns: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -19,7 +23,15 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('../../../api/taskPlugins', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../api/taskPlugins')>();
-  return { ...actual, listTaskPlugins: mocks.listTaskPlugins, listTaskJobs: mocks.listTaskJobs };
+  return {
+    ...actual,
+    listTaskPlugins: mocks.listTaskPlugins,
+    listTaskJobs: mocks.listTaskJobs,
+    runTaskJob: mocks.runTaskJob,
+    stopTaskJob: mocks.stopTaskJob,
+    patchTaskJob: mocks.patchTaskJob,
+    listTaskJobRuns: mocks.listTaskJobRuns,
+  };
 });
 
 import ScheduledPane from './ScheduledPane';
@@ -141,6 +153,59 @@ describe('ScheduledPane', () => {
     renderPane();
 
     expect(await screen.findByText('任务插件：当前部署未启用该接口。')).toBeTruthy();
+  });
+
+  it('supports in-place job run, stop, toggle enabled, and run history', async () => {
+    const sampleJob = job({ id: 'j1', name: '早间任务', enabled: true });
+    mocks.listTaskPlugins.mockResolvedValue([plugin({ id: 'signin', name: '每日签到' })]);
+    mocks.listTaskJobs.mockResolvedValue([sampleJob]);
+    mocks.runTaskJob.mockResolvedValue({
+      outcome: {
+        success: true,
+        uncertain: false,
+        durationMs: 55,
+        output: 'ok',
+        error: null,
+        message: null,
+        level: null,
+        qrText: null,
+        qrImageDataUrl: null,
+        imageDataUrl: null,
+        statusPatch: null,
+        patchForm: null,
+        storageUpdated: false,
+      },
+      job: sampleJob,
+    });
+    mocks.stopTaskJob.mockResolvedValue(undefined);
+    mocks.patchTaskJob.mockResolvedValue({ ...sampleJob, enabled: false });
+    mocks.listTaskJobRuns.mockResolvedValue([
+      {
+        id: 1, jobId: 'j1', triggerType: 'manual', triggerLabel: '手动',
+        status: 'success', startedAt: 1700000000000, finishedAt: 1700000000055,
+        durationMs: 55, output: 'ok', error: null,
+      },
+    ]);
+    renderPane();
+
+    expect(await screen.findByText('早间任务')).toBeTruthy();
+    const row = screen.getByText('早间任务').closest('li')!;
+
+    fireEvent.click(within(row).getByRole('button', { name: '立即运行' }));
+    expect(await screen.findByText(/已执行任务「早间任务」：success/)).toBeTruthy();
+    expect(mocks.runTaskJob).toHaveBeenCalledWith('j1');
+
+    fireEvent.click(within(row).getByRole('button', { name: '停止' }));
+    expect(await screen.findByText('已请求停止任务：早间任务')).toBeTruthy();
+    expect(mocks.stopTaskJob).toHaveBeenCalledWith('j1');
+
+    fireEvent.click(within(row).getByRole('button', { name: '停用' }));
+    expect(await screen.findByText('已停用任务：早间任务')).toBeTruthy();
+    expect(mocks.patchTaskJob).toHaveBeenCalledWith('j1', { enabled: false });
+
+    fireEvent.click(within(row).getByRole('button', { name: '运行记录' }));
+    expect(await within(row).findByText('55 ms', { exact: false })).toBeTruthy();
+    expect(mocks.listTaskJobRuns).toHaveBeenCalledWith('j1', 10, expect.anything());
   });
 
   it('shows an alert with status for non-503 failures', async () => {

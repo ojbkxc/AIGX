@@ -29,7 +29,7 @@ export const PLUGIN_RAIL_HINT: Record<PluginRailKey, string> = {
   error: '启动失败、文件缺失或待更新的插件。',
   providers: '各上游 provider 的转发与账号实现，从官方、社区与自定义源浏览并按生态筛选。',
   scheduled: '可安装与已安装的定时任务插件。',
-  collectors: '查看本地用量采集器目录与安装记录；当前版本不支持在此直接运行采集。',
+  collectors: '查看本地用量采集器目录、安装与运行器状态，并对已就绪的采集器执行预览或增量扫描。',
 };
 
 export function isPluginRailKey(value: unknown): value is PluginRailKey {

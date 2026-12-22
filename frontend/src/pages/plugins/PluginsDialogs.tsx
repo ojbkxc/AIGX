@@ -15,6 +15,7 @@ import PluginIcon from '../../components/plugins/PluginIcon';
 import { Badge, Button, Modal } from '../../components/ui';
 import {
   approvePluginInstall,
+  listPluginAudit,
   permissionChangeRequired,
   pluginInstallAction,
   pluginInstallImpact,
@@ -25,12 +26,25 @@ import {
   savePluginSource,
   SOURCE_SIGNATURE_FORMATS,
   verifyPluginRelease,
+  type PluginAuditEvent,
   type PluginInstall,
   type PluginInstallImpact,
   type PluginPreview,
   type PluginSource,
   type SourceSignatureFormat,
 } from '../../api/pluginCenter';
+import {
+  previewPluginFile,
+  savePluginReceipt,
+  type PackagePreview,
+  type ZipPreviewKind,
+} from '../../api/pluginPreview';
+import {
+  importTaskPluginDraft,
+  parseTaskPluginScript,
+  type TaskScriptParseResult,
+} from '../../api/taskPlugins';
+import RuntimeCapacityPanel from '../../components/plugins/RuntimeCapacityPanel';
 import type { Resource } from './resourceTypes';
 import type { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
 import { ecosystemOf, snapshotEntries, tierOf, type PluginRow } from './mappers';
@@ -107,6 +121,8 @@ function DetailDialog({
   const [uninstalling, setUninstalling] = useState(false);
   const [impact, setImpact] = useState<PluginInstallImpact | null>(null);
   const [impactUnavailable, setImpactUnavailable] = useState(false);
+  const [switchVersion, setSwitchVersion] = useState('');
+  const [switchingVersion, setSwitchingVersion] = useState<'upgrade' | 'rollback' | null>(null);
 
   useEffect(() => {
     setSelectedVersion(defaultVersion);
@@ -132,6 +148,11 @@ function DetailDialog({
   const installedVersions = matchedInstall
     ? Object.values(matchedInstall.versions).filter((v) => v.installed).map((v) => v.version)
     : [];
+  const otherInstalledVersions = installedVersions.filter((v) => v !== matchedInstall?.active_version);
+  const activeSwitchVersion = otherInstalledVersions.includes(switchVersion)
+    ? switchVersion
+    : (otherInstalledVersions[0] ?? '');
+  const custodyHref = `/plugin-installations?section=scheduled${matchedSource ? `&source=${encodeURIComponent(matchedSource.id)}` : ''}&entry=${encodeURIComponent(row.entryId)}`;
   const permChangeFrom = preview?.permissions_digest
     ? permissionChangeRequired(matchedInstall, preview.permissions_digest)
     : null;
@@ -211,6 +232,38 @@ function DetailDialog({
       (res) => setImpact(res),
       () => setImpactUnavailable(true),
     );
+  };
+
+  const handleVersionAction = (action: 'upgrade' | 'rollback') => {
+    if (!matchedInstall || !activeSwitchVersion || switchingVersion) return;
+    setSwitchingVersion(action);
+    setOpFeedback(null);
+    const controller = new AbortController();
+    pluginInstallAction(
+      row.entryId,
+      action,
+      { expected_revision: matchedInstall.revision, version: activeSwitchVersion },
+      controller.signal,
+    ).then(
+      () => {
+        setOpFeedback({
+          tone: 'status',
+          text: action === 'upgrade'
+            ? t('已切换到版本 v{{version}}。', { version: activeSwitchVersion })
+            : t('已回滚到版本 v{{version}}。', { version: activeSwitchVersion }),
+        });
+        onReload();
+      },
+      (error: unknown) => {
+        setOpFeedback({
+          tone: 'alert',
+          text: describeRefusal(
+            error,
+            action === 'upgrade' ? t('切换版本失败。') : t('回滚版本失败。'),
+          ),
+        });
+      },
+    ).finally(() => setSwitchingVersion(null));
   };
 
   const handleUninstall = () => {
@@ -296,7 +349,7 @@ function DetailDialog({
                   setConfirmPermChange(false);
                 }}
               >
-                {row.versions.map((ver) => (
+                {Array.from(new Set(row.versions)).map((ver) => (
                   <option key={ver} value={ver}>v{ver}</option>
                 ))}
               </select>
@@ -353,6 +406,46 @@ function DetailDialog({
         </div>
       )}
 
+      {!isMagpie && matchedInstall && otherInstalledVersions.length > 0 && (
+        <div className="plugins-verify-box" role="region" aria-label={t('版本切换与回滚')}>
+          <div className="plugins-verify-row">
+            <label className="plugins-install-filter">
+              <span className="plugins-install-filter-label">{t('目标已装版本')}</span>
+              <select
+                aria-label={t('目标已装版本')}
+                value={activeSwitchVersion}
+                disabled={switchingVersion !== null}
+                onChange={(event) => setSwitchVersion(event.target.value)}
+              >
+                {otherInstalledVersions.map((ver) => (
+                  <option key={ver} value={ver}>v{ver}</option>
+                ))}
+              </select>
+            </label>
+            <div className="plugins-badges">
+              <Button
+                size="xs"
+                variant="outline"
+                loading={switchingVersion === 'upgrade'}
+                disabled={!activeSwitchVersion || switchingVersion !== null}
+                onClick={() => handleVersionAction('upgrade')}
+              >
+                {t('升级到此版本')}
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                loading={switchingVersion === 'rollback'}
+                disabled={!activeSwitchVersion || switchingVersion !== null}
+                onClick={() => handleVersionAction('rollback')}
+              >
+                {t('回滚到此版本')}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {confirmingUninstall && (
         <div className="plugins-verify-box" role="region" aria-label={t('确认卸载')}>
           <p className="form-hint">
@@ -386,8 +479,16 @@ function DetailDialog({
           <Button variant="outline" disabled title={row.unavailableReason ?? t('AIGX 当前无 Magpie 脚本宿主')}>
             {t('安装（不可用）')}
           </Button>
-        ) : row.family === 'local_collector' || row.family === 'scheduled_task' ? (
-          null
+        ) : row.family === 'scheduled_task' ? (
+          <Link className="btn btn-primary btn-sm" to={custodyHref}>
+            {t('前往官方托管安装与复核')}
+            <ExternalLink size={13} aria-hidden="true" />
+          </Link>
+        ) : row.family === 'local_collector' ? (
+          <Link className="btn btn-outline btn-sm" to={installHref(row)}>
+            {t('打开安装管理')}
+            <ExternalLink size={13} aria-hidden="true" />
+          </Link>
         ) : row.aigxInstallSupported ? (
           <Link className="btn btn-primary btn-sm" to={installHref(row)}>
             {row.installed === true ? t('打开安装管理') : t('校验并安装')}
@@ -643,12 +744,293 @@ function SourcesDialog({ sources, installs, onClose, onReload }: {
   );
 }
 
+function UploadPackageDialog({ onClose, onReload }: {
+  onClose: () => void; onReload: () => void;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const [tab, setTab] = useState<'zip' | 'script'>('zip');
+  const [zipKind, setZipKind] = useState<ZipPreviewKind>('package');
+  const [zipFile, setZipFile] = useState<File | null>(null);
+  const [zipInspecting, setZipInspecting] = useState(false);
+  const [savingReceipt, setSavingReceipt] = useState(false);
+  const [inspection, setInspection] = useState<PackagePreview | null>(null);
+  const [zipFeedback, setZipFeedback] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
+
+  const [rawScript, setRawScript] = useState('');
+  const [parsing, setParsing] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [parsed, setParsed] = useState<TaskScriptParseResult | null>(null);
+  const [scriptFeedback, setScriptFeedback] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
+
+  const handleInspectZip = () => {
+    if (!zipFile || zipInspecting) return;
+    setZipInspecting(true);
+    setInspection(null);
+    setZipFeedback(null);
+    const controller = new AbortController();
+    previewPluginFile(zipKind, zipFile, '', controller.signal).then(
+      (result) => {
+        if (result.kind === 'package' || result.kind === 'scheduled_task_script') {
+          setInspection(result.inspection);
+          setZipFeedback({ tone: 'status', text: t('离线包检查完成，未安装、未执行。') });
+        } else {
+          setZipFeedback({ tone: 'alert', text: t('返回的检查结果格式不匹配。') });
+        }
+      },
+      (error: unknown) => {
+        const status = errorStatusOf(error);
+        setZipFeedback({
+          tone: 'alert',
+          text: status === 413 ? t('插件包超出大小限制。') : t('离线包检查失败，请确认文件为有效插件归档。'),
+        });
+      },
+    ).finally(() => setZipInspecting(false));
+  };
+
+  const handleSaveReceipt = () => {
+    if (!zipFile || !inspection || savingReceipt) return;
+    setSavingReceipt(true);
+    setZipFeedback(null);
+    const controller = new AbortController();
+    savePluginReceipt(zipKind, zipFile, inspection.sha256, controller.signal).then(
+      (receipt) => {
+        setZipFeedback({
+          tone: 'status',
+          text: t('已保存检查回执：{{id}} v{{version}}', { id: receipt.id, version: receipt.version }),
+        });
+      },
+      () => {
+        setZipFeedback({ tone: 'alert', text: t('保存检查回执失败。') });
+      },
+    ).finally(() => setSavingReceipt(false));
+  };
+
+  const handleScriptFile = (file: File | undefined) => {
+    if (!file) return;
+    void file.text().then((text) => {
+      setRawScript(text);
+      setParsed(null);
+      setScriptFeedback(null);
+    });
+  };
+
+  const handleParseScript = () => {
+    if (!rawScript.trim() || parsing) return;
+    setParsing(true);
+    setParsed(null);
+    setScriptFeedback(null);
+    const controller = new AbortController();
+    parseTaskPluginScript(rawScript, controller.signal).then(
+      (result) => {
+        setParsed(result);
+        setScriptFeedback({ tone: 'status', text: t('脚本头部解析成功，请核对权限后导入。') });
+      },
+      () => {
+        setScriptFeedback({ tone: 'alert', text: t('脚本解析失败，请检查声明头部格式。') });
+      },
+    ).finally(() => setParsing(false));
+  };
+
+  const handleImportDraft = () => {
+    if (!parsed || importing) return;
+    setImporting(true);
+    setScriptFeedback(null);
+    importTaskPluginDraft(parsed.rawScript).then(
+      (draft) => {
+        setScriptFeedback({
+          tone: 'status',
+          text: t('已导入为停用草稿：{{id}}', { id: draft.id }),
+        });
+        onReload();
+      },
+      (error: unknown) => {
+        const status = errorStatusOf(error);
+        setScriptFeedback({
+          tone: 'alert',
+          text: status === 409 ? t('插件草稿已存在或修订冲突（未自动覆盖）。') : t('导入定时脚本草稿失败。'),
+        });
+      },
+    ).finally(() => setImporting(false));
+  };
+
+  return (
+    <Modal open onClose={onClose} title={t('本地包检查与脚本导入')} size="md">
+      <div className="plugins-dialog-tabs" role="tablist" aria-label={t('导入模式')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'zip'}
+          className="plugins-dialog-tab"
+          onClick={() => setTab('zip')}
+        >
+          {t('离线包检查 (.zip)')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'script'}
+          className="plugins-dialog-tab"
+          onClick={() => setTab('script')}
+        >
+          {t('导入定时脚本 (.js)')}
+        </button>
+      </div>
+
+      {tab === 'zip' ? (
+        <div className="plugins-verify-box">
+          <div className="plugins-verify-row">
+            <label className="plugins-install-filter">
+              <span className="plugins-install-filter-label">{t('包类型')}</span>
+              <select
+                aria-label={t('包类型')}
+                value={zipKind}
+                disabled={zipInspecting || savingReceipt}
+                onChange={(e) => { setZipKind(e.target.value as ZipPreviewKind); setInspection(null); }}
+              >
+                <option value="package">provider_wasm</option>
+                <option value="scheduled_task">scheduled_task</option>
+                <option value="local_collector">local_collector</option>
+              </select>
+            </label>
+            <input
+              type="file"
+              accept=".zip,application/zip"
+              aria-label={t('选择插件归档')}
+              disabled={zipInspecting || savingReceipt}
+              onChange={(e) => {
+                setZipFile(e.target.files?.[0] ?? null);
+                setInspection(null);
+                setZipFeedback(null);
+              }}
+            />
+          </div>
+          <div className="plugins-badges">
+            <Button size="sm" variant="primary" loading={zipInspecting} disabled={!zipFile || savingReceipt} onClick={handleInspectZip}>
+              {t('离线检查')}
+            </Button>
+            {inspection && inspection.layout === 'recognized' && (
+              <Button size="sm" variant="outline" loading={savingReceipt} disabled={zipInspecting} onClick={handleSaveReceipt}>
+                {t('保存检查回执')}
+              </Button>
+            )}
+          </div>
+          {zipFeedback && (
+            <p role={zipFeedback.tone} className={zipFeedback.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'}>
+              {zipFeedback.text}
+            </p>
+          )}
+          {inspection && (
+            <div className="plugins-verify-result">
+              <div className="plugins-badges">
+                <Badge tone={inspection.layout === 'recognized' ? 'success' : 'warning'}>{inspection.layout}</Badge>
+                {inspection.pack && <Badge tone="neutral">{inspection.pack.id} v{inspection.pack.version}</Badge>}
+                {inspection.scheduledTask && <Badge tone="neutral">{inspection.scheduledTask.id} v{inspection.scheduledTask.version}</Badge>}
+                {inspection.localCollector && <Badge tone="neutral">{inspection.localCollector.id} v{inspection.localCollector.version}</Badge>}
+              </div>
+              <p className="plugins-source-url">SHA-256: <code>{inspection.sha256}</code></p>
+              {inspection.permissions && (
+                <p className="form-hint">
+                  {t('需要权限 {{requires}} 项 · 域名 {{origins}} 个', {
+                    requires: inspection.permissions.requires.length,
+                    origins: inspection.permissions.origins.length,
+                  })}
+                </p>
+              )}
+              {inspection.scheduledTask && (
+                <p className="form-hint">
+                  {t('声明域名 {{domains}} 个 · 默认 Cron：{{cron}}', {
+                    domains: inspection.scheduledTask.permissions.domains.length,
+                    cron: inspection.scheduledTask.defaultCron ?? '—',
+                  })}
+                </p>
+              )}
+              {inspection.localCollector && (
+                <p className="form-hint">
+                  {t('采集能力 {{caps}} 项', { caps: inspection.localCollector.declaredCapabilities.length })}
+                </p>
+              )}
+              {inspection.findings.length > 0 && (
+                <p className="plugins-card-reason">{inspection.findings.join('；')}</p>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="plugins-verify-box">
+          <div className="plugins-verify-row">
+            <input
+              type="file"
+              accept=".js,text/javascript,application/javascript"
+              aria-label={t('选择脚本文件')}
+              disabled={parsing || importing}
+              onChange={(e) => handleScriptFile(e.target.files?.[0])}
+            />
+          </div>
+          <textarea
+            className="plugins-script-textarea"
+            aria-label={t('定时脚本源码')}
+            placeholder={t('粘贴 QuickJS 定时任务脚本源码…')}
+            rows={7}
+            value={rawScript}
+            disabled={parsing || importing}
+            onChange={(e) => { setRawScript(e.target.value); setParsed(null); }}
+          />
+          <div className="plugins-badges">
+            <Button size="sm" variant="outline" loading={parsing} disabled={!rawScript.trim() || importing} onClick={handleParseScript}>
+              {t('解析脚本')}
+            </Button>
+            <Button size="sm" variant="primary" loading={importing} disabled={!parsed || parsing} onClick={handleImportDraft}>
+              {t('导入为停用草稿')}
+            </Button>
+          </div>
+          {scriptFeedback && (
+            <p role={scriptFeedback.tone} className={scriptFeedback.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'}>
+              {scriptFeedback.text}
+            </p>
+          )}
+          {parsed && (
+            <div className="plugins-verify-result">
+              <div className="plugins-badges">
+                <Badge tone="neutral">{parsed.plugin.id}</Badge>
+                <Badge tone="info">v{parsed.plugin.version}</Badge>
+                <Badge tone="neutral">{parsed.plugin.defaultCron}</Badge>
+              </div>
+              <p className="form-hint">
+                {parsed.plugin.name} · {t('适用域 {{count}} 个', { count: parsed.plugin.domains.length })} · {t('表单字段 {{fields}} 项', { fields: parsed.plugin.fields.length })}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 function MoreDialog({ onClose, magpie, onReload }: {
   onClose: () => void; magpie: ReturnType<typeof useMagpieCatalog>; onReload: () => void;
 }): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditEvents, setAuditEvents] = useState<PluginAuditEvent[] | null>(null);
+  const [auditError, setAuditError] = useState(false);
+  const [capacityOpen, setCapacityOpen] = useState(false);
+
+  const toggleAudit = () => {
+    const next = !auditOpen;
+    setAuditOpen(next);
+    if (!next || auditEvents !== null || auditLoading) return;
+    setAuditLoading(true);
+    setAuditError(false);
+    const controller = new AbortController();
+    listPluginAudit(controller.signal).then(
+      (events) => setAuditEvents(events),
+      () => setAuditError(true),
+    ).finally(() => setAuditLoading(false));
+  };
+
   return (
-    <Modal open onClose={onClose} title={t('更多操作')} size="sm">
+    <Modal open onClose={onClose} title={t('更多操作')} size={auditOpen || capacityOpen ? 'md' : 'sm'}>
       <div className="plugins-more">
         <div className="plugins-more-item">
           <div>
@@ -659,6 +1041,53 @@ function MoreDialog({ onClose, magpie, onReload }: {
             {t('检查更新')}
           </Button>
         </div>
+        <div className="plugins-more-item">
+          <div>
+            <strong>{t('安装审计日志')}</strong>
+            <p className="form-hint">{t('查看近期插件源变更、包校验、批准与启停记录。')}</p>
+          </div>
+          <Button variant="outline" size="sm" onClick={toggleAudit}>
+            {auditOpen ? t('收起') : t('查看审计')}
+          </Button>
+        </div>
+        {auditOpen && (
+          <div className="plugins-verify-box" role="region" aria-label={t('安装审计日志')}>
+            {auditLoading && <p role="status" className="form-hint">{t('加载中…')}</p>}
+            {auditError && <p role="alert" className="plugins-detail-note">{t('审计日志读取失败。')}</p>}
+            {auditEvents && (auditEvents.length === 0 ? (
+              <p className="form-hint">{t('暂无审计记录。')}</p>
+            ) : (
+              <ul className="plugins-audit-list">
+                {auditEvents.slice(0, 20).map((evt) => (
+                  <li key={evt.seq} className="plugins-audit-item">
+                    <div className="plugins-badges">
+                      <Badge tone="neutral">{evt.action}</Badge>
+                      {evt.plugin_id && <code>{evt.plugin_id}{evt.version ? `@${evt.version}` : ''}</code>}
+                      {evt.revision != null && <span className="form-hint">r{evt.revision}</span>}
+                    </div>
+                    <span className="form-hint">
+                      {evt.actor_id} · {new Date(evt.at_utc_ms).toLocaleString(i18n?.language)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ))}
+          </div>
+        )}
+        <div className="plugins-more-item">
+          <div>
+            <strong>{t('运行容量设置')}</strong>
+            <p className="form-hint">{t('调整插件运行器并发与内存上限。')}</p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => setCapacityOpen((prev) => !prev)}>
+            {capacityOpen ? t('收起') : t('配置')}
+          </Button>
+        </div>
+        {capacityOpen && (
+          <div className="plugins-verify-box" role="region" aria-label={t('运行容量设置')}>
+            <RuntimeCapacityPanel />
+          </div>
+        )}
         <div className="plugins-more-item">
           <div>
             <strong>{t('批量安装 / 全部更新')}</strong>
@@ -718,5 +1147,6 @@ export function PluginsDialogs(props: PluginsDialogsProps): JSX.Element | null {
     );
   }
   if (state.kind === 'sources') return <SourcesDialog sources={sources} installs={installs} onClose={onClose} onReload={onReload} />;
+  if (state.kind === 'upload') return <UploadPackageDialog onClose={onClose} onReload={onReload} />;
   return <MoreDialog onClose={onClose} magpie={magpie} onReload={onReload} />;
 }

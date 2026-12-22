@@ -134,6 +134,24 @@ describe('PluginAccountsPage', () => {
     expect(container).toBeTruthy();
   });
 
+  it('renders real per-account usage when supported by the provider runtime', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({
+      accounts: [account(id(1), 'WB', 'active'), account(id(2), 'CodeArts', 'disabled')],
+    });
+    vi.mocked(api.queryProviderUsage).mockResolvedValue({
+      kind: 'supported',
+      results: [
+        { account_id: id(1), provider: 'WB', supported: true, usage: { balance: 42, unit: 'USD' } },
+        { account_id: id(2), provider: 'CodeArts', supported: false, reason: 'account_not_active' },
+      ],
+    });
+    render(<PluginAccountsPage />);
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: '查询余额' }));
+    expect(await screen.findByText(/余额: 42 · USD/)).toBeTruthy();
+    expect(screen.getByText('account_not_active')).toBeTruthy();
+  });
+
   it('explicitly reports unsupported balance/usage instead of a fake 0', async () => {
     vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
     vi.mocked(api.queryProviderUsage).mockResolvedValue({ kind: 'unsupported', reason: 'provider_usage_query_unsupported' });
