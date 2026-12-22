@@ -245,6 +245,23 @@ fn exact_planned_generation_survives_capture_but_not_renewal_revocation_or_route
     let after_edit = PlanSnapshot::capture(&reader).unwrap();
     assert!(!after_edit.still_current(&other, NOW + 9));
     assert!(after_edit.plan(&b.id, MODEL, ALIAS, true, NOW + 9).is_err());
+
+    // Re-enable the identical account/alias on the other SQLite connection.
+    // A newly issued plan can succeed without resurrecting the old one.
+    configure_channel(
+        &Registry::with_runtime(&writer, true).unwrap(),
+        "route-main",
+        2,
+        PluginRouteMode::Ordinary,
+        vec![route_account(&b.id, PluginRouteRole::Backup, 1, 1, true)],
+    )
+    .unwrap();
+    let restored = PlanSnapshot::capture(&reader).unwrap();
+    let replacement = restored.plan(&b.id, MODEL, ALIAS, true, NOW + 10).unwrap();
+    assert_eq!(replacement.provider.identity(), other.provider.identity());
+    assert!(replacement.binding.route_version > other.binding.route_version);
+    assert!(!restored.still_current(&other, NOW + 10));
+    assert!(restored.still_current(&replacement, NOW + 10));
 }
 
 #[test]

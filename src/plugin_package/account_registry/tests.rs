@@ -718,6 +718,12 @@ fn published_routes_bind_exact_account_model_plugin_and_route_version() {
     assert_eq!(network.models.len(), 1);
     assert_eq!(network.models[0].candidates.len(), 2);
 
+    // A separate SQLite handle keeps its own warm candidate-selection cache.
+    let reader = FileStore::open(dir.path().to_owned()).unwrap();
+    let dispatch = Registry::with_runtime(&reader, true).unwrap();
+    assert!(dispatch.eligible_bindings().unwrap().contains(primary));
+    assert_eq!(dispatch.recheck_binding(primary), Ok(()));
+
     // Disabling an account immediately excludes it and invalidates old route
     // version bindings before any new dispatch.
     configure_channel(
@@ -731,6 +737,20 @@ fn published_routes_bind_exact_account_model_plugin_and_route_version() {
         ],
     )
     .unwrap();
+    assert_eq!(
+        dispatch.recheck_binding(primary),
+        Err("route_version_changed")
+    );
+    assert_eq!(
+        dispatch.recheck_route_channel(
+            &primary.account_id,
+            primary.route_version,
+            &primary.public_model,
+            &primary.model_id,
+            &primary.plugin_id,
+        ),
+        Err("route_version_changed")
+    );
     let bindings = registry.eligible_bindings().unwrap();
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0].account_id, b.id);

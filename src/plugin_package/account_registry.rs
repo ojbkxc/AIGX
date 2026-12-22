@@ -1540,14 +1540,15 @@ impl<'a> Registry<'a> {
         invalidate_cached_book(self.store);
     }
 
-    fn book_for_recheck(&self) -> Result<Option<std::sync::Arc<Book>>, &'static str> {
-        match self.cached_book() {
-            Ok(book) => Ok(book),
-            Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Corrupt)) => {
-                Err("route_corrupt")
-            }
-            Err(_) => Err("route_changed"),
+    // Advisory candidate selection can use the process-local cache; final rechecks
+    // must see changes already committed through other handles or replicas.
+    // This is a fresh read, not an atomic fence around the network send.
+    fn book_for_recheck(&self) -> Result<Option<Book>, &'static str> {
+        let book = self.store.get::<Book>(KEY).map_err(|_| "route_changed")?;
+        if let Some(book) = &book {
+            book.validate().map_err(|_| "route_corrupt")?;
         }
+        Ok(book)
     }
 
     pub(crate) fn list(&self) -> anyhow::Result<Vec<Account>> {

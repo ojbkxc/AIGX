@@ -98,6 +98,7 @@ pub enum StickyRebindError {
 /// 「会话粘性」档位切换即生效（对照 Agent2API routingSticky）。
 pub struct AffinityCache {
     entries: DashMap<CacheKey, CacheEntry>,
+    epoch: uuid::Uuid,
     sticky_ttl: parking_lot::RwLock<Duration>,
     hard_ttl: parking_lot::RwLock<Duration>,
 }
@@ -119,6 +120,7 @@ impl AffinityCache {
         );
         Self {
             entries: DashMap::new(),
+            epoch: uuid::Uuid::new_v4(),
             sticky_ttl: parking_lot::RwLock::new(sticky_ttl),
             hard_ttl: parking_lot::RwLock::new(hard_ttl),
         }
@@ -134,8 +136,10 @@ impl AffinityCache {
         let entry = self.entries.get(&compound)?;
         let age = entry.created_at.elapsed();
         if age > *self.hard_ttl.read() {
+            let expired_version = entry.version;
             drop(entry);
-            self.entries.remove(&compound);
+            self.entries
+                .remove_if(&compound, |_, entry| entry.version == expired_version);
             return None;
         }
         if age > *self.sticky_ttl.read() {
@@ -202,8 +206,10 @@ impl AffinityCache {
         let age = entry.created_at.elapsed();
         let hard_ttl = *self.hard_ttl.read();
         if age > hard_ttl {
+            let expired_version = entry.version;
             drop(entry);
-            self.entries.remove(&compound);
+            self.entries
+                .remove_if(&compound, |_, entry| entry.version == expired_version);
             return None;
         }
         let sticky_ttl = *self.sticky_ttl.read();
@@ -249,8 +255,10 @@ impl AffinityCache {
             None => return Err(StickyRebindError::NotFound),
         };
         if entry.created_at.elapsed() > hard_ttl {
+            let expired_version = entry.version;
             drop(entry);
-            self.entries.remove(&compound);
+            self.entries
+                .remove_if(&compound, |_, entry| entry.version == expired_version);
             return Err(StickyRebindError::NotFound);
         }
         if entry.tenant != expected_tenant {
@@ -317,12 +325,50 @@ impl AffinityCache {
             return false;
         }
         let compound = (session_id.to_string(), model.to_string());
-        match self.entries.get(&compound) {
-            Some(entry) if entry.channel_id == channel_id => {
-                drop(entry);
-                self.entries.remove(&compound).is_some()
+        self.entries
+            .remove_if(&compound, |_, entry| entry.channel_id == channel_id)
+            .is_some()
+    }
+
+    /// Opaque snapshot identifier, scoped to this cache instance and exact write.
+    pub fn generation_token(&self, generation: u64) -> String {
+        format!("{}:{generation}", self.epoch)
+    }
+
+    /// Remove only the entry acknowledged in a management snapshot.
+    pub fn evict_generation(
+        &self,
+        session_id: &str,
+        model: &str,
+        epoch: uuid::Uuid,
+        generation: u64,
+    ) -> bool {
+        if epoch != self.epoch || generation == 0 {
+            return false;
+        }
+        self.evict_version(session_id, model, generation)
+            .unwrap_or(false)
+    }
+
+    /// Compare and delete while holding the same shard guard. A replaced entry
+    /// must never be removed on the strength of an earlier management read.
+    pub fn evict_version(&self, session_id: &str, model: &str, version: u64) -> Result<bool, u64> {
+        use dashmap::mapref::entry::Entry;
+        let hard = *self.hard_ttl.read();
+        match self
+            .entries
+            .entry((session_id.to_owned(), model.to_owned()))
+        {
+            Entry::Vacant(_) => Ok(false),
+            Entry::Occupied(entry) if entry.get().created_at.elapsed() > hard => {
+                entry.remove();
+                Ok(false)
             }
-            _ => false,
+            Entry::Occupied(entry) if entry.get().version == version => {
+                entry.remove();
+                Ok(true)
+            }
+            Entry::Occupied(entry) => Err(entry.get().version),
         }
     }
 
@@ -526,6 +572,25 @@ mod tests {
     }
 
     /// 条件删除：只删「当前绑定的正是这个渠道」那条（对齐上游 v3.5.1 forget）。
+    #[test]
+    fn management_clear_does_not_remove_a_refresh_or_other_instance() {
+        let cache = AffinityCache::default();
+        cache.insert("session", "model", "channel");
+        let old = cache.snapshot(1).0[0].version;
+        cache.insert("session", "model", "channel");
+        let current = cache.snapshot(1).0[0].version;
+        assert_ne!(current, old);
+        assert_eq!(cache.evict_version("session", "model", old), Err(current));
+        assert!(!cache.evict_generation("session", "model", cache.epoch, old));
+        assert!(!cache.evict_generation("session", "model", uuid::Uuid::new_v4(), current));
+        let rebound = cache
+            .rebind("session", "model", "", current, "other")
+            .unwrap();
+        assert!(!cache.evict_generation("session", "model", cache.epoch, current));
+        assert!(cache.evict_generation("session", "model", cache.epoch, rebound.version));
+        assert!(!cache.evict_generation("session", "model", cache.epoch, current));
+    }
+
     #[test]
     fn cache_evict_if_only_removes_matching_binding() {
         let cache = AffinityCache::default();

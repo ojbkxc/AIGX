@@ -535,10 +535,8 @@ pub async fn handle_get_route_sticky(
 ) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
     let policy = state.routing_policy.snapshot();
-    let (entries, snapshot_total) = state
-        .channel_store
-        .affinity_cache()
-        .snapshot(ROUTE_STICKY_MAX_SNAPSHOT);
+    let cache = state.channel_store.affinity_cache();
+    let (entries, snapshot_total) = cache.snapshot(ROUTE_STICKY_MAX_SNAPSHOT);
     // id → 渠道名映射：Arc 快照读（load_full 原子指针拷贝，读侧无锁），
     // 让管理面显示渠道名而不是裸 id（前端 channel_name 优先、缺省回落 #id）。
     let mut channel_names: std::collections::HashMap<String, String> = state
@@ -574,6 +572,7 @@ pub async fn handle_get_route_sticky(
             json!({
                 // 内部编码 session<U+001F>model；前端清除时原样回传
                 "id": format!("{}{ROUTE_STICKY_ID_SEP}{}", e.session_id, e.model),
+                "generation": cache.generation_token(e.version),
                 "channel_id": e.channel_id,
                 "channel_name": channel_names.get(&e.channel_id).cloned(),
                 // 硬过期时刻（unix 秒；前端 expiryMillis 的 <1e11 视为秒口径）
@@ -621,6 +620,8 @@ fn sticky_reported_total(snapshot_total: usize, has_query: bool, matched: usize)
 #[derive(Debug, Deserialize)]
 pub struct RouteStickyClearRequest {
     pub id: Option<String>,
+    #[serde(rename = "expectedGeneration", alias = "expected_generation")]
+    pub expected_generation: Option<String>,
     pub model: Option<String>,
     pub all: Option<bool>,
     /// 单条清除的 CAS 令牌（取 GET 返回的 `version`）。旧页面拿着过期版本
@@ -634,6 +635,18 @@ pub struct RouteStickyClearRequest {
     pub expected_version: Option<u64>,
 }
 
+fn parse_guarded_sticky_id(id: &str) -> Option<(&str, &str)> {
+    let (session, model) = id.split_once(ROUTE_STICKY_ID_SEP)?;
+    if session.is_empty()
+        || model.is_empty()
+        || session.chars().any(char::is_control)
+        || model.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some((session, model))
+}
+
 /// POST /api/routing/sticky/clear — 解除粘滞（admin）。
 ///
 /// 语义对齐 [`crate::channel::affinity::AffinityCache::evict`]：只删内存亲和
@@ -645,26 +658,57 @@ pub async fn handle_clear_route_sticky(
 ) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
     let cache = state.channel_store.affinity_cache();
-    let cleared = if let Some(id) = body.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let cleared = if let Some(token) = body.expected_generation.as_deref() {
+        let bad = || {
+            super::common::error_response(
+                "Invalid sticky session selector or generation",
+                axum::http::StatusCode::BAD_REQUEST,
+            )
+        };
+        let (session, model) = body
+            .id
+            .as_deref()
+            .and_then(parse_guarded_sticky_id)
+            .filter(|_| {
+                body.model.is_none() && body.all.is_none() && body.expected_version.is_none()
+            })
+            .ok_or_else(bad)?;
+        let (epoch, sequence_text) = token.split_once(':').ok_or_else(bad)?;
+        let epoch = uuid::Uuid::parse_str(epoch).map_err(|_| bad())?;
+        let sequence = sequence_text
+            .parse::<u64>()
+            .ok()
+            .filter(|sequence| *sequence > 0 && sequence.to_string() == sequence_text)
+            .ok_or_else(bad)?;
+        if !cache.evict_generation(session, model, epoch, sequence) {
+            return Err(super::common::error_response(
+                "Sticky session changed or expired; refresh before clearing",
+                axum::http::StatusCode::CONFLICT,
+            ));
+        }
+        1
+    } else if let Some(id) = body.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let mut parts = id.split(ROUTE_STICKY_ID_SEP);
         match (parts.next(), parts.next()) {
             (Some(sid), Some(model)) if !sid.is_empty() && !model.is_empty() => {
                 // 旧页面不能清除/覆盖新绑定：带 expectedVersion 时必须与当前
                 // 绑定版本一致；条目已不在（过期/已清）则按幂等清除处理。
                 if let Some(expected) = body.expected_version {
-                    if let Some(binding) = cache.lookup_binding(sid, model) {
-                        if binding.version != expected {
-                            return Err(super::common::error_response(
-                                &format!(
-                                    "粘滞绑定版本已变化（当前版本 {}），请刷新后再操作",
-                                    binding.version
-                                ),
-                                axum::http::StatusCode::CONFLICT,
-                            ));
-                        }
-                    }
+                    usize::from(
+                        cache
+                            .evict_version(sid, model, expected)
+                            .map_err(|current| {
+                                super::common::error_response(
+                                    &format!(
+                                        "粘滞绑定版本已变化（当前版本 {current}），请刷新后再操作"
+                                    ),
+                                    axum::http::StatusCode::CONFLICT,
+                                )
+                            })?,
+                    )
+                } else {
+                    usize::from(cache.evict_session(sid, model))
                 }
-                usize::from(cache.evict_session(sid, model))
             }
             // 非法 / 过期 id：不 500，回 0 条（幂等清除）
             _ => 0usize,
@@ -681,7 +725,11 @@ pub async fn handle_clear_route_sticky(
         entries
             .into_iter()
             .filter(|e| e.model.eq_ignore_ascii_case(model))
-            .filter(|e| cache.evict_session(&e.session_id, &e.model))
+            .filter(|e| {
+                cache
+                    .evict_version(&e.session_id, &e.model, e.version)
+                    .unwrap_or(false)
+            })
             .count()
     } else if body.all == Some(true) {
         cache.clear_all()
@@ -1073,9 +1121,24 @@ pub async fn handle_routing_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::channel::routing_policy::{
         AccountSortRule, RoutingMember, RoutingProfile, RoutingScope, SortDir,
     };
+
+    #[test]
+    fn guarded_sticky_id_requires_exactly_two_clean_components() {
+        assert_eq!(
+            parse_guarded_sticky_id("session\u{1f}model"),
+            Some(("session", "model"))
+        );
+        assert_eq!(
+            parse_guarded_sticky_id("session\u{1f}model\u{1f}extra"),
+            None
+        );
+        assert_eq!(parse_guarded_sticky_id("session\u{1f}"), None);
+        assert_eq!(parse_guarded_sticky_id("session\n\u{1f}model"), None);
+    }
 
     fn store() -> crate::channel::routing_policy::RoutingPolicyStore {
         crate::channel::routing_policy::RoutingPolicyStore::in_memory(RoutingPolicy::default())
