@@ -2505,6 +2505,108 @@ fn default_feed_sources_refresh_records_discovery_without_faking_failures() {
 }
 
 #[test]
+fn catalog_names_include_upstream_discovery_packages_with_entries_priority() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::new(&store).unwrap();
+    registry.ensure_default_sources().unwrap();
+
+    // Production official feed shape: snapshot.entries is empty and package
+    // display names live in upstream_discovery.packages.
+    let official = registry
+        .list_sources()
+        .unwrap()
+        .into_iter()
+        .find(|source| source.id == "a2a-official")
+        .unwrap();
+    let official_target = registry
+        .prepare_refresh(
+            "a2a-official",
+            RefreshInput {
+                expected_revision: official.revision,
+            },
+        )
+        .unwrap();
+    let agent_zip = feed_zip(
+        "fixture-agent",
+        "1.0.0",
+        &["clock.v1"],
+        &["https://example.test"],
+        true,
+    );
+    let web_zip = web_feed_zip("fixture-web", "1.0.0");
+    let payload = official_feed_payload(
+        3174,
+        json!([
+            official_feed_plugin(
+                "fixture-agent",
+                "agent",
+                vec![official_feed_release(
+                    "fixture-agent",
+                    "1.0.0",
+                    &agent_zip,
+                    "agent"
+                )]
+            ),
+            official_feed_plugin(
+                "fixture-web",
+                "web",
+                vec![official_feed_release(
+                    "fixture-web",
+                    "1.0.0",
+                    &web_zip,
+                    "web"
+                )]
+            )
+        ]),
+    );
+    registry
+        .record_refresh(official_target, &payload, "admin-a".to_owned())
+        .unwrap();
+    // Confirm the fixture really is the production shape (entries empty).
+    let source = registry
+        .list_sources()
+        .unwrap()
+        .into_iter()
+        .find(|source| source.id == "a2a-official")
+        .unwrap();
+    assert!(source.snapshot.as_ref().unwrap().entries.is_empty());
+    let names = registry.catalog_names().unwrap();
+    assert_eq!(
+        names.get("fixture-agent").map(String::as_str),
+        Some("Fixture Feed")
+    );
+    assert_eq!(
+        names.get("fixture-web").map(String::as_str),
+        Some("Fixture Feed")
+    );
+
+    // A signed catalog entry with the same id wins over discovery package
+    // names, while discovery-only ids are still merged in.
+    let zip = perform_zip("fixture", "1.0.0", &["clock.v1"], &[]);
+    install_source(
+        &store,
+        "signed-source",
+        vec![],
+        &catalog(json!([{
+            "id": "fixture-agent",
+            "category": "agent",
+            "name": "Entries Name",
+            "releases": [release("1.0.0", &zip, Some(&module_sha256()), None)]
+        }])),
+    );
+    let merged = Registry::new(&store).unwrap().catalog_names().unwrap();
+    assert_eq!(
+        merged.get("fixture-agent").map(String::as_str),
+        Some("Entries Name")
+    );
+    assert_eq!(
+        merged.get("fixture-web").map(String::as_str),
+        Some("Fixture Feed")
+    );
+}
+
+#[test]
 fn official_feed_discovery_verifies_web_and_local_collector_and_refuses_task_custody() {
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::open(dir.path().to_owned()).unwrap();
