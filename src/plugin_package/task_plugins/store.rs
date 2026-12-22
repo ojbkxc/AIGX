@@ -299,6 +299,10 @@ impl TaskStore {
             let last_status = previous.and_then(|rec| rec.view.last_status.clone());
             let last_duration_ms = previous.and_then(|rec| rec.view.last_duration_ms);
             let last_error = previous.and_then(|rec| rec.view.last_error.clone());
+            let last_failure_code = previous.and_then(|rec| rec.view.last_failure_code.clone());
+            let proxy_id = previous
+                .map(|rec| rec.view.proxy_id.clone())
+                .unwrap_or_default();
             Ok(JobRecord {
                 view: TaskJobView {
                     id: job_id.clone(),
@@ -308,6 +312,7 @@ impl TaskStore {
                     timezone: timezone_for,
                     timeout_seconds,
                     enabled,
+                    proxy_id,
                     values: plain,
                     saved_secrets,
                     status_summary,
@@ -316,6 +321,7 @@ impl TaskStore {
                     last_status,
                     last_duration_ms,
                     last_error,
+                    last_failure_code,
                     created_at,
                     updated_at: now,
                 },
