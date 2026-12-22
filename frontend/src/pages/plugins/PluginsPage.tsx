@@ -136,6 +136,10 @@ export function PluginsPage(): JSX.Element {
   const [childReload, setChildReload] = useState(0);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [scheduledCount, setScheduledCount] = useState<number | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [notice, setNotice] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
   const magpie = useMagpieCatalog(true);
@@ -174,8 +178,8 @@ export function PluginsPage(): JSX.Element {
 
   const counts = useMemo(() => countRows(rows), [rows]);
   const providerCount = useMemo(() => rows.filter(isProviderRow).length, [rows]);
-  const collectorInstalled = useMemo(
-    () => dedupeByEntryId(rows.filter((r) => r.family === 'local_collector' && r.installed === true)).length,
+  const collectorTotal = useMemo(
+    () => dedupeByEntryId(rows.filter((r) => r.family === 'local_collector')).length,
     [rows],
   );
 
@@ -185,8 +189,8 @@ export function PluginsPage(): JSX.Element {
       case 'updatable': return counts.updatable;
       case 'error': return counts.error;
       case 'providers': return providerCount;
-      case 'collectors': return collectorInstalled; // 已安装 local_collector（生产 8）
-      case 'scheduled': return null; // 定时任务真实计数在 pane；rail 不显示假 0
+      case 'collectors': return collectorTotal;
+      case 'scheduled': return scheduledCount;
       default: return null;
     }
   };
@@ -253,6 +257,8 @@ export function PluginsPage(): JSX.Element {
     nextParams.set('rail', next);
     setParams(nextParams, { replace: true });
     setDialog(null);
+    setSelecting(false);
+    setSelectedIds(new Set());
   };
 
   const changeView = (next: PluginViewMode) => {
@@ -348,8 +354,90 @@ export function PluginsPage(): JSX.Element {
     });
   };
 
-  const hasUpdatedTimestamps = useMemo(() => rows.some((r) => r.publishedAtMs > 0), [rows]);
+  const selectableRows = useMemo(
+    () => visible.filter((r) => r.kind !== 'magpie-catalog' && r.installed === true && r.installRevision != null),
+    [visible],
+  );
+  const selectedRows = useMemo(
+    () => selectableRows.filter((r) => selectedIds.has(r.entryId)),
+    [selectableRows, selectedIds],
+  );
+
+  const toggleSelect = (entryId: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(entryId);
+      else next.delete(entryId);
+      return next;
+    });
+  };
+
+  const runBatchAction = (action: 'enable' | 'disable') => {
+    const targets = selectedRows.filter((r) => (
+      action === 'enable'
+        ? r.installState === 'disabled' || r.installState === 'approved'
+        : r.installState === 'enabled'
+    ));
+    if (targets.length === 0 || batchBusy) return;
+    setConfirm({
+      title: action === 'enable' ? t('批量启用插件') : t('批量停用插件'),
+      message: action === 'enable'
+        ? t('将启用选中的 {{count}} 个插件。', { count: targets.length })
+        : t('将停用选中的 {{count}} 个插件，账号和配置不会删除。', { count: targets.length }),
+      confirmText: action === 'enable' ? t('批量启用') : t('批量停用'),
+      danger: action === 'disable',
+      onConfirm: async () => {
+        setBatchBusy(true);
+        setNotice(null);
+        let ok = 0;
+        let conflict = 0;
+        let failedCount = 0;
+        for (const row of targets) {
+          const version = row.activeVersion ?? row.version ?? row.versions[row.versions.length - 1];
+          if (row.installRevision == null || (action === 'enable' && !version)) {
+            failedCount += 1;
+            continue;
+          }
+          const controller = new AbortController();
+          try {
+            await pluginInstallAction(
+              row.entryId,
+              action,
+              action === 'enable'
+                ? { expected_revision: row.installRevision, version }
+                : { expected_revision: row.installRevision },
+              controller.signal,
+            );
+            ok += 1;
+          } catch (error) {
+            if (statusOfError(error) === 409) conflict += 1;
+            else failedCount += 1;
+          }
+        }
+        setBatchBusy(false);
+        setSelectedIds(new Set());
+        setSelecting(false);
+        setNotice({
+          tone: conflict > 0 || failedCount > 0 ? 'alert' : 'status',
+          text: t('批量操作完成：成功 {{ok}}，冲突 {{conflict}}，失败 {{failed}}。', {
+            ok,
+            conflict,
+            failed: failedCount,
+          }),
+        });
+        handleRefresh();
+      },
+    });
+  };
+
+  const hasDownloads = useMemo(() => visible.some((r) => r.downloads !== null), [visible]);
+  const hasStars = useMemo(() => visible.some((r) => r.stars !== null), [visible]);
+  const hasDistinctUpdated = useMemo(
+    () => new Set(visible.map((r) => r.publishedAtMs).filter((v) => v > 0)).size >= 2,
+    [visible],
+  );
   const showSortAndView = rail !== 'scheduled' && rail !== 'collectors';
+  const canBatch = showSortAndView && selectableRows.length > 0;
 
   const loading = data.sources.kind === 'loading' || data.installs.kind === 'loading';
   const failed = data.sources.kind !== 'ready' && data.sources.kind !== 'loading'
@@ -383,12 +471,40 @@ export function PluginsPage(): JSX.Element {
             checkingUpdates={checkingUpdates}
             magpieRefreshing={magpie.refreshing}
             showSortAndView={showSortAndView}
-            hasUpdatedTimestamps={hasUpdatedTimestamps}
+            hasDownloads={hasDownloads}
+            hasStars={hasStars}
+            hasDistinctUpdated={hasDistinctUpdated}
+            canBatch={canBatch}
+            selecting={selecting}
+            onToggleSelecting={() => {
+              setSelecting((prev) => !prev);
+              setSelectedIds(new Set());
+            }}
             onSources={() => setDialog({ kind: 'sources' })}
             onRefresh={handleRefresh}
             onCheckUpdates={handleCheckUpdates}
             onMore={() => setDialog({ kind: 'more' })}
           />
+
+          {selecting && canBatch && (
+            <div className="plugins-batch-bar" role="region" aria-label={t('批量操作')}>
+              <span>{t('已选 {{count}} 项', { count: selectedRows.length })}</span>
+              <div className="plugins-badges">
+                <Button size="xs" variant="ghost" onClick={() => setSelectedIds(new Set(selectableRows.map((r) => r.entryId)))}>
+                  {t('全选')}
+                </Button>
+                <Button size="xs" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+                  {t('取消选择')}
+                </Button>
+                <Button size="xs" variant="outline" loading={batchBusy} disabled={selectedRows.length === 0} onClick={() => runBatchAction('enable')}>
+                  {t('批量启用')}
+                </Button>
+                <Button size="xs" variant="danger" loading={batchBusy} disabled={selectedRows.length === 0} onClick={() => runBatchAction('disable')}>
+                  {t('批量停用')}
+                </Button>
+              </div>
+            </div>
+          )}
 
           {notice && (
             <p role={notice.tone} className={notice.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'}>
@@ -412,6 +528,7 @@ export function PluginsPage(): JSX.Element {
               query={query}
               reloadToken={childReload}
               onRefresh={handleRefresh}
+              onScheduledCountChange={setScheduledCount}
               sharedSources={data.sources}
               sharedInstalls={data.installs}
               scheduledPane={ScheduledPane}
@@ -425,6 +542,9 @@ export function PluginsPage(): JSX.Element {
               tierCounts={tierCounts}
               hasMagpie={!!magpieCatalog && (magpieCatalog.entries.length > 0 || magpieCatalog.counts.total > 0)}
               view={view}
+              selecting={selecting}
+              selectedIds={selectedIds}
+              onToggleSelect={toggleSelect}
               actionBusyId={actionBusyId}
               onToggleEnable={handleToggleEnable}
               onOpenDetail={(row) => setDialog({ kind: 'detail', row })}

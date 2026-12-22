@@ -37,7 +37,12 @@ export interface PluginsToolbarProps {
   checkingUpdates?: boolean;
   magpieRefreshing: boolean;
   showSortAndView?: boolean;
-  hasUpdatedTimestamps?: boolean;
+  hasDownloads?: boolean;
+  hasStars?: boolean;
+  hasDistinctUpdated?: boolean;
+  canBatch?: boolean;
+  selecting?: boolean;
+  onToggleSelecting?: () => void;
   onSources: () => void;
   onRefresh: () => void;
   onCheckUpdates: () => void;
@@ -46,10 +51,10 @@ export interface PluginsToolbarProps {
 
 export function PluginsToolbar({
   rail, count, query, onQuery, sort, onSort, view, onView, loading, checkingUpdates = false, magpieRefreshing,
-  showSortAndView = true, hasUpdatedTimestamps = false, onSources, onRefresh, onCheckUpdates, onMore,
+  showSortAndView = true, hasDownloads = false, hasStars = false, hasDistinctUpdated = false,
+  canBatch = false, selecting = false, onToggleSelecting, onSources, onRefresh, onCheckUpdates, onMore,
 }: PluginsToolbarProps): JSX.Element {
   const { t } = useTranslation();
-  const downloadable = rail === 'providers';
 
   return (
     <header className="plugins-toolbar">
@@ -62,6 +67,11 @@ export function PluginsToolbar({
           <p className="plugins-main-hint">{t(PLUGIN_RAIL_HINT[rail])}</p>
         </div>
         <div className="plugins-toolbar-actions">
+          {canBatch && onToggleSelecting && (
+            <Button variant={selecting ? 'secondary' : 'outline'} size="sm" onClick={onToggleSelecting}>
+              {selecting ? t('退出批量管理') : t('批量管理')}
+            </Button>
+          )}
           <Button variant="outline" size="sm" onClick={onSources}>
             {t('插件源')}
           </Button>
@@ -109,7 +119,11 @@ export function PluginsToolbar({
                   <option
                     key={key}
                     value={key}
-                    disabled={(key === 'downloads' && !downloadable) || (key === 'updated' && !hasUpdatedTimestamps)}
+                    disabled={
+                      (key === 'downloads' && !hasDownloads)
+                      || (key === 'stars' && !hasStars)
+                      || (key === 'updated' && !hasDistinctUpdated)
+                    }
                   >
                     {t(PLUGIN_SORT_LABEL[key])}
                   </option>

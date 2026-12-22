@@ -30,35 +30,83 @@ vi.mock('../../components/plugins/useMagpieCatalog', () => ({
 
 const pluginMocks = vi.hoisted(() => ({
   pluginInstallAction: vi.fn(() => Promise.resolve({})),
+  savePluginSource: vi.fn(() => Promise.resolve({})),
+  removePluginSource: vi.fn(() => Promise.resolve(undefined)),
+  verifyPluginRelease: vi.fn(() => Promise.resolve({
+    source_id: 'official',
+    plugin_id: 'agent2api-wasm-deepseek-web',
+    version: '1.0.0',
+    preview_revision: 3,
+    source_revision: 1,
+    snapshot_revision: 1,
+    catalog_sha256: 'x',
+    package_kind: 'provider_wasm',
+    category: 'agent',
+    target: 'wasm32-unknown-unknown',
+    archive_sha256: 'a'.repeat(64),
+    archive_bytes: 1024,
+    declared_sha256: 'a'.repeat(64),
+    declared_bytes: 1024,
+    module_sha256: 'b'.repeat(64),
+    module_bytes: 512,
+    digest_state: 'matched',
+    module_digest_state: 'matched_catalog',
+    signature_state: 'verified',
+    signature_detail: 'ok',
+    verification_state: 'verified',
+    permissions: {
+      requires: [], origins: [], helpers: [], domains: ['example.com'],
+      notify: false, captcha: false, additional_fields: [], roots: {}, uninspected_permission_fields: 0,
+    },
+    permissions_digest: 'c'.repeat(64),
+    layout_findings: [],
+    verified_at_utc_ms: 1,
+  })),
+  approvePluginInstall: vi.fn(() => Promise.resolve({})),
+  pluginInstallImpact: vi.fn(() => Promise.resolve({
+    plugin_id: 'agent2api-wasm-deepseek-web',
+    accounts: { total: 1, eligible: 1, ids: ['acc-1'] },
+    public_aliases: ['deepseek-chat'],
+    routes: [{ channel_id: 'ch-1', name: 'Main', account_count: 1 }],
+  })),
 }));
 
-vi.mock('../../api/pluginCenter', () => ({
-  pluginInstallAction: pluginMocks.pluginInstallAction,
-  listPluginSources: () => Promise.resolve([
-    {
-      id: 'official', url: 'https://x/official.json', revision: 1, trusted_keys: [],
-      // 生产形状：entries 为空，数据在 upstream_discovery.packages。
-      snapshot: {
-        revision: 1, source_revision: 1, catalog_sha256: 'x', fetched_at_utc_ms: 0, schema_version: 2,
-        omitted_entries: 0, entries: [],
-        upstream_discovery: {
-          feed_kind: 'official',
-          packages: [
-            { id: installedProviderId, name: 'Alpha', family: 'agent', enabled: true, status: 'listed_only',
-              releases: [{ release_ref: `${installedProviderId}@1.0.0`, prerelease: false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'a'.repeat(64), size: 1024 } }] },
-            { id: 'col-a', name: 'CollectorA', family: 'local_collector', enabled: true, status: 'listed_only',
-              releases: [{ release_ref: 'col-a@1.0.0', prerelease: false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'b'.repeat(64), size: 1024 } }] },
-          ],
+vi.mock('../../api/pluginCenter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/pluginCenter')>();
+  return {
+    ...actual,
+    pluginInstallAction: pluginMocks.pluginInstallAction,
+    savePluginSource: pluginMocks.savePluginSource,
+    removePluginSource: pluginMocks.removePluginSource,
+    verifyPluginRelease: pluginMocks.verifyPluginRelease,
+    approvePluginInstall: pluginMocks.approvePluginInstall,
+    pluginInstallImpact: pluginMocks.pluginInstallImpact,
+    listPluginSources: () => Promise.resolve([
+      {
+        id: 'official', url: 'https://x/official.json', revision: 1, trusted_keys: [],
+        // 生产形状：entries 为空，数据在 upstream_discovery.packages。
+        snapshot: {
+          revision: 1, source_revision: 1, catalog_sha256: 'x', fetched_at_utc_ms: 0, schema_version: 2,
+          omitted_entries: 0, entries: [],
+          upstream_discovery: {
+            feed_kind: 'official',
+            packages: [
+              { id: installedProviderId, name: 'Alpha', family: 'agent', enabled: true, status: 'listed_only',
+                releases: [{ release_ref: `${installedProviderId}@1.0.0`, prerelease: false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'a'.repeat(64), size: 1024 } }] },
+              { id: 'col-a', name: 'CollectorA', family: 'local_collector', enabled: true, status: 'listed_only',
+                releases: [{ release_ref: 'col-a@1.0.0', prerelease: false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'b'.repeat(64), size: 1024 } }] },
+            ],
+          },
         },
       },
-    },
-  ]),
-  refreshPluginSource: () => Promise.resolve({}),
-  listPluginInstalls: () => Promise.resolve([
-    { plugin_id: installedProviderId, revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
-    { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
-  ]),
-}));
+    ]),
+    refreshPluginSource: () => Promise.resolve({}),
+    listPluginInstalls: () => Promise.resolve([
+      { plugin_id: installedProviderId, revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
+      { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
+    ]),
+  };
+});
 
 import { PluginsPage } from './PluginsPage';
 
@@ -167,7 +215,48 @@ describe('PluginsPage（插件主页面）', () => {
     fireEvent.click(screen.getByRole('button', { name: '插件源' }));
     const dialog = await screen.findByRole('dialog', { name: '插件源' });
     expect(within(dialog).getByText('official')).toBeTruthy();
+    expect(within(dialog).getByText(/快照条目 2/)).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: '刷新目录' })).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '添加自定义源' }));
+    fireEvent.change(within(dialog).getByLabelText('源标识'), { target: { value: 'custom-a' } });
+    fireEvent.change(within(dialog).getByLabelText('插件源地址'), { target: { value: 'https://example.com/catalog.json' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    expect(await within(dialog).findByText(/已添加插件源/)).toBeTruthy();
+    expect(pluginMocks.savePluginSource).toHaveBeenCalledWith(
+      'custom-a',
+      expect.objectContaining({ url: 'https://example.com/catalog.json', expected_revision: 0 }),
+      expect.anything(),
+    );
+  });
+
+  it('supports in-place verify and approve inside DetailDialog', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    const card = (await screen.findByText('Alpha')).closest('li') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: '详情' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Alpha' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '校验安装包' }));
+    expect(await within(dialog).findByRole('button', { name: '批准安装' })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '批准安装' }));
+    expect(await within(dialog).findByText(/已批准安装（默认停用）/)).toBeTruthy();
+    expect(pluginMocks.verifyPluginRelease).toHaveBeenCalledTimes(1);
+    expect(pluginMocks.approvePluginInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports batch manage selection and batch disable', async () => {
+    pluginMocks.pluginInstallAction.mockReset();
+    pluginMocks.pluginInstallAction.mockResolvedValue({});
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    await screen.findByText('Alpha');
+    fireEvent.click(screen.getByRole('button', { name: '批量管理' }));
+    fireEvent.click(screen.getByRole('button', { name: '全选' }));
+    fireEvent.click(screen.getByRole('button', { name: '批量停用' }));
+    const dialog = await screen.findByRole('dialog', { name: '批量停用插件' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '批量停用' }));
+    expect(await screen.findByText(/批量操作完成/)).toBeTruthy();
+    expect(pluginMocks.pluginInstallAction).toHaveBeenCalledTimes(2);
   });
 
   it('collectors rail renders only one unavailable notice and reuses parent data', async () => {

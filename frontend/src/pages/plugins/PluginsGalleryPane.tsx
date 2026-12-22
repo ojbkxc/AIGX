@@ -21,6 +21,7 @@ type PaneProps = {
   query?: string;
   reloadToken?: number;
   onRefresh?: () => void;
+  onCountChange?: (count: number | null) => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
 };
@@ -33,6 +34,7 @@ export interface PluginsGalleryPaneProps {
   query?: string;
   reloadToken?: number;
   onRefresh?: () => void;
+  onScheduledCountChange?: (count: number | null) => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
   overviewType: OverviewType;
@@ -44,6 +46,9 @@ export interface PluginsGalleryPaneProps {
   tierCounts: Record<PluginTier | 'all', number>;
   hasMagpie: boolean;
   view: 'cards' | 'list';
+  selecting?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (entryId: string, checked: boolean) => void;
   actionBusyId?: string | null;
   onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
   /** #4 注入的 pane（未就绪为 null）。 */
@@ -59,16 +64,16 @@ function UnavailablePane({ label, hint }: { label: string; hint: string }): JSX.
 export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element {
   const { t } = useTranslation();
   const {
-    rail, visible, query, reloadToken, onRefresh, sharedSources, sharedInstalls,
+    rail, visible, query, reloadToken, onRefresh, onScheduledCountChange, sharedSources, sharedInstalls,
     overviewType, onOverviewType, overviewCounts, filter, onFilter,
-    ecoCounts, tierCounts, hasMagpie, view, actionBusyId, onToggleEnable,
+    ecoCounts, tierCounts, hasMagpie, view, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable,
     scheduledPane: ScheduledPane, collectorsPane: CollectorsPane,
     onOpenDetail,
   } = props;
 
   if (rail === 'scheduled') {
     return ScheduledPane
-      ? <ScheduledPane query={query} reloadToken={reloadToken} onRefresh={onRefresh} />
+      ? <ScheduledPane query={query} reloadToken={reloadToken} onRefresh={onRefresh} onCountChange={onScheduledCountChange} />
       : <UnavailablePane label={t('定时任务')} hint={t('该分类的真实视图随插件集成任务接入；本页不展示占位假数据。')} />;
   }
   if (rail === 'collectors') {
@@ -101,9 +106,25 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
           <p>{t('当前分类下没有插件。')}</p>
         </div>
       ) : view === 'cards' ? (
-        <PluginCards rows={visible} actionBusyId={actionBusyId} onToggleEnable={onToggleEnable} onOpenDetail={onOpenDetail} />
+        <PluginCards
+          rows={visible}
+          selecting={selecting}
+          selectedIds={selectedIds}
+          onToggleSelect={onToggleSelect}
+          actionBusyId={actionBusyId}
+          onToggleEnable={onToggleEnable}
+          onOpenDetail={onOpenDetail}
+        />
       ) : (
-        <PluginRows rows={visible} actionBusyId={actionBusyId} onToggleEnable={onToggleEnable} onOpenDetail={onOpenDetail} />
+        <PluginRows
+          rows={visible}
+          selecting={selecting}
+          selectedIds={selectedIds}
+          onToggleSelect={onToggleSelect}
+          actionBusyId={actionBusyId}
+          onToggleEnable={onToggleEnable}
+          onOpenDetail={onOpenDetail}
+        />
       )}
     </div>
   );

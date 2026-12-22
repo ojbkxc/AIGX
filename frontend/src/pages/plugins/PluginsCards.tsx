@@ -62,11 +62,17 @@ function detailHref(row: PluginRow): string {
 
 export function PluginCard({
   row,
+  selecting = false,
+  selected = false,
+  onToggleSelect,
   actionBusyId,
   onToggleEnable,
   onOpenDetail,
 }: {
   row: PluginRow;
+  selecting?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (entryId: string, checked: boolean) => void;
   actionBusyId?: string | null;
   onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
   onOpenDetail: (row: PluginRow) => void;
@@ -75,6 +81,7 @@ export function PluginCard({
   const eco = ecosystemOf(row);
   const tier = tierOf(row);
   const isMagpie = row.kind === 'magpie-catalog';
+  const selectable = selecting && !isMagpie && row.installed === true && row.installRevision != null && Boolean(onToggleSelect);
   const canToggle = !isMagpie && row.installed === true && row.installRevision != null && Boolean(onToggleEnable)
     && (row.installState === 'enabled' || row.installState === 'disabled' || row.installState === 'approved');
   const nextEnabled = row.installState !== 'enabled';
@@ -82,6 +89,15 @@ export function PluginCard({
   return (
     <li className="plugins-card" data-kind={row.kind}>
       <div className="plugins-card-head">
+        {selectable && onToggleSelect && (
+          <input
+            type="checkbox"
+            className="plugins-select-box"
+            aria-label={`${t('选择')} ${row.name}`}
+            checked={selected}
+            onChange={(e) => onToggleSelect(row.entryId, e.target.checked)}
+          />
+        )}
         <PluginIcon pluginId={row.entryId} providerIds={row.providerIds} label={row.name} family={row.family} size={30} />
         <div className="plugins-card-title">
           <span className="plugins-card-name" title={row.name}>{row.name}</span>
@@ -155,9 +171,12 @@ export function PluginCard({
 }
 
 export function PluginCards({
-  rows, actionBusyId, onToggleEnable, onOpenDetail,
+  rows, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable, onOpenDetail,
 }: {
   rows: readonly PluginRow[];
+  selecting?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (entryId: string, checked: boolean) => void;
   actionBusyId?: string | null;
   onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
   onOpenDetail: (row: PluginRow) => void;
@@ -168,6 +187,9 @@ export function PluginCards({
         <PluginCard
           key={row.key}
           row={row}
+          selecting={selecting}
+          selected={selectedIds?.has(row.entryId) ?? false}
+          onToggleSelect={onToggleSelect}
           actionBusyId={actionBusyId}
           onToggleEnable={onToggleEnable}
           onOpenDetail={onOpenDetail}
@@ -179,9 +201,12 @@ export function PluginCards({
 
 /** 列表（行）视图：紧凑表格，保留关键列。 */
 export function PluginRows({
-  rows, actionBusyId, onToggleEnable, onOpenDetail,
+  rows, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable, onOpenDetail,
 }: {
   rows: readonly PluginRow[];
+  selecting?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (entryId: string, checked: boolean) => void;
   actionBusyId?: string | null;
   onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
   onOpenDetail: (row: PluginRow) => void;
@@ -192,6 +217,7 @@ export function PluginRows({
       <table className="plugins-table">
         <thead>
           <tr>
+            {selecting && <th scope="col"><span className="plugins-visually-hidden">{t('选择')}</span></th>}
             <th scope="col">{t('名称')}</th>
             <th scope="col">{t('来源')}</th>
             <th scope="col">{t('分级')}</th>
@@ -204,8 +230,22 @@ export function PluginRows({
           {rows.map((row) => {
             const eco = ecosystemOf(row);
             const tier = tierOf(row);
+            const selectable = selecting && row.kind !== 'magpie-catalog' && row.installed === true && row.installRevision != null && Boolean(onToggleSelect);
             return (
               <tr key={row.key} data-kind={row.kind}>
+                {selecting && (
+                  <td>
+                    {selectable && onToggleSelect && (
+                      <input
+                        type="checkbox"
+                        className="plugins-select-box"
+                        aria-label={`${t('选择')} ${row.name}`}
+                        checked={selectedIds?.has(row.entryId) ?? false}
+                        onChange={(e) => onToggleSelect(row.entryId, e.target.checked)}
+                      />
+                    )}
+                  </td>
+                )}
                 <td className="plugins-cell-name">
                   <span className="plugins-inline-identity">
                     <PluginIcon pluginId={row.entryId} providerIds={row.providerIds} label={row.name} family={row.family} size={20} />

@@ -1,5 +1,5 @@
 import PluginIcon from '../../../components/plugins/PluginIcon';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Badge, Button } from '../../../components/ui';
@@ -18,7 +18,12 @@ import type { TaskJob, TaskPlugin } from '../../../api/taskPlugins';
 import { useScheduledData } from './useManageData';
 import './managePanes.css';
 
-export type ScheduledPaneProps = { query?: string; reloadToken?: number; onRefresh?: () => void };
+export type ScheduledPaneProps = {
+  query?: string;
+  reloadToken?: number;
+  onRefresh?: () => void;
+  onCountChange?: (count: number | null) => void;
+};
 
 const EMPTY_PLUGINS: TaskPlugin[] = [];
 const EMPTY_JOBS: TaskJob[] = [];
@@ -29,12 +34,17 @@ const EMPTY_JOBS: TaskJob[] = [];
  * 数据全部来自 `/api/task-plugins` 与 `/api/task-jobs`；创建/编辑/运行在 `/scheduled-tasks` 页。
  * rail 内**不放**默认按下的假操作按钮；两个接口未就绪或 503 如实显示。
  */
-export default function ScheduledPane({ query, reloadToken = 0, onRefresh }: ScheduledPaneProps): JSX.Element {
+export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCountChange }: ScheduledPaneProps): JSX.Element {
   const { t, i18n } = useTranslation();
   const [reload, setReload] = useState(0);
   const { plugins, jobs, loading } = useScheduledData(reload + reloadToken);
   const [runtime, setRuntime] = useState<'all' | 'ready' | 'not-ready'>('all');
   const [enabled, setEnabled] = useState<'all' | 'enabled' | 'disabled'>('all');
+
+  useEffect(() => {
+    if (!onCountChange) return;
+    onCountChange(plugins.kind === 'ready' ? plugins.value.length : null);
+  }, [onCountChange, plugins]);
 
   const pluginList = plugins.kind === 'ready' ? plugins.value : EMPTY_PLUGINS;
   const jobList = jobs.kind === 'ready' ? jobs.value : EMPTY_JOBS;
