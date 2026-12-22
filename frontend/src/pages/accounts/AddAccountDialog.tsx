@@ -218,6 +218,12 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
                   })}
                 </ul>
               )}
+          {providers.some(item => item.sourceLocks.length === 0) && (
+            <p className="form-hint" role="status">
+              {t('灰色提供商尚未完成安装包核验，请先在安装管理页完成校验后再添加账号。')}{' '}
+              <a href="/plugin-installations">{t('前往安装管理')}</a>
+            </p>
+          )}
         </div>
       )}
       {options.kind === 'ready' && picked !== undefined && (

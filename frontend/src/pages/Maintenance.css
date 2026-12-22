@@ -25,6 +25,33 @@
   font-size: 15px;
 }
 
+.maintenance-advanced {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 14px;
+  background: var(--bg-card, var(--bg-elevated, transparent));
+}
+
+.maintenance-advanced > summary {
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.maintenance-advanced[open] > summary {
+  margin-bottom: 12px;
+  color: inherit;
+}
+
+.maintenance-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
 /* 维护面板、快照卡、文件检查卡内部的长文本/代码允许断行，避免窄屏撑破 */
 .maintenance-page .card,
 .maintenance-page .table-wrapper {
