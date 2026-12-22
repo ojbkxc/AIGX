@@ -882,8 +882,10 @@ mod enabled {
 
     pub(super) fn clear_runs(state: AppState, id: String) -> Reply {
         let store = tasks(&state);
-        store.clear_runs(&id).map_err(|error| map_error(&error))?;
-        Ok(no_store(json!({"cleared": true})))
+        // In-flight `running` runs are preserved by the store; only finished
+        // history is removed and counted here.
+        let cleared = store.clear_runs(&id).map_err(|error| map_error(&error))?;
+        Ok(no_store(json!({"cleared": true, "removed": cleared})))
     }
 
     pub(super) fn cron_preview_payload(

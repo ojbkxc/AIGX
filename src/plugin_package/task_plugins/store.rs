@@ -390,6 +390,34 @@ impl TaskStore {
         Ok(())
     }
 
+    /// Delete finished run history while keeping every in-flight `running`
+    /// record: clearing history must never erase the record of a run that is
+    /// still executing (its result and actual start time are written later by
+    /// `mark_run_finished`). Returns the number of deleted runs.
+    fn delete_finished_run_keys(&self, job_id: &str) -> anyhow::Result<usize> {
+        let prefix = run_prefix(job_id);
+        let keys = self
+            .store
+            .list(&prefix)
+            .map_err(|_| anyhow::Error::from(TaskRefusal::Storage))?;
+        let mut deleted = 0usize;
+        for key in keys {
+            let run = self
+                .store
+                .get::<TaskJobRun>(&key)
+                .map_err(|_| anyhow::Error::from(TaskRefusal::Storage))?;
+            // Missing entries are safe to drop; running entries are preserved.
+            if run.as_ref().is_some_and(|run| run.status == "running") {
+                continue;
+            }
+            self.store
+                .delete(&key)
+                .map_err(|_| anyhow::Error::from(TaskRefusal::Storage))?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
     pub(crate) fn duplicate_job(&self, id: &str) -> anyhow::Result<TaskJobView> {
         let record = self
             .get_job_record(id)?
@@ -427,11 +455,14 @@ impl TaskStore {
         Ok(duplicate.view)
     }
 
-    pub(crate) fn clear_runs(&self, job_id: &str) -> anyhow::Result<()> {
+    /// Clear finished run history for a job. In-flight `running` runs are kept
+    /// so their result is still recorded; the return value is the number of
+    /// finished runs removed.
+    pub(crate) fn clear_runs(&self, job_id: &str) -> anyhow::Result<usize> {
         if self.get_job_record(job_id)?.is_none() {
             return Err(TaskRefusal::NotFound("定时任务不存在".to_string()).into());
         }
-        self.delete_run_keys(job_id)
+        self.delete_finished_run_keys(job_id)
     }
 
     pub(crate) fn mark_run_started(
@@ -961,6 +992,43 @@ export async function onSchedule(ctx) { return null; }
         let kept = tasks.list_runs(&job.id, 100).unwrap();
         assert_eq!(kept.len(), MAX_RUNS_PER_JOB);
         assert!(kept.windows(2).all(|pair| pair[0].id > pair[1].id));
+    }
+
+    #[test]
+    fn clear_runs_keeps_in_flight_running_record() {
+        let (_dir, tasks, plugin) = fixture();
+        let job = create_job(&tasks, &plugin, true, BTreeMap::new());
+        // One finished run and one still-executing run.
+        let finished = tasks.mark_run_started(&job.id, "manual", "手动").unwrap();
+        tasks
+            .mark_run_finished(
+                &job.id, finished, "manual", "success", 5, "", None, None, None, None,
+            )
+            .unwrap();
+        let running = tasks.mark_run_started(&job.id, "manual", "手动").unwrap();
+
+        let removed = tasks.clear_runs(&job.id).unwrap();
+        assert_eq!(removed, 1, "only the finished run is cleared");
+        let runs = tasks.list_runs(&job.id, 10).unwrap();
+        assert_eq!(runs.len(), 1, "in-flight run must survive history clear");
+        assert_eq!(runs[0].id, running);
+        assert_eq!(runs[0].status, "running");
+        assert_eq!(runs[0].trigger_type, "manual");
+        assert!(runs[0].started_at > 0, "actual start time kept");
+        assert!(runs.iter().all(|run| run.id != finished));
+
+        // Finishing after the clear still records the result on the kept run.
+        tasks
+            .mark_run_finished(
+                &job.id, running, "manual", "success", 7, "ok", None, None, None, None,
+            )
+            .unwrap();
+        let runs = tasks.list_runs(&job.id, 10).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, "success");
+        assert_eq!(runs[0].output, "ok");
+
+        assert!(tasks.clear_runs("job-missing").is_err());
     }
 
     #[test]

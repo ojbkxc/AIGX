@@ -82,6 +82,19 @@ pub(crate) struct TaskExecutionOutcome {
     pub new_storage: BTreeMap<String, String>,
     #[serde(skip)]
     pub new_storage_ready: bool,
+    /// Separate from `success`: whether the run record was durably stored.
+    /// `Failed` means the script may have run but the outcome could not be
+    /// recorded, so callers must not present the run as a persisted success.
+    #[serde(skip)]
+    pub persistence: TaskPersistence,
+}
+
+/// Whether a run's result reached durable storage (see `mark_run_finished`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum TaskPersistence {
+    #[default]
+    Persisted,
+    Failed,
 }
 
 #[async_trait]

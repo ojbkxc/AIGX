@@ -21,7 +21,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::driver::{
-    RuntimeTaskExecutor, TaskExecutionOutcome, TaskExecutionRequest, TaskExecutor,
+    RuntimeTaskExecutor, TaskExecutionOutcome, TaskExecutionRequest, TaskExecutor, TaskPersistence,
 };
 use super::resolve::resolve_enabled_plugin;
 use super::store::{JobRecord, TaskStore};
@@ -237,7 +237,7 @@ async fn run_job_with_plugin(
         timeout_seconds: record.view.timeout_seconds,
         cancel,
     };
-    let outcome = executor.execute(request).await;
+    let mut outcome = executor.execute(request).await;
     let status = if outcome.success {
         "success"
     } else if outcome.uncertain {
@@ -259,7 +259,11 @@ async fn run_job_with_plugin(
         outcome.status_patch.as_ref(),
         storage,
     ) {
+        // The script may have run, but its result was not recorded: never let
+        // the caller report a persisted success. Keep the execution outcome
+        // untouched and surface persistence separately.
         tracing::warn!(job_id = %job_id, %error, "failed to persist task run result");
+        outcome.persistence = TaskPersistence::Failed;
     }
     Ok(outcome)
 }
