@@ -121,7 +121,7 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "sqlite-kv"))]
-mod bridge_tests {
+pub(super) mod bridge_tests {
     use super::*;
 
     /// 空注册表（真实 FileStore，无任何插件安装）→ 已接入但无已安装脚本。
@@ -235,9 +235,12 @@ mod bridge_tests {
         zip.finish().unwrap().into_inner()
     }
 
-    /// 真实有脚本安装 → script_inventory 逐条返回，桥接映射后 current/latest 为已安装版本且不冒充未决。
-    #[test]
-    fn installed_script_flows_through_bridge_as_real_outcome_row() {
+    pub(crate) fn install_task_fixture(
+        store: &crate::storage::FileStore,
+        data_dir: &std::path::Path,
+        id: &str,
+        version: &str,
+    ) {
         use crate::plugin_package::center::{
             ApproveInput, RefreshInput, Registry, SourceInput, SourceSignatureFormat,
             TrustedKeyInput, VerifyInput, VersionActionInput,
@@ -245,8 +248,6 @@ mod bridge_tests {
         use ring::signature::KeyPair as _;
         use sha2::Digest as _;
 
-        let id = "bridge-fixture-task";
-        let version = "1.0.0";
         let pair = fixture_key_pair();
         let script = fixture_script(id, version);
         let signature = fixture_script_signature(id, version, &script, &pair);
@@ -271,9 +272,7 @@ mod bridge_tests {
         }))
         .unwrap();
 
-        let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage::FileStore::open(dir.path().join("kv")).unwrap();
-        let registry = Registry::with_artifacts(&store, dir.path()).unwrap();
+        let registry = Registry::with_artifacts(store, data_dir).unwrap();
         let trusted_key: TrustedKeyInput = serde_json::from_value(serde_json::json!({
             "key_id": "task-bridge-key",
             "public_key": hex::encode(pair.public_key().as_ref()),
@@ -354,6 +353,16 @@ mod bridge_tests {
             )
             .unwrap();
         assert_eq!(enabled.active_version.as_deref(), Some(version));
+    }
+
+    /// 真实有脚本安装 → script_inventory 逐条返回，桥接映射后 current/latest 为已安装版本且不冒充未决。
+    #[test]
+    fn installed_script_flows_through_bridge_as_real_outcome_row() {
+        let id = "bridge-fixture-task";
+        let version = "1.0.0";
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::storage::FileStore::open(dir.path().join("kv")).unwrap();
+        install_task_fixture(&store, dir.path(), id, version);
 
         // 经真实维护接缝读取：有已安装脚本 → 逐条 outcome。
         let rows =

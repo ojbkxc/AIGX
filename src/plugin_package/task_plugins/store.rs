@@ -34,6 +34,8 @@ use crate::storage::FileStore;
 const JOB_PREFIX: &str = "plugin_task_job:v1:";
 const RUN_PREFIX: &str = "plugin_task_run:v1:";
 const MAX_ERROR_CHARS: usize = 16_000;
+/// Per-tick dispatch window. The due list is filtered to runnable jobs before
+/// this cap, so a backlog of unrunnable jobs can never exhaust the window.
 const LIST_DUE_LIMIT: usize = 20;
 
 static RUN_SEQ: AtomicI64 = AtomicI64::new(0);
@@ -298,6 +300,9 @@ impl TaskStore {
             let last_duration_ms = previous.and_then(|rec| rec.view.last_duration_ms);
             let last_error = previous.and_then(|rec| rec.view.last_error.clone());
             let last_failure_code = previous.and_then(|rec| rec.view.last_failure_code.clone());
+            let proxy_id = previous
+                .map(|rec| rec.view.proxy_id.clone())
+                .unwrap_or_default();
             Ok(JobRecord {
                 view: TaskJobView {
                     id: job_id.clone(),
@@ -306,8 +311,8 @@ impl TaskStore {
                     cron_expression: cron_for,
                     timezone: timezone_for,
                     timeout_seconds,
-                    proxy_id: String::new(),
                     enabled,
+                    proxy_id,
                     values: plain,
                     saved_secrets,
                     status_summary,
@@ -391,6 +396,34 @@ impl TaskStore {
         Ok(())
     }
 
+    /// Delete finished run history while keeping every in-flight `running`
+    /// record: clearing history must never erase the record of a run that is
+    /// still executing (its result and actual start time are written later by
+    /// `mark_run_finished`). Returns the number of deleted runs.
+    fn delete_finished_run_keys(&self, job_id: &str) -> anyhow::Result<usize> {
+        let prefix = run_prefix(job_id);
+        let keys = self
+            .store
+            .list(&prefix)
+            .map_err(|_| anyhow::Error::from(TaskRefusal::Storage))?;
+        let mut deleted = 0usize;
+        for key in keys {
+            let run = self
+                .store
+                .get::<TaskJobRun>(&key)
+                .map_err(|_| anyhow::Error::from(TaskRefusal::Storage))?;
+            // Do not count an already missing row; preserve in-flight rows.
+            if run.as_ref().is_none_or(|run| run.status == "running") {
+                continue;
+            }
+            self.store
+                .delete(&key)
+                .map_err(|_| anyhow::Error::from(TaskRefusal::Storage))?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
     pub(crate) fn duplicate_job(&self, id: &str) -> anyhow::Result<TaskJobView> {
         let record = self
             .get_job_record(id)?
@@ -407,8 +440,8 @@ impl TaskStore {
                 cron_expression: record.view.cron_expression,
                 timezone: record.view.timezone,
                 timeout_seconds: record.view.timeout_seconds,
-                proxy_id: String::new(),
                 enabled: false,
+                proxy_id: String::new(),
                 values: record.view.values,
                 saved_secrets: BTreeMap::new(),
                 status_summary: BTreeMap::new(),
@@ -430,11 +463,14 @@ impl TaskStore {
         Ok(duplicate.view)
     }
 
-    pub(crate) fn clear_runs(&self, job_id: &str) -> anyhow::Result<()> {
+    /// Clear finished run history for a job. In-flight `running` runs are kept
+    /// so their result is still recorded; the return value is the number of
+    /// finished runs removed.
+    pub(crate) fn clear_runs(&self, job_id: &str) -> anyhow::Result<usize> {
         if self.get_job_record(job_id)?.is_none() {
             return Err(TaskRefusal::NotFound("定时任务不存在".to_string()).into());
         }
-        self.delete_run_keys(job_id)
+        self.delete_finished_run_keys(job_id)
     }
 
     pub(crate) fn mark_run_started(
@@ -571,7 +607,7 @@ impl TaskStore {
                 error.downcast_ref::<TaskRefusal>(),
                 Some(TaskRefusal::NotFound(_))
             ) {
-                let _ = self.store.delete(&key);
+                self.store.delete(&key)?;
             }
             return Err(error);
         }
@@ -619,15 +655,30 @@ impl TaskStore {
         Ok(runs)
     }
 
-    pub(crate) fn list_due_jobs(&self, now_ms: i64) -> anyhow::Result<Vec<TaskJobView>> {
+    /// Due jobs whose plugin passes `runnable`, oldest `next_run_at` first,
+    /// capped at [`LIST_DUE_LIMIT`].
+    ///
+    /// The runnable filter must be applied *before* the cap: otherwise a batch
+    /// of oldest jobs whose plugin is disabled/unapproved would fill the window
+    /// every tick and starve every later, runnable job forever. The scheduler
+    /// re-checks runnability right before claiming so a concurrent disable
+    /// between listing and claiming cannot run a job (queue starvation fix).
+    pub(crate) fn list_due_jobs(
+        &self,
+        now_ms: i64,
+        mut runnable: impl FnMut(&TaskJobView) -> bool,
+    ) -> anyhow::Result<Vec<TaskJobView>> {
         let mut due: Vec<TaskJobView> = self
             .list_jobs()?
             .into_iter()
             .filter(|job| job.enabled && job.next_run_at.is_some_and(|at| at <= now_ms))
             .collect();
         due.sort_by_key(|job| job.next_run_at);
-        due.truncate(LIST_DUE_LIMIT);
-        Ok(due)
+        Ok(due
+            .into_iter()
+            .filter(|job| runnable(job))
+            .take(LIST_DUE_LIMIT)
+            .collect())
     }
 
     /// Atomically claim a due job and advance its next run from `now_ms`
@@ -955,6 +1006,73 @@ export async function onSchedule(ctx) { return null; }
         let kept = tasks.list_runs(&job.id, 100).unwrap();
         assert_eq!(kept.len(), MAX_RUNS_PER_JOB);
         assert!(kept.windows(2).all(|pair| pair[0].id > pair[1].id));
+    }
+
+    #[test]
+    fn finishing_a_run_after_job_deletion_does_not_recreate_history() {
+        let (_dir, tasks, plugin) = fixture();
+        let job = create_job(&tasks, &plugin, true, BTreeMap::new());
+        let run_id = tasks.mark_run_started(&job.id, "manual", "手动").unwrap();
+        // Deleting the job while the run is still marked `running` (the
+        // scheduler stops the script first, then deletes the job record).
+        tasks.delete_job(&job.id).unwrap();
+        // A late completion must not recreate history for a deleted job.
+        tasks
+            .mark_run_finished(
+                &job.id,
+                run_id,
+                "manual",
+                "cancelled",
+                3,
+                "partial",
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect_err("deleted job cannot persist its run");
+        assert!(tasks
+            .store
+            .get::<TaskJobRun>(&run_key(&job.id, run_id))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn clear_runs_keeps_in_flight_running_record() {
+        let (_dir, tasks, plugin) = fixture();
+        let job = create_job(&tasks, &plugin, true, BTreeMap::new());
+        // One finished run and one still-executing run.
+        let finished = tasks.mark_run_started(&job.id, "manual", "手动").unwrap();
+        tasks
+            .mark_run_finished(
+                &job.id, finished, "manual", "success", 5, "", None, None, None, None,
+            )
+            .unwrap();
+        let running = tasks.mark_run_started(&job.id, "manual", "手动").unwrap();
+
+        let removed = tasks.clear_runs(&job.id).unwrap();
+        assert_eq!(removed, 1, "only the finished run is cleared");
+        let runs = tasks.list_runs(&job.id, 10).unwrap();
+        assert_eq!(runs.len(), 1, "in-flight run must survive history clear");
+        assert_eq!(runs[0].id, running);
+        assert_eq!(runs[0].status, "running");
+        assert_eq!(runs[0].trigger_type, "manual");
+        assert!(runs[0].started_at > 0, "actual start time kept");
+        assert!(runs.iter().all(|run| run.id != finished));
+
+        // Finishing after the clear still records the result on the kept run.
+        tasks
+            .mark_run_finished(
+                &job.id, running, "manual", "success", 7, "ok", None, None, None, None,
+            )
+            .unwrap();
+        let runs = tasks.list_runs(&job.id, 10).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, "success");
+        assert_eq!(runs[0].output, "ok");
+
+        assert!(tasks.clear_runs("job-missing").is_err());
     }
 
     #[test]

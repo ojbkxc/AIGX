@@ -21,7 +21,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::driver::{
-    RuntimeTaskExecutor, TaskExecutionOutcome, TaskExecutionRequest, TaskExecutor,
+    RuntimeTaskExecutor, TaskExecutionOutcome, TaskExecutionRequest, TaskExecutor, TaskPersistence,
 };
 use super::resolve::resolve_enabled_plugin;
 use super::store::{JobRecord, TaskStore};
@@ -194,7 +194,7 @@ async fn run_job_with_plugin(
     ) {
         (Ok(secrets), Ok(storage)) => (secrets, storage),
         _ => {
-            let outcome = TaskExecutionOutcome {
+            let mut outcome = TaskExecutionOutcome {
                 success: false,
                 uncertain: false,
                 duration_ms: 0,
@@ -203,7 +203,7 @@ async fn run_job_with_plugin(
                 failure_code: Some("corrupt".to_string()),
                 ..Default::default()
             };
-            let _ = tasks.mark_run_finished(
+            if let Err(error) = tasks.mark_run_finished(
                 job_id,
                 run_id,
                 trigger_type,
@@ -214,7 +214,10 @@ async fn run_job_with_plugin(
                 outcome.failure_code.as_deref(),
                 None,
                 None,
-            );
+            ) {
+                tracing::warn!(%job_id, %error, "failed to persist refused task execution");
+                outcome.persistence = TaskPersistence::Failed;
+            }
             return Ok(outcome);
         }
     };
@@ -237,7 +240,7 @@ async fn run_job_with_plugin(
         timeout_seconds: record.view.timeout_seconds,
         cancel,
     };
-    let outcome = executor.execute(request).await;
+    let mut outcome = executor.execute(request).await;
     let status = if outcome.success {
         "success"
     } else if outcome.uncertain {
@@ -259,7 +262,11 @@ async fn run_job_with_plugin(
         outcome.status_patch.as_ref(),
         storage,
     ) {
+        // The script may have run, but its result was not recorded: never let
+        // the caller report a persisted success. Keep the execution outcome
+        // untouched and surface persistence separately.
         tracing::warn!(job_id = %job_id, %error, "failed to persist task run result");
+        outcome.persistence = TaskPersistence::Failed;
     }
     Ok(outcome)
 }
@@ -298,18 +305,26 @@ pub(crate) async fn execute_action(
 
 /// One scheduler pass. Advances due jobs before spawning execution; returns
 /// the number of scheduled executions launched.
+///
+/// Runnability (plugin installed, approved and enabled) is resolved while
+/// building the due list so unrunnable jobs never occupy the dispatch window
+/// (queue starvation fix); it is re-checked per job right before the atomic
+/// claim because a plugin may be disabled during a pass.
 pub(crate) async fn worker_tick(
     tasks: &TaskStore,
     executor: Arc<dyn TaskExecutor>,
     now_ms: i64,
 ) -> anyhow::Result<usize> {
-    let due = tasks.list_due_jobs(now_ms)?;
+    let mut runnable = BTreeMap::new();
+    let due = tasks.list_due_jobs(now_ms, |job| {
+        !is_job_running(&job.id)
+            && *runnable
+                .entry(job.plugin_id.clone())
+                .or_insert_with(|| resolve_enabled_plugin(tasks, &job.plugin_id).is_ok())
+    })?;
     let mut launched = 0usize;
     for job in due {
-        if is_job_running(&job.id) {
-            continue;
-        }
-        if resolve_enabled_plugin(tasks, &job.plugin_id).is_err() {
+        if is_job_running(&job.id) || resolve_enabled_plugin(tasks, &job.plugin_id).is_err() {
             continue;
         }
         let Some(claimed) = tasks.claim_due_job(&job.id, now_ms)? else {
@@ -362,6 +377,11 @@ mod tests {
 */
 export async function onSchedule(ctx) { return null; }
 "#;
+
+    /// More than the per-tick dispatch window (`store::LIST_DUE_LIMIT`) so
+    /// the backlog alone would fill every window if filtering happened after
+    /// the cap.
+    const DUE_BACKLOG_JOBS: usize = 21;
 
     struct FakeExecutor {
         requests: Mutex<Vec<TaskExecutionRequest>>,
@@ -660,5 +680,102 @@ export async function onSchedule(ctx) { return null; }
         assert!(fake.requests().is_empty());
         let unchanged = tasks.get_job_record(&job.id).unwrap().unwrap().view;
         assert_eq!(unchanged.next_run_at, Some(now - 1));
+    }
+
+    #[tokio::test]
+    async fn scheduled_tick_lists_runnable_job_behind_unrunnable_backlog() {
+        use crate::plugin_package::installed_script_check::bridge_tests::install_task_fixture;
+
+        let (_dir, tasks, plugin) = fixture();
+        install_task_fixture(
+            tasks.file_store(),
+            tasks.data_dir(),
+            "runnable-task",
+            "1.0.0",
+        );
+        let installed = resolve_enabled_plugin(&tasks, "runnable-task").unwrap();
+        let runnable = tasks
+            .save_job(
+                &installed,
+                JobUpsertInput {
+                    id: None,
+                    name: "runnable".to_owned(),
+                    cron_expression: "0 9 * * *".to_owned(),
+                    timezone: "UTC".to_owned(),
+                    timeout_seconds: 15,
+                    enabled: true,
+                    values: BTreeMap::new(),
+                    clear_secrets: Vec::new(),
+                },
+            )
+            .unwrap();
+        let now = crate::clock::now_ms();
+        for _ in 0..DUE_BACKLOG_JOBS {
+            create_job(&tasks, &plugin);
+        }
+        let jobs = tasks.list_jobs().unwrap();
+        for job in &jobs {
+            let next_run_at = if job.id == runnable.id {
+                now - 1
+            } else {
+                now - 3_600_000
+            };
+            tasks
+                .file_store()
+                .mutate::<super::super::store::JobRecord, _>(
+                    &format!("plugin_task_job:v1:{}", job.id),
+                    move |existing| {
+                        let mut record = existing.unwrap();
+                        record.view.next_run_at = Some(next_run_at);
+                        Ok(record)
+                    },
+                )
+                .unwrap();
+        }
+
+        let due = tasks
+            .list_due_jobs(now, |job| {
+                !is_job_running(&job.id) && resolve_enabled_plugin(&tasks, &job.plugin_id).is_ok()
+            })
+            .unwrap();
+        // Precondition: the 21 starved jobs really are due and their plugin
+        // really fails to resolve — otherwise the starvation scenario is not
+        // set up and the assertion below would pass vacuously.
+        assert!(
+            resolve_enabled_plugin(&tasks, "fixture-task").is_err(),
+            "disabled fixture install must not resolve"
+        );
+        let all_due = tasks.list_due_jobs(now, |_| true).unwrap();
+        assert_eq!(jobs.len(), DUE_BACKLOG_JOBS + 1);
+        assert_eq!(all_due.len(), 20);
+        assert!(all_due.iter().all(|job| job.plugin_id == "fixture-task"));
+
+        assert_eq!(due.len(), 1, "runnable job must not be crowded out");
+        assert_eq!(due[0].id, runnable.id);
+
+        let fake = Arc::new(FakeExecutor::new(TaskExecutionOutcome {
+            success: true,
+            ..Default::default()
+        }));
+        let launched = worker_tick(&tasks, as_executor(&fake), now).await.unwrap();
+        assert_eq!(launched, 1, "runnable job behind the backlog must launch");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !tasks
+                .list_runs(&runnable.id, 1)
+                .unwrap()
+                .iter()
+                .any(|run| run.status == "success" && run.trigger_type == "schedule")
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("scheduled run dispatched");
+        assert_eq!(fake.requests()[0].job_id, runnable.id);
+        assert_eq!(
+            fake.requests().len(),
+            1,
+            "exactly the runnable job is dispatched"
+        );
     }
 }

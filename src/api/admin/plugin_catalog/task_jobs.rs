@@ -479,7 +479,9 @@ mod enabled {
     use crate::plugin_package::task_plugins::drafts::{
         sha256_hex, DraftError, DraftRecord, TaskDraftStore,
     };
-    use crate::plugin_package::task_plugins::driver::{RuntimeTaskExecutor, TaskExecutor};
+    use crate::plugin_package::task_plugins::driver::{
+        RuntimeTaskExecutor, TaskExecutionOutcome, TaskExecutor, TaskPersistence,
+    };
     use crate::plugin_package::task_plugins::resolve::{
         list_enabled_task_plugins, resolve_enabled_plugin,
     };
@@ -827,11 +829,29 @@ mod enabled {
         Ok(no_store(json!({"deleted": id})))
     }
 
+    pub(super) fn report_unpersisted(
+        outcome: &TaskExecutionOutcome,
+    ) -> Result<(), (StatusCode, Json<Value>)> {
+        if outcome.persistence == TaskPersistence::Failed {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "success": false,
+                    "error": "任务结果未完整保存；请核对执行记录，不要重复执行。",
+                    "outcome": outcome,
+                    "retryable": false
+                })),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) async fn run_job(state: AppState, id: String) -> Reply {
         let store = tasks(&state);
         let outcome = scheduler::execute_job(&store, executor(), &id, "manual")
             .await
             .map_err(|error| map_error(&error))?;
+        report_unpersisted(&outcome)?;
         let job = store
             .get_job_record(&id)
             .map_err(|error| map_error(&error))?
@@ -865,6 +885,7 @@ mod enabled {
         let outcome = scheduler::execute_action(&store, executor(), &id, &action_id, body.values)
             .await
             .map_err(|error| map_error(&error))?;
+        report_unpersisted(&outcome)?;
         let job = store
             .get_job_record(&id)
             .map_err(|error| map_error(&error))?
@@ -882,8 +903,10 @@ mod enabled {
 
     pub(super) fn clear_runs(state: AppState, id: String) -> Reply {
         let store = tasks(&state);
-        store.clear_runs(&id).map_err(|error| map_error(&error))?;
-        Ok(no_store(json!({"cleared": true})))
+        // In-flight `running` runs are preserved by the store; only finished
+        // history is removed and counted here.
+        let cleared = store.clear_runs(&id).map_err(|error| map_error(&error))?;
+        Ok(no_store(json!({"cleared": true, "removed": cleared})))
     }
 
     pub(super) fn cron_preview_payload(
@@ -1517,6 +1540,23 @@ mod tests {
         InlinePatchBody,
     };
     use serde_json::json;
+
+    #[test]
+    fn unpersisted_success_is_explicit_and_not_retryable() {
+        use crate::plugin_package::task_plugins::driver::{TaskExecutionOutcome, TaskPersistence};
+        let mut outcome = TaskExecutionOutcome {
+            success: true,
+            ..Default::default()
+        };
+        assert!(super::enabled::report_unpersisted(&outcome).is_ok());
+        outcome.persistence = TaskPersistence::Failed;
+        let (status, body) = super::enabled::report_unpersisted(&outcome).unwrap_err();
+        assert_eq!(status, super::StatusCode::CONFLICT);
+        assert_eq!(body.0["outcome"]["success"], json!(true));
+        assert_eq!(body.0["outcome"]["persistence"], json!("failed"));
+        assert_eq!(body.0["success"], json!(false));
+        assert_eq!(body.0["retryable"], json!(false));
+    }
 
     #[test]
     fn cron_preview_reports_valid_and_invalid_payloads() {

@@ -26,6 +26,7 @@ import { verifyImageSizeDispatch } from './image-size-dispatch.mjs';
 import { verifyOriginalDeepSeekWebPreview } from './deepseek-web-original-preview.mjs';
 import { verifyRawTaskPreview } from './quickjs-raw-preview.mjs';
 import { verifyLocalQuickJsZip } from './quickjs-local-zip.mjs';
+import { pinnedTaskArchive, verifyOfficialTask } from './official-task.mjs';
 import { verifyTaskPlugins } from './task-plugins.mjs';
 import { usagePackPlanIds, verifyUsagePacks } from './usage-packs.mjs';
 import { verifyPricingGaAcceptance } from './pricing-ga-acceptance.mjs';
@@ -38,6 +39,7 @@ import { verifyNativeDiscovery } from './plugin-native-discovery.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
+const officialTaskOnly = process.env.AIGX_E2E_OFFICIAL_TASK_ONLY === '1';
 const nativeDiscoveryOnly = process.argv[2] === '--native-discovery-only';
 const AIGX_BIN = process.argv[nativeDiscoveryOnly ? 3 : 2] || path.join(REPO, 'target', 'debug', 'aigx');
 const ARTIFACT_DIR = process.env.AIGX_E2E_ARTIFACT_DIR || '';
@@ -157,13 +159,17 @@ let workdir = '';
 let pluginLifecycle = null;
 
 suite: try {
+  if (officialTaskOnly) {
+    if (nativeDiscoveryOnly) throw new Error('Official task verification needs its own isolated suite');
+    pinnedTaskArchive(); // Fail closed before starting any server.
+  }
   if (!fs.existsSync(AIGX_BIN)) {
     die(`aigx 二进制不存在: ${AIGX_BIN}（先 cargo build）`);
   }
 
   let mockInfo;
   let pluginUpstreamUrl;
-  if (!nativeDiscoveryOnly) {
+  if (!nativeDiscoveryOnly && !officialTaskOnly) {
     // ── mock 上游 ──
     const mockPort = await freePort();
     const mock = spawn(process.execPath, [path.join(HERE, 'mock-upstream.mjs')], {
@@ -224,7 +230,7 @@ suite: try {
     : '';
   fs.writeFileSync(
     path.join(aigxDir, 'config.toml'),
-    `[server]\nhost = "127.0.0.1"\nport = ${port}\ndata_dir = "${cfgDataDir}"\n[usage]\nallow_internal_upstream = ${!nativeDiscoveryOnly}\n[agent]\nenabled = ${!nativeDiscoveryOnly}\nmodel = "deepseek-chat"\n${maintenanceOff}`,
+    `[server]\nhost = "127.0.0.1"\nport = ${port}\ndata_dir = "${cfgDataDir}"\n[usage]\nallow_internal_upstream = ${!nativeDiscoveryOnly && !officialTaskOnly}\n[agent]\nenabled = ${!nativeDiscoveryOnly && !officialTaskOnly}\nmodel = "deepseek-chat"\n${maintenanceOff}`,
   );
   const serverLog = path.join(workdir, 'server.log');
   const logStream = fs.openSync(serverLog, 'a');
@@ -237,10 +243,15 @@ suite: try {
   aigxEnv.AIGX_PLUGIN_CENTER_DEFAULT_SOURCES = '0';
   aigxEnv.AIGX_PLUGIN_ACCOUNT_REGISTRY = 'local_metadata_single_instance';
   delete aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL;
-  if (!nativeDiscoveryOnly && process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') {
+  if (!nativeDiscoveryOnly && !officialTaskOnly && process.env.AIGX_E2E_BUILTIN_TRIAL === 'true') {
     aigxEnv.AIGX_ENABLE_BUILTIN_PLUGIN_TRIAL = '1';
   }
-  if (nativeDiscoveryOnly) {
+  if (officialTaskOnly) {
+    delete aigxEnv.AIGX_PLUGIN_ROUTE_UPSTREAM;
+    aigxEnv.AIGX_E2E_LOOPBACK_PLUGIN_SOURCE = '1';
+    aigxEnv.AIGX_USAGE__ALLOW_INTERNAL_UPSTREAM = 'false';
+    aigxEnv.AIGX_AGENT__ENABLED = 'false';
+  } else if (nativeDiscoveryOnly) {
     // Do not inherit fixture allowances even if the caller exported them.
     delete aigxEnv.AIGX_E2E_LOOPBACK_PLUGIN_SOURCE;
     delete aigxEnv.AIGX_PLUGIN_ROUTE_UPSTREAM;
@@ -329,6 +340,33 @@ suite: try {
     die(`改密后重登失败: ${relogin.text.slice(0, 300)}`);
   }
   log('管理员改密完成，测试密码就绪');
+  if (officialTaskOnly) {
+    await verifyOfficialTask({
+      base, api, adminToken,
+      restart: async () => {
+        const stopped = new Promise((resolve) => aigx.once('exit', resolve));
+        killTree(aigx);
+        await stopped;
+        const rebooted = spawn(AIGX_BIN, [], {
+          cwd: REPO, env: aigxEnv, stdio: ['ignore', logStream, logStream], detached: true,
+        });
+        children.push(rebooted);
+        const readyBy = Date.now() + 60000;
+        while (Date.now() < readyBy && rebooted.exitCode === null) {
+          const health = await fetch(base + '/api/monitor/healthz').catch(() => null);
+          if (health?.ok) {
+            const session = await login(E2E_PASS);
+            const token = session.body?.data?.token ?? session.body?.token;
+            if (!token) throw new Error('Admin login failed after isolated process restart');
+            return token;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        throw new Error('Isolated process did not restart');
+      },
+    });
+    break suite;
+  }
   if (nativeDiscoveryOnly) {
     const email = 'native-discovery-viewer@example.test';
     const password = `E2e-${crypto.randomBytes(12).toString('base64url')}`;
