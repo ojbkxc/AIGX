@@ -923,7 +923,8 @@ async fn run_in_quickjs(
             .map_err(|error| format_js_error(&js, error))?;
         Ok(resolved)
     })
-    .await;
+    .await
+    .unwrap_or_else(|_| Err("QuickJS asynchronous job failed".to_string()));
 
     result
 }
