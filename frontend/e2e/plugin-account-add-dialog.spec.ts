@@ -12,6 +12,7 @@ const preEnroll = {
   instance_id: '00000000-0000-4000-8000-000000000032',
   revision: 1, status: 'pre_enrolled', source_lock: codeartsLock, runtime_authorized: false,
 };
+const mysteryLock = { ...codeartsLock, id: 'agent2api-wasm-mystery', version: '0.3.0' };
 const existingId = '00000000-0000-4000-8000-000000000011';
 const existingAccount = {
   id: existingId, tenant_id: 'default', channel_id: 'codearts-cn', provider: 'agent2api-wasm-codearts',
@@ -55,6 +56,10 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
           provider: 'agent2api-wasm-kiro', label: '', version: '0.2.0', family: 'agent',
           runtime_authorized: false, source_locks: [], pre_enrollments: [],
         },
+        {
+          provider: 'agent2api-wasm-mystery', label: '   ', version: '0.3.0', family: 'agent',
+          runtime_authorized: false, source_locks: [mysteryLock], pre_enrollments: [],
+        },
       ] } } });
     }
     if (request.method() === 'POST' && path === accountRoot) {
@@ -85,13 +90,29 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
   await expect(codearts.locator('.pa-card-go')).toHaveText('›');
   const kiro = dialog.getByRole('button', { name: /agent2api-wasm-kiro/ });
   await expect(kiro).toBeDisabled();
+  await expect(kiro.locator('.pa-card-name')).toHaveText('agent2api-wasm-kiro');
   await expect(kiro.locator('.pa-card-logo img')).toHaveAttribute('src', '/providers/kiro.svg');
   await expect(kiro.locator('.pa-card-meta')).toContainText('还没有账号');
   await expect(kiro.locator('.pa-card-meta')).toContainText('无已记录的原包来源');
+  // 空/纯空白 label 回退 provider id + 首字母徽章；搜索能按 provider id 命中
+  const mystery = dialog.getByRole('button', { name: /agent2api-wasm-mystery/ });
+  await expect(mystery.locator('.pa-card-name')).toHaveText('agent2api-wasm-mystery');
+  await expect(mystery.locator('.pa-card-logo')).toHaveText('A');
+  const search = dialog.getByLabel('搜索提供商');
+  await search.fill('mystery');
+  await expect(dialog.getByRole('button', { name: /CodeArts/ })).toHaveCount(0);
+  await expect(mystery).toBeVisible();
+  await search.fill('');
   // 232px 卡片网格在窄屏也不横向溢出
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-  // 第 2 步：ProviderMark + 「添加 {name} 账号」标题
+  // 第 2 步：ProviderMark + 「添加 {name} 账号」标题（空 label 回退 provider id）
+  await mystery.click();
+  const mysteryHeading = dialog.getByRole('heading', { name: '添加 agent2api-wasm-mystery 账号' });
+  await expect(mysteryHeading).toBeVisible();
+  await expect(mysteryHeading.locator('.pa-head-mark')).toHaveText('A');
+  await dialog.getByRole('button', { name: '更换提供商', exact: true }).click();
+
   await codearts.click();
   const heading = dialog.getByRole('heading', { name: '添加 CodeArts 账号' });
   await expect(heading).toBeVisible();

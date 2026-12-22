@@ -124,7 +124,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
     }
   };
 
-  const pickedName = picked ? (picked.label ?? picked.provider) : '';
+  const pickedName = picked ? (picked.label?.trim() || picked.provider) : '';
   const title = picked ? (
     <span className="pa-head-title">
       <ProviderIcon provider={picked.provider} label={pickedName} className="pa-head-mark" />
@@ -192,7 +192,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
                   {visibleProviders.map(item => {
                     const accountCount = counts.get(item.provider) ?? 0;
                     const ready = item.sourceLocks.length > 0;
-                    const name = item.label ?? item.provider;
+                    const name = item.label?.trim() || item.provider;
                     return (
                       <li key={item.provider}>
                         <button type="button" className="pa-card"

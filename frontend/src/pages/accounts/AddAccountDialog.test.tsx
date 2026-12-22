@@ -117,10 +117,24 @@ describe('AddAccountDialog (installed plugins picker)', () => {
         sourceLocks: [lockA, lockB], preEnrollments: [matchA, matchB],
       }),
       provider({ provider: 'agent2api-wasm-unknown', label: 'Unknown' }),
+      provider({ provider: 'agent2api-wasm-blank', label: '   ' }),
     ]);
     render(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />);
     const unknown = await screen.findByRole('button', { name: /Unknown/ });
     expect(unknown.querySelector('.pa-card-logo')?.textContent).toBe('U');
+    // 空/纯空白 label 回退 provider id：卡片主标题、首字母徽章、搜索与第二步标题都正常
+    const blank = screen.getByRole('button', { name: /agent2api-wasm-blank/ });
+    expect(blank.querySelector('.pa-card-name')?.textContent).toBe('agent2api-wasm-blank');
+    expect(blank.querySelector('.pa-card-logo')?.textContent).toBe('A');
+    fireEvent.change(screen.getByLabelText('搜索提供商'), { target: { value: 'blank' } });
+    expect(screen.getByRole('button', { name: /agent2api-wasm-blank/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /agent2api-wasm-codearts/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText('搜索提供商'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /agent2api-wasm-blank/ }));
+    const blankHeading = screen.getByRole('heading', { name: /添加 \{\{name\}\} 账号/ });
+    expect(blankHeading.textContent).toContain('agent2api-wasm-blank');
+    expect(blankHeading.querySelector('.pa-head-mark')?.textContent).toBe('A');
+    fireEvent.click(screen.getByRole('button', { name: '更换提供商' }));
     const card = screen.getByRole('button', { name: /agent2api-wasm-codearts/ });
     // 前缀归一后仍出真实图标；有 label 优先 label，缺省回退 provider id
     expect(card.querySelector('.pa-card-logo img')?.getAttribute('src')).toBe('/providers/codearts.png');
