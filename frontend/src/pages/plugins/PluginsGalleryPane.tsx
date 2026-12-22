@@ -12,7 +12,7 @@ import { EmptyState } from '../../components/ui';
 import type { PluginRailKey } from './docs';
 import type { PluginRow, PluginEcosystem, PluginTier } from './mappers';
 import type { PluginInstall, PluginSource } from '../../api/pluginCenter';
-import type { Resource } from '../../components/plugins/workspace/types';
+import type { Resource } from './resourceTypes';
 import { CollectorsScopeNotice, OverviewFilterBar, ProvidersFilterBar } from './PluginsFilterBar';
 import { PluginCards, PluginRows } from './PluginsCards';
 import type { OverviewType, ProvidersFilter } from './PluginsPage';

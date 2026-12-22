@@ -8,7 +8,7 @@ import {
   collectorEntries,
   installedCollectorVersions,
   type Resource,
-} from '../../../components/plugins/workspace/types';
+} from '../resourceTypes';
 import {
   buildCollectorRows,
   countCollectorSourceBuckets,

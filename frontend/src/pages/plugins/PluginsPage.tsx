@@ -30,7 +30,7 @@ import {
   type PluginInstall,
   type PluginSource,
 } from '../../api/pluginCenter';
-import { failedResource, type Resource } from '../../components/plugins/workspace/types';
+import { failedResource, type Resource } from './resourceTypes';
 import { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
 import type { MagpieCatalog } from '../../api/magpieCatalog';
 import { isPluginRailKey, type PluginRailKey, type PluginSortKey, type PluginViewMode } from './docs';

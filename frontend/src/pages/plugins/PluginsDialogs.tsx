@@ -31,7 +31,7 @@ import {
   type PluginSource,
   type SourceSignatureFormat,
 } from '../../api/pluginCenter';
-import type { Resource } from '../../components/plugins/workspace/types';
+import type { Resource } from './resourceTypes';
 import type { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
 import { ecosystemOf, snapshotEntries, tierOf, type PluginRow } from './mappers';
 import type { DialogsState } from './PluginsPage';

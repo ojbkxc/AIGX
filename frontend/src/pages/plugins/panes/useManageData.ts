@@ -6,7 +6,7 @@ import {
   failedResource,
   installedCollectorVersions,
   type Resource,
-} from '../../../components/plugins/workspace/types';
+} from '../resourceTypes';
 
 /**
  * 定时任务 rail 的数据：任务插件 + 任务实例（真实 `/api/task-plugins`、`/api/task-jobs`）。

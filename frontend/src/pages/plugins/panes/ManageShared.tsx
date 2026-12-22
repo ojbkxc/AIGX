@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { SkeletonList } from '../../../components/ui';
-import { describeLoadFailure, type Resource } from '../../../components/plugins/workspace/types';
+import { describeLoadFailure, type Resource } from '../resourceTypes';
 
 /** 资源加载态：loading → 骨架；503 → 明示未启用；其它失败 → 状态码文案。就绪/空由调用方渲染。 */
 export function ResourceStatus({ label, resource }: { label: string; resource: Resource<unknown> }): JSX.Element | null {

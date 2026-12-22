@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import PluginCenter from './PluginCenter';
 import PluginInstallations from './PluginInstallations';
-import { magpieCatalogFixture } from '../components/plugins/workspace/workspaceTestFixtures';
+import { magpieCatalogFixture } from '../components/plugins/magpieCatalogFixture';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string, values?: Record<string, unknown> | string) => {
   if (typeof values === 'string') return values;

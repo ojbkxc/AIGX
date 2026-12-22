@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { magpieCatalogFixture } from './workspace/workspaceTestFixtures';
+import { magpieCatalogFixture } from './magpieCatalogFixture';
 import {
   MAGPIE_CATALOG_MAX_POLLS,
   MAGPIE_CATALOG_POLL_MS,
