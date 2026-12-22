@@ -65,6 +65,7 @@ import {
   createDraftFromJob,
   createDraftFromPlugin,
   createDraftFromTemplate,
+  scheduleDraftFromTemplate,
   errorMessageOf,
   filterScheduledJobs,
   formatTaskDateTime,
@@ -514,6 +515,17 @@ export function ScheduledTasksPage(): JSX.Element {
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
         throw new Error(t('调度模板必须是 JSON 对象'));
       }
+      // Portable schedule-only files are a separate, closed format. Never fall
+      // through to the server template validator if a portable file is invalid.
+      if ('schemaVersion' in parsed || ('kind' in parsed && parsed.kind === 'aigx.task-schedule')) {
+        const imported = scheduleDraftFromTemplate(text, pluginList);
+        if (!imported) throw new Error(t('调度模板格式不正确，或未找到唯一启用的对应任务插件。'));
+        setActiveTab('jobs');
+        setActionOutcome(null);
+        setTemplateNotice(null);
+        setDraft(current => current ?? imported);
+        return;
+      }
       const res = await validateTaskJobTemplate(parsed as TaskJobTemplate);
       const plugin = pluginMap.get(res.draft.pluginId);
       let notice: string | null = null;
@@ -861,6 +873,11 @@ export function ScheduledTasksPage(): JSX.Element {
           query={pluginQuery}
           jobCounts={jobCounts}
           onCreateJob={openCreateForPlugin}
+          onViewJobs={(pluginId) => {
+            setSearch('');
+            setPluginFilter(pluginId);
+            setActiveTab('jobs');
+          }}
           onRefresh={() => void load()}
           onImportScript={openImportScript}
           onEditDraft={openEditDraft}

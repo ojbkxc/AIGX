@@ -7,6 +7,9 @@ import {
   createDraftFromJob,
   createDraftFromPlugin,
   createDraftFromTemplate,
+  scheduleDraftFromTemplate,
+  parseTaskScheduleTemplate,
+  taskScheduleTemplate,
   filterDraftsByQuery,
   pluginAvailabilityOf,
   errorMessageOf,
@@ -345,4 +348,24 @@ describe('plugin availability and schedule templates', () => {
     expect(filterDraftsByQuery(drafts, '巡检').map((item) => item.id)).toEqual(['draft-b']);
     expect(filterDraftsByQuery(drafts, 'draft-a').map((item) => item.id)).toEqual(['draft-a']);
   });
+});
+
+it('exports only schedule fields and imports an exact installed plugin as disabled', () => {
+  const entry = {
+    pluginId: 'timer', cronExpression: '0 7 * * *', timezone: 'Asia/Shanghai', timeoutSeconds: 90,
+    name: 'secret name', values: { token: 'secret token' }, savedSecrets: { token: true },
+    proxyId: 'secret proxy', lastError: 'secret output',
+  };
+  const template = taskScheduleTemplate(entry);
+  expect(template).toEqual({ schemaVersion: 1, kind: 'aigx.task-schedule', pluginId: 'timer',
+    cronExpression: entry.cronExpression, timezone: entry.timezone, timeoutSeconds: entry.timeoutSeconds });
+  const json = JSON.stringify(template);
+  const installed = plugin({id: 'timer', enabled: true});
+  expect(scheduleDraftFromTemplate(json, [installed])).toMatchObject({
+    enabled: false, pluginId: 'timer', cronExpression: entry.cronExpression, savedSecrets: {},
+  });
+  expect(scheduleDraftFromTemplate(json, [{...installed, enabled: false}])).toBeNull();
+  expect(scheduleDraftFromTemplate(json, [installed, installed])).toBeNull();
+  expect(parseTaskScheduleTemplate(JSON.stringify({...template, values: entry.values}))).toBeNull();
+  expect(parseTaskScheduleTemplate(JSON.stringify({...template, timeoutSeconds: 301}))).toBeNull();
 });

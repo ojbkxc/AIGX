@@ -124,12 +124,25 @@ describe('ModelManage — 长模型名布局', () => {
     expect(screen.queryByRole('button', { name: /编辑定价|删除定价/ })).toBeNull();
   });
 
+  it.each([
+    { success: false, data: VIEW },
+    { success: true, truncated: true, data: VIEW },
+    { success: true, data: { ...VIEW, models: [{ ...MODEL, sources: [null] }] } },
+    { success: true, data: { ...VIEW, models: [{ ...MODEL, aliases: [2] }] } },
+  ])('拒绝将不完整或无效的目录响应显示为可用模型', async (response) => {
+    vi.mocked(api.listManageModels).mockResolvedValueOnce(response as never);
+    const { container } = renderPage();
+    await screen.findByRole('button', { name: '重试' });
+    expect(container.querySelector('.mm-table .mm-c-model .mm-mid')).toBeNull();
+  });
+
   it('较晚完成的旧目录响应不会覆盖当前目录', async () => {
     let finishOld!: (value: Awaited<ReturnType<typeof api.listManageModels>>) => void;
     vi.mocked(api.listManageModels).mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
     const { container } = renderPage(new QueryClient(), true);
     const catalogId = () => container.querySelector('.mm-table .mm-c-model .mm-mid')?.textContent;
     await waitFor(() => expect(catalogId()).toBe(LONG_ID));
+    expect(vi.mocked(api.listManageModels).mock.calls[0]?.[0]?.aborted).toBe(true);
     await act(async () => finishOld({
       success: true, data: { ...VIEW, models: [{ ...MODEL, id: 'older-snapshot' }] } as ManageView,
     }));

@@ -110,6 +110,21 @@ describe('特殊路由面板', () => {
     );
   });
 
+  it.each([
+    { success: true },
+    { success: true, data: { config: { enabled: false, rules: [] } } },
+    { ...COMPACT_VIEW, success: false },
+  ])('保存响应无法确认时保留草稿，不自动再次提交：%j', async (response) => {
+    apiMock.saveCompactRoutes.mockResolvedValue(response);
+    const { container } = render(<CompactRoutes active /> as ReactElement);
+    await waitFor(() => expect(container.textContent).toContain('还没有规则'));
+    addCompactRule(container);
+    fireEvent.click(screen.getByText('保存'));
+    await screen.findByText('未能确认保存成功，编辑内容已保留。');
+    expect(container.textContent).toContain('m1');
+    expect(apiMock.saveCompactRoutes).toHaveBeenCalledTimes(1);
+  });
+
   it('压缩面板：端点 404 → 明确告知未就绪', async () => {
     apiMock.getCompactRoutes.mockRejectedValue(
       Object.assign(new Error('nf'), { status: 404 }),

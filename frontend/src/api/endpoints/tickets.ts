@@ -344,6 +344,8 @@ export const endpoints = {
   //   all   = 全清
   // 三者至少给一个，否则后端 400。
   clearRouteSticky: (body: {
+    expectedGeneration?: string;
+    expectedVersion?: number;
     id?: string;
     model?: string;
     all?: boolean;

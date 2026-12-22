@@ -622,23 +622,42 @@ export default function ModelManage(): JSX.Element {
   // Esc / 焦点圈定 / 滚动锁由 Modal 原语接管（迁移自手写 overlay）。
 
   const viewRead = useRef(0);
+  const viewController = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
+    viewController.current?.abort();
+    const controller = new AbortController();
+    viewController.current = controller;
     const request = ++viewRead.current;
     setLoading(true);
     setError('');
     try {
-      const res = await api.listManageModels();
-      if (request === viewRead.current) setView(res?.data ?? null);
+      const res = await api.listManageModels(controller.signal);
+      if (controller.signal.aborted || request !== viewRead.current) return;
+      const next = res?.data;
+      if (res?.success !== true || res.truncated === true || !next ||
+        !Array.isArray(next.providers) || !Array.isArray(next.models) ||
+        !next.models.every(m => m && typeof m.id === 'string' && typeof m.provider === 'string' &&
+          typeof m.enabled === 'boolean' && Array.isArray(m.sources) &&
+          m.sources.every(src => src && typeof src.kind === 'string' && typeof src.channel_id === 'string') &&
+          (m.aliases === undefined || (Array.isArray(m.aliases) && m.aliases.every(a => typeof a === 'string'))) &&
+          (m.alias_entries === undefined || (Array.isArray(m.alias_entries) &&
+            m.alias_entries.every(a => a && typeof a.alias === 'string' && typeof a.enabled === 'boolean'))))) {
+        setView(null);
+        setError(t('加载失败'));
+        return;
+      }
+      setView(next);
     } catch (err) {
-      if (request !== viewRead.current) return;
+      if (controller.signal.aborted || request !== viewRead.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (request === viewRead.current) setLoading(false);
+      if (!controller.signal.aborted && request === viewRead.current) setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void load();
+    return () => { viewController.current?.abort(); };
   }, [load]);
 
   const overridesRead = useRef(0);
@@ -659,6 +678,7 @@ export default function ModelManage(): JSX.Element {
   /** 写接口都回读完整视图，就地替换即可 */
   const acceptView = useCallback((next: ManageView | undefined) => {
     if (next) {
+      viewController.current?.abort();
       viewRead.current += 1;
       setView(next);
       setError('');

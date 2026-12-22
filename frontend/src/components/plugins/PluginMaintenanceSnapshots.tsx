@@ -71,6 +71,7 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
   const [actionError, setActionError] = useState('');
   const [actionNotice, setActionNotice] = useState('');
   const inflight = useRef<AbortController | null>(null);
+  const manualLock = useRef(false);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -176,22 +177,24 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
     }
   }
 
-  async function runCheck() {
-    if (actionBusy) return;
+  async function runCheck(id: 'pluginCatalogCheck' | 'magpiePluginCheck') {
+    if (manualLock.current || actionBusy || !ready?.tasks[id] || ready.tasks[id]?.running || ready.latest[id]?.status === 'running') return;
+    manualLock.current = true;
     setActionBusy(true);
     setActionError('');
     setActionNotice('');
     try {
-      const res = await api.runMaintenance(PLUGIN_TASK_ID);
+      const res = await api.runMaintenance(id);
       if (!mounted.current) return;
       const running = res?.data?.status === 'running';
-      setActionNotice(running ? t('插件目录检查已开始，完成后会自动刷新状态') : t('插件目录检查已完成'));
+      setActionNotice(id === 'magpiePluginCheck' ? t('已提交 Magpie 清单刷新，请查看运行结果') : running ? t('插件目录检查已开始，完成后会自动刷新状态') : t('插件目录检查已完成'));
       await loadMaintenance();
       if (running) window.setTimeout(() => { if (mounted.current) void loadMaintenance(); }, 2_000);
     } catch (error) {
       if (!mounted.current) return;
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {
+      manualLock.current = false;
       if (mounted.current) setActionBusy(false);
     }
   }
@@ -278,8 +281,8 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
             <Button
               size="sm"
               variant="outline"
-              disabled={actionBusy || task.running}
-              onClick={() => void runCheck()}
+              disabled={actionBusy || task.running || latest?.status === 'running'}
+              onClick={() => void runCheck(PLUGIN_TASK_ID)}
             >{actionBusy ? t('检查中…') : t('立即执行插件目录检查')}</Button>
             {latest && latest.failed > 0 ? <Button
               size="sm"
@@ -289,6 +292,9 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
             >{t('重试失败项')}</Button> : null}
           </div>
         </> : null}
+        {ready?.tasks.magpiePluginCheck && <Button size="sm" variant="outline"
+          disabled={actionBusy || ready.tasks.magpiePluginCheck.running || ready.latest.magpiePluginCheck?.status === 'running'}
+          onClick={() => void runCheck('magpiePluginCheck')}>{t('立即刷新 Magpie 清单')}</Button>}
         {actionNotice && <p role="status">{actionNotice}</p>}
         {actionError && <p role="alert">{actionError}</p>}
         <PluginMaintenanceControls

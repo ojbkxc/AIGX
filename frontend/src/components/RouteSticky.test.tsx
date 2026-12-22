@@ -70,6 +70,7 @@ describe('RouteSticky（404 降级路径复现）', () => {
         entries: [
           {
             id: STICKY_ID,
+            generation: 'epoch:7',
             channel_id: 'ch-1',
             channel_name: '渠道一',
             expires_at: 1_700_000_600,
@@ -102,7 +103,7 @@ describe('RouteSticky（404 降级路径复现）', () => {
     expect(confirmBtn).toBeTruthy();
     await confirmBtn.click();
     await waitFor(() =>
-      expect(apiMock.clearRouteSticky).toHaveBeenCalledWith({ id: STICKY_ID }),
+      expect(apiMock.clearRouteSticky).toHaveBeenCalledWith({ id: STICKY_ID, expectedGeneration: 'epoch:7' }),
     );
   });
 

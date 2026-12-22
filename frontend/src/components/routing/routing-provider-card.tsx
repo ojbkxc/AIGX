@@ -13,19 +13,21 @@
  *    对应 A2A 的全局账号视图，开关 = 渠道启停；「加入本路由名单」是卡内「更多」里的
  *    独立动作，写的是草稿（要保存才生效），和启停不能混成一个开关。
  *  - **拖动排序**：AIGX 渠道顺序由「渠道」页的优先级 / 权重决定，路由算法按权重选，
- *    所以本卡不提供「拖了就改了选路」的假动作——按住把手只提示这一点。
+ *    所以本卡不提供「拖了就改了选路」的假动作——把手只调整当前页面的显示顺序。
  */
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp, ChevronDown, GripVertical, Plus, Settings2 } from 'lucide-react';
 import Switch from '../ui/Switch';
-import { RoutingActions, RoutingProviderMark } from './routing-actions';
+import { routingOrderKey, RoutingActions, RoutingProviderMark } from './routing-actions';
 import type { ProviderGroup, RouteChannelRow } from './routeChannelGroups';
 
 export interface RoutingProviderCardProps {
   group: ProviderGroup;
   /** 本卡在列表中的序号（0 起；-1 = 不显示） */
   rank: number;
+  orderLocked?: boolean;
+  startDrag?(event: React.PointerEvent): void;
   first: boolean;
   last: boolean;
   open: boolean;
@@ -34,8 +36,10 @@ export interface RoutingProviderCardProps {
   /** 搜索词（有值时行内高亮匹配） */
   query: string;
   onOpen(open: boolean): void;
-  onToggle(row: RouteChannelRow): void;
-  onToggleGroup(enabled: boolean): void;
+  supplyInventory?: boolean;
+  aliasesByChannel?: ReadonlyMap<string, readonly string[]>;
+  onToggle?(row: RouteChannelRow): void;
+  onToggleGroup?(enabled: boolean): void;
   onMove(direction: number): void;
   onAccount(row: RouteChannelRow): void;
   /** 把本供应商名下的全部渠道「加入本路由名单」（写档案草稿的 scope.providers） */
@@ -67,12 +71,16 @@ function formatBalance(row: RouteChannelRow): string | null {
 export function RoutingProviderCard({
   group,
   rank,
+  orderLocked = false,
+  startDrag,
   first,
   last,
   open,
   locked,
   query,
   onOpen,
+  supplyInventory,
+  aliasesByChannel,
   onToggle,
   onToggleGroup,
   onMove,
@@ -99,14 +107,19 @@ export function RoutingProviderCard({
     <section
       data-route-node={group.provider}
       data-route-connected={group.enabledCount > 0 ? '' : undefined}
-      data-route-list
+      data-route-sort={group.provider}
       className={`rt-provider-card${group.enabledCount > 0 ? '' : ' is-off'}`}
     >
       <header>
         <button
           type="button"
           className="rt-config-grip"
-          disabled={locked}
+          disabled={locked || orderLocked || (first && last)}
+          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+          onPointerDown={startDrag}
+          onKeyDown={(e) => routingOrderKey(e, (dir) => {
+            if (!(dir < 0 ? first : last)) onMove(dir);
+          })}
           title={t('拖动调整顺序（仅影响查看顺序，不改变选路）')}
           aria-label={t('拖动调整 {{name}} 的显示顺序', { name })}
           onClick={() => setOrderHint(true)}
@@ -128,20 +141,20 @@ export function RoutingProviderCard({
           </span>
           <ChevronDown size={13} aria-hidden="true" className="rt-provider-chevron" />
         </button>
-        <Switch
+        {onToggleGroup ? <Switch
           checked={group.enabledCount > 0}
           onChange={onToggleGroup}
           disabled={locked}
           ariaLabel={t('启用 {{provider}} 的账号', { provider: name })}
           title={allEnabled ? t('禁用全部账号') : t('启用全部账号')}
-        />
+        /> : null}
         <RoutingActions
           label={t('账号组操作')}
           actions={[
-            { label: t('启用全部账号'), disabled: locked || allEnabled, onClick: () => onToggleGroup(true) },
-            { label: t('禁用全部账号'), disabled: locked || noneEnabled, onClick: () => onToggleGroup(false) },
-            { label: t('提高优先级'), icon: <ArrowUp size={14} />, disabled: locked || first, onClick: () => onMove(-1) },
-            { label: t('降低优先级'), icon: <ArrowDown size={14} />, disabled: locked || last, onClick: () => onMove(1) },
+            ...(onToggleGroup ? [{ label: t('启用全部账号'), disabled: locked || allEnabled, onClick: () => onToggleGroup(true) },
+            { label: t('禁用全部账号'), disabled: locked || noneEnabled, onClick: () => onToggleGroup(false) }] : []),
+            { label: t('提高优先级'), icon: <ArrowUp size={14} />, disabled: locked || orderLocked || first, onClick: () => onMove(-1) },
+            { label: t('降低优先级'), icon: <ArrowDown size={14} />, disabled: locked || orderLocked || last, onClick: () => onMove(1) },
             ...(onJoinScope
               ? [{ label: t('加入本路由名单'), disabled: locked, onClick: onJoinScope }]
               : []),
@@ -184,24 +197,28 @@ export function RoutingProviderCard({
           const balance = formatBalance(row);
           return (
             <div
-              key={row.id}
+              key={`channel:${row.id}`}
               data-route-account={row.id}
               data-route-connected={row.enabled ? '' : undefined}
               className={`rt-provider-row${row.enabled ? '' : ' is-off'}${matchedRow(row) ? '' : ' is-unmatched'}`}
             >
-              <Switch
+              {onToggle ? <Switch
                 checked={row.enabled}
                 onChange={() => onToggle(row)}
                 disabled={locked}
-                ariaLabel={t('{{name}} 启用', { name: row.name })}
+                ariaLabel={t('{{name}} 启用', { name: row.name }) + ` · ${row.id}`}
                 title={row.enabled ? t('禁用此账号') : t('启用此账号')}
-              />
+              /> : null}
               <span className="rt-provider-row-name">
                 <b title={row.name}>{row.name}</b>
                 <small>
-                  {t('优先级')} {row.priority} · {t('权重')} {row.weight}
-                  {' · '}{t(FAILURE_POLICY_LABELS[row.failurePolicy])}
+                  <code>{row.id}</code>
+                  {supplyInventory && !row.enabled ? ` · ${t('已停用')}` : ''}
+                  {!supplyInventory || row.channel.priority != null ? ` · ${t('优先级')} ${row.priority}` : ''}
+                  {!supplyInventory || row.channel.weight != null ? ` · ${t('权重')} ${row.weight}` : ''}
+                  {!supplyInventory || row.channel.failure_policy ? ` · ${t(FAILURE_POLICY_LABELS[row.failurePolicy])}` : ''}
                   {balance ? ` · ${t('余额')} ${balance}` : ''}
+                  {aliasesByChannel?.get(row.id)?.length ? ` · ${aliasesByChannel.get(row.id)?.join(' / ')}` : ''}
                 </small>
               </span>
               <button
@@ -210,7 +227,7 @@ export function RoutingProviderCard({
                 onClick={() => onAccount(row)}
                 title={t('打开此渠道的编辑页')}
               >
-                {t('账号设置')}
+                {supplyInventory ? t('供应渠道') : t('账号设置')}
               </button>
             </div>
           );

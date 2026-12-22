@@ -1277,6 +1277,26 @@ describe('Routing 页冒烟', () => {
     expect(quick.value).toBe('errors');
   });
 
+  it('只把匹配模型和指定组的返回快照显示为预演证据', async () => {
+    renderRouting();
+    await screen.findByText('分层档案');
+    fireEvent.click(screen.getByText('高级预演'));
+    const model = screen.getByLabelText('模型名（请求名）');
+    const group = screen.getByLabelText('指定组 id（可选）');
+    fireEvent.change(model, { target: { value: 'alias' } });
+    fireEvent.change(group, { target: { value: 'plus' } });
+    apiMock.previewRouting.mockResolvedValueOnce({ data: { model: 'alias', groupId: 'plus' } });
+    fireEvent.click(within(model.closest('details')!).getByRole('button', { name: /^预演$/ }));
+    const badge = await screen.findByText(/预演指定组：/);
+    expect(badge).toBeTruthy();
+    fireEvent.change(group, { target: { value: 'pro' } });
+    expect(screen.queryByText(/预演指定组：/)).toBeNull();
+    fireEvent.change(group, { target: { value: 'plus' } });
+    expect(screen.getByText(/预演指定组：/)).toBeTruthy();
+    fireEvent.change(model, { target: { value: 'another' } });
+    expect(screen.queryByText(/预演指定组：/)).toBeNull();
+  });
+
   it('候选预演卡片标出首选 / 备选 n 与顺位', async () => {
     renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });

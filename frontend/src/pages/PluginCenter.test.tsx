@@ -703,7 +703,7 @@ describe('plugin center lifecycle UI', () => {
     expect(posts).toEqual(['/api/plugins/installs/fixture/disable']);
   });
 
-  it('reports a successful disable even when the follow-up list refresh fails', async () => {
+  it.each(['failed', 'stale', 'missing'])('keeps the acknowledged disable after a %s refresh', async mode => {
     let disableDone = false;
     let installs = [enabledInstall];
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -711,8 +711,8 @@ describe('plugin center lifecycle UI', () => {
       const method = init?.method ?? 'GET';
       if (url === '/api/plugins/sources') return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
       if (url === '/api/plugins/installs') {
-        if (disableDone) return Response.json({ success: false }, { status: 503 });
-        return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs });
+        if (disableDone && mode === 'failed') return Response.json({ success: false }, { status: 503 });
+        return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: disableDone ? (mode === 'stale' ? [enabledInstall] : []) : installs });
       }
       if (url === '/api/plugins/installs/audit') return envelope({ mode: 'plugin_center_audit', events: [] });
       if (url === '/api/plugins/magpie/catalog') return envelope(emptyMagpieCatalog());
@@ -735,6 +735,7 @@ describe('plugin center lifecycle UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: '确认停用' }));
     await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toBe('插件操作已完成，但列表刷新失败，请重新加载。'));
     expect(within(dialog).getByText('已更新插件状态。')).toBeTruthy();
+    expect(within(installed).getByText('已禁用')).toBeTruthy();
   });
 
   it('lists actual batch targets in order, confirms before writing and reports per-plugin results', async () => {

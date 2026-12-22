@@ -151,7 +151,7 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
               {/* 各 tab 恒挂载、hidden 切换：记录下钻不清掉筛选、已加载页与键盘焦点。 */}
               <div hidden={tab !== 'records' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
-                  <RecordsTab plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} visible={!selected}
+                  <RecordsTab accounts={accounts} plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} visible={!selected}
                     pluginContext={activePlugin} />
                 </Card>
               </div>

@@ -186,7 +186,7 @@ export default function RouteSticky(): JSX.Element {
   };
 
   // 逐条清除：id 是后端内部编码（session\u{1f}model），**原样回传**
-  const clearOne = (entryId: string): void => {
+  const clearOne = ({ id: entryId, generation, version }: RouteStickyList['entries'][number]): void => {
     const { session, model } = splitStickyId(entryId);
     const label = model ? `${session} / ${model}` : session;
     setConfirmState({
@@ -198,11 +198,15 @@ export default function RouteSticky(): JSX.Element {
       danger: false,
       onConfirm: async () => {
         try {
-          await api.clearRouteSticky({ id: entryId });
-          addToast(t('已清除粘滞会话'));
+          const guard = generation ? { expectedGeneration: generation } : { expectedVersion: version };
+          if (!generation && !Number.isSafeInteger(version)) return;
+          const res = await api.clearRouteSticky({ id: entryId, ...guard });
+          if (res?.data?.cleared === 1) addToast(t('已清除粘滞会话'));
+          else addToast(t('粘滞绑定已变化，未清除；请刷新后确认。'), 'warning');
           void load(applied);
         } catch (err) {
           addToast(err instanceof Error ? err.message : String(err), 'error');
+          void load(applied);
         }
       },
     });
@@ -383,7 +387,8 @@ export default function RouteSticky(): JSX.Element {
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm rs-clear"
-                    onClick={() => clearOne(e.id)}
+                    disabled={!e.generation && !Number.isSafeInteger(e.version)}
+                    onClick={() => clearOne(e)}
                   >
                     {t('清除')}
                   </button>

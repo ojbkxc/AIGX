@@ -84,6 +84,12 @@ describe('AccountTable', () => {
     // 已关联模型目录显示链接
     expect(screen.getByRole('link', { name: '查看审核模型' }).getAttribute('href'))
       .toBe('/model-manage?tab=review&account=p1&fromProvider=a2');
+    fireEvent.click(screen.getByRole('button', { name: '列设置' }));
+    expect((screen.getByRole('checkbox', { name: '显示：账号' }) as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: '显示：有效期' }));
+    expect(screen.queryByRole('columnheader', { name: '有效期' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
+    expect(screen.getByRole('columnheader', { name: '有效期' })).toBeTruthy();
   });
 
   it('collapsing a group keeps only its band row', () => {

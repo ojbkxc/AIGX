@@ -58,7 +58,7 @@
 .rt-provider-card { position: relative; min-width: 0; margin-bottom: 10px; border: 1px solid var(--border-color, #e5e7eb); border-radius: 8px; background: var(--card-bg, #fff); box-shadow: var(--shadow-1, 0 1px 2px rgba(0, 0, 0, 0.05)); }
 .rt-provider-card.is-off { border-style: dashed; background: var(--surface-2, transparent); box-shadow: none; }
 .rt-provider-card > header { display: flex; align-items: center; gap: 6px; padding: 10px 8px; }
-.rt-config-grip { flex: none; width: 20px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--text-muted, #6b7280); opacity: 0.6; cursor: grab; }
+.rt-config-grip { touch-action: none; flex: none; width: 20px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--text-muted, #6b7280); opacity: 0.6; cursor: grab; }
 .rt-config-grip:hover { opacity: 1; }
 .rt-config-grip:disabled { cursor: default; opacity: 0.25; }
 .rt-config-rank { flex: none; width: 20px; text-align: center; color: var(--text-muted, #6b7280); font-size: 11px; font-variant-numeric: tabular-nums; }

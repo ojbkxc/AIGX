@@ -10,8 +10,7 @@
  * - 松手、`pointercancel`、窗口失焦、Esc、`buttons === 0` 都取消；
  * - `enabled` 为 false（锁定 / 搜索中 / 只读）时整体禁用，且进拖的中途关掉也立即取消。
  *
- * 用途：成员卡之间（kind='member'）。提供商顺序由档案 `scope.providers`
- * 维护（提高/降低优先级按钮），不走拖拽。
+ * 用途：成员卡移动修改草稿；提供商卡移动只调整当前页面的显示顺序。
  */
 import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -19,7 +18,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 export type RoutingDrop = {
-  kind: 'member';
+  kind: 'member' | 'provider';
   /** 所属组 id（成员落点的归属） */
   provider: string;
   id: string;

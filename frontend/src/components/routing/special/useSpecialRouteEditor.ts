@@ -18,6 +18,7 @@
  * 切回来时才请求。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { ApiResponse } from '../../../types';
 import { statusOf } from '../../../lib/utils';
 
@@ -54,6 +55,7 @@ export function useSpecialRouteEditor<T, V extends { config?: Partial<T> | null;
   normalize: (raw: Partial<T> | null | undefined) => T,
   active: boolean,
 ): SpecialEditorState<T, V> {
+  const { t } = useTranslation();
   const [view, setView] = useState<V | null>(null);
   const [draft, setDraft] = useState<T | null>(null);
   const [loading, setLoading] = useState(false);
@@ -140,16 +142,13 @@ export function useSpecialRouteEditor<T, V extends { config?: Partial<T> | null;
     setConflict(false);
     try {
       const saved = await apiRef.current.save({ config: next, revision: current.revision ?? '' });
-      if (mounted.current) {
-        const data = saved?.data ?? null;
-        if (data) {
-          adopt(data);
-        } else if (current.revision !== undefined) {
-          // 后端 2xx 但没回 data：视作已保存，只更新 revision 占位
-          latest.current = { ...current } as V;
-          setView({ ...current } as V);
-        }
+      if (!mounted.current) return false;
+      const data = saved?.data;
+      if (saved?.success !== true || !data?.config || !data.revision) {
+        setError(t('未能确认保存成功，编辑内容已保留。'));
+        return false;
       }
+      adopt(data);
       return true;
     } catch (err) {
       if (mounted.current) {
@@ -163,7 +162,7 @@ export function useSpecialRouteEditor<T, V extends { config?: Partial<T> | null;
     } finally {
       if (mounted.current) setSaving(false);
     }
-  }, [adopt, draft, saving]);
+  }, [adopt, draft, saving, t]);
 
   const discard = useCallback((): void => {
     if (latest.current) setDraft(normalizeRef.current(latest.current.config));

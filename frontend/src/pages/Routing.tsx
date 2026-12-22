@@ -52,6 +52,7 @@ import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Badge, Button, Loading, Switch } from '../components/ui';
 import RouteReplayPanel, { RouteReplayView } from '../components/RouteReplay';
+import { uniqueRoutingAlias } from '../lib/routingAlias';
 import RoutingChanges from '../components/routing/RoutingChanges';
 import { profileChanges, sameRoutingProfiles } from '../components/routing/profileChanges';
 import { RoutingConfigShell } from '../components/routing/RoutingCanvas';
@@ -1376,6 +1377,13 @@ export default function Routing(): JSX.Element {
             requestId={replayId}
             onReset={() => writeRoutingLocation('choose')}
             onCopyLink={() => void copyReplayLink(replayId)}
+            onOpenAliasConfig={alias => {
+              const selected = uniqueRoutingAlias(modelNames, alias, name => name);
+              choosePanel('global');
+              setLayerSel(selected ? `m:${selected}` : 'global');
+              setMode('config');
+              if (!selected) addToast(t('未找到此别名的独立配置，已打开全局默认规则。'), 'warning');
+            }}
           />
         ) : (
           <RouteReplayPanel

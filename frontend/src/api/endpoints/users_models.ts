@@ -65,8 +65,8 @@ export const endpoints = {
 
   // ── 统一模型管理（渠道模型，参照 Agent2API 模型管理） ──
   // 写接口统一回读最新完整视图，前端就地重绘、不必再拉一次。
-  listManageModels: (): Promise<ApiResponse<ManageView>> =>
-    request<ApiResponse<ManageView>>('GET', `${API_BASE}/models/manage`),
+  listManageModels: (signal?: AbortSignal): Promise<ApiResponse<ManageView>> =>
+    request<ApiResponse<ManageView>>('GET', `${API_BASE}/models/manage`, null, { signal }),
   setModelEnabled: (provider: string, id: string, enabled: boolean): Promise<ApiResponse<ManageView>> =>
     request<ApiResponse<ManageView>>('POST', `${API_BASE}/models/state`, { provider, id, enabled }),
   upsertModelPrice: (data: {

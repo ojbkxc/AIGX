@@ -116,3 +116,16 @@ it('shows an explicit missing-task state when overview omits pluginCatalogCheck'
   expect(await screen.findByText('当前后端未提供 pluginCatalogCheck 维护任务。')).toBeTruthy();
   expect(screen.queryByRole('button', { name: '立即执行插件目录检查' })).toBeNull();
 });
+
+it('runs only the advertised Magpie catalog task on manual request', async () => {
+  const response = overview();
+  response.data.tasks.push({ ...response.data.tasks[0], id: 'magpiePluginCheck' });
+  vi.mocked(api.getMaintenanceOverview).mockResolvedValue(response);
+  mount();
+  const button = await screen.findByRole('button', { name: '立即刷新 Magpie 清单' });
+  expect(api.runMaintenance).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(api.runMaintenance).toHaveBeenCalledTimes(1);
+  expect(api.runMaintenance).toHaveBeenCalledWith('magpiePluginCheck');
+  expect(await screen.findByText('已提交 Magpie 清单刷新，请查看运行结果')).toBeTruthy();
+});

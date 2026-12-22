@@ -195,7 +195,13 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
 
   const applyLists = useCallback(([nextSources, nextInstalls, nextEvents]: Lists) => {
     setSources(nextSources);
-    setInstalls(nextInstalls);
+    setInstalls(rows => {
+      const previous = new Map(rows.map(row => [row.plugin_id, row]));
+      return nextInstalls.map(row => {
+        const current = previous.get(row.plugin_id);
+        return current && current.revision > row.revision ? current : row;
+      });
+    });
     setEvents(nextEvents);
   }, []);
 
@@ -281,9 +287,22 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
     }
   }
 
-  const reloadAfter = async (signal: AbortSignal): Promise<void> => {
+  const recordReceipt = (receipt: PluginInstall): void => {
+    setInstalls(rows => {
+      const current = rows.find(row => row.plugin_id === receipt.plugin_id);
+      if (current && current.revision > receipt.revision) return rows;
+      return current ? rows.map(row => row.plugin_id === receipt.plugin_id ? receipt : row) : [...rows, receipt];
+    });
+  };
+
+  const reloadAfter = async (signal: AbortSignal, receipts: PluginInstall[] = []): Promise<void> => {
     const lists = await fetchLists(signal);
-    if (!signal.aborted) applyLists(lists);
+    if (signal.aborted) return;
+    const listed = new Map(lists[1].map(row => [row.plugin_id, row.revision]));
+    if (receipts.some(row => (listed.get(row.plugin_id) ?? -1) < row.revision)) {
+      throw new Error('Stale install snapshot');
+    }
+    applyLists(lists);
   };
 
   const editSource = (source: PluginSource): void => {
@@ -452,7 +471,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
     if (!activePreview || approveDisabled) return;
     const snapshot = activePreview;
     void perform('approve', async signal => {
-      await approvePluginInstall(snapshot.plugin_id, {
+      const receipt = await approvePluginInstall(snapshot.plugin_id, {
         source_id: snapshot.source_id,
         version: snapshot.version,
         expected_install_revision: previewInstall?.revision ?? 0,
@@ -461,12 +480,13 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
         confirm_permission_change: confirmPermission,
       }, signal);
       if (signal.aborted) return;
+      recordReceipt(receipt);
       setPreview(null);
       setAckUnsigned(false);
       setConfirmPermission(false);
       setNotice(t('已批准安装（尚未启用）。'));
       try {
-        await reloadAfter(signal);
+        await reloadAfter(signal, [receipt]);
       } catch {
         if (!signal.aborted) setError(t('插件操作已完成，但列表刷新失败，请重新加载。'));
       }
@@ -476,15 +496,16 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
   const runLifecycle = (pluginId: string, action: InstallAction, expectedRevision: number, version?: string): Promise<void> => {
     const label = `${action}:${pluginId}:${version ?? ''}`;
     return perform(label, async signal => {
-      await pluginInstallAction(pluginId, action, {
+      const receipt = await pluginInstallAction(pluginId, action, {
         expected_revision: expectedRevision,
         ...(version ? { version } : {}),
       }, signal);
       if (signal.aborted) return;
+      recordReceipt(receipt);
       if (action === 'uninstall' && preview?.preview.plugin_id === pluginId) setPreview(null);
       setNotice(t('已更新插件状态。'));
       try {
-        await reloadAfter(signal);
+        await reloadAfter(signal, [receipt]);
       } catch {
         // The lifecycle action already succeeded server-side; report the
         // stale list explicitly instead of a generic "operation failed".
@@ -637,14 +658,18 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
     setBatchReport(null);
     return (async () => {
       const results: BatchResultItem[] = [];
+      const receipts: PluginInstall[] = [];
       try {
         for (const item of plan) {
           if (controller.signal.aborted) break;
           try {
-            await pluginInstallAction(item.pluginId, action, {
+            const receipt = await pluginInstallAction(item.pluginId, action, {
               expected_revision: item.expectedRevision,
               ...(item.version ? { version: item.version } : {}),
             }, controller.signal);
+            if (controller.signal.aborted) break;
+            recordReceipt(receipt);
+            receipts.push(receipt);
             results.push({ pluginId: item.pluginId, version: item.version, ok: true });
           } catch (failure) {
             if (controller.signal.aborted) break;
@@ -663,7 +688,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
           setPreview(null);
         }
         try {
-          await reloadAfter(controller.signal);
+          await reloadAfter(controller.signal, receipts);
         } catch {
           if (!controller.signal.aborted) setError(t('插件操作已完成，但列表刷新失败，请重新加载。'));
         }

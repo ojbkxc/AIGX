@@ -56,6 +56,7 @@ vi.mock('../api/taskPlugins', async (importOriginal) => {
 });
 
 import ScheduledTasksPage from './ScheduledTasksPage';
+import { ToastProvider } from '../components/Toast';
 
 const plugin = (overrides: Partial<TaskPlugin> & { id: string }): TaskPlugin => ({
   name: overrides.id,
@@ -299,6 +300,18 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     // 代理列：AIGX 无任务代理池，明确显示不支持而不是假下拉
     expect(screen.getAllByText('AIGX 无任务网络代理').length).toBe(2);
     expect(within(screen.getByRole('group', { name: '定时任务视图切换' })).getByRole('button', { name: /定时任务/ })).toBeTruthy();
+  });
+
+  it('shows only the selected plugin’s jobs without starting anything', async () => {
+    mocks.getTaskJobsPayload.mockResolvedValue({
+      jobs: [job({ id: 'linked-job' }), job({ id: 'unrelated-job', pluginId: 'other' })], proxies: [], proxySupported: false,
+    });
+    renderPage('/scheduled-tasks?tab=plugins');
+    fireEvent.click(await screen.findByRole('button', { name: '查看关联任务' }));
+    expect(await screen.findByText('linked-job')).toBeTruthy();
+    expect(screen.queryByText('unrelated-job')).toBeNull();
+    expect((screen.getByRole('combobox', { name: '按插件筛选' }) as HTMLSelectElement).value).toBe('signin');
+    expect(mocks.runTaskJob).not.toHaveBeenCalled();
   });
 
   it('keeps task and plugin marks local and bound to plugin identity across tabs', async () => {
@@ -690,6 +703,26 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
       timezone: 'UTC',
       timeoutSeconds: 90,
       enabled: false,
+    })));
+  });
+
+  it('opens a portable template locally without validating or creating a server job', async () => {
+    render(<MemoryRouter><ToastProvider><ScheduledTasksPage /></ToastProvider></MemoryRouter>);
+    await screen.findByText('还没有定时任务');
+    const raw = { schemaVersion: 1, kind: 'aigx.task-schedule', pluginId: 'signin',
+      cronExpression: '0 8 * * *', timezone: 'UTC', timeoutSeconds: 90 };
+    const upload = (value: object) => fireEvent.change(screen.getByLabelText('导入调度模板文件'), {
+      target: { files: [new File([JSON.stringify(value)], 'schedule.json')] },
+    });
+    upload({ ...raw, enabled: true });
+    await screen.findByText('调度模板格式不正确，或未找到唯一启用的对应任务插件。');
+    upload(raw);
+    expect(await screen.findByText('新建定时任务')).toBeTruthy();
+    expect(mocks.validateTaskJobTemplate).not.toHaveBeenCalled();
+    expect(mocks.createTaskJob).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => expect(mocks.createTaskJob).toHaveBeenCalledWith(expect.objectContaining({
+      pluginId: 'signin', enabled: false, timezone: 'UTC', timeoutSeconds: 90,
     })));
   });
 

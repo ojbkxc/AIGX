@@ -49,10 +49,13 @@ async function query(q:URLSearchParams,signal:AbortSignal){
   return parse(json.data);
 }
 function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
-export default function CheckinRetainedHistory({plugins,visible=true,pluginContext=''}:{plugins:string[];visible?:boolean;pluginContext?:string}){
+export default function CheckinRetainedHistory({plugins,accounts=[],visible=true,pluginContext=''}:{plugins:string[];accounts?:ReadonlyArray<{account_id:string;plugin_id:string}>;visible?:boolean;pluginContext?:string}){
   const {t}=useTranslation();
   const [mobile]=useState(()=>!!window.matchMedia?.('(max-width: 767px)').matches);
   const [plugin,setPlugin]=useState('');
+  const [account,setAccount]=useState('');
+  const accountOptions=accounts.filter(a=>UUID.test(a.account_id)&&(!plugin||a.plugin_id===plugin));
+  const selectedAccount=accountOptions.some(a=>a.account_id===account)?account:'';
   const [source,setSource]=useState('');
   const [outcome,setOutcome]=useState('');
   const [from,setFrom]=useState('');
@@ -91,6 +94,7 @@ export default function CheckinRetainedHistory({plugins,visible=true,pluginConte
       }
       current=new URLSearchParams({limit:String(LIMIT)});
       if(plugin)current.set('plugin_id',plugin);
+      if(selectedAccount)current.set('account_id',selectedAccount);
       if(source)current.set('source',source);
       if(outcome)current.set('outcome',outcome);
       if(start!==null)current.set('from_utc_ms',String(start));
@@ -116,9 +120,14 @@ export default function CheckinRetainedHistory({plugins,visible=true,pluginConte
   const edit=()=>{setPage(null);setFilters(null);setError('');};
   const historyFilters=(
     <div className="grid gap-2 sm:grid-cols-3">
-      <Select label={t('插件')} value={plugin} disabled={loading} onChange={e=>{edit();setPlugin(e.target.value);}}>
+      <Select label={t('插件')} value={plugin} disabled={loading} onChange={e=>{edit();setPlugin(e.target.value);setAccount('');}}>
         <option value="">{t('全部插件')}</option>{plugins.map(p=><option value={p} key={p}>{p}</option>)}
       </Select>
+      {accounts.length>0&&<Select label={t('账号')} value={selectedAccount} disabled={loading||accountOptions.length===0}
+        onChange={e=>{edit();setAccount(e.target.value);}}>
+        <option value="">{t('全部账号')}</option>
+        {accountOptions.map(a=><option key={a.account_id} value={a.account_id}>{a.plugin_id} · {a.account_id}</option>)}
+      </Select>}
       <Select label={t('执行来源')} value={source} disabled={loading} onChange={e=>{edit();setSource(e.target.value);}}>
         <option value="">{t('全部来源')}</option><option value="manual">{t('手动签到')}</option>
         <option value="scheduled">{t('定时计划')}</option><option value="configuration">{t('配置变更')}</option>
@@ -134,9 +143,9 @@ export default function CheckinRetainedHistory({plugins,visible=true,pluginConte
       <form className="space-y-2" onSubmit={e=>{e.preventDefault();void load(false);}}>
         {mobile ? (
           <FilterDisclosure
-            activeCount={[plugin,source,outcome,from,to].filter(Boolean).length}
+            activeCount={[plugin,selectedAccount,source,outcome,from,to].filter(Boolean).length}
             onResetAdvanced={loading ? undefined : () => {
-              edit(); setPlugin(''); setSource(''); setOutcome(''); setFrom(''); setTo('');
+              edit(); setPlugin(''); setAccount(''); setSource(''); setOutcome(''); setFrom(''); setTo('');
             }}
           >
             {historyFilters}

@@ -11,7 +11,7 @@ const event=(seq:number,outcome='confirmed')=>({account_id:id,current_plugin_id:
 const cursor={before_utc_ms:1797638400000,before_account_id:id,before_seq:2};
 const reply=(events:unknown[],next_cursor:unknown,status=200)=>({status,ok:status===200,json:async()=>({success:true,
   data:{events,next_cursor,retained_per_account:200}})});
-const mount=()=>render(<MemoryRouter initialEntries={['/channels/checkins']}><CheckinRetainedHistory plugins={['workbuddy']} /></MemoryRouter>);
+const mount=()=>render(<MemoryRouter initialEntries={['/channels/checkins']}><CheckinRetainedHistory plugins={['workbuddy']} accounts={[{account_id:id,plugin_id:'workbuddy'}]} /></MemoryRouter>);
 const search=()=>fireEvent.click(screen.getByRole('button',{name:'查询签到记录'}));
 describe('retained upstream history',()=>{
   it('sends all cursor fields with the original filters, preserves equal timestamps and displays retention',async()=>{
@@ -19,13 +19,14 @@ describe('retained upstream history',()=>{
     const fetch=vi.fn(async(path:string,init:RequestInit)=>{
       expect(init.method).toBe('GET');
       const q=new URL(path,'http://localhost').searchParams;
-      expect(q.get('limit')).toBe('25');expect(q.get('plugin_id')).toBe('workbuddy');expect(q.get('source')).toBe('manual');
+      expect(q.get('account_id')).toBe(id);expect(q.get('limit')).toBe('25');expect(q.get('plugin_id')).toBe('workbuddy');expect(q.get('source')).toBe('manual');
       if(calls++===0){expect(q.has('before_seq')).toBe(false);return reply([event(2)],cursor);}
       expect(q.get('before_seq')).toBe('2');expect(q.get('before_utc_ms')).toBe(String(cursor.before_utc_ms));expect(q.get('before_account_id')).toBe(id);
       return reply([event(1)],null);
     });
     vi.stubGlobal('fetch',fetch);mount();expect(fetch).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('插件'),{target:{value:'workbuddy'}});
+    fireEvent.change(screen.getByLabelText('账号'),{target:{value:id}});
     fireEvent.change(screen.getByLabelText('执行来源'),{target:{value:'manual'}});
     search();
     expect(await screen.findByText('每个账号最多保留 200 条记录。')).toBeTruthy();
