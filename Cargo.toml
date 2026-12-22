@@ -11,7 +11,7 @@ tracing = "0.1"
 
 [package]
 name = "aigx"
-version = "1.0.248"
+version = "1.0.249"
 description = "AIGX — OpenAI-compatible AI gateway with multi-account Cloudflare Workers AI and Epay support"
 edition = "2021"
 default-run = "aigx"
@@ -191,7 +191,7 @@ tar = "0.4"
 flate2 = "1"
 # 模型行为指纹参考库分片为 zstd 压缩（对齐 A2A v3.7.4 core/fingerprint）
 zstd = "0.14"
-rquickjs = { version = "0.14", features = ["futures"] }
+rquickjs = { version = "0.15", features = ["futures"] }
 croner = { version = "5", default-features = false, features = ["std", "chrono"] }
 chrono-tz = "0.10"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
