@@ -51,6 +51,7 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
   await loginAsAdmin(page);
   let current: Record<string, unknown> = baseAccount;
   const writes: Array<{ path: string; body: unknown }> = [];
+  const calls: string[] = [];
   await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?$/, async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -58,10 +59,14 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
       return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
     }
     if (request.method() === 'GET' && path === `${root}/${accountId}/login-methods`) {
+      expect(request.postData()).toBeNull();
+      calls.push('GET ' + path);
       return route.fulfill({ json: { success: true, data: {
         methods: [{ method_index: 0, kind: 'oauth', label: 'Fixture OAuth' }],
       } } });
     }
+    expect(request.method()).toBe('POST');
+    calls.push('POST ' + path);
     const body = request.postDataJSON();
     writes.push({ path, body });
     if (request.method() === 'POST' && path === `${root}/${accountId}/login`) {
@@ -96,6 +101,7 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
 
   await page.goto('/channels?tab=provider-accounts');
   await expect(page.getByText(accountId)).toBeVisible();
+  expect(calls).toEqual([]);
   await page.locator('.pa-row-actions').getByRole('button', { name: '登录', exact: true }).click();
   const start = page.getByRole('button', { name: '开始登录', exact: true });
   await expect(start).toBeVisible();
@@ -127,6 +133,10 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
     },
     { path: `${root}/${accountId}/renew`, body: { expected_revision: 2 } },
   ]);
+  expect(calls).toEqual([
+    `GET ${root}/${accountId}/login-methods`,
+    ...writes.map(({ path }) => 'POST ' + path),
+  ]);
   expect(await page.content()).not.toContain('driver-context');
 });
 
@@ -140,6 +150,7 @@ test('cancels a login session and reports the unavailable runner blocker honestl
     },
   };
   const writes: Array<{ path: string; body: unknown }> = [];
+  const calls: string[] = [];
   await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?$/, async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -147,10 +158,14 @@ test('cancels a login session and reports the unavailable runner blocker honestl
       return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
     }
     if (request.method() === 'GET' && path === `${root}/${accountId}/login-methods`) {
+      expect(request.postData()).toBeNull();
+      calls.push('GET ' + path);
       return route.fulfill({ json: { success: true, data: {
         methods: [{ method_index: 0, kind: 'oauth', label: 'Fixture OAuth' }],
       } } });
     }
+    expect(request.method()).toBe('POST');
+    calls.push('POST ' + path);
     const body = request.postDataJSON();
     writes.push({ path, body });
     if (request.method() === 'POST' && path === `${root}/${accountId}/sessions/${sessionId}/cancel`) {
@@ -178,6 +193,7 @@ test('cancels a login session and reports the unavailable runner blocker honestl
 
   await page.goto('/channels?tab=provider-accounts');
   await expect(page.getByText('Open the upstream page manually.')).toBeVisible();
+  expect(calls).toEqual([]);
   await page.getByRole('region', { name: '登录提示' }).getByRole('button', { name: '取消登录', exact: true }).click();
   await expect(page.getByText('登录会话已取消。')).toBeVisible();
   await expect(page.getByRole('button', { name: '提交', exact: true })).toHaveCount(0);
@@ -191,6 +207,11 @@ test('cancels a login session and reports the unavailable runner blocker honestl
   expect(writes).toEqual([
     { path: `${root}/${accountId}/sessions/${sessionId}/cancel`, body: { expected_revision: 1 } },
     { path: `${root}/${accountId}/login`, body: { expected_revision: 1, method_index: 0 } },
+  ]);
+  expect(calls).toEqual([
+    `POST ${root}/${accountId}/sessions/${sessionId}/cancel`,
+    `GET ${root}/${accountId}/login-methods`,
+    `POST ${root}/${accountId}/login`,
   ]);
 });
 

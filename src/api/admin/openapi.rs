@@ -1645,7 +1645,7 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "批量启用/停用/撤销上游账号；逐项以 expected_revision 栅栏并逐项返回成功或错误码", "action: enable|disable|revoke, items: [{id, expected_revision}]")
         },
         "/api/plugins/provider-accounts/{id}/login": {
-            "post": plugin_provider_account_action_op("开始授权登录（可选 method_index/inputs/mode/locale）；运行器未就绪时返回 runner_unavailable 阻塞")
+            "post": plugin_provider_account_action_op("开始授权登录（可选 method_index/inputs/mode/locale）；运行器未就绪时返回 plugin_login_failed/plugin_error_code=not_ready（缺少登录驱动时为 runner_unavailable）")
         },
         "/api/plugins/provider-accounts/{id}/catalog/link": {
             "post": plugin_provider_account_action_op("为尚未关联的供应账号创建新的私有模型目录，不改变凭据、启用状态或路由")
@@ -1660,7 +1660,7 @@ fn paths_settings_ops() -> Value {
             "post": plugin_provider_account_import_op()
         },
         "/api/plugins/provider-accounts/{id}/renew": {
-            "post": plugin_provider_account_action_op("续期账号授权；运行器未就绪时返回 runner_unavailable 阻塞")
+            "post": plugin_provider_account_action_op("续期账号授权；运行器未就绪时返回 plugin_login_failed/plugin_error_code=not_ready（缺少登录驱动时为 runner_unavailable）")
         },
         "/api/plugins/provider-accounts/{id}/revoke": {
             "post": plugin_provider_account_action_op("撤销上游账号并销毁服务端凭据，旧登录/续期结果不能复活")

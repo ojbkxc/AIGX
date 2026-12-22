@@ -106,6 +106,19 @@ fn unknown_future_release_supported_by_same_descriptor_without_allowlist() {
 }
 
 #[test]
+fn explicit_daily_opt_out_and_guest_exclusion_remain_declarations() {
+    let (trust, signer, mut report) = fixture();
+    report.provider_info_json =
+        r#"{"id":"workbuddy-intl","checkin":{"daily":false,"plans":true,"exclude_guest":true}}"#
+            .into();
+    let view = verify(&trust, &trust, &signer, &report, NOW).unwrap();
+    assert_eq!(view.descriptor.provider_daily_participation, Some(false));
+    assert_eq!(view.descriptor.direct_daily_rpc_declared, None);
+    assert_eq!(view.descriptor.activity_plans, Some(true));
+    assert_eq!(view.descriptor.exclude_guest, Some(true));
+}
+
+#[test]
 fn exact_generation_package_account_tenant_and_nonce_cannot_be_substituted() {
     let (trust, signer, mut report) = fixture();
     let changes: [fn(&mut Scope); 14] = [
