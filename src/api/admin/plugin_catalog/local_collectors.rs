@@ -49,7 +49,9 @@ struct ScanGuard {
 
 impl ScanGuard {
     fn try_acquire(plugin_id: &str) -> Option<Self> {
-        let mut active = ACTIVE_SCANS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut active = ACTIVE_SCANS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if active.insert(plugin_id.to_owned()) {
             Some(Self {
                 plugin_id: plugin_id.to_owned(),
@@ -62,7 +64,9 @@ impl ScanGuard {
 
 impl Drop for ScanGuard {
     fn drop(&mut self) {
-        let mut active = ACTIVE_SCANS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut active = ACTIVE_SCANS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         active.remove(&self.plugin_id);
     }
 }
@@ -122,7 +126,10 @@ fn check_plugin_id(plugin_id: &str) -> Result<(), ReplyError> {
     if valid_plugin_id(plugin_id) {
         Ok(())
     } else {
-        Err(error_response("Invalid collector plugin id", StatusCode::BAD_REQUEST))
+        Err(error_response(
+            "Invalid collector plugin id",
+            StatusCode::BAD_REQUEST,
+        ))
     }
 }
 
@@ -296,7 +303,11 @@ pub(crate) async fn info(
     check_plugin_id(&plugin_id)?;
     let lease = acquire_collector_lease(&plugin_id)?;
     let result = lease
-        .invoke(InvocationRequest::new("collector.info", json!({}), INFO_TIMEOUT))
+        .invoke(InvocationRequest::new(
+            "collector.info",
+            json!({}),
+            INFO_TIMEOUT,
+        ))
         .await
         .map_err(|failure| map_runtime_error(&failure))?;
     let store = state.alert_store.clone();
@@ -358,7 +369,10 @@ pub(crate) async fn scan(
     check_plugin_id(&plugin_id)?;
     let input: ScanRequest = parse_optional_json(&body, MAX_SCAN_BODY_BYTES)?;
     let _guard = ScanGuard::try_acquire(&plugin_id).ok_or_else(|| {
-        error_response("Collector scan is already in progress", StatusCode::CONFLICT)
+        error_response(
+            "Collector scan is already in progress",
+            StatusCode::CONFLICT,
+        )
     })?;
     let lease = acquire_collector_lease(&plugin_id)?;
     let store = state.alert_store.clone();
@@ -380,11 +394,18 @@ pub(crate) async fn scan(
     }
     let now_ms = now_utc_ms();
     match lease
-        .invoke(InvocationRequest::new("collector.scan", Value::Object(params), SCAN_TIMEOUT))
+        .invoke(InvocationRequest::new(
+            "collector.scan",
+            Value::Object(params),
+            SCAN_TIMEOUT,
+        ))
         .await
     {
         Ok(result) => {
-            let scanned_items = result.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+            let scanned_items = result
+                .get("items")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
             let has_more = result
                 .get("hasMore")
                 .or_else(|| result.get("has_more"))
@@ -406,7 +427,11 @@ pub(crate) async fn scan(
                 let mut cursor_map = if reset_cursor {
                     serde_json::Map::new()
                 } else {
-                    next_state.file_states.as_object().cloned().unwrap_or_default()
+                    next_state
+                        .file_states
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default()
                 };
                 for update in updates {
                     let path = update
