@@ -8,6 +8,7 @@ import Skeleton from '../../components/ui/Skeleton';
 import { sameEvidence } from '../../api/pluginPreview';
 import { createProviderAccount, listCreateProviders } from './api';
 import { sourceLabel } from './mappers';
+import ProviderIcon from './ProviderIcon';
 import type { Account, PreEnrollment, ProviderOption } from './types';
 import './accounts.css';
 
@@ -123,19 +124,25 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
     }
   };
 
-  const pickedName = picked ? (picked.label ?? picked.provider) : '';
+  const pickedName = picked ? (picked.label?.trim() || picked.provider) : '';
+  const title = picked ? (
+    <span className="pa-head-title">
+      <ProviderIcon provider={picked.provider} label={pickedName} className="pa-head-mark" />
+      <span>{t('添加 {{name}} 账号', { name: pickedName })}</span>
+    </span>
+  ) : t('添加账号');
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={picked ? `${t('添加账号')} · ${pickedName}` : t('添加账号')}
+      title={title}
       size="lg"
       disabledClose={pending}
       footer={
         picked ? (
           <>
-            <Button variant="ghost" disabled={pending} onClick={backToPick}>{t('返回选择提供商')}</Button>
+            <Button variant="ghost" disabled={pending} onClick={backToPick}>{t('更换提供商')}</Button>
             <Button variant="ghost" onClick={onClose} disabled={pending}>{t('取消')}</Button>
             <Button onClick={() => void submit()} loading={pending} disabled={!lock}>
               {t('创建账号')}
@@ -185,22 +192,26 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
                   {visibleProviders.map(item => {
                     const accountCount = counts.get(item.provider) ?? 0;
                     const ready = item.sourceLocks.length > 0;
-                    const name = item.label ?? item.provider;
+                    const name = item.label?.trim() || item.provider;
                     return (
                       <li key={item.provider}>
                         <button type="button" className="pa-card"
                           disabled={!ready}
                           title={ready ? undefined : t('该插件还没有记录原包来源，请先在插件页完成安装或校验原包')}
                           onClick={() => pickProvider(item)}>
-                          <strong>{name}</strong>
-                          <small>
-                            {item.provider}
-                            {item.version ? ` · ${item.version}` : ''}
-                          </small>
-                          <small className="pa-card-meta">
-                            {accountCount > 0 ? t('已有 {{n}} 个账号', { n: accountCount }) : t('暂无账号')}
-                            {ready ? '' : ` · ${t('无已记录的原包来源')}`}
-                          </small>
+                          <ProviderIcon provider={item.provider} label={name} className="pa-card-logo" />
+                          <span className="pa-card-info">
+                            <strong className="pa-card-name">{name}</strong>
+                            <small className="pa-card-sub">
+                              {item.provider}
+                              {item.version ? ` · ${item.version}` : ''}
+                            </small>
+                            <small className="pa-card-meta">
+                              {accountCount > 0 ? t('{{n}} 个账号', { n: accountCount }) : t('还没有账号')}
+                              {ready ? '' : ` · ${t('无已记录的原包来源')}`}
+                            </small>
+                          </span>
+                          <span className="pa-card-go" aria-hidden="true">›</span>
                         </button>
                       </li>
                     );
@@ -260,7 +271,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated }:
               maxLength={64}
               disabled={pending}
               placeholder="default"
-              onChange={event => { setTenant(event.target.value); setPreEnrollId(''); }}
+              onChange={event => setTenant(event.target.value)}
             />
           </label>
         </div>

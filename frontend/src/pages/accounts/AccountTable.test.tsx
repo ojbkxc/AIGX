@@ -55,9 +55,10 @@ describe('AccountTable', () => {
     for (const column of ACCOUNT_TABLE_COLUMNS) {
       expect(screen.getByRole('columnheader', { name: column.label })).toBeTruthy();
     }
-    // 分组带：provider 名 + 数量 + 折叠开关
+    // 分组带：provider 名 + 数量 + 折叠开关 + provider 图标（16px，照 A2A .grp-logo）
     const band = screen.getByRole('button', { name: '折叠 CodeArts' });
     expect(band.getAttribute('aria-expanded')).toBe('true');
+    expect(band.querySelector('.pa-band-logo img')?.getAttribute('src')).toBe('/providers/codearts.png');
     fireEvent.click(band);
     expect(on.onToggleGroup).toHaveBeenCalledWith('CodeArts');
     // 行首名称 = 来源标识（无备注名）；勾选列已选
@@ -102,6 +103,26 @@ describe('AccountTable', () => {
     );
     expect(screen.getByRole('button', { name: '展开 CodeArts' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '设置' })).toBeNull();
+  });
+
+  it('shows an initial badge on the group band when the provider has no bundled icon', () => {
+    const on = handlers();
+    render(
+      <AccountTable
+        rows={[{ provider: 'agent2api-wasm-unknown', accounts: [base({ id: 'u1', provider: 'agent2api-wasm-unknown' })] }]}
+        counts={{ ...counts, all: 1, active: 1, disabled: 0 }}
+        pending={false}
+        locale="zh"
+        handlers={on}
+        loginPanelFor={() => null}
+        unsupported={new Set()}
+        selected={new Set()}
+        collapsed={new Set()}
+      />,
+    );
+    const band = screen.getByRole('button', { name: '折叠 agent2api-wasm-unknown' });
+    expect(band.querySelector('.pa-band-logo')?.textContent).toBe('A');
+    expect(band.querySelector('.pa-band-logo img')).toBeNull();
   });
 
   it('shows the label as display name and the source lock underneath', () => {
