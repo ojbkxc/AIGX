@@ -371,6 +371,11 @@ mod tests {
 export async function onSchedule(ctx) { return null; }
 "#;
 
+    /// More than the per-tick dispatch window (`store::LIST_DUE_LIMIT`) so
+    /// the backlog alone would fill every window if filtering happened after
+    /// the cap.
+    const DUE_BACKLOG_JOBS: usize = 21;
+
     struct FakeExecutor {
         requests: Mutex<Vec<TaskExecutionRequest>>,
         outcome: Mutex<TaskExecutionOutcome>,
@@ -746,7 +751,7 @@ export async function onSchedule(ctx) { return null; }
             })
             .unwrap();
 
-        for index in 0..LIST_DUE_LIMIT + 1 {
+        for index in 0..DUE_BACKLOG_JOBS {
             tasks
                 .save_job(
                     &plugin,
