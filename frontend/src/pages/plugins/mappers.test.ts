@@ -279,3 +279,71 @@ describe('生产形状：59 provider + 659 magpie 计数分段', () => {
     expect([installed.length, provider, scheduled, collector]).toEqual([67, 59, 0, 8]);
   });
 });
+
+describe('Wave 2: 版本、生命周期状态、孤立安装与多源去重', () => {
+  it('prefers active_version for installed multi-version plugin and latest declared release otherwise', () => {
+    const multi = {
+      id: 'multi-pkg', name: 'Multi', category: 'agent', enabled: true,
+      releases: [{ version: '1.0.0', enabled: true }, { version: '1.2.0', enabled: true }],
+      omitted_releases: 0,
+    } as unknown as PluginSnapshot['entries'][number];
+    const [instRow] = buildPluginRows(
+      [source('s1', 'official', [multi])],
+      [install('multi-pkg')],
+      [],
+    );
+    expect(instRow.version).toBe('1.0.0');
+
+    const [catRow] = buildPluginRows([source('s1', 'official', [multi])], [], []);
+    expect(catRow.version).toBe('1.2.0');
+  });
+
+  it('flags enabled plugin with runtime_authorized=false as errored and surfaces approved/disabled states', () => {
+    const approvedInst: PluginInstall = {
+      plugin_id: 'a', revision: 1, state: 'approved', active_version: null, versions: {},
+    };
+    const disabledInst = install('b', { state: 'disabled' });
+    const unreadyInst: PluginInstall = { ...install('c', { state: 'enabled' }), runtime_authorized: false };
+    const rows = buildPluginRows(
+      [source('s1', 'official', [entry('a', 'agent'), entry('b', 'agent'), entry('c', 'agent')])],
+      [approvedInst, disabledInst, unreadyInst],
+      [],
+    );
+    expect(rows[0].installed).toBe(true);
+    expect(rows[0].installState).toBe('approved');
+    expect(rows[0].errored).toBe(false);
+    expect(rows[1].installState).toBe('disabled');
+    expect(rows[2].errored).toBe(true);
+    expect(countRows(rows).error).toBe(1);
+  });
+
+  it('includes orphan installed plugins missing from all configured sources', () => {
+    const orphan: PluginInstall = {
+      plugin_id: 'orphan-pkg', revision: 2, state: 'enabled', active_version: '2.1.0',
+      versions: { '2.1.0': { version: '2.1.0', category: 'agent', source_id: 'old-src', installed: true } } as unknown as PluginInstall['versions'],
+    };
+    const rows = buildPluginRows([], [orphan], []);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].entryId).toBe('orphan-pkg');
+    expect(rows[0].version).toBe('2.1.0');
+    expect(rows[0].installed).toBe(true);
+    expect(rows[0].sourceName).toBe('old-src');
+  });
+
+  it('deduplicates installed counts when the same plugin appears in multiple sources', () => {
+    const rows = buildPluginRows(
+      [source('s1', 'official', [entry('dup', 'agent')]), source('s2', 'community_feed', [entry('dup', 'agent')])],
+      [install('dup', { updatable: true })],
+      [],
+    );
+    expect(rows).toHaveLength(2);
+    const counts = countRows(rows);
+    expect(counts.installed).toBe(1);
+    expect(counts.updatable).toBe(1);
+  });
+
+  it('tierOf prefers explicit tier over bucket fallback', () => {
+    const [row] = buildMagpieRows([magpie('x', 'community')]);
+    expect(tierOf({ ...row, tier: 'recommended' })).toBe('recommended');
+  });
+});

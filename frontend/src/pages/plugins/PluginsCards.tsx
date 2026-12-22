@@ -9,7 +9,6 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import {
   Download,
-  ExternalLink,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -32,9 +31,16 @@ function Metric({ icon: Icon, value, label }: { icon: LucideIcon; value: number 
 function InstallBadge({ row }: { row: PluginRow }): JSX.Element {
   const { t } = useTranslation();
   if (row.installed === true) {
+    const statusBadge = row.installState === 'approved'
+      ? <Badge tone="info">{t('已批准 · 未启用')}</Badge>
+      : row.installState === 'disabled'
+        ? <Badge tone="neutral">{t('已停用')}</Badge>
+        : row.installState === 'enabled' && (row.runtimeAuthorized === false || row.runnerAttached === false)
+          ? <Badge tone="warning">{t('运行器未就绪')}</Badge>
+          : <Badge tone="success">{t('已安装')}</Badge>;
     return (
       <span className="plugins-badges">
-        <Badge tone="success">{t('已安装')}</Badge>
+        {statusBadge}
         {row.updatable && <Badge tone="warning">{t('可更新')}</Badge>}
       </span>
     );
@@ -87,10 +93,12 @@ export function PluginCard({ row, onOpenDetail }: { row: PluginRow; onOpenDetail
         )}
       </div>
 
-      <div className="plugins-card-metrics">
-        <Metric icon={Star} value={row.stars} label={t('Star 数')} />
-        <Metric icon={Download} value={row.downloads} label={t('下载量')} />
-      </div>
+      {(row.stars !== null || row.downloads !== null) && (
+        <div className="plugins-card-metrics">
+          <Metric icon={Star} value={row.stars} label={t('Star 数')} />
+          <Metric icon={Download} value={row.downloads} label={t('下载量')} />
+        </div>
+      )}
 
       {isMagpie && !row.aigxInstallSupported && (
         <p className="plugins-card-reason" role="note">
@@ -114,10 +122,7 @@ export function PluginCard({ row, onOpenDetail }: { row: PluginRow; onOpenDetail
           <Button size="xs" variant="outline" disabled title={row.unavailableReason ?? t('没有可安装版本')}>{t('不可安装')}</Button>
         )}
         {!isMagpie && (
-          <Link className="btn btn-outline btn-xs" to={row.detailPath ?? '/plugin-installations'}>
-            {t('详情')}
-            <ExternalLink size={12} aria-hidden="true" />
-          </Link>
+          <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
         )}
       </div>
     </li>
@@ -169,6 +174,11 @@ export function PluginRows({
                 <td><InstallBadge row={row} /></td>
                 <td>{row.version ? `v${row.version}` : '—'}</td>
                 <td className="plugins-cell-actions">
+                  {row.kind !== 'magpie-catalog' && row.aigxInstallSupported && (
+                    <Link className="btn btn-primary btn-xs" to={detailHref(row)}>
+                      {row.installed === true ? t('管理') : t('校验并安装')}
+                    </Link>
+                  )}
                   <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
                 </td>
               </tr>

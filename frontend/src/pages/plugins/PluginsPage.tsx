@@ -69,11 +69,23 @@ export type DialogsState = null | { kind: 'detail'; row: PluginRow } | { kind: '
 
 const DEFAULT_FILTER: ProvidersFilter = { ecosystem: 'all', tier: 'all', installed: 'all', officialOnly: false };
 
+function dedupeByEntryId(rows: readonly PluginRow[]): PluginRow[] {
+  const seen = new Set<string>();
+  const out: PluginRow[] = [];
+  for (const row of rows) {
+    const id = row.kind === 'magpie-catalog' ? row.key : row.entryId;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(row);
+  }
+  return out;
+}
+
 function rowsForRail(rows: readonly PluginRow[], rail: PluginRailKey): readonly PluginRow[] {
   switch (rail) {
-    case 'installed': return rows.filter((r) => r.installed === true);
-    case 'updatable': return rows.filter((r) => r.installed === true && r.updatable);
-    case 'error': return rows.filter((r) => r.installed === true && r.errored);
+    case 'installed': return dedupeByEntryId(rows.filter((r) => r.installed === true));
+    case 'updatable': return dedupeByEntryId(rows.filter((r) => r.installed === true && r.updatable));
+    case 'error': return dedupeByEntryId(rows.filter((r) => r.installed === true && r.errored));
     case 'providers': return rows.filter(isProviderRow); // 只收 agent/web/provider（+ Magpie 659）
     case 'collectors': return rows.filter((r) => r.family === 'local_collector');
     case 'scheduled':
@@ -151,7 +163,7 @@ export function PluginsPage(): JSX.Element {
   const counts = useMemo(() => countRows(rows), [rows]);
   const providerCount = useMemo(() => rows.filter(isProviderRow).length, [rows]);
   const collectorInstalled = useMemo(
-    () => rows.filter((r) => r.family === 'local_collector' && r.installed === true).length,
+    () => dedupeByEntryId(rows.filter((r) => r.family === 'local_collector' && r.installed === true)).length,
     [rows],
   );
 
@@ -317,12 +329,12 @@ export function PluginsPage(): JSX.Element {
 export default PluginsPage;
 
 // 供其它模块/测试复用的计数口径（不发请求）。
-export function railCountOf(counts: ReturnType<typeof countRows>, key: PluginRailKey): number | null {
+export function railCountOf(counts: ReturnType<typeof countRows>, key: PluginRailKey, providerCount?: number): number | null {
   switch (key) {
     case 'installed': return counts.installed;
     case 'updatable': return counts.updatable;
     case 'error': return counts.error;
-    case 'providers': return counts.total;
+    case 'providers': return providerCount ?? counts.total;
     default: return null;
   }
 }

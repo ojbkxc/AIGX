@@ -55,6 +55,12 @@ export type PluginRow = {
   /** Optional exact provider identifiers from parsed catalog metadata, never display labels or URLs. */
   providerIds?: readonly string[];
   installed: InstalledFlag;
+  /** 真实安装生命周期状态（仅来自 installs 记录）。 */
+  installState?: PluginInstall['state'];
+  runtimeAuthorized?: boolean;
+  runnerAttached?: boolean;
+  activeVersion?: string | null;
+  installRevision?: number;
   updatable: boolean;
   errored: boolean;
   name: string;
@@ -106,8 +112,9 @@ export function ecosystemOf(row: PluginRow): PluginEcosystem {
   return row.bucket === 'community' || row.bucket === 'wasm-community' ? 'a2a' : 'custom';
 }
 
-/** 行 → 来源分级（不按可信度自封；只翻译 bucket / 目录 tier）。 */
+/** 行 → 来源分级（优先使用目录真实 tier，不按可信度自封）。 */
 export function tierOf(row: PluginRow): PluginTier {
+  if (row.tier) return row.tier;
   switch (row.bucket) {
     case 'community': return 'official';
     case 'magpie-official': return 'official';
@@ -234,7 +241,19 @@ export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
 
 function isInstallActive(install: PluginInstall): boolean {
   if (install.state === 'uninstalled') return false;
+  if (install.state === 'approved') return true;
   return Object.values(install.versions).some((record) => record.installed);
+}
+
+function detailPathForFamily(family: PluginFamily): string {
+  if (family === 'local_collector') return '/plugin-installations?kind=local_collector';
+  if (family === 'scheduled_task') return '/plugin-installations?kind=scheduled_task';
+  return '/plugin-installations';
+}
+
+function isInstallErrored(install: PluginInstall | undefined): boolean {
+  if (!install || install.state !== 'enabled') return false;
+  return install.runtime_authorized === false || install.runner_attached === false;
 }
 
 /**
@@ -248,22 +267,24 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
   const feedKind = upstreamFeedKind(snapshot);
   const bucket = bucketOfNative(snapshot, feedKind);
   const installsKnown = installs !== null;
-  const activeIds = new Set((installs ?? []).filter(isInstallActive).map((i) => i.plugin_id));
-  const updatableIds = new Set((installs ?? []).filter((i) => i.updatable === true).map((i) => i.plugin_id));
+  const installById = new Map((installs ?? []).map((i) => [i.plugin_id, i]));
+  const fetchedAt = typeof snapshot.fetched_at_utc_ms === 'number' && snapshot.fetched_at_utc_ms > 0
+    ? snapshot.fetched_at_utc_ms
+    : 0;
+  const publishedAt = fetchedAt > 0 ? new Date(fetchedAt).toISOString() : null;
   const rows: PluginRow[] = [];
 
   for (const entry of snapshotEntries(snapshot)) {
-    const installed: InstalledFlag = installsKnown ? activeIds.has(entry.id) : null;
+    const matched = installsKnown ? installById.get(entry.id) : undefined;
+    const activeMatch = matched && isInstallActive(matched) ? matched : undefined;
+    const installed: InstalledFlag = installsKnown ? Boolean(activeMatch) : null;
     const versions = entry.releases.map((release) => release.version);
+    const version = activeMatch?.active_version ?? versions[versions.length - 1] ?? versions[0];
     const installableVersions = entry.enabled
       ? entry.releases.filter((release) => release.enabled).map((release) => release.version)
       : [];
     const aigxInstallSupported = installableVersions.length > 0;
-    const detailPath = entry.family === 'local_collector'
-      ? '/plugin-installations?kind=local_collector'
-      : entry.family === 'scheduled_task'
-        ? '/plugin-installations?kind=scheduled_task'
-        : '/plugin-installations';
+    const detailPath = detailPathForFamily(entry.family);
     rows.push({
       kind: installed === true ? 'native-installed' : 'native-catalog',
       bucket,
@@ -271,21 +292,73 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
       key: `native:${source.id}:${entry.id}`,
       entryId: entry.id,
       installed,
-      updatable: installed === true && updatableIds.has(entry.id),
-      errored: false,
+      installState: activeMatch?.state,
+      runtimeAuthorized: activeMatch?.runtime_authorized,
+      runnerAttached: activeMatch?.runner_attached,
+      activeVersion: activeMatch?.active_version ?? null,
+      installRevision: activeMatch?.revision,
+      updatable: installed === true && activeMatch?.updatable === true,
+      errored: isInstallErrored(activeMatch),
       name: entry.name,
-      version: versions.length === 1 ? versions[0] : undefined,
+      version,
       versions,
       stars: null,
       downloads: null,
-      publishedAt: null,
-      publishedAtMs: 0,
-      searchText: lowerJoin([entry.id, entry.name, source.id, ...versions]),
+      publishedAt,
+      publishedAtMs: fetchedAt,
+      searchText: lowerJoin([entry.id, entry.name, source.id, version, ...versions]),
       sourceName: source.id,
       trust: feedKind === 'official' ? 'verified' : 'unverified',
       aigxInstallSupported,
       unavailableReason: aigxInstallSupported ? undefined : '该条目当前没有可安装版本',
       detailPath,
+    });
+  }
+  return rows;
+}
+
+/** 孤立安装记录：插件已安装，但其来源快照已删除或未包含该条目。 */
+function orphanInstallRows(
+  installs: readonly PluginInstall[],
+  seenIds: ReadonlySet<string>,
+): PluginRow[] {
+  const rows: PluginRow[] = [];
+  for (const inst of installs) {
+    if (!isInstallActive(inst) || seenIds.has(inst.plugin_id)) continue;
+    const records = Object.values(inst.versions);
+    const activeRec = (inst.active_version && inst.versions[inst.active_version])
+      || records.find((r) => r.installed)
+      || records[0];
+    const family = normalizeFamily(activeRec?.category);
+    const versions = Object.keys(inst.versions);
+    const version = inst.active_version ?? activeRec?.version ?? versions[versions.length - 1] ?? versions[0];
+    const sourceName = activeRec?.source_id || 'installed';
+    rows.push({
+      kind: 'native-installed',
+      bucket: 'custom-sources',
+      family,
+      key: `native:orphan:${inst.plugin_id}`,
+      entryId: inst.plugin_id,
+      installed: true,
+      installState: inst.state,
+      runtimeAuthorized: inst.runtime_authorized,
+      runnerAttached: inst.runner_attached,
+      activeVersion: inst.active_version ?? null,
+      installRevision: inst.revision,
+      updatable: inst.updatable === true,
+      errored: isInstallErrored(inst),
+      name: inst.plugin_id,
+      version,
+      versions,
+      stars: null,
+      downloads: null,
+      publishedAt: null,
+      publishedAtMs: 0,
+      searchText: lowerJoin([inst.plugin_id, sourceName, version, ...versions]),
+      sourceName,
+      trust: activeRec?.signature_state === 'verified' ? 'verified' : 'unverified',
+      aigxInstallSupported: true,
+      detailPath: detailPathForFamily(family),
     });
   }
   return rows;
@@ -366,20 +439,42 @@ export function buildPluginRows(
   magpie: readonly MagpieCatalogEntry[],
 ): PluginRow[] {
   const rows: PluginRow[] = [];
-  for (const source of sources) rows.push(...nativeRowsFromSource(source, installs));
+  const seenNativeIds = new Set<string>();
+  for (const source of sources) {
+    for (const row of nativeRowsFromSource(source, installs)) {
+      seenNativeIds.add(row.entryId);
+      rows.push(row);
+    }
+  }
+  if (installs !== null) {
+    rows.push(...orphanInstallRows(installs, seenNativeIds));
+  }
   rows.push(...buildMagpieRows(magpie));
   return rows;
 }
 
-/** 汇总计数：total + 真实已安装的 installed/updatable/error（未知不算已安装）。 */
+/** 汇总计数：total + 按 entryId 去重后的真实已安装/可更新/异常数（未知不算已安装）。 */
 export function countRows(rows: readonly PluginRow[]): RowCounts {
   const counts = emptyRowCounts();
+  const seenInstalled = new Set<string>();
+  const seenUpdatable = new Set<string>();
+  const seenError = new Set<string>();
   for (const row of rows) {
     counts.total += 1;
     if (row.installed === true) {
-      counts.installed += 1;
-      if (row.updatable) counts.updatable += 1;
-      if (row.errored) counts.error += 1;
+      const id = row.kind === 'magpie-catalog' ? row.key : row.entryId;
+      if (!seenInstalled.has(id)) {
+        seenInstalled.add(id);
+        counts.installed += 1;
+      }
+      if (row.updatable && !seenUpdatable.has(id)) {
+        seenUpdatable.add(id);
+        counts.updatable += 1;
+      }
+      if (row.errored && !seenError.has(id)) {
+        seenError.add(id);
+        counts.error += 1;
+      }
     }
   }
   return counts;
